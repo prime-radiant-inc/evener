@@ -27,14 +27,132 @@ import (
 	daemonserver "primeradiant.com/evener/server"
 )
 
+func slowReadTestServer() (*appserver.Server, <-chan string) {
+	stall := make(chan string, 1)
+	server := appserver.NewServer(appserver.ServerConfig{Logf: func(format string, args ...any) {
+		if line := fmt.Sprintf(format, args...); strings.Contains(line, "oldest_ms=") {
+			stall <- line
+		}
+	}})
+	return server, stall
+}
+
+func slowReadTestClient(t *testing.T, server *appserver.Server) *appwire.Client {
+	t.Helper()
+	transport, err := server.NewInProcessTransport(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(t.Context())
+	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestHubSlowReadWaits(t *testing.T) {
+	for _, tc := range []struct {
+		wait string
+		want []string
+	}{
+		{"subscription", []string{"targets=2", "subscribe=2", "relay_ready=14", "subscribe_max_ms=30000", "relay_ready_max_ms=30000"}},
+		{"roster", []string{"targets=1", "roster=16", "roster_max_ms=30000"}},
+		{"fallback", []string{"targets=1", "fallback=16", "fallback_max_ms=30000"}},
+	} {
+		t.Run(tc.wait, func(t *testing.T) {
+			refresh, capture := hubRosterRefresh, afterSavedSubscriptionCapture
+			defer func() { hubRosterRefresh, afterSavedSubscriptionCapture = refresh, capture }()
+			synctest.Test(t, func(t *testing.T) {
+				const id = "private-thread"
+				server, stall := slowReadTestServer()
+				cfg := hubcore.WebConfig{}
+				sources := appsource.NewRegistry()
+				var refs []string
+				if tc.wait == "subscription" {
+					for _, source := range []string{"private-a", "private-b"} {
+						ref := source + ":" + id
+						refs = append(refs, ref)
+						thread := appwire.Thread{ID: id, Source: source, Evener: appwire.EvenerThread{Ref: ref}}
+						sources.Add(&scriptedRelaySource{id: source, thread: thread, subscribeCalls: make(chan struct{}, 1)})
+					}
+				} else {
+					refs = []string{"local:" + id}
+					sources.Add(&pastFallbackRelaySource{readErr: appwire.SessionUnavailable(threadNotFoundMessagePrefix + id)})
+					release := make(chan struct{})
+					defer close(release)
+					if tc.wait == "roster" {
+						cfg.Roster = hubcore.NewRoster(t.TempDir(), nil)
+						hubRosterRefresh = func(context.Context, *hubcore.Roster) error { <-release; return context.Canceled }
+					} else {
+						afterSavedSubscriptionCapture = func(appwire.ThreadReadParams) { <-release }
+					}
+				}
+				ops := &sessionOperations{cfg: cfg, sources: sources, server: server, relays: newHubRelay(server, cfg, sources)}
+				appserver.HandleThreadHistory(server.Router(), ops.Read, ops.turns)
+				client := slowReadTestClient(t, server)
+				defer client.Close()
+				read := func(ref string) {
+					_, _ = client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{Ref: ref, Subscribe: true})
+				}
+				for i := range 16 {
+					go read(refs[i%len(refs)])
+				}
+				synctest.Wait()
+				go read("local:private-queued")
+				checkSlowReadStall(t, stall, append(tc.want, "owners=0", "evener/thread/history/read=16")...)
+			})
+		})
+	}
+}
+
+func TestHubSlowReadPageAndItemTargets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, stall := slowReadTestServer()
+		release := make(chan struct{})
+		defer close(release)
+		sources := appsource.NewRegistry()
+		sources.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
+			<-release
+			return nil
+		}, nil))
+		registerThreadHandlers(server, hubcore.WebConfig{}, sources, nil, nil)
+		client := slowReadTestClient(t, server)
+		defer client.Close()
+		page := appwire.ThreadTurnsListParams{Ref: "local:private-page", Before: &appwire.ThreadItemPosition{Entry: 2}}
+		for range 8 {
+			go client.ThreadHistoryTurnsList(t.Context(), page)
+			go client.ThreadHistoryItemsFetch(t.Context(), appwire.ThreadHistoryItemsFetchParams{
+				ThreadID: "private-item", Incarnation: "inc", Positions: []appwire.ThreadItemPosition{{Entry: 1}},
+			})
+		}
+		synctest.Wait()
+		go client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{Ref: "local:private-queued"})
+		checkSlowReadStall(t, stall, "targets=2", "evener/thread/history/turns/list=8", "evener/thread/history/items/fetch=8")
+	})
+}
+
+func checkSlowReadStall(t *testing.T, stall <-chan string, want ...string) {
+	t.Helper()
+	select {
+	case line := <-stall:
+		fields := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune(" ();", r) })
+		for _, field := range want {
+			if !slices.Contains(fields, field) {
+				t.Errorf("missing %s in %s", field, line)
+			}
+		}
+		if strings.Contains(line, "private-") {
+			t.Errorf("logged a private request address: %s", line)
+		}
+	case <-time.After(31 * time.Second):
+		t.Fatal("no stall warning")
+	}
+}
+
 func TestHubRelaySlowReadDiscoveryDoesNotImplyTransfer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		stall := make(chan string, 1)
-		server := appserver.NewServer(appserver.ServerConfig{Logf: func(format string, args ...any) {
-			if line := fmt.Sprintf(format, args...); strings.Contains(line, "oldest_ms=") {
-				stall <- line
-			}
-		}})
+		server, stall := slowReadTestServer()
 		relays := newHubRelay(server, hubcore.WebConfig{}, appsource.NewRegistry())
 		release := make(chan struct{})
 		defer close(release)
@@ -48,16 +166,8 @@ func TestHubRelaySlowReadDiscoveryDoesNotImplyTransfer(t *testing.T) {
 			_, err := relays.readThread(ctx, source, params)
 			return appwire.ThreadReadResponse{}, err
 		})
-		transport, err := server.NewInProcessTransport(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		client := appwire.NewClient(transport)
+		client := slowReadTestClient(t, server)
 		defer client.Close()
-		client.Start(t.Context())
-		if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
-			t.Fatal(err)
-		}
 		for range 17 {
 			go func() {
 				_, _ = client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: "local:root", Subscribe: true})

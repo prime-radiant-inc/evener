@@ -153,16 +153,19 @@ func coverageManifestFallbackErrors(t *testing.T) {
 		t.Fatal("marshal error accepted")
 	}
 	manifestMarshalIndent = json.MarshalIndent
-	manifestMkdirAll = func(string, os.FileMode) error { return boom }
+	if _, err := ensureManifestFallback(filepath.Join(dir, "missing"), true, CatalogPlugin{Name: "p"}); err == nil {
+		t.Fatal("missing staged dir accepted")
+	}
+	manifestMkdirAll = func(*os.Root, string, os.FileMode) error { return boom }
 	if _, err := ensureManifestFallback(dir, true, CatalogPlugin{Name: "p"}); err == nil {
 		t.Fatal("mkdir error accepted")
 	}
-	manifestMkdirAll = os.MkdirAll
-	manifestWriteFile = func(string, []byte, os.FileMode) error { return boom }
+	manifestMkdirAll = (*os.Root).MkdirAll
+	manifestWriteFile = func(*os.Root, string, []byte, os.FileMode) error { return boom }
 	if _, err := ensureManifestFallback(dir, true, CatalogPlugin{Name: "p"}); err == nil {
 		t.Fatal("write error accepted")
 	}
-	manifestWriteFile = os.WriteFile
+	manifestWriteFile = (*os.Root).WriteFile
 	if _, err := ensureManifestFallback(dir, true, CatalogPlugin{Name: "p"}); err != nil {
 		t.Fatal(err)
 	}

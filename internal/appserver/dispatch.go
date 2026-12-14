@@ -543,7 +543,8 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 			// exits without executing anything further.
 			return
 		}
-		read := &slowRead{conn: c, method: method, phase: "handler", started: time.Now()}
+		now := time.Now()
+		read := &slowRead{conn: c, method: method, phase: "handler", started: now, phaseSince: now}
 		c.slowReadMu.Lock()
 		c.slowReadInflight[read] = struct{}{}
 		c.slowReadMu.Unlock()
@@ -699,11 +700,25 @@ func (c *Connection) releaseRequestSlot(pool string) {
 type slowReadKey struct{}
 
 type slowRead struct {
-	conn    *Connection
-	method  string
-	started time.Time
-	phase   string
-	owner   appwire.Ref
+	conn       *Connection
+	method     string
+	started    time.Time
+	phase      string
+	phaseSince time.Time
+	target     string
+	owner      appwire.Ref
+}
+
+// MarkSlowReadTarget records the requested address only to count distinct
+// targets, including reads that never resolve a relay owner.
+func MarkSlowReadTarget(ctx context.Context, target string) {
+	read, _ := ctx.Value(slowReadKey{}).(*slowRead)
+	if read == nil {
+		return
+	}
+	read.conn.slowReadMu.Lock()
+	read.target = target
+	read.conn.slowReadMu.Unlock()
 }
 
 // MarkSlowRead records a fixed phase name, never request data. The canonical
@@ -714,7 +729,10 @@ func MarkSlowRead(ctx context.Context, phase string, owner appwire.Ref) {
 		return
 	}
 	read.conn.slowReadMu.Lock()
-	read.phase = phase
+	if read.phase != phase {
+		read.phase = phase
+		read.phaseSince = time.Now()
+	}
 	if owner != (appwire.Ref{}) {
 		read.owner = owner
 	}
@@ -733,6 +751,8 @@ func (c *Connection) releaseSlowReadSlot(read *slowRead) {
 // Only a stalled acquire pays for aggregation, bounded by slowReadDispatchCap.
 func (c *Connection) inflightSlowReads() string {
 	methods, phases := map[string]int{}, map[string]int{}
+	phaseMaxMS := map[string]int{}
+	targets := map[string]struct{}{}
 	owners := map[appwire.Ref]struct{}{}
 	var oldest time.Duration
 	c.slowReadMu.Lock()
@@ -740,13 +760,19 @@ func (c *Connection) inflightSlowReads() string {
 	for r := range c.slowReadInflight {
 		methods[r.method]++
 		phases[r.phase]++
+		key := r.phase + "_max_ms"
+		phaseMaxMS[key] = max(phaseMaxMS[key], int(now.Sub(r.phaseSince).Milliseconds()))
+		if r.target != "" {
+			targets[r.target] = struct{}{}
+		}
 		if r.owner != (appwire.Ref{}) {
 			owners[r.owner] = struct{}{}
 		}
 		oldest = max(oldest, now.Sub(r.started))
 	}
 	c.slowReadMu.Unlock()
-	return fmt.Sprintf("%s; %s; owners=%d outbound=%d oldest_ms=%d", formatTally(methods), formatTally(phases), len(owners), len(c.send), oldest.Milliseconds())
+	return fmt.Sprintf("%s; %s; %s; targets=%d owners=%d outbound=%d oldest_ms=%d",
+		formatTally(methods), formatTally(phases), formatTally(phaseMaxMS), len(targets), len(owners), len(c.send), oldest.Milliseconds())
 }
 
 // handleAndEnqueue runs one request through HandleMessage and enqueues its

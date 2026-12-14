@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
@@ -25,8 +27,6 @@ func newSessionCodeWorkerPoolForTest(t *testing.T) (*codemode.WorkerPool, func()
 	t.Helper()
 	var mu sync.Mutex
 	var workers []*sessionFakeWorker
-	var nextPID atomic.Int32
-	nextPID.Store(9000)
 
 	pool := codemode.NewWorkerPool(codemode.PoolConfig{
 		BuildID: "session-pool-test",
@@ -78,7 +78,6 @@ func newSessionCodeWorkerPoolForTest(t *testing.T) (*codemode.WorkerPool, func()
 				Stdin:  inW,
 				Stdout: outR,
 				Stderr: errR,
-				PID:    int(nextPID.Add(1)),
 				Wait: func() (int, error) {
 					<-fw.exitCh
 					return 0, nil
@@ -96,6 +95,33 @@ func newSessionCodeWorkerPoolForTest(t *testing.T) (*codemode.WorkerPool, func()
 		defer mu.Unlock()
 		return append([]*sessionFakeWorker(nil), workers...)
 	}
+}
+
+func TestCodeWorkerPool_InProcessLeaseIgnoresHostRSS(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		const buildID = "in-process"
+		pool := codemode.NewWorkerPool(codemode.PoolConfig{
+			BuildID: buildID,
+			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
+				return spawnAgentTestCodeWorker(buildID, nil), nil
+			},
+			RSSProbe: func(int) (int64, error) { return codemode.DefaultRSSCeilingBytes + 1, nil },
+		})
+		defer pool.Close()
+		lease, err := pool.AcquireWithInit(t.Context(), "session", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lease.Release()
+
+		time.Sleep(codemode.DefaultWatchdogInterval)
+		synctest.Wait()
+		if lease.RSSKilled() {
+			t.Fatal("host memory usage killed an in-process worker")
+		}
+	})
 }
 
 func TestWorkerPool_ClosedOnBothCloseTerminalAndReleaseForRetirement(t *testing.T) {

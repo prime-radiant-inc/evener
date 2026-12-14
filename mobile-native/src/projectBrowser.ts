@@ -1,10 +1,11 @@
 import type { NavigationProjectSummary, NavigationSessionSummary } from "@evener/appwire-client";
+import { projectAddress, projectDisplayKey } from "@evener/appwire-client/state/navigation";
 import type { ConversationClientLike } from "./conversation/services/conversation";
 import { ArchivedPages } from "./archivedPages";
 import { NavigationPages, type PageSource, type PageState } from "./navigationPages";
 
-/** The hub's three project catalogs, one per Board section: Projects,
- * Archived and Test runs. */
+/** The hub's project catalogs: Projects and Archived, which the Board shows,
+ * plus the older Test runs catalog for its legacy project rows. */
 export type ProjectCatalog = "projects" | "archived_projects" | "test_runs";
 /** A project's session tiers: current (the last 24 hours, the Board's
  * "Today"), recent, and archived. Navigation serves the first two; archived
@@ -63,6 +64,8 @@ export function createProjectBrowserController(
 		"projects",
 		projectKey,
 		50,
+		// The older hub's catalog has no section to reopen after a failed first read.
+		{ readRetry: catalogName === "test_runs" },
 	);
 	const groups = new Map<string, Group>();
 	let disposed = false;
@@ -119,10 +122,11 @@ export function createProjectBrowserController(
 	const groupFor = (project: NavigationProjectSummary): Group => {
 		const existing = groups.get(project.key);
 		if (existing) return existing;
+		const address = projectAddress(projectDisplayKey(project.key, catalogName));
 		const make = (tier: Exclude<ProjectSessionTier, "archived">) =>
 			new NavigationPages<NavigationSessionSummary>(
 				client,
-				{ resource: "project_page", projectKey: project.key, tier },
+				{ resource: "project_page", ...address, tier },
 				"sessions",
 				sessionKey,
 				20,

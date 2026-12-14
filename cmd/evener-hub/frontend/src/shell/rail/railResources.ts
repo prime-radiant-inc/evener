@@ -8,11 +8,13 @@ import {
   navigationRootContainerKey,
   nextNavigationOffset,
   type ProjectSortKey,
+  projectAddress,
+  projectDisplayKey,
   type ResourceKey,
   type ResourceState,
 } from "@evener/appwire-client/state/navigation";
 import { type ArchivedList, archivedListKey } from "../../stores/archivedList";
-import { selectPinSections, selectProjectResource, selectRailModel } from "../../stores/navigation/selectors";
+import { selectPinSections, selectRailModel } from "../../stores/navigation/selectors";
 import type { navigationStore } from "../../stores/navigation/store";
 import type { ProjectSessionOrderPref } from "../../stores/prefs";
 import type { RailProject, RailSession, TreeTier } from "./railNodes";
@@ -126,7 +128,7 @@ function projectPageStates(
     .filter(
       (state): state is GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> } =>
         state.key.kind === "project_page" &&
-        state.key.projectKey === projectKey &&
+        projectDisplayKey(state.key.projectKey, state.key.catalog) === projectKey &&
         (state.key.sortKey ?? "") === order &&
         state.data !== null &&
         isGraphResource(state) &&
@@ -301,6 +303,7 @@ function loadedSection(
 // the failure to retry from.
 function projectFromSummary(
   summary: NavigationProjectSummary,
+  displayKey: string,
   loaded: boolean,
   rootError: string | undefined,
 ): RailProject {
@@ -308,6 +311,7 @@ function projectFromSummary(
   if (cached && cached.loaded === loaded && cached.error === rootError) return cached.result;
   const result = {
     ...summary,
+    key: displayKey,
     loaded,
     resourceError: rootError,
     nextOffsets: { current: 0, recent: 0 },
@@ -329,6 +333,7 @@ function graphSessionsForResource(resource: GraphResource): RailSession[] {
 }
 function projectFromGraph(
   summary: NavigationProjectSummary,
+  displayKey: string,
   resource: GraphResource,
   pages: ReadonlyMap<string, ResourceState>,
   order: ProjectSessionOrderPref,
@@ -336,7 +341,7 @@ function projectFromGraph(
   const normalized = resource.normalized;
   if (normalized.presence === "gone") return null;
   const rootSortKey = resource.key.kind === "project" ? canonicalSortKey(resource.key.sortKey) : "";
-  const allPageStates = projectPageStates(pages, summary.key, rootSortKey);
+  const allPageStates = projectPageStates(pages, displayKey, rootSortKey);
   const pageDependencies = projectPageDependencies(allPageStates);
   const cached = cachedProject(summary, normalized.graph as object, pageDependencies, order);
   if (cached) return cached;
@@ -381,6 +386,7 @@ function projectFromGraph(
   all.sort((a, b) => compareProjectSessions(a, b, order));
   return cacheProject(summary, normalized.graph as object, pageDependencies, order, {
     ...summary,
+    key: displayKey,
     loaded: true,
     sessions: all,
     nextOffsets,
@@ -405,7 +411,8 @@ const archivedListProjectCache = new WeakMap<object, { list: ArchivedList | unde
 function withArchivedList(project: RailProject, catalog: CatalogKind, list: ArchivedList | undefined): RailProject {
   const cached = archivedListProjectCache.get(project);
   if (cached && cached.list === list) return cached.result;
-  const rows = list ? sessions(list.rows, `project:${project.key}:archived`, "archived", undefined, project.key) : [];
+  const { projectKey } = projectAddress(project.key);
+  const rows = list ? sessions(list.rows, `project:${project.key}:archived`, "archived", undefined, projectKey) : [];
   const summaryTotal = project.more_archived ?? 0;
   const total = list?.loaded ? list.total : summaryTotal;
   const result = {
@@ -421,25 +428,29 @@ function withArchivedList(project: RailProject, catalog: CatalogKind, list: Arch
   return result;
 }
 export function allRailProjects(resources: RailResources): RailProject[] {
-  return [...resources.projects, ...resources.archivedProjects, ...resources.testRuns];
+  return [...resources.projects, ...resources.archivedProjects];
 }
 export function withArchivedLists(
   resources: RailResources,
   lists: Readonly<Record<string, ArchivedList>>,
 ): RailResources {
   const apply = (projects: readonly RailProject[], catalog: CatalogKind) =>
-    projects.map((project) => withArchivedList(project, catalog, lists[archivedListKey(catalog, project.key)]));
+    projects.map((project) => {
+      // A project merged out of the legacy test_runs catalog keeps that
+      // source catalog for its archived-list reads.
+      const source = project.catalog ?? catalog;
+      return withArchivedList(project, source, lists[archivedListKey(source, projectAddress(project.key).projectKey)]);
+    });
   return {
     ...resources,
     projects: apply(resources.projects, "projects"),
     archivedProjects: apply(resources.archivedProjects, "archived_projects"),
-    testRuns: apply(resources.testRuns, "test_runs"),
   };
 }
 /** The root resource a project is read under: the default key, or the
  * recent-activity key when that order is in effect. */
 export function projectRootKey(projectKey: string, sortKey: ProjectSortKey | ""): ResourceKey {
-  return { kind: "project", projectKey, ...(sortKey === "lastActivity" ? { sortKey } : {}) };
+  return { kind: "project", ...projectAddress(projectKey), ...(sortKey === "lastActivity" ? { sortKey } : {}) };
 }
 /** The resource id a project root is stored under for `sortKey`. */
 export function projectRootKeyID(projectKey: string, sortKey: ProjectSortKey | ""): string {
@@ -453,13 +464,13 @@ export function projectRootOrder(
   projectKey: string,
   wireSortKey: ProjectSortKey | "",
 ): ProjectSortKey | "" {
-  const preferred = selectProjectResource(projectKey, wireSortKey || undefined)(state);
+  const preferred = resourceState(state, projectRootKey(projectKey, wireSortKey));
   if (preferred && isGraphResource(preferred)) return wireSortKey;
   // The preferred root has not answered yet. The other order's root, when it
   // has, keeps the project's rows on screen in the reader's chosen order until
   // the preferred read arrives.
   const other = wireSortKey === "" ? "lastActivity" : "";
-  const fallback = selectProjectResource(projectKey, other || undefined)(state);
+  const fallback = resourceState(state, projectRootKey(projectKey, other));
   return fallback && isGraphResource(fallback) ? other : "";
 }
 /** The offset a project tier continues from under `wireSortKey`, or `fallback`
@@ -505,21 +516,24 @@ function projectsFor(
       return [entity.value as NavigationProjectSummary];
     });
     for (const summary of summaries) {
-      if (output.some((project) => project.key === summary.key)) continue;
+      const key = projectDisplayKey(summary.key, catalog);
+      if (output.some((project) => project.key === key)) continue;
       // A recent-activity order reads its own root resource. Until that read
       // answers, the default order's root (already on screen) still supplies
       // the rows, so switching the preference never blanks a project.
-      const rootState = state.resources.get(
-        projectRootKeyID(summary.key, projectRootOrder(state, summary.key, wireSortKey)),
-      );
+      const rootState = state.resources.get(projectRootKeyID(key, projectRootOrder(state, key, wireSortKey)));
       const graphProject =
-        rootState && isGraphResource(rootState) ? projectFromGraph(summary, rootState, state.resources, order) : null;
+        rootState && isGraphResource(rootState)
+          ? projectFromGraph(summary, key, rootState, state.resources, order)
+          : null;
       if (graphProject) {
         output.push(graphProject);
         continue;
       }
       const rootLoaded = !!rootState && rootState.data !== null && rootState.normalized?.presence !== "gone";
-      output.push(projectFromSummary(summary, rootLoaded, rootState?.error ? errorText(rootState.error) : undefined));
+      output.push(
+        projectFromSummary(summary, key, rootLoaded, rootState?.error ? errorText(rootState.error) : undefined),
+      );
     }
   }
   return output;
@@ -609,15 +623,26 @@ export function railResources(
       };
     })
     .filter((section) => section.sessions.length > 0);
+  const projects = projectsFor(state, "projects", order, wireSortKey);
+  const archivedProjects = projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject);
+  // An older hub can list active and archived projects together in the
+  // test_runs catalog. Placement follows each summary's is_archived; the
+  // project keeps test_runs as its catalog so its pages and archived list are
+  // still read from the catalog that served it.
+  for (const project of projectsFor(state, "test_runs", order, wireSortKey)) {
+    (project.is_archived === true ? archivedProjects : projects).push({
+      ...project,
+      catalog: "test_runs",
+    });
+  }
   return {
     live: live.sessions,
     needsYou: needsYou.sessions,
     liveOverflow: { remaining: live.remaining, offset: live.offset, limit: live.limit },
     needsYouOverflow: { remaining: needsYou.remaining, offset: needsYou.offset, limit: needsYou.limit },
     pinSections,
-    projects: projectsFor(state, "projects", order, wireSortKey),
-    archivedProjects: projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject),
-    testRuns: projectsFor(state, "test_runs", order, wireSortKey),
+    projects,
+    archivedProjects,
     catalogOverflow: {
       projects: catalogOverflowFor(state, "projects"),
       archived_projects: catalogOverflowFor(state, "archived_projects"),
@@ -635,7 +660,6 @@ export function nonEmpty(resources: RailResources): boolean {
     resources.needsYou.length > 0 ||
     resources.pinSections.length > 0 ||
     resources.projects.length > 0 ||
-    resources.archivedProjects.length > 0 ||
-    resources.testRuns.length > 0
+    resources.archivedProjects.length > 0
   );
 }

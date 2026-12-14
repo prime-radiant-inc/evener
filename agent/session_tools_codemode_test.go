@@ -105,11 +105,11 @@ func spawnAgentTestCodeWorker(buildID string, script func(epoch uint64, eval cod
 		}
 	}()
 
+	// A goroutine has no worker PID. A positive PID would probe an unrelated host process.
 	return &execenv.PipeHandle{
 		Stdin:  hostToWorkerW,
 		Stdout: workerToHostR,
 		Stderr: stderrR,
-		PID:    2001,
 		Wait: func() (int, error) {
 			<-exited
 			return 0, nil

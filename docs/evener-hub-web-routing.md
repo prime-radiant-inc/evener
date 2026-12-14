@@ -153,19 +153,30 @@ never launch or stop a daemon.
 ### Stalled reads
 
 If a connection waits 30 seconds for a slow-read slot, the [dispatcher](../internal/appserver/dispatch.go)
-reports the occupied slots once for that wait. It counts methods and phases,
-distinct resolved relay roots (`owners`), queued outbound frames (`outbound`)
-and the oldest slot's age (`oldest_ms`). Unresolved reads add no root. No
-request IDs, session refs or message content enter the summary.
+reports the occupied slots once for that wait. It counts reads by method and
+current phase, plus queued outbound frames (`outbound`). `oldest_ms` measures
+the oldest slot from admission. Each `<phase>_max_ms` measures the longest
+uninterrupted stay in that phase among reads still there. The counts exclude
+the request waiting for a slot. The snapshot omits completed phases.
 
-`handler` covers work without a finer marker. History reads distinguish source
-resolution (`resolve`), a direct read (`source`), relay acquisition and waiting
-for its command gate (`relay`), the upstream transfer (`daemon`), route publication
-and acknowledgement (`publish`), remaining hub work (`hub`), and saved history
-(`saved`). `reply` includes queue admission and subscription finalization.
-Several reads at `relay` with one owner and one at `daemon` can mean children
-are waiting behind one root read. The snapshot shows where each read was at
-that instant, not how long it spent in each phase.
+`targets` counts distinct session addresses, including the source, across
+[thread reads](../cmd/evener-hub/session_tools.go), [turn lists](../cmd/evener-hub/app_rpc.go)
+and [item fetches](../cmd/evener-hub/app_threadread.go). `owners` counts
+distinct resolved relay roots. Unknown addresses and roots do not count.
+No request IDs, session refs or message content enter the summary.
+
+- `handler` covers work without a finer marker. `hub` covers remaining hub work.
+- `resolve` finds the source, `roster` refreshes local ownership, and `source`
+  reads directly from the source.
+- `relay` includes waiting for the relay's command gate, `daemon` covers the
+  upstream transfer, and `publish` covers route publication and acknowledgement.
+- `subscribe` starts a [source subscription](../cmd/evener-hub/app_relay_start.go).
+  `relay_ready` waits for an existing relay to finish starting. For example,
+  `targets=1 subscribe=1 relay_ready=15` can mean one subscription holds up
+  fifteen other reads of the same session.
+- `fallback` includes looking up saved history and capturing a subscription.
+  `saved` projects the saved history into a response.
+- `reply` includes queue admission and subscription finalization.
 
 ## Session document reads
 

@@ -112,7 +112,8 @@ final class BoardHarness {
         live: [NavigationSessionSummary] = [],
         needsYou: [NavigationSessionSummary] = [],
         pins: [NavigationPinSectionDescriptor] = [],
-        revision: UInt = 1
+        revision: UInt = 1,
+        testRuns: Int = 0
     ) async {
         let liveKey = NavigationResourceKey.section(.live, offset: 0, limit: 50)
         let needsYouKey = NavigationResourceKey.section(.needsYou, offset: 0, limit: 50)
@@ -120,7 +121,7 @@ final class BoardHarness {
         reply(await read(liveKey), NavFixture.response(liveKey, sessions: live, revision: revision))
         reply(await read(needsYouKey), NavFixture.response(needsYouKey, sessions: needsYou, revision: revision))
         reply(await read(pinKey), NavFixture.response(pinKey, pinSections: pins, revision: revision))
-        reply(await read(.manifest), NavFixture.manifestResponse(revision: revision))
+        reply(await read(.manifest), NavFixture.manifestResponse(revision: revision, testRuns: testRuns))
     }
 
     /// Every frame the client sent before a probe call made now, that no

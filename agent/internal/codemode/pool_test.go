@@ -38,8 +38,6 @@ type fakeWorkerBehavior struct {
 // fakePipeWorker simulates a _code-worker subprocess over io.Pipe pairs with
 // atomic kill/exit counters so tests assert real lifecycle side effects.
 type fakePipeWorker struct {
-	id         int64
-	pid        int
 	killed     atomic.Bool
 	exited     atomic.Bool
 	shutdownRx atomic.Bool
@@ -53,14 +51,12 @@ type fakePipeWorker struct {
 	errWriter  *io.PipeWriter
 }
 
-func spawnFakePipeWorker(id int64, pid int, beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipeWorker) {
+func spawnFakePipeWorker(beh fakeWorkerBehavior) (*execenv.PipeHandle, *fakePipeWorker) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	errR, errW := io.Pipe()
 
 	fw := &fakePipeWorker{
-		id:        id,
-		pid:       pid,
 		exitCh:    make(chan struct{}),
 		inReader:  inR,
 		inWriter:  inW,
@@ -175,7 +171,6 @@ func spawnFakePipeWorker(id int64, pid int, beh fakeWorkerBehavior) (*execenv.Pi
 		Stdin:  inW,
 		Stdout: outR,
 		Stderr: errR,
-		PID:    pid,
 		Wait: func() (int, error) {
 			<-fw.exitCh
 			if fw.killed.Load() {
@@ -197,7 +192,6 @@ func TestWorkerPool_IdleEvictionAndLRUDoesNotEvictActiveWorker(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
 		var spawned []*fakePipeWorker
-		var nextID atomic.Int64
 
 		pool := NewWorkerPool(PoolConfig{
 			MaxActiveCPU:   4,
@@ -205,8 +199,7 @@ func TestWorkerPool_IdleEvictionAndLRUDoesNotEvictActiveWorker(t *testing.T) {
 			IdleTTL:        5 * time.Minute,
 			BuildID:        "test-build-1",
 			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				id := nextID.Add(1)
-				h, fw := spawnFakePipeWorker(id, int(1000+id), fakeWorkerBehavior{buildID: "test-build-1"})
+				h, fw := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "test-build-1"})
 				mu.Lock()
 				spawned = append(spawned, fw)
 				mu.Unlock()
@@ -354,14 +347,12 @@ func TestWorkerPool_MaxActiveCPUEnforcedAcrossSessions(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		var nextID atomic.Int64
 		pool := NewWorkerPool(PoolConfig{
 			MaxActiveCPU:   1,
 			MaxLiveWorkers: 4,
 			BuildID:        "cpu-test",
 			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				id := nextID.Add(1)
-				h, _ := spawnFakePipeWorker(id, int(2000+id), fakeWorkerBehavior{buildID: "cpu-test"})
+				h, _ := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "cpu-test"})
 				return h, nil
 			},
 		})
@@ -428,14 +419,12 @@ func TestWorkerLease_CPUPermitReleaseAndReacquire(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		var nextID atomic.Int64
 		pool := NewWorkerPool(PoolConfig{
 			MaxActiveCPU:   1,
 			MaxLiveWorkers: 4,
 			BuildID:        "permit-handoff-test",
 			SpawnFn: func(context.Context) (*execenv.PipeHandle, error) {
-				id := nextID.Add(1)
-				h, _ := spawnFakePipeWorker(id, int(3000+id), fakeWorkerBehavior{buildID: "permit-handoff-test"})
+				h, _ := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "permit-handoff-test"})
 				return h, nil
 			},
 		})
@@ -534,7 +523,7 @@ func TestWorkerPool_HandshakeMismatchReturnsDaemonRestartRequired(t *testing.T) 
 			pool := NewWorkerPool(PoolConfig{
 				BuildID: "host-v1",
 				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-					h, fw := spawnFakePipeWorker(1, 3001, tc.behavior)
+					h, fw := spawnFakePipeWorker(tc.behavior)
 					spawned = fw
 					return h, nil
 				},
@@ -576,7 +565,7 @@ func TestWorkerPool_CloseSessionWorkerAndClose(t *testing.T) {
 			BuildID:        "close-test",
 			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
 				id := nextID.Add(1)
-				h, fw := spawnFakePipeWorker(id, int(5000+id), fakeWorkerBehavior{buildID: "close-test"})
+				h, fw := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "close-test"})
 				mu.Lock()
 				workers[id] = fw
 				mu.Unlock()
@@ -629,7 +618,6 @@ func TestWorkerPool_RSSWatchdogWithProbeSeam(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var rssBytes atomic.Int64
 		rssBytes.Store(1 << 20)
-		var nextID atomic.Int64
 		var mu sync.Mutex
 		var spawned []*fakePipeWorker
 
@@ -643,8 +631,7 @@ func TestWorkerPool_RSSWatchdogWithProbeSeam(t *testing.T) {
 				return rssBytes.Load(), nil
 			},
 			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				id := nextID.Add(1)
-				h, fw := spawnFakePipeWorker(id, int(6000+id), fakeWorkerBehavior{
+				h, fw := spawnFakePipeWorker(fakeWorkerBehavior{
 					buildID:    "rss-seam",
 					stderrLine: "diag-tail\n",
 					onEval: func(req codemodewire.Frame, write func(codemodewire.Frame) error) {
@@ -652,6 +639,7 @@ func TestWorkerPool_RSSWatchdogWithProbeSeam(t *testing.T) {
 						<-ctx.Done()
 					},
 				})
+				h.PID = 6001 // Enable the watchdog only with the injected RSS probe.
 				mu.Lock()
 				spawned = append(spawned, fw)
 				mu.Unlock()
@@ -702,14 +690,14 @@ func TestWorkerPool_RSSWatchdogWithProbeSeam(t *testing.T) {
 }
 
 // TestWorkerPool_SubtreeRSSWatchdogKillsInnerAllocatingChild verifies on Linux
-// that the real /proc/<pid>/task/*/children subtree RSS probe detects memory
+// that the real procfs subtree RSS probe detects memory
 // allocated by a grandchild process while the outer wrapper PID stays small,
 // kills the entire process group (both wrapper and grandchild), surfaces
 // ErrWorkerRSSExceeded, and respawns cleanly on the next Acquire.
 func TestWorkerPool_SubtreeRSSWatchdogKillsInnerAllocatingChild(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
-		t.Skip("Linux /proc/<pid>/task/*/children subtree RSS test")
+		t.Skip("Linux procfs subtree RSS test")
 	}
 
 	exePath, err := os.Executable()
@@ -1050,7 +1038,7 @@ func TestWorkerPool_NewWorkerSpawnFnConsumesWrapperAndExecutor(t *testing.T) {
 	t.Parallel()
 
 	exe := filepath.Join(t.TempDir(), "evener")
-	h, fw := spawnFakePipeWorker(1, 7001, fakeWorkerBehavior{buildID: "wrap-test"})
+	h, fw := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "wrap-test"})
 	execStub := &stubPipeArgvExecutor{handle: h}
 
 	var nilWrapper *sandbox.CodeWorkerWrapper
@@ -1105,15 +1093,13 @@ func TestWorkerPool_DeadWorkerDuringCPUPermitWaitRespawnsWithoutWedging(t *testi
 		var mu sync.Mutex
 		var handles []*execenv.PipeHandle
 		var workers []*fakePipeWorker
-		var nextID atomic.Int64
 
 		pool := NewWorkerPool(PoolConfig{
 			MaxActiveCPU:   1,
 			MaxLiveWorkers: 4,
 			BuildID:        "dead-wait-test",
 			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				id := nextID.Add(1)
-				h, fw := spawnFakePipeWorker(id, int(8000+id), fakeWorkerBehavior{buildID: "dead-wait-test"})
+				h, fw := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "dead-wait-test"})
 				mu.Lock()
 				handles = append(handles, h)
 				workers = append(workers, fw)
@@ -1197,14 +1183,12 @@ func TestWorkerPool_ReserveDescendantSlotFor(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) {
-		var nextID atomic.Int64
 		pool := NewWorkerPool(PoolConfig{
 			MaxActiveCPU:   2,
 			MaxLiveWorkers: 2,
 			BuildID:        "reserve-test",
 			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				id := nextID.Add(1)
-				h, _ := spawnFakePipeWorker(id, int(9000+id), fakeWorkerBehavior{buildID: "reserve-test"})
+				h, _ := spawnFakePipeWorker(fakeWorkerBehavior{buildID: "reserve-test"})
 				return h, nil
 			},
 		})

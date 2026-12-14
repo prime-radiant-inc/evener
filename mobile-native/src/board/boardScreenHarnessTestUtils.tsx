@@ -338,6 +338,8 @@ export function hub(
 	// The category each session the hub has pinned sits in, by ref.
 	const pinnedRefs = new Map<string, string>();
 	const sessionRows = () => [...shape.live.flat(), ...shape.needsYou, ...Object.values(shape.pinned).flat()];
+	const projectRows = (catalog: string | undefined, key: string) =>
+		(catalog && shape.projectPages?.[`${catalog}:${key}`]) || shape.projectPages?.[key] || [];
 	const seen: SessionSeenMark[][] = [];
 	const listeners = new Set<(event: AnyNotification) => void>();
 	const held: Array<() => void> = [];
@@ -362,8 +364,7 @@ export function hub(
 			return { projects: page, remaining: projects.length - offset - page.length };
 		}
 		if (params.resource === "project_page") {
-			const rows =
-				params.tier === "archived" ? [] : (shape.projectPages?.[`${params.projectKey}:${params.tier}`] ?? []);
+			const rows = params.tier === "archived" ? [] : projectRows(params.catalog, `${params.projectKey}:${params.tier}`);
 			const page = rows.slice(offset, offset + (params.limit ?? 50));
 			return { sessions: page, remaining: rows.length - offset - page.length };
 		}
@@ -512,7 +513,7 @@ export function hub(
 						// The cursor is the offset of the next page.
 						const read = params as ArchivedListParams;
 						archivedReads.push(read);
-						const rows = shape.projectPages?.[`${read.projectKey}:archived`] ?? [];
+						const rows = projectRows(read.catalog, `${read.projectKey}:archived`);
 						const offset = Number(read.cursor ?? 0);
 						const page = rows.slice(offset, offset + (read.limit || 50));
 						const next = offset + page.length;

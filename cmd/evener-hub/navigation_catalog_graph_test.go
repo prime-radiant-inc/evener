@@ -80,18 +80,17 @@ func TestNavigationCatalogGraphStaysValidWithASecondSource(t *testing.T) {
 // the client can never hydrate one row's Key from another group's detail.
 func TestNavigationCatalogGraphCollapsesDuplicateProjectKeys(t *testing.T) {
 	generation := "00112233445566778899aabbccddeeff"
-	duplicate := func(isArchived, isTestRun bool) []hubcore.TreeProject {
+	duplicate := func(isArchived bool) []hubcore.TreeProject {
 		return []hubcore.TreeProject{
-			{Key: "no-project", Name: "one", IsArchived: isArchived, IsTestRun: isTestRun,
+			{Key: "no-project", Name: "one", IsArchived: isArchived,
 				Current: []hubcore.TreeNode{{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Title: "one", Project: "one", Kind: "session", State: "idle"}}},
-			{Key: "no-project", Name: "two", IsArchived: isArchived, IsTestRun: isTestRun,
+			{Key: "no-project", Name: "two", IsArchived: isArchived,
 				Current: []hubcore.TreeNode{{ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", Title: "two", Project: "two", Kind: "session", State: "idle"}}},
 		}
 	}
 	catalogs := map[navigationResourceKind][]hubcore.TreeProject{
-		navigationResourceProjects:         duplicate(false, false),
-		navigationResourceArchivedProjects: duplicate(true, false),
-		navigationResourceTestRuns:         duplicate(false, true),
+		navigationResourceProjects:         duplicate(false),
+		navigationResourceArchivedProjects: duplicate(true),
 	}
 	for kind, projects := range catalogs {
 		t.Run(string(kind), func(t *testing.T) {
@@ -101,8 +100,6 @@ func TestNavigationCatalogGraphCollapsesDuplicateProjectKeys(t *testing.T) {
 				tree.Projects = projects
 			case navigationResourceArchivedProjects:
 				tree.ArchivedProjects = projects
-			case navigationResourceTestRuns:
-				tree.Projects = projects
 			}
 			projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: generation, Revision: 1, Tree: tree})
 			if err != nil {

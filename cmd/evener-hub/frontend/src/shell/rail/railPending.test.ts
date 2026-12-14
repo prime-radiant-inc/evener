@@ -23,7 +23,7 @@ function project(overrides: Partial<RailProject> = {}): RailProject {
   return { key: "p", name: "P", sessions: [], ...overrides };
 }
 function resources(overrides: Partial<RailResources> = {}): RailResources {
-  return { live: [], needsYou: [], pinSections: [], projects: [], archivedProjects: [], testRuns: [], ...overrides };
+  return { live: [], needsYou: [], pinSections: [], projects: [], archivedProjects: [], ...overrides };
 }
 const section = (id: string, rows: RailSession[] = []) => ({ id, name: id, member_count: rows.length, sessions: rows });
 

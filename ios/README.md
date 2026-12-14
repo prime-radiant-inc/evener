@@ -151,10 +151,10 @@ returns with its unsent draft.
 
 Hold a Board row and choose **Session info** to inspect it without opening its
 conversation. Close Info to return to the Board.
-Use the menu beside **Projects** to browse test runs and archived projects
-or choose host grouping on a multi-host hub. Hold a project for its favorite,
+Use the menu beside **Projects** to switch to **Archived projects** or
+group projects by host on a multi-host hub. Hold a project for its favorite,
 archive and deletion actions. Expand a project to browse its archived sessions.
-Board search finds sessions and ordinary projects by name or project directory.
+Board search finds sessions and active projects by name or project directory.
 Hold a session row to preview its notes and task progress. Manager sessions carry
 a marker on the Board. Project session lists can be ordered by recent activity.
 An exact project name or directory appears above the matching sessions.

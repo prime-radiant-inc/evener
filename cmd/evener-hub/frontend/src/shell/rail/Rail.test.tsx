@@ -27,7 +27,7 @@ import { navigationInvalidatedNotification } from "@evener/appwire-client/testin
 import { act, cleanup, fireEvent, render as renderUI, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { lazy } from "react";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import {
@@ -57,7 +57,7 @@ import { FINE_HOVER_POINTER_QUERY, MOBILE_QUERY, resetMobileViewportForTests, TA
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { archiveSessionIdentity, Rail } from "./Rail";
 import railStyles from "./Rail.module.css";
-import { EXPANSION_STORAGE_KEY, loadExpansion } from "./railExpansion";
+import { ARCHIVED_SECTION_KEY, EXPANSION_STORAGE_KEY, loadExpansion, PROJECTS_SECTION_KEY } from "./railExpansion";
 import { RailCreateActionProvider } from "./railHeaderAction";
 import * as railNodeExports from "./railNodes";
 import { projectNodes } from "./railNodes";
@@ -943,7 +943,7 @@ describe("resource-backed Rail", () => {
     installState(sectionFoldResources());
     render(<Rail />);
 
-    for (const name of ["Live", "Notes", "Projects", "Test runs", /Archived sessions/] as const) {
+    for (const name of ["Live", "Notes", "Projects", /Archived sessions/] as const) {
       const disclosure = sectionDisclosure(name);
       const chevron = disclosure.querySelector("svg");
       expect(chevron).toBeTruthy();
@@ -1127,14 +1127,14 @@ describe("resource-backed Rail", () => {
   });
 
   // The fold a project is revealed in and the catalog that carries it must
-  // come from one decision: a test run folds under "Test runs", so requesting
-  // `projects` would open the right fold over an empty catalog. The catalog
-  // and the project root are left unloaded so the reveal reaches the request
-  // path instead of finding the row already rendered.
-  test("a reveal of a test-run project opens Test runs and loads that catalog", async () => {
+  // come from one decision: a legacy test_runs summary renders in Projects,
+  // while its page still comes from the test_runs catalog. The catalog and
+  // the project root are left unloaded so the reveal reaches the request path
+  // instead of finding the row already rendered.
+  test("a reveal of a legacy test-run project opens Projects and loads its source catalog", async () => {
     const loadCatalog = vi.fn().mockResolvedValue(undefined);
     const loadProject = vi.fn().mockResolvedValue(undefined);
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ "section:test_runs": false }));
+    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
     installState([
       resource(
         { kind: "catalog", catalog: "test_runs", offset: 0, limit: 100 },
@@ -1162,7 +1162,7 @@ describe("resource-backed Rail", () => {
     navigationStore.setState({ loadCatalog, loadProject });
     render(<Rail revealTarget="local:target" />);
     await act(async () => undefined);
-    expect(sectionDisclosure("Test runs").getAttribute("aria-expanded")).toBe("true");
+    expect(navigationStore.getState().expanded.get(PROJECTS_SECTION_KEY)).toBe(true);
     expect(loadCatalog).toHaveBeenCalledWith("test_runs");
     expect(loadProject).toHaveBeenCalledWith("tr");
   });
@@ -1199,6 +1199,203 @@ describe("resource-backed Rail", () => {
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
     expect(loadCatalog).toHaveBeenCalledWith("archived_projects");
     expect(loadProject).toHaveBeenCalledWith("old");
+  });
+
+  // An older hub can return active and archived projects together in the
+  // test_runs catalog. Each row belongs to the fold its own is_archived
+  // names, and its source catalog still owns the page reads.
+  test("a mixed legacy test_runs page splits across the project folds by archive status", () => {
+    const legacy = () =>
+      resource(
+        { kind: "catalog", catalog: "test_runs", offset: 0, limit: 100 },
+        {
+          generation_id: "g1",
+          revision: 1,
+          projects: [
+            { key: "legacy-active", name: "Legacy active", session_count: 0 },
+            { key: "legacy-archived", name: "Legacy archived", session_count: 0, is_archived: true },
+          ],
+          remaining: 0,
+        },
+      );
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ [PROJECTS_SECTION_KEY]: false, [ARCHIVED_SECTION_KEY]: true }),
+    );
+    installState([legacy()]);
+    const first = render(<Rail />);
+    // The Projects fold owns the active row while the Archived fold keeps the
+    // archived one: no third fold hides either.
+    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeNull();
+    expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeTruthy();
+    first.unmount();
+
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ [PROJECTS_SECTION_KEY]: true, [ARCHIVED_SECTION_KEY]: false }),
+    );
+    installState([legacy()]);
+    render(<Rail />);
+    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeTruthy();
+    expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeNull();
+  });
+
+  test.each([
+    ["test_runs", false],
+    ["test_runs", true],
+    ["archived_projects", false],
+    ["archived_projects", true],
+  ] as const)(
+    "same-key folders in projects and %s expand and page independently, reveal: %s",
+    async (catalog, reveal) => {
+      if (reveal) onTestFinished(stubScrollIntoView());
+      resetArchivedListStoreForTests();
+      const client = new FakeClient("ready");
+      const key = "no-project";
+      const first = `local:${catalog}-0`;
+      const second = `local:${catalog}-1`;
+      const archived = catalog === "archived_projects";
+      const target = archived ? second : first;
+      const archivedReads: unknown[] = [];
+      client.on("evener/archived/list", (params) => {
+        archivedReads.push(params);
+        if (params.catalog !== "archived_projects") return { sessions: [], total: 0 };
+        return params.cursor === "cursor-1"
+          ? { sessions: [summary({ ref: second, live: false })], total: 2 }
+          : { sessions: [summary({ ref: first, live: false })], total: 2, nextCursor: "cursor-1" };
+      });
+      const manifest = emptyManifest();
+      manifest.catalogs.projects.count = 1;
+      manifest.catalogs[catalog].count = 1;
+      client.on("evener/navigation/read", (params) => {
+        const reply = (body: unknown) => wireSnapshot(params, body, '"one"', 1, "g1");
+        if (params.resource === "manifest") return reply(manifest);
+        if (params.resource === "catalog") {
+          return reply({
+            projects: [
+              {
+                key,
+                name: params.catalog,
+                is_archived: params.catalog === "archived_projects",
+                more_archived: params.catalog === "archived_projects" ? 2 : 0,
+                session_count: 2,
+                default_expanded: false,
+              },
+            ],
+          });
+        }
+        if (params.resource === "location") {
+          const response = reply({ session: summary({ ref: params.ref, live: false }) });
+          const snapshot = response.data as NavigationSnapshot;
+          const metadata = {
+            ...(snapshot.metadata as Record<string, unknown>),
+            project_key: key,
+            catalog,
+            tier: archived ? "archived" : "current",
+          };
+          return { ...response, data: { ...snapshot, metadata } };
+        }
+        if (params.projectKey === key) {
+          if (params.catalog === "archived_projects") return reply({});
+          const source = params.catalog ?? "projects";
+          const row = summary({ ref: `local:${source}-${params.offset ?? 0}`, live: false });
+          if (params.resource === "project_page") return reply({ sessions: [row], remaining: 0 });
+          const body = { current: { sessions: [row], remaining: 1 } };
+          const response = reply(body);
+          const snapshot = response.data as NavigationSnapshot;
+          return { ...response, data: { ...snapshot, metadata: projectRemaining(snapshot.metadata, body) } };
+        }
+        throw new Error(`unexpected navigation request ${JSON.stringify(params)}`);
+      });
+      connectionStore.setState({ state: "ready", serverInfo: undefined, client });
+      navigationStore.init(client, { version: 1, generationId: "g1", sequence: 1, readVersions: [3] });
+      await Promise.all([
+        navigationStore.getState().loadCatalog("projects"),
+        navigationStore.getState().loadCatalog(catalog),
+      ]);
+      const consumed = vi.fn();
+      render(<Rail revealTarget={reveal ? target : undefined} onRevealConsumed={consumed} />, client);
+      if (!reveal && archived) act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
+      const folders = () => document.querySelectorAll<HTMLElement>('[data-project-key] [data-testid="rail-chevron"]');
+      const refs = () =>
+        Array.from(document.querySelectorAll<HTMLElement>("[data-session-ref]"), (row) => row.dataset.sessionRef);
+      await waitFor(() => expect(folders()).toHaveLength(2));
+      if (reveal) {
+        await waitFor(() => expect(consumed).toHaveBeenCalledTimes(1));
+      } else {
+        fireEvent.click(folders()[1]!);
+        await waitFor(() => expect(refs()).toEqual([first]));
+        fireEvent.click(screen.getByTestId("rail-row-overflow"));
+      }
+      await waitFor(() => expect(refs()).toEqual(reveal && !archived ? [first] : [first, second]));
+      if (archived) {
+        expect(archivedReads).toEqual([
+          { catalog, projectKey: key },
+          { catalog, projectKey: key, cursor: "cursor-1" },
+        ]);
+      }
+      if (reveal) return;
+      fireEvent.click(folders()[0]!);
+      await waitFor(() => expect(refs()).toEqual(["local:projects-0", first, second]));
+      fireEvent.click(folders()[1]!);
+      expect(refs()).toEqual(["local:projects-0"]);
+    },
+  );
+
+  // A location names the catalog that holds its project, so a deep link can
+  // open the right fold before any catalog page has arrived.
+  test("a location's source catalog places a reveal before its project is listed", async () => {
+    const loadCatalog = vi.fn().mockResolvedValue(undefined);
+    const loadProject = vi.fn().mockResolvedValue(undefined);
+    installState([
+      resource(
+        { kind: "location", ref: "local:target" },
+        {
+          generation_id: "g1",
+          revision: 1,
+          ref: "local:target",
+          top_level_ref: "local:target",
+          top_level: true,
+          catalog: "archived_projects",
+          project_key: "old",
+          tier: "current",
+          session: summary({ ref: "local:target" }),
+        },
+      ),
+    ]);
+    navigationStore.setState({ loadCatalog, loadProject });
+    render(<Rail revealTarget="local:target" />);
+    await act(async () => undefined);
+    const expanded = navigationStore.getState().expanded;
+    expect(expanded.get(ARCHIVED_SECTION_KEY)).toBe(true);
+    expect(expanded.get(PROJECTS_SECTION_KEY)).toBeUndefined();
+    expect(loadCatalog).toHaveBeenCalledWith("archived_projects");
+    expect(loadProject).toHaveBeenCalledWith("old");
+  });
+
+  test.each([false, true])("Projects continues a legacy page ending in an archived project: %s", (archived) => {
+    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
+    installState([
+      resource(
+        { kind: "catalog", catalog: "test_runs", offset: 5, limit: 100 },
+        {
+          generation_id: "g1",
+          revision: 1,
+          projects: [{ key: "legacy", name: "Legacy", session_count: 0, is_archived: archived }],
+          remaining: 2,
+        },
+      ),
+    ]);
+    const loadCatalog = vi.fn().mockResolvedValue(undefined);
+    navigationStore.setState({ loadCatalog });
+    render(<Rail />);
+    // Later rows can be active even if everything loaded so far is archived.
+    expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
+    act(() => {
+      navigationStore.getState().setRowExpanded(PROJECTS_SECTION_KEY, true);
+    });
+    fireEvent.click(screen.getByTestId("rail-row-overflow"));
+    expect(loadCatalog).toHaveBeenCalledWith("test_runs", 6, 100);
   });
 
   test("leads the top row with the wordmark, then Settings, Search and Hide in order, and preserves navigation", () => {
@@ -1657,12 +1854,8 @@ describe("resource-backed Rail", () => {
       expect(loadProject).toHaveBeenCalledTimes(1);
       expect(loadProject).toHaveBeenCalledWith(projectKey);
       const model = adaptNavigationResources(navigationStore.getState());
-      const collection =
-        catalog === "projects"
-          ? model.projects
-          : catalog === "archived_projects"
-            ? model.archivedProjects
-            : model.testRuns;
+      // The legacy catalog's projects render under the archive-status lists.
+      const collection = catalog === "archived_projects" ? model.archivedProjects : model.projects;
       expect(collection.find((project) => project.key === projectKey)).toMatchObject({
         loaded: true,
         sessions: [{ title: `Loaded ${catalog}` }],
@@ -3924,10 +4117,9 @@ describe("host grouping (organize by)", () => {
     }
   });
 
-  // The reveal chain must come from the section that actually renders the row:
-  // a test-run project stays in the flat Test runs section whatever the
-  // grouping, so host-mode ids for it would expand folds that exist nowhere.
-  test("a reveal to a test-run row expands the Test runs fold, never phantom host groups (host-first)", async () => {
+  // A retired test-run catalog's rows now render in the project tier, so the
+  // reveal walks the same host group and copy an active project's row does.
+  test("a reveal to a legacy test-run row expands its host group and copy (host-first)", async () => {
     const restoreScroll = stubScrollIntoView();
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState(
@@ -3937,19 +4129,23 @@ describe("host grouping (organize by)", () => {
           {
             generation_id: "g1",
             revision: 1,
-            projects: [{ key: "t", name: "Test run", session_count: 1 }],
+            projects: [{ key: "t", name: "Test run", session_count: 1, sources: ["local", "devbox"] }],
             remaining: 0,
           },
         ),
-        projectResource("t", [summary({ ref: "local:target", title: "Target row" })]),
+        projectResource("t", [summary({ ref: "devbox:target", title: "Target row", host_id: "devbox" })]),
       ],
       remoteManifest(),
     );
     const consumed = vi.fn();
     try {
-      render(<Rail revealTarget="local:target" onRevealConsumed={consumed} />);
+      render(<Rail revealTarget="devbox:target" onRevealConsumed={consumed} />);
       await act(async () => undefined);
-      expect(within(sectionRoot("Test runs")).getByText("Target row")).toBeTruthy();
+      // Host grouping nests every project row under its host group; the
+      // legacy row took the project tier, so it gets that shape too.
+      expect(screen.getAllByTestId("rail-row-host-group").length).toBeGreaterThan(0);
+      const row = document.querySelector('[data-session-ref="devbox:target"]');
+      expect(row).toBeTruthy();
       expect(consumed).toHaveBeenCalledTimes(1);
     } finally {
       restoreScroll();
@@ -4941,33 +5137,46 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
-  test("an archived projects catalog overflow row auto-loads when it scrolls into view", async () => {
-    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
-    try {
-      const loadCatalog = vi.fn().mockResolvedValue(undefined);
-      installState([
-        resource(
-          { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
-          {
-            generation_id: "g1",
-            revision: 1,
-            projects: [{ key: "ap", name: "OldProj", session_count: 1 }],
-            remaining: 5,
-          },
-        ),
-      ]);
-      navigationStore.setState({ loadCatalog });
-      render(<Rail />);
-      fireEvent.click(sectionDisclosure(/Archived sessions/));
-      await act(async () => {
-        RailBoundaryObserver.observers.at(-1)?.emit(true);
-      });
-      await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith("archived_projects", 1, 100));
-    } finally {
-      vi.unstubAllGlobals();
-      RailBoundaryObserver.observers = [];
-    }
-  });
+  test.each([
+    ["archived_projects", true],
+    ["test_runs", true],
+    ["test_runs", false],
+  ] as const)(
+    "Archived pages %s when its continuation becomes visible (archived row loaded: %s)",
+    async (catalog, hasArchived) => {
+      vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
+      try {
+        const loadCatalog = vi.fn().mockResolvedValue(undefined);
+        const active = catalog === "test_runs" ? [{ key: "active", name: "Active", session_count: 1 }] : [];
+        const projects = hasArchived
+          ? [...active, { key: "ap", name: "OldProj", session_count: 1, is_archived: true }]
+          : active;
+        localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ [PROJECTS_SECTION_KEY]: false }));
+        installState([
+          resource(
+            { kind: "catalog", catalog, offset: 0, limit: 100 },
+            {
+              generation_id: "g1",
+              revision: 1,
+              projects,
+              remaining: 5,
+            },
+          ),
+        ]);
+        navigationStore.setState({ loadCatalog });
+        render(<Rail />);
+        act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
+        expect(screen.getAllByTestId("rail-row-overflow")).toHaveLength(1);
+        await act(async () => {
+          RailBoundaryObserver.observers.at(-1)?.emit(true);
+        });
+        await waitFor(() => expect(loadCatalog).toHaveBeenCalledWith(catalog, projects.length, 100));
+      } finally {
+        vi.unstubAllGlobals();
+        RailBoundaryObserver.observers = [];
+      }
+    },
+  );
 
   test("a live section overflow row does not auto-load when it scrolls into view", async () => {
     vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
