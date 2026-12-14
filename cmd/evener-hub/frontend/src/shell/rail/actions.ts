@@ -321,13 +321,16 @@ export async function setSessionArchived(
     // A deferred receipt predates the rebuild, so even a settled location may be old.
     if (expired || !current() || navigation.deferred) return false;
     const existing = location(navigationStore.getState());
-    if (!existing || existing.loading) await state.lookupLocation(ref, "retained");
-    if (expired || !current()) return false;
+    if (!existing || existing.loading) {
+      await state.lookupLocation(ref, "retained");
+      if (expired || !current()) return false;
+    }
     if (navigation.targets.length) return true;
-    // A broadcast can start refreshing the row before an empty receipt arrives.
+    // A broadcast can start refreshing the row on either side of an empty receipt.
     // Join only its visible owners, without refetching or waiting on unrelated locations.
-    const owners = [...state.visibleResourceKeys].filter((id) => {
-      const page = state.resources.get(id);
+    const latest = navigationStore.getState();
+    const owners = [...latest.visibleResourceKeys].filter((id) => {
+      const page = latest.resources.get(id);
       if (!page?.normalized || page.key.kind === "location" || !(page.loading || page.stale || page.error))
         return false;
       return [...page.normalized.graph.entities.values()].some(

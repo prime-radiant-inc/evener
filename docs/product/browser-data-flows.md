@@ -70,10 +70,11 @@ loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
 [Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
 pins, archives and deletions with hub replies and invalidations. A successful
-session archive reply confirms the write. Its targets can be empty because
-the broadcast arrived first. Before updating the cached archive flag, the
-browser waits for the session's location and any visible rows still refreshing
-for that session. A project archive can override a session restore. One
+session archive reply confirms the write. An empty target list does not mean
+the sidebar is current. A broadcast can arrive before the reply or while the
+browser checks the session's location. Before updating the cached archive flag,
+the browser waits for that location and any visible rows still refreshing for
+the session. A project archive can override a session restore. One
 deadline covers confirmation, even if new broadcasts restart individual
 reads. A deferred, failed or timed-out refresh releases the temporary hide
 and leaves the cache alone. The sidebar can catch up on a later invalidation
