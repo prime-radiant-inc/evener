@@ -35,6 +35,42 @@ describe("withAuthToken", () => {
     expect(withAuthToken(url)).toBe(`${url}?token=secret`);
   });
 
+  test("allows the same HTTPS origin", () => {
+    window.localStorage.setItem(STORAGE_KEY, "secret");
+    const hub = new URL("https://hub.example.test/");
+    expect(withAuthToken("https://hub.example.test/s/abc", hub)).toBe("https://hub.example.test/s/abc?token=secret");
+  });
+
+  test("refuses a mismatched HTTP(S) scheme on the hub origin", () => {
+    window.localStorage.setItem(STORAGE_KEY, "secret");
+    const httpHub = new URL("http://hub.example.test:9180/");
+    expect(withAuthToken("https://hub.example.test:9180/s/abc", httpHub)).toBe("https://hub.example.test:9180/s/abc");
+    const httpsHub = new URL("https://hub.example.test/");
+    expect(withAuthToken("http://hub.example.test/s/abc", httpsHub)).toBe("http://hub.example.test/s/abc");
+  });
+
+  test("allows only the WebSocket scheme paired with the hub's HTTP(S) scheme", () => {
+    window.localStorage.setItem(STORAGE_KEY, "secret");
+    const httpHub = new URL("http://hub.example.test:9180/");
+    expect(withAuthToken("ws://hub.example.test:9180/rpc", httpHub)).toBe(
+      "ws://hub.example.test:9180/rpc?token=secret",
+    );
+    expect(withAuthToken("wss://hub.example.test:9180/rpc", httpHub)).toBe("wss://hub.example.test:9180/rpc");
+    const httpsHub = new URL("https://hub.example.test/");
+    expect(withAuthToken("wss://hub.example.test/rpc", httpsHub)).toBe("wss://hub.example.test/rpc?token=secret");
+    expect(withAuthToken("ws://hub.example.test/rpc", httpsHub)).toBe("ws://hub.example.test/rpc");
+  });
+
+  test("refuses non-HTTP(S) schemes", () => {
+    window.localStorage.setItem(STORAGE_KEY, "secret");
+    const hub = new URL("https://hub.example.test/");
+    for (const url of ["ftp://hub.example.test/x", "file:///etc/passwd", "javascript:alert(1)"]) {
+      expect(withAuthToken(url, hub)).toBe(url);
+    }
+    const fileHub = new URL("file:///tmp/");
+    expect(withAuthToken("file:///etc/passwd", fileHub)).toBe("file:///etc/passwd");
+  });
+
   test("leaves URLs alone when no token is stored", () => {
     expect(withAuthToken("/s/abc")).toBe("/s/abc");
   });
