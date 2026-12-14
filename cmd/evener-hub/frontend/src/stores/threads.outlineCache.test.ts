@@ -314,6 +314,72 @@ async function flushUntil(check: () => boolean, label: string): Promise<void> {
   throw new Error(`timed out waiting for ${label}`);
 }
 
+/**
+ * Delivers one outline history notification the way a live hub does: the same
+ * thread identity, boot generation, epoch, and snapshot envelope every test
+ * needs, with only the rows and snapshot length varying.
+ */
+function emitHistory(
+  client: FakeClient,
+  params: {
+    length: number;
+    items: ThreadItem[];
+    turns?: Turn[];
+    bootGeneration?: string;
+    incarnation?: string;
+  },
+): void {
+  client.emitNotification({
+    method: "history/updated",
+    params: {
+      threadId: THREAD_ID,
+      ref: REF,
+      bootGeneration: params.bootGeneration ?? "1",
+      epoch: 1,
+      snapshot: { incarnation: params.incarnation ?? INCARNATION, length: params.length },
+      ...(params.turns === undefined ? {} : { turns: params.turns }),
+      items: params.items,
+    },
+  });
+}
+
+function emitOverlayUpsert(client: FakeClient, item: OverlayItem): void {
+  client.emitNotification({ method: "overlay/upserted", params: { ref: REF, threadId: THREAD_ID, item } });
+}
+
+function emitOverlayDelta(client: FakeClient, key: string, delta: string): void {
+  client.emitNotification({
+    method: "overlay/delta",
+    params: { ref: REF, threadId: THREAD_ID, key, field: "text", delta },
+  });
+}
+
+function emitOverlayReset(client: FakeClient, streamId: string): void {
+  client.emitNotification({ method: "overlay/reset", params: { ref: REF, threadId: THREAD_ID, streamId } });
+}
+
+/** Seeds a thread model with the held history a resumed outline read starts from. */
+function heldHistory(model: ThreadModel, length: number, turns: unknown[]): ThreadModel {
+  model.history = {
+    bootGeneration: "1",
+    epoch: 1,
+    incarnation: INCARNATION,
+    length,
+    appliedGeneration: 0,
+    issuedGeneration: 0,
+    deferredPages: [],
+    turns: turns as never,
+  };
+  return model;
+}
+
+/** The live outline session the last foreground read installed, or a clear failure. */
+function liveSession(): NonNullable<ReturnType<typeof outlineSessionForTests>> {
+  const session = outlineSessionForTests(REF);
+  if (session === undefined) throw new Error("missing outline session");
+  return session;
+}
+
 class RecordingPort extends MemoryTranscriptCachePort {
   readonly writes: string[] = [];
   readonly outlines: OutlineCacheWrite[] = [];
@@ -510,17 +576,10 @@ describe("cached outline open", () => {
     expect((await disk.getSessionByRef(HUB, REF)).session?.meta.snapshotLength).toBe(40);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      client.emitNotification({
-        method: "history/updated",
-        params: {
-          ref: REF,
-          threadId: THREAD_ID,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 41 },
-          turns: [{ ...turnFixture("turn_1", []), version: 41, status: "inProgress" }],
-          items: rows.slice(1, 2),
-        },
+      emitHistory(client, {
+        length: 41,
+        turns: [{ ...turnFixture("turn_1", []), version: 41, status: "inProgress" }],
+        items: rows.slice(1, 2),
       });
       expect(threadsStore.getState().threads.get(REF)?.history?.length).toBe(41);
       client.emitStateChange("reconnecting");
@@ -582,17 +641,7 @@ describe("cached outline open", () => {
     await cut.promise;
     expect(threadsStore.getState().threads.get(REF)?.status.type).toBe("");
     const newer = itemFixture({ id: "newer", turnId: "turn_0", position: { entry: 9, item: 0 }, text: `text-${REF}` });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 53 },
-        items: [newer],
-      },
-    });
+    emitHistory(fake, { length: 53, items: [newer] });
     await Promise.all([preview, ready]);
     expect(lookups).toHaveBeenCalledTimes(1);
     expect(fake.calls.filter((call) => call.method === "thread/read").map((call) => call.params)).toMatchObject([
@@ -1066,14 +1115,7 @@ describe("cached outline open", () => {
       type: "systemMessage",
       text: "live notice",
     });
-    fake.emitNotification({
-      method: "overlay/upserted",
-      params: {
-        ref: REF,
-        threadId: THREAD_ID,
-        item: { key: "notice:3", kind: "notice", turnId: "turn_0", item: noticeItem },
-      },
-    });
+    emitOverlayUpsert(fake, { key: "notice:3", kind: "notice", turnId: "turn_0", item: noticeItem });
     await flushUntil(
       () => threadsStore.getState().threads.get(REF)?.overlay?.["notice:3"] !== undefined,
       "overlay applied",
@@ -1306,6 +1348,21 @@ describe("outline read commits", () => {
     });
   }
 
+  /** Commits a delta read whose rows arrive only as flat `changes.items`. */
+  async function commitDelta(
+    items: ThreadItem[],
+    length: number,
+    model: ReturnType<typeof testThread> = testThread(REF),
+  ): Promise<void> {
+    await commitResponse(
+      responseFixture({
+        response: { deltaOnly: true, changes: { turns: [], items } },
+        snapshot: { incarnation: INCARNATION, length },
+      }),
+      model as never,
+    );
+  }
+
   it("confirms an empty delta with no rewrite", async () => {
     const before = port.writes.length;
     const model = testThread(REF);
@@ -1355,16 +1412,7 @@ describe("outline read commits", () => {
       markItemTextOmitted({ id: "row", turnId: "turn_1", type: "agentMessage", text: "" }),
     );
     const model = testThread(REF) as unknown as ThreadModel;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_1", items: [identity] }] as never,
-    };
+    heldHistory(model, 41, [{ id: "turn_1", items: [identity] }]);
     const writesBefore = port.writes.length;
     const result = await commitOutlineRead({
       client: featureClient(),
@@ -1401,27 +1449,10 @@ describe("outline read commits", () => {
       transcriptKey: "key_flat",
     };
     const model = testThread(REF) as unknown as ThreadModel;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_1", items: [item] }] as never,
-    };
-    await commitResponse(
-      responseFixture({
-        response: {
-          deltaOnly: true,
-          changes: {
-            turns: [],
-            items: [itemFixture({ id: "item_flat", turnId: "turn_1", position: { entry: 2, item: 0 } })],
-          },
-        },
-        snapshot: { incarnation: INCARNATION, length: 41 },
-      }),
+    heldHistory(model, 41, [{ id: "turn_1", items: [item] }]);
+    await commitDelta(
+      [itemFixture({ id: "item_flat", turnId: "turn_1", position: { entry: 2, item: 0 } })],
+      41,
       model as never,
     );
     expect(port.writes.at(-1)).toBe("delta");
@@ -1429,53 +1460,17 @@ describe("outline read commits", () => {
 
   it("persists the navigation archive flag, keeps a stored decision, and clears it on an explicit unarchive", async () => {
     setOutlineArchivedReader((ref) => (ref === REF ? true : undefined));
-    await commitResponse(
-      responseFixture({
-        response: {
-          deltaOnly: true,
-          changes: {
-            turns: [],
-            items: [itemFixture({ id: "item_archived", turnId: "turn_1", position: { entry: 2, item: 0 } })],
-          },
-        },
-        snapshot: { incarnation: INCARNATION, length: 41 },
-      }),
-      testThread(REF) as never,
-    );
+    await commitDelta([itemFixture({ id: "item_archived", turnId: "turn_1", position: { entry: 2, item: 0 } })], 41);
     expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(true);
 
     // A later write whose navigation answer omits the flag keeps the stored decision.
     setOutlineArchivedReader(() => undefined);
-    await commitResponse(
-      responseFixture({
-        response: {
-          deltaOnly: true,
-          changes: {
-            turns: [],
-            items: [itemFixture({ id: "item_archived_2", turnId: "turn_1", position: { entry: 3, item: 0 } })],
-          },
-        },
-        snapshot: { incarnation: INCARNATION, length: 42 },
-      }),
-      testThread(REF) as never,
-    );
+    await commitDelta([itemFixture({ id: "item_archived_2", turnId: "turn_1", position: { entry: 3, item: 0 } })], 42);
     expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(true);
 
     // An explicit unarchive from another client clears the stored decision.
     setOutlineArchivedReader(() => false);
-    await commitResponse(
-      responseFixture({
-        response: {
-          deltaOnly: true,
-          changes: {
-            turns: [],
-            items: [itemFixture({ id: "item_archived_3", turnId: "turn_1", position: { entry: 4, item: 0 } })],
-          },
-        },
-        snapshot: { incarnation: INCARNATION, length: 43 },
-      }),
-      testThread(REF) as never,
-    );
+    await commitDelta([itemFixture({ id: "item_archived_3", turnId: "turn_1", position: { entry: 4, item: 0 } })], 43);
     expect((await port.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(false);
   });
 
@@ -1509,20 +1504,10 @@ describe("outline read commits", () => {
       ...wireItemToModel(itemFixture({ id: "item_cached", turnId: "turn_0", text: "cached hello" })),
       transcriptKey: "key_cached",
     };
-    const model = testThread(REF) as unknown as ThreadModel;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [
-        { id: "turn_0", items: [cached] },
-        { id: "turn_1", items: [item] },
-      ] as never,
-    };
+    const model = heldHistory(testThread(REF) as unknown as ThreadModel, 41, [
+      { id: "turn_0", items: [cached] },
+      { id: "turn_1", items: [item] },
+    ]);
     const response = responseFixture({
       response: {
         deltaOnly: true,
@@ -1566,20 +1551,10 @@ describe("outline read commits", () => {
       ...wireItemToModel(itemFixture({ id: "item_new", turnId: "turn_1", position: { entry: 2, item: 0 } })),
       transcriptKey: "key_new",
     };
-    const model = testThread(REF) as unknown as ThreadModel;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [
-        { id: "turn_0", items: [cached] },
-        { id: "turn_1", items: [changed] },
-      ] as never,
-    };
+    const model = heldHistory(testThread(REF) as unknown as ThreadModel, 41, [
+      { id: "turn_0", items: [cached] },
+      { id: "turn_1", items: [changed] },
+    ]);
     await commitResponse(
       responseFixture({
         response: {
@@ -1608,8 +1583,7 @@ describe("outline read commits", () => {
   });
 
   it("replaces held history while keeping resident bodies addressable", async () => {
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
     const body = wireItemToModel(itemFixture({ id: "item_body", turnId: "turn_0", text: "resident body" }));
     session?.hydrator.remember([{ ...body, transcriptKey: "key_cached", position: { entry: 1, item: 0 }, version: 1 }]);
     const replacementItem = itemFixture({ id: "item_replaced", turnId: "turn_9", position: { entry: 9, item: 0 } });
@@ -1698,8 +1672,7 @@ describe("outline live history", () => {
     });
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
+    const session = liveSession();
     const { hydrator } = session;
     if (oldest) expect(hydrator.bodyFor(oldest)).toBeUndefined();
     const residents = retained.map((item) => hydrator.bodyFor(item));
@@ -1708,17 +1681,7 @@ describe("outline live history", () => {
 
     const deliver = async (item: ThreadItem, length: number) => {
       const before = hydrator.revision;
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: THREAD_ID,
-          ref: REF,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length },
-          items: [item],
-        },
-      });
+      emitHistory(fake, { length, items: [item] });
       await flushUntil(() => threadsStore.getState().threads.get(REF)?.history?.length === length, "history applied");
       return hydrator.revision - before;
     };
@@ -1779,8 +1742,7 @@ describe("outline live history", () => {
       await threadsStore.getState().ensureThread(REF);
       expect(readParams?.itemsView).toBe("outline");
       await settleOutlineWritesForTests();
-      const session = outlineSessionForTests(REF);
-      expect(session).toBeDefined();
+      const session = liveSession();
       const bigText = "spilled body ".repeat(2000);
       const liveItem = itemFixture({
         id: "item_live",
@@ -1792,17 +1754,7 @@ describe("outline live history", () => {
         transcriptKey: "key_live",
         version: 1,
       });
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: THREAD_ID,
-          ref: REF,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 41 },
-          items: [liveItem],
-        },
-      });
+      emitHistory(fake, { length: 41, items: [liveItem] });
       await flushUntil(
         () =>
           threadsStore
@@ -1811,7 +1763,6 @@ describe("outline live history", () => {
             ?.history?.turns.some((turn) => turn.items.some((item) => item.id === "item_live")) === true,
         "live row applied",
       );
-      if (session === undefined) throw new Error("missing outline session");
       await flushLiveWrite(session);
       await settleOutlineWritesForTests();
       const liveModel = threadsStore.getState().threads.get(REF);
@@ -1845,32 +1796,21 @@ describe("outline live history", () => {
     const fake = connectSingleTurnOutlineClient();
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
+    const session = liveSession();
     const writesBefore = port.writes.length;
     const fencesBefore = port.readFences.length;
-    fake.emitNotification({
-      method: "overlay/upserted",
-      params: {
-        ref: REF,
-        threadId: THREAD_ID,
-        item: {
-          key: "stream:1:agentMessage",
-          kind: "stream",
-          turnId: "turn_0",
-          streamId: "1",
-          item: itemFixture({ id: "stream_1", turnId: "turn_0", text: "Hello" }),
-        },
-      },
+    emitOverlayUpsert(fake, {
+      key: "stream:1:agentMessage",
+      kind: "stream",
+      turnId: "turn_0",
+      streamId: "1",
+      item: itemFixture({ id: "stream_1", turnId: "turn_0", text: "Hello" }),
     });
     await flushUntil(
       () => threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"] !== undefined,
       "stream overlay applied",
     );
-    fake.emitNotification({
-      method: "overlay/delta",
-      params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: " world" },
-    });
+    emitOverlayDelta(fake, "stream:1:agentMessage", " world");
     await flushUntil(
       () => threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello world",
       "stream delta applied",
@@ -1891,8 +1831,7 @@ describe("outline live history", () => {
     const fake = connectSingleTurnOutlineClient();
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
+    const session = liveSession();
     const fullText = "recorded reply ".repeat(2000);
     const liveItem = itemFixture({
       id: "item_replay",
@@ -1902,17 +1841,7 @@ describe("outline live history", () => {
       transcriptKey: "key_replay",
       version: 1,
     });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [liveItem],
-      },
-    });
+    emitHistory(fake, { length: 41, items: [liveItem] });
     await flushUntil(
       () =>
         threadsStore
@@ -1978,20 +1907,9 @@ describe("outline live history", () => {
     }
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
+    const session = liveSession();
     if (source !== "short read") {
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: THREAD_ID,
-          ref: REF,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 41 },
-          items: [toolItem],
-        },
-      });
+      emitHistory(fake, { length: 41, items: [toolItem] });
     }
     await flushUntil(
       () =>
@@ -2044,8 +1962,7 @@ describe("outline live history", () => {
       );
     });
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
     let repairs = 0;
     setOutlineRepairRequester(() => {
       repairs += 1;
@@ -2150,25 +2067,14 @@ describe("outline live history", () => {
 
     await threadsStore.getState().ensureThread(REF);
     expect(readHeldLengths).toEqual([40]);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
     // Batch 1 arrives live at length 41, stays visible in memory, and aborts its durable write.
     serverLog.push({ length: 41, item: itemAborted });
     abortPort.abortNext = true;
     abortPort.holdNextOpen();
     holdRepair = true;
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [itemAborted],
-      },
-    });
+    emitHistory(fake, { length: 41, items: [itemAborted] });
     const abortedOutcome = await flushLiveWrite(session as never);
     expect(abortedOutcome).toBe("skipped");
     try {
@@ -2195,17 +2101,7 @@ describe("outline live history", () => {
         snapshotLength: 42,
       };
     }
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 42 },
-        items: [itemLater],
-      },
-    });
+    emitHistory(fake, { length: 42, items: [itemLater] });
     await flushLiveWrite(session as never);
     const midStored = await abortPort.getSessionByRef(HUB, REF);
     expect(midStored.session?.meta.snapshotLength).toBe(40);
@@ -2227,17 +2123,7 @@ describe("outline live history", () => {
 
     // Live writes resume normally once repair commits.
     serverLog.push({ length: 43, item: itemResumed });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 43 },
-        items: [itemResumed],
-      },
-    });
+    emitHistory(fake, { length: 43, items: [itemResumed] });
     await flushLiveWrite(session as never);
     const afterResume = await abortPort.getSessionByRef(HUB, REF);
     expect(afterResume.session?.meta.snapshotLength).toBe(43);
@@ -2287,20 +2173,9 @@ describe("outline live history", () => {
 
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "2",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [itemAfterBoot],
-      },
-    });
+    emitHistory(fake, { length: 41, items: [itemAfterBoot], bootGeneration: "2" });
     expect(await flushLiveWrite(session as never)).toBe("applied");
     const stored = await bootPort.getSessionByRef(HUB, REF);
     expect(stored.session?.meta.bootGeneration).toBe("2");
@@ -2356,17 +2231,7 @@ describe("outline live history", () => {
     await settleOutlineWritesForTests();
     expect(readHeldLengths).toEqual([40, 40]);
 
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 42 },
-        items: [itemLive],
-      },
-    });
+    emitHistory(fake, { length: 42, items: [itemLive] });
     expect(await flushLiveWrite(outlineSessionForTests(REF) as never)).toBe("applied");
     const stored = await abortPort.getSessionByRef(HUB, REF);
     expect(stored.session?.meta.snapshotLength).toBe(42);
@@ -2422,22 +2287,11 @@ describe("outline live history", () => {
 
     await threadsStore.getState().watchThread(REF, { includeTurns: true });
     expect(readHeldLengths).toEqual([40]);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
     serverLog.push({ length: 41, item: itemAborted });
     abortPort.abortNext = true;
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [itemAborted],
-      },
-    });
+    emitHistory(fake, { length: 41, items: [itemAborted] });
     expect(await flushLiveWrite(session as never)).toBe("skipped");
     expect(
       (threadsStore.getState().watchedThreads.get(REF)?.turns ?? []).flatMap((turn) =>
@@ -2453,17 +2307,7 @@ describe("outline live history", () => {
     expect(readHeldLengths).toEqual([40, 40]);
 
     serverLog.push({ length: 42, item: itemResumed });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 42 },
-        items: [itemResumed],
-      },
-    });
+    emitHistory(fake, { length: 42, items: [itemResumed] });
     await flushLiveWrite(session as never);
     const stored = await abortPort.getSessionByRef(HUB, REF);
     expect(stored.session?.meta.snapshotLength).toBe(42);
@@ -2543,40 +2387,19 @@ describe("outline live history", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
     // Start a live write at length 41 and hold it inside putOutline.
     serverLog.push({ length: 41, item: itemFirst });
     gatedPort.holdNextDelta();
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [itemFirst],
-      },
-    });
+    emitHistory(fake, { length: 41, items: [itemFirst] });
     const firstFlush = flushLiveWrite(session as never);
     await flushUntil(() => gatedPort.gateReached, "first live delta write to enter putOutline");
 
     // Queue a second live flush at length 42 ahead of the refresh while length 41
     // is still blocked in putOutline.
     serverLog.push({ length: 42, item: itemWaiting });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 42 },
-        items: [itemWaiting],
-      },
-    });
+    emitHistory(fake, { length: 42, items: [itemWaiting] });
     const waitingFlush = flushLiveWrite(session as never);
 
     // While length 41 is still in flight and length 42 is waiting in the queue,
@@ -2592,17 +2415,7 @@ describe("outline live history", () => {
     // flush is still waiting; the waiting flush must not scoop up item_later/44
     // ahead of the refresh's cache write.
     serverLog.push({ length: 44, item: itemLater });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 44 },
-        items: [itemLater],
-      },
-    });
+    emitHistory(fake, { length: 44, items: [itemLater] });
     const laterFlush = flushLiveWrite(session as never);
 
     gatedPort.releaseDelta();
@@ -2710,17 +2523,7 @@ describe("outline live history", () => {
 
     // Hold an old-incarnation live write in flight.
     gatedPort.holdNextDelta();
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [itemOldLive],
-      },
-    });
+    emitHistory(fake, { length: 41, items: [itemOldLive] });
     const oldFlush = flushLiveWrite(oldSession as never);
     await flushUntil(() => gatedPort.gateReached, "old incarnation write to enter putOutline");
 
@@ -2730,17 +2533,7 @@ describe("outline live history", () => {
 
     // An intervening live frame for INC_REBUILT arrives before the queued replace runs.
     rebuiltLog.push({ length: 11, item: itemIntervening });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INC_REBUILT, length: 11 },
-        items: [itemIntervening],
-      },
-    });
+    emitHistory(fake, { length: 11, incarnation: INC_REBUILT, items: [itemIntervening] });
     const interveningSession = outlineSessionForTests(REF);
     const interveningFlush = flushLiveWrite(interveningSession as never);
 
@@ -2750,17 +2543,7 @@ describe("outline live history", () => {
 
     // A later live frame advances INC_REBUILT to 12; reopening must still contain item_intervening.
     rebuiltLog.push({ length: 12, item: itemPostReplace });
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INC_REBUILT, length: 12 },
-        items: [itemPostReplace],
-      },
-    });
+    emitHistory(fake, { length: 12, incarnation: INC_REBUILT, items: [itemPostReplace] });
     await flushLiveWrite(outlineSessionForTests(REF) as never);
     await settleOutlineWritesForTests();
 
@@ -2792,8 +2575,7 @@ describe("outline live history", () => {
       );
     });
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
     const item = wireItemToModel(
       itemFixture({ id: "item_suppressed", turnId: "turn_1", position: { entry: 2, item: 0 }, text: "kept body" }),
     );
@@ -2924,20 +2706,10 @@ describe("outline older pages and ask_user", () => {
       client.on("thread/read", () => responseFixture());
     });
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    liveSession();
     const model = testThread(REF) as unknown as ThreadModel;
     model.askPending = true;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 40,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_0", items: [outlineItem] } as never],
-    };
+    heldHistory(model, 40, [{ id: "turn_0", items: [outlineItem] }]);
     hydrateOmittedAskUser(REF, model);
     await flushUntil(() => requested.length > 0, "ask_user body request");
     expect(requested[0]).toEqual({ entry: 1, item: 0 });
@@ -3022,16 +2794,7 @@ describe("outline normalization", () => {
     const withKey: ItemModel = { ...liveItem, transcriptKey: "key_norm", version: 1 };
     const model = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
     model.turns = [{ id: "turn_1", items: [withKey] } as never];
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_1", items: [withKey] } as never],
-    };
+    heldHistory(model, 41, [{ id: "turn_1", items: [withKey] }]);
     const normalized = captureOutlineHistory(REF, model, undefined, false);
     const item = normalized.history?.turns[0]?.items[0];
     expect(item?.bodyOmitted).toBe(true);
@@ -3057,16 +2820,7 @@ describe("outline normalization", () => {
     }));
     const model = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
     model.turns = [{ id: "turn_0", items }] as never;
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 201,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_0", items }] as never,
-    };
+    heldHistory(model, 201, [{ id: "turn_0", items }]);
     captureOutlineHistory(REF, model);
     const oldest = items[0];
     if (oldest === undefined) throw new Error("missing oldest item");
@@ -3096,16 +2850,7 @@ describe("outline normalization", () => {
     );
     const model = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
     model.turns = [{ id: "turn_1", items: [skeleton] } as never];
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_1", items: [skeleton] } as never],
-    };
+    heldHistory(model, 41, [{ id: "turn_1", items: [skeleton] }]);
     captureOutlineHistory(REF, model, undefined, false);
     expect(session?.hydrator.bodyFor({ transcriptKey: "key_skel", version: 1 })).toBeUndefined();
   });
@@ -3160,24 +2905,17 @@ describe("outline review regressions", () => {
       );
       await lease.ready;
 
-      client.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: THREAD_ID,
-          ref: REF,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 41 },
-          items: [
-            itemFixture({
-              id: "item_live",
-              turnId: "turn_1",
-              position: { entry: 2, item: 0 },
-              transcriptKey: "key_live",
-              text: "live update",
-            }),
-          ],
-        },
+      emitHistory(client, {
+        length: 41,
+        items: [
+          itemFixture({
+            id: "item_live",
+            turnId: "turn_1",
+            position: { entry: 2, item: 0 },
+            transcriptKey: "key_live",
+            text: "live update",
+          }),
+        ],
       });
       const historyItem = threadsStore
         .getState()
@@ -3663,30 +3401,22 @@ describe("outline review regressions", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
     // Start prefetching older-1 (stamped at length 40), then commit a live write at length 41 before it stores.
     const prefetchPromise = prefetchOlderOutlineChunk(REF, "older-1");
     await olderOneStarted;
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [
-          itemFixture({
-            id: "item_live",
-            turnId: "turn_2",
-            position: { entry: 21, item: 0 },
-            transcriptKey: "key_live",
-            text: "live output",
-          }),
-        ],
-      },
+    emitHistory(fake, {
+      length: 41,
+      items: [
+        itemFixture({
+          id: "item_live",
+          turnId: "turn_2",
+          position: { entry: 21, item: 0 },
+          transcriptKey: "key_live",
+          text: "live output",
+        }),
+      ],
     });
     await flushLiveWrite(session as never);
     releaseOlderOne?.();
@@ -3776,28 +3506,20 @@ describe("outline review regressions", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
     // Advance durable watermark to 41 so prefetching older-1 at 40 stays in memory only.
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [
-          itemFixture({
-            id: "item_live",
-            turnId: "turn_2",
-            position: { entry: 21, item: 0 },
-            transcriptKey: "key_live",
-            text: "live output",
-          }),
-        ],
-      },
+    emitHistory(fake, {
+      length: 41,
+      items: [
+        itemFixture({
+          id: "item_live",
+          turnId: "turn_2",
+          position: { entry: 21, item: 0 },
+          transcriptKey: "key_live",
+          text: "live output",
+        }),
+      ],
     });
     await flushLiveWrite(session as never);
     expect(await prefetchOlderOutlineChunk(REF, "older-1")).toBe("source-authority");
@@ -3881,28 +3603,20 @@ describe("outline review regressions", () => {
     });
 
     await threadsStore.getState().ensureThread(REF);
-    const session = outlineSessionForTests(REF);
-    expect(session).toBeDefined();
+    const session = liveSession();
 
     // Live update advances durable cache to 41 so the length-40 prefetch is retained in memory only.
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: THREAD_ID,
-        ref: REF,
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: INCARNATION, length: 41 },
-        items: [
-          itemFixture({
-            id: "item_live",
-            turnId: "turn_2",
-            position: { entry: 21, item: 0 },
-            transcriptKey: "key_live",
-            text: "live output",
-          }),
-        ],
-      },
+    emitHistory(fake, {
+      length: 41,
+      items: [
+        itemFixture({
+          id: "item_live",
+          turnId: "turn_2",
+          position: { entry: 21, item: 0 },
+          transcriptKey: "key_live",
+          text: "live output",
+        }),
+      ],
     });
     await flushLiveWrite(session as never);
     expect(await prefetchOlderOutlineChunk(REF, "older-1")).toBe("source-authority");
@@ -3996,16 +3710,7 @@ describe("outline review regressions", () => {
     };
     const model = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
     model.overlay = { [runningOverlay.key]: runningOverlay };
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 41,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_1", status: "inProgress", items: [recordedCall] } as never],
-    };
+    heldHistory(model, 41, [{ id: "turn_1", status: "inProgress", items: [recordedCall] }]);
     model.turns = [
       {
         id: "turn_1",
@@ -4192,8 +3897,7 @@ describe("outline review regressions", () => {
     });
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
+    const session = liveSession();
 
     const bigText = "burst payload ".repeat(2000);
     const burstItems: ItemModel[] = Array.from({ length: 70 }, (_, idx) => ({
@@ -4212,16 +3916,7 @@ describe("outline review regressions", () => {
     }));
     const model = { ...testThread(REF), ref: REF, threadId: THREAD_ID } as unknown as ThreadModel;
     model.turns = [{ id: "turn_1", items: burstItems } as never];
-    model.history = {
-      bootGeneration: "1",
-      epoch: 1,
-      incarnation: INCARNATION,
-      length: 120,
-      appliedGeneration: 0,
-      issuedGeneration: 0,
-      deferredPages: [],
-      turns: [{ id: "turn_1", items: burstItems } as never],
-    };
+    heldHistory(model, 120, [{ id: "turn_1", items: burstItems }]);
 
     captureOutlineHistory(REF, model, undefined, true);
 
@@ -4261,8 +3956,7 @@ describe("outline review regressions", () => {
     });
     await threadsStore.getState().ensureThread(REF);
     await settleOutlineWritesForTests();
-    const session = outlineSessionForTests(REF);
-    if (session === undefined) throw new Error("missing outline session");
+    const session = liveSession();
 
     const previousTurns = ["turn_0", "turn_1", "turn_2"].map(
       (turnId, index) =>
@@ -4641,24 +4335,17 @@ describe("outline review regressions", () => {
       expect(outlineSessionForTests(REF)?.paused).toBe(false);
 
       // Subsequent live updates persist into the rebuilt outline cache.
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: THREAD_ID,
-          ref: REF,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: INCARNATION, length: 41 },
-          items: [
-            itemFixture({
-              id: "item_after_clear",
-              turnId: "turn_1",
-              position: { entry: 2, item: 0 },
-              transcriptKey: "key_after_clear",
-              text: "after clear update",
-            }),
-          ],
-        },
+      emitHistory(fake, {
+        length: 41,
+        items: [
+          itemFixture({
+            id: "item_after_clear",
+            turnId: "turn_1",
+            position: { entry: 2, item: 0 },
+            transcriptKey: "key_after_clear",
+            text: "after clear update",
+          }),
+        ],
       });
       await new Promise((resolve) => setTimeout(resolve, 300));
       await settleOutlineWritesForTests();
@@ -4790,30 +4477,9 @@ describe("outline review regressions", () => {
       putThreadModel(REF, pruneBackgroundHistoryBodies(backgroundModel));
 
       // Seed both a live streaming overlay and a notice before foreground open.
-      fake.emitNotification({
-        method: "overlay/upserted",
-        params: {
-          ref: REF,
-          threadId: THREAD_ID,
-          item: noticeBg,
-        },
-      });
-      fake.emitNotification({
-        method: "overlay/upserted",
-        params: {
-          ref: REF,
-          threadId: THREAD_ID,
-          item: streamHello,
-        },
-      });
-      fake.emitNotification({
-        method: "overlay/upserted",
-        params: {
-          ref: REF,
-          threadId: THREAD_ID,
-          item: streamReset,
-        },
-      });
+      emitOverlayUpsert(fake, noticeBg);
+      emitOverlayUpsert(fake, streamHello);
+      emitOverlayUpsert(fake, streamReset);
       await flushUntil(
         () =>
           threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello" &&
@@ -4845,22 +4511,9 @@ describe("outline review regressions", () => {
       holdNextRead = true;
       const opening = threadsStore.getState().ensureThread(REF);
       await flushUntil(() => lookupStarted, "pruned cache lookup started");
-      fake.emitNotification({
-        method: "overlay/delta",
-        params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: " world" },
-      });
-      fake.emitNotification({
-        method: "overlay/reset",
-        params: { ref: REF, threadId: THREAD_ID, streamId: "reset" },
-      });
-      fake.emitNotification({
-        method: "overlay/upserted",
-        params: {
-          ref: REF,
-          threadId: THREAD_ID,
-          item: streamRetry,
-        },
-      });
+      emitOverlayDelta(fake, "stream:1:agentMessage", " world");
+      emitOverlayReset(fake, "reset");
+      emitOverlayUpsert(fake, streamRetry);
       // The read's cut answers after these frames, so the response carries the
       // streamed text and the retry slot the frames produced, and no reset slot.
       overlayAtCut = [{ ...streamHello, item: { ...streamHello.item, text: "Hello world" } }, noticeBg, streamRetry];
@@ -4876,10 +4529,7 @@ describe("outline review regressions", () => {
       expect(restored?.overlay?.["stream:retry:agentMessage"]?.item.text).toBe("retry reply");
       expect(restored?.overlay?.["stream:1:agentMessage"]?.item.text).toBe("Hello world");
       expect(restored?.overlay?.["notice:bg"]?.item.id).toBe("notice:bg");
-      fake.emitNotification({
-        method: "overlay/delta",
-        params: { ref: REF, threadId: THREAD_ID, key: "stream:1:agentMessage", field: "text", delta: "!" },
-      });
+      emitOverlayDelta(fake, "stream:1:agentMessage", "!");
       await flushUntil(
         () =>
           threadsStore.getState().threads.get(REF)?.overlay?.["stream:1:agentMessage"]?.item.text === "Hello world!",

@@ -110,6 +110,67 @@ function indexedDBHarness(options: CacheTestOptions = {}): CacheHarness {
   };
 }
 
+function makePort(
+  indexedDB: IDBFactory,
+  databaseName: string,
+  options: CacheTestOptions = {},
+): IndexedDBTranscriptCachePort {
+  return new IndexedDBTranscriptCachePort({
+    indexedDB,
+    keyRange: IDBKeyRange,
+    databaseName,
+    now: () => NOW,
+    ...options,
+  });
+}
+
+/** Writes one item body with the fence a fresh write at `ref` must carry. */
+async function putBody(
+  cache: CachePortWithSessionLookup,
+  cacheKey: string,
+  row: CachedItemBody,
+  ref: string = REF,
+): ReturnType<CachePortWithSessionLookup["putBodies"]> {
+  return cache.putBodies(HUB, cacheKey, [row], await cache.readFence(HUB, [ref]), [ref]);
+}
+
+/** Writes one item body under a fence the caller already read. */
+function putBodyWith(
+  cache: CachePortWithSessionLookup,
+  cacheKey: string,
+  row: CachedItemBody,
+  fence: CacheFence,
+  ref: string = REF,
+): ReturnType<CachePortWithSessionLookup["putBodies"]> {
+  return cache.putBodies(HUB, cacheKey, [row], fence, [ref]);
+}
+
+/** Writes a second session's outline, keyed by its own ref and incarnation. */
+async function putOtherSession(
+  cache: CachePortWithSessionLookup,
+  cacheKey: string,
+  sessionId: string,
+  ref: string,
+  incarnation: string,
+  accessedAt?: number,
+): ReturnType<CachePortWithSessionLookup["putOutline"]> {
+  return cache.putOutline(
+    outlineWrite({
+      cacheKey,
+      fence: await cache.readFence(HUB, [ref]),
+      sourceAuthority: authority({ incarnation }),
+      meta: sessionMeta(incarnation, {
+        cacheKey,
+        sessionId,
+        requestedRefs: [ref],
+        resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId, incarnation },
+        ...(accessedAt === undefined ? {} : { savedAt: accessedAt, accessedAt }),
+      }),
+      items: [outlineItem(1)],
+    }),
+  );
+}
+
 const CACHE_CASES = [
   ["memory", memoryHarness],
   ["indexeddb", indexedDBHarness],
@@ -336,23 +397,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     expect(await cache.putOutline(outlineWrite({ fence: afterDelete, items: [outlineItem(1)] }))).toBe("applied");
     const otherRef = "ref-2";
     const otherKey = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-    expect(
-      await cache.putOutline({
-        hubScope: HUB,
-        cacheKey: otherKey,
-        mode: "replace",
-        fence: await cache.readFence(HUB, [otherRef]),
-        sourceAuthority: authority({ incarnation: "inc-2" }),
-        meta: sessionMeta("inc-2", {
-          cacheKey: otherKey,
-          sessionId: "session-2",
-          requestedRefs: [otherRef],
-          resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
-        }),
-        items: [outlineItem(1)],
-        turns: [],
-      }),
-    ).toBe("applied");
+    expect(await putOtherSession(cache, otherKey, "session-2", otherRef, "inc-2")).toBe("applied");
     expect((await cache.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session).toBeDefined();
     await cache.deleteSessionsByRefs(HUB, [REF]);
     expect((await cache.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session).toBeUndefined();
@@ -421,13 +466,13 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
         }),
       ),
     ).toBe("applied");
-    expect(await cache.putBodies(HUB, supersededKey, [body("transcript-1", 1, 10)], fence, [REF])).toBe("applied");
+    expect(await putBodyWith(cache, supersededKey, body("transcript-1", 1, 10), fence, REF)).toBe("applied");
     expect(
       await cache.putOutline(outlineWrite({ items: [outlineItem(1), outlineItem(2)], turns: [turn("turn-1")] })),
     ).toBe("applied");
     expect((await cache.getSession(HUB, supersededKey)).session).toBeUndefined();
     expect((await cache.getBodies(HUB, supersededKey, ["transcript-1"])).size).toBe(0);
-    expect(await cache.putBodies(HUB, key, [body("transcript-2", 1, 10)], fence, [REF])).toBe("applied");
+    expect(await putBodyWith(cache, key, body("transcript-2", 1, 10), fence, REF)).toBe("applied");
     expect(await cache.putOutline(outlineWrite({ items: [outlineItem(5)], turns: [turn("turn-5")] }))).toBe("applied");
     const session = (await cache.getSession(HUB, key)).session;
     expect(session === undefined ? [] : entries(session.items)).toEqual([5]);
@@ -591,7 +636,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     const cache = port();
     const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
     const fence = await cache.readFence(HUB, [REF]);
-    expect(await cache.putBodies(HUB, key, [body("transcript-1", 1, 100)], fence, [REF])).toBe("session-missing");
+    expect(await putBodyWith(cache, key, body("transcript-1", 1, 100), fence, REF)).toBe("session-missing");
     expect(
       await cache.putOutline(
         outlineWrite({
@@ -604,9 +649,9 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       ),
     ).toBe("applied");
     expect((await cache.getBodies(HUB, key, ["transcript-1"])).size).toBe(0);
-    expect(await cache.putBodies(HUB, key, [body("transcript-1", 1, 100)], fence, [REF])).toBe("applied");
+    expect(await putBodyWith(cache, key, body("transcript-1", 1, 100), fence, REF)).toBe("applied");
     const fresh = await cache.readFence(HUB, [REF]);
-    expect(await cache.putBodies(HUB, key, [body("transcript-2", 2, 100)], fresh, [REF])).toBe("applied");
+    expect(await putBodyWith(cache, key, body("transcript-2", 2, 100), fresh, REF)).toBe("applied");
     expect((await cache.getBodies(HUB, key, ["transcript-2"])).get("transcript-2")?.version).toBe(2);
     expect(
       await cache.putBodies(HUB, key, [body("transcript-2", 2, 100), body("transcript-2", 3, 100, "newer")], fresh, [
@@ -615,14 +660,14 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     ).toBe("applied");
     expect((await cache.getBodies(HUB, key, ["transcript-2"])).get("transcript-2")?.version).toBe(3);
     expect((await cache.getBodies(HUB, key, ["transcript-2"])).get("transcript-2")?.item.text).toBe("newer");
-    expect(await cache.putBodies(HUB, key, [body("transcript-2", 3, 100, "ignored")], fresh, [REF])).toBe("applied");
+    expect(await putBodyWith(cache, key, body("transcript-2", 3, 100, "ignored"), fresh, REF)).toBe("applied");
     expect((await cache.getBodies(HUB, key, ["transcript-2"])).get("transcript-2")?.item.text).toBe("newer");
     const replacement = writeFor("inc-2", {
       sourceAuthority: authority({ incarnation: "inc-2", epoch: 2 }),
       items: [outlineItem(1)],
     });
     expect(await cache.putOutline(replacement)).toBe("applied");
-    expect(await cache.putBodies(HUB, key, [body("transcript-2", 4, 100)], fresh, [REF])).toBe("session-missing");
+    expect(await putBodyWith(cache, key, body("transcript-2", 4, 100), fresh, REF)).toBe("session-missing");
   });
 
   // The memory port keeps the legacy strict budget and TTL policy. The web
@@ -639,25 +684,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       ).toBe("applied");
       now = NOW + 5_000;
       const secondKey = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-      expect(
-        await expiring.putOutline({
-          hubScope: HUB,
-          cacheKey: secondKey,
-          mode: "replace",
-          fence: await expiring.readFence(HUB, ["ref-2"]),
-          sourceAuthority: authority({ incarnation: "inc-2" }),
-          meta: sessionMeta("inc-2", {
-            cacheKey: secondKey,
-            sessionId: "session-2",
-            requestedRefs: ["ref-2"],
-            resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
-            savedAt: now,
-            accessedAt: now,
-          }),
-          items: [outlineItem(1)],
-          turns: [],
-        }),
-      ).toBe("applied");
+      expect(await putOtherSession(expiring, secondKey, "session-2", "ref-2", "inc-2", now)).toBe("applied");
       expect(
         (await expiring.getSession(HUB, transcriptCacheKey(HUB, HOST, SESSION, INCARNATION))).session,
       ).toBeUndefined();
@@ -667,41 +694,20 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       const bodies = port({ maxBytes: budget });
       const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
       const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
-      const otherWrite = (key: string, ref: string) => ({
-        hubScope: HUB,
-        cacheKey: key,
-        mode: "replace" as const,
-        fence: { clearEpoch: 0, refGenerations: { [ref]: 0 } },
-        sourceAuthority: authority({ incarnation: "inc-2" }),
-        meta: sessionMeta("inc-2", {
-          cacheKey: key,
-          sessionId: "session-2",
-          requestedRefs: [ref],
-          resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
-        }),
-        items: [outlineItem(1)],
-        turns: [],
-      });
       expect(await bodies.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-      expect(
-        await bodies.putBodies(HUB, keyA, [body("a-1", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF]),
-      ).toBe("applied");
-      expect(await bodies.putOutline(otherWrite(keyB, "ref-2"))).toBe("applied");
+      expect(await putBody(bodies, keyA, body("a-1", 1, 50_000), REF)).toBe("applied");
+      expect(await putOtherSession(bodies, keyB, "session-2", "ref-2", "inc-2")).toBe("applied");
       expect(
         await bodies.putBodies(HUB, keyB, [body("b-1", 1, 50_000)], await bodies.readFence(HUB, ["ref-2"]), ["ref-2"]),
       ).toBe("applied");
       expect((await bodies.getBodies(HUB, keyA, ["a-1"])).size).toBe(0);
       expect((await bodies.getBodies(HUB, keyB, ["b-1"])).has("b-1")).toBe(true);
       expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
-      expect(
-        await bodies.putBodies(HUB, keyA, [body("a-2", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF]),
-      ).toBe("applied");
+      expect(await putBody(bodies, keyA, body("a-2", 1, 50_000), REF)).toBe("applied");
       expect((await bodies.getBodies(HUB, keyA, ["a-1"])).size).toBe(0);
       expect((await bodies.getBodies(HUB, keyA, ["a-2"])).has("a-2")).toBe(true);
       expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
-      expect(
-        await bodies.putBodies(HUB, keyA, [body("a-3", 1, 50_000)], await bodies.readFence(HUB, [REF]), [REF]),
-      ).toBe("applied");
+      expect(await putBody(bodies, keyA, body("a-3", 1, 50_000), REF)).toBe("applied");
       expect((await bodies.getBodies(HUB, keyA, ["a-2"])).size).toBe(0);
       expect((await bodies.getBodies(HUB, keyA, ["a-3"])).has("a-3")).toBe(true);
       expect((await bodies.getSession(HUB, keyA)).session).toBeDefined();
@@ -710,15 +716,13 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       const tinyKeyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
       const tinyKeyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
       expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-      expect(await tiny.putOutline(otherWrite(tinyKeyB, "ref-2"))).toBe("applied");
+      expect(await putOtherSession(tiny, tinyKeyB, "session-2", "ref-2", "inc-2")).toBe("applied");
       expect((await tiny.getSession(HUB, tinyKeyA)).session).toBeUndefined();
       expect((await tiny.getSession(HUB, tinyKeyB)).session).toBeDefined();
       expect(await tiny.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
       const tinySession = (await tiny.getSession(HUB, tinyKeyA)).session;
       expect(tinySession === undefined ? 0 : tinySession.meta.outlineBytes).toBeGreaterThan(200);
-      expect(await tiny.putBodies(HUB, tinyKeyA, [body("a-1", 1, 10)], await tiny.readFence(HUB, [REF]), [REF])).toBe(
-        "skipped",
-      );
+      expect(await putBody(tiny, tinyKeyA, body("a-1", 1, 10), REF)).toBe("skipped");
       expect((await tiny.getBodies(HUB, tinyKeyA, ["a-1"])).size).toBe(0);
     });
 
@@ -728,9 +732,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
       const outline = (await cache.getSession(HUB, key)).session;
       expect(outline === undefined ? 0 : outline.meta.outlineBytes).toBeGreaterThan(50);
-      expect(await cache.putBodies(HUB, key, [body("a-1", 1, 10)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-        "skipped",
-      );
+      expect(await putBody(cache, key, body("a-1", 1, 10), REF)).toBe("skipped");
       expect((await cache.getBodies(HUB, key, ["a-1"])).size).toBe(0);
     });
 
@@ -740,30 +742,12 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       const keyA = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
       const keyB = transcriptCacheKey(HUB, HOST, "session-2", "inc-2");
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
-      expect(
-        await cache.putOutline({
-          hubScope: HUB,
-          cacheKey: keyB,
-          mode: "replace",
-          fence: await cache.readFence(HUB, ["ref-2"]),
-          sourceAuthority: authority({ incarnation: "inc-2" }),
-          meta: sessionMeta("inc-2", {
-            cacheKey: keyB,
-            sessionId: "session-2",
-            requestedRefs: ["ref-2"],
-            resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-2", incarnation: "inc-2" },
-          }),
-          items: [outlineItem(1)],
-          turns: [],
-        }),
-      ).toBe("applied");
+      expect(await putOtherSession(cache, keyB, "session-2", "ref-2", "inc-2")).toBe("applied");
       const outlineBytesA = (await cache.getSession(HUB, keyA)).session?.meta.outlineBytes ?? 0;
       // This body fits only once the other session's outline is gone.
       const size = maxBytes - outlineBytesA;
       expect(size).toBeGreaterThan(0);
-      expect(await cache.putBodies(HUB, keyA, [body("a-1", 1, size)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-        "applied",
-      );
+      expect(await putBody(cache, keyA, body("a-1", 1, size), REF)).toBe("applied");
       expect((await cache.getSession(HUB, keyB)).session).toBeUndefined();
       expect((await cache.getBodies(HUB, keyA, ["a-1"])).has("a-1")).toBe(true);
     });
@@ -774,21 +758,17 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
       const outlineBytes = (await cache.getSession(HUB, key)).session?.meta.outlineBytes ?? 0;
-      expect(await cache.putBodies(HUB, key, [body("a-1", 1, 50)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-        "applied",
-      );
+      expect(await putBody(cache, key, body("a-1", 1, 50), REF)).toBe("applied");
       const grown = maxBytes - outlineBytes + 10;
       expect(grown).toBeGreaterThan(50);
       expect(grown).toBeLessThanOrEqual(maxBytes);
-      expect(await cache.putBodies(HUB, key, [body("a-1", 2, grown)], await cache.readFence(HUB, [REF]), [REF])).toBe(
-        "skipped",
-      );
+      expect(await putBody(cache, key, body("a-1", 2, grown), REF)).toBe("skipped");
       const stored = (await cache.getBodies(HUB, key, ["a-1"])).get("a-1");
       expect(stored?.version).toBe(1);
       expect(stored?.encodedBytes).toBe(50);
     });
 
-    it("expires archived sessions past the TTL while keeping unarchived sessions", async () => {
+    it("expires archived sessions past the TTL while keeping and counting unarchived sessions", async () => {
       let now = NOW;
       const cache = port({ ttlMs: 1_000, now: () => now });
       const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
@@ -807,21 +787,7 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       expect((await cache.getSession(HUB, archivedKey)).session).toBeUndefined();
       expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
       expect((await cache.getSession(HUB, freshKey)).session).toBeDefined();
-    });
-
-    it("counts an unarchived session past the TTL but not an archived one", async () => {
-      let now = NOW;
-      const cache = port({ ttlMs: 1_000, now: () => now });
-      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
-      const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
-      expect(
-        await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
-      ).toBe("applied");
-      expect(
-        await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
-      ).toBe("applied");
-      now = NOW + 5_000;
-      expect(await cache.count(HUB)).toBe(1);
+      expect(await cache.count(HUB)).toBe(2);
     });
   }
 
@@ -932,12 +898,7 @@ describe("IndexedDBTranscriptCachePort", () => {
       request.addEventListener("error", () => reject(request.error), { once: true });
     });
     await seed;
-    const cache = new IndexedDBTranscriptCachePort({
-      indexedDB,
-      keyRange: IDBKeyRange,
-      databaseName: name,
-      now: () => NOW,
-    });
+    const cache = makePort(indexedDB, name);
     try {
       expect(await cache.readFence(HUB, [REF])).toEqual({ clearEpoch: 0, refGenerations: { [REF]: 0 } });
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
@@ -1000,12 +961,7 @@ describe("IndexedDBTranscriptCachePort", () => {
       request.addEventListener("error", () => reject(request.error), { once: true });
     });
     await seed;
-    const cache = new IndexedDBTranscriptCachePort({
-      indexedDB,
-      keyRange: IDBKeyRange,
-      databaseName: name,
-      now: () => NOW,
-    });
+    const cache = makePort(indexedDB, name);
     try {
       expect(await cache.readFence(HUB, [REF])).toEqual({ clearEpoch: 7, refGenerations: { [REF]: 3 } });
       expect(await cache.count(HUB)).toBe(0);
@@ -1059,13 +1015,7 @@ describe("IndexedDBTranscriptCachePort", () => {
   it("a read deadline spares a sibling write and keeps their connection reusable", async () => {
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-deadline-${crypto.randomUUID()}`;
-    const cache = new IndexedDBTranscriptCachePort({
-      indexedDB,
-      keyRange: IDBKeyRange,
-      databaseName: name,
-      lookupDeadlineMs: 25,
-      now: () => NOW,
-    });
+    const cache = makePort(indexedDB, name, { lookupDeadlineMs: 25 });
     const open = vi.spyOn(indexedDB, "open");
     const hold = holdNextTransaction(["cacheState", "refGenerations"], "readonly");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1115,14 +1065,7 @@ describe("IndexedDBTranscriptCachePort", () => {
   it("round-trips paged outline rows across a reopen and keeps them without a write-time sweep", async () => {
     const indexedDB = new IDBFactory();
     const name = `transcript-cache-reopen-${crypto.randomUUID()}`;
-    const open = (options: CacheTestOptions = {}) =>
-      new IndexedDBTranscriptCachePort({
-        indexedDB,
-        keyRange: IDBKeyRange,
-        databaseName: name,
-        now: () => NOW,
-        ...options,
-      });
+    const open = (options: CacheTestOptions = {}) => makePort(indexedDB, name, options);
     const first = open();
     try {
       expect(
@@ -1165,23 +1108,7 @@ describe("IndexedDBTranscriptCachePort", () => {
     try {
       expect(await third.count(HUB)).toBe(1);
       const otherKey = transcriptCacheKey(HUB, HOST, "session-other", "inc-2");
-      expect(
-        await third.putOutline({
-          hubScope: HUB,
-          cacheKey: otherKey,
-          mode: "replace",
-          fence: await third.readFence(HUB, ["ref-other"]),
-          sourceAuthority: authority({ incarnation: "inc-2" }),
-          meta: sessionMeta("inc-2", {
-            cacheKey: otherKey,
-            sessionId: "session-other",
-            requestedRefs: ["ref-other"],
-            resolvedIdentity: { hubScope: HUB, hostId: HOST, sessionId: "session-other", incarnation: "inc-2" },
-          }),
-          items: [outlineItem(1)],
-          turns: [],
-        }),
-      ).toBe("applied");
+      expect(await putOtherSession(third, otherKey, "session-other", "ref-other", "inc-2")).toBe("applied");
     } finally {
       third.close();
     }
@@ -1467,9 +1394,7 @@ describe("IndexedDBTranscriptCachePort", () => {
             otherSessionWrite(key, ref, `live-${index}`, "inc", false, [outlineItem(1)], NOW + index),
           ),
         ).toBe("applied");
-        expect(
-          await cache.putBodies(HUB, key, [body(`body-${index}`, 1, 1)], await cache.readFence(HUB, [ref]), [ref]),
-        ).toBe("applied");
+        expect(await putBody(cache, key, body(`body-${index}`, 1, 1), ref)).toBe("applied");
       }
       now = 2 * 60 * 60 * 1000;
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
@@ -1514,9 +1439,7 @@ describe("IndexedDBTranscriptCachePort", () => {
             otherSessionWrite(key, ref, `detailed-${index}`, "inc", false, [outlineItem(1)], NOW + index),
           ),
         ).toBe("applied");
-        expect(
-          await cache.putBodies(HUB, key, [body(`body-${index}`, 1, 1)], await cache.readFence(HUB, [ref]), [ref]),
-        ).toBe("applied");
+        expect(await putBody(cache, key, body(`body-${index}`, 1, 1), ref)).toBe("applied");
       }
       now = 2 * 60 * 60 * 1000;
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
@@ -1559,9 +1482,7 @@ describe("IndexedDBTranscriptCachePort", () => {
             otherSessionWrite(key, ref, `detailed-${index}`, "inc", false, [outlineItem(1)], NOW + index),
           ),
         ).toBe("applied");
-        expect(
-          await cache.putBodies(HUB, key, [body(`body-${index}`, 1, 5_000)], await cache.readFence(HUB, [ref]), [ref]),
-        ).toBe("applied");
+        expect(await putBody(cache, key, body(`body-${index}`, 1, 5_000), ref)).toBe("applied");
       }
       now = NOW + 100;
       expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
@@ -1671,8 +1592,8 @@ describe("IndexedDBTranscriptCachePort", () => {
         });
         putSpy = abortBodyWritesWithQuota();
         const fence = await cache.readFence(HUB, [REF]);
-        expect(await cache.putBodies(HUB, activeKey, [body("active-fail-1", 1, 100)], fence, [REF])).toBe("skipped");
-        expect(await cache.putBodies(HUB, activeKey, [body("active-fail-2", 1, 100)], fence, [REF])).toBe("skipped");
+        expect(await putBodyWith(cache, activeKey, body("active-fail-1", 1, 100), fence, REF)).toBe("skipped");
+        expect(await putBodyWith(cache, activeKey, body("active-fail-2", 1, 100), fence, REF)).toBe("skipped");
         const chat = outlineItem(2);
         const preview = { ...chat, item: { ...chat.item, text: "", bodyOmitted: true } };
         expect(await cache.putOutline(outlineWrite({ items: [preview] }))).toBe("applied");
@@ -1693,7 +1614,7 @@ describe("IndexedDBTranscriptCachePort", () => {
         putSpy.mockRestore();
         putSpy = undefined;
         now += 1_000;
-        expect(await cache.putBodies(HUB, activeKey, [body("active-backoff", 1, 60)], fence, [REF])).toBe("skipped");
+        expect(await putBodyWith(cache, activeKey, body("active-backoff", 1, 60), fence, REF)).toBe("skipped");
         await vi.advanceTimersByTimeAsync(100);
         await cleanupCommitted;
         const passesAfterRejection = cleanupPasses;
@@ -1708,9 +1629,7 @@ describe("IndexedDBTranscriptCachePort", () => {
         expect(await cache.count(HUB)).toBe(2);
 
         now += 61_000;
-        expect(
-          await cache.putBodies(HUB, activeKey, [body("active-1", 1, 60)], await cache.readFence(HUB, [REF]), [REF]),
-        ).toBe("applied");
+        expect(await putBody(cache, activeKey, body("active-1", 1, 60), REF)).toBe("applied");
         expect((await cache.getBodies(HUB, activeKey, ["active-1"])).has("active-1")).toBe(true);
       } finally {
         putSpy?.mockRestore();
@@ -1807,7 +1726,7 @@ describe("IndexedDBTranscriptCachePort", () => {
       const cleanupHoldReady = new Promise<ReturnType<typeof holdIndexedDBEvent>>((resolve) => {
         armHold = resolve;
       });
-      expect(await cache.putBodies(HUB, activeKey, [body("tool-q", 1, 100)], fence, [REF])).toBe("skipped");
+      expect(await putBodyWith(cache, activeKey, body("tool-q", 1, 100), fence, REF)).toBe("skipped");
       abortBodies = false;
       const cleanupHold = await cleanupHoldReady;
       await cleanupHold.reached;
