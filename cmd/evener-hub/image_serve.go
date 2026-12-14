@@ -59,7 +59,7 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	transcriptPath := schema.SessionTranscriptPath(entry.StateDir, entry.Row().ID)
-	data, mediaType, ok, err := findImageInTranscript(transcriptPath, sha)
+	data, _, ok, err := findImageInTranscript(transcriptPath, sha)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
