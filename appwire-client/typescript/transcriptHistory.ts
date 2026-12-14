@@ -339,7 +339,7 @@ export function wireFragment(
 // Slots stay stable through inserts. Only a middle insert needs a separate
 // order, so an ordered read can append directly to the turn's items.
 interface TurnItemMerge {
-  slots: Map<string, number>;
+  slots?: Map<string, number>;
   order?: number[];
   writable?: TurnModel;
 }
@@ -372,17 +372,22 @@ export function mergeHistory(
     if (!held && heldOnly) continue;
     const turn = held ?? { id: incoming.turnId, status: "inProgress", items: [] };
     let edit = itemMerges.get(turn.id);
+    // A single update can stop at the first match. Index only on a second lookup.
     if (!edit) {
+      edit = {};
+      itemMerges.set(turn.id, edit);
+    } else if (!edit.slots) {
       const slots = new Map<string, number>();
       turn.items.forEach((item, index) => {
         const key = itemIdentity(item);
         if (!slots.has(key)) slots.set(key, index);
       });
-      edit = { slots };
-      itemMerges.set(turn.id, edit);
+      edit.slots = slots;
     }
     const identity = itemIdentity(incoming);
-    const index = edit.slots.get(identity) ?? -1;
+    const index = edit.slots
+      ? (edit.slots.get(identity) ?? -1)
+      : turn.items.findIndex((item) => itemIdentity(item) === identity);
     const heldItem = turn.items[index];
     // One decision, not two. The same function the entry-cache merge uses
     // resolves version precedence, an identity upgrade and the same-version
@@ -409,6 +414,10 @@ export function mergeHistory(
     if (index === -1) {
       const slot = items.length;
       const at = itemsBefore(items, incoming.position, edit.order);
+      if (!edit.slots) {
+        items.splice(at, 0, incoming);
+        continue;
+      }
       if (at !== slot) edit.order ??= [...items.keys()];
       edit.order?.splice(at, 0, slot);
       edit.slots.set(identity, slot);

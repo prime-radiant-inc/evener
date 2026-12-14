@@ -602,6 +602,11 @@ test("bounds identity reads on hydration and replay", () => {
   expect(replay).toBe(held);
   expect.soft(freshReads).toBeLessThanOrEqual(4 * n);
   expect.soft(reads).toBeLessThanOrEqual(4 * n);
+
+  reads = 0;
+  const firstOnly = mergeHistory(held, { turns: [], items: fragment.items.slice(0, 1) });
+  expect(firstOnly).toBe(held);
+  expect(reads).toBeLessThanOrEqual(2);
 });
 
 test("updates the first matching row in each turn without reordering it across inserts", () => {
@@ -635,6 +640,11 @@ test("updates the first matching row in each turn without reordering it across i
   expect(merged[1]?.items[0]?.version).toBe(2);
   expect(merged[1]?.items[3]?.position?.entry).toBe(12);
   expect(merged[1]?.items[4]).toBe(duplicate);
+  const early = row("early", 2);
+  const updated = { ...early, version: 2 };
+  const tie = row("tie", 2);
+  const inserted = mergeHistory(held, { turns: [], items: [early, tie, updated] });
+  expect(inserted[0]?.items).toEqual([updated, tie, first, duplicate]);
   expect(held[0]?.items).toEqual([first, duplicate]);
 });
 

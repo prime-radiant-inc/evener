@@ -157,8 +157,9 @@ for the background queue.
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
    The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
-   indexes items by identity once per affected turn. It keeps display order
-   separate from identity and discards the lookup when the merge ends.
+   stops at the first matching item for a single update. A second lookup in
+   the same turn builds an identity index for the rest of the merge. Display
+   order stays separate from identity.
    A resync or gap can request another read. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
