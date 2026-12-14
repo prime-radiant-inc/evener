@@ -186,7 +186,8 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 	}
 	p.catalogs[navigationResourceProjects] = append([]hubcore.TreeProject(nil), buckets.active...)
 	p.catalogs[navigationResourceArchivedProjects] = append([]hubcore.TreeProject(nil), buckets.archived...)
-	p.catalogs[navigationResourceTestRuns] = append([]hubcore.TreeProject(nil), buckets.testRuns...)
+	// test_runs stays present and empty for older clients until the next protocol break.
+	p.catalogs[navigationResourceTestRuns] = []hubcore.TreeProject{}
 	// A same-key project of a later catalog is shadowed: its sessions are
 	// still located under the key, but a read of the key does not return them.
 	for _, kind := range navigationCatalogOrder() {
@@ -320,7 +321,7 @@ func cloneNavigationLiveEntries(in []hubcore.LiveEntry) []hubcore.LiveEntry {
 // that is worse than the visible error it replaces.
 //
 // Each Key is therefore merged within its own bucket, in the tree's own
-// deterministic order (active, then archived, then test runs): the first group
+// deterministic order (active, then archived): the first group
 // keeps the row's identity and position, and every later group with that Key is
 // folded into it, carrying every session from every group. Merging is per
 // bucket, never across them, because each catalog page is validated on its own:
@@ -345,18 +346,11 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
-	testRuns, err := navigationMergeProjectGroupsContext(ctx, buckets.testRuns)
-	if err != nil {
-		return navigationProjectBucket{}, err
-	}
-	// The test-runs bucket concatenates the active and archived test-run
-	// projects, each ordered on its own, so a merge can leave the bucket out of
-	// order. Re-sort each bucket by name - hubcore's own project order - so a
-	// merged row's position agrees with the sidebar's list.
+	// Re-sort each bucket by name - hubcore's own project order - so a merged
+	// row's position agrees with the sidebar's list.
 	navigationSortProjectsByName(active)
 	navigationSortProjectsByName(archived)
-	navigationSortProjectsByName(testRuns)
-	return navigationProjectBucket{active: active, archived: archived, testRuns: testRuns}, nil
+	return navigationProjectBucket{active: active, archived: archived}, nil
 }
 
 // navigationSortProjectsByName orders projects by name, matching hubcore's
@@ -415,14 +409,9 @@ func navigationMergeProjectGroupsContext(ctx context.Context, projects []hubcore
 // presents first.Key - into first, and returns the single row they collapse to.
 //
 // The first group owns the row's rendered identity - Name, WorkingDir, Key, and
-// the IsArchived / IsTestRun flags - so a merged row keeps one stable label and
-// address. IsTestRun is uniform inside a bucket because navigationProjectBuckets
-// routes every test-run project to its own bucket. IsArchived is uniform in the
-// active and archived buckets but NOT in the test-runs bucket, which takes both
-// archived and unarchived test runs: a merged test-run row keeps the first
-// group's IsArchived, the same first-group-owns-identity rule that fixes Name
-// and Key. Everything else is combined the way the projection's consumers read
-// the struct:
+// the IsArchived flag - so a merged row keeps one stable label and address.
+// Everything else is combined the way the projection's consumers read the
+// struct:
 //
 //   - Current / Recent / Archived are the union of every group's rows, ordered
 //     the way hubcore orders its own tiers (newest created first: CreatedAt
@@ -504,7 +493,6 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 		Recent:       recent,
 		Archived:     archived,
 		IsArchived:   first.IsArchived,
-		IsTestRun:    first.IsTestRun,
 		LastActivity: lastActivity,
 		RollupState:  rollupState,
 		RollupLive:   rollupLive,

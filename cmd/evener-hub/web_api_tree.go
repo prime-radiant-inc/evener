@@ -239,18 +239,14 @@ func projectFavoriteForSources(favorites map[string]bool, project hubcore.TreePr
 type navigationProjectBucket struct {
 	active   []hubcore.TreeProject
 	archived []hubcore.TreeProject
-	testRuns []hubcore.TreeProject
 }
 
 func navigationProjectBuckets(tree hubcore.Tree) navigationProjectBucket {
 	buckets := navigationProjectBucket{}
 	for _, p := range append(append([]hubcore.TreeProject(nil), tree.Projects...), tree.ArchivedProjects...) {
-		switch {
-		case p.IsTestRun:
-			buckets.testRuns = append(buckets.testRuns, p)
-		case p.IsArchived:
+		if p.IsArchived {
 			buckets.archived = append(buckets.archived, p)
-		default:
+		} else {
 			buckets.active = append(buckets.active, p)
 		}
 	}
@@ -258,10 +254,9 @@ func navigationProjectBuckets(tree hubcore.Tree) navigationProjectBucket {
 }
 
 func (b navigationProjectBucket) all() []hubcore.TreeProject {
-	projects := make([]hubcore.TreeProject, 0, len(b.active)+len(b.archived)+len(b.testRuns))
+	projects := make([]hubcore.TreeProject, 0, len(b.active)+len(b.archived))
 	projects = append(projects, b.active...)
 	projects = append(projects, b.archived...)
-	projects = append(projects, b.testRuns...)
 	return projects
 }
 

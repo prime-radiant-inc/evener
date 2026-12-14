@@ -50,7 +50,7 @@ func navigationCancellationInputs() navigationBuildInputs {
 			Projects: []hubcore.TreeProject{
 				{Key: "project-a", Name: "a", Current: []hubcore.TreeNode{row("session-project-a")}},
 				{Key: "project-a", Name: "a-two", Current: []hubcore.TreeNode{row("session-project-b")}},
-				{Key: "project-run", Name: "run", IsTestRun: true, Current: []hubcore.TreeNode{row("session-run-a")}},
+				{Key: "project-run", Name: "run", Current: []hubcore.TreeNode{row("session-run-a")}},
 			},
 			ArchivedProjects: []hubcore.TreeProject{
 				{Key: "project-z", Name: "z", IsArchived: true, Current: []hubcore.TreeNode{row("session-archived-a")}},

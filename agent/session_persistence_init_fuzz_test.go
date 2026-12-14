@@ -49,7 +49,6 @@ func FuzzPersistentSessionInitRestoreProgram(f *testing.F) {
 		program := decodePIFProgram(data)
 		root := t.TempDir()
 		t.Setenv(envvars.XDGConfigHome.Name, filepath.Join(root, "xdg"))
-		t.Setenv(envvars.EVENERSessionOrigin.Name, "test")
 
 		stateDir, workspace, pluginDir, promptFile, appendFile := pifMaterializeFixture(t, root)
 		newClock := agenttest.NewFakeClock()
@@ -311,8 +310,8 @@ func pifAssertRestoredSession(
 	if got := s.State(); got != SessionIdle {
 		t.Fatalf("restored empty-history state = %q, want %q", got, SessionIdle)
 	}
-	if got := s.Meta().Origin; got != "test" {
-		t.Fatalf("restored origin = %q, want persisted test origin", got)
+	if got := s.Meta().Origin; got != meta.Origin {
+		t.Fatalf("restored origin = %q, want the persisted %q", got, meta.Origin)
 	}
 	pifAssertPromptAndTools(t, s, program, workspace, promptFile, appendFile)
 	// Resume hooks are always deferred until an accepted user turn. The broader
@@ -395,8 +394,8 @@ func pifAssertPersistedMeta(
 	if meta.ID != id {
 		t.Fatalf("persisted ID = %q, want %q", meta.ID, id)
 	}
-	if meta.Origin != "test" {
-		t.Fatalf("persisted origin = %q, want test", meta.Origin)
+	if meta.Origin != "" {
+		t.Fatalf("fresh persisted origin = %q, want empty", meta.Origin)
 	}
 	if meta.EnvInfo.WorkingDir != workspace {
 		t.Fatalf("persisted working dir = %q, want %q", meta.EnvInfo.WorkingDir, workspace)
