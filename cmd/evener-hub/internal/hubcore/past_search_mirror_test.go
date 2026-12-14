@@ -253,6 +253,137 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	}
 }
 
+func TestFTSRefreshOneReusesCommittedDeltaDuringOverlap(t *testing.T) {
+	for _, order := range []string{"serial", "overlap", "failed", "skipped"} {
+		t.Run(order, func(t *testing.T) {
+			root := t.TempDir()
+			project := hubtest.ProjectDir(t, root, "overlap")
+			first, second, untouched := hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)
+			header := strings.Repeat("header ", 40)
+			for _, id := range []string{first, second, untouched} {
+				writeMeta(t, project, schema.SessionMeta{ID: id, OriginalPrompt: header + "старый"})
+			}
+			idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+			if _, err := idx.Rebuild(); err != nil {
+				t.Fatal(err)
+			}
+			decodes := countRebuildDecodes(t)
+			writeMeta(t, project, schema.SessionMeta{ID: first, OriginalPrompt: header + "первый"})
+			writeMeta(t, project, schema.SessionMeta{ID: second, OriginalPrompt: header + "второй"})
+			if order == "serial" {
+				idx.RefreshOne(first)
+			} else {
+				// The first writer holds ftsMu. Let the second install its row
+				// before SQLite commits, then inspect the intermediate mirror.
+				writing, installed, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				open := idx.openDB
+				idx.openDB = func(driver, dsn string) (*sql.DB, error) {
+					idx.openDB = open
+					close(writing)
+					<-installed
+					if order == "failed" {
+						dsn = project // SQLite cannot open a directory as a database.
+					}
+					return open(driver, dsn)
+				}
+				go func() {
+					defer close(done)
+					idx.RefreshOne(first)
+				}()
+				select {
+				case <-writing:
+				case <-done:
+					t.Fatal("first refresh did not attempt a write")
+				}
+				before := pastBeforePublishFTS
+				defer func() { pastBeforePublishFTS = before }()
+				pastBeforePublishFTS = func() {
+					pastBeforePublishFTS = before
+					close(installed)
+					<-done
+					want := header + "первый"
+					if order == "failed" {
+						want = header + "старый"
+					}
+					if got := ftsStoredPrompt(t, idx.dbPath, first); got != want {
+						t.Fatalf("intermediate prompt = %q, want %q", got, want)
+					}
+					if _, ok := idx.searchFTS("старый"); ok {
+						t.Fatal("search accepted a superseded mirror")
+					}
+					if order == "skipped" {
+						// Supersede the second publisher without supplying its prompt.
+						idx.RefreshOne(first)
+					}
+				}
+			}
+			idx.RefreshOne(second)
+			for term, id := range map[string]string{"первый": first, "второй": second, "старый": untouched} {
+				if hits, ok := idx.searchFTS(term); !ok || len(hits) != 1 || !containsEntryID(hits, id) {
+					t.Errorf("search %q: available=%v hits=%d, want only %s", term, ok, len(hits), id)
+				}
+			}
+			// Only the skipped publisher's prompt is missing. A failed commit
+			// instead needs both prompts absent from the last refresh.
+			want := map[string]int64{"skipped": 1, "failed": 2}[order]
+			if n := decodes.Load(); n != want {
+				t.Errorf("two refreshes of three sessions reloaded %d metadata files, want %d", n, want)
+			}
+		})
+	}
+}
+
+func TestFTSDoesNotJoinOldMatchesToARenamedRow(t *testing.T) {
+	for _, path := range []string{"search", "admission", "candidates"} {
+		t.Run(path, func(t *testing.T) {
+			idx, id := searchContractIndex(t, hubtest.SessionID(t), "")
+			meta := schema.SessionMeta{ID: id, Name: "старый", Revision: 2, UpdatedAt: time.Unix(1_700_000_100, 0)}
+			idx.UpdateMeta(id, meta)
+			old := meta.Name
+			// Pin the query to its original WAL snapshot, then commit a rename
+			// on the normal writer before the caller assembles the matches.
+			open := idx.openDB
+			idx.openDB = func(driver, dsn string) (*sql.DB, error) {
+				idx.openDB = open
+				db, err := open(driver, dsn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db.SetMaxOpenConns(1)
+				if _, err := db.ExecContext(t.Context(), `BEGIN`); err != nil {
+					t.Fatal(err)
+				}
+				var found string
+				if err := db.QueryRowContext(t.Context(), `SELECT id FROM past_sessions_fts WHERE past_sessions_fts MATCH ?`, old).Scan(&found); err != nil || found != id {
+					t.Fatalf("original match = %q, err = %v", found, err)
+				}
+				meta.Name = "новый"
+				meta.Revision++
+				idx.UpdateMeta(id, meta)
+				return db, nil
+			}
+			var hits int
+			switch path {
+			case "search":
+				hits = len(idx.Search(old, 1, 0))
+			case "admission":
+				hits = len(idx.SearchAdmitted(old, 1, nil))
+			case "candidates":
+				hits = len(idx.MatchIDs([]string{id}, old))
+			}
+			if hits != 0 {
+				t.Errorf("old name matched %d renamed rows", hits)
+			}
+			if err := idx.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if results, ok := idx.searchFTS(meta.Name); meta.Name == old || !ok || !containsEntryID(results, id) {
+				t.Fatal("rename did not immediately publish the new name")
+			}
+		})
+	}
+}
+
 // A repair rebuild with no mirrored row to reuse must recover the full prompt
 // from the session's meta and keep the mirror complete.
 func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {

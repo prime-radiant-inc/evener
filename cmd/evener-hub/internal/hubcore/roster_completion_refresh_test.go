@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 	refreshes := 0
 	roster.SetOnStatusChange(func(sessionID string) {
 		refreshes++
-		past.RefreshOne(sessionID)
+		past.RefreshStatus(sessionID)
 	})
 	publications := 0
 	roster.SetOnChange(func() {
@@ -92,6 +93,48 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 	}
 	if publications != 2 {
 		t.Fatal("a name change must also invalidate live rows absent from the index")
+	}
+}
+
+func TestRosterOwnershipDoesNotWaitForSessionSearch(t *testing.T) {
+	past, id := searchContractIndex(t, "02wMz5Txv2enqVTitaig6F", "indexed prompt")
+	dir := t.TempDir()
+	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
+	probe := &statusProber{sessionID: id, status: appwire.ThreadStatusActive}
+	roster := NewRoster(dir, probe)
+	roster.SetOnStatusChange(past.RefreshStatus)
+	roster.Refresh()
+
+	// Pause the SQLite writer independently of roster publication.
+	opening, release := make(chan struct{}), make(chan struct{})
+	open := past.openDB
+	past.openDB = func(driver, dsn string) (*sql.DB, error) {
+		close(opening)
+		<-release
+		return open(driver, dsn)
+	}
+	probe.status = appwire.ThreadStatusIdle
+	done := make(chan error, 1)
+	go func() { done <- roster.RefreshAndWait(t.Context()) }()
+	select {
+	case <-opening:
+		live := roster.List()
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(live) != 1 {
+			t.Fatalf("ownership waited for search with %d live sessions", len(live))
+		}
+		t.Fatalf("ownership waited for a search write after publishing status %v", live[0].Status)
+	case err := <-done:
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if live := roster.List(); len(live) != 1 || live[0].Status != probe.status {
+		t.Fatalf("missing the new live state: %+v", live)
 	}
 }
 

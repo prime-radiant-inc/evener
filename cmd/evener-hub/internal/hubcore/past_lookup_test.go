@@ -43,7 +43,7 @@ func TestPastIndexRecentModelsWithoutALimitIsEmpty(t *testing.T) {
 }
 
 func TestPastIndexSearchMatchesOfNothingIsEmpty(t *testing.T) {
-	if got := NewPastIndex("").pastEntriesInIndexOrder(nil, 1, 0); got != nil {
+	if got := NewPastIndex("").pastEntriesInIndexOrder(nil); got != nil {
 		t.Fatalf("pastEntriesInIndexOrder(nil) = %v, want nil", got)
 	}
 }
