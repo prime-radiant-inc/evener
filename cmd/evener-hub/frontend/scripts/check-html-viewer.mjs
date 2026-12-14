@@ -3,8 +3,8 @@ import { chromium, firefox, webkit } from "@playwright/test";
 
 const origin = process.argv[2];
 // The installed Chrome joins the pinned engines as its own build so one run
-// covers both. It withholds its user-agent hints to show qualification comes
-// from measured denial, not version evidence.
+// covers both, and it renders under an untouched policy and under one that
+// withholds high-entropy client hints.
 const engines = [
   // This build emits no connection-allowlist report, so the viewer can only
   // show source on it.
@@ -13,43 +13,25 @@ const engines = [
   { name: "webkit", type: webkit, executablePath: process.env.EVENER_WEBKIT_PATH, armed: false },
 ];
 if (process.env.EVENER_CHROMIUM_PATH)
-  engines.push({
-    name: "chrome",
-    type: chromium,
-    executablePath: process.env.EVENER_CHROMIUM_PATH,
-    armed: true,
-    withheld: true,
-  });
-
-const withheldHints = `Object.defineProperty(Navigator.prototype, "userAgentData", {
-  configurable: true,
-  get: () => ({ platform: "", brands: [], getHighEntropyValues: async () => ({}) }),
-});`;
+  engines.push({ name: "chrome", type: chromium, executablePath: process.env.EVENER_CHROMIUM_PATH, armed: true });
 
 const receiverHits = async () => Number(await (await fetch(`${origin}/receiver-hits`)).text());
 
-// The viewer either mounts the author frame or replaces its body with the
-// source. Auto-waiting locators decide between the two without fixed sleeps.
-const verdict = async (viewer) => {
-  let timer;
-  const expired = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("viewer neither ran the snapshot nor showed source")), 20000);
-  });
-  const settle = (waiting, outcome) =>
-    waiting.then(
-      () => outcome,
-      () => new Promise(() => {}),
-    );
-  try {
-    return await Promise.race([
-      expired,
-      settle(viewer.locator("body[data-inert]").waitFor({ timeout: 20000 }), "inert"),
-      settle(viewer.frameLocator("iframe").locator("#counter").waitFor({ timeout: 20000 }), "running"),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+// The expected state is known for each engine, so wait for it directly.
+const settle = async (viewer, running) => {
+  const expected = running ? viewer.frameLocator("iframe").locator("#counter") : viewer.locator("body[data-inert]");
+  await expected.waitFor({ timeout: 20000 });
 };
+
+// The trusted viewer's own navigator supplies the high-entropy version list
+// unless the response policy withholds it.
+const hints = async (viewer) =>
+  viewer
+    .locator("body")
+    .evaluate(
+      () =>
+        navigator.userAgentData?.getHighEntropyValues(["fullVersionList"]).then((v) => v.fullVersionList || []) ?? [],
+    );
 
 const sourceOnly = async (viewer) => {
   assert.equal(await viewer.locator("iframe").count(), 0, "inert viewer mounted an author frame");
@@ -81,7 +63,6 @@ for (const engine of engines) {
   const browser = await engine.type.launch({ executablePath: engine.executablePath });
   try {
     const page = await browser.newPage();
-    if (engine.withheld) await page.addInitScript({ content: withheldHints });
 
     const source = await page.goto(`${origin}/source`);
     assert.equal(await page.locator("button,script,iframe").count(), 0, `${engine.name} executed inert source`);
@@ -103,12 +84,11 @@ for (const engine of engines) {
     await page.goto(`${origin}/chat`);
     const reached = await control();
     const viewer = page.frameLocator("main > iframe");
-    const outcome = await verdict(viewer);
+    await settle(viewer, engine.armed);
     if (engine.armed) {
-      assert.equal(outcome, "running", `${engine.name} did not qualify the enforced boundary`);
       await rendered(page, viewer);
+      assert.ok((await hints(viewer)).length > 0, `${engine.name} viewer did not supply its own version list`);
     } else {
-      assert.equal(outcome, "inert", `${engine.name} ran the author without an enforced boundary`);
       await sourceOnly(viewer);
     }
     assert.equal(await receiverHits(), reached, `${engine.name} viewer reached the hub receiver`);
@@ -128,10 +108,19 @@ for (const engine of engines) {
         await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
         const baseline = await control();
         const fallback = page.frameLocator("main > iframe");
-        assert.equal(await verdict(fallback), "inert", `${engine.name} ran the author with ${policy} allowlist`);
+        await settle(fallback, false);
         await sourceOnly(fallback);
         assert.equal(await receiverHits(), baseline, `${engine.name} ${policy} viewer reached the hub receiver`);
       }
+      await page.goto(`${origin}/chat?viewer=/viewer-withheld?viewer=1`);
+      const withheld = page.frameLocator("main > iframe");
+      await settle(withheld, true);
+      await rendered(page, withheld);
+      assert.deepEqual(
+        await hints(withheld),
+        [],
+        `${engine.name} withheld-hint viewer still supplied its version list`,
+      );
     }
     console.log(
       `${engine.name} ${browser.version()}: ${engine.armed ? "enforced render, clicks and expand" : "source-only"} passed`,

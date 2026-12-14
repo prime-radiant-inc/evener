@@ -55,24 +55,38 @@ func TestBrowserPolicies(t *testing.T) {
 		return []byte(counter + fmt.Sprintf(`<script>fetch("http://%s/receiver").catch(() => {})</script>`, host))
 	}
 	mux.HandleFunc("GET /viewer", func(w http.ResponseWriter, r *http.Request) { Serve(w, r, probe(r.Host)) })
+	// serveVariant keeps the production viewer response and applies one
+	// test-only header change to it.
+	serveVariant := func(w http.ResponseWriter, r *http.Request, edit func(http.Header)) {
+		rec := httptest.NewRecorder()
+		Serve(rec, r, probe(r.Host))
+		for name, values := range rec.Header() {
+			w.Header()[name] = values
+		}
+		edit(w.Header())
+		_, _ = w.Write(rec.Body.Bytes())
+	}
 	// These handlers keep the trusted viewer document but withhold the
 	// production allowlist: absent, or present only as a report.
 	withPolicy := func(reportOnly bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			rec := httptest.NewRecorder()
-			Serve(rec, r, probe(r.Host))
-			for name, values := range rec.Header() {
-				w.Header()[name] = values
-			}
-			w.Header().Del("Connection-Allowlist")
-			if reportOnly {
-				w.Header().Set("Connection-Allowlist-Report-Only", "()")
-			}
-			_, _ = w.Write(rec.Body.Bytes())
+			serveVariant(w, r, func(header http.Header) {
+				header.Del("Connection-Allowlist")
+				if reportOnly {
+					header.Set("Connection-Allowlist-Report-Only", "()")
+				}
+			})
 		}
 	}
 	mux.HandleFunc("GET /viewer-absent", withPolicy(false))
 	mux.HandleFunc("GET /viewer-report-only", withPolicy(true))
+	// The enforcing viewer with its high-entropy client hints withheld: the
+	// boundary proof must not depend on version evidence.
+	mux.HandleFunc("GET /viewer-withheld", func(w http.ResponseWriter, r *http.Request) {
+		serveVariant(w, r, func(header http.Header) {
+			header.Set("Permissions-Policy", header.Get("Permissions-Policy")+", ch-ua-high-entropy-values=()")
+		})
+	})
 	mux.HandleFunc("GET /chat", func(w http.ResponseWriter, r *http.Request) {
 		src := r.URL.Query().Get("viewer")
 		if src == "" {
