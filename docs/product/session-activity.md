@@ -1646,7 +1646,9 @@ returns an empty page for that catalog until the next protocol break.
 Older hubs can mix active and archived projects in `test_runs` in any order.
 Clients place rows by `is_archived`. Both Projects and Archived can fetch the
 next page, even if every row so far belongs to the other list. Switching lists
-keeps the pages already loaded.
+keeps the pages already loaded. A failed page stays retryable while the other
+catalog can still advance. On reconnect, the Board keeps the older hub’s rows
+until fresh data replaces them or the manifest confirms the catalog is empty.
 
 An older hub can give two unrelated folders the same `no-project` key. Keep
 their rows and expansion state separate. Use the original key and catalog for

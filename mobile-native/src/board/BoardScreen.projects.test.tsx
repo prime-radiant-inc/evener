@@ -1286,6 +1286,11 @@ it.each([
 	act(() => tree.unmount());
 });
 
+const legacyProjectRows = (length: number) =>
+	Array.from({ length }, (_, index) =>
+		evenerProject({ key: `legacy-${index}`, name: `legacy-${index}`, session_count: 0 }),
+	);
+
 it("pages an older hub's healthy catalog after an ordinary continuation fails", async () => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
@@ -1293,14 +1298,11 @@ it("pages an older hub's healthy catalog after an ordinary continuation fails", 
 	const ordinaryProjects = Array.from({ length: 70 }, (_, index) =>
 		evenerProject({ key: `ordinary-${index}`, name: `ordinary-${index}`, session_count: 0 }),
 	);
-	const legacyProjects = Array.from({ length: 51 }, (_, index) =>
-		evenerProject({ key: `legacy-${index}`, name: `legacy-${index}`, session_count: 0 }),
-	);
 	const fake = hub(
 		{
 			...fleet,
 			manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(70, 0, 51) }),
-			catalogs: { projects: ordinaryProjects, test_runs: legacyProjects },
+			catalogs: { projects: ordinaryProjects, test_runs: legacyProjectRows(51) },
 		},
 		undefined,
 		(read) => failContinuation && read.resource === "catalog" && read.catalog === "projects" && (read.offset ?? 0) > 0,
@@ -1360,36 +1362,54 @@ it("omits the project section before its manifest lands and when its catalog is 
 	act(() => tree.unmount());
 });
 
-it("keeps every project row on screen from a dropped client until the new client's reads land", async () => {
+it.each([0, 51])("keeps project rows through reconnect until fresh reads replace %i legacy projects", async (count) => {
 	const id = hubId();
 	adoptedAnHourAgo(id);
+	const legacy = legacyProjectRows(count);
+	const moved = legacy.slice(0, 1);
 	const shape = {
 		...fleet,
 		catalogs: { projects: [evenerProject({ default_expanded: true })] },
 		projectPages: { "evener:current": [localWork] },
 	};
-	connect(id, hub(shape).client, "ready");
+	const first = hub({
+		...shape,
+		manifest: manifest({ sources: [laptopSource], sections: fleetSections, catalogs: catalogCounts(1, 0, count) }),
+		catalogs: { ...shape.catalogs, test_runs: legacy },
+	});
+	connect(id, first.client, "ready");
 	const nav = navigation();
 	const tree = await mount(nav);
+	const more = () => tree.root.findAll((node) => node.props.item?.kind === "moreProjects");
 	expect(hasRow(tree, "Local work")).toBe(true);
 	connect(id, null, "reconnecting");
 	rerender(tree, nav);
 	await settleMicrotasks();
 	expect(projectRows(tree, "evener")).toHaveLength(1);
 	expect(hasRow(tree, "Local work")).toBe(true);
+	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
+	expect(more()).toHaveLength(count ? 1 : 0);
 	let holding = true;
-	const next = hub(shape, () => holding);
+	const next = hub(
+		{ ...shape, catalogs: { projects: [...shape.catalogs.projects, ...moved] } },
+		() => holding,
+		(read) => read.resource === "catalog" && read.catalog === "test_runs",
+	);
 	connect(id, next.client, "ready");
 	rerender(tree, nav);
 	await settleMicrotasks();
-	expect(catalogReads(next)).toEqual(["projects"]);
+	expect(catalogReads(next).sort()).toEqual(count ? ["projects", "test_runs"] : ["projects"]);
 	expect(projectRows(tree, "evener")).toHaveLength(1);
 	expect(hasRow(tree, "Local work")).toBe(true);
+	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
 	holding = false;
 	next.release();
 	await settleMicrotasks();
 	expect(pageReads(next).sort()).toEqual(["archived list projects@0", "current@0", "recent@0"]);
 	expect(hasRow(tree, "Local work")).toBe(true);
+	expect(projectsByKey(tree, "legacy-0")).toHaveLength(moved.length);
+	expect(projectsByKey(tree, "legacy-1")).toHaveLength(0);
+	expect(more()).toHaveLength(0);
 	act(() => tree.unmount());
 });
 

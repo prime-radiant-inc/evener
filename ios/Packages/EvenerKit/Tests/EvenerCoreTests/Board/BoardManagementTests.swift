@@ -85,32 +85,32 @@ struct BoardManagementTests {
         await harness.close()
     }
 
-    @Test func aFailedLegacyTestRunReadRetriesWithoutBlankingHealthyProjects() async throws {
+    @Test func aFailedCatalogReadRetriesWithoutBlockingHealthyProjects() async throws {
         let harness = try BoardHarness()
         let board = BoardStore(session: harness.session)
         board.start()
         try await harness.connect()
         let observation = board.observe()
         defer { observation.end() }
-        await harness.answerBoot(testRuns: 1)
-        await until { board.manifest?.catalogs.testRuns.count == 1 }
+        await harness.answerBoot(testRuns: 2)
+        await until { board.manifest?.catalogs.testRuns.count == 2 }
         board.showProjects()
 
         let limit = BoardStore.projectCatalogLimit
         let projects = NavigationResourceKey.catalog(.projects, offset: 0, limit: limit)
         harness.reply(
             await harness.read(projects),
-            NavFixture.response(projects, projects: [project("ordinary")], remaining: 1))
+            NavFixture.response(projects, projects: [project("ordinary")], remaining: 3))
         let legacy = NavigationResourceKey.catalog(.testRuns, offset: 0, limit: limit)
         harness.fail(await harness.read(legacy))
         try await settled("the healthy projects stay while the legacy read retries") {
             board.projects.rows.map(\.key) == ["ordinary"] && board.projects.failed
         }
         #expect(!board.failed)
-        #expect(board.projects.loaded && board.projects.remaining == 1)
+        #expect(board.projects.loaded && board.projects.remaining == 3)
         Task { await board.loadMoreProjects() }
         let next = projects.at(offset: 1)
-        harness.reply(await harness.read(next), NavFixture.response(next, projects: [project("ordinary-two")]))
+        harness.reply(await harness.read(next), NavFixture.response(next, projects: [project("ordinary-two")], remaining: 2))
         try await settled("the healthy catalog can page before the retry") {
             board.projects.rows.map(\.key) == ["ordinary", "ordinary-two"]
         }
@@ -119,9 +119,33 @@ struct BoardManagementTests {
         board.resume()
         harness.reply(
             await harness.read(legacy),
-            NavFixture.response(legacy, projects: [project("legacy-live")]))
+            NavFixture.response(legacy, projects: [project("legacy-live")], remaining: 1))
         try await settled("the legacy project lands on the retry") {
             board.projects.rows.map(\.key) == ["ordinary", "ordinary-two", "legacy-live"] && !board.projects.failed
+        }
+        #expect(board.projects.remaining == 3)
+
+        Task { await board.loadMoreProjects() }
+        let third = projects.at(offset: 2)
+        harness.reply(await harness.read(third), NavFixture.response(third, projects: [project("ordinary-three")], remaining: 1))
+        try await settled("one page landed") { board.projects.remaining == 2 }
+        let last = legacy.at(offset: 1)
+        try #require(await sentRead(harness, last) == nil)
+
+        let more = Task { await board.loadMoreProjects() }
+        let fourth = projects.at(offset: 3)
+        harness.fail(await harness.read(fourth))
+        try await settled("the failed continuation stays available for retry") { board.projects.failed }
+        try #require(await sentRead(harness, last) != nil)
+        harness.reply(await harness.read(last), NavFixture.response(last, projects: [project("legacy-two")]))
+        await more.value
+        #expect(board.projects.rows.map(\.key) == ["ordinary", "ordinary-two", "ordinary-three", "legacy-live", "legacy-two"])
+        #expect(board.projects.failed && board.projects.remaining == 1)
+
+        board.retryProjectReads()
+        harness.reply(await harness.read(fourth), NavFixture.response(fourth, projects: [project("ordinary-four")]))
+        try await settled("retry finishes the ordinary catalog") {
+            board.projects.rows.count == 6 && !board.projects.failed && board.projects.remaining == 0
         }
         board.stop()
         await harness.close()

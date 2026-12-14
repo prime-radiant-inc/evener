@@ -361,7 +361,8 @@ function Board({
 			void replay.organize(organizationNow.current, liveOn(clientNow.current));
 	}, [replay, focused, organization.ready, held]);
 	const categoryMenu = pinnedCategoryMenu(organization, () => board.getSnapshot().pins.rows);
-	const projectSections = useProjectSections(hubId);
+	const legacyCount = snapshot.manifest?.catalogs.test_runs.count;
+	const projectSections = useProjectSections(hubId, legacyCount);
 	const [organizeBy, setOrganizeBy] = useState(() => organizeByPreference(hubId).get());
 	// Every fold inside the project sections, by its ProjectTreeItem fold.
 	const { isFolded, setFolded } = useBoardFolds(hubId);
@@ -723,7 +724,6 @@ function Board({
 		organizeByPreference(hubId).set(next);
 		setOrganizeBy(next);
 	};
-	const testRuns = manifest?.catalogs.test_runs.count ?? 0;
 	const projectTitle = projectGrouping === "host-project" ? "Hosts" : "Projects";
 	const projectHeaders: Record<ProjectSection, { title: string; label: string; shown: boolean }> = {
 		projects: {
@@ -890,8 +890,8 @@ function Board({
 	const legacyController = projectSections.legacy.controller;
 	useEffect(() => {
 		for (const section of opening) projectSections[section].open();
-		if (focused && testRuns > 0) projectSections.legacy.open();
-	}, [openingKey, projectsController, legacyController, focused, testRuns]);
+		if (focused && legacyCount) projectSections.legacy.open();
+	}, [openingKey, projectsController, legacyController, focused, legacyCount]);
 	// After each render, the browsers read exactly the projects on screen.
 	useEffect(() => {
 		if (!focused) return;

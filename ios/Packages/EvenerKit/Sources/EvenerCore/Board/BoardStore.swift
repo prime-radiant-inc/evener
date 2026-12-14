@@ -351,7 +351,8 @@ public final class BoardStore {
             let state = catalog.state
             guard !state.loading, !state.failed, state.loaded, state.remaining > 0 else { continue }
             await catalog.more()
-            return
+            // A failed read leaves the visible page end's remaining count unchanged.
+            if !catalog.state.failed { return }
         }
     }
 

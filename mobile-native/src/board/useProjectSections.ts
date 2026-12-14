@@ -35,7 +35,7 @@ export interface ProjectSectionData {
 	loadMoreProjects(): void;
 }
 
-export function useProjectSections(hubId: string) {
+export function useProjectSections(hubId: string, legacyCount: number | undefined) {
 	const { client, activeProfile, state } = useConnection();
 	const focused = useIsFocused();
 	// A client rejects every request until it is ready, so only a ready one
@@ -73,7 +73,7 @@ export function useProjectSections(hubId: string) {
 		projects: useSectionView(hubId, controllers?.projects ?? null),
 		archived: useSectionView(hubId, controllers?.archived ?? null),
 	};
-	const legacy = useSectionView(hubId, controllers?.legacy ?? null);
+	const legacy = useSectionView(hubId, controllers?.legacy ?? null, legacyCount === 0);
 	// Older hubs sort both kinds by name. Either section can need the next page.
 	const merged = useMemo(
 		() => ({
@@ -126,17 +126,22 @@ function withLegacy(view: ProjectsView, legacy: ProjectsView, section: ProjectSe
 }
 
 /** What one section shows: its browser's reads where they have landed, and
- * the view shown before until they do. A new hub starts from nothing. */
-function useSectionView(hubId: string, controller: ProjectBrowserController | null): ProjectsView {
+ * the view shown before until they do. A new hub starts from nothing, and a
+ * manifest that counts no legacy projects drops the view shown before. */
+function useSectionView(
+	hubId: string,
+	controller: ProjectBrowserController | null,
+	confirmedEmpty = false,
+): ProjectsView {
 	const snapshot = useSyncExternalStore(controller?.subscribe ?? noSubscription, controller?.getSnapshot ?? noSnapshot);
 	const shown = useRef<{ hubId: string; view: ProjectsView } | null>(null);
 	const retained = shown.current?.hubId === hubId ? shown.current.view : null;
 	// Recomputed only when the reads change: `retained` is the view this
 	// computed last, so it adds nothing new between two snapshots.
-	const view = useMemo(
-		() => (snapshot ? projectsView(snapshot, retained) : (retained ?? EMPTY_VIEW)),
-		[snapshot, hubId],
-	);
+	const view = useMemo(() => {
+		if (confirmedEmpty) return EMPTY_VIEW;
+		return snapshot ? projectsView(snapshot, retained) : (retained ?? EMPTY_VIEW);
+	}, [snapshot, hubId, confirmedEmpty]);
 	useEffect(() => {
 		shown.current = { hubId, view };
 	}, [hubId, view]);
