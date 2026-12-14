@@ -3,6 +3,7 @@ package hubcore
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -250,6 +251,49 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	}
 	if results, ok := idx.searchFTS("первый-щвост"); ok && containsEntryID(results, id) {
 		t.Fatal("the mirror still answers text the rewrite removed")
+	}
+}
+
+func TestFTSDeferredRefreshTracksThePromptActuallyMirrored(t *testing.T) {
+	for _, path := range []string{"delta", "repair", "prefix"} {
+		t.Run(path, func(t *testing.T) {
+			header := strings.Repeat("header ", 40)
+			idx, id := searchContractIndex(t, hubtest.SessionID(t), header+"старый")
+			entry, ok := idx.FindIndexed(id)
+			if !ok {
+				t.Fatal("missing initial session")
+			}
+			meta := schema.SessionMeta{ID: id, OriginalPrompt: header + "первый"}
+			writeMeta(t, entry.StateDir, meta)
+			idx.RefreshStatus(id)
+			// Disk changes after the roster read but before search decodes the prompt.
+			want := header + "второй"
+			writeMeta(t, entry.StateDir, schema.SessionMeta{ID: id, OriginalPrompt: want})
+			if path == "repair" {
+				if err := os.Remove(idx.dbPath); err != nil {
+					t.Fatal(err)
+				}
+			} else if path == "prefix" {
+				if err := os.Remove(schema.SessionMetaPath(entry.StateDir, id)); err != nil {
+					t.Fatal(err)
+				}
+				want = entry.row.PromptPrefix
+			}
+			idx.ensureFTSFresh()
+			if got := ftsStoredPrompt(t, idx.dbPath, id); got != want {
+				t.Fatalf("intermediate prompt = %q, want %q", got, want)
+			}
+			if path == "prefix" {
+				// A recreated file starts at revision 1; the roster already saw 2.
+				writeMeta(t, entry.StateDir, meta)
+			}
+			writeMeta(t, entry.StateDir, meta)
+			idx.RefreshStatus(id)
+			current, stale := idx.Search("первый", 1, 0), idx.Search("второй", 1, 0)
+			if !containsEntryID(current, id) || len(stale) != 0 {
+				t.Fatalf("restored prompt hits = %d, stale hits = %d; want 1, 0", len(current), len(stale))
+			}
+		})
 	}
 }
 

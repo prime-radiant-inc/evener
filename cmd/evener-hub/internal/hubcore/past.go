@@ -100,6 +100,7 @@ type PastIndex struct {
 	// the mirror is absent, unknown, or stale. Guarded by ftsMu; only touched
 	// inside publishFTS.
 	published []PastEntry
+	promptIDs map[string][sha256.Size]byte // under ftsMu, only prompts resolved differently from published
 	// ftsOwner is this PastIndex instance's random identity and ftsSeq counts
 	// its successful FTS writes; lastSeq is the seq of the most recent one.
 	// Together (owner, seq) is the baseline token stored in the dedicated
@@ -1095,8 +1096,11 @@ var pastBeforePublishFTS func()
 // matches by the in-memory index (pastEntriesInIndexOrder) — so leaving a
 // shifted row untouched is what keeps a front insert or a delete from
 // rewriting the tail.
-func ftsRowEqual(a, b PastEntry) bool {
+func (i *PastIndex) ftsRowEqual(a, b PastEntry) bool {
 	ar, br := a.row, b.row
+	if id, ok := i.promptIDs[ar.ID]; ok {
+		a.promptID = id
+	}
 	return ar.ID == br.ID &&
 		ar.Name == br.Name &&
 		ar.PromptPrefix == br.PromptPrefix &&
@@ -1146,7 +1150,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 	for rank, e := range next {
 		nextIDs[e.row.ID] = struct{}{}
 		if k, ok := prevIdx[e.row.ID]; ok {
-			if ftsRowEqual(prev[k], e) {
+			if i.ftsRowEqual(prev[k], e) {
 				continue
 			}
 			removals = append(removals, e.row.ID) // dropped and re-inserted with its new content
@@ -1186,7 +1190,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 				continue
 			}
 			prevEntry, known := prevIdx[e.row.ID]
-			if !known || !ftsRowEqual(prev[prevEntry], e) {
+			if !known || !i.ftsRowEqual(prev[prevEntry], e) {
 				continue // already re-inserted for its row projection
 			}
 			var stored string
@@ -1202,6 +1206,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 				inserts = append(inserts, insert{entry: e, rank: rank})
 			}
 		}
+		i.promptIDs = make(map[string][sha256.Size]byte)
 		if len(removals) == 0 && len(inserts) == 0 {
 			return nil
 		}
@@ -1226,7 +1231,7 @@ func (i *PastIndex) rewriteFTSDelta(prev, next []PastEntry, prompts map[string]s
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, in := range inserts {
-			if err := execInsertPastSessionsFTS(stmt, in.entry, resolveFTSPrompt(in.entry, prompts), in.rank); err != nil {
+			if err := i.execInsertPastSessionsFTS(stmt, in.entry, resolveFTSPrompt(in.entry, prompts), in.rank); err != nil {
 				return err
 			}
 		}
@@ -1323,23 +1328,24 @@ func (i *PastIndex) Close() error {
 }
 
 func (i *PastIndex) rebuildFTS(entries []PastEntry, prompts map[string]string) error {
+	i.promptIDs = make(map[string][sha256.Size]byte)
 	return i.writeFTSTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM past_sessions_fts`); err != nil { //nolint:noctx
 			return err
 		}
-		return insertFTSEntries(tx, entries, prompts)
+		return i.insertFTSEntries(tx, entries, prompts)
 	})
 }
 
 // insertFTSEntries writes every entry with the prompt prompts holds for it.
-func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string) error {
+func (i *PastIndex) insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string) error {
 	stmt, err := tx.Prepare(insertPastSessionsFTS) //nolint:noctx
 	if err != nil {
 		return err
 	}
 	defer func() { _ = stmt.Close() }()
 	for rank, entry := range entries {
-		if err := execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
+		if err := i.execInsertPastSessionsFTS(stmt, entry, resolveFTSPrompt(entry, prompts), rank); err != nil {
 			return err
 		}
 	}
@@ -1351,8 +1357,11 @@ func insertFTSEntries(tx *sql.Tx, entries []PastEntry, prompts map[string]string
 // carries searchFold's result, matching the query side. The id stays verbatim
 // because Search joins match ids back to the resident rows, and the state
 // directory stays verbatim because it is UNINDEXED.
-func execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
+func (i *PastIndex) execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, prompt string, rank int) error {
 	row := entry.row
+	if id := sha256.Sum256([]byte(prompt)); id != entry.promptID {
+		i.promptIDs[row.ID] = id
+	}
 	_, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
 	return err
 }
