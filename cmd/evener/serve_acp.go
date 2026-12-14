@@ -341,7 +341,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return err
 	}
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
-	token := envvars.EVENERHubToken.Getenv()
+	token, err := resolveServeHubToken(listener, envvars.EVENERHubToken.Getenv())
+	if err != nil {
+		return err
+	}
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
 	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" && profileID != "pi" {

@@ -23,11 +23,22 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+const testServerHubToken = "server-test-token"
+
+func serverTestAuthHeader(token string) http.Header {
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	return header
+}
+
 func dialServerAppWire(t *testing.T, srv *Server) *appwire.Client {
 	t.Helper()
+	if srv.hubToken == "" {
+		srv.hubToken = testServerHubToken
+	}
 	httpServer := httptest.NewServer(srv)
 	t.Cleanup(httpServer.Close)
-	transport, err := appwire.DialWebSocket(context.Background(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client())
+	transport, err := appwire.DialWebSocketWithHeaders(context.Background(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client(), serverTestAuthHeader(srv.hubToken))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

@@ -841,7 +841,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		return fmt.Errorf("listen %s: %w", *addr, err)
 	}
 
-	hubToken := envvars.EVENERHubToken.Getenv()
+	hubToken, err := resolveServeHubToken(listener, envvars.EVENERHubToken.Getenv())
+	if err != nil {
+		sess.Close()
+		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
+		return err
+	}
 	srv := deps.newServer(server.ServerConfig{
 		AppReplaySize: *appReplaySize,
 		HubToken:      hubToken,

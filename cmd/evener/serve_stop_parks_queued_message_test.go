@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -115,7 +114,7 @@ func startStopParkDaemon(t *testing.T) *stopParkDaemon {
 
 	entry := waitForServeTestRendezvous(t, runDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		cancel()
 		t.Fatalf("DialWebSocket: %v", err)
@@ -131,7 +130,7 @@ func startStopParkDaemon(t *testing.T) *stopParkDaemon {
 	}
 	t.Cleanup(func() {
 		client.Close()
-		if err := shutdownServeTestDaemon(ctx, entry.Address, entry.SessionID); err != nil {
+		if err := shutdownServeTestDaemon(ctx, entry); err != nil {
 			return
 		}
 		select {

@@ -324,7 +324,7 @@ func startSessionControlLifecycle(t *testing.T, adapter llm.ProviderAdapter, con
 
 	entry := waitForServeTestRendezvous(t, runDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		cancel()
 		t.Fatalf("DialWebSocket: %v", err)
@@ -350,7 +350,7 @@ func startSessionControlLifecycle(t *testing.T, adapter llm.ProviderAdapter, con
 		observedServer.terminalReleaseOnce.Do(func() { close(observedServer.releaseTerminalProjection) })
 		observedServer.unclaimedPassReleaseOnce.Do(func() { close(observedServer.releaseUnclaimedPass) })
 		client.Close()
-		if err := shutdownServeTestDaemon(ctx, entry.Address, entry.SessionID); err != nil {
+		if err := shutdownServeTestDaemon(ctx, entry); err != nil {
 			return
 		}
 		select {
@@ -577,7 +577,7 @@ func TestRunServe_StreamErrorPublishesSystemErrorStatus(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -637,7 +637,7 @@ func TestRunServe_StreamErrorPublishesSystemErrorStatus(t *testing.T) {
 		t.Fatalf("thread/read = status %q, capabilities %+v; want systemError with send/queue/interrupt advertised (queue and interrupt are harness support)", thread.Thread.Status.Type, thread.Thread.Evener.Capabilities)
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {

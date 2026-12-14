@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -290,7 +289,7 @@ func startWaiterInterruptDaemon(t *testing.T) *waiterInterruptDaemon {
 
 	entry := waitForServeTestRendezvous(t, runDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		cancel()
 		t.Fatalf("DialWebSocket: %v", err)
@@ -325,7 +324,7 @@ func startWaiterInterruptDaemon(t *testing.T) *waiterInterruptDaemon {
 			liveSession.Close()
 		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if err := shutdownServeTestDaemon(cleanupCtx, entry.Address, entry.SessionID); err != nil {
+		if err := shutdownServeTestDaemon(cleanupCtx, entry); err != nil {
 			cleanupCancel()
 			return
 		}

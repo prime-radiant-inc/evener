@@ -83,7 +83,7 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(session.Close)
-	srv := NewServer(ServerConfig{})
+	srv := NewServer(ServerConfig{HubToken: testServerHubToken})
 	setAppIdentity(t, srv, "local", session.ID())
 	srv.SetSessionTools(func() *agent.Session { return session })
 	httpServer := httptest.NewServer(srv)
@@ -95,7 +95,7 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 	secondOwner := &bindingProbeOwner{}
 	dial := func(binding appwire.SessionBinding, owner appwire.SessionHubClient) *appwire.Client {
 		t.Helper()
-		transport, err := appwire.DialWebSocket(t.Context(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client())
+		transport, err := appwire.DialWebSocketWithHeaders(t.Context(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client(), serverTestAuthHeader(testServerHubToken))
 		if err != nil {
 			t.Fatal(err)
 		}
