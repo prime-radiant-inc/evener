@@ -41,9 +41,12 @@ export function filterSessionModels<T extends { provider: string; instanceDisabl
 ): T[] {
   if (!settled) return models.filter((descriptor) => !descriptor.instanceDisabled);
   const enabled = new Map(
-    instances.map((instance) => [instance.name, sessionInstanceEnabled(instance, selection, source)]),
+    instances.map((instance) => [
+      instance.name.trim().toLowerCase(),
+      sessionInstanceEnabled(instance, selection, source),
+    ]),
   );
-  return models.filter((descriptor) => enabled.get(descriptor.provider) !== false);
+  return models.filter((descriptor) => enabled.get(descriptor.provider.trim().toLowerCase()) !== false);
 }
 
 export function launchModelRefs(overrides: LaunchConfigLayer): string[] {
@@ -52,10 +55,10 @@ export function launchModelRefs(overrides: LaunchConfigLayer): string[] {
   );
 }
 
-/** Validate inherited fast/cheap and explicit fallbacks; inherited fallbacks are filtered at launch. */
-export function secondaryModelRefs(defaults: LaunchConfigLayer | null, overrides: LaunchConfigLayer): string[] {
+/** Explicit secondary choices remain subject to the draft's availability. */
+export function secondaryModelRefs(overrides: LaunchConfigLayer): string[] {
   return launchModelRefs({
-    fastCheapModel: overrides.fastCheapModel ?? defaults?.fastCheapModel,
+    fastCheapModel: overrides.fastCheapModel,
     modelFallbacks: overrides.modelFallbacks,
   });
 }
@@ -70,6 +73,7 @@ export function sessionProviderEnabled(
 ): boolean {
   const slash = ref.indexOf("/");
   if (slash <= 0 || !settled) return true;
-  const instance = instances.find((candidate) => candidate.name === ref.slice(0, slash));
+  const provider = ref.slice(0, slash).trim().toLowerCase();
+  const instance = instances.find((candidate) => candidate.name.trim().toLowerCase() === provider);
   return instance === undefined || sessionInstanceEnabled(instance, selection, source);
 }

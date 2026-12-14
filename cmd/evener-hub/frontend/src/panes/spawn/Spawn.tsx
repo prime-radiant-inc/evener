@@ -2190,6 +2190,20 @@ function SpawnForm({
           if (defaultModel === "" || modelRef.current !== "" || !models || models.length === 0 || remoteLaunch) return;
           const slash = defaultModel.indexOf("/");
           const defaultProvider = slash === -1 ? defaultModel : defaultModel.slice(0, slash);
+          const optedIntoDefault = providerSetup.instances.some(
+            (instance) =>
+              instance.disabled &&
+              instance.name.toLowerCase() === defaultProvider.toLowerCase() &&
+              sessionInstances?.source === submittedSource &&
+              sessionInstances.enabled[instance.name] === true,
+          );
+          // An explicit hub-off opt-in adopts that default visibly in the draft,
+          // so thread/start carries an intentional model instead of ambient config.
+          if (defaultModel !== "" && modelRef.current === "" && advancedModel === "" && optedIntoDefault) {
+            setDefaultModelFallback(null);
+            setModel(defaultModel);
+            return;
+          }
           const defaultCredentialed = models.some((m) => m.provider === defaultProvider);
           const fallback = models[0];
           // Only a harness whose model comes from Evener's providers may have
@@ -2243,6 +2257,8 @@ function SpawnForm({
     setDefaultModelFallback,
     usesEvenerModels,
     providerConnectionScopeMatches,
+    sessionInstances,
+    providerSetup.instances,
   ]);
 
   // Retire a model this fallback installed once the target becomes remote: the
@@ -2573,7 +2589,7 @@ function SpawnForm({
   const primaryModel = slashOverridesPrimary ? "" : advancedModel || model;
   const sessionModelExcluded =
     usesEvenerModels &&
-    [primaryModel, ...secondaryModelRefs(resolvedDefaults, advancedOverrides)].some(
+    [primaryModel, ...secondaryModelRefs(advancedOverrides)].some(
       (ref) => ref.trim() !== "" && !sessionProviderAllowed(ref),
     );
 
@@ -2700,7 +2716,7 @@ function SpawnForm({
     };
     // Re-read the draft after preflight and builtin resolution: a toggle changed
     // while those awaited must not ride an excluded provider into thread/start.
-    const submittedModelRefs = secondaryModelRefs(resolvedDefaults, combinedOverrides);
+    const submittedModelRefs = secondaryModelRefs(combinedOverrides);
     if (scalars.modelProvider) submittedModelRefs.push(`${scalars.modelProvider}/`);
     else if (scalars.model) submittedModelRefs.push(scalars.model);
     const excludedSubmit = submittedModelRefs.some((ref) => !sessionProviderAllowed(ref, latestSessionInstances));
@@ -2710,6 +2726,16 @@ function SpawnForm({
       ((resolvedDefaultModel !== "" && !sessionProviderAllowed(resolvedDefaultModel, latestSessionInstances)) ||
         (resolvedDefaultModel === "" &&
           (latestSessionInstances !== null || latestSessionInstances !== sessionInstances)));
+    if (
+      !advancedOverrides.fastCheapModel &&
+      resolvedDefaults?.fastCheapModel &&
+      !sessionProviderAllowed(resolvedDefaults.fastCheapModel, latestSessionInstances)
+    ) {
+      const primary = scalars.modelProvider
+        ? `${scalars.modelProvider}/${scalars.model ?? ""}`
+        : scalars.model || resolvedDefaultModel;
+      if (primary) overrides = { ...overrides, fastCheapModel: primary };
+    }
     if (usesEvenerModels && (excludedSubmit || defaultSubmit)) {
       finishBusy();
       return;

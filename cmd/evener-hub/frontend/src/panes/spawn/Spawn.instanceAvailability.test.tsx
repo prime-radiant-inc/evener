@@ -455,6 +455,42 @@ test("a host change clears the old host's availability overrides", async () => {
   expect(completionDraft("/tmp/project").fields.getState().sessionInstances).toBeNull();
 });
 
+test("opting into a hub-off default submits that model explicitly", async () => {
+  const user = setupUser();
+  const fake = singleHubOffClient();
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await waitFor(() => expect(modelValue().textContent).toBe("openai/gpt-5"));
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    model: "openai/gpt-5",
+  });
+});
+
+test("a draft-excluded inherited fast-cheap model falls back to the primary", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5", fastCheapModel: "openai/gpt-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    launchOverrides: { fastCheapModel: "anthropic/claude-sonnet-4-5" },
+  });
+});
+
 test("a global refresh preserves a model enabled only for this draft", async () => {
   const user = setupUser();
   const fake = availabilityClient();

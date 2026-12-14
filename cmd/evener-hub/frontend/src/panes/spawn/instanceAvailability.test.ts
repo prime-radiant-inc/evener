@@ -69,5 +69,6 @@ describe("session instance availability", () => {
     expect(sessionProviderEnabled("off/model", [off], null, "local", true)).toBe(false);
     expect(sessionProviderEnabled("off/model", [off], null, "local", false)).toBe(true);
     expect(sessionProviderEnabled("model", [off], null, "local", true)).toBe(true);
+    expect(sessionProviderEnabled(" OpenAI/gpt-5.6 ", [{ ...off, name: "openai" }], null, "local", true)).toBe(false);
   });
 });
