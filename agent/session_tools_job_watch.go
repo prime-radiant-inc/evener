@@ -726,16 +726,17 @@ var (
 // refuseJobWatchReceiverArgs surfaces the handler's receiver refusals before
 // generic repair can drop the keys: healing an aliased source must not turn
 // a call that names its own receiver into a watch that silently delivers to
-// the caller instead of the intended observer.
+// the caller instead of the intended observer. Neutral values (null send,
+// blank receiver_*) are treated as omitted, matching the hub handler's
+// reading of the same fields.
 func refuseJobWatchReceiverArgs(args map[string]any) error {
-	if _, ok := args["send"]; ok {
+	if v, ok := args["send"]; ok && v != nil {
 		return errJobWatchSendNotPublic
 	}
-	if _, ok := args["receiver_session_id"]; ok {
-		return errJobWatchDerivesReceiver
-	}
-	if _, ok := args["receiver_delegate_id"]; ok {
-		return errJobWatchDerivesReceiver
+	for _, key := range []string{"receiver_session_id", "receiver_delegate_id"} {
+		if v, ok := args[key]; ok && !emptyStringArgument(v) {
+			return errJobWatchDerivesReceiver
+		}
 	}
 	return nil
 }

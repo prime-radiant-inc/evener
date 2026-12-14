@@ -175,6 +175,34 @@ func TestPrepareToolCall_JobWatchRefusedKeysSurviveHealing(t *testing.T) {
 	}
 }
 
+// A neutral receiver value is treated as omitted, matching the hub handler's
+// reading of send:null and blank receiver_* — the pre-repair refusal must not
+// turn those into failures a manager watch create used to accept.
+func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "null send", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"send":null}`},
+		{name: "blank receiver session", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"receiver_session_id":""}`},
+		{name: "null receiver delegate", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"receiver_delegate_id":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := managerWatchDefinition(tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"))
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "neutral-" + tc.name, Name: def.Name, Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+			if res.PrevalErr != "" {
+				t.Fatalf("neutral receiver value refused: %s", res.PrevalErr)
+			}
+		})
+	}
+}
+
 // Array-valued arguments can never be healed by a key rename — the renamed
 // value still fails the string schema — so the alias table deliberately has
 // no entries for the plural names below. Those calls must stay refused with
