@@ -3325,10 +3325,6 @@ func (c *hubInstancesController) SetDisabled(params appwire.InstanceSetDisabledP
 		return err
 	}
 	name := strings.TrimSpace(params.Name)
-	defer c.lockMutation(params.OriginClientId, &err)()
-	if !c.reg.Get().HasInstance(name) {
-		return instanceNotFound(name)
-	}
 	if c.providerAvailabilitySupported != nil {
 		supported, probeErr := c.providerAvailabilitySupported(context.Background())
 		if probeErr != nil {
@@ -3337,6 +3333,10 @@ func (c *hubInstancesController) SetDisabled(params appwire.InstanceSetDisabledP
 		if !supported {
 			return appwire.Unavailable("the selected Evener runtime does not support provider availability; upgrade it first")
 		}
+	}
+	defer c.lockMutation(params.OriginClientId, &err)()
+	if !c.reg.Get().HasInstance(name) {
+		return instanceNotFound(name)
 	}
 	before, _, err := c.read()
 	if err != nil {

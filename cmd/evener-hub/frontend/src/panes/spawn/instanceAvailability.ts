@@ -77,3 +77,39 @@ export function sessionProviderEnabled(
   const instance = instances.find((candidate) => candidate.name.trim().toLowerCase() === provider);
   return instance === undefined || sessionInstanceEnabled(instance, selection, source);
 }
+
+export function sessionDefaultOptedIn(
+  defaultModel: string,
+  instances: InstanceEntry[],
+  selection: SessionInstanceSelection | null,
+  source: string,
+): boolean {
+  const provider = defaultModel.split("/", 1)[0]?.trim().toLowerCase() ?? "";
+  return instances.some(
+    (instance) =>
+      instance.disabled &&
+      instance.name.trim().toLowerCase() === provider &&
+      selection?.source === source &&
+      selection.enabled[instance.name] === true,
+  );
+}
+
+/** A bare /model carries no scalar, so the ordinary Advanced/chip/default order remains. */
+export function sessionModelDecision(input: {
+  slashModel: string | null;
+  overrides: LaunchConfigLayer;
+  model: string;
+  defaultModel: string;
+  instances: InstanceEntry[];
+  selection: SessionInstanceSelection | null;
+  source: string;
+  settled: boolean;
+}): { primary: string; excluded: boolean } {
+  const advanced = typeof input.overrides.model === "string" ? input.overrides.model.trim() : "";
+  const primary = input.slashModel?.trim() || advanced || input.model || input.defaultModel;
+  const excluded = [primary, ...secondaryModelRefs(input.overrides)].some(
+    (ref) =>
+      ref.trim() !== "" && !sessionProviderEnabled(ref, input.instances, input.selection, input.source, input.settled),
+  );
+  return { primary, excluded };
+}

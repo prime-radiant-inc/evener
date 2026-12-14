@@ -34,7 +34,7 @@ func TestHubSpawnerProviderAvailabilitySupported(t *testing.T) {
 				t.Fatalf("ProviderAvailabilitySupported = %v, %v; want %v", got, err, tc.want)
 			}
 			args, err := os.ReadFile(argsPath)
-			if err != nil || string(args) != "launch-check --json" {
+			if err != nil || string(args) != "launch-check --protocol evener-appwire-v7 --json" {
 				t.Fatalf("probe args = %q, %v", args, err)
 			}
 		})

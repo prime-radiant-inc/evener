@@ -122,7 +122,8 @@ import {
 } from "./accessMode";
 import {
   filterSessionModels,
-  secondaryModelRefs,
+  sessionDefaultOptedIn,
+  sessionModelDecision,
   sessionProviderEnabled,
   updateSessionInstance,
 } from "./instanceAvailability";
@@ -891,7 +892,6 @@ function SpawnForm({
     draft: SpawnDraft;
     host: string;
     effective: LaunchConfigLayer;
-    modelsEmpty: boolean | null;
   } | null>(null);
   const [resolveStatus, setResolveStatus] = useState<"pending" | "ready" | "error">("pending");
   // Every unset launch-config control names its entry in this effective layer:
@@ -931,6 +931,12 @@ function SpawnForm({
   // The hub's resolved default model for this cwd ("" until resolve confirms
   // one): what the Effort ladder keys off while Model reads "(default)".
   const resolvedDefaultModel = (resolvedDefaults?.model ?? "").trim();
+  const defaultOptedIn = sessionDefaultOptedIn(
+    resolvedDefaultModel,
+    providerSetup.instances,
+    sessionInstances,
+    submittedSource,
+  );
   const usesEvenerModels = nativeSettings && harnessUsesEvenerModels(harness, harnesses);
   const providerInstancesPending = usesEvenerModels && providerSetup.instancesPending && resolvedDefaults !== null;
   const sessionProviderAllowed = (ref: string, selection = sessionInstances) =>
@@ -1241,42 +1247,6 @@ function SpawnForm({
     providerConnectionScope.source === submittedSource &&
     providerConnectionScope.harness === harness &&
     providerConnectionScope.cwd === cwd;
-  // kata xgk8: Start cannot succeed while Model is untouched AND the hub has
-  // confirmed there is no default to fall back to - see the resolve effect
-  // below for how noDefaultModel is set. The onboarding scope is a second
-  // required case: entering onboarding suppresses the uncredentialed-default
-  // fallback (that same effect) in favor of the user's explicit choice from
-  // the provider they just connected, so an untouched Model there has no
-  // honest fallback - the resolved default may name a provider with no
-  // credentials, and submitting it is a certain thread/start failure. A valid
-  // /model invocation still bootstraps past this (slashModelBootstrap below).
-  // Only a harness whose model comes from Evener's providers has that choice
-  // to make: an unmanaged one (kind "external") carries its own model, so the
-  // connector its model chip opens neither supplies nor replaces what this
-  // pane would submit - requiring a choice there would disable Start, and
-  // label the chip "Choose a model", over a model nothing launches with.
-  // A remote launch is exempt: the controller's model state says nothing about
-  // the host's, whose own thread/start error is the authority.
-  const noSessionModels =
-    resolvedDefaults !== null &&
-    defaultPreview?.modelsEmpty === true &&
-    (sessionInstances?.source === submittedSource || resolvedDefaultModel === "");
-  const modelRequired =
-    usesEvenerModels &&
-    model === "" &&
-    advancedModel === "" &&
-    ((!remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
-      resolvedDefaultExcluded ||
-      noSessionModels);
-  // What the card's model trigger stands for, in the same order its label is
-  // chosen below.
-  const modelTriggerState = modelRequired
-    ? "required"
-    : model
-      ? "chosen"
-      : resolvedDefaultModel !== ""
-        ? "resolved-default"
-        : "default";
   // The model half of the host gate: a
   // non-empty model belongs to the host whose catalog offered it, so it cannot
   // be submitted until the SELECTED host's model list has settled - see
@@ -1393,15 +1363,10 @@ function SpawnForm({
     }),
     [providerSetup.instances, providerInstancesSettled, sessionInstances, submittedSource],
   );
-  const loadModels = useCallback(
-    () => loadModelList().then((response) => filterCatalog(response).data ?? []),
-    [loadModelList, filterCatalog],
-  );
   const modelListRevision = useSameScopeRevision(submittedSource, credentialsGeneration, providerSetup.instances);
   // Every model-valued control in the spawn pane consumes this one scoped
-  // response. The same promise is shared with the default-model preview, so
-  // opening a picker and resolving the working directory cannot issue
-  // duplicate model/list RPCs for the same harness and cwd.
+  // response, including default-model adoption, so opening a picker and
+  // resolving the working directory share one model/list request.
   const loadCatalog = useCallback(
     (refresh?: boolean) => {
       // ModelSwitchTrigger's contract: refresh:true must bypass the caller's
@@ -2109,6 +2074,77 @@ function SpawnForm({
     modelCatalogStamp !== null &&
     (modelCatalogStamp.scope !== `${harness}\0${cwd}` || modelCatalogStamp.loader !== loadCatalog);
 
+  // Start requires a choice only when the current scoped catalog confirms that
+  // this draft has no usable model or when the resolved default is unavailable.
+  const noSessionModels =
+    resolvedDefaults !== null &&
+    scopedModelCatalog?.models.length === 0 &&
+    (sessionInstances?.source === submittedSource || resolvedDefaultModel === "");
+  const defaultModelUnavailable =
+    defaultOptedIn &&
+    scopedModelCatalog !== null &&
+    !scopedModelCatalog.models.some((entry) => `${entry.provider}/${entry.model}` === resolvedDefaultModel);
+  const modelRequired =
+    usesEvenerModels &&
+    model === "" &&
+    advancedModel === "" &&
+    ((!remoteLaunch && (noDefaultModel || providerConnectionScopeMatches)) ||
+      resolvedDefaultExcluded ||
+      noSessionModels ||
+      defaultModelUnavailable);
+  const modelTriggerState = modelRequired
+    ? "required"
+    : model
+      ? "chosen"
+      : resolvedDefaultModel !== ""
+        ? "resolved-default"
+        : "default";
+
+  // Catalog changes may adopt a default or fallback without re-resolving the
+  // launch config. Only an exact catalog row authorizes an opted-in hub-off
+  // default; another model from the same provider does not.
+  useEffect(() => {
+    if (resolvedDefaults === null || scopedModelCatalog === null) return;
+    const models = scopedModelCatalog.models;
+    const defaultModel = resolvedDefaultModel;
+    const slash = defaultModel.indexOf("/");
+    const defaultProvider = slash === -1 ? defaultModel : defaultModel.slice(0, slash);
+    if (defaultModel === "" || modelRef.current !== "" || models.length === 0) return;
+    const defaultOffered = models.some((entry) => `${entry.provider}/${entry.model}` === defaultModel);
+    if (defaultOptedIn && defaultOffered && advancedModel === "") {
+      setDefaultModelFallback(null);
+      setModel(defaultModel);
+      return;
+    }
+    // Remote launches never adopt a controller-side first-model fallback. The
+    // one explicit exception above uses the selected host's own filtered row.
+    if (remoteLaunch) return;
+    const defaultCredentialed = models.some((entry) => entry.provider === defaultProvider);
+    const fallback = models[0];
+    if (
+      usesEvenerModels &&
+      advancedModel === "" &&
+      !defaultCredentialed &&
+      fallback &&
+      !providerConnectionScopeMatches
+    ) {
+      const installed = `${fallback.provider}/${fallback.model}`;
+      setDefaultModelFallback(installed);
+      setModel(installed);
+    }
+  }, [
+    resolvedDefaults,
+    scopedModelCatalog,
+    resolvedDefaultModel,
+    advancedModel,
+    defaultOptedIn,
+    remoteLaunch,
+    usesEvenerModels,
+    providerConnectionScopeMatches,
+    setDefaultModelFallback,
+    setModel,
+  ]);
+
   // Branch HEAD resolution (floor §1.7): the readout is read-only, so HEAD is
   // its ONLY source - re-resolved on every working-dir change with no
   // user-edited escape hatch to respect. `active` still guards a late response
@@ -2124,39 +2160,10 @@ function SpawnForm({
     };
   }, [client, cwd, submittedSource]);
 
-  // Default-model preview (kata xgk8): thread/start resolves Model from the
-  // SAME layered launch config this previews (app_threadlifecycle.go -
-  // overrides.Model wins when set, otherwise Effective.Model; empty refuses
-  // the whole submit with "model is required"). advancedOverrides is passed
-  // through rather than {}: the daemon's own schema exposes a SECOND "model"
-  // wireField inside Advanced options (schema.go's per-launch modelPicker),
-  // and floor §1.11 has that override win at submit time too - a model set
-  // ONLY there must satisfy this preview without the top-level chip ever
-  // leaving "(default)". Re-run on every cwd or advancedOverrides change,
-  // since the resolved default is a property of the directory (project/repo
-  // layers) plus whatever the user has already configured. Fail OPEN like
-  // preflightDir/branch resolution: no cwd yet, or a rejected preview (RPC
-  // down), leaves noDefaultModel false rather than blocking Start on an
-  // unconfirmed state.
-  //
-  // Uncredentialed-default fallback: offering "(default)" is a certain
-  // thread/start failure when the resolved default's provider has no
-  // credentials configured - the server now says so plainly
-  // ("provider credentials missing for openai...", spawn.go), but a UI that
-  // still points at that dead end is no better. There is no direct
-  // per-provider credential RPC the spawn form can key on, but model/list IS
-  // already keyed on it: launchCheckModels() (cmd/evener/internal/launchcheck)
-  // only adds a provider's models to the launchable SET once it can actually
-  // construct that provider's client, so a provider missing from model/list's
-  // result is - as far as this form can honestly tell - not credentialed. If
-  // the resolved default's provider is absent from that SET, preselect the
-  // first model model/list offers (same order the picker's provider groups
-  // render in, scopedCatalog.ts) instead of leaving Model at "" - which also
-  // removes "(default)" from the trigger, since that label only ever renders
-  // for value === "" (ModelCatalog's own contract). A sticky per-project
-  // model (or any value the user already picked) is never touched: the
-  // fallback only fires when Model is still untouched, read from modelRef so
-  // this effect doesn't itself re-run on every model change.
+  // Resolve the same layered launch config thread/start uses. Credential and
+  // instance changes re-resolve; draft-only availability filtering stays in the
+  // adoption effect. Fail open when no cwd or the resolve request fails.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: credentialsGeneration and providerSetup.instances are trigger-only dependencies that refresh resolved defaults after host configuration changes
   useEffect(() => {
     if (!nativeSettings || cwd.trim() === "") {
       setDefaultPreview(null);
@@ -2167,71 +2174,15 @@ function SpawnForm({
     setDefaultPreview(null);
     setResolveStatus("pending");
     const settle = setTimeout(() => {
-      Promise.all([
-        resolveConfig(mergeAccessModeSandbox(advancedOverrides, accessMode) ?? {}),
-        loadModels().catch(() => null),
-      ]).then(
-        ([result, models]) => {
+      resolveConfig(mergeAccessModeSandbox(advancedOverrides, accessMode) ?? {}).then(
+        (result) => {
           if (!active) return;
           setDefaultPreview({
             draft,
             host: submittedSource,
             effective: result.effective,
-            modelsEmpty: models === null ? null : models.length === 0,
           });
           setResolveStatus("ready");
-          const defaultModel = (result.effective.model ?? "").trim();
-          const slash = defaultModel.indexOf("/");
-          const defaultProvider = slash === -1 ? defaultModel : defaultModel.slice(0, slash);
-          const optedIntoDefault = providerSetup.instances.some(
-            (instance) =>
-              instance.disabled &&
-              instance.name.toLowerCase() === defaultProvider.toLowerCase() &&
-              sessionInstances?.source === submittedSource &&
-              sessionInstances.enabled[instance.name] === true,
-          );
-          // Remote first-model fallback stays disabled. An explicit opt-in to the
-          // selected host's hub-off default is different and uses that host's model.
-          if (
-            defaultModel === "" ||
-            modelRef.current !== "" ||
-            !models ||
-            models.length === 0 ||
-            (remoteLaunch && !optedIntoDefault)
-          )
-            return;
-          // An explicit hub-off opt-in adopts that default visibly in the draft,
-          // so thread/start carries an intentional model instead of ambient config.
-          if (defaultModel !== "" && modelRef.current === "" && advancedModel === "" && optedIntoDefault) {
-            setDefaultModelFallback(null);
-            setModel(defaultModel);
-            return;
-          }
-          const defaultCredentialed = models.some((m) => m.provider === defaultProvider);
-          const fallback = models[0];
-          // Only a harness whose model comes from Evener's providers may have
-          // its untouched Model substituted: an unmanaged harness carries its
-          // own model, so writing a qualified Evener "provider/model" here
-          // would overwrite what it actually launches with.
-          //
-          // And only while the top-level chip is what launches: an Advanced-
-          // options model override wins at submit (floor §1.11, spawnSchema's
-          // resolveScalars), so with one set the chip does not launch -
-          // substituting it would display a model that does not launch. The
-          // override the user configured stays visible in Advanced options,
-          // and a bad one still surfaces through thread/start's own error,
-          // exactly as a chip the user picked does.
-          if (
-            usesEvenerModels &&
-            advancedModel === "" &&
-            !defaultCredentialed &&
-            fallback &&
-            !providerConnectionScopeMatches
-          ) {
-            const installed = `${fallback.provider}/${fallback.model}`;
-            setDefaultModelFallback(installed);
-            setModel(installed);
-          }
         },
         () => {
           if (active) {
@@ -2251,16 +2202,9 @@ function SpawnForm({
     submittedSource,
     advancedOverrides,
     accessMode,
-    advancedModel,
     resolveConfig,
-    loadModels,
     nativeSettings,
-    remoteLaunch,
-    setModel,
-    setDefaultModelFallback,
-    usesEvenerModels,
-    providerConnectionScopeMatches,
-    sessionInstances,
+    credentialsGeneration,
     providerSetup.instances,
   ]);
 
@@ -2581,20 +2525,21 @@ function SpawnForm({
           return findBuiltinArgument(resolveSpawnModelItems(scopedModelCatalog), value) !== undefined ? value : null;
         })()
       : null;
-  const slashOverridesPrimary =
-    pluginSelectionSupported &&
-    attachments.items.length === 0 &&
-    skillNames.length === 0 &&
-    commandNames.length === 0 &&
-    matchBuiltinInvocation(prompt, spawnBuiltinCommands())?.command.id === "model";
-  // /model replaces the Advanced primary, which itself replaces the chip.
-  // Secondary fields include inherited values and remain availability-gated.
-  const primaryModel = slashOverridesPrimary ? "" : advancedModel || model;
-  const sessionModelExcluded =
-    usesEvenerModels &&
-    [primaryModel, ...secondaryModelRefs(advancedOverrides)].some(
-      (ref) => ref.trim() !== "" && !sessionProviderAllowed(ref),
-    );
+  const slashModelMatch =
+    pluginSelectionSupported && attachments.items.length === 0 && skillNames.length === 0 && commandNames.length === 0
+      ? matchBuiltinInvocation(prompt, spawnBuiltinCommands())
+      : null;
+  const modelDecision = sessionModelDecision({
+    slashModel: slashModelMatch?.command.id === "model" ? slashModelMatch.argsText : null,
+    overrides: advancedOverrides,
+    model,
+    defaultModel: resolvedDefaultModel,
+    instances: providerSetup.instances,
+    selection: sessionInstances,
+    source: submittedSource,
+    settled: providerInstancesSettled,
+  });
+  const sessionModelExcluded = usesEvenerModels && modelDecision.excluded;
 
   function captureLaunchPrompt() {
     const { promptRevision, pendingShares } = draft.fields.getState();
@@ -2699,11 +2644,17 @@ function SpawnForm({
     // (not as chip input to it) because resolveScalars gives overrides.model /
     // overrides.reasoningEffort precedence - folding the slash value into the
     // chips would let an Advanced Options value silently win instead.
-    const latestSessionInstances = draft.fields.getState().sessionInstances;
-    let overrides = combinedOverrides;
+    // Preflight may have yielded to model or availability edits. Build the final
+    // model decision from the current draft, not the render that began Start.
+    const latestFields = draft.fields.getState();
+    const latestSessionInstances = latestFields.sessionInstances;
+    const latestAdvancedOverrides = latestFields.advancedOverrides;
+    let overrides = pluginSelectionSupported
+      ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
+      : withPluginSelection(latestAdvancedOverrides, { mode: "default" });
     // Inherited fallbacks are launch defaults, not explicit draft choices. Filter
     // excluded entries and send [] to clear the inherited list when necessary.
-    if (advancedOverrides.modelFallbacks === undefined && resolvedDefaults?.modelFallbacks !== undefined) {
+    if (latestAdvancedOverrides.modelFallbacks === undefined && resolvedDefaults?.modelFallbacks !== undefined) {
       overrides = {
         ...overrides,
         modelFallbacks: resolvedDefaults.modelFallbacks.filter((ref) =>
@@ -2711,35 +2662,35 @@ function SpawnForm({
         ),
       };
     }
-    const resolved = resolveScalars({ model, reasoningEffort }, overrides);
+    const resolved = resolveScalars({ model: latestFields.model, reasoningEffort }, overrides);
     const scalars: { modelProvider?: string; model?: string; reasoningEffort?: string } = {
       modelProvider: slashScalars?.modelProvider ?? resolved.modelProvider,
       model: slashScalars?.model ?? resolved.model,
       reasoningEffort: slashScalars?.reasoningEffort ?? resolved.reasoningEffort,
     };
-    // Re-read the draft after preflight and builtin resolution: a toggle changed
-    // while those awaited must not ride an excluded provider into thread/start.
-    const submittedModelRefs = secondaryModelRefs(combinedOverrides);
-    if (scalars.modelProvider) submittedModelRefs.push(`${scalars.modelProvider}/`);
-    else if (scalars.model) submittedModelRefs.push(scalars.model);
-    const excludedSubmit = submittedModelRefs.some((ref) => !sessionProviderAllowed(ref, latestSessionInstances));
+    const submittedDecision = sessionModelDecision({
+      slashModel: builtinMatch?.command.id === "model" ? builtinMatch.argsText : null,
+      overrides: latestAdvancedOverrides,
+      model: latestFields.model,
+      defaultModel: resolvedDefaultModel,
+      instances: providerSetup.instances,
+      selection: latestSessionInstances,
+      source: submittedSource,
+      settled: providerInstancesSettled,
+    });
     const defaultSubmit =
       !scalars.modelProvider &&
       !scalars.model &&
-      ((resolvedDefaultModel !== "" && !sessionProviderAllowed(resolvedDefaultModel, latestSessionInstances)) ||
-        (resolvedDefaultModel === "" &&
-          (latestSessionInstances !== null || latestSessionInstances !== sessionInstances)));
+      resolvedDefaultModel === "" &&
+      (latestSessionInstances !== null || latestSessionInstances !== sessionInstances);
     if (
-      !advancedOverrides.fastCheapModel &&
+      !latestAdvancedOverrides.fastCheapModel &&
       resolvedDefaults?.fastCheapModel &&
       !sessionProviderAllowed(resolvedDefaults.fastCheapModel, latestSessionInstances)
     ) {
-      const primary = scalars.modelProvider
-        ? `${scalars.modelProvider}/${scalars.model ?? ""}`
-        : scalars.model || resolvedDefaultModel;
-      if (primary) overrides = { ...overrides, fastCheapModel: primary };
+      if (submittedDecision.primary) overrides = { ...overrides, fastCheapModel: submittedDecision.primary };
     }
-    if (usesEvenerModels && (excludedSubmit || defaultSubmit)) {
+    if (usesEvenerModels && (submittedDecision.excluded || defaultSubmit)) {
       finishBusy();
       return;
     }

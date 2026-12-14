@@ -79,6 +79,28 @@ test("the Advanced switch changes only the current draft", async () => {
   expect(await screen.findByText("openai/gpt-5")).toBeTruthy();
 });
 
+test("an availability toggle reuses the current launch resolution", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await waitFor(() => expect(modelValue().textContent).toContain("anthropic/claude-sonnet-4-5"));
+  const resolutions = fake.calls.filter((call) => call.method === "evener/launch/resolve").length;
+
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  expect(fake.calls.filter((call) => call.method === "evener/launch/resolve")).toHaveLength(resolutions);
+});
+
 test("a draft can include a hub-off instance in the real model picker", async () => {
   const user = setupUser();
   const fake = availabilityClient();
@@ -322,6 +344,39 @@ test("final reconciliation catches an instance excluded during preflight", async
   expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
 });
 
+test("final reconciliation applies an Advanced primary chosen during preflight", async () => {
+  const user = setupUser();
+  const fake = availabilityClient();
+  fake.on("evener/launch/resolve", () => ({
+    effective: { model: "anthropic/claude-sonnet-4-5" },
+    layers: {},
+    provenance: {},
+  }));
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  act(() => {
+    completionDraft("/tmp/project").fields.setState({ model: "anthropic/claude-sonnet-4-5" });
+  });
+  await waitForStartReady();
+  const validation = deferred<{ path: string; valid: boolean }>();
+  fake.on("evener/path/validate", () => validation.promise);
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true));
+  act(() => {
+    completionDraft("/tmp/project").fields.setState({
+      advancedOverrides: { model: "openai/gpt-5" },
+      sessionInstances: { source: "local", enabled: { openai: true } },
+    });
+  });
+  await act(async () => validation.resolve({ path: "/tmp/project", valid: true }));
+
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    model: "openai/gpt-5",
+  });
+});
+
 test("repair navigation preserves the in-progress draft and host", async () => {
   const user = setupUser();
   const fake = availabilityClient();
@@ -497,6 +552,34 @@ test("opting into a hub-off default submits that model explicitly", async () => 
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     model: "openai/gpt-5",
   });
+});
+
+test("an opted-in hub-off default absent from the filtered catalog is not adopted", async () => {
+  const user = setupUser();
+  const fake = readyClient((client) => {
+    client.on("evener/instance/list", () => ({
+      instances: [{ ...hubInstance("openai"), disabled: true }],
+      availableProviders: [],
+    }));
+    client.on("model/list", () => ({
+      data: [{ provider: "openai", model: "gpt-5", instanceDisabled: true }],
+    }));
+    client.on("evener/launch/resolve", () => ({
+      effective: { model: "openai/gpt-4.1" },
+      layers: {},
+      provenance: {},
+    }));
+  });
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/project");
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  expect(completionDraft("/tmp/project").fields.getState().model).not.toBe("openai/gpt-4.1");
+  await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true));
 });
 
 test("a draft-excluded inherited fast-cheap model falls back to the primary", async () => {

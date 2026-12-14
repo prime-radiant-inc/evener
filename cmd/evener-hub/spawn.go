@@ -124,9 +124,7 @@ type HubSpawner struct {
 // ProviderAvailabilitySupported reads the selected runtime's capability without
 // loading providers.toml, enumerating models, or contacting a provider.
 func (h *HubSpawner) ProviderAvailabilitySupported(ctx context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, evenerLaunchCheckTimeout)
-	defer cancel()
-	stdout, err := exec.CommandContext(ctx, h.EvenerBinary, "launch-check", "--json").Output()
+	stdout, err := runEvenerLaunchCheck(ctx, h.EvenerBinary, os.Environ())
 	if err != nil {
 		return false, fmt.Errorf("selected runtime launch-check: %w", err)
 	}

@@ -4,6 +4,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -28,6 +29,10 @@ func TestEvenerLaunchCheckDeadlineDoesNotWaitForAnOrphanedPipeHolder(t *testing.
 		},
 		"models": func(ctx context.Context, evenerBinary string) error {
 			_, err := listEvenerLaunchModelContract(ctx, evenerBinary, nil)
+			return err
+		},
+		"availability": func(ctx context.Context, evenerBinary string) error {
+			_, err := (&HubSpawner{EvenerBinary: evenerBinary}).ProviderAvailabilitySupported(ctx)
 			return err
 		},
 	} {
@@ -55,7 +60,7 @@ func TestEvenerLaunchCheckDeadlineDoesNotWaitForAnOrphanedPipeHolder(t *testing.
 // the response it is, not as a failed check quoting its own JSON.
 func TestEvenerLaunchCheckSuccessSurvivesAnOrphanedPipeHolder(t *testing.T) {
 	t.Parallel()
-	response := fmt.Sprintf(`{"protocol":%q,"launch_flags":[%q],"models":[{"provider":"openai","model":"gpt-5"}]}`, appwire.ProtocolVersion, requiredLaunchFlag)
+	response := fmt.Sprintf(`{"protocol":%q,"launch_flags":[%q,%q],"models":[{"provider":"openai","model":"gpt-5"}]}`, appwire.ProtocolVersion, requiredLaunchFlag, appwire.ProviderAvailabilityLaunchFlag)
 	for name, call := range map[string]func(evenerBinary string) error{
 		"validate": func(evenerBinary string) error {
 			return validateEvenerLaunchContract(context.Background(), evenerBinary, "openai/gpt-5", nil)
@@ -64,6 +69,13 @@ func TestEvenerLaunchCheckSuccessSurvivesAnOrphanedPipeHolder(t *testing.T) {
 			resp, err := listEvenerLaunchModelContract(context.Background(), evenerBinary, nil)
 			if err == nil && (len(resp.Data) != 1 || resp.Data[0].Model != "gpt-5") {
 				return fmt.Errorf("models = %+v, want the one the check answered", resp.Data)
+			}
+			return err
+		},
+		"availability": func(evenerBinary string) error {
+			supported, err := (&HubSpawner{EvenerBinary: evenerBinary}).ProviderAvailabilitySupported(context.Background())
+			if err == nil && !supported {
+				return errors.New("availability capability missing from a complete response")
 			}
 			return err
 		},
