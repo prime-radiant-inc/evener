@@ -1221,3 +1221,135 @@ test("a global refresh preserves a model enabled only for this draft", async () 
   await settled();
   expect(completionDraft("/tmp/project").fields.getState().model).toBe("openai/gpt-5");
 });
+
+test("missing directory with an active provider exclusion offers Create & start, recomputes launch resolution, and launches with the remaining provider", async () => {
+  const user = setupUser();
+  let created = false;
+  const fake = readyClient((client) => {
+    client.on("evener/instance/list", () => ({
+      instances: [
+        { ...hubInstance("openai"), disabled: false },
+        { ...hubInstance("anthropic"), disabled: false },
+      ] satisfies InstanceEntry[],
+      availableProviders: [],
+    }));
+    client.on("model/list", () => ({
+      data: [
+        { provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" },
+        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" },
+      ],
+    }));
+    client.on("evener/path/validate", (params) =>
+      created
+        ? { path: params.path, valid: true }
+        : { path: params.path, valid: false, error: "stat: no such file or directory" },
+    );
+    client.on("evener/dirs/create", (params) => {
+      created = true;
+      return { path: params.path, created: true };
+    });
+    client.on("evener/launch/resolve", () => {
+      if (!created) throw new Error("directory does not exist");
+      return {
+        effective: {
+          model: "openai/gpt-5",
+          fastCheapModel: "openai/gpt-5-mini",
+          modelFallbacks: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+        },
+        layers: {},
+        provenance: {},
+      };
+    });
+  });
+
+  window.history.pushState({}, "", "/new?dir=/tmp/new-dir");
+  renderSpawn(fake);
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  await waitForStartReady();
+  await act(async () => {
+    fireEvent.click(screen.getByTestId("spawn-submit"));
+  });
+  await settled();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Create & start" }));
+  });
+  await settled();
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  expect(fake.calls.some((call) => call.method === "evener/dirs/create")).toBe(true);
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
+  expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
+    cwd: "/tmp/new-dir",
+    model: "anthropic/claude-sonnet-4-5",
+    launchOverrides: {
+      fastCheapModel: "anthropic/claude-sonnet-4-5",
+      modelFallbacks: ["anthropic/claude-sonnet-4-5"],
+    },
+  });
+});
+
+test("missing directory with all providers excluded still blocks thread/start after directory creation", async () => {
+  const user = setupUser();
+  let created = false;
+  const fake = readyClient((client) => {
+    client.on("evener/instance/list", () => ({
+      instances: [
+        { ...hubInstance("openai"), disabled: false },
+        { ...hubInstance("anthropic"), disabled: false },
+      ] satisfies InstanceEntry[],
+      availableProviders: [],
+    }));
+    client.on("model/list", () => ({
+      data: [
+        { provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" },
+        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" },
+      ],
+    }));
+    client.on("evener/path/validate", (params) =>
+      created
+        ? { path: params.path, valid: true }
+        : { path: params.path, valid: false, error: "stat: no such file or directory" },
+    );
+    client.on("evener/dirs/create", (params) => {
+      created = true;
+      return { path: params.path, created: true };
+    });
+    client.on("evener/launch/resolve", () => {
+      if (!created) throw new Error("directory does not exist");
+      return {
+        effective: { model: "openai/gpt-5" },
+        layers: {},
+        provenance: {},
+      };
+    });
+  });
+
+  window.history.pushState({}, "", "/new?dir=/tmp/new-empty-dir");
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.click(await screen.findByRole("switch", { name: "openai" }));
+  await user.click(await screen.findByRole("switch", { name: "anthropic" }));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  await waitForStartReady();
+  await act(async () => {
+    fireEvent.click(screen.getByTestId("spawn-submit"));
+  });
+  await settled();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Create & start" }));
+  });
+  await settled();
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
