@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -134,7 +135,15 @@ func (p *StatusProber) dialDaemon(entry rendezvous.Entry, deadline time.Time) (*
 	if entry.HubToken != "" {
 		identity := p.identity
 		if identity == nil {
-			identity = processIdentity
+			identity = func(entry rendezvous.Entry) ProcessIdentity {
+				switch daemonprocess.IdentifyDial(entry) {
+				case daemonprocess.IdentityOwner:
+					return ProcessOwnsEntry
+				case daemonprocess.IdentityNotOwner:
+					return ProcessNotOwner
+				}
+				return ProcessIdentityUnknown
+			}
 		}
 		if identity(entry) != ProcessOwnsEntry {
 			return nil, nil, nil, ProbeResult{}
