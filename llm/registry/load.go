@@ -213,18 +213,23 @@ func defaultOptions() *options {
 	return &options{env: os.LookupEnv, log: componentlog.New("registry")}
 }
 
+// errNoConfigHome reports that neither XDG_CONFIG_HOME nor a home directory
+// is available, so there is no honest place for the user config root.
+var errNoConfigHome = errors.New("no config home: neither XDG_CONFIG_HOME nor a home directory is available")
+
 // defaultConfigRoot resolves the registry's config root from its injected
 // environment function so tests do not depend on the process environment.
+// An unset or empty HOME leaves the root unavailable rather than resolving
+// it against the process working directory.
 func defaultConfigRoot(env func(string) (string, bool)) string {
-	xdg, ok := env("XDG_CONFIG_HOME")
-	if !ok {
-		xdg = ""
-	}
-	home, _ := env("HOME")
-	if home == "" {
-		home = "."
-	}
-	return userdirs.ConfigRoot(xdg, func() (string, error) { return home, nil })
+	xdg, _ := env("XDG_CONFIG_HOME")
+	return userdirs.ConfigRoot(xdg, func() (string, error) {
+		home, ok := env("HOME")
+		if !ok || home == "" {
+			return "", errNoConfigHome
+		}
+		return home, nil
+	})
 }
 
 // defaultStateRoot resolves the registry's state root from its injected
@@ -431,7 +436,11 @@ func (r *Registry) loadUserLayer(o *options) (*Layer, string, error) {
 		case ok:
 			path = v
 		default:
-			path = filepath.Join(defaultConfigRoot(o.env), "providers.toml")
+			root := defaultConfigRoot(o.env)
+			if root == "" {
+				return nil, "user layer: none (no config root)", nil
+			}
+			path = filepath.Join(root, "providers.toml")
 		}
 	}
 	data, err := os.ReadFile(path)
