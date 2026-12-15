@@ -51,8 +51,7 @@ struct ChoiceRow: View {
 // MARK: Model
 
 /// The model: the hub's default first, then the models used most recently,
-/// then each provider's models, with a search over them all; and the
-/// chosen model's efforts.
+/// then each provider's models, with a search over them all.
 struct ModelPicker: View {
     let launch: LaunchStore
 
@@ -66,7 +65,7 @@ struct ModelPicker: View {
             isSelected: { launch.model?.qualifiedID == $0.qualifiedID },
             choose: { model in
                 launch.selectModel(model)
-                if model.reasoningEffortLevels.isEmpty { dismiss() }
+                dismiss()
             }
         ) { searching in
             if !searching {
@@ -74,48 +73,37 @@ struct ModelPicker: View {
                     .accessibilityIdentifier("newSession.model.default")
             }
         }
-        .safeAreaBar(edge: .bottom) {
-            if !launch.efforts.isEmpty {
-                // The selected model can be anywhere in a long catalog.
-                // Keep its effort control reachable from that same place.
-                Menu {
-                    ForEach([""] + launch.efforts, id: \.self) { level in
-                        let title = level.isEmpty ? Text("Model default") : LaunchWords.effort(level)
-                        Button {
-                            launch.setReasoning(level)
-                        } label: {
-                            if level == launch.reasoning {
-                                Label { title } icon: { Image(systemName: "checkmark") }
-                            } else {
-                                title
-                            }
-                        }
-                        .accessibilityAddTraits(level == launch.reasoning ? .isSelected : [])
-                        .accessibilityIdentifier(level.isEmpty ? "newSession.effort.default" : "newSession.effort.option.\(level)")
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Label("Effort", systemImage: "dial.medium")
-                        Spacer(minLength: 8)
-                        if launch.reasoning.isEmpty {
-                            Text("Model default")
-                        } else {
-                            LaunchWords.effort(launch.reasoning)
-                        }
-                        Image(systemName: "chevron.up.chevron.down").imageScale(.small)
-                    }
-                    .foregroundStyle(Theme.ink)
-                    .textStyle(.supporting)
-                    .padding(.horizontal)
-                    .frame(minHeight: Metrics.minimumTarget)
-                    .contentShape(Rectangle())
+    }
+}
+
+// MARK: Effort
+
+/// The chosen model's efforts: the model's own default first, then each
+/// level the model offers.
+struct EffortPicker: View {
+    let launch: LaunchStore
+
+    var body: some View {
+        PaperList {
+            Section {
+                ChoiceRow(
+                    title: Text("Model default", comment: "The model's own default reasoning effort."),
+                    isChosen: launch.reasoning.isEmpty,
+                    choose: { launch.setReasoning("") }
+                )
+                .accessibilityIdentifier("newSession.effort.default")
+                ForEach(launch.efforts, id: \.self) { level in
+                    ChoiceRow(
+                        title: LaunchWords.effort(level),
+                        isChosen: launch.reasoning == level,
+                        choose: { launch.setReasoning(level) }
+                    )
+                    .accessibilityIdentifier("newSession.effort.option.\(level)")
                 }
-                .accessibilityIdentifier("newSession.effort")
-                .buttonStyle(.glass)
-                .padding(.horizontal, Metrics.pageMargin)
-                .padding(.vertical, 4)
             }
         }
+        .navigationTitle(Text("Effort", comment: "Title of the New session effort picker."))
+        .toolbarTitleDisplayMode(.inline)
     }
 }
 
