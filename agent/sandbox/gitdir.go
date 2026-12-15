@@ -388,7 +388,11 @@ func moduleConfigProtections(commonDir string) []string {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case "objects", "refs", "logs", "worktrees":
+			case "objects", "refs", "logs":
+				if isGitDir(filepath.Dir(path)) {
+					return fs.SkipDir
+				}
+			case "worktrees":
 				parent := filepath.Dir(path)
 				// A registered name may be only a path prefix whose git dir
 				// was never created, so prune its storage dirs only when
@@ -452,7 +456,13 @@ const gitMetadataMaxBytes = 1 << 20
 // following a leaf symlink, blocking on a special file, or reading a
 // pseudo-filesystem stream, and bounds the bytes.
 func readGitMetadataFile(path string) ([]byte, error) {
-	f, err := identifier.OpenRegularNoFollow(path)
+	target := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		target = resolved
+	} else if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("open %q: %w", path, identifier.ErrNotRegularFile)
+	}
+	f, err := identifier.OpenRegularNoFollow(target)
 	if err != nil {
 		return nil, err
 	}
@@ -698,6 +708,7 @@ func configSectionName(header string) string {
 // section, or "" when the section or key is absent.
 func configValueInSection(text, section, key string) string {
 	inSection := false
+	var value string
 	for raw := range strings.SplitSeq(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -712,10 +723,10 @@ func configValueInSection(text, section, key string) string {
 			continue
 		}
 		if v := configValueForKey(line, key); v != "" {
-			return v
+			value = v
 		}
 	}
-	return ""
+	return value
 }
 
 // parseWorktreeConfigEnabled reports whether Git reads config.worktree.
