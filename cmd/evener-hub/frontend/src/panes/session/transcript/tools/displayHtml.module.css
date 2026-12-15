@@ -13,9 +13,10 @@
   min-block-size: 0;
 }
 .preview {
+  --snapshot-height: min(28rem, 55vh);
   inline-size: 100%;
   /* --snapshot-height is the author extent; 200dvh caps one long app. */
-  block-size: min(var(--snapshot-height, min(28rem, 55vh)), 200dvh);
+  block-size: min(var(--snapshot-height), 200dvh);
   border: 0;
 }
 .floating {
