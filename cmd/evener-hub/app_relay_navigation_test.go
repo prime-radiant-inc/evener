@@ -37,10 +37,12 @@ func TestRemoteStatusRefreshObeysListAndOwnerOrder(t *testing.T) {
 	sources.Add(source)
 	cache := &hubcore.RemoteThreadCache{}
 	cache.RegisterSource(thread.Source)
+	cache.RegisterSource("east")
 	rows := []appwire.Thread{thread}
 	store := func(complete bool) {
-		cache.Store(hubcore.RemoteThreadSnapshot{Threads: rows, Complete: complete, Sources: map[string]hubcore.RemoteSourceSnapshot{
+		cache.Store(hubcore.RemoteThreadSnapshot{Threads: rows, Sources: map[string]hubcore.RemoteSourceSnapshot{
 			thread.Source: {Threads: rows, Complete: complete},
+			"east":        {Complete: !complete},
 		}}, nil)
 	}
 	store(true)
@@ -83,6 +85,25 @@ func TestRemoteStatusRefreshObeysListAndOwnerOrder(t *testing.T) {
 		t.Fatal("a different daemon instance cleared the question")
 	}
 	source.current.Evener.InstanceID = thread.Evener.InstanceID
+	source.duringRead = func() {
+		cache.BeginWalk()
+		store(true)
+	}
+	refresh()
+	if !cache.Get()[0].Evener.AskPending {
+		t.Fatal("late answer overrode a newer complete list")
+	}
+	store(false)
+	changes := 0
+	cache.SetOnChange(func() { changes++ })
+	source.duringRead = func() {
+		cache.BeginWalk()
+		store(false) // A failed walk only repeats the last good list.
+	}
+	refresh()
+	if changes != 1 || cache.Get()[0].Evener.AskPending {
+		t.Fatalf("answer lost to retained list: changes=%d pending=%t", changes, cache.Get()[0].Evener.AskPending)
+	}
 	source.duringRead = func() {
 		cache.RemoveSource(thread.Source)
 		cache.RegisterSource(thread.Source)

@@ -65,8 +65,9 @@ type RemoteThreadCache struct {
 	nextGeneration uint64
 	// A later complete list supersedes targeted reads; an overlapping
 	// or retained list must not roll a subscribed row back.
-	walk, published uint64
-	statuses        map[string]*remoteStatus
+	walk         uint64
+	lastComplete map[string]uint64
+	statuses     map[string]*remoteStatus
 }
 
 type remoteStatus struct {
@@ -100,7 +101,7 @@ func (c *RemoteThreadCache) RefreshStatus(ctx context.Context, registry *appsour
 		return
 	}
 	c.mu.Lock()
-	if ctx.Err() == nil && generation == c.generations[id] && walk >= c.published {
+	if ctx.Err() == nil && generation == c.generations[id] && walk >= c.lastComplete[id] {
 		c.statuses[key] = &remoteStatus{row, c.walk, generation}
 		if c.snapshot.updateStatus(map[string]*remoteStatus{key: c.statuses[key]}) {
 			c.snapshot.Generation++
@@ -157,10 +158,14 @@ func (c *RemoteThreadCache) SetOnChange(fn func()) { c.mu.Lock(); c.hook.Set(fn)
 func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGenerations map[string]uint64) {
 	c.mu.Lock()
 	snapshot = c.withoutStaleSources(snapshot, sourceGenerations)
-	c.published = c.walk
+	for id, source := range snapshot.Sources {
+		if source.Complete && !source.Tombstoned && c.generations[id] != 0 {
+			c.lastComplete[id] = c.walk
+		}
+	}
 	maps.DeleteFunc(c.statuses, func(_ string, update *remoteStatus) bool {
 		source, ok := snapshot.Sources[update.Source]
-		return !ok || source.Tombstoned || c.generations[update.Source] != update.generation || (source.Complete && update.walk < c.walk)
+		return !ok || source.Tombstoned || c.generations[update.Source] != update.generation || update.walk < c.lastComplete[update.Source]
 	})
 	if len(c.statuses) != 0 {
 		snapshot = cloneRemoteThreadSnapshot(snapshot)
@@ -203,6 +208,7 @@ func (c *RemoteThreadCache) RegisterSource(sourceID string) {
 	c.nextGeneration++
 	if c.generations == nil {
 		c.generations = make(map[string]uint64)
+		c.lastComplete = make(map[string]uint64)
 		c.statuses = make(map[string]*remoteStatus)
 	}
 	c.generations[sourceID] = c.nextGeneration
@@ -249,6 +255,7 @@ func (c *RemoteThreadCache) RemoveSource(sourceID string) {
 	}
 	c.mu.Lock()
 	delete(c.generations, sourceID)
+	delete(c.lastComplete, sourceID)
 	maps.DeleteFunc(c.statuses, func(_ string, u *remoteStatus) bool { return u.Source == sourceID })
 	previous := normalizeRemoteThreadSnapshot(c.snapshot)
 	threads := make([]appwire.Thread, 0, len(previous.Threads))
