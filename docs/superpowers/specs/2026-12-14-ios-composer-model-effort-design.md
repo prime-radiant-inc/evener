@@ -41,7 +41,7 @@ The native iPhone client's focused composer shows Attach, the draft, and Send in
 
 `ComposerBar` shows the cluster when `focused`, when the draft has text or attachments/selections, or while one of the composer's session command sheets is presented. The field loses focus when a sheet rises; keeping the cluster while `invoked != nil` prevents it vanishing under the picker. Opening a picker from the cluster remembers whether the field was focused and restores focus on sheet dismissal, so the cluster and keyboard return; opening from a draft while unfocused leaves the draft visible and does not force the keyboard.
 
-At empty, unfocused rest the capsule remains the current single row.
+At empty, unfocused rest the capsule remains the current single row. When the composer is active, the draft takes the full capsule width; Attach, the indicators, and the trailing action share the bottom row so the draft is not squeezed into a middle column.
 
 ### Labels
 
@@ -55,7 +55,7 @@ At empty, unfocused rest the capsule remains the current single row.
 - Model portion: button labeled “Model, <name>” with identifier `dock.model`; opens `SessionCommandSheet(command: .model, scope:)` when `scope.supports(.model)`, otherwise plain text.
 - Effort portion: button labeled “Effort, <level>” with identifier `dock.effort`; opens `SessionCommandSheet(command: .effort, scope:)` when `scope.supports(.effort)`, otherwise plain text.
 - In the compact row, the context ring, model label, and effort control sit on one line against the trailing edge; the model label has `.lineLimit(1)` and tail truncation while the context ring and effort control keep their widths. At accessibility dynamic type sizes the two controls stack vertically and both allow wrapping.
-- Each button has a 44 pt minimum target. The model/effort/context row sits flush with the capsule's bottom edge so its controls share the Add and Send/Stop/Steer button centerline; the draft keeps its own top inset.
+- Each button has a 44 pt minimum target. The indicator row shares the bottom row with Add and Send/Stop/Steer so their vertical centers match; the draft sits above them across the capsule width with its own top inset.
 - The effort sheet rows gain identifiers `session.effort.default` and `session.effort.option.<level>` and an `.isSelected` trait for the current level. The model sheet says the change applies from the next turn and can resume a quota wait; the effort sheet says it applies from the next model request.
 
 ### Mockups

@@ -9,9 +9,9 @@ import UIKit
 
 private enum BubbleMetrics {
     static let corner: CGFloat = 20
-    /// The least room a bubble leaves on its trailing side, so it never reads
-    /// as a full-width block of the agent's.
-    static let trailingRoom: CGFloat = 44
+    /// The least room a bubble leaves on its leading side, so a short message
+    /// still reads as the person's bubble at the trailing edge.
+    static let leadingRoom: CGFloat = 44
 }
 
 /// A message the person sent, as the thread recorded it.
@@ -32,7 +32,7 @@ struct PersonBubble: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .trailing, spacing: 4) {
             SessionMarkdownText(message.text, style: .message, findWords: findWords, findMatch: findMatch, linkInk: Theme.onFill)
                 .deliveredMessageBubble()
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous))
@@ -43,8 +43,8 @@ struct PersonBubble: View, Equatable {
                     .foregroundStyle(Theme.inkTertiary)
             }
         }
-        .padding(.trailing, BubbleMetrics.trailingRoom)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, BubbleMetrics.leadingRoom)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("You: \(message.text)", comment: "VoiceOver label of a message the person sent. The placeholder is the message."))
         .accessibilityIdentifier("transcript.row.user")
@@ -78,7 +78,7 @@ struct PendingBubble: View, Equatable {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: BubbleMetrics.corner, style: .continuous)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .trailing, spacing: 4) {
             VStack(alignment: .leading, spacing: 5) {
                 if !pending.text.isEmpty {
                     Text(verbatim: pending.text)
@@ -98,8 +98,8 @@ struct PendingBubble: View, Equatable {
             .textStyle(.caption)
             .foregroundStyle(Theme.inkTertiary)
         }
-        .padding(.trailing, BubbleMetrics.trailingRoom)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, BubbleMetrics.leadingRoom)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("transcript.pending")
     }

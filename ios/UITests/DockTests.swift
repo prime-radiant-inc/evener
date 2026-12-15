@@ -331,6 +331,8 @@ final class DockTests: EvenerUITestCase {
         waitForKeyboard()
         let add = waitFor("dock.add")
         let send = waitFor("dock.send")
+        XCTAssertLessThan(field.frame.minX, add.frame.maxX, "The active draft spans the capsule width")
+        XCTAssertGreaterThan(field.frame.maxX, send.frame.minX, "The active draft spans the capsule width")
         let indicators = ["dock.context", "dock.model", "dock.effort"].map { waitFor($0) }
         for indicator in indicators {
             XCTAssertEqual(

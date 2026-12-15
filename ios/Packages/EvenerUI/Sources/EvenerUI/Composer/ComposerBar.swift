@@ -43,7 +43,7 @@ struct ComposerBar: View {
             } else {
                 ComposerNotice(scope: scope, problem: problem)
             }
-            ComposerCapsule(fieldBottomPadding: showsModelEffort ? 0 : 11) {
+            ComposerCapsule(stacksField: isComposing) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
                         acceptsAttachments: scope.thread.model?.hasForeignHarness != true,
                         preparing: preparing, stage: stage, pasteText: appendPastedText)
@@ -51,17 +51,16 @@ struct ComposerBar: View {
             } field: {
                 VStack(alignment: .leading, spacing: 8) {
                     AttachmentChips(composer: scope.composer, preparing: preparing)
-                    VStack(alignment: .leading, spacing: 2) {
-                        ComposerField(scope: scope, preparing: preparing > 0, focused: $focused,
-                                      selection: $selection, problem: $problem, send: send)
-                        if showsModelEffort {
-                            ComposerModelEffort(scope: scope, open: openPicker)
-                        }
-                    }
+                    ComposerField(scope: scope, preparing: preparing > 0, focused: $focused,
+                                  selection: $selection, problem: $problem, send: send)
                 }
                 .disabled(scope.composer.readIssue != nil)
             } action: {
                 ComposerActionButtons(scope: scope, preparing: preparing > 0, problem: $problem, send: send)
+            } footer: {
+                if showsModelEffort {
+                    ComposerModelEffort(scope: scope, open: openPicker)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.composer")
@@ -84,9 +83,12 @@ struct ComposerBar: View {
         ) { Button("OK") {} } message: { Text(verbatim: submissionError ?? "") }
     }
 
+    private var isComposing: Bool {
+        focused || !scope.composer.draft.isEmpty || invoked != nil
+    }
+
     private var showsModelEffort: Bool {
-        (focused || !scope.composer.draft.isEmpty || invoked != nil)
-            && ComposerModelEffort.hasIndicator(scope: scope)
+        isComposing && ComposerModelEffort.hasIndicator(scope: scope)
     }
 
     private func openPicker(_ command: SessionCommand) {
