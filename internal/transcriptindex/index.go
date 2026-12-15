@@ -729,6 +729,10 @@ func (x *Index) refresh() error {
 		return fmt.Errorf("read current build: %w", err)
 	}
 	name := strings.TrimSpace(string(current))
+	if !validSidecarName(name) {
+		_ = x.closeBuild()
+		return fmt.Errorf("%w: current build name %q", errCorrupt, name)
+	}
 	if name != x.build {
 		_ = x.closeBuild()
 		if err := x.load(name); err != nil {
@@ -786,7 +790,14 @@ func (x *Index) readMeta() (meta, error) {
 // adopt takes m as the covered state. The builder's open-turn state is
 // restored from records before the next extension.
 func (x *Index) adopt(m meta) error {
-	if err := x.openUpdates(m.updatesFileName()); err != nil {
+	updatesName := m.updatesFileName()
+	if !validSidecarName(updatesName) {
+		return fmt.Errorf("%w: updates file name %q", errCorrupt, updatesName)
+	}
+	if m.TurnSlotsFile != "" && !validSidecarName(m.TurnSlotsFile) {
+		return fmt.Errorf("%w: turn slot file name %q", errCorrupt, m.TurnSlotsFile)
+	}
+	if err := x.openUpdates(updatesName); err != nil {
 		return err
 	}
 	items, err := x.items.available()
@@ -897,6 +908,9 @@ func (x *Index) adopt(m meta) error {
 
 // load opens build name, which must describe the transcript at path.
 func (x *Index) load(name string) error {
+	if !validSidecarName(name) {
+		return fmt.Errorf("%w: build name %q", errCorrupt, name)
+	}
 	x.build = name
 	if err := x.openFiles(false); err != nil {
 		return err
@@ -1317,7 +1331,7 @@ func (x *Index) rebuild(length int64, incarnation string) error {
 func (x *Index) refuseRebuild() error {
 	last := uint64(0)
 	build, err := liveBuildName(x.dir)
-	if err == nil && build != "" {
+	if err == nil && build != "" && validSidecarName(build) {
 		if data, err := os.ReadFile(filepath.Join(x.dir, build, metaFile)); err == nil {
 			var m meta
 			if json.Unmarshal(data, &m) == nil && m.Entries > 0 {
@@ -1478,6 +1492,16 @@ func (x *Index) scan(length int64) error {
 		x.meta.Length = offset
 	}
 	return nil
+}
+
+// validSidecarName reports whether a persisted name from CURRENT or
+// meta.json is one clean path component. These names are joined into sidecar
+// paths, so a separator, volume, "." or ".." would let a writer of the
+// sidecar directory redirect opens outside the build being read.
+func validSidecarName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsAny(name, "/\\\x00") &&
+		filepath.Base(name) == name && filepath.VolumeName(name) == ""
 }
 
 // updatesFileName is the update log file m names.
