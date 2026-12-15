@@ -595,20 +595,25 @@
   white-space: nowrap;
 }
 
+/* Desktop band labels align with the section heading in both tree styles,
+ * independently of pointer capability; the mobile drawer keeps its own
+ * spacing. */
+@media (min-width: 900px) {
+  :global(:root):not(:has(:global([data-mobile]))) .bandRow {
+    padding-left: 0;
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .bandRowFlat {
+    padding-left: var(--space-2);
+  }
+}
+
 /* Desktop three-line rows are tighter and use the full row width: the status
  * dot has moved to the metadata line, so there is no leading gutter, and the
  * actions menu floats at the row's trailing edge on hover instead of
  * reserving a slot. The tight padding is fine-pointer desktop only; coarse
  * pointer layouts keep their tap-floor sizing and always-visible menu. */
 @media (hover: hover) and (min-width: 900px) and (not (any-pointer: coarse)) {
-  .bandRow {
-    padding-left: 0;
-  }
-
-  .bandRowFlat {
-    padding-left: var(--space-2);
-  }
-
   .flatSession {
     position: relative;
     padding-left: var(--space-1);
