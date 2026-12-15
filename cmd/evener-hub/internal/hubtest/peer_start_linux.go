@@ -9,10 +9,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// peerStartTimestamp waits two whole Linux clock ticks after the child is
+// PeerStartTimestamp waits two whole Linux clock ticks after the child is
 // running. The child starts inside its process-start tick, so this passes the
 // verifier's end-of-start-tick upper bound plus its one-tick read-gap bound.
-func peerStartTimestamp() time.Time {
+func PeerStartTimestamp() time.Time {
 	hz, err := clockTicks()
 	if err != nil {
 		panic(err)

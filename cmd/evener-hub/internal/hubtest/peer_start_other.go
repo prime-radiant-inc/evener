@@ -4,8 +4,8 @@ package hubtest
 
 import "time"
 
-// peerStartTimestamp returns the current UTC time; only Linux bounds a
+// PeerStartTimestamp returns the current UTC time; only Linux bounds a
 // process start to a clock tick.
-func peerStartTimestamp() time.Time {
+func PeerStartTimestamp() time.Time {
 	return time.Now().UTC()
 }
