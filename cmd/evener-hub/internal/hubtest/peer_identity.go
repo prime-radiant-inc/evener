@@ -61,7 +61,7 @@ func init() {
 	if os.Getenv(peerHelperEnv) != "1" {
 		return
 	}
-	started := time.Now().UTC()
+	started := peerStartTimestamp()
 	dec := json.NewDecoder(os.Stdin)
 	enc := json.NewEncoder(os.Stdout)
 	var releases []func()

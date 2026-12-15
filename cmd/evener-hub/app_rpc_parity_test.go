@@ -57,6 +57,7 @@ func parityResumeFixture(t *testing.T, register func(daemon *appserver.Server)) 
 				ThreadID:   sessionID,
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
+				StateDir:   stateDir,
 			}
 			writeRendezvous(t, runDir, entry)
 			return entry, nil
@@ -93,6 +94,7 @@ func TestHubRPCThreadClearResumesPastThread(t *testing.T) {
 			return appwire.ThreadClearResponse{Ref: params.Ref}, nil
 		})
 	})
+	withResumeIdentity(t, &cfg, 0)
 	sessionID = sid
 
 	hub := newHubRPCTestServer(t, cfg)
@@ -192,6 +194,7 @@ func TestHubRPCGoalSetResumesPastThread(t *testing.T) {
 			return appwire.GoalSetResponse{Started: true}, nil
 		})
 	})
+	withResumeIdentity(t, &cfg, 0)
 	sessionID = sid
 
 	hub := newHubRPCTestServer(t, cfg)
@@ -239,6 +242,7 @@ func TestHubRPCNotesHumanSetResumesPastThread(t *testing.T) {
 			return appwire.NotesHumanSetResponse{Note: params.Note}, nil
 		})
 	})
+	withResumeIdentity(t, &cfg, 0)
 	sessionID = sid
 
 	hub := newHubRPCTestServer(t, cfg)
@@ -286,6 +290,7 @@ func TestHubRPCUrlsRemoveResumesPastThread(t *testing.T) {
 			return appwire.UrlsRemoveResponse{}, nil
 		})
 	})
+	withResumeIdentity(t, &cfg, 0)
 	sessionID = sid
 
 	hub := newHubRPCTestServer(t, cfg)
@@ -612,6 +617,7 @@ func TestSessionResumeRetryCorrelation(t *testing.T) {
 					}}, nil
 				})
 			})
+			withResumeIdentity(t, &cfg, 0)
 			sessionID = sid
 			// The hub's own source registry is what withSessionResume's resume
 			// reads the freshly-resumed thread back through.
@@ -1040,6 +1046,7 @@ func TestHubRPCResumeRetrySourceResolutionFailureIsNotAccepted(t *testing.T) {
 					}}, nil
 				})
 			})
+			withResumeIdentity(t, &cfg, 0)
 			sessionID = sid
 
 			server, web := newHubRPCTestServerWithWeb(t, cfg)

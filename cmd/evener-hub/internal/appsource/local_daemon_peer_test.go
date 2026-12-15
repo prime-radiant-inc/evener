@@ -72,10 +72,11 @@ func withTestPeerIdentityForSession(entry rendezvous.Entry, sessionID string) re
 }
 
 func TestLocalDaemonSourceRefusesNonLoopbackEndpointBeforeDial(t *testing.T) {
-	entry := peerTestEntry("ws://192.0.2.1:9999/rpc")
+	entry := withTestPeerIdentity(peerTestEntry("ws://192.0.2.1:9999/rpc"))
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: entry}}
 	}, nil)
+	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity { return daemonprocess.IdentityOwner }
 	var dialed bool
 	var header http.Header
 	source.dial = peerTestDial(&dialed, &header)

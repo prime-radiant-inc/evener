@@ -122,6 +122,7 @@ func TestHubRPCThreadStartDeliversPromptWhenFirstRosterProbeFails(t *testing.T) 
 			if fault == "stale-instance" {
 				entry.InstanceID = "fresh-instance"
 			}
+			entry = withSyntheticIdentity(entry)
 			var spawns int
 			spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
 				spawns++

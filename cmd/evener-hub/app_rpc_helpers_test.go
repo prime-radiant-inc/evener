@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm"
@@ -281,8 +282,8 @@ func testHubSubscribedReadReplacedOwner(t *testing.T, sameEndpoint bool, method 
 	}))
 	defer peer.Close()
 	runDir := t.TempDir()
-	entry := rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID}
-	writeSyntheticRendezvous(t, runDir, entry)
+	entry := withSyntheticIdentity(rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID})
+	writeRendezvous(t, runDir, entry)
 	roster := liveClaimRoster(runDir, &hubcore.StatusProber{})
 	roster.Refresh()
 	if !roster.HasConfirmedEntry(entry) {
@@ -300,7 +301,7 @@ func testHubSubscribedReadReplacedOwner(t *testing.T, sameEndpoint bool, method 
 		peer.Close()
 		entry.Endpoint = protocolMismatchPeer(t)
 	}
-	writeSyntheticRendezvous(t, runDir, entry)
+	writeRendezvous(t, runDir, entry)
 	if method != appwire.MethodThreadRead {
 		params := map[string]any{"ref": "local:" + sessionID}
 		switch method {
@@ -463,14 +464,17 @@ func startDaemonRoster(t *testing.T, daemon *appserver.Server, pid int, threadID
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	entry := withSyntheticIdentitySlot(rendezvous.Entry{
 		PID:       pid,
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + daemonHTTP.URL[len("http"):],
 		SourceID:  "local",
 		ThreadID:  threadID,
 		SessionID: sessionID,
-	})
+		StateDir:  runDir,
+	}, pid)
+	t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(pid) })
+	writeRendezvous(t, runDir, entry)
 	roster := hubcore.NewRoster(runDir, nil)
 	roster.Refresh()
 	return daemonHTTP, roster, runDir
