@@ -3,6 +3,7 @@ package apptranscript
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1156,9 +1157,7 @@ func finalTaskUpdates(updates []map[string]any) []taskUpdateEntry {
 	entries := make([]taskUpdateEntry, 0, len(latestStatus)+len(unmarked))
 	for id, entry := range latestStatus {
 		merged := make(map[string]any, len(entry.update)+1)
-		for key, value := range entry.update {
-			merged[key] = value
-		}
+		maps.Copy(merged, entry.update)
 		index := entry.index
 		if note, ok := lastNotes[id]; ok {
 			merged["notes"] = note.note

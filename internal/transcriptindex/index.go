@@ -45,7 +45,10 @@ const (
 	// as routine.
 	// A run_code row's stored outline now carries its nested counts and latest
 	// phase, so a v20 outline would lose them and read as an unphased cell.
-	projectionID = "transcript-read-model-v21"
+	// A task_list row's stored outline now carries resolved card visibility
+	// and folded summary computed before stripping, so a v21 outline would
+	// keep the request-shape bit and lose the resolved detail.
+	projectionID = "transcript-read-model-v22"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).

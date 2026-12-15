@@ -538,6 +538,13 @@ func TestCorruptSidecarRebuilds(t *testing.T) {
 			// did not change), so this pins exactly the projection name.
 			rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v20"+":"+schemaID))
 		}},
+		{"projection before task outlines resolved card visibility and summary", func(t *testing.T, dir string) {
+			// A stored task_list outline carries resolved card visibility and
+			// folded summary now; a v21 sidecar would keep the old
+			// request-shape bit and no detail, so it must rebuild. The suffix
+			// is the current schemaID (the stored shapes did not change).
+			rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v21"+":"+schemaID))
+		}},
 		{"other schema identity", func(t *testing.T, dir string) {
 			// A sidecar built by a binary whose schema.Turn/llm.Message shape
 			// differs must not be adopted: window.go's readEntry re-decodes
