@@ -27,11 +27,6 @@ function sessionOrderStamp(row: OrderableSession, mode: ProjectSessionOrderPref)
   return stamp ?? undefined;
 }
 
-/** The created-at stamp the hub breaks equal activity ties with. */
-function createdOrderStamp(row: OrderableSession): number | undefined {
-  return hubTime(row.created_at) ?? hubTime(row.updated_at) ?? undefined;
-}
-
 /** Newest first, with rows that carry no readable stamp last. */
 function newestFirst(a: number | undefined, b: number | undefined): number {
   if (a === b) return 0;
@@ -55,7 +50,7 @@ export function compareSessionsByOrder(
   if (at === undefined && bt === undefined) return 0;
   const stamp = newestFirst(at, bt);
   if (stamp !== 0) return stamp;
-  const created = newestFirst(createdOrderStamp(a), createdOrderStamp(b));
+  const created = newestFirst(sessionOrderStamp(a, "createdAt"), sessionOrderStamp(b, "createdAt"));
   if (created !== 0) return created;
   const foldedTitle = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
   if (foldedTitle !== 0) return foldedTitle;
