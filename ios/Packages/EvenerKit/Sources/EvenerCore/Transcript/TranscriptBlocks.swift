@@ -404,7 +404,8 @@ extension TranscriptBlock {
 private let attachmentsSuffix = ":attachments"
 
 extension TranscriptRow {
-    /// A call that failed, which never joins an action group.
+    /// A call that failed, shown as its own row when a group is open or no
+    /// group holds it.
     fileprivate var isFailedStep: Bool {
         if case .activity(let activity) = content { return activity.state == .failed }
         return false
@@ -440,10 +441,10 @@ func actionGroupID(_ key: String) -> String {
 /// `rows` as `verbosity` lays them out. Where action groups are arranged,
 /// each unbroken stretch of thoughts and ordinary calls that holds a
 /// call is one group. Anything else ends a stretch: a reply, a message, a
-/// notice, a failed or non-ordinary call, a call that is a row of its own,
-/// the unread divider. A stretch of thoughts alone leaves them rows of their
-/// own, and a lone call where groups start open is a line of its own, since
-/// an open header would say nothing the line does not.
+/// notice, a non-ordinary call, a call that is a row of its own, the unread
+/// divider. A stretch of thoughts alone leaves them rows of their own, and a
+/// lone call where groups start open is a line of its own, since an open
+/// header would say nothing the line does not.
 func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String?) -> [ArrangedRow] {
     guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
     var arranged: [ArrangedRow] = []
@@ -495,10 +496,10 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, divid
 extension TranscriptRow {
     var joinsActionStretch: Bool { isThought || isOrdinaryAction }
 
-    /// A completed ordinary tool call, the only call an action group holds.
+    /// A tool call an action group holds, including one that failed.
     fileprivate var isOrdinaryAction: Bool {
         guard case .activity(let activity) = content else { return false }
-        return activity.family == .tool && activity.state != .failed && isOrdinaryToolName(activity.toolName)
+        return activity.family == .tool && isOrdinaryToolName(activity.toolName)
     }
 
     /// A thought, settled or cut short by its turn, which an action group
