@@ -292,7 +292,8 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
 
   let reference: FileReference | undefined;
   if (retained) {
-    if (cwd && cwd !== retained.reference.cwd) reference = rebindFileReference(retained.reference, cwd);
+    if (cwd && retained.reference && cwd !== retained.reference.cwd)
+      reference = rebindFileReference(retained.reference, cwd);
     else reference = retained.reference;
   } else if (params.root === "artifacts") {
     // A restored artifacts document: bind the concrete target this pane

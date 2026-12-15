@@ -9,7 +9,7 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "../../shell/workspace";
-import { openDocBeside } from "./openDoc";
+import { openDocBeside, openSnapshotBeside, type SnapshotParams } from "./openDoc";
 
 beforeEach(() => {
   resetWorkspaceStoreForTests();
@@ -224,4 +224,77 @@ test("openDocBeside keeps two attached uploads of the same name at different tar
     "/scratch/uploads/one/notes.txt",
     "/scratch/uploads/two/notes.txt",
   ]);
+});
+
+const snapshot = (overrides: Partial<SnapshotParams> = {}): SnapshotParams => ({
+  kind: "snapshot",
+  session: "remote:sess_s",
+  owner: "remote:sess_s",
+  displayID: "a".repeat(64),
+  path: "report.html",
+  ...overrides,
+});
+
+test("openSnapshotBeside opens one real snapshot tab owned by its source", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+  if (!source) throw new Error("fixture did not create a source");
+
+  openSnapshotBeside(snapshot(), sourceId);
+  openSnapshotBeside(snapshot(), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(1);
+  expect(docs[0]?.params).toEqual({
+    kind: "snapshot",
+    session: "remote:sess_s",
+    owner: "remote:sess_s",
+    displayID: "a".repeat(64),
+    path: "report.html",
+  });
+  expect(documentPaneState(docs[0]!)?.origin).toBe(source);
+  expect(documentPaneState(docs[0]!)?.reference).toBeUndefined();
+  expect(docs[0]?.id).toBe(workspaceStore.getState().focusedPaneId);
+});
+
+test("openSnapshotBeside keeps distinct owners and displays apart", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  openSnapshotBeside(snapshot(), sourceId);
+  openSnapshotBeside(snapshot({ displayID: "b".repeat(64) }), sourceId);
+  openSnapshotBeside(snapshot({ owner: "remote:next" }), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(3);
+  expect(docs.map((pane) => (pane.params as SnapshotParams).displayID)).toEqual([
+    "a".repeat(64),
+    "b".repeat(64),
+    "a".repeat(64),
+  ]);
+});
+
+test("openSnapshotBeside keeps the exact source pane for Back beside a competing same-session pane", () => {
+  const competitorId = workspaceStore.getState().openPane("session", { ref: "remote:sess_s" });
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+  const competitor = workspaceStore.getState().panes.find((pane) => pane.id === competitorId);
+  if (!source || !competitor) throw new Error("fixture did not create both same-session panes");
+
+  openSnapshotBeside(snapshot(), sourceId);
+  openSnapshotBeside(snapshot(), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(1);
+  expect(documentPaneState(docs[0]!)?.origin).toBe(source);
+  expect(documentPaneState(docs[0]!)?.origin).not.toBe(competitor);
+  expect(documentPaneState(docs[0]!)?.reopen).toBe(1);
+});
+
+test("openSnapshotBeside keeps two owners of one session apart without a file binding", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  openSnapshotBeside(snapshot({ owner: "remote:old" }), sourceId);
+  openSnapshotBeside(snapshot({ owner: "remote:new" }), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(2);
+  expect(docs.map((pane) => documentPaneState(pane!)?.reference)).toEqual([undefined, undefined]);
 });

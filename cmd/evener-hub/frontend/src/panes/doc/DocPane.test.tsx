@@ -370,7 +370,7 @@ test("restored document hydrates its exact serialized session, not focused navig
     client.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
   ).toEqual([ref]);
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
-  expect(documentPaneState(pane)?.reference.cwd).toBe("/work/a");
+  expect(documentPaneState(pane)?.reference?.cwd).toBe("/work/a");
   view.unmount();
   await waitFor(() => expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(true));
   expect(threadsStore.getState().threads.has(ref)).toBe(false);
@@ -769,7 +769,7 @@ test("same-named reports in different artifact directories are different documen
   // The first pane keeps the document it opened. Matching on session, name and
   // root alone would have reused that pane and overwritten its saved target.
   expect((firstDocument.params as DocParams).artifactTarget).toBe("/state/a/sessions/s1/artifacts/report.md");
-  expect(documentPaneState(firstDocument)?.reference.readTarget).toBe("/state/a/sessions/s1/artifacts/report.md");
+  expect(documentPaneState(firstDocument)?.reference?.readTarget).toBe("/state/a/sessions/s1/artifacts/report.md");
   const targets = workspaceStore
     .getState()
     .panes.filter((candidate) => candidate.type === "doc")

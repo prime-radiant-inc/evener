@@ -326,7 +326,7 @@ function routePlacementIsApplied(
       typeof sourceSession === "string" &&
       typeof docParams.session === "string" &&
       docParams.session === sourceSession &&
-      docParams.path === documentState.reference.path
+      docParams.path === documentState.reference?.path
     ) {
       return true;
     }
