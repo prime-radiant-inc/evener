@@ -1,8 +1,10 @@
 package hubcore
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -133,6 +135,62 @@ func TestPublishConfirmedEntryReclaimsSupersededCrashedEntry(t *testing.T) {
 	got, ok := r.Find("01S")
 	if !ok || got.Crashed || got.PID != replacement.PID {
 		t.Fatalf("Find(01S) = %+v, ok=%v, want the confirmed daemon", got, ok)
+	}
+}
+
+// A daemon that clears its transcript rewrites its rendezvous record under the
+// same PID with a new session and workspace ref. When that process later dies,
+// the retained crash row must carry the rewritten identity so a replacement's
+// direct confirmation can reclaim the file.
+func TestPublishConfirmedEntryReclaimsRewrittenCrashedEntry(t *testing.T) {
+	dir := t.TempDir()
+	owner := deadEntry("01OLD", 100, time.Now().Add(-time.Minute).UTC())
+	writeRendezvous(t, dir, owner)
+
+	r := NewRoster(dir, &runningSubagentProber{result: ProbeResult{
+		SessionID: "01OLD", Status: "active", RunningSubagentIDs: []string{"01OLD-child"}, OK: true,
+	}})
+	r.Refresh()
+	if got, ok := r.Find("01OLD"); !ok || got.Crashed || got.PID != owner.PID {
+		t.Fatalf("Find(01OLD) = %+v, ok=%v, want the live owner", got, ok)
+	}
+	if got, _ := r.Find("01OLD"); !slices.Contains(got.RunningSubagentIDs, "01OLD-child") {
+		t.Fatalf("Find(01OLD) = %+v, want the previous probe snapshot", got)
+	}
+
+	rewritten := owner
+	rewritten.SessionID = "01NEW"
+	rewritten.ThreadID = "01NEW"
+	rewritten.WorkspaceRef = "local:01OLD"
+	writeRendezvous(t, dir, rewritten)
+
+	r.prober = pidProber{}
+	r.SetProcessIdentity(func(rendezvous.Entry) ProcessIdentity { return ProcessNotOwner })
+	r.Refresh()
+	if got, ok := r.Find("01NEW"); !ok || !got.Crashed || got.PID != owner.PID {
+		t.Fatalf("Find(01NEW) = %+v, ok=%v, want the rewritten crashed entry", got, ok)
+	}
+	if got, _ := r.Find("01NEW"); got.Entry.SessionID != "01NEW" || got.SessionID != "01NEW" || len(got.RunningSubagentIDs) != 0 {
+		t.Fatalf("Find(01NEW) = %+v, want the on-disk identity without the predecessor's probe fields", got)
+	}
+
+	replacement := deadEntry("01NEW", 200, time.Now().UTC())
+	writeRendezvous(t, dir, replacement)
+	if _, err := r.ReadSpawnedThread(context.Background(), replacement, func(context.Context) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: appwire.Thread{
+			ID: replacement.ThreadID, SessionID: replacement.SessionID, Source: "local",
+			Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			Evener: appwire.EvenerThread{Ref: "local:" + replacement.SessionID, InstanceID: replacement.SessionID},
+		}}, nil
+	}); err != nil {
+		t.Fatalf("ReadSpawnedThread: %v", err)
+	}
+
+	if _, err := os.Stat(rendezvousPath(dir, owner.PID)); !os.IsNotExist(err) {
+		t.Fatalf("rewritten crash file survived replacement confirmation: err=%v", err)
+	}
+	if got, ok := r.Find("01NEW"); !ok || got.Crashed || got.PID != replacement.PID {
+		t.Fatalf("Find(01NEW) = %+v, ok=%v, want the confirmed replacement", got, ok)
 	}
 }
 

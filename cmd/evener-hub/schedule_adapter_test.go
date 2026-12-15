@@ -334,14 +334,17 @@ func (d *scheduleTestDaemon) runServeLoop(ctx context.Context) {
 					}
 				})
 				cancel()
+				d.daemon.SetProcessing(false)
+				d.daemon.SetState("idle")
+				d.daemon.RefreshThreadEnvelope()
+				// Publish the idle projection before the runner-done barrier
+				// opens, matching production: an interrupt's wait must not
+				// acknowledge until the daemon can answer as idle.
 				close(done)
 				d.mu.Lock()
 				d.cancelTurn = nil
 				d.turnDone = nil
 				d.mu.Unlock()
-				d.daemon.SetProcessing(false)
-				d.daemon.SetState("idle")
-				d.daemon.RefreshThreadEnvelope()
 				if !processed {
 					break
 				}

@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -458,16 +459,20 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 	if err := f.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(max_run interrupt): %v", err)
 	}
-	testwait.Until(t, "turn 1 settles after max_run interrupt", func() bool {
+	testwait.UntilSeen(t, "turn 1 settles after max_run interrupt", func() (bool, string) {
 		if err := f.web.schedules.loop.Tick(ctx); err != nil {
-			return false
+			return false, fmt.Sprintf("Tick: %v", err)
 		}
 		st, loadErr := f.web.schedules.store.Load()
 		if loadErr != nil {
-			return false
+			return false, fmt.Sprintf("Load: %v", loadErr)
 		}
 		js := st.Jobs[jobID]
-		return js != nil && js.ActiveRun == nil && len(js.Runs) == 1 && js.Runs[0].Status == schedule.StatusInterrupted
+		if js == nil {
+			return false, "job missing from store"
+		}
+		return js.ActiveRun == nil && len(js.Runs) == 1 && js.Runs[0].Status == schedule.StatusInterrupted,
+			fmt.Sprintf("activeRun=%+v runs=%+v pause=%q", js.ActiveRun, js.Runs, js.PausedBy)
 	})
 	st, err := f.web.schedules.store.Load()
 	if err != nil {
@@ -484,16 +489,20 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 	if err := f.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(fire 2): %v", err)
 	}
-	testwait.Until(t, "fire 2 settles succeeded on the same sticky session", func() bool {
+	testwait.UntilSeen(t, "fire 2 settles succeeded on the same sticky session", func() (bool, string) {
 		if err := f.web.schedules.loop.Tick(ctx); err != nil {
-			return false
+			return false, fmt.Sprintf("Tick: %v", err)
 		}
 		stNow, loadErr := f.web.schedules.store.Load()
 		if loadErr != nil {
-			return false
+			return false, fmt.Sprintf("Load: %v", loadErr)
 		}
 		js := stNow.Jobs[jobID]
-		return js != nil && js.ActiveRun == nil && len(js.Runs) == 2 && js.Runs[0].Status == schedule.StatusSucceeded
+		if js == nil {
+			return false, "job missing from store"
+		}
+		return js.ActiveRun == nil && len(js.Runs) == 2 && js.Runs[0].Status == schedule.StatusSucceeded,
+			fmt.Sprintf("activeRun=%+v runs=%+v pause=%q", js.ActiveRun, js.Runs, js.PausedBy)
 	})
 	st, err = f.web.schedules.store.Load()
 	if err != nil {
