@@ -498,7 +498,24 @@ type hubStack struct {
 func (s hubStack) dialRPC(ctx context.Context, t *testing.T) *appwire.Client {
 	t.Helper()
 	header := http.Header{}
-	header.Set("Authorization", "Bearer "+s.token)
+	if s.token == "" {
+		header.Set("Authorization", "Bearer "+s.token)
+	} else {
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := client.Get("http://" + s.addr + "/auth/" + s.token)
+		if err != nil {
+			t.Fatal("hub sign-in failed")
+		}
+		defer resp.Body.Close()
+		var cookie *http.Cookie
+		for _, candidate := range resp.Cookies() {
+			cookie = candidate
+		}
+		if cookie == nil {
+			t.Fatal("hub sign-in issued no cookie")
+		}
+		header.Set("Cookie", cookie.Name+"="+cookie.Value)
+	}
 	transport, err := appwire.DialWebSocketWithHeaders(ctx, "ws://"+s.addr+"/rpc", nil, header)
 	if err != nil {
 		t.Fatalf("dial hub rpc: %v", err)

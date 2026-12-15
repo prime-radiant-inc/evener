@@ -107,10 +107,12 @@ var daemonProcessCommand = func(binary string, args, env []string) *exec.Cmd {
 
 // HubSpawner fulfills the hubcore.Spawner interface using spawnDaemonWithProviderConfig.
 type HubSpawner struct {
-	Cfg                 Config
-	EvenerBinary        string // path to the evener binary; "" → "evener" on PATH
-	RunDir              string
-	HubToken            string
+	Cfg          Config
+	EvenerBinary string // path to the evener binary; "" → "evener" on PATH
+	RunDir       string
+	HubToken     string
+	// NewToken mints the per-session daemon token; nil keeps HubToken.
+	NewToken            func() (string, error)
 	Registry            *hubcore.ProviderRegistry // live registry the credential gate reads
 	ProvidersConfigPath string                    // providers.toml the child reads as its user layer
 	CredentialsPath     string                    // credentials.toml the child resolves keys from
@@ -274,6 +276,10 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
+	sessionToken, err := h.sessionToken()
+	if err != nil {
+		return rendezvous.Entry{}, err
+	}
 	if req.StateDir == "" {
 		var err error
 		if req.Project.ID != "" {
@@ -295,7 +301,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 			return rendezvous.Entry{}, err
 		}
 		req.RunDir = h.RunDir
-		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir, sessionToken)
 		preExec = false
 		return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
@@ -334,7 +340,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		ParentEnv:               parentEnv,
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
-		HubToken:                h.HubToken,
+		HubToken:                sessionToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
 		CredentialsPath:         h.CredentialsPath,
@@ -357,16 +363,24 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	return spawnDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, childConfig)
 }
 
+// sessionToken returns the token this spawn's daemon authenticates with.
+func (h *HubSpawner) sessionToken() (string, error) {
+	if h.NewToken == nil {
+		return h.HubToken, nil
+	}
+	return h.NewToken()
+}
+
 // acpOwnerEnvironment is the environment of the evener serve owner of an ACP
-// session. Only that owner receives the hub token; the vendor process receives
-// the profile's filtered environment plus the declared env of the allowlisted
-// child harnesses from it.
-func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []acpprofile.Profile, stateDir string) []string {
+// session. Only that owner receives the session token; the vendor process
+// receives the profile's filtered environment plus the declared env of the
+// allowlisted child harnesses from it.
+func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []acpprofile.Profile, stateDir, sessionToken string) []string {
 	return launchconfig.ToEnv(launchconfig.EnvInputs{
 		ParentEnv:               acpprofile.OwnerEnvironment(os.Environ(), profile, children),
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
-		HubToken:                h.HubToken,
+		HubToken:                sessionToken,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
 	})
@@ -422,6 +436,10 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	// The rendezvous wait must cover the daemon's whole state restore, not
 	// just process startup; resumeRendezvousTimeout carries the rationale.
 	timeout := resumeRendezvousTimeout
+	sessionToken, err := h.sessionToken()
+	if err != nil {
+		return rendezvous.Entry{}, err
+	}
 	if req.ACPHarness != "" {
 		profile, err := lookupACPProfile(req.ACPHarness)
 		if err != nil {
@@ -432,7 +450,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 			return rendezvous.Entry{}, err
 		}
 		req.RunDir = h.RunDir
-		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
+		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir, sessionToken)
 		return resumeDaemonWithProviderConfig(ctx, h.EvenerBinary, h.RunDir, req, timeout, os.Stderr, nil)
 	}
 	if req.StateDir == "" {
@@ -478,7 +496,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		ParentEnv:               parentEnv,
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
-		HubToken:                h.HubToken,
+		HubToken:                sessionToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
 		CredentialsPath:         h.CredentialsPath,

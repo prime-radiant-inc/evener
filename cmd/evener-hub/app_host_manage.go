@@ -143,6 +143,18 @@ func hostManageHandler[Req, Resp any](h func(context.Context, Req) (Resp, error)
 	}
 }
 
+// humanHostHandler requires a positively admitted human client for host
+// mutations that must not be reachable by a session or a raw bearer caller.
+func humanHostHandler[Req, Resp any](h func(context.Context, Req) (Resp, error)) func(context.Context, Req) (Resp, error) {
+	return func(ctx context.Context, params Req) (Resp, error) {
+		if err := requireHumanClient(ctx); err != nil {
+			var zero Resp
+			return zero, err
+		}
+		return h(ctx, params)
+	}
+}
+
 // registerHostManageHandlers installs the add/list/status/remove/update
 // host-management handlers. hosts is the one live registry the server constructor resolved —
 // the same instance the attach handler validates against — and the manager
@@ -163,9 +175,9 @@ func registerHostManageHandlers(server *appserver.Server, sources *appsource.Reg
 			navigation.Invalidate(navigationChangeHint{Sources: true})
 		})
 	}
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostAdd, hostManageHandler(func(ctx context.Context, params appwire.HostAddParams) (appwire.HostMutationResult, error) {
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostAdd, humanHostHandler(hostManageHandler(func(ctx context.Context, params appwire.HostAddParams) (appwire.HostMutationResult, error) {
 		return m.AddResult(ctx, params)
-	}))
+	})))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostList, hostManageHandler(m.List))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostStatus, hostManageHandler(m.Status))
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostRemove, hostManageHandler(func(ctx context.Context, params appwire.HostRemoveParams) (appwire.HostMutationResult, error) {

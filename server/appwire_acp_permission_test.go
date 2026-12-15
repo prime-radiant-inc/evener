@@ -12,6 +12,7 @@ import (
 
 func TestACPPermissionReadAndReply(t *testing.T) {
 	s := NewServer(ServerConfig{})
+	allowHumanActorProof(s)
 	setAppIdentity(t, s, "local", "root")
 	client := newTask2SubscribedClient(t, s, "human", "local:root")
 	ctx := context.Background()
@@ -50,8 +51,15 @@ func TestACPPermissionReadAndReply(t *testing.T) {
 		s.SetACPPermissions(nil)
 		return nil
 	})
-	params := appwire.ACPPermissionResolveParams{Ref: ref, RequestID: card.RequestID, OptionID: card.Options[1].OptionID}
-	for _, bad := range []appwire.ACPPermissionResolveParams{{Ref: "local:child", RequestID: params.RequestID, OptionID: params.OptionID}, {RequestID: params.RequestID, OptionID: params.OptionID}, {Ref: ref, RequestID: params.RequestID, OptionID: "unoffered"}, {Ref: ref, RequestID: "old-boot.5", OptionID: params.OptionID}} {
+	proof := &appwire.SessionActorProof{Actor: appwire.SessionActor{Kind: "human"}}
+	params := appwire.ACPPermissionResolveParams{ActorProof: proof, Ref: ref, RequestID: card.RequestID, OptionID: card.Options[1].OptionID}
+	for _, bad := range []appwire.ACPPermissionResolveParams{
+		{ActorProof: proof, Ref: "local:child", RequestID: params.RequestID, OptionID: params.OptionID},
+		{ActorProof: proof, RequestID: params.RequestID, OptionID: params.OptionID},
+		{ActorProof: proof, Ref: ref, RequestID: params.RequestID, OptionID: "unoffered"},
+		{ActorProof: proof, Ref: ref, RequestID: "old-boot.5", OptionID: params.OptionID},
+		{Ref: ref, RequestID: card.RequestID, OptionID: card.Options[1].OptionID},
+	} {
 		if err := client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, bad, nil); err == nil {
 			t.Fatalf("accepted %+v", bad)
 		}
@@ -73,11 +81,12 @@ func TestACPPermissionReadAndReply(t *testing.T) {
 
 func TestACPPermissionRejectsManagerMetadata(t *testing.T) {
 	s := NewServer(ServerConfig{})
+	allowHumanActorProof(s)
 	setAppIdentity(t, s, "local", "root")
 	client := newTask2SubscribedClient(t, s, "human", "local:root")
 	s.SetACPPermissions([]appwire.ACPPermission{{RequestID: "req", Options: []appwire.ACPPermissionOption{{OptionID: "yes"}}}})
 	s.SetACPPermissionResolver(func(string, string) error { return nil })
-	err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, map[string]any{"ref": "local:root", "requestId": "req", "optionId": "yes", "managerProof": map[string]string{"callerRef": "local:child"}}, nil)
+	err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, map[string]any{"ref": "local:root", "requestId": "req", "optionId": "yes", "actorProof": map[string]any{"callerRef": "local:child", "actor": map[string]string{"kind": "manager", "managerRef": "local:child"}}}, nil)
 	if err == nil {
 		t.Fatal("accepted manager metadata at the human endpoint")
 	}

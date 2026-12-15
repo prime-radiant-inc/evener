@@ -40,6 +40,18 @@ func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
 	}
 }
 
+func TestToEnvHubTokenBeatsLaunchEnv(t *testing.T) {
+	r := Resolved{Effective: Layer{Env: map[string]string{"EVENER_HUB_TOKEN": "project-token"}}}
+	got := envSliceToMap(ToEnv(EnvInputs{
+		Resolved:  r,
+		ParentEnv: []string{"PATH=/usr/bin"},
+		HubToken:  "hub-minted",
+	}))
+	if got["EVENER_HUB_TOKEN"] != "hub-minted" {
+		t.Fatal("a launch-layer env replaced the hub-minted session token")
+	}
+}
+
 func checkToEnv_PerLaunchEnvBeatsParentEnv(t *testing.T) {
 	r := Resolved{Effective: Layer{Env: map[string]string{"ANTHROPIC_API_KEY": "from-overrides"}}}
 	got := envSliceToMap(ToEnv(EnvInputs{

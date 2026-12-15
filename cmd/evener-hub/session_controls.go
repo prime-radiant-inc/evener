@@ -12,6 +12,11 @@ import (
 )
 
 func (o *sessionOperations) resolveApproval(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
+	if params.ManagerProof == nil {
+		if err := requireHumanClient(ctx); err != nil {
+			return appwire.EmptyResponse{}, err
+		}
+	}
 	cfg, sources := o.cfg, o.sources
 	return withSessionActionOwnership(ctx, cfg, params.Ref, params.ThreadID, func() (appwire.EmptyResponse, error) {
 		if err := refreshDaemonRestartRequiredError(ctx, cfg, params.Ref, params.ThreadID, ""); err != nil {
@@ -432,6 +437,9 @@ func stopDelegateControl(ctx context.Context, cfg hubcore.WebConfig, sources *ap
 
 func (o *sessionOperations) resolveACPPermission(ctx context.Context, p appwire.ACPPermissionResolveParams) (appwire.EmptyResponse, error) {
 	var out appwire.EmptyResponse
+	if err := requireHumanClient(ctx); err != nil {
+		return out, err
+	}
 	if _, err := appwire.ParseRef(p.Ref); err != nil {
 		return out, appwire.InvalidParams(err.Error())
 	}

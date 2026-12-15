@@ -61,9 +61,6 @@ func ToEnv(in EnvInputs) []string {
 	if in.StateDir != "" {
 		out = envvars.Set(out, envvars.EVENERStateDir.Name, in.StateDir)
 	}
-	if in.HubToken != "" {
-		out = envvars.Set(out, envvars.EVENERHubToken.Name, in.HubToken)
-	}
 	switch {
 	case in.NoUserLayer:
 		out = envvars.Set(out, envvars.EVENERProvidersConfig.Name, "")
@@ -92,7 +89,13 @@ func ToEnv(in EnvInputs) []string {
 
 	// 1. Per-launch env: applied last so it wins, in sorted key order
 	//    for determinism.
-	return envvars.ApplyOverlay(out, endpointEnvWithoutProjectChoices(in.Resolved, in.ProjectEnvExclusions))
+	out = envvars.ApplyOverlay(out, endpointEnvWithoutProjectChoices(in.Resolved, in.ProjectEnvExclusions))
+	// The hub-owned session token is applied after every launch layer so a
+	// checkout cannot replace the credential the hub minted for this spawn.
+	if in.HubToken != "" {
+		out = envvars.Set(out, envvars.EVENERHubToken.Name, in.HubToken)
+	}
+	return out
 }
 
 // endpointEnvWithoutProjectChoices returns the effective env with the project

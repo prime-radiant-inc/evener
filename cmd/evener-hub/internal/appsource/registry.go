@@ -93,6 +93,18 @@ func (r *Registry) Remove(id string) {
 	}
 }
 
+// SessionForToken resolves a per-session daemon token across local sources.
+func (r *Registry) SessionForToken(token string) (string, bool) {
+	for _, source := range r.All() {
+		if local, ok := source.(*LocalDaemonSource); ok {
+			if ref, ok := local.SessionForToken(token); ok {
+				return ref, true
+			}
+		}
+	}
+	return "", false
+}
+
 func (r *Registry) Source(id string) (Source, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

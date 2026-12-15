@@ -16,20 +16,27 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 	var selectedSession *agent.Session
 	var clients *runtimeHubClients
 	s.AppServer().InstallSessionTools(func(ctx context.Context, binding appwire.SessionBinding, client appwire.SessionHubClient) error {
-		session := current()
-		if session == nil {
-			return appwire.Unavailable("runtime unavailable")
-		}
 		s.mu.RLock()
+		acp := s.acpHarness != ""
 		expectedRef, threadID := s.appRef, s.appThreadID
 		publishedHook := s.testOnlySessionToolsPublished
 		s.mu.RUnlock()
-		if expectedRef == "" || threadID != session.ID() || binding.Ref != expectedRef || binding.InstanceID != session.ID() {
-			return appwire.InvalidRequest("binding does not name this live runtime")
+		session := current()
+		if acp {
+			if expectedRef == "" || binding.Ref != expectedRef || binding.InstanceID != threadID {
+				return appwire.InvalidRequest("binding does not name this live runtime")
+			}
+		} else {
+			if session == nil {
+				return appwire.Unavailable("runtime unavailable")
+			}
+			if expectedRef == "" || threadID != session.ID() || binding.Ref != expectedRef || binding.InstanceID != session.ID() {
+				return appwire.InvalidRequest("binding does not name this live runtime")
+			}
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		freshSelection := selectedSession != session
+		freshSelection := selectedSession != session || (acp && clients == nil)
 		var registry *runtimeHubClients
 		if freshSelection {
 			if clients != nil {
@@ -43,15 +50,33 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 				registry.mu.Lock()
 				defer registry.mu.Unlock()
 				caller, err := appwire.ParseRef(proof.CallerRef)
-				if err != nil || caller.String() != proof.CallerRef || proof.BindingID == "" || proof.Actor.Kind != "manager" || proof.Actor.ManagerRef != "" {
-					return schema.SessionActor{}, appwire.InvalidRequest("Manager actor is not authenticated by the live binding")
+				if err != nil || caller.String() != proof.CallerRef || proof.BindingID == "" {
+					return schema.SessionActor{}, appwire.InvalidRequest("actor is not authenticated by the live binding")
 				}
 				for _, client := range registry.clients {
-					if client.binding.BindingID == proof.BindingID && client.valid() == nil && client.binding.Ref != proof.CallerRef {
-						return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef}, nil
+					if client.binding.BindingID != proof.BindingID || client.valid() != nil {
+						continue
+					}
+					if client.proofOnly {
+						s.mu.RLock()
+						sameIdentity := s.appRef == client.binding.Ref && s.appThreadID == client.binding.InstanceID
+						s.mu.RUnlock()
+						if !sameIdentity || proof.Actor.Kind != "human" {
+							continue
+						}
+					}
+					switch proof.Actor.Kind {
+					case "manager":
+						if proof.Actor.ManagerRef == "" && client.binding.Ref != proof.CallerRef {
+							return schema.SessionActor{Kind: "manager", ManagerRef: proof.CallerRef}, nil
+						}
+					case "human":
+						if proof.Actor.ManagerRef == "" && client.binding.Ref == proof.CallerRef {
+							return schema.SessionActor{Kind: "human"}, nil
+						}
 					}
 				}
-				return schema.SessionActor{}, appwire.InvalidRequest("Manager actor is not authenticated by the live binding")
+				return schema.SessionActor{}, appwire.InvalidRequest("actor is not authenticated by the live binding")
 			}
 			s.mu.Unlock()
 		}
@@ -59,7 +84,8 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 		clients.mu.Lock()
 		defer clients.mu.Unlock()
 		if previous := clients.clients[binding.HubID]; previous != nil {
-			if previous.ctx.Err() == nil {
+			same := previous.binding.Ref == binding.Ref && previous.binding.InstanceID == binding.InstanceID
+			if previous.ctx.Err() == nil && same {
 				cancel()
 				return appwire.Conflict("hub already has a live runtime binding")
 			}
@@ -68,7 +94,7 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 			cancel()
 			return appwire.Unavailable("runtime hub binding limit reached")
 		}
-		clients.clients[binding.HubID] = &runtimeHubClient{current: current, session: session, binding: binding, client: client, ctx: lifetime, cancel: cancel}
+		clients.clients[binding.HubID] = &runtimeHubClient{current: current, session: session, binding: binding, client: client, ctx: lifetime, cancel: cancel, proofOnly: acp}
 		if freshSelection {
 			// Publish only once the first binding is in place. A Manager tool
 			// woken by SetHubClient must find a registry it can use; an empty
@@ -77,9 +103,13 @@ func (s *Server) SetSessionTools(current func() *agent.Session) {
 			if publishedHook != nil {
 				publishedHook(registry)
 			}
-			session.SetHubClient(registry)
+			if session != nil {
+				session.SetHubClient(registry)
+			}
 		}
-		session.HubBindingChanged()
+		if session != nil {
+			session.HubBindingChanged()
+		}
 		return nil
 	})
 }
@@ -142,7 +172,7 @@ func (c *runtimeHubClients) admitted(ctx context.Context) (*runtimeHubClient, er
 		live = append(live, client)
 	}
 	for hub, client := range c.clients {
-		if hub == c.selected || client.valid() != nil {
+		if hub == c.selected || client.proofOnly || client.valid() != nil {
 			continue
 		}
 		live = append(live, client)
@@ -173,12 +203,13 @@ func (c *runtimeHubClients) Watch(ctx context.Context, p appwire.SessionWatchReq
 }
 
 type runtimeHubClient struct {
-	current func() *agent.Session
-	session *agent.Session
-	binding appwire.SessionBinding
-	client  appwire.SessionHubClient
-	ctx     context.Context
-	cancel  context.CancelFunc
+	current   func() *agent.Session
+	session   *agent.Session
+	binding   appwire.SessionBinding
+	client    appwire.SessionHubClient
+	ctx       context.Context
+	cancel    context.CancelFunc
+	proofOnly bool
 }
 
 type sessionActorContextKey struct{}
@@ -190,6 +221,12 @@ func withSessionActor(ctx context.Context, actor schema.SessionActor) context.Co
 }
 
 func (s *Server) inputActor(ctx context.Context, proof *appwire.SessionActorProof) (schema.SessionActor, bool, error) {
+	if actor, ok := ctx.Value(sessionActorContextKey{}).(schema.SessionActor); ok {
+		if actor.Kind != "manager" || actor.ManagerRef == "" {
+			return schema.SessionActor{}, false, appwire.InvalidRequest("invalid internal Manager actor")
+		}
+		return actor, true, nil
+	}
 	if proof != nil {
 		s.mu.RLock()
 		resolve := s.resolveManagerActor
@@ -198,19 +235,25 @@ func (s *Server) inputActor(ctx context.Context, proof *appwire.SessionActorProo
 			return schema.SessionActor{}, false, appwire.InvalidRequest("Manager input has no live binding")
 		}
 		actor, err := resolve(*proof)
-		return actor, err == nil, err
-	}
-	if actor, ok := ctx.Value(sessionActorContextKey{}).(schema.SessionActor); ok {
-		if actor.Kind != "manager" || actor.ManagerRef == "" {
-			return schema.SessionActor{}, false, appwire.InvalidRequest("invalid internal Manager actor")
+		if err != nil {
+			return actor, false, err
 		}
-		return actor, true, nil
+		return actor, actor.Kind == "manager", nil
 	}
 	return schema.SessionActor{Kind: "human"}, false, nil
 }
 
 func (c *runtimeHubClient) valid() error {
-	if c.ctx.Err() != nil || c.current() != c.session || c.session.ID() != c.binding.InstanceID {
+	if c.ctx.Err() != nil {
+		return appwire.Unavailable("runtime binding replaced or disconnected")
+	}
+	if c.session == nil {
+		if c.current() != nil {
+			return appwire.Unavailable("runtime binding replaced or disconnected")
+		}
+		return nil
+	}
+	if c.current() != c.session || c.session.ID() != c.binding.InstanceID {
 		return appwire.Unavailable("runtime binding replaced or disconnected")
 	}
 	return nil

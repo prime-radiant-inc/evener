@@ -540,6 +540,10 @@ func sessionRequestRecoveryEpoch(ctx context.Context, cfg hubcore.WebConfig, ref
 type sessionConnectionRecoveryKey struct{}
 
 func admitSessionConnection(ctx context.Context, cfg hubcore.WebConfig) context.Context {
+	if _, admitted := clientActorFrom(ctx); !admitted {
+		// Reaching the hub's AppWire server is positive non-session admission.
+		ctx = withHumanClient(ctx)
+	}
 	if cfg.ResumeLocks == nil {
 		return ctx
 	}

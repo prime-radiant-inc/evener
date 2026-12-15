@@ -356,6 +356,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 	}
 	srv := server.NewServer(server.ServerConfig{ACPHarness: profileID, MCPToolsEnabled: mcpToolsEnabled, MCPDelegationEnabled: mcpDelegationEnabled, AppReplaySize: replaySize, HubToken: token, AllowedHost: listener.Addr().String(), StateDir: stateDir})
+	srv.SetSessionTools(func() *agent.Session { return nil })
 	defer srv.Close()
 	if mcpToolsEnabled {
 		// The worker has no native Session, so the shared-notes and task

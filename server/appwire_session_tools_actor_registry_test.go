@@ -53,6 +53,15 @@ func TestSessionToolsActorResolverStaysWithRuntimeRegistry(t *testing.T) {
 	if _, err := oldResolver(proof("first-binding")); err != nil {
 		t.Fatalf("first resolver rejected its binding: %v", err)
 	}
+	human := appwire.SessionActorProof{BindingID: "first-binding", CallerRef: ref, Actor: appwire.SessionActor{Kind: "human"}}
+	if _, err := oldResolver(human); err != nil {
+		t.Fatalf("resolver rejected a human proof bound to its own thread: %v", err)
+	}
+	wrongThread := human
+	wrongThread.CallerRef = "local:someone-else"
+	if _, err := oldResolver(wrongThread); err == nil {
+		t.Fatal("resolver accepted a human proof for another thread")
+	}
 
 	second := newNotesTestSession(t)
 	current = second

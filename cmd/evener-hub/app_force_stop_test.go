@@ -1279,14 +1279,16 @@ func TestSandboxApprovalCannotCrossSessionRecovery(t *testing.T) {
 			{ThreadID: "owner", EscalationID: "approval", Approve: true},
 		} {
 			t.Run(fmt.Sprintf("unread=%v/ref=%s", unread, target.Ref), func(t *testing.T) {
-				cfg := hubcore.WebConfig{ResumeLocks: hubcore.NewResumeLocks()}
+				const token = "recovery-fixture-token"
+				cfg := hubcore.WebConfig{ResumeLocks: hubcore.NewResumeLocks(), AuthToken: token}
 				source := &recoverySandboxSource{}
 				sources := appsource.NewRegistry()
 				sources.Add(source)
 				server := newHubAppServer(cfg, sources)
 				// A queued request retains its admission epoch; unread socket input
 				// retains the connection generation even when admitted after resume.
-				ctx := t.Context()
+				// Both start from a real cookie-admitted human actor.
+				ctx := admittedHumanContext(t, cfg, token)
 				message := appwire.RequestMessage(appwire.NewIntID(1), appwire.MethodEvenerSandboxEscalationResolve, target)
 				if unread {
 					ctx = admitSessionConnection(ctx, cfg)
@@ -1320,7 +1322,7 @@ func TestSandboxApprovalCannotCrossSessionRecovery(t *testing.T) {
 				if data.ClientMutationID != "" || data.MutationOutcome != "" {
 					t.Fatalf("non-durable approval acquired mutation metadata: %+v", data)
 				}
-				fresh := admitSessionRecovery(admitSessionConnection(t.Context(), cfg), cfg, message)
+				fresh := admitSessionRecovery(admittedHumanContext(t, cfg, token), cfg, message)
 				if _, err := exactDispatch(fresh, t, server, appwire.MethodEvenerSandboxEscalationResolve, target); err != nil {
 					t.Fatal(err)
 				}

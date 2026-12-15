@@ -82,6 +82,7 @@ func (s *controlPayloadRecordingSource) UrlsRemove(_ context.Context, p appwire.
 // simulating a successful daemon mutation in thirteen separate fixtures.
 func TestManagerHumanControlOwnerPayloadParity(t *testing.T) {
 	const ref = "peer:payload-session"
+	const token = "payload-fixture-token"
 	cases := []struct {
 		method  string
 		request appwire.SessionControlRequest
@@ -108,7 +109,7 @@ func TestManagerHumanControlOwnerPayloadParity(t *testing.T) {
 					Ref: ref, Capabilities: appwire.ThreadCapabilities{Clear: true, Compact: true, ChangeModel: true, ChangeVisionModel: true, Goal: true, SharedNotes: true},
 				}},
 			}}
-			web := NewWebServer(testWebConfig(t, hubcore.WebConfig{}))
+			web := NewWebServer(testWebConfig(t, hubcore.WebConfig{AuthToken: token}))
 			web.sources.Add(source)
 			owner := &sessionOperations{cfg: web.cfg, sources: web.sources, navigation: web.navigation, resolve: web.resolveTopLevelSessionRef}
 
@@ -132,14 +133,24 @@ func TestManagerHumanControlOwnerPayloadParity(t *testing.T) {
 			if err := json.Unmarshal(rawUnion, &decoded); err != nil {
 				t.Fatalf("Manager union rejected %s: %v", tc.request.Action, err)
 			}
-			if _, err := owner.Control(t.Context(), *decoded.Control); err != nil {
-				t.Fatalf("Manager owner %s: %v", tc.request.Action, err)
+			_, managerErr := owner.Control(t.Context(), *decoded.Control)
+			if tc.request.Action == "approval" {
+				if managerErr == nil {
+					t.Fatalf("Manager %s was not refused", tc.request.Action)
+				}
+			} else if managerErr != nil {
+				t.Fatalf("Manager owner %s: %v", tc.request.Action, managerErr)
 			}
-			if _, err := web.appRPC.Router().Dispatch(t.Context(), appwire.Request{ID: appwire.NewIntID(1), Method: tc.method, Params: want}); err != nil {
+			humanCtx := admittedHumanContext(t, web.cfg, token)
+			if _, err := exactDispatch(humanCtx, t, web.appRPC, tc.method, want); err != nil {
 				t.Fatalf("human RPC owner %s: %v", tc.request.Action, err)
 			}
-			if len(source.calls) != 2 {
-				t.Fatalf("owner received %d calls, want Manager and human: %+v", len(source.calls), source.calls)
+			wantCalls := 2
+			if tc.request.Action == "approval" {
+				wantCalls = 1
+			}
+			if len(source.calls) != wantCalls {
+				t.Fatalf("owner received %d calls, want %d: %+v", len(source.calls), wantCalls, source.calls)
 			}
 			for i, call := range source.calls {
 				if call.method != tc.method {

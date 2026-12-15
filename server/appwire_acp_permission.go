@@ -34,7 +34,10 @@ func (s *Server) SetACPPermissions(cards []appwire.ACPPermission) {
 
 func (s *Server) handleAppACPPermissionResolve(ctx context.Context, p appwire.ACPPermissionResolveParams) (appwire.EmptyResponse, error) {
 	var out appwire.EmptyResponse
-	if _, manager, err := s.inputActor(ctx, nil); err != nil || manager {
+	if p.ActorProof == nil {
+		return out, appwire.InvalidRequest("human authorization is required for ACP permissions")
+	}
+	if _, manager, err := s.inputActor(ctx, p.ActorProof); err != nil || manager {
 		return out, appwire.InvalidRequest("only a human can decide ACP permissions")
 	}
 	if p.Ref == "" || p.RequestID == "" || p.OptionID == "" {

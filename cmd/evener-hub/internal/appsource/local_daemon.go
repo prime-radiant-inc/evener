@@ -1,8 +1,10 @@
 package appsource
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -442,6 +444,19 @@ func (s *LocalDaemonSource) relayEntry(ref appwire.Ref) (rendezvous.Entry, error
 		return rendezvous.Entry{}, appwire.SessionUnavailable("relay session identity changed")
 	}
 	return entry, nil
+}
+
+func (s *LocalDaemonSource) SessionForToken(token string) (string, bool) {
+	if token == "" {
+		return "", false
+	}
+	for _, entry := range s.entries() {
+		sessionID := cmp.Or(entry.SessionID, entry.Entry.SessionID)
+		if sessionID != "" && subtle.ConstantTimeCompare([]byte(entry.Entry.HubToken), []byte(token)) == 1 {
+			return localDaemonWorkspaceRef(s.sourceID, entry.Entry, sessionID), true
+		}
+	}
+	return "", false
 }
 
 func (s *LocalDaemonSource) relaySessionRef(entry rendezvous.Entry) (appwire.Ref, error) {
@@ -1328,9 +1343,29 @@ func (s *LocalDaemonSource) ResolveSandboxEscalation(ctx context.Context, params
 		if err != nil {
 			return err
 		}
+		if proof == nil {
+			proof, err = s.targetHumanProof(ctx, entry)
+			if err != nil {
+				return err
+			}
+		}
 		params.ManagerProof = proof
 		return client.Request(ctx, appwire.MethodEvenerSandboxEscalationResolve, params, nil)
 	})
+}
+
+func (s *LocalDaemonSource) targetBinding(ctx context.Context, entry rendezvous.Entry) (appwire.SessionBinding, error) {
+	if err := s.ensureSessionToolsBinding(ctx, entry); err != nil {
+		return appwire.SessionBinding{}, err
+	}
+	ref := localDaemonWorkspaceRef(s.sourceID, entry, entry.SessionID)
+	s.sessionToolsMu.Lock()
+	connection, ok := s.sessionToolsConnections[ref]
+	s.sessionToolsMu.Unlock()
+	if !ok || connection.binding.BindingID == "" || connection.binding.InstanceID != entry.SessionID {
+		return appwire.SessionBinding{}, appwire.InvalidRequest("target has no live binding")
+	}
+	return connection.binding, nil
 }
 
 // targetManagerProof binds a hub-authorized caller label to the live target
@@ -1339,19 +1374,26 @@ func (s *LocalDaemonSource) targetManagerProof(ctx context.Context, entry rendez
 	if proof == nil {
 		return nil, nil
 	}
-	if err := s.ensureSessionToolsBinding(ctx, entry); err != nil {
+	binding, err := s.targetBinding(ctx, entry)
+	if err != nil {
 		return nil, err
 	}
-	ref := localDaemonWorkspaceRef(s.sourceID, entry, entry.SessionID)
-	s.sessionToolsMu.Lock()
-	connection, ok := s.sessionToolsConnections[ref]
-	s.sessionToolsMu.Unlock()
-	if !ok || connection.binding.BindingID == "" || connection.binding.InstanceID != entry.SessionID {
-		return nil, appwire.InvalidRequest("Manager target has no live binding")
-	}
 	bound := *proof
-	bound.BindingID = connection.binding.BindingID
+	bound.BindingID = binding.BindingID
 	return &bound, nil
+}
+
+// targetHumanProof binds a human decision to the target's live binding.
+func (s *LocalDaemonSource) targetHumanProof(ctx context.Context, entry rendezvous.Entry) (*appwire.SessionActorProof, error) {
+	binding, err := s.targetBinding(ctx, entry)
+	if err != nil {
+		return nil, err
+	}
+	return &appwire.SessionActorProof{
+		CallerRef: localDaemonWorkspaceRef(s.sourceID, entry, entry.SessionID),
+		BindingID: binding.BindingID,
+		Actor:     appwire.SessionActor{Kind: "human"},
+	}, nil
 }
 
 // ensureSessionToolsBinding establishes the target's canonical relay binding

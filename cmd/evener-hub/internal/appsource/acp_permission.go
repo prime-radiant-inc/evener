@@ -27,6 +27,11 @@ func (s *LocalDaemonSource) ResolveACPPermission(ctx context.Context, p appwire.
 		return err
 	}
 	return s.withClient(ctx, entry, func(ctx context.Context, client *appwire.Client) error {
+		proof, err := s.targetHumanProof(ctx, entry)
+		if err != nil {
+			return err
+		}
+		p.ActorProof = proof
 		return client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, p, nil)
 	})
 }

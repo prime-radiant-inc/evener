@@ -36,9 +36,9 @@ func registerHostAttachHandler(server *appserver.Server, cfg hubcore.WebConfig, 
 	// from the configured entries once (tests, embedders) and hands the same
 	// instance to every host handler, so add and attach can never validate
 	// against divergent copies.
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostAttach, func(ctx context.Context, params appwire.HostAttachParams) (appwire.HostAttachResponse, error) {
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHostAttach, humanHostHandler(func(ctx context.Context, params appwire.HostAttachParams) (appwire.HostAttachResponse, error) {
 		return hostAttachAndInvalidateSources(ctx, cfg, sources, hosts, navigation, params)
-	})
+	}))
 }
 
 // hostAttachAndInvalidateSources serves evener/host/attach. A successful

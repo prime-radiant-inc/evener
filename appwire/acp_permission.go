@@ -15,12 +15,15 @@ type ACPPermissionOption struct {
 }
 
 type ACPPermissionResolveParams struct {
-	Ref       string `json:"ref"`
-	RequestID string `json:"requestId"`
-	OptionID  string `json:"optionId"`
+	// ActorProof is hub-to-runtime transport metadata. The hub rejects it
+	// from ordinary wire callers and mints it for an admitted human client.
+	ActorProof *SessionActorProof `json:"actorProof,omitempty"`
+	Ref        string             `json:"ref"`
+	RequestID  string             `json:"requestId"`
+	OptionID   string             `json:"optionId"`
 }
 
-// UnmarshalJSON excludes actor metadata from this human-only procedure.
+// UnmarshalJSON keeps the strict wire shape for this human-only procedure.
 func (p *ACPPermissionResolveParams) UnmarshalJSON(raw []byte) error {
 	type fields ACPPermissionResolveParams
 	return decodeStrictJSON(raw, (*fields)(p))

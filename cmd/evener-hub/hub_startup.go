@@ -511,6 +511,7 @@ func (r *hubRuntime) loadProviders() error {
 		EvenerBinary:            resolvedEvenerBinary,
 		RunDir:                  r.runDir,
 		HubToken:                r.hubToken,
+		NewToken:                r.deps.newToken,
 		Registry:                r.hubReg,
 		ProvidersConfigPath:     r.providersConfigPath,
 		CredentialsPath:         r.credentialsPath,

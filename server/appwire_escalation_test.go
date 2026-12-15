@@ -39,15 +39,26 @@ func TestHandleSandboxEscalationResolve(t *testing.T) {
 
 	t.Run("empty id is invalid", func(t *testing.T) {
 		s := NewServer(ServerConfig{})
+		allowHumanActorProof(s)
 		s.SetSandboxEscalationResolveFunc(func(string, bool) error { return nil })
 		if _, err := s.handleAppSandboxEscalationResolve(context.Background(),
-			appwire.SandboxEscalationResolveParams{Approve: true}); err == nil {
+			appwire.SandboxEscalationResolveParams{ManagerProof: &appwire.SessionActorProof{Actor: appwire.SessionActor{Kind: "human"}}, Approve: true}); err == nil {
 			t.Fatal("want an invalid-params error for an empty escalationId")
+		}
+	})
+
+	t.Run("missing human proof is refused", func(t *testing.T) {
+		s := NewServer(ServerConfig{})
+		s.SetSandboxEscalationResolveFunc(func(string, bool) error { return nil })
+		if _, err := s.handleAppSandboxEscalationResolve(context.Background(),
+			appwire.SandboxEscalationResolveParams{EscalationID: "esc_1", Approve: true}); err == nil {
+			t.Fatal("want a refusal without a verified human actor")
 		}
 	})
 
 	t.Run("forwards id and decision", func(t *testing.T) {
 		s := NewServer(ServerConfig{})
+		allowHumanActorProof(s)
 		var gotID string
 		var gotApprove bool
 		s.SetSandboxEscalationResolveFunc(func(id string, approve bool) error {
@@ -55,7 +66,7 @@ func TestHandleSandboxEscalationResolve(t *testing.T) {
 			return nil
 		})
 		if _, err := s.handleAppSandboxEscalationResolve(context.Background(),
-			appwire.SandboxEscalationResolveParams{EscalationID: "esc_1", Approve: true}); err != nil {
+			appwire.SandboxEscalationResolveParams{ManagerProof: &appwire.SessionActorProof{Actor: appwire.SessionActor{Kind: "human"}}, EscalationID: "esc_1", Approve: true}); err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
 		if gotID != "esc_1" || !gotApprove {
@@ -65,9 +76,10 @@ func TestHandleSandboxEscalationResolve(t *testing.T) {
 
 	t.Run("unknown id surfaces a clean error", func(t *testing.T) {
 		s := NewServer(ServerConfig{})
+		allowHumanActorProof(s)
 		s.SetSandboxEscalationResolveFunc(func(string, bool) error { return errors.New("not pending") })
 		if _, err := s.handleAppSandboxEscalationResolve(context.Background(),
-			appwire.SandboxEscalationResolveParams{EscalationID: "gone", Approve: false}); err == nil {
+			appwire.SandboxEscalationResolveParams{ManagerProof: &appwire.SessionActorProof{Actor: appwire.SessionActor{Kind: "human"}}, EscalationID: "gone", Approve: false}); err == nil {
 			t.Fatal("want an error surfaced for an unknown/already-resolved id")
 		}
 	})

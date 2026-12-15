@@ -73,6 +73,9 @@ func (s *Server) handleAppTurnSteer(ctx context.Context, params appwire.TurnStee
 }
 
 func (s *Server) handleAppSandboxEscalationResolve(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
+	if params.ManagerProof == nil {
+		return appwire.EmptyResponse{}, appwire.InvalidRequest("human authorization is required for sandbox escalation")
+	}
 	actor, manager, err := s.inputActor(ctx, params.ManagerProof)
 	if err != nil {
 		return appwire.EmptyResponse{}, err

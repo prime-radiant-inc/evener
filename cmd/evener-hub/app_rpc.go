@@ -1882,7 +1882,12 @@ func registerThreadHandlers(
 		err = adoptCallerMutationResult(&resp.Receipt, err, params.ClientMutationID)
 		return resp, err
 	})
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, operations.resolveACPPermission)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerACPPermissionResolve, func(ctx context.Context, params appwire.ACPPermissionResolveParams) (appwire.EmptyResponse, error) {
+		if params.ActorProof != nil {
+			return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")
+		}
+		return operations.resolveACPPermission(ctx, params)
+	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
 		if params.ManagerProof != nil {
 			return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")

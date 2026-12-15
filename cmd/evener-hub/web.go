@@ -360,8 +360,26 @@ func (s *WebServer) Handler() http.Handler {
 	// harvesting; identity middleware when unset, so the stack is unchanged.
 	record := newHTTPRequestRecorder(s.cfg.HubStateRoot)
 	guarded := record(auth(httpsec.CSPMiddleware(mux)))
+	// A session's daemon token is a distinct credential, not the hub token.
+	// It is admitted only on /rpc and always as that session; every other
+	// credential continues through the hub edge's own cookie/token path.
+	sessionRPC := record(httpsec.CSPMiddleware(http.HandlerFunc(s.serveAppWireRPC)))
 	voice := s.voice.handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rpc" {
+			if ref, ok := s.sessionForBearer(r); ok {
+				ctx := withClientActor(r.Context(), clientActor{Kind: clientActorSession, SessionRef: ref})
+				sessionRPC.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			if token := bearerToken(r); token != "" && s.cfg.AuthToken != "" && !s.isHubBearer(token) {
+				// A bearer that is neither the hub token nor a live session
+				// ticket is stale or invalid. Refuse it instead of letting a
+				// cookie downgrade it to another actor.
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
 		// Voice requests carry scoped credentials and private microphone data.
 		// They keep their own authentication boundary outside corpus recording.
 		if strings.HasPrefix(r.URL.Path, "/api/voice/") {
@@ -387,7 +405,7 @@ func (s *WebServer) serveAppWireRPC(w http.ResponseWriter, r *http.Request) {
 	if isBridgeOriginRequest(r) {
 		r = r.WithContext(withHostRoutingOrigin(r.Context(), hostRoutingOriginBridge))
 	}
-	s.appRPC.ServeWebSocket(w, r)
+	s.appRPC.ServeWebSocket(w, r.WithContext(s.admitRPCRequest(r)))
 }
 
 // handleIndex serves the SPA shell for "/", "/new", and every other page route
