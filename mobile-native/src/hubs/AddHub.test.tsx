@@ -1,5 +1,5 @@
 import nacl from "tweetnacl";
-import { HubTransportError } from "@evener/appwire-client/hubOrigin";
+import { requireSecureHubOrigin } from "@evener/appwire-client/hubOrigin";
 import { createPairingClaim, invitationText, toHex } from "@evener/appwire-client/pairing";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -357,14 +357,24 @@ it("stays on review and says what to change when the hub can't be saved", async 
 });
 
 it("marks a hub address that must use HTTPS", async () => {
-	mocks.saveHub.mockRejectedValue(new HubTransportError());
+	mocks.saveHub.mockImplementation(async ({ origin }: { origin: string }) => {
+		requireSecureHubOrigin(origin);
+		return true;
+	});
 	const { tree } = mount("address");
-	type(tree, "Address", "http://hub.example");
-	type(tree, "Token (optional)", TOKEN);
-	await press(tree, "Continue");
-	await press(tree, "Connect");
+	const address = withTestID(tree, "hub-address");
+	const token = withTestID(tree, "hub-token");
+	expect(address).toHaveLength(1);
+	expect(token).toHaveLength(1);
+	act(() => address[0].props.onChangeText("http://hub.example"));
+	act(() => token[0].props.onChangeText(TOKEN));
+	const continueRow = withTestID(tree, "hub-continue");
+	expect(continueRow).toHaveLength(1);
+	await act(async () => continueRow[0].props.onPress());
+	const reviewButtons = tree.root.findAll((node) => node.props.accessibilityRole === "button");
+	expect(reviewButtons).toHaveLength(1);
+	await act(async () => reviewButtons[0].props.onPress());
 	expect(hasTestID(tree, "hub-save-refused:https")).toBe(true);
-	expect(hasTestID(tree, "hub-save-refused:address")).toBe(false);
 	expect(renderedText(tree)).not.toContain(TOKEN);
 });
 

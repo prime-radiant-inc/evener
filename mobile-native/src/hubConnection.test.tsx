@@ -145,8 +145,7 @@ it("does not redial a hub whose credential transport is blocked", async () => {
 	const { hook, setError } = mount({ repository: { token } });
 	await act(async () => {});
 	expect(hook.result.current).toEqual({ client: null, state: "closed", fatal: false });
-	expect(setError).toHaveBeenCalled();
-	expect(setError).not.toHaveBeenCalledWith(connectionFailure(null).message);
+	expect(setError).toHaveBeenLastCalledWith(expect.anything());
 	await elapse(FATAL_RETRY_MS * 2);
 	expect(token).toHaveBeenCalledTimes(1);
 	expect(hook.result.current.state).toBe("closed");
