@@ -9,9 +9,9 @@ import {
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { describe, expect, test } from "vitest";
 import { navigationStore } from "../../stores/navigation/store";
+import { compareSessionsByOrder } from "../sessionOrder";
 import type { RailProject, RailSession } from "./railNodes";
 import {
-  compareProjectSessions,
   holdProjectRows,
   projectRootKeyID,
   projectRootOrder,
@@ -151,7 +151,7 @@ describe("project session order", () => {
       created_at: "2026-06-01T00:00:00Z",
       updated_at: "2026-06-02T00:00:00Z",
     });
-    expect([current, recent].sort(compareProjectSessions)).toEqual([recent, current]);
+    expect([current, recent].sort(compareSessionsByOrder)).toEqual([recent, current]);
   });
 
   test("a later update does not move a row past a newer-created one", () => {
@@ -169,19 +169,19 @@ describe("project session order", () => {
       created_at: "2026-06-01T00:00:00Z",
       updated_at: "2026-06-01T00:00:00Z",
     });
-    expect([olderCreated, newerCreated].sort(compareProjectSessions)).toEqual([newerCreated, olderCreated]);
+    expect([olderCreated, newerCreated].sort(compareSessionsByOrder)).toEqual([newerCreated, olderCreated]);
   });
 
   test("falls back to updated_at for a hub without created_at", () => {
     const older = row({ row_id: "navigation:old", updated_at: "2026-01-01T00:00:00Z" });
     const newer = row({ row_id: "navigation:new", updated_at: "2026-06-01T00:00:00Z" });
-    expect([older, newer].sort(compareProjectSessions)).toEqual([newer, older]);
+    expect([older, newer].sort(compareSessionsByOrder)).toEqual([newer, older]);
   });
 
   test("places an untimestamped row after every timestamped row", () => {
     const timestamped = row({ row_id: "navigation:timestamped", created_at: "2026-01-01T00:00:00Z" });
     const untimestamped = row({ row_id: "navigation:untimestamped" });
-    expect([untimestamped, timestamped].sort(compareProjectSessions)).toEqual([timestamped, untimestamped]);
+    expect([untimestamped, timestamped].sort(compareSessionsByOrder)).toEqual([timestamped, untimestamped]);
   });
 
   test("recent activity orders by updated_at, not created_at", () => {
@@ -199,7 +199,7 @@ describe("project session order", () => {
       created_at: "2026-06-01T00:00:00Z",
       updated_at: "2026-06-01T00:00:00Z",
     });
-    const order = (a: RailSession, b: RailSession) => compareProjectSessions(a, b, "lastActivity");
+    const order = (a: RailSession, b: RailSession) => compareSessionsByOrder(a, b, "lastActivity");
     expect([newerCreated, olderCreated].sort(order)).toEqual([olderCreated, newerCreated]);
   });
 
@@ -207,7 +207,7 @@ describe("project session order", () => {
     const createdOnly = row({ row_id: "navigation:created", created_at: "2026-03-01T00:00:00Z" });
     const updated = row({ row_id: "navigation:updated", updated_at: "2026-06-01T00:00:00Z" });
     const untimestamped = row({ row_id: "navigation:none" });
-    const order = (a: RailSession, b: RailSession) => compareProjectSessions(a, b, "lastActivity");
+    const order = (a: RailSession, b: RailSession) => compareSessionsByOrder(a, b, "lastActivity");
     expect([untimestamped, createdOnly, updated].sort(order)).toEqual([updated, createdOnly, untimestamped]);
   });
 });

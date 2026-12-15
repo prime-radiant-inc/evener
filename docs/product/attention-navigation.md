@@ -96,16 +96,19 @@ Needs you, Working, Waiting, Idle. The phone Board shows the same bands, and
 both read the same shared model
 ([`liveBands`](../../appwire-client/typescript/state/navigation/liveAttention.ts)),
 parting its Working band's waiting rows into a band of their own, so the two
-clients agree on which band a session is in. Each keeps its existing order
-within a band: web keeps the hub's Working order, and the phone floats a
-may-be-stuck row to the top of Working:
+clients agree on which band a session is in. The phone floats a may-be-stuck
+row to the top of Working. The web rail's Live heading control orders the
+sessions inside each band by Newest created (the default) or Recent activity;
+its Alt-arrow cycling and reveal follow that displayed order. Band membership
+is still the shared attention classification:
 
-- **Needs you** is failed first, then a pending question, an awaited answer, or
-  an approval, then a warning or restart, oldest first within each. This is
-  the hub's own needs-you order, so the band reads in the order Next needs you
-  walks it.
-  The band also shows needs-you sessions that Live's loaded pages have not
-  reached, so a session that needs a person is never behind Live's own
+- **Needs you** is a failed session, a pending question, an awaited answer, or
+  an approval, or a warning or restart. Its displayed rows follow the selected
+  Live session order; Next needs you still walks the band in the hub's
+  needs-you order (failed first, then a pending question, an awaited answer, or
+  an approval, then a warning or restart, oldest first within each). The band
+  also shows needs-you sessions that Live's loaded pages have not reached, so
+  a session that needs a person is never behind Live's own
   "+N older" row. The band pages the tier itself: while the hub lists
   needs-you sessions in pages the rail has not read, the band ends with its
   own "+N older" row, and that row is not a session, so neither the band's
@@ -118,16 +121,17 @@ may-be-stuck row to the top of Working:
   rail's error toast, and leaves the row in place, so the same control
   retries the page. The band shows every row of the hub's tier, including one
   the rail files as archived by age: the tier never decays, and Next needs you
-  walks these rows. The header's chip is a second number: it is the hub's
-  attention summary, which files a failed session under its own error count
-  while the band lists it here, so a failed session shows in the band without
-  adding to the chip. The two sections are read separately; while the
+  walks these rows in the hub's needs-you order. The header's chip is a
+  second number: it is the hub's attention summary, which files a failed
+  session under its own error count while the band lists it here, so a failed
+  session shows in the band without adding to the chip. The two sections are
+  read separately; while the
   needs-you section lists a session, its copy is the one the rail shows.
-- **Working** holds the sessions whose own turn is active, in the hub's Live
-  order (the phone floats a may-be-stuck one to the top).
+- **Working** holds the sessions whose own turn is active (the phone floats a
+  may-be-stuck one to the top).
 - **Waiting** holds the rows whose turn ended while something they own will
-  wake them, newest finished turn first.
-- **Idle** holds the rests nothing will wake, newest finished turn first.
+  wake them.
+- **Idle** holds the rests nothing will wake.
 
 The rail keeps the shared model's classes without a promotion rule of its
 own, so a resting row that owns a wake source keeps its waiting class while
@@ -158,7 +162,8 @@ the rail prints its state word and leaves the sentence that only says to
 open the session to the phone.
 
 The order on screen is the order the keyboard walks: the live-session chords
-(Alt+Shift+Arrow) follow the bands top to bottom
+(Alt+Shift+Arrow) follow the bands top to bottom and their selected session
+order
 ([`liveBandRefs`](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)),
 and revealing a session opens the band that holds it. Rows do not animate
 when a session changes band.

@@ -43,7 +43,7 @@ const sources: Source[] = [
 ];
 
 describe("railLiveBands", () => {
-  test("orders Needs you by urgency then age, keeps the hub's Working order, and rests Idle newest first", () => {
+  test("orders each band by the default newest-created order, keeping untimestamped Working order", () => {
     const live = [
       row("local:warn", { state: "warning", updated_at: at(1) }),
       row("local:ask-new", { state: "awaiting", ask_pending: true, updated_at: at(9) }),
@@ -51,11 +51,11 @@ describe("railLiveBands", () => {
       row("local:failed", { state: "errored", updated_at: at(8) }),
       row("local:work-b", { state: "active" }),
       row("local:work-a", { state: "active" }),
-      row("local:idle-old", { turn_ended_at: at(3) }),
-      row("local:idle-new", { turn_ended_at: at(7) }),
+      row("local:idle-old", { created_at: at(3) }),
+      row("local:idle-new", { created_at: at(7) }),
     ];
     const bands = railLiveBands(live, []);
-    expect(refsOf(bands.needsYou)).toEqual(["local:failed", "local:ask-old", "local:ask-new", "local:warn"]);
+    expect(refsOf(bands.needsYou)).toEqual(["local:ask-new", "local:failed", "local:ask-old", "local:warn"]);
     expect(refsOf(bands.working)).toEqual(["local:work-b", "local:work-a"]);
     expect(refsOf(bands.idle)).toEqual(["local:idle-new", "local:idle-old"]);
     expect(liveBandRefs(bands)).toEqual([
@@ -64,6 +64,22 @@ describe("railLiveBands", () => {
       ...refsOf(bands.waiting),
       ...refsOf(bands.idle),
     ]);
+  });
+
+  test("orders each band by the chosen session order", () => {
+    const olderCreatedRecentActivity = row("local:a", {
+      state: "active",
+      created_at: at(1),
+      updated_at: at(9),
+    });
+    const newerCreatedOlderActivity = row("local:b", {
+      state: "active",
+      created_at: at(8),
+      updated_at: at(2),
+    });
+    const live = [olderCreatedRecentActivity, newerCreatedOlderActivity];
+    expect(refsOf(railLiveBands(live, [], undefined, "createdAt").working)).toEqual(["local:b", "local:a"]);
+    expect(refsOf(railLiveBands(live, [], undefined, "lastActivity").working)).toEqual(["local:a", "local:b"]);
   });
 
   test("a needs-you row beyond Live's loaded pages still shows, once", () => {
@@ -98,6 +114,22 @@ describe("railLiveBands", () => {
       [],
     );
     expect(liveBandRefs(bands)).toEqual(["local:turn", "local:watch", "local:dead"]);
+  });
+
+  test("liveCycleRefs follows the chosen Live session order", () => {
+    const olderCreatedRecentActivity = row("local:a", {
+      state: "active",
+      created_at: at(1),
+      updated_at: at(9),
+    });
+    const newerCreatedOlderActivity = row("local:b", {
+      state: "active",
+      created_at: at(8),
+      updated_at: at(2),
+    });
+    const live = [olderCreatedRecentActivity, newerCreatedOlderActivity];
+    expect(liveCycleRefs(live, [], false, "createdAt")).toEqual(["local:b", "local:a"]);
+    expect(liveCycleRefs(live, [], false, "lastActivity")).toEqual(["local:a", "local:b"]);
   });
 
   test("a resting session with a job still running waits in Waiting, after the running turns", () => {
@@ -166,7 +198,7 @@ describe("railLiveBands", () => {
       ],
       [],
     );
-    expect(refsOf(bands.needsYou)).toEqual(["local:answer-job", "local:answer-agent"]);
+    expect(refsOf(bands.needsYou)).toEqual(["local:answer-agent", "local:answer-job"]);
     expect(bands.needsYou.map((item) => item.state)).toEqual(["awaitingAnswer", "awaitingAnswer"]);
     expect(bands.working).toEqual([]);
   });

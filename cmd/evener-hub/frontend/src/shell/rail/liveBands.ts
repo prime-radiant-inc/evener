@@ -30,6 +30,8 @@ import {
   rowClassifier,
   usualPlace,
 } from "@evener/appwire-client/state/navigation";
+import type { ProjectSessionOrderPref } from "../../stores/prefs";
+import { compareSessionsByOrder } from "../sessionOrder";
 import {
   type BandRailNode,
   cachedBandNode,
@@ -64,6 +66,7 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
   live: readonly Row[],
   needsYou: readonly Row[],
   isSeen: (row: NavigationSessionSummary) => boolean = () => true,
+  order: ProjectSessionOrderPref = "createdAt",
 ): RailLiveBands<Row> {
   // The two sections are read separately, so their copies of one session can
   // disagree. The needs-you section is the hub's attention read: while it
@@ -90,6 +93,9 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
   };
   const placed = new Set(RAIL_BAND_ORDER.flatMap((band) => bands[band].map((row) => row.session.ref)));
   for (const row of current) if (!placed.has(row.ref)) bands.idle.push({ session: row, state: "shutDown" });
+  for (const band of RAIL_BAND_ORDER) {
+    bands[band].sort((a, b) => compareSessionsByOrder(a.session, b.session, order));
+  }
   return bands;
 }
 
@@ -142,9 +148,10 @@ export function liveCycleRefs(
   live: readonly NavigationSessionSummary[],
   needsYou: readonly NavigationSessionSummary[],
   liveUnloaded: boolean,
+  order: ProjectSessionOrderPref = "createdAt",
 ): string[] {
   if (liveUnloaded && live.length === 0) return [];
-  return liveBandRefs(railLiveBands(live, needsYou));
+  return liveBandRefs(railLiveBands(live, needsYou, () => true, order));
 }
 
 export function liveBandId(band: RailBand): string {

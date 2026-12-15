@@ -107,7 +107,7 @@ import "../panes/doc"; // registers the "doc" pane type
 import "../panes/transcript"; // registers the "transcript" pane type
 import "../panes/zoom"; // registers the "sessionZoom" pane type
 import "../panes/sessionPanels"; // registers the session panel pane types
-import { initPrefs, useResolvedScheme } from "../stores/prefs";
+import { initPrefs, prefsStore, useResolvedScheme } from "../stores/prefs";
 
 // Apply persisted display preferences (theme/density/font-size) during
 // module evaluation - before first paint - so a saved theme never flashes
@@ -655,6 +655,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
           selectLiveRows(state),
           selectNeedsYouRows(state),
           !!state.manifest?.data && selectSectionCanDemand("live", state),
+          prefsStore.getState().liveSessionOrder,
         );
       },
       liveRemaining: () => selectSectionRemaining("live", navigationStore.getState()),
