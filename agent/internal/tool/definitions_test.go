@@ -1779,3 +1779,28 @@ func TestDefShellWithDetach_DescriptionOmitsReadTranscriptWhenAbsent(t *testing.
 		t.Errorf("shell description must not name a tool the session cannot call:\n%s", def.Description)
 	}
 }
+
+// grep and memory_search take regex patterns, not keyword queries (tool_search's
+// query is the keyword form), and plain words match literally in both. Each
+// description names the regex dialect its own backend runs.
+func TestPatternDescriptionsNameTheirRegexDialect(t *testing.T) {
+	t.Parallel()
+	patternDescription := func(def llm.ToolDefinition) string {
+		props, _ := def.Parameters["properties"].(map[string]any)
+		pattern, _ := props["pattern"].(map[string]any)
+		desc, _ := pattern["description"].(string)
+		return desc
+	}
+	grep := patternDescription(DefGrep())
+	if !strings.Contains(grep, "Regex") || !strings.Contains(grep, "plain words match literally") ||
+		!strings.Contains(grep, "Sandboxed searches use Go RE2") || !strings.Contains(grep, "unconfined searches use ripgrep") {
+		t.Errorf("grep pattern description = %q, want regex, literal-match guidance, and backend-qualified dialect", grep)
+	}
+	memory := patternDescription(MemoryDefinition(DefGrep(), "memory_search"))
+	if !strings.Contains(memory, "RE2 regex") || !strings.Contains(memory, "plain words match literally") {
+		t.Errorf("memory_search pattern description = %q, want RE2 regex and literal-match guidance", memory)
+	}
+	if grep == memory {
+		t.Errorf("grep and memory_search pattern descriptions are identical (%q), want each to name its own backend dialect", grep)
+	}
+}
