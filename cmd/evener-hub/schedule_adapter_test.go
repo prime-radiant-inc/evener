@@ -1173,6 +1173,14 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 			wantBusy: true,
 		},
 		{
+			name: "queued input blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{ActiveTurnID: "turn-live", Queue: appwire.QueueState{Depth: 1}},
+			},
+			wantBusy: true,
+		},
+		{
 			name: "pending permission waits without interrupt",
 			thread: appwire.Thread{
 				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
@@ -1225,6 +1233,16 @@ func TestTargetFromThreadReadMarksPendingApproval(t *testing.T) {
 				t.Fatalf("target = %+v, want approval blocker without interruptable active turn", target)
 			}
 		})
+	}
+}
+
+func TestTargetFromThreadReadMarksQueuedInputWithoutInterruptableTurn(t *testing.T) {
+	resp := stubThreadReadResp("live-boot", "sess-1", "local:sess-1", "inst-1", appwire.ThreadStatusActive)
+	resp.Thread.Evener.ActiveTurnID = "turn-live"
+	resp.Thread.Evener.Queue = appwire.QueueState{Depth: 2}
+	target := targetFromThreadRead(resp)
+	if !target.Exists || !target.Busy || !target.QueuedInput || target.ActiveTurn || target.ActiveTurnID != "turn-live" {
+		t.Fatalf("target = %+v, want queued-input blocker keeping raw active turn id", target)
 	}
 }
 

@@ -396,6 +396,100 @@ func TestTickAwaitingApprovalBlocksAheadOfInterrupt(t *testing.T) {
 	}
 }
 
+func TestTickQueuedInputBlocksAheadOfInterrupt(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurnID: "t1", QueuedInput: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonTargetBusy {
+		t.Fatalf("pending = %+v, want transient wait on queued input", js.Pending)
+	}
+	if len(h.ad.interrupts) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("queued input was interrupted or bypassed: interrupts=%d starts=%d", len(h.ad.interrupts), len(h.ad.starts))
+	}
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(h.ad.interrupts) != 1 || len(h.ad.starts) != 1 {
+		t.Fatalf("state after queue drained = %+v interrupts=%d starts=%d", js, len(h.ad.interrupts), len(h.ad.starts))
+	}
+}
+
+func TestTickPendingAttemptSupersededByDefinitionEdit(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	mustTick(t, h)
+	if js := h.state(t); js.Pending == nil || !js.Pending.Slot.Equal(baseNow) {
+		t.Fatalf("pending = %+v, want slot %v", js.Pending, baseNow)
+	}
+
+	edited := def
+	edited.Session = SessionFresh
+	edited.Prompt = "updated prompt"
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, edited); err != nil {
+		t.Fatalf("rewrite definition: %v", err)
+	}
+	editTime := baseNow.Add(5 * time.Minute)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatalf("set definition mtime: %v", err)
+	}
+	h.ad.setNow(baseNow.Add(10 * time.Minute))
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	mustTick(t, h)
+
+	js := h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after definition edit = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != ReasonSuperseded {
+		t.Fatalf("runs = %+v, want one cancelled superseded outcome", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want superseded slot %v", js.LastSlot, baseNow)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonSuperseded) {
+		t.Fatalf("notices = %+v, want blocked superseded", js.Notices)
+	}
+	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("superseded pending slot dispatched: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+	}
+}
+
+func TestTickPendingAttemptCancelledByDisabledDefinition(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	mustTick(t, h)
+
+	disabled := def
+	disabled.Enabled = false
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, disabled); err != nil {
+		t.Fatalf("rewrite definition: %v", err)
+	}
+	editTime := baseNow.Add(5 * time.Minute)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatalf("set definition mtime: %v", err)
+	}
+	h.ad.setNow(baseNow.Add(10 * time.Minute))
+	mustTick(t, h)
+
+	js := h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after disabling TOML = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != ReasonDisabled {
+		t.Fatalf("runs = %+v, want one cancelled disabled outcome", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) || !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonDisabled) {
+		t.Fatalf("state = %+v, want advanced slot and blocked disabled notice", js)
+	}
+}
+
 func TestTickActiveTurnInterruptsAndDelivers(t *testing.T) {
 	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
@@ -461,6 +555,97 @@ func TestTickPendingAskGraceExpiryBlocksAndNotifies(t *testing.T) {
 	}
 	if !js.LastSlot.Equal(baseNow) {
 		t.Fatalf("last slot = %v, want pending slot advanced", js.LastSlot)
+	}
+}
+
+func TestTerminalOutcomePreservesPendingRunIDAndRetainsBoundedNotices(t *testing.T) {
+	def := testDef("job")
+	def.Grace = 30 * time.Minute
+	def.KeepRuns = 1
+	oldNotice := Notice{Kind: NoticeKindDelivered, Slot: baseNow.Add(-2 * time.Hour), At: baseNow.Add(-2 * time.Hour), RunID: "run_old"}
+	h := newHarness(t, def, &JobState{
+		LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1",
+		Pending: &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonTargetBusy, StartedAt: baseNow.Add(-time.Minute)},
+		Notices: []Notice{oldNotice},
+	})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true}
+	mustTick(t, h)
+	h.ad.setNow(baseNow.Add(31 * time.Minute))
+	mustTick(t, h)
+
+	js := h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after grace expiry = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].RunID != "run_pending" || js.Runs[0].Status != StatusMissed {
+		t.Fatalf("runs = %+v, want missed run preserving pending ID", js.Runs)
+	}
+	if len(js.Notices) != 1 || js.Notices[0].Kind != NoticeKindBlocked || js.Notices[0].RunID != "run_pending" ||
+		js.Notices[0].Reason != ReasonTargetBusy {
+		t.Fatalf("notices = %+v, want single newest blocked notice for pending run", js.Notices)
+	}
+}
+
+func TestTickRetryReplaysUncertainStartBeforeInterrupt(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	var mutationIDs []string
+	attempts := 0
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		mutationIDs = append(mutationIDs, in.ClientMutationID)
+		attempts++
+		if attempts == 1 {
+			return TurnResult{}, errors.New("connection reset after accept")
+		}
+		return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t-accepted"}, nil
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || !js.Pending.StartOutcomeUnknown {
+		t.Fatalf("pending = %+v, want uncertain start pending", js.Pending)
+	}
+	pendingRunID := js.Pending.RunID
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.RunID != pendingRunID || js.ActiveRun.TurnID != "t-accepted" {
+		t.Fatalf("state after replay = %+v, want adopted journaled turn", js)
+	}
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("replayed own turn was interrupted: %v", h.ad.interrupts)
+	}
+	if len(mutationIDs) != 2 || mutationIDs[0] != mutationIDs[1] {
+		t.Fatalf("mutation IDs = %v, want same id replayed", mutationIDs)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, "") {
+		t.Fatalf("notices = %+v, want delivered", js.Notices)
+	}
+}
+
+func TestTickRetryInterruptsUnrelatedTurnWhenReplayStillBusy(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	attempts := 0
+	h.ad.startFn = func(TurnInput) (TurnResult, error) {
+		attempts++
+		if attempts == 1 {
+			return TurnResult{}, errors.New("connection reset after accept")
+		}
+		return TurnResult{}, ErrTargetBusy
+	}
+	mustTick(t, h)
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-other"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+
+	js := h.state(t)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts = %v, want unrelated active turn interrupted", h.ad.interrupts)
+	}
+	if js.Pending == nil || js.Pending.Reason != ReasonInterruptPending || js.Pending.InterruptedTurnID != "t-other" {
+		t.Fatalf("pending = %+v, want interrupt_pending for t-other", js.Pending)
 	}
 }
 

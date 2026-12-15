@@ -195,6 +195,18 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			return err
 		}
 	}
+	if js.Pending != nil && js.ActiveRun == nil {
+		if !job.def.Enabled {
+			_, err = l.cancelPendingJob(job.def, now, ReasonDisabled)
+			return err
+		}
+		anchor := jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now)
+		if !js.Pending.Slot.After(anchor) {
+			if js, err = l.cancelPendingJob(job.def, now, ReasonSuperseded); err != nil {
+				return err
+			}
+		}
+	}
 	if !job.def.Enabled || js.PausedBy != "" {
 		return nil
 	}
@@ -207,7 +219,7 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 		}
 		pending := *js.Pending
 		if now.Sub(pending.Slot) > job.def.Grace {
-			return l.finalizeScheduled(job.def, &pending, pending.RunID, pending.Slot, StatusMissed, ReasonGraceExpired, "", now)
+			return l.recordTerminalOutcome(job.def, &pending, pending.Slot, StatusMissed, ReasonGraceExpired, "", now)
 		}
 		_, err = l.dispatchJob(ctx, job.def, js, pending.Slot, false, now)
 		return err
@@ -217,9 +229,9 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	case slot.IsZero():
 		return nil
 	case js.ActiveRun != nil:
-		return l.recordOutcome(job.def, slot, StatusSkipped, ReasonOverlapSkip, "", now)
+		return l.recordTerminalOutcome(job.def, nil, slot, StatusSkipped, ReasonOverlapSkip, "", now)
 	case now.Sub(slot) > job.def.Grace:
-		return l.recordOutcome(job.def, slot, StatusMissed, ReasonGraceExpired, "", now)
+		return l.recordTerminalOutcome(job.def, nil, slot, StatusMissed, ReasonGraceExpired, "", now)
 	}
 	_, err = l.dispatchJob(ctx, job.def, js, slot, false, now)
 	return err
@@ -381,6 +393,12 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 	return nil
 }
 
+func (l *Loop) cancelPendingJob(def Definition, now time.Time, reason string) (*JobState, error) {
+	return l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
+		return cancelPendingAttempt(cur, now, reason)
+	})
+}
+
 func (l *Loop) refreshDefinitions() map[string]loadedJob {
 	defs, _ := LoadDir(l.dir)
 	loaded := make(map[string]loadedJob, len(defs))
@@ -499,7 +517,7 @@ func cancelPendingAttempt(cur *JobState, now time.Time, reason string) bool {
 	cur.Runs = append([]Run{run}, cur.Runs...)
 	cur.LastSlot = pending.Slot
 	cur.Pending = nil
-	addNotice(cur, notice, 0)
+	addNotice(cur, notice)
 	return true
 }
 

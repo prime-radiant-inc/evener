@@ -123,10 +123,17 @@ Each job has at most one `active_run` (always `running` when present):
    turn is still active.
 2. **Evaluate due slot:** For enabled, unpaused jobs, compute
    `slot = LatestSlot(last_slot, now, loc)`:
-   - A persisted `pending` attempt holds the slot and is retried on every
-     tick inside `grace`. When the slot passes `grace`, the pending attempt
-     finishes as `missed` (`grace_expired`), emits a `blocked` notice carrying
-     the pending reason, clears `pending`, and advances `last_slot`.
+   - A persisted `pending` attempt is reconciled against the current
+     definition before it is retried. If the TOML is now disabled, or a TOML
+     edit moved the definition-mtime/created-at anchor to or past the pending
+     slot, the stale attempt finishes as `cancelled` (`disabled` or
+     `superseded`), emits a `blocked` notice with that reason, clears
+     `pending`, and advances `last_slot`; a valid edited definition still
+     evaluates its own new slots. An unchanged enabled pending attempt holds
+     its slot and is retried on every tick inside `grace`. When the slot
+     passes `grace`, the pending attempt finishes as `missed`
+     (`grace_expired`), emits a `blocked` notice carrying the pending reason,
+     clears `pending`, and advances `last_slot`.
    - If `active_run != nil`, record `skipped` (`overlap_skip`) and advance
      `last_slot`, emitting a `blocked` notice.
    - If `now.Sub(slot) > def.Grace`, record `missed` (`grace_expired`), emit a
@@ -148,13 +155,25 @@ Each job has at most one `active_run` (always `running` when present):
        persist `pending` (`target_busy`) and retry each tick inside grace
        without interrupting the turn that is waiting for the human. Active
        turns with no pending human decision still use the interrupt path.
+     - **Nonempty input queue:** queued user messages drain as user turns, and
+       interrupting would park that queue behind the interrupt fence and keep
+       `RequireIdle` refused. A target with queued input is therefore a
+       transient busy blocker ahead of the interrupt decision, using queue
+       depth even when an active turn ID is present; the scheduled prompt
+       waits inside grace and active turns with no queued input still use the
+       interrupt path.
      - **Active turn:** interrupt the active turn with a deterministic
        interrupt mutation ID, emit an `interrupted_active_turn` notice, then
        start the scheduled turn once the interrupt fence clears. If the start
        is still refused as busy (for example a draining interrupt fence),
        persist `pending` (`interrupt_pending`) and retry each tick inside
        grace; the delivered notice carries `interrupted_active_turn` as its
-       reason.
+       reason. When a previous start failed with an unknown outcome (the peer
+       may have accepted it before the reply was lost), the retry first
+       replays the same `RequireIdle` client mutation ID: an accepted
+       journaled turn is adopted without interrupting it, and only a
+       definitive busy refusal proceeds to interrupt an unrelated active
+       turn.
      - **Other transient busy/unavailable target states:** persist `pending`
        (`target_busy` or `target_unavailable`) and retry each tick inside
        grace rather than recording a silent skip.
@@ -195,7 +214,8 @@ Needs-you or attention focus.
   state update as the definition change: it records a `cancelled` run
   (`reason = "disabled"`), advances `last_slot` to the cancelled slot, clears
   `pending`, and emits a `blocked` notice carrying `disabled`. The job's
-  `active_run` lifecycle is unchanged.
+  `active_run` lifecycle is unchanged. A hand-edited TOML that sets
+  `enabled = false` reconciles the same way on the next tick.
 - **Manual run (`RunNow`):** Uses the immediate-refusal dispatch path: refuses
   with `active_run` while `active_run` is set, with `target_busy` while a
   scheduled pending attempt is waiting, or with `target_busy` /
@@ -241,10 +261,14 @@ turn-start, history-read, and interrupt paths:
   - Scheduled dispatch classifies the target before starting: a pending
     `ask_user`/awaiting-answer hold queues behind the question without
     clearing it, a pending sandbox escalation or ACP permission blocks
-    transiently inside grace without interrupting, a running turn with no
-    pending human decision is interrupted and started after its fence clears,
-    and other `RequireIdle` refusals become retried pending attempts inside
-    grace rather than terminal `target_busy` skips.
+    transiently inside grace without interrupting, a nonempty input queue
+    blocks transiently so queued messages drain without an interrupt fence, a
+    running turn with no pending human decision or queued input is
+    interrupted and started after its fence clears, and other `RequireIdle`
+    refusals become retried pending attempts inside grace rather than
+    terminal `target_busy` skips. A retry after an uncertain start replays
+    its idempotent mutation ID and adopts an already-accepted turn before
+    considering an interrupt.
 - **Connection detachment:** `CreateSession` and `StartTurn` strip any caller
   WebSocket via `appserver.WithoutConnection(ctx)` ([`internal/appserver/connection.go`](../../internal/appserver/connection.go))
   so browser or Manager `run_now` calls never subscribe the caller's socket to

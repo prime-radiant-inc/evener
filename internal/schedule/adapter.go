@@ -29,6 +29,7 @@ const (
 	ReasonResumeRequired    = "resume_required"
 	ReasonGraceExpired      = "grace_expired"
 	ReasonDisabled          = "disabled"
+	ReasonSuperseded        = "superseded"
 )
 
 // Notice kinds are the always-on outcome notifications a scheduled fire emits
@@ -73,6 +74,10 @@ type Target struct {
 	// escalation or ACP permission decision. Scheduled delivery waits inside
 	// grace for the human decision instead of interrupting the turn.
 	AwaitingApproval bool
+	// QueuedInput is true while the target has queued user messages waiting to
+	// drain. Scheduled delivery waits for them instead of interrupting or
+	// holding the queue behind an interrupt fence.
+	QueuedInput bool
 }
 
 type LaunchInput struct {

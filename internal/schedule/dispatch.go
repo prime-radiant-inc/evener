@@ -82,35 +82,55 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 			if isSticky {
 				targetRef = ""
 			} else {
-				return Run{}, l.finalizeScheduled(def, pending, runID, slot, StatusInterrupted, ReasonTargetMissing, "", now)
+				return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, "", now)
 			}
 		case readErr != nil:
 			reason := ReasonTargetUnavailable
 			if queuedBehindAsk {
 				reason = ReasonQueuedBehindAsk
 			}
-			_, err := l.persistPending(def, runID, slot, reason, readErr.Error(), "", nil, now)
+			_, err := l.persistPending(def, runID, slot, reason, readErr.Error(), "", false, nil, now)
 			return Run{}, err
 		case target.ResumeRequired:
-			return Run{}, l.finalizeScheduled(def, pending, runID, slot, StatusFailed, ReasonResumeRequired, "target session requires explicit user resume", now)
+			return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusFailed, ReasonResumeRequired, "target session requires explicit user resume", now)
 		case target.AwaitingHuman:
 			notice := Notice{Kind: NoticeKindQueuedBehindAsk, Slot: slot, RunID: runID, Ref: targetRef, Reason: ReasonQueuedBehindAsk}
-			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", &notice, now)
+			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", false, &notice, now)
 			return Run{}, err
 		case target.AwaitingApproval:
 			reason := ReasonTargetBusy
 			if queuedBehindAsk {
 				reason = ReasonQueuedBehindAsk
 			}
-			_, err := l.persistPending(def, runID, slot, reason, "", "", nil, now)
+			_, err := l.persistPending(def, runID, slot, reason, "", "", false, nil, now)
+			return Run{}, err
+		case target.QueuedInput:
+			// A nonempty input queue drains as user messages. Interrupting would
+			// hold that queue behind the interrupt fence and keep RequireIdle
+			// start refused, so wait inside grace instead.
+			reason := ReasonTargetBusy
+			if queuedBehindAsk {
+				reason = ReasonQueuedBehindAsk
+			}
+			_, err := l.persistPending(def, runID, slot, reason, "", "", false, nil, now)
 			return Run{}, err
 		case queuedBehindAsk && (target.ActiveTurn || strings.TrimSpace(target.ActiveTurnID) != "" || target.Busy):
 			// The human may have answered the ask while the daemon is still
 			// processing that answer. Remain queued until the target is idle
 			// instead of interrupting the answer turn.
-			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", nil, now)
+			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", false, nil, now)
 			return Run{}, err
 		case target.ActiveTurn || strings.TrimSpace(target.ActiveTurnID) != "":
+			if pending != nil && pending.StartOutcomeUnknown {
+				launched, done, replace, err := l.retryPendingStartBeforeInterrupt(ctx, def, pending, runID, slot, targetRef, target, isSticky, now)
+				if err != nil || done {
+					return launched, err
+				}
+				if replace {
+					targetRef, instanceID = "", ""
+					break
+				}
+			}
 			instanceID = target.InstanceID
 			var (
 				result scheduledInterruptResult
@@ -131,7 +151,7 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 			if queuedBehindAsk {
 				reason = ReasonQueuedBehindAsk
 			}
-			_, err := l.persistPending(def, runID, slot, reason, "", "", nil, now)
+			_, err := l.persistPending(def, runID, slot, reason, "", "", false, nil, now)
 			return Run{}, err
 		default:
 			instanceID = target.InstanceID
@@ -155,19 +175,63 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 		} else if pending != nil && pending.InterruptedTurnID != "" {
 			reason = ReasonInterruptPending
 		}
-		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", nil, now)
+		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", false, nil, now)
 		return Run{}, persistErr
 	case errors.Is(err, ErrTargetMissing):
-		return Run{}, l.finalizeScheduled(def, pending, runID, slot, StatusInterrupted, ReasonTargetMissing, err.Error(), now)
+		return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, err.Error(), now)
 	case errors.Is(err, ErrLaunchRejected):
-		return Run{}, l.finalizeScheduled(def, pending, runID, slot, StatusFailed, "", err.Error(), now)
+		return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusFailed, "", err.Error(), now)
 	default:
 		reason := ReasonTargetBusy
 		if pending != nil && pending.Reason == ReasonQueuedBehindAsk {
 			reason = ReasonQueuedBehindAsk
 		}
-		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", nil, now)
+		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", true, nil, now)
 		return Run{}, persistErr
+	}
+}
+
+// retryPendingStartBeforeInterrupt replays a scheduled RequireIdle start whose
+// previous response was lost so an already-accepted own turn is adopted instead
+// of being interrupted. It continues to the interrupt path only when the peer
+// definitively reports the target busy.
+func (l *Loop) retryPendingStartBeforeInterrupt(ctx context.Context, def Definition, pending *PendingAttempt, runID string, slot time.Time, targetRef string, target Target, isSticky bool, now time.Time) (Run, bool, bool, error) {
+	startCtx, cancelStart := l.adapterDispatchContext(ctx)
+	res, err := l.adapter.StartTurn(startCtx, TurnInput{
+		Ref: targetRef, ExpectedInstanceID: target.InstanceID,
+		ClientMutationID: ClientMutationID(def.ID, slot, def.Prompt), Input: def.Prompt,
+	})
+	cancelStart()
+	if ctx.Err() != nil {
+		return Run{}, true, false, ctx.Err()
+	}
+	switch {
+	case err == nil:
+		run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
+		landed := landedTurn{
+			ref: targetRef, sessionID: cmp.Or(res.SessionID, sessionIDFromRef(targetRef)),
+			instanceID: cmp.Or(res.InstanceID, target.InstanceID), turnID: res.TurnID,
+		}
+		delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
+		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
+		adopted, err := l.adopt(def, run, landed, startedAt, &delivered)
+		return adopted, true, false, err
+	case errors.Is(err, ErrTargetBusy):
+		return Run{}, false, false, nil
+	case errors.Is(err, ErrTargetMissing):
+		if isSticky {
+			return Run{}, false, true, nil
+		}
+		return Run{}, true, false, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, err.Error(), now)
+	case errors.Is(err, ErrLaunchRejected):
+		return Run{}, true, false, l.recordTerminalOutcome(def, pending, slot, StatusFailed, "", err.Error(), now)
+	default:
+		reason := ReasonTargetBusy
+		if pending.InterruptedTurnID != "" {
+			reason = ReasonInterruptPending
+		}
+		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), pending.InterruptedTurnID, true, nil, now)
+		return Run{}, true, false, persistErr
 	}
 }
 
@@ -195,15 +259,15 @@ func (l *Loop) interruptForScheduled(ctx context.Context, def Definition, pendin
 		if isSticky {
 			return pending, scheduledInterruptReplace, nil
 		}
-		return pending, scheduledInterruptFinalized, l.finalizeScheduled(def, pending, runID, slot, StatusInterrupted, ReasonTargetMissing, intErr.Error(), now)
+		return pending, scheduledInterruptFinalized, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, intErr.Error(), now)
 	case errors.Is(intErr, ErrLaunchRejected):
-		return pending, scheduledInterruptFinalized, l.finalizeScheduled(def, pending, runID, slot, StatusFailed, "", intErr.Error(), now)
+		return pending, scheduledInterruptFinalized, l.recordTerminalOutcome(def, pending, slot, StatusFailed, "", intErr.Error(), now)
 	case intErr != nil:
-		updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, intErr.Error(), "", nil, now)
+		updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, intErr.Error(), "", false, nil, now)
 		return updated, scheduledInterruptContinue, err
 	}
 	notice := Notice{Kind: NoticeKindInterruptedActiveTurn, Slot: slot, RunID: runID, Ref: targetRef, TurnID: turnID}
-	updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, "", turnID, &notice, now)
+	updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, "", turnID, false, &notice, now)
 	return updated, scheduledInterruptContinue, err
 }
 
@@ -220,14 +284,15 @@ func pendingDeliveryReason(pending *PendingAttempt) string {
 	return ""
 }
 
-func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID string, notice *Notice, now time.Time) (*PendingAttempt, error) {
+func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID string, startOutcomeUnknown bool, notice *Notice, now time.Time) (*PendingAttempt, error) {
 	updated := PendingAttempt{
-		RunID:             runID,
-		Slot:              slot,
-		Reason:            reason,
-		StartedAt:         now,
-		InterruptedTurnID: interruptedTurnID,
-		Error:             errText,
+		RunID:               runID,
+		Slot:                slot,
+		Reason:              reason,
+		StartedAt:           now,
+		InterruptedTurnID:   interruptedTurnID,
+		Error:               errText,
+		StartOutcomeUnknown: startOutcomeUnknown,
 	}
 	var result PendingAttempt
 	_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
@@ -253,9 +318,13 @@ func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reas
 				p.Error = updated.Error
 				changed = true
 			}
+			if p.StartOutcomeUnknown != updated.StartOutcomeUnknown {
+				p.StartOutcomeUnknown = updated.StartOutcomeUnknown
+				changed = true
+			}
 		}
 		if notice != nil {
-			changed = addNotice(cur, *notice, def.KeepRuns) || changed
+			changed = addNotice(cur, *notice) || changed
 		}
 		result = *cur.Pending
 		return changed
@@ -266,23 +335,28 @@ func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reas
 	return &result, nil
 }
 
-func (l *Loop) finalizeScheduled(def Definition, pending *PendingAttempt, runID string, slot time.Time, status, reason, errText string, now time.Time) error {
+// recordTerminalOutcome is the single terminal writer for a scheduled slot:
+// it appends the terminal run, advances last_slot, clears pending, emits one
+// blocked notice, and updates the failure streak in one state mutation.
+func (l *Loop) recordTerminalOutcome(def Definition, pending *PendingAttempt, slot time.Time, status, reason, errText string, now time.Time) error {
+	runID := ""
+	noticeReason := reason
+	if pending != nil {
+		runID = pending.RunID
+		if pending.Reason != "" {
+			noticeReason = pending.Reason
+		}
+	}
 	if runID == "" {
 		runID = NewRunID()
-	}
-	noticeReason := reason
-	if pending != nil && pending.Reason != "" {
-		noticeReason = pending.Reason
 	}
 	run := Run{RunID: runID, Slot: slot, Status: status, Reason: reason, EndedAt: now, Error: errText}
 	notice := Notice{Kind: NoticeKindBlocked, Slot: slot, At: now, Reason: noticeReason, RunID: runID, Error: errText}
 	_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
-		if cur.Pending != nil && (cur.Pending.RunID == runID || cur.Pending.Slot.Equal(slot)) {
-			cur.Pending = nil
-		}
+		cur.Pending = nil
 		cur.Runs = append([]Run{run}, cur.Runs...)
 		cur.LastSlot = slot
-		addNotice(cur, notice, def.KeepRuns)
+		addNotice(cur, notice)
 		applyRunOutcomeStreak(cur, status, def.Enabled)
 		return true
 	})
@@ -297,16 +371,13 @@ func clonePending(p *PendingAttempt) *PendingAttempt {
 	return &cp
 }
 
-func addNotice(cur *JobState, notice Notice, keepRuns int) bool {
+func addNotice(cur *JobState, notice Notice) bool {
 	for _, existing := range cur.Notices {
 		if existing.Kind == notice.Kind && existing.Slot.Equal(notice.Slot) {
 			return false
 		}
 	}
 	cur.Notices = append([]Notice{notice}, cur.Notices...)
-	if keepRuns > 0 && len(cur.Notices) > keepRuns {
-		cur.Notices = cur.Notices[:keepRuns]
-	}
 	return true
 }
 
@@ -363,7 +434,7 @@ func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, not
 			delivered.Ref = run.Ref
 			delivered.TurnID = run.TurnID
 			delivered.Error = ""
-			addNotice(cur, delivered, def.KeepRuns)
+			addNotice(cur, delivered)
 		}
 		changed = true
 		return true
@@ -424,21 +495,6 @@ func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, n
 		return l.finishRun(job.def, run.RunID, StatusInterrupted, ReasonTargetMissing, "", now)
 	}
 	return js, nil
-}
-
-// recordOutcome appends a terminal run and advances last_slot past slot.
-func (l *Loop) recordOutcome(def Definition, slot time.Time, status, reason, errText string, now time.Time) error {
-	run := Run{RunID: NewRunID(), Slot: slot, Status: status, Reason: reason, EndedAt: now, Error: errText}
-	notice := Notice{Kind: NoticeKindBlocked, Slot: slot, At: now, Reason: reason, RunID: run.RunID, Error: errText}
-	_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
-		cur.Runs = append([]Run{run}, cur.Runs...)
-		cur.LastSlot = slot
-		cur.Pending = nil
-		addNotice(cur, notice, def.KeepRuns)
-		applyRunOutcomeStreak(cur, status, def.Enabled)
-		return true
-	})
-	return err
 }
 
 func (l *Loop) finishRun(def Definition, runID, status, reason, errText string, now time.Time) (*JobState, error) {

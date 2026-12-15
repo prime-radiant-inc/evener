@@ -109,6 +109,7 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
 		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
 		AwaitingApproval: scheduleThreadApprovalPending(resp.Thread),
+		QueuedInput:      resp.Thread.Evener.Queue.Depth > 0,
 	}
 }
 
@@ -291,9 +292,10 @@ func scheduleThreadSignals(thread appwire.Thread) (busy, awaitingHuman, activeTu
 		(ev.PendingAsk != nil && (ev.PendingAsk.CompositeTotal > 0 || len(ev.PendingAsk.Calls) > 0)) ||
 		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != ""
 	awaitingApproval := scheduleThreadApprovalPending(thread)
-	activeTurn = !awaitingHuman && !awaitingApproval &&
+	queuedInput := ev.Queue.Depth > 0
+	activeTurn = !awaitingHuman && !awaitingApproval && !queuedInput &&
 		(strings.TrimSpace(ev.ActiveTurnID) != "" ||
-			(thread.Status.Type == appwire.ThreadStatusActive && ev.Queue.Depth == 0 && !hasPendingScheduleMutation(ev.PendingMutations)))
+			(thread.Status.Type == appwire.ThreadStatusActive && !hasPendingScheduleMutation(ev.PendingMutations)))
 	return busy, awaitingHuman, activeTurn
 }
 

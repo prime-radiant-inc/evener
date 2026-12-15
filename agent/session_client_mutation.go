@@ -455,9 +455,8 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		if snapshot.InterruptFence != nil && !spec.allowDuringInterrupt {
 			if spec.requireIdle {
 				return appwire.TargetBusy("turn interrupt is pending").NotAccepted(spec.id)
-			} else {
-				rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			}
+			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
 		if spec.requireIdle && s.idleBlocked.Load() {
