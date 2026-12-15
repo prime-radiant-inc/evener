@@ -44,9 +44,9 @@ func TestWildcardAllowedHostIncludesAdvertisedLoopback(t *testing.T) {
 	}{
 		{name: "IPv4 bind", allowed: "0.0.0.0:8080", host: "0.0.0.0:8080", want: true},
 		{name: "IPv4 loopback", allowed: "0.0.0.0:8080", host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080", want: true},
-		{name: "IPv4 local alias", allowed: "0.0.0.0:8080", host: "localhost:8080", origin: "http://localhost:8080", want: true},
+		{name: "IPv4 explicit loopback alias", allowed: "127.0.0.1:8080", host: "localhost:8080", origin: "http://localhost:8080", want: true},
 		{name: "IPv6 loopback", allowed: "[::]:8080", host: "[::1]:8080", origin: "http://[::1]:8080", want: true},
-		{name: "IPv6 local alias", allowed: "[::]:8080", host: "localhost:8080", origin: "http://localhost:8080", want: true},
+		{name: "IPv6 explicit loopback alias", allowed: "[::1]:8080", host: "localhost:8080", origin: "http://localhost:8080", want: true},
 		{name: "unrelated host", allowed: "0.0.0.0:8080", host: "192.0.2.1:8080", want: false},
 		{name: "unrelated origin", allowed: "0.0.0.0:8080", host: "127.0.0.1:8080", origin: "http://192.0.2.1:8080", want: false},
 	} {
@@ -59,6 +59,20 @@ func TestWildcardAllowedHostIncludesAdvertisedLoopback(t *testing.T) {
 				t.Fatalf("allowed = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestWildcardAllowedHostOmitsLocalhostAlias(t *testing.T) {
+	for _, wildcard := range []string{"0.0.0.0:8080", "[::]:8080"} {
+		for _, origin := range []string{"", "http://localhost:8080"} {
+			r := &http.Request{Host: "localhost:8080", Header: make(http.Header)}
+			if origin != "" {
+				r.Header.Set("Origin", origin)
+			}
+			if reason := NewSameOriginPolicy(wildcard).Rejection(r); reason == "" {
+				t.Fatalf("wildcard %q admitted localhost alias with origin %q", wildcard, origin)
+			}
+		}
 	}
 }
 

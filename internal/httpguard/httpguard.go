@@ -17,6 +17,19 @@ type SameOriginPolicy struct {
 	origins map[string]struct{}
 }
 
+// LoopbackAuthority returns addr with an unspecified host replaced by its numerical loopback.
+func LoopbackAuthority(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil || !ip.IsUnspecified() {
+		return addr
+	}
+	if ip.To4() != nil {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return net.JoinHostPort("::1", port)
+}
+
 // NewSameOriginPolicy builds a SameOriginPolicy from a single allowed host.
 // An empty allowedHost yields a permissive policy that accepts every request.
 func NewSameOriginPolicy(allowedHost string) SameOriginPolicy {
@@ -38,17 +51,9 @@ func NewSameOriginPolicy(allowedHost string) SameOriginPolicy {
 			addHost(net.JoinHostPort("127.0.0.1", port))
 		case "::1":
 			addHost(net.JoinHostPort("localhost", port))
-		default:
-			if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-				loopback := "::1"
-				if ip.To4() != nil {
-					loopback = "127.0.0.1"
-				}
-				addHost(net.JoinHostPort(loopback, port))
-				addHost(net.JoinHostPort("localhost", port))
-			}
 		}
 	}
+	hosts[LoopbackAuthority(allowedHost)] = struct{}{}
 	origins := make(map[string]struct{}, len(hosts))
 	for host := range hosts {
 		origins["http://"+host] = struct{}{}

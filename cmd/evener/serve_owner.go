@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/httpguard"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -62,16 +63,7 @@ func serveOwnerEntry(listener net.Listener, id, ref, cwd, stateDir, hubToken str
 		spawnedBy = "hub"
 	}
 	addr := listener.Addr().String()
-	endpointAddr := addr
-	if host, port, err := net.SplitHostPort(addr); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-			loopback := "127.0.0.1"
-			if ip.To4() == nil {
-				loopback = "::1"
-			}
-			endpointAddr = net.JoinHostPort(loopback, port)
-		}
-	}
+	endpointAddr := httpguard.LoopbackAuthority(addr)
 	return rendezvous.Entry{PID: os.Getpid(), Address: addr, Protocol: appwire.ProtocolVersion, Endpoint: "ws://" + endpointAddr + "/rpc", SourceID: "local", ThreadID: id, SessionID: id, WorkspaceRef: ref, InstanceID: id, WorkingDir: cwd, StateDir: stateDir, HubToken: hubToken, StartedAt: time.Now().UTC(), SpawnedBy: spawnedBy}
 }
 
