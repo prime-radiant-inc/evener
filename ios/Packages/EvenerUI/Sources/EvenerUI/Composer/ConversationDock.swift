@@ -44,6 +44,7 @@ struct ConversationDock: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// The height of the dock's fixed controls.
     @State private var essentialsHeight: CGFloat = 0
+    @ScaledMetric(relativeTo: .body) private var leastScrollHeight: CGFloat = dockScrollLeastHeight
     private var showsAcpPermission: Bool { !scope.acpPermissions.pending.isEmpty }
     @Environment(AppModel.self) private var app
 
@@ -154,12 +155,23 @@ struct ConversationDock: View {
         dockHeight.map { max(0, $0 - essentialsHeight - Self.topInset - Self.bottomInset) }
     }
 
-    /// What the dock always keeps: the decisions and the composer. A short
+    /// What the dock always keeps: the decisions and the composer, and a few
+    /// lines of messages or a failure waiting above the composer. A short
     /// window, as with the keyboard up in landscape, puts the decision
     /// beside the composer.
     private var essentialHeight: CGFloat {
         essentialsHeight + Self.topInset + Self.bottomInset
             + (reservesTriageLine ? Metrics.minimumTarget + Self.triageClearance : 0)
+            + (hasScrollingContent ? leastScrollHeight : 0)
+    }
+
+    /// Whether the scrolling part of the dock has anything to show. Reserving
+    /// a few lines for it keeps a taller composer from squeezing a waiting
+    /// message or failure out of sight.
+    private var hasScrollingContent: Bool {
+        WaitingMessages.hasEntries(in: scope) || showsAcpPermission
+            || (scope.presentation.arrangedVerbosity?.chatOnly == true
+                && scope.thread.model?.turns.last?.error != nil)
     }
 
     /// Where the dock owns a half of its own below a fold, the transcript is

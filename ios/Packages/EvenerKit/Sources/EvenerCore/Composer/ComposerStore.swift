@@ -168,7 +168,7 @@ public struct ComposerDraft: Codable, Hashable, Sendable {
         attachments.removeAll { $0.marker == attachment.marker }
     }
 
-    var isEmpty: Bool { text.isEmpty && attachments.isEmpty && selections.isEmpty }
+    public var isEmpty: Bool { text.isEmpty && attachments.isEmpty && selections.isEmpty }
 }
 
 /// A refused message the draft holds again, whose earlier copy the hub may

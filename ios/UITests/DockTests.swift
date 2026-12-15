@@ -156,6 +156,79 @@ final class DockTests: EvenerUITestCase {
         waitUntil("the chosen entry is selected") { options.count == 1 && options.firstMatch.isSelected }
     }
 
+    func testComposerModelControlOpensTheCatalogAndKeepsTheDraft() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        XCTAssertFalse(element("dock.model").exists)
+        XCTAssertFalse(element("dock.effort").exists)
+
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor("dock.model")
+        waitFor("dock.effort")
+        shot("composer-model-effort-focused")
+        tap("dock.effort")
+        waitFor("session.effort.option.low").tap()
+        waitUntilGone(element("session.effort.option.low"))
+        waitForKeyboard()
+        waitFor("dock.model")
+        dismissTranscriptKeyboard()
+        waitUntilGone(element("dock.model"))
+        waitUntilGone(element("dock.effort"))
+
+        let draft = "Keep this draft while switching models"
+        type(draft, into: "dock.field")
+        let initialModel = waitFor("dock.model")
+        let initialModelLabel = initialModel.label
+        shot("composer-model-effort-typing")
+        dismissTranscriptKeyboard()
+        waitFor("dock.model")
+        tap("dock.model")
+        waitFor("session.model.provider")
+        shot("composer-model-sheet")
+        let options = app.buttons.matching(identifier: "session.model.option")
+        let search = app.searchFields.firstMatch
+        let requested = "meridian/meridian-swift-2"
+        waitFor(search).tap()
+        search.typeText(requested)
+        waitUntil("one matching model") { options.count == 1 }
+        options.firstMatch.tap()
+        waitUntilGone(element("session.model.option"))
+        shot("composer-model-changed")
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+        waitFor("dock.model")
+        waitUntil("the model label updates") { self.element("dock.model").label != initialModelLabel }
+        XCTAssertFalse(keyboardIsVisible(app.keyboards.firstMatch))
+
+        tap("dock.model")
+        waitFor("session.model.provider")
+        waitFor(search).tap()
+        search.typeText(requested)
+        waitUntil("the chosen entry is selected") { options.count == 1 && options.firstMatch.isSelected }
+    }
+
+    func testComposerEffortControlChangesReasoningEffortAndKeepsTheDraft() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        let draft = "Keep this draft while changing effort"
+        type(draft, into: "dock.field")
+        let initialEffortLabel = waitFor("dock.effort").label
+        tap("dock.effort")
+        waitFor("session.effort.option.low")
+        waitUntil("the default effort is selected") { self.element("session.effort.default").isSelected }
+        shot("composer-effort-sheet")
+        tap("session.effort.option.low")
+        waitUntilGone(element("session.effort.option.low"))
+        shot("composer-effort-changed")
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+        waitFor("dock.effort")
+        waitUntil("the effort label updates") { self.element("dock.effort").label != initialEffortLabel }
+
+        tap("dock.effort")
+        waitFor("session.effort.option.low")
+        waitUntil("the chosen effort is selected") { self.element("session.effort.option.low").isSelected }
+    }
+
     func testSoftwareKeyboardKeepsAMultilineDraftWhenHardwareReturnSends() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         tap("settings.keyboard")
@@ -250,6 +323,24 @@ final class DockTests: EvenerUITestCase {
 
     // MARK: While the agent works
 
+    func testComposerIndicatorsShareTheButtonCenterLine() {
+        launch("-demo", "-session", "long")
+        let field = waitFor("dock.field")
+        field.tap()
+        field.typeText("Center line")
+        waitForKeyboard()
+        let add = waitFor("dock.add")
+        let send = waitFor("dock.send")
+        let indicators = ["dock.context", "dock.model", "dock.effort"].map { waitFor($0) }
+        for indicator in indicators {
+            XCTAssertEqual(
+                indicator.frame.midY, add.frame.midY, accuracy: 1,
+                "\(indicator.identifier) \(indicator.frame) vs Add \(add.frame)")
+        }
+        XCTAssertEqual(send.frame.midY, add.frame.midY, accuracy: 1, "Send \(send.frame) vs Add \(add.frame)")
+        shot("composer-indicators-centered")
+    }
+
     func testAMessageQueuedBehindAWorkingTurnCanBeSteeredEditedAndRemoved() {
         launch("-demo", "approval-testing", "-session", "working")
         // The agent is working: with nothing typed the action is Stop.
@@ -309,6 +400,45 @@ final class DockTests: EvenerUITestCase {
         waitFor("dock.field")
         waitForField(second, gone: true)
         XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
+    }
+
+    func testAQueuedActionStaysReachableWhileTheExpandedComposerFillsTheRoom() {
+        launch("-demo", "approval-testing", "-session", "working")
+        let first = "Check the invoice"
+        let second = "Then verify the total"
+        for text in [first, second] {
+            type(text, into: "dock.field")
+            waitFor("dock.steer")
+            tap("dock.send")
+            waitForField(text, gone: true)
+            waitFor(element("dock.waiting.row", holding: text))
+        }
+        waitForKeyboard()
+
+        // A taller phone takes one more line to bring the composer's share
+        // of the dock below the reserved scrolling height; the shorter cover
+        // reaches it with one line less.
+        let lines = app.windows.firstMatch.frame.height > 700 ? 4 : 3
+        let expandedDraft = (1...lines).map { "Line \($0)" }.joined(separator: "\n")
+        element("dock.field").typeText(expandedDraft)
+        waitForField(expandedDraft)
+        let keyboard = waitForKeyboard()
+        let model = waitFor("dock.model")
+        shot("dock-queued-expanded-composer")
+
+        let steer = element("dock.waiting.steerAll")
+        XCTAssertTrue(steer.exists, "steer missing; model \(model.frame) keyboard \(keyboard.frame)")
+        XCTAssertTrue(keyboardIsVisible(keyboard), "keyboard \(keyboard.frame)")
+        XCTAssertTrue(model.exists, "model missing")
+        XCTAssertLessThanOrEqual(model.frame.maxY, keyboard.frame.minY, "model \(model.frame) keyboard \(keyboard.frame)")
+        XCTAssertGreaterThanOrEqual(model.frame.minY, 0, "model \(model.frame)")
+        XCTAssertTrue(steer.isHittable, "steer \(steer.frame) keyboard \(keyboard.frame)")
+
+        steer.tap()
+        waitUntilGone(element("dock.waiting.row", holding: first))
+        waitUntilGone(element("dock.waiting.row", holding: second))
+        waitFor(element("transcript.row.user", holding: first))
+        waitFor(element("transcript.row.user", holding: second))
     }
 
     func testSteerAllDeliversQueuedMessagesTogetherWhileStopRemainsAvailable() {

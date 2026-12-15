@@ -8,11 +8,16 @@ import SwiftUI
 /// stays in the bottom trailing corner, where an `InkIconButton` is
 /// concentric with it.
 public struct ComposerCapsule<Add: View, Field: View, Action: View>: View {
+    private let fieldBottomPadding: CGFloat
     private let add: Add
     private let field: Field
     private let action: Action
 
-    public init(@ViewBuilder add: () -> Add, @ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action) {
+    public init(
+        fieldBottomPadding: CGFloat = 11,
+        @ViewBuilder add: () -> Add, @ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action
+    ) {
+        self.fieldBottomPadding = fieldBottomPadding
         self.add = add()
         self.field = field()
         self.action = action()
@@ -28,7 +33,8 @@ public struct ComposerCapsule<Add: View, Field: View, Action: View>: View {
             field
                 .textStyle(.message)
                 .foregroundStyle(Theme.ink)
-                .padding(.vertical, 11)
+                .padding(.top, 11)
+                .padding(.bottom, fieldBottomPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
             action
         }

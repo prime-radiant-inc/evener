@@ -255,7 +255,10 @@ inspected session, including when opened from the Board. Returning to the Board 
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
-for inline catalog commands, skills and attachment markers. Sending preserves
+for inline catalog commands, skills and attachment markers. While the
+composer is focused or holds a draft, its capsule also shows the session’s
+model and reasoning effort; each opens its existing picker, and offline or
+read-only sessions show plain values without controls. Sending preserves
 the visible text and the exact occurrences selected from the catalog. The Share extension saves incoming files, photos,
 URLs and text until the user adds them to a draft. Saved conversations share a
 100 MB on-device history budget. While the app is on screen and connected it
