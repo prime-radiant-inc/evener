@@ -46,7 +46,8 @@ public struct HubOrigin: Sendable, Hashable, CustomStringConvertible {
         if host.contains(":") { return IPv6Address.isLocalCanonical(host) }
         if explicit == "localhost" || explicit.hasSuffix(".localhost") { return true }
         if !host.contains(".") { return true }
-        return explicit.hasSuffix(".local") || explicit.hasSuffix(".ts.net")
+        return explicit == "home.arpa" || explicit.hasSuffix(".home.arpa")
+            || explicit.hasSuffix(".local") || explicit.hasSuffix(".ts.net")
     }
 
     /// Whether a credential may travel this origin's transport: HTTPS, or

@@ -123,6 +123,7 @@ export function isLocalHubHostname(hostname: string): boolean {
   const explicit = host.endsWith(".") ? host.slice(0, -1) : host;
   if (explicit === "localhost" || explicit.endsWith(".localhost")) return true;
   if (!host.includes(".")) return true;
+  if (explicit === "home.arpa" || explicit.endsWith(".home.arpa")) return true;
   if (explicit.endsWith(".local") || explicit.endsWith(".ts.net")) return true;
   const parts = explicit.split(".");
   if (parts.length !== 4 || !parts.every((part) => /^[0-9]{1,3}$/.test(part))) return false;

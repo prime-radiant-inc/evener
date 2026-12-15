@@ -2,6 +2,7 @@
 // paste its pairing link, or type an address and token by hand (ruling 23).
 // Each way ends on one review step that names the hub and saves it. The token
 // is held in state and handed to saveHub; it is never rendered as text.
+import { HubTransportError } from "@evener/appwire-client/hubOrigin";
 import { parseInvitation, type DevicePairingInvitation } from "@evener/appwire-client/pairing";
 import { PairingApproval } from "./PairingApproval";
 import { CameraView, useCameraPermissions } from "expo-camera";
@@ -39,7 +40,7 @@ export function AddHub({
 	const pendingInvitation = useRef<DevicePairingInvitation | null>(null);
 	const selected = useRef(false);
 	const [saving, setSaving] = useState(false);
-	const [refused, setRefused] = useState(false);
+	const [refusal, setRefusal] = useState<"save" | "https" | null>(null);
 	// Leaving mid-save (first run's Back) keeps the hub saved, but the page
 	// that finishes must not act for a screen that's gone.
 	const mounted = useRef(true);
@@ -61,7 +62,7 @@ export function AddHub({
 	async function connect() {
 		if (!review || saving || !review.name.trim()) return;
 		setSaving(true);
-		setRefused(false);
+		setRefusal(null);
 		try {
 			// saveHub resolves false when a newer choice of hub superseded
 			// selecting this one; the hub is saved either way.
@@ -71,8 +72,8 @@ export function AddHub({
 				token: review.target.token,
 			});
 			if (mounted.current) onConnected();
-		} catch {
-			if (mounted.current) setRefused(true);
+		} catch (error) {
+			if (mounted.current) setRefusal(error instanceof HubTransportError ? "https" : "save");
 		} finally {
 			if (mounted.current) setSaving(false);
 		}
@@ -118,9 +119,14 @@ export function AddHub({
 						onPress={() => void connect()}
 					/>
 				</Group>
-				{refused ? (
-					<GroupFooter tone="danger" testID={`hub-save-refused:${how === "address" ? "address" : "link"}`}>
-						{`Couldn't save this hub. Check the name and the ${how === "address" ? "address" : "link"}, and try again.`}
+				{refusal ? (
+					<GroupFooter
+						tone="danger"
+						testID={`hub-save-refused:${refusal === "https" ? "https" : how === "address" ? "address" : "link"}`}
+					>
+						{refusal === "https"
+							? "This hub needs an HTTPS address. Use https://, or a local network address."
+							: `Couldn't save this hub. Check the name and the ${how === "address" ? "address" : "link"}, and try again.`}
 					</GroupFooter>
 				) : null}
 			</GroupedPage>

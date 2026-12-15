@@ -1,4 +1,5 @@
 import nacl from "tweetnacl";
+import { HubTransportError } from "@evener/appwire-client/hubOrigin";
 import { createPairingClaim, invitationText, toHex } from "@evener/appwire-client/pairing";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -353,6 +354,18 @@ it("stays on review and says what to change when the hub can't be saved", async 
 	// A typed address has no link to check.
 	expect(markers(tree, "hub-save-refused")).toEqual(["address"]);
 	expect(button(tree, "Connect").props.disabled).toBe(false);
+});
+
+it("marks a hub address that must use HTTPS", async () => {
+	mocks.saveHub.mockRejectedValue(new HubTransportError());
+	const { tree } = mount("address");
+	type(tree, "Address", "http://hub.example");
+	type(tree, "Token (optional)", TOKEN);
+	await press(tree, "Continue");
+	await press(tree, "Connect");
+	expect(hasTestID(tree, "hub-save-refused:https")).toBe(true);
+	expect(hasTestID(tree, "hub-save-refused:address")).toBe(false);
+	expect(renderedText(tree)).not.toContain(TOKEN);
 });
 
 it("reads Connecting… and can't be pressed again while saving", async () => {

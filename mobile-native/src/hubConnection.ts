@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AppwireClient, ConnectionState, WebSocketLike } from "@evener/appwire-client";
+import { HubTransportError } from "@evener/appwire-client/hubOrigin";
 import { createConnectionStore } from "@evener/appwire-client/state/connection";
 import { createHubClient } from "./connection";
 import { recordClientReadyHub } from "./connectionIdentity";
@@ -84,6 +85,7 @@ export function useHubConnection(
 	const connectedFor = useRef<{ key: string; client: AppwireClient } | undefined>(undefined);
 	const targetKey = JSON.stringify([activeId, activeOrigin, foreground, attempt, retry]);
 	const [fatal, setFatal] = useState(false);
+	const [transportBlocked, setTransportBlocked] = useState(false);
 	// A fresh generation of the caller's inputs starts with no verdict and no
 	// error. The hook's own retries keep both until the attempt settles, so a
 	// fatal close says "Update needed" steadily while it tries again, and a
@@ -92,6 +94,7 @@ export function useHubConnection(
 		failures.current = 0;
 		setError(null);
 		setFatal(false);
+		setTransportBlocked(false);
 	}, [activeId, activeOrigin, foreground, attempt]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: The retry counter deliberately reopens the same hub connection.
 	useEffect(() => {
@@ -140,6 +143,7 @@ export function useHubConnection(
 						recordClientReadyHub(currentConnection, activeId);
 						setError(null);
 						setFatal(false);
+						setTransportBlocked(false);
 						failures.current = 0;
 					}
 					if (next === "closed") {
@@ -150,11 +154,13 @@ export function useHubConnection(
 				});
 				return connection.connect();
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (!cancelled) {
+					const blocked = error instanceof HubTransportError;
 					const failure = connectionFailure(connection?.terminalReason ?? null);
-					setError(failure.message);
-					setFatal(isFatalConnectionFailure(failure.kind));
+					setTransportBlocked(blocked);
+					setError(blocked ? error.message : failure.message);
+					setFatal(!blocked && isFatalConnectionFailure(failure.kind));
 					store.setState({ state: "closed" });
 					connection?.close();
 				}
@@ -201,7 +207,7 @@ export function useHubConnection(
 	// any other generation change, rather than wait for the reconnect it starts
 	// to itself move `state` off "closed".
 	useEffect(() => {
-		if (state !== "closed" || !activeId || !activeOrigin || !foreground) return;
+		if (state !== "closed" || transportBlocked || !activeId || !activeOrigin || !foreground) return;
 		const timer = setTimeout(
 			() => {
 				// Only transport failures back off; a fatal close keeps its own
@@ -212,6 +218,6 @@ export function useHubConnection(
 			fatal ? FATAL_RETRY_MS : reconnectDelay(failures.current),
 		);
 		return () => clearTimeout(timer);
-	}, [state, fatal, activeId, activeOrigin, foreground, attempt]);
+	}, [state, fatal, transportBlocked, activeId, activeOrigin, foreground, attempt]);
 	return { client, state, fatal };
 }

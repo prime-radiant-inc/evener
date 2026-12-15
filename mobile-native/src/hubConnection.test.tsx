@@ -8,6 +8,7 @@
 import { act } from "react-test-renderer";
 import { afterEach, expect, it, type Mock, vi } from "vitest";
 import type { ConnectionState, TerminalReason } from "@evener/appwire-client";
+import { HubTransportError } from "@evener/appwire-client/hubOrigin";
 import { connectionFailure } from "./connectionRecovery";
 import { clientServesHub } from "./connectionIdentity";
 import {
@@ -134,6 +135,21 @@ it("stays idle with no client until a profile, origin and foreground are all pre
 	const { hook, setError } = mount({ activeId: undefined, activeOrigin: undefined });
 	expect(hook.result.current).toEqual({ client: null, state: "idle", fatal: false });
 	expect(setError).toHaveBeenCalledWith(null);
+});
+
+it("does not redial a hub whose credential transport is blocked", async () => {
+	vi.useFakeTimers();
+	const token = vi.fn(async () => {
+		throw new HubTransportError();
+	});
+	const { hook, setError } = mount({ repository: { token } });
+	await act(async () => {});
+	expect(hook.result.current).toEqual({ client: null, state: "closed", fatal: false });
+	expect(setError).toHaveBeenCalled();
+	expect(setError).not.toHaveBeenCalledWith(connectionFailure(null).message);
+	await elapse(FATAL_RETRY_MS * 2);
+	expect(token).toHaveBeenCalledTimes(1);
+	expect(hook.result.current.state).toBe("closed");
 });
 
 it("connects and follows the client's transitions the same way native has always read them", async () => {

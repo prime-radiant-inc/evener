@@ -165,21 +165,19 @@ export class HubProfiles {
 	update(id: string, input: HubUpdate): Promise<HubProfile> {
 		return this.write(async () => {
 			if (!(await this.ids()).includes(id)) throw new Error("This hub is no longer saved.");
-			const current = await this.read(id);
+			const current = await this.read(id, true);
 			if (!current) throw new Error("This hub is no longer saved.");
-			return this.saveProfile({
-				id,
-				origin: current.origin,
-				name: input.name,
-				token: input.token ?? current.token,
-			});
+			if (input.token === undefined) {
+				return this.saveProfile({ id, origin: current.origin, name: input.name, token: current.token }, true);
+			}
+			return this.saveProfile({ id, origin: current.origin, name: input.name, token: input.token });
 		});
 	}
 	save(input: HubInput & { id: string }): Promise<HubProfile> {
 		return this.write(() => this.saveProfile(input));
 	}
-	private async saveProfile(input: HubInput & { id: string }): Promise<HubProfile> {
-		const origin = requireSecureHubOrigin(input.origin);
+	private async saveProfile(input: HubInput & { id: string }, allowBlockedOrigin = false): Promise<HubProfile> {
+		const origin = allowBlockedOrigin ? parseHubOrigin(input.origin) : requireSecureHubOrigin(input.origin);
 		if (!input.name.trim()) throw new Error("Give this hub a name.");
 		if (/[\r\n]/.test(input.token)) throw new Error("The token must be a single line.");
 		const profile = {

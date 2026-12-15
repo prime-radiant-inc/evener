@@ -466,7 +466,7 @@ struct PairingFlowTests {
         #expect(world.hubs.hubs.isEmpty)
     }
 
-    @Test func aPublicPlainHTTPHubIsNeverSavedWithItsToken() async throws {
+    @Test func aPublicPlainHTTPHubIsRefusedBeforeAnyProbeAndKeepsTheForm() async throws {
         let world = try await World()
         world.hub.health(at: "http://studio.example:9180", .ok(fixtures.healthReply))
         world.flow.enterAddress()
@@ -474,9 +474,12 @@ struct PairingFlowTests {
         world.flow.token = "s3cret"
 
         world.flow.connect()
-        await eventually { world.flow.step.isOver }
+        await eventually { world.flow.step.address != .testing }
 
-        #expect(world.flow.step == .failed(.insecure(origin("http://studio.example:9180"))))
+        #expect(world.flow.step == .address(.insecure(origin("http://studio.example:9180"))))
+        #expect(world.hub.probed.isEmpty)
+        #expect(world.flow.address == "http://studio.example:9180")
+        #expect(world.flow.token == "s3cret")
         #expect(world.hubs.hubs.isEmpty)
     }
 

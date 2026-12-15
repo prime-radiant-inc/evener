@@ -70,7 +70,15 @@ describe("hub connections", () => {
 		]);
 		const profiles = profilesBackedBy(data);
 		expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example" }]);
+		await expect(profiles.update("a", { name: "Renamed" })).resolves.toEqual({
+			id: "a",
+			name: "Renamed",
+			origin: "http://hub.example",
+		});
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Renamed", origin: "http://hub.example" }]);
+		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
 		await expect(profiles.token("a")).rejects.toThrow(HubTransportError);
+		await expect(profiles.update("a", { name: "New", token: "replacement" })).rejects.toThrow(HubTransportError);
 		await profiles.remove("a");
 		expect(await profiles.list()).toEqual([]);
 		expect(data.has("evener.hub.a")).toBe(false);

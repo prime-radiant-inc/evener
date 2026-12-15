@@ -44,6 +44,9 @@ public final class PairingFlow {
         /// Something answered that is not an Evener hub. The address keeps
         /// being asked.
         case notAHub
+        /// The address is a public hub's plain-HTTP origin, which the app
+        /// will not use. The address and token stay in the form.
+        case insecure(HubOrigin)
         /// The address is a hub, but the token spans more than one line.
         case tokenRefused
     }
@@ -243,7 +246,14 @@ public final class PairingFlow {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         do throws(HubOriginError) {
             if text.isEmpty { throw .empty }
-            if text.contains("://") { return [try HubOrigin(text)] }
+            if text.contains("://") {
+                let origin = try HubOrigin(text)
+                guard origin.permitsCleartext else {
+                    step = .address(.insecure(origin))
+                    return nil
+                }
+                return [origin]
+            }
             let https = try HubOrigin("https://\(text)")
             let http = try HubOrigin("http://\(text)")
             // A public address is never tried over plain HTTP, so an

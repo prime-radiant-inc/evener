@@ -84,6 +84,9 @@ describe("hub credential transport", () => {
       "http://hub.tailnet.ts.net.:9180",
       "http://printer.local.:9180",
       "http://localhost.:9180",
+      "http://home.arpa:9180",
+      "http://studio.home.arpa:9180",
+      "http://studio.home.arpa.:9180",
       "http://192.168.1.20.:9180",
     ]) {
       expect(requireSecureHubOrigin(origin)).toBe(parseHubOrigin(origin));
@@ -96,6 +99,7 @@ describe("hub credential transport", () => {
     }
     expect(thrown).toBeInstanceOf(HubTransportError);
     expect(isLocalHubHostname("hub.tailnet.ts.net.")).toBe(true);
+    expect(isLocalHubHostname("studio.home.arpa.")).toBe(true);
     expect(isLocalHubHostname("192.168.1.20.")).toBe(true);
     expect(isLocalHubHostname("192.168.1.20")).toBe(true);
     expect(isLocalHubHostname("myhost.")).toBe(false);
