@@ -18,6 +18,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
 )
 
 func docDownloadRequest(t *testing.T, web *WebServer, session, path string) *httptest.ResponseRecorder {
@@ -154,6 +155,31 @@ func TestDocDownload_HeadHasNoBody(t *testing.T) {
 	}
 	if rec.Body.Len() != 0 {
 		t.Fatalf("HEAD carried %d bytes", rec.Body.Len())
+	}
+}
+
+func TestDocDownload_HeadQueryCredentialReturnsMetadata(t *testing.T) {
+	web, cwd, sessionID := docServeTestServer(t)
+	if err := os.WriteFile(filepath.Join(cwd, "clip.mp4"), []byte("abcd"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := hubedge.AuthGuard("secret")(web.Handler())
+	u := "/doc/file?format=download&session=" + sessionID + "&path=clip.mp4&token=secret"
+	req := httptest.NewRequest(http.MethodHead, u, nil)
+	req.Host = "127.0.0.1:9180"
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("HEAD carried %d bytes", rec.Body.Len())
+	}
+	if got := rec.Header().Get("Content-Length"); got != "4" {
+		t.Fatalf("Content-Length = %q, want 4", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
 	}
 }
 

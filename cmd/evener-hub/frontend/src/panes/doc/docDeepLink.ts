@@ -18,7 +18,7 @@ export function docDeepLinkURL({ session, reference }: DocDeepLink): string {
     path: reference.path,
     cwd: reference.cwd,
     root: reference.root,
-    readTarget: reference.root === "attached" ? reference.readTarget : undefined,
+    readTarget: reference.provenance === "absolute" ? reference.readTarget : undefined,
     forceFile: reference.forceFile,
   };
   return `/s/${encodeURIComponent(session)}${PREFIX}${encodeURIComponent(JSON.stringify(payload))}`;
@@ -39,17 +39,18 @@ export function openDocDeepLink(hash: string): boolean {
       return false;
     }
     const { session, path, cwd } = p;
+    const target = typeof p.readTarget === "string" ? p.readTarget : path;
     const reference =
       p.root === "attached"
         ? typeof p.readTarget === "string"
           ? bindAttachedFilePath(p.readTarget, path, { forceFile: p.forceFile === true })
           : undefined
         : p.root === "artifacts"
-          ? bindArtifactPath(path, cwd)
+          ? bindArtifactPath(target, cwd)
           : p.root === "scratch"
-            ? bindScratchPath(path, cwd)
+            ? bindScratchPath(target, cwd)
             : p.root === undefined
-              ? bindFilePath(path, cwd)
+              ? bindFilePath(target, cwd)
               : undefined;
     if (!reference) return false;
     openDocBeside({ session, reference, sourcePaneId: "" });

@@ -50,6 +50,7 @@ afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
   resetInstallOfferForTests();
+  window.localStorage.removeItem("evener_hub_auth_token");
   vi.unstubAllGlobals();
 });
 
@@ -272,22 +273,30 @@ test("shows the install action while the pairing request is still pending", () =
 });
 
 test("shows the hub's own sign-in link on a hub the phone cannot reach", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   client.on("evener/mobile/pairing", () => {
     throw new WireError("mobile pairing requires a reachable non-loopback Hub origin", -32013, {
       evenerErrorInfo: "conflict",
     });
   });
+  const requests: URL[] = [];
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({
-      ok: true,
-      json: async () => ({ start_url: "/auth/tok-123?next=%2F" }),
-    })),
+    vi.fn(async (input: string) => {
+      requests.push(new URL(input, window.location.origin));
+      return {
+        ok: true,
+        json: async () => ({ start_url: "/auth/tok-123?next=%2F" }),
+      };
+    }),
   );
 
   renderClientsSection();
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
+  expect(requests[0]?.origin).toBe(window.location.origin);
+  expect(requests[0]?.pathname).toBe("/manifest.webmanifest");
+  expect(requests[0]?.searchParams.get("token")).toBe("origin-marker");
   const expected = new URL("/auth/tok-123?next=%2F", window.location.origin).toString();
   expect(screen.getByText(expected)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();

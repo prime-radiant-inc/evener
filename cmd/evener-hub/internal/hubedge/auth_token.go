@@ -205,6 +205,12 @@ func tokensEqual(presented, expected string) bool {
 	return subtle.ConstantTimeCompare([]byte(presented), []byte(expected)) == 1
 }
 
+// isDocumentDownloadHead identifies the whole-file representation whose
+// metadata a HEAD request may read with the same query credential as GET.
+func isDocumentDownloadHead(r *http.Request) bool {
+	return r.Method == http.MethodHead && r.URL.Path == "/doc/file" && r.URL.Query().Get("format") == "download"
+}
+
 // isAuthExempt reports whether a path is reachable without
 // authentication. /auth/<token> is the bootstrap — the token in the path
 // IS the credential, checked by HandleAuth itself, so the guard must let
@@ -265,7 +271,8 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 			// directly because they cannot follow a bootstrap redirect. /auth
 			// is excluded: its token lives in the path (see HandleAuth), and
 			// accepting ?token= there would resurrect the removed query form.
-			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
+			if (r.Method == http.MethodGet || isDocumentDownloadHead(r)) &&
+				!strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
 				// This redirect processes a capability URL; never cache it.
 				w.Header().Set("Cache-Control", "no-store")
 				if isDocumentNavigation(r) && isSPAPagePath(r.URL.Path) {

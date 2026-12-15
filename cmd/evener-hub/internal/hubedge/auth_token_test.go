@@ -32,6 +32,42 @@ func okHandler() http.Handler {
 	})
 }
 
+func TestAuthGuard_QueryCredentialHeadScoping(t *testing.T) {
+	h := AuthGuard("secret")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.WriteHeader(http.StatusOK)
+	}))
+	cases := []struct {
+		name   string
+		method string
+		target string
+		want   int
+	}{
+		{name: "GET download", method: http.MethodGet, target: "/doc/file?format=download&token=secret", want: http.StatusOK},
+		{name: "HEAD download", method: http.MethodHead, target: "/doc/file?format=download&token=secret", want: http.StatusOK},
+		{name: "HEAD raw", method: http.MethodHead, target: "/doc/file?format=raw&token=secret", want: http.StatusUnauthorized},
+		{name: "HEAD other data", method: http.MethodHead, target: "/api/debug/subscriptions?token=secret", want: http.StatusUnauthorized},
+		{name: "HEAD websocket", method: http.MethodHead, target: "/rpc?token=secret", want: http.StatusUnauthorized},
+		{name: "HEAD invalid credential", method: http.MethodHead, target: "/doc/file?format=download&token=wrong", want: http.StatusUnauthorized},
+		{name: "HEAD missing credential", method: http.MethodHead, target: "/doc/file?format=download", want: http.StatusUnauthorized},
+		{name: "HEAD public shell", method: http.MethodHead, target: "/", want: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.target, nil))
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+			if tc.want == http.StatusOK && strings.HasPrefix(tc.target, "/doc/file") {
+				if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+					t.Fatalf("Cache-Control = %q, want no-store", cc)
+				}
+			}
+		})
+	}
+}
+
 // authCookieForTest drives the non-browser /auth flow, which is the only
 // place the hub still issues its capability cookie.
 func authCookieForTest(t *testing.T) *http.Cookie {
