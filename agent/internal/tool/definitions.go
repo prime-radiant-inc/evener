@@ -33,6 +33,11 @@ func MemoryDefinition(base llm.ToolDefinition, name string) llm.ToolDefinition {
 	if name == "memory_read" && !strings.Contains(base.Description, "Reading MEMORY.md") {
 		base.Description += " Reading MEMORY.md at the scope root returns the whole generated index."
 	}
+	if name == "memory_search" {
+		if param, ok := props["pattern"].(map[string]any); ok {
+			param["description"] = "RE2 regex; plain words match literally."
+		}
+	}
 	base.Description = "Memory wiki (`personal`/`project` relative path). " + base.Description
 	return base
 }
@@ -715,7 +720,7 @@ func DefGrep() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"pattern":          map[string]any{"type": "string", "description": "RE2 regex; plain words match literally."},
+				"pattern":          map[string]any{"type": "string", "description": "Regex; plain words match literally. Workspace search uses ripgrep's regex syntax when available, otherwise Go RE2."},
 				"path":             map[string]any{"type": "string", "description": "File or dir."},
 				"glob_filter":      map[string]any{"type": "string", "description": "File glob (e.g. `*.go`)."},
 				"case_insensitive": map[string]any{"type": "boolean", "description": "Ignore case."},
