@@ -83,21 +83,27 @@ public struct ACPPermissionOption: Codable, Hashable, Sendable {
 }
 
 public struct ACPPermissionResolveParams: Codable, Hashable, Sendable {
+    /// ActorProof is hub-to-runtime transport metadata. The hub rejects it
+    /// from ordinary wire callers and mints it for an admitted human client.
+    public var actorProof: SessionActorProof?
     public var ref: String
     public var requestId: String
     public var optionId: String
 
     public init(
+        actorProof: SessionActorProof? = nil,
         ref: String = "",
         requestId: String = "",
         optionId: String = ""
     ) {
+        self.actorProof = actorProof
         self.ref = ref
         self.requestId = requestId
         self.optionId = optionId
     }
 
     private enum CodingKeys: String, CodingKey {
+        case actorProof
         case ref
         case requestId
         case optionId
@@ -109,6 +115,7 @@ public struct ACPPermissionResolveParams: Codable, Hashable, Sendable {
             return
         }
         let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.actorProof = try container.decodeIfPresent(SessionActorProof.self, forKey: .actorProof)
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.requestId = try container.decodeIfPresent(String.self, forKey: .requestId) ?? ""
         self.optionId = try container.decodeIfPresent(String.self, forKey: .optionId) ?? ""
@@ -116,6 +123,7 @@ public struct ACPPermissionResolveParams: Codable, Hashable, Sendable {
 
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.actorProof, forKey: .actorProof)
         try container.encode(self.ref, forKey: .ref)
         try container.encode(self.requestId, forKey: .requestId)
         try container.encode(self.optionId, forKey: .optionId)

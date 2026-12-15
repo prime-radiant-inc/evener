@@ -13,6 +13,11 @@ export interface ACPPermissionOption {
 }
 
 export interface ACPPermissionResolveParams {
+  /**
+   * ActorProof is hub-to-runtime transport metadata. The hub rejects it
+   * from ordinary wire callers and mints it for an admitted human client.
+   */
+  actorProof?: SessionActorProof;
   ref: string;
   requestId: string;
   optionId: string;

@@ -463,6 +463,7 @@ without that tag. These tables describe fields, not every validation constraint.
 
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
+| `actorProof` | \*[appwire.SessionActorProof](#sessionactorproof) | yes |  |
 | `ref` | string |  |  |
 | `requestId` | string |  |  |
 | `optionId` | string |  |  |

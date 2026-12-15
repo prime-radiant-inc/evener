@@ -4,7 +4,7 @@
 {"type":"ACPPermission","variant":"empty collections","json":{"requestId":"","title":"","options":[]}},
 {"type":"ACPPermissionOption","variant":"full","json":{"optionId":"optionId","name":"name","kind":"kind"}},
 {"type":"ACPPermissionOption","variant":"zero","json":{"optionId":"","name":"","kind":""}},
-{"type":"ACPPermissionResolveParams","variant":"full","json":{"ref":"ref","requestId":"requestId","optionId":"optionId"}},
+{"type":"ACPPermissionResolveParams","variant":"full","json":{"actorProof":{"bindingId":"bindingId","callerRef":"callerRef","actor":{"kind":""}},"ref":"ref","requestId":"requestId","optionId":"optionId"}},
 {"type":"ACPPermissionResolveParams","variant":"zero","json":{"ref":"","requestId":"","optionId":""}},
 {"type":"ACPPermissionsChangedParams","variant":"full","json":{"ref":"ref","threadId":"threadId","permissions":[{"requestId":"requestId","title":"title","options":[{"optionId":"","name":"","kind":""}]}]}},
 {"type":"ACPPermissionsChangedParams","variant":"zero","json":{"ref":"","threadId":""}},
