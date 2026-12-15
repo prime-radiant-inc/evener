@@ -20,7 +20,7 @@ func envValue(env []string, name string) (string, bool) {
 }
 
 // TestLauncherEnvFloorDropsOnlyDynamicLoaderNames pins that the launcher-only
-// filter removes exactly the three loader names and preserves every other
+// filter removes exactly the five loader names and preserves every other
 // entry byte-for-byte without mutating its input.
 func TestLauncherEnvFloorDropsOnlyDynamicLoaderNames(t *testing.T) {
 	in := []string{
@@ -33,6 +33,8 @@ func TestLauncherEnvFloorDropsOnlyDynamicLoaderNames(t *testing.T) {
 		"DYLD_LIBRARY_PATH=/tmp/dyld-lib",
 		"LD_PRELOAD_EXTRA=kept",
 		"MY_LD_AUDIT=kept",
+		"LD_LIBRARY_PATH_EXTRA=kept",
+		"MY_DYLD_LIBRARY_PATH=kept",
 		"ORDINARY=kept",
 		"MALFORMED",
 	}
@@ -40,10 +42,10 @@ func TestLauncherEnvFloorDropsOnlyDynamicLoaderNames(t *testing.T) {
 	out := ApplyLauncherEnvFloor(in)
 	want := []string{
 		"PATH=/usr/bin",
-		"LD_LIBRARY_PATH=/tmp/ld-lib",
-		"DYLD_LIBRARY_PATH=/tmp/dyld-lib",
 		"LD_PRELOAD_EXTRA=kept",
 		"MY_LD_AUDIT=kept",
+		"LD_LIBRARY_PATH_EXTRA=kept",
+		"MY_DYLD_LIBRARY_PATH=kept",
 		"ORDINARY=kept",
 		"MALFORMED",
 	}

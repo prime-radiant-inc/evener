@@ -42,6 +42,8 @@ var launcherLoaderEnvDrops = []string{
 	"LD_PRELOAD",
 	"LD_AUDIT",
 	"DYLD_INSERT_LIBRARIES",
+	"LD_LIBRARY_PATH",
+	"DYLD_LIBRARY_PATH",
 }
 
 // ApplyEnvFloor raises the sandbox environment floor on top of an already-scrubbed
