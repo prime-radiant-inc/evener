@@ -16,6 +16,7 @@ func (o *sessionOperations) resolveApproval(ctx context.Context, params appwire.
 		if err := requireHumanClient(ctx); err != nil {
 			return appwire.EmptyResponse{}, err
 		}
+		ctx = appsource.WithVerifiedHumanDecision(ctx)
 	}
 	cfg, sources := o.cfg, o.sources
 	return withSessionActionOwnership(ctx, cfg, params.Ref, params.ThreadID, func() (appwire.EmptyResponse, error) {

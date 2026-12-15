@@ -44,6 +44,16 @@ func requireHumanClient(ctx context.Context) error {
 	}
 	return nil
 }
+
+// requireHubRPCClient admits ordinary hub bearer/query clients but not a
+// per-session daemon ticket, which is scoped to its session.
+func requireHubRPCClient(ctx context.Context) error {
+	actor, ok := clientActorFrom(ctx)
+	if !ok || actor.Kind == clientActorSession {
+		return appwire.InvalidRequest("a hub-authenticated client is required")
+	}
+	return nil
+}
 func bearerToken(r *http.Request) string {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {

@@ -212,6 +212,19 @@ func (s *RemoteHubSource) SteerTurn(ctx context.Context, params appwire.TurnStee
 	return out, nil
 }
 
+type verifiedHumanDecisionKey struct{}
+
+// WithVerifiedHumanDecision marks a decision the controlling hub has already
+// authenticated as human. The marker is a Go context value, never wire data.
+func WithVerifiedHumanDecision(ctx context.Context) context.Context {
+	return context.WithValue(ctx, verifiedHumanDecisionKey{}, true)
+}
+
+func hasVerifiedHumanDecision(ctx context.Context) bool {
+	verified, _ := ctx.Value(verifiedHumanDecisionKey{}).(bool)
+	return verified
+}
+
 func (s *RemoteHubSource) ResolveSandboxEscalation(ctx context.Context, params appwire.SandboxEscalationResolveParams) error {
 	ref, err := s.toRemoteRef(params.Ref, params.ThreadID)
 	if err != nil {
@@ -220,6 +233,12 @@ func (s *RemoteHubSource) ResolveSandboxEscalation(ctx context.Context, params a
 	remote := params
 	remote.Ref = ref.String()
 	remote.ThreadID = ref.ThreadID
+	if hasVerifiedHumanDecision(ctx) && remote.ManagerProof == nil {
+		remote.ManagerProof = &appwire.SessionActorProof{
+			CallerRef: ref.String(),
+			Actor:     appwire.SessionActor{Kind: "human"},
+		}
+	}
 	return s.call(ctx, appwire.MethodEvenerSandboxEscalationResolve, remote, nil)
 }
 

@@ -236,7 +236,8 @@ type sessionToolsLiveConnection struct {
 	// epoch is the relay connection that published the binding. The binding
 	// lives exactly as long as that connection: the daemon cancels it when
 	// the connection closes, and the next dial negotiates a fresh one.
-	epoch uint64
+	epoch     uint64
+	supported bool
 }
 
 // SetSessionTools is installed before any source connection starts. It does not
@@ -553,7 +554,7 @@ func (s *LocalDaemonSource) AcquireRelaySession(ref appwire.Ref) (RelaySessionRo
 					binding.Ref = ref.String()
 					binding.InstanceID = currentEntry.SessionID
 					s.sessionToolsMu.Lock()
-					s.sessionToolsConnections[ref.String()] = sessionToolsLiveConnection{binding: binding, transport: transport, epoch: epoch}
+					s.sessionToolsConnections[ref.String()] = sessionToolsLiveConnection{binding: binding, transport: transport, epoch: epoch, supported: client.Features().SessionTools}
 					s.sessionToolsMu.Unlock()
 					// Reconcile a failed binding or a daemon identity that changed
 					// while this connection was being established.
@@ -1362,6 +1363,13 @@ func (s *LocalDaemonSource) targetBinding(ctx context.Context, entry rendezvous.
 	s.sessionToolsMu.Lock()
 	connection, ok := s.sessionToolsConnections[ref]
 	s.sessionToolsMu.Unlock()
+	if ok && !connection.supported {
+		return appwire.SessionBinding{}, appwire.WireError{
+			Code:    appwire.CodeConflict,
+			Message: "session restart required: daemon does not support verified approval; restart it to upgrade",
+			Data:    appwire.ErrorData{EvenerErrorInfo: appwire.ErrorConflict, Cause: "daemonRestartRequired"},
+		}
+	}
 	if !ok || connection.binding.BindingID == "" || connection.binding.InstanceID != entry.SessionID {
 		return appwire.SessionBinding{}, appwire.InvalidRequest("target has no live binding")
 	}

@@ -80,6 +80,35 @@ func (s *controlPayloadRecordingSource) UrlsRemove(_ context.Context, p appwire.
 // These thirteen actions have separate refusal-parity tests. This test reaches
 // their actual guarded owner boundary and checks every input field, without
 // simulating a successful daemon mutation in thirteen separate fixtures.
+func TestSandboxEscalationBridgeAcceptsOnlyVerifiedHumanProof(t *testing.T) {
+	const ref = "local:payload-session"
+	run := func(proof *appwire.SessionActorProof) error {
+		source := &controlPayloadRecordingSource{scriptedAppSource: &scriptedAppSource{
+			id: "local",
+			thread: appwire.Thread{ID: "payload-session", Evener: appwire.EvenerThread{
+				Ref: ref, Capabilities: appwire.ThreadCapabilities{Clear: true},
+			}},
+		}}
+		web := NewWebServer(testWebConfig(t, hubcore.WebConfig{}))
+		web.sources.Add(source)
+		ctx := withHostRoutingOrigin(t.Context(), hostRoutingOriginBridge)
+		params := appwire.SandboxEscalationResolveParams{Ref: ref, EscalationID: "esc", Approve: true, ManagerProof: proof}
+		_, err := dispatchAppwire[appwire.EmptyResponse](ctx, t, web.appRPC.Router(), appwire.MethodEvenerSandboxEscalationResolve, params)
+		return err
+	}
+	human := &appwire.SessionActorProof{CallerRef: ref, Actor: appwire.SessionActor{Kind: "human"}}
+	if err := run(human); err != nil {
+		t.Fatalf("verified bridge human refused: %v", err)
+	}
+	manager := &appwire.SessionActorProof{CallerRef: ref, Actor: appwire.SessionActor{Kind: "manager"}}
+	if err := run(manager); err == nil {
+		t.Fatal("bridge manager proof accepted as human approval")
+	}
+	if err := run(nil); err == nil {
+		t.Fatal("bridge request without verified human proof admitted")
+	}
+}
+
 func TestManagerHumanControlOwnerPayloadParity(t *testing.T) {
 	const ref = "peer:payload-session"
 	const token = "payload-fixture-token"

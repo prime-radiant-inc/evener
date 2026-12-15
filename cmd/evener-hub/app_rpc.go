@@ -1890,7 +1890,12 @@ func registerThreadHandlers(
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerSandboxEscalationResolve, func(ctx context.Context, params appwire.SandboxEscalationResolveParams) (appwire.EmptyResponse, error) {
 		if params.ManagerProof != nil {
-			return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")
+			proof := params.ManagerProof
+			if hostRoutingOrigin(ctx) != hostRoutingOriginBridge ||
+				proof.Actor.Kind != "human" || proof.Actor.ManagerRef != "" ||
+				proof.CallerRef != params.Ref {
+				return appwire.EmptyResponse{}, appwire.InvalidParams("actor metadata is not a human approval argument")
+			}
 		}
 		return operations.resolveApproval(ctx, params)
 	})

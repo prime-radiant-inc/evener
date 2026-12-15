@@ -1163,6 +1163,37 @@ func TestRemoteHubMutationMapsTransportFailures(t *testing.T) {
 	}
 }
 
+func TestRemoteSandboxEscalationCarriesVerifiedHumanDecision(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply { return scriptedReply{result: map[string]any{}} })
+	ctx := WithVerifiedHumanDecision(t.Context())
+	if err := source.ResolveSandboxEscalation(ctx, appwire.SandboxEscalationResolveParams{Ref: testControllerRef, ThreadID: testThreadID, EscalationID: "esc"}); err != nil {
+		t.Fatal(err)
+	}
+	raw := lastMethodCall(t, calls(), appwire.MethodEvenerSandboxEscalationResolve)
+	var got appwire.SandboxEscalationResolveParams
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ManagerProof == nil || got.ManagerProof.Actor.Kind != "human" || got.ManagerProof.CallerRef != testRemoteRef {
+		t.Fatalf("forwarded proof = %+v, want verified human for %s", got.ManagerProof, testRemoteRef)
+	}
+}
+
+func TestRemoteSandboxEscalationOmitsHumanProofWithoutVerifiedDecision(t *testing.T) {
+	source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply { return scriptedReply{result: map[string]any{}} })
+	if err := source.ResolveSandboxEscalation(t.Context(), appwire.SandboxEscalationResolveParams{Ref: testControllerRef, ThreadID: testThreadID, EscalationID: "esc"}); err != nil {
+		t.Fatal(err)
+	}
+	raw := lastMethodCall(t, calls(), appwire.MethodEvenerSandboxEscalationResolve)
+	var got appwire.SandboxEscalationResolveParams
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ManagerProof != nil {
+		t.Fatalf("unverified decision carried proof %+v", got.ManagerProof)
+	}
+}
+
 func TestRemoteACPPermissionKeepsOptionAndRejectsManager(t *testing.T) {
 	source, calls := newScriptedRemote(t, "host", func(string, json.RawMessage) scriptedReply { return scriptedReply{result: map[string]any{}} })
 	p := appwire.ACPPermissionResolveParams{Ref: testControllerRef, RequestID: "boot.1", OptionID: "allow-once#91"}

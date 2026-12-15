@@ -194,6 +194,48 @@ func TestLocalDaemonSessionToolsSupportUsesNegotiatedFeature(t *testing.T) {
 	}
 }
 
+func TestOldDaemonApprovalRequiresRestart(t *testing.T) {
+	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local", ThreadID: "thread", SessionID: "instance", WorkspaceRef: "local:thread"}
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{Entry: entry}}
+	}, nil)
+	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
+		return bindingTestOwner{}, nil
+	}, func() (string, error) { return "hub-local", nil })
+	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+		transport := newScriptedAppwireTransport(nil)
+		transport.send = func(_ context.Context, message appwire.Message) error {
+			if message.Request == nil {
+				return nil
+			}
+			var response any
+			switch message.Request.Method {
+			case appwire.MethodInitialize:
+				response = appwire.InitializeResponse{ProtocolVersion: appwire.ProtocolVersion, Features: appwire.FeatureSet{SessionTools: false}}
+			case appwire.MethodRuntimeSessionBind:
+				var binding appwire.SessionBinding
+				if err := json.Unmarshal(message.Request.Params, &binding); err != nil {
+					return err
+				}
+				response = binding
+			case appwire.MethodThreadRead:
+				response = appwire.ThreadReadResponse{Thread: appwire.Thread{ID: "instance", SessionID: "instance", Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "instance"}}}
+			default:
+				return errors.New("unexpected AppWire method")
+			}
+			transport.recv <- appwire.ResponseMessage(message.Request.ID, response)
+			return nil
+		}
+		return transport, nil
+	}
+	err := source.ResolveSandboxEscalation(t.Context(), appwire.SandboxEscalationResolveParams{Ref: "local:thread", EscalationID: "esc"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	data, decoded := appwire.DecodedErrorData(wire.Data)
+	if !ok || !decoded || data.Cause != "daemonRestartRequired" {
+		t.Fatalf("old-daemon approval error = %v, want restart-required recovery", err)
+	}
+}
+
 func boolCount(value bool) int32 {
 	if value {
 		return 1

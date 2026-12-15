@@ -291,5 +291,21 @@ func TestSafeMobileOriginRejectsInvalidIDNAHostname(t *testing.T) {
 
 func dispatchMobilePairing(t *testing.T, web *WebServer, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
 	t.Helper()
-	return dispatchAppwire[appwire.MobilePairingResponse](context.Background(), t, web.appRPC.Router(), appwire.MethodEvenerMobilePairing, params)
+	ctx := admittedHumanContext(t, web.cfg, web.cfg.AuthToken)
+	return dispatchAppwire[appwire.MobilePairingResponse](ctx, t, web.appRPC.Router(), appwire.MethodEvenerMobilePairing, params)
+}
+
+func TestHubMobilePairingRequiresHubAuthentication(t *testing.T) {
+	web := NewWebServer(hubcore.WebConfig{AuthToken: "mobile-secret"})
+	params := appwire.MobilePairingParams{Origin: "http://192.168.1.20:9180"}
+	for name, ctx := range map[string]context.Context{
+		"anonymous": context.Background(),
+		"session":   withClientActor(context.Background(), clientActor{Kind: clientActorSession, SessionRef: "local:sess"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := dispatchAppwire[appwire.MobilePairingResponse](ctx, t, web.appRPC.Router(), appwire.MethodEvenerMobilePairing, params); err == nil {
+				t.Fatal("credential issuance admitted a non-hub caller")
+			}
+		})
+	}
 }

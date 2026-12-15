@@ -17,7 +17,10 @@ import (
 var mobileHostnameProfile = idna.New(idna.MapForLookup(), idna.StrictDomainName(false), idna.CheckHyphens(false))
 
 func registerMobilePairingHandler(server *appserver.Server, cfg hubcore.WebConfig) {
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMobilePairing, func(_ context.Context, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerMobilePairing, func(ctx context.Context, params appwire.MobilePairingParams) (appwire.MobilePairingResponse, error) {
+		if err := requireHubRPCClient(ctx); err != nil {
+			return appwire.MobilePairingResponse{}, err
+		}
 		return mobilePairing(cfg, params)
 	})
 }
