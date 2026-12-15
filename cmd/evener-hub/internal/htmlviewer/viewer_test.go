@@ -89,6 +89,13 @@ const resizeLoopApp = `<style>html,body{margin:0;overflow:hidden}button{display:
 const ceilingApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#m{margin:0}@media (max-height:699px){#m{height:2200px}}@media (min-height:700px){#m{height:300px}}</style>` +
 	counter + `<div id="m"></div>`
 
+// A height-only resize handler mutates the flow above the cap at small heights
+// and short at large ones, so the capped applied size never matches the extent
+// that produced the mutation and following each applied hint cycles.
+const resizeCeilingApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:2200px}</style>` +
+	counter + `<div id="box"></div>` +
+	`<script>const box = document.getElementById("box"); addEventListener("resize", () => { box.style.height = (innerHeight < 700 ? 2200 : 300) + "px" })</script>`
+
 // Three height bands driven from a resize handler make each applied hint land
 // in a new band, so the frame settles only if corrections are bounded.
 const bandsApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#flex{margin:0}</style>` +
@@ -198,6 +205,7 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-collapse", []byte(collapseApp)},
 		{"/app-resize-loop", []byte(resizeLoopApp)},
 		{"/app-ceiling-loop", []byte(ceilingApp)},
+		{"/app-resize-ceiling", []byte(resizeCeilingApp)},
 		{"/app-bands", []byte(bandsApp)},
 		{"/app-insert-rule", []byte(insertRuleApp)},
 		{"/app-collapse-request", []byte(collapseRequestApp)},

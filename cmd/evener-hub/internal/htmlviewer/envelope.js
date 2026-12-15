@@ -85,7 +85,7 @@
     });
   // The author frame is opaque, so it posts its own extent; viewport echoes would loop.
   const trackSize = () => {
-    let width = innerWidth, height = innerHeight, extent = 0, pending, fresh, corrected;
+    let width = innerWidth, height = innerHeight, extent = 0, pending, fresh, grew;
     const measure = () => {
       const rect = document.body.getBoundingClientRect();
       // Document coordinates keep the extent stable while a capped app scrolls.
@@ -93,12 +93,13 @@
         rect.bottom + scrollY + parseFloat(getComputedStyle(document.body).marginBottom),
         rect.top + scrollY + document.body.scrollHeight,
       );
-      // One height-only correction is allowed until a width change or stable post; after it only a shrink from the applied size is feedback, as is any CSS-only shrink or follow.
-      const echo = innerWidth === width && innerHeight !== height && (!fresh ? next < extent || Math.abs(next - extent - innerHeight + height) < 1 : corrected && next < extent && Math.abs(extent - innerHeight) < 1);
+      const resized = innerWidth === width && innerHeight !== height;
+      // A height-only resize is feedback when it follows the applied size or repeats a CSS shrink, and a mutated shrink is feedback after a posted growth.
+      const echo = resized && (!fresh ? next < extent || Math.abs(next - extent - innerHeight + height) < 1 : grew && next < extent);
       // No in-flow content means no measurable flow; keep the initial size.
       const posted = Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - extent) >= 1;
       if (posted) parent.postMessage({ type: "snapshot-size", height: next }, "*");
-      corrected = posted ? innerWidth === width && innerHeight !== height : corrected && innerWidth === width;
+      grew = posted ? resized && next > extent : grew && innerWidth === width;
       width = innerWidth, height = innerHeight, extent = next, fresh = false;
     };
     const schedule = () => (pending ||= requestAnimationFrame(() => { pending = 0; measure(); }));
@@ -115,7 +116,6 @@
     document.addEventListener("load", content, true);
     schedule();
   };
-  // Only a positive finite hint from the mounted author frame applies.
   const adoptSize = (child) => {
     addEventListener("message", (event) => {
       if (event.source !== child.contentWindow || !event.data || event.data.type !== "snapshot-size") return;
