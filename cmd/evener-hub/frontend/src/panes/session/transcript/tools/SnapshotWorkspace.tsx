@@ -1,26 +1,24 @@
 import { createContext, type ReactNode, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useIsMobile } from "../../../../shell/useIsMobile";
-import { Button, Dialog } from "../../../../widgets";
+import { presentedPanes, workspaceStore } from "../../../../shell/workspace";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import type { SnapshotParams } from "../../../doc/openDoc";
 import styles from "./displayHtml.module.css";
 
 interface SnapshotSeat {
   key: string;
-  name: string;
-  source: ReactNode;
-  slot: HTMLElement;
-  trigger: HTMLButtonElement;
+  source?: ReactNode;
+  slot?: HTMLElement;
+  tab?: HTMLElement;
 }
 
-type WorkspaceProps = { children: ReactNode; sessionRef?: string; serving?: string };
-const Workspace = createContext<{
-  expandedKey?: string;
-  register: (seat: SnapshotSeat) => () => void;
-  expand: (key: string) => void;
-  resolved?: string;
-} | null>(null);
+type WorkspaceProps = { children: ReactNode };
+type Register = (seat: SnapshotSeat) => () => void;
+const Workspace = createContext<Register | null>(null);
 export const useSnapshotWorkspace = () => useContext(Workspace);
+
+const Session = createContext<string | undefined>(undefined);
+export const useSnapshotSession = () => useContext(Session);
 
 const reserved = requireClass(styles.reserved, "displayHtml.module.css", "reserved");
 const floating = requireClass(styles.floating, "displayHtml.module.css", "floating");
@@ -58,143 +56,88 @@ function expandInPlace(container: HTMLElement, target: HTMLElement) {
   };
 }
 
-function Surface({ seat, target, inDialog }: { seat: SnapshotSeat; target: HTMLElement | null; inDialog: boolean }) {
-  const [container] = useState(() => seat.slot.ownerDocument.createElement("div"));
-  const inline = seat.slot;
-  const mounted = inline.isConnected;
+function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement }) {
+  const [container] = useState(() => target.ownerDocument.createElement("div"));
   useLayoutEffect(() => {
-    if (!target?.isConnected || target === container.parentElement) return;
+    if (!target.isConnected || target === container.parentElement) return;
+    // Measure the inline row before the move so it keeps its reader's place.
+    if (seat.slot && target !== seat.slot && container.parentElement === seat.slot)
+      seat.slot.style.minBlockSize = `${container.getBoundingClientRect().height}px`;
+    else if (seat.slot && target === seat.slot) seat.slot.style.removeProperty("min-block-size");
     if (container.isConnected && typeof target.moveBefore === "function") {
       target.moveBefore(container, null);
-    } else if (inDialog) {
-      // The phone dialog owns the viewport: a popover anchored in the
-      // transcript row would leave the app outside the active dialog, so the
-      // frame moves in and may reload (the no-atomic-move fallback).
-      target.appendChild(container);
-    } else if (mounted && container.parentElement === inline && typeof container.showPopover === "function") {
+    } else if (
+      container.isConnected &&
+      !container.parentElement?.hasAttribute("hidden") &&
+      typeof container.showPopover === "function"
+    ) {
+      // Without atomic moves a reparent reloads the app, so the live frame
+      // floats over the tab's slot instead.
       return expandInPlace(container, target);
     } else {
       target.appendChild(container);
     }
-  }, [container, target, inline, mounted, inDialog]);
+  }, [container, target, seat.slot]);
   useLayoutEffect(() => () => container.remove(), [container]);
   return createPortal(seat.source, container);
 }
 
-export function SnapshotWorkspace({ children, sessionRef, serving }: WorkspaceProps) {
+export function SnapshotWorkspace({ children }: WorkspaceProps) {
   const [seats, setSeats] = useState<Map<string, SnapshotSeat>>(() => new Map());
-  const [selected, select] = useState<SnapshotSeat>();
-  const [target, setTarget] = useState<HTMLDivElement | null>(null);
   const parking = useRef<HTMLDivElement>(null);
-  const targetRef = useRef<HTMLDivElement | null>(null);
-  const attachTarget = useCallback((node: HTMLDivElement | null) => {
-    // Park the live document before React disconnects a pane or phone dialog.
-    const old = targetRef.current?.firstElementChild;
-    if (old?.isConnected && parking.current?.moveBefore) parking.current.moveBefore(old, null);
-    targetRef.current = node;
-    setTarget(node);
-  }, []);
-  const focusClose = useCallback((node: HTMLButtonElement | null) => {
-    node?.focus({ preventScroll: true });
-  }, []);
-  const [returning, setReturning] = useState<SnapshotSeat>();
-  const restore = useRef<{ key: string; port?: HTMLElement; top?: number }>(undefined);
-  const pendingFocus = useRef<string>(undefined);
-  const mobile = useIsMobile();
-  // Clear replaces the session that owns the pins but keeps the workspace and host.
-  const host = sessionRef?.slice(0, sessionRef.indexOf(":") + 1) ?? "";
-  const resolved = serving ? host + serving.replace(/^[^:]*:/, "") : sessionRef;
-  const owner = useRef(resolved);
-  useLayoutEffect(() => {
-    if (owner.current === resolved) return;
-    owner.current = resolved;
-    // Clear swaps the resolved owner; the predecessor's seat keys embed its
-    // session URL and can never re-register, so release its previews and focus.
-    select(undefined);
-    setReturning(undefined);
-    restore.current = undefined;
-    pendingFocus.current = undefined;
-  }, [resolved]);
   const register = useCallback((seat: SnapshotSeat) => {
-    setSeats((old) => new Map(old).set(seat.key, seat));
-    return () =>
+    setSeats((old) => new Map(old).set(seat.key, { ...old.get(seat.key), ...seat }));
+    return () => {
+      const node = seat.slot ?? seat.tab;
+      const field = seat.slot ? "slot" : "tab";
+      // Release a departing target before it disconnects, moving its container
+      // to the connected parking node so the frame keeps its browsing context.
+      const container = node?.firstElementChild;
+      if (container && parking.current) {
+        if (typeof parking.current.moveBefore === "function") parking.current.moveBefore(container, null);
+        else parking.current.appendChild(container);
+      }
       setSeats((old) => {
-        const next = new Map(old);
-        next.delete(seat.key);
+        const entry = old.get(seat.key);
+        if (!entry || entry[field] !== node) return old;
+        const next = new Map(old).set(seat.key, { ...entry, [field]: undefined });
+        if (!next.get(seat.key)?.slot && !next.get(seat.key)?.tab) next.delete(seat.key);
         return next;
       });
+    };
   }, []);
-  const expand = (key: string) => {
-    const seat = seats.get(key);
-    if (!seat) return;
-    let port: HTMLElement | null = seat.trigger.parentElement;
-    while (port && !/^(auto|scroll)$/.test(getComputedStyle(port).overflowY)) port = port.parentElement;
-    restore.current = { key, port: port ?? undefined, top: port?.scrollTop };
-    select(seat);
-  };
-  useLayoutEffect(() => {
-    if (selected) return;
-    if (restore.current) {
-      const { key, port, top } = restore.current;
-      if (port && top !== undefined) port.scrollTop = top;
-      pendingFocus.current = key;
-      restore.current = undefined;
-    }
-    const trigger = pendingFocus.current && seats.get(pendingFocus.current)?.trigger;
-    if (trigger) {
-      trigger.focus({ preventScroll: true });
-      pendingFocus.current = undefined;
-      setReturning(undefined);
-    }
-  }, [selected, seats]);
-  const active = new Map(seats);
-  if (selected && !active.has(selected.key)) active.set(selected.key, selected);
-  if (!selected && returning && !active.has(returning.key)) active.set(returning.key, returning);
-  const close = () => {
-    setReturning(selected);
-    select(undefined);
-  };
-  const controls = selected && (
-    <>
-      <Button key={selected.key} ref={focusClose} onClick={close}>
-        Return to conversation
-      </Button>
-      <div className={styles.expandedSource} ref={attachTarget} />
-    </>
-  );
   return (
-    <Workspace.Provider value={{ register, expand, expandedKey: selected?.key, resolved }}>
+    <Workspace.Provider value={register}>
       <div hidden ref={parking} />
-      <div className={selected && !mobile ? styles.split : styles.transparent}>
-        <div className={selected && !mobile ? styles.conversation : styles.transparent}>{children}</div>
-        {selected &&
-          (mobile ? (
-            <Dialog open onClose={close} title={selected.name} motion="none" panelClassName={styles.phone}>
-              {controls}
-            </Dialog>
-          ) : (
-            <aside
-              aria-label={selected.name}
-              className={styles.pane}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.stopPropagation();
-                  close();
-                }
-              }}
-            >
-              {controls}
-            </aside>
-          ))}
-      </div>
-      {Array.from(active.values(), (seat) => (
-        <Surface
-          key={seat.key}
-          seat={seat}
-          inDialog={mobile && selected?.key === seat.key}
-          target={selected?.key === seat.key ? target : seat.slot}
-        />
-      ))}
+      {children}
+      {Array.from(seats.values(), (seat) => {
+        const target = seat.tab ?? seat.slot;
+        return seat.source !== undefined && target !== undefined ? (
+          <Surface key={seat.key} seat={seat} target={target} />
+        ) : null;
+      })}
     </Workspace.Provider>
   );
+}
+
+type SessionProps = { children: ReactNode; sessionRef?: string; serving?: string; retire?: boolean };
+
+export function SnapshotSession({ children, sessionRef, serving, retire = false }: SessionProps) {
+  // Clear replaces the session that serves the pins but keeps the stable ref.
+  const host = sessionRef?.slice(0, sessionRef.indexOf(":") + 1) ?? "";
+  const resolved = serving ? host + serving.replace(/^[^:]*:/, "") : sessionRef;
+  const previous = useRef(resolved);
+  useLayoutEffect(() => {
+    const stale = previous.current;
+    previous.current = resolved;
+    // Loading has no owner yet; a resolved change closes the old owner's documents.
+    if (stale === undefined || (stale === resolved && !retire)) return;
+    const state = workspaceStore.getState();
+    for (const pane of presentedPanes(state.panes)) {
+      const params = pane.params as Partial<SnapshotParams>;
+      if (pane.type !== "doc" || params.kind !== "snapshot" || params.session !== sessionRef) continue;
+      if (retire || params.owner === stale) state.closePane(pane.id);
+    }
+  }, [resolved, sessionRef, retire]);
+  return <Session.Provider value={resolved}>{children}</Session.Provider>;
 }

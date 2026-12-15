@@ -98,7 +98,7 @@ import {
   transcriptSourceTurnRowIndexesForRows,
 } from "./transcript/TranscriptBody";
 import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
-import { SnapshotWorkspace } from "./transcript/tools/SnapshotWorkspace";
+import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
@@ -717,15 +717,20 @@ function LiveConversationBody({
   // A deleted ref never hydrates a fresh model and its cached snapshot is
   // stale: the seat's deleted face outranks anything this body could render,
   // workspace included, so an expanded app cannot outlive its session.
-  if (deletedRef) return render({ state: "deleted", content: null, footer: null, cadence: null });
-  // The workspace wraps the loading face too so loading→live keeps its
+  if (deletedRef)
+    return (
+      <SnapshotSession key={ref} sessionRef={ref} retire>
+        {render({ state: "deleted", content: null, footer: null, cadence: null })}
+      </SnapshotSession>
+    );
+  // The session provider wraps the loading face too so loading→live keeps its
   // identity: a live-only wrapper remounts the seat's footer and breaks its
   // hydration.
   if (!model) {
     return (
-      <SnapshotWorkspace key={ref}>
+      <SnapshotSession key={ref}>
         {render({ state: "loading", content: null, footer: null, cadence: null })}
-      </SnapshotWorkspace>
+      </SnapshotSession>
     );
   }
 
@@ -927,9 +932,9 @@ function LiveConversationBody({
   );
 
   return (
-    <SnapshotWorkspace key={ref} sessionRef={ref} serving={model.imageSessionId}>
+    <SnapshotSession key={ref} sessionRef={ref} serving={model.imageSessionId}>
       {render({ state: "live", content, footer, cadence })}
-    </SnapshotWorkspace>
+    </SnapshotSession>
   );
 }
 

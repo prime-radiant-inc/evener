@@ -1,15 +1,22 @@
-import { hydrateThread, type ItemModel, type TurnModel } from "@evener/appwire-client";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { hydrateThread, type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { SnapshotParams } from "../../../doc/openDoc";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
-import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
 import { useIsMobile } from "../../../../shell/useIsMobile";
+import {
+  documentPaneState,
+  presentedPanes,
+  resetWorkspaceStoreForTests,
+  useWorkspaceStore,
+  workspaceStore,
+} from "../../../../shell/workspace";
 import { activityDetailsThread } from "../../../../stores/sessionActivityTestUtils";
+import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { SnapshotPane } from "./displayHtml";
-import { SnapshotWorkspace } from "./SnapshotWorkspace";
+import { SnapshotSession, SnapshotWorkspace } from "./SnapshotWorkspace";
 
 vi.mock("../../../../shell/useIsMobile", async (actual) => ({
   ...(await actual<object>()),
@@ -35,14 +42,42 @@ const hydratedServing = (sessionId: string) =>
   hydrateThread(activityDetailsThread("remote:work", { id: sessionId, sessionId }), "remote:work", 1000).imageSessionId;
 const clearedItem: ItemModel = { ...item, id: "i2", raw: { version: 1, display_id: "b".repeat(64) } };
 const ownerTree = (serving: string | undefined, row?: ItemModel) => (
-  <SnapshotWorkspace sessionRef="remote:work" serving={serving}>
-    <div data-testid="conversation" />
-    {row && <ToolCallItem item={row} turn={turn} live={false} sessionRef="remote:work" />}
+  <SnapshotWorkspace>
+    <SnapshotSession sessionRef="remote:work" serving={serving}>
+      <div data-testid="conversation" />
+      {row && (
+        <TranscriptRenderProvider
+          config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+          surface="readOnly"
+          disclosureScope="test:doc-tab"
+          sourcePaneId={sourcePane}
+        >
+          <ToolCallItem item={row} turn={turn} live={false} sessionRef="remote:work" />
+        </TranscriptRenderProvider>
+      )}
+    </SnapshotSession>
+    <DocTab />
   </SnapshotWorkspace>
 );
 const workspaceTree = (serving?: string) => ownerTree(serving, item);
 const inertSource = (resolved: string) => new Response(`source:${resolved}`);
 const displayUrl = (resolved: string) => `/api/html-displays/${encodeURIComponent(resolved)}/${id}`;
+const sourcePane = "pane_session_test";
+beforeEach(() => {
+  resetWorkspaceStoreForTests();
+  workspaceStore.setState({
+    panes: [{ id: sourcePane, type: "session", params: { ref: "remote:work" }, slot: "main" }],
+    focusedPaneId: sourcePane,
+  });
+});
+const docs = () => presentedPanes(workspaceStore.getState().panes).filter((pane) => pane.type === "doc");
+// The real registered snapshot pane renders for whatever document the shell
+// holds, exactly as DocHost would mount it.
+function DocTab() {
+  const panes = useWorkspaceStore((state) => state.panes);
+  const doc = presentedPanes(panes).find((pane) => pane.type === "doc");
+  return <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>;
+}
 const restored = {
   kind: "snapshot",
   session: "remote:stable",
@@ -131,46 +166,93 @@ test("failed calls and invalid handles never request a snapshot", () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test("expansion preserves the selected source across new revisions, row recycling and viewport changes", async () => {
+test("opening a snapshot shows the same live frame in one real document tab", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(
+    <SnapshotWorkspace>
+      <SnapshotSession sessionRef="remote:work">
+        <div data-testid="conversation">
+          <TranscriptRenderProvider
+            config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+            surface="readOnly"
+            disclosureScope="test:doc-tab"
+            sourcePaneId={sourcePane}
+          >
+            <ToolCallItem item={item} turn={turn} live={false} sessionRef="remote:work" />
+          </TranscriptRenderProvider>
+        </div>
+      </SnapshotSession>
+      <DocTab />
+    </SnapshotWorkspace>,
+  );
+  const frame = await waitFor(() => {
+    const preview = view.container.querySelector("iframe");
+    if (!preview) throw new Error("Waiting for the inline viewer");
+    return preview;
+  });
+  const open = view.container.querySelector("[data-open-shell] button");
+  expect(open).toBeTruthy();
+  fireEvent.click(open!);
+  expect(docs()).toHaveLength(1);
+  expect(documentPaneState(docs()[0]!)?.origin?.id).toBe(sourcePane);
+  expect(docs()[0]!.params).toEqual({
+    kind: "snapshot",
+    session: "remote:work",
+    owner: "remote:work",
+    displayID: id,
+    path: id.slice(0, 12),
+  });
+  await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+  fireEvent.click(open!);
+  expect(docs()).toHaveLength(1);
+  expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+test("a second revision and a recycled row leave the open app in its tab", async () => {
   const old = "<script>first()</script>";
   const newer = "<div>second</div>";
   const fetch = vi.fn().mockResolvedValueOnce(new Response(old)).mockResolvedValueOnce(new Response(newer));
   vi.stubGlobal("fetch", fetch);
   const Body = toolRendererFor("display_html").body!;
   const next = { ...item, id: "next", raw: { version: 1, display_id: "b".repeat(64) } };
-  const tree = (first: boolean, second: boolean) => (
+  const tree = (row?: ItemModel) => (
     <SnapshotWorkspace>
-      <div style={{ overflowY: "auto" }} data-testid="port">
-        {first && <Body item={item} sessionRef="remote:s" live={false} />}
-        {second && <Body item={next} sessionRef="remote:s" live={false} />}
-      </div>
+      <SnapshotSession sessionRef="remote:s">
+        <div style={{ overflowY: "auto" }} data-testid="port">
+          {row && (
+            <TranscriptRenderProvider
+              config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+              surface="readOnly"
+              disclosureScope="test:doc-tab"
+              sourcePaneId={sourcePane}
+            >
+              <Body item={row} sessionRef="remote:s" live={false} />
+            </TranscriptRenderProvider>
+          )}
+        </div>
+      </SnapshotSession>
+      <DocTab />
     </SnapshotWorkspace>
   );
-  const view = render(tree(true, false));
+  const view = render(tree(item));
   const source = await screen.findByText(old);
+  fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+  await waitFor(() => expect(screen.getByTestId("doc-tab").contains(source)).toBe(true));
   const port = screen.getByTestId("port");
   port.scrollTop = 76;
-  const trigger = within(port).getAllByRole("button")[1]!;
-  trigger.focus();
-  fireEvent.click(trigger);
-  const pane = screen.getByRole("complementary");
-  expect(pane.contains(source)).toBe(true);
-  expect(within(pane).getByRole("button")).toBe(document.activeElement);
-  view.rerender(tree(false, true));
+  view.rerender(tree(next));
   expect(await screen.findByText(newer)).toBeTruthy();
-  expect(pane.contains(source)).toBe(true);
-  vi.mocked(useIsMobile).mockReturnValue(true);
-  view.rerender(tree(true, true));
-  const dialog = await screen.findByRole("dialog");
-  expect(dialog.contains(source)).toBe(true);
-  port.scrollTop = 400;
-  fireEvent.keyDown(dialog, { key: "Escape" });
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(port.contains(source)).toBe(true);
-  expect(within(port).getAllByRole("button")[1]).toBe(document.activeElement);
+  // The open app keeps its own seat while the transcript row is recycled.
+  expect(screen.getByTestId("doc-tab").contains(source)).toBe(true);
+  view.rerender(tree());
+  expect(source.isConnected).toBe(true);
+  expect(screen.getByTestId("doc-tab").contains(source)).toBe(true);
+  view.rerender(tree(item));
+  expect(screen.getByTestId("doc-tab").contains(source)).toBe(true);
   expect(port.scrollTop).toBe(76);
   expect(fetch).toHaveBeenCalledTimes(2);
-  vi.mocked(useIsMobile).mockReturnValue(false);
 });
 
 test.each([true, false])("an enabled response selects the trusted viewer with moveBefore=%s", async (supported) => {
@@ -200,53 +282,14 @@ test.each([true, false])("an enabled response selects the trusted viewer with mo
   }
 });
 
-test("expanding and returning without atomic moves keeps the same browsing context", async () => {
+test("closing and reopening the tab returns the same frame node", async () => {
   const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  const show = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
-  Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: undefined });
-  const showPopover = vi.fn();
-  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: showPopover });
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
-  try {
-    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-    vi.stubGlobal("fetch", fetch);
-    const Body = toolRendererFor("display_html").body!;
-    const view = render(
-      <SnapshotWorkspace>
-        <Body item={item} sessionRef="local:s" live={false} />
-      </SnapshotWorkspace>,
-    );
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
-      return preview;
-    });
-    const original = frame.contentWindow;
-    fireEvent.click(screen.getByRole("button", { expanded: true }));
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(id.slice(0, 12)) }));
-    expect(showPopover).toHaveBeenCalledOnce();
-    expect(frame.closest("[hidden]")).toBeNull();
-    expect(frame.contentWindow).toBe(original);
-    fireEvent.click(within(screen.getByRole("complementary")).getByRole("button"));
-    expect(frame.closest("[hidden]")).toBeTruthy();
-    expect(frame.contentWindow).toBe(original);
-    expect(fetch).toHaveBeenCalledOnce();
-  } finally {
-    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
-    if (show) Object.defineProperty(HTMLElement.prototype, "showPopover", show);
-    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
-  }
-});
-
-test("a phone without atomic moves keeps the expanded app inside the dialog", async () => {
-  vi.mocked(useIsMobile).mockReturnValue(true);
-  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  const show = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
-  Object.defineProperty(Element.prototype, "moveBefore", { configurable: true, value: undefined });
-  const showPopover = vi.fn();
-  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: showPopover });
-  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      return child ? this.insertBefore(node, child) : this.appendChild(node);
+    },
+  });
   try {
     vi.stubGlobal(
       "fetch",
@@ -255,47 +298,141 @@ test("a phone without atomic moves keeps the expanded app inside the dialog", as
     const Body = toolRendererFor("display_html").body!;
     const view = render(
       <SnapshotWorkspace>
-        <div style={{ overflowY: "auto" }} data-testid="port">
-          <Body item={item} sessionRef="local:s" live={false} />
-        </div>
+        <SnapshotSession sessionRef="local:s">
+          <TranscriptRenderProvider
+            config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+            surface="readOnly"
+            disclosureScope="test:doc-tab"
+            sourcePaneId={sourcePane}
+          >
+            <Body item={item} sessionRef="local:s" live={false} />
+          </TranscriptRenderProvider>
+        </SnapshotSession>
+        <DocTab />
       </SnapshotWorkspace>,
     );
-    await waitFor(() => expect(view.container.querySelector("iframe")).toBeTruthy());
-    const trigger = within(screen.getByTestId("port")).getAllByRole("button")[1]!;
-    trigger.focus();
-    fireEvent.click(trigger);
-    const dialog = screen.getByRole("dialog");
-    expect(dialog.querySelector("iframe")).toBeTruthy();
-    expect(dialog.contains(document.activeElement)).toBe(true);
-    fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(trigger).toBe(document.activeElement);
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    const open = view.container.querySelector("[data-open-shell] button")!;
+    fireEvent.click(open);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(false));
+    expect(frame.isConnected).toBe(true);
+    fireEvent.click(open);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    expect(view.container.querySelectorAll("iframe")).toHaveLength(1);
+    expect(view.container.querySelector("iframe")).toBe(frame);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  }
+});
+
+test("a phone Back that unmounts the chat keeps the open app connected in its tab", async () => {
+  vi.mocked(useIsMobile).mockReturnValue(true);
+  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      return child ? this.insertBefore(node, child) : this.appendChild(node);
+    },
+  });
+  try {
+    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+    vi.stubGlobal("fetch", fetch);
+    const Body = toolRendererFor("display_html").body!;
+    const tree = (chat: boolean) => (
+      <SnapshotWorkspace>
+        <SnapshotSession sessionRef="local:s">
+          {chat && (
+            <TranscriptRenderProvider
+              config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+              surface="readOnly"
+              disclosureScope="test:doc-tab"
+              sourcePaneId={sourcePane}
+            >
+              <Body item={item} sessionRef="local:s" live={false} />
+            </TranscriptRenderProvider>
+          )}
+        </SnapshotSession>
+        <DocTab />
+      </SnapshotWorkspace>
+    );
+    const view = render(tree(true));
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    view.rerender(tree(false));
+    expect(frame.isConnected).toBe(true);
+    expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
   } finally {
     vi.mocked(useIsMobile).mockReturnValue(false);
     if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
     else Reflect.deleteProperty(Element.prototype, "moveBefore");
-    if (show) Object.defineProperty(HTMLElement.prototype, "showPopover", show);
-    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
   }
 });
 
-test("clearing the serving owner closes the predecessor's selected preview", async () => {
-  const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3")).mockResolvedValue(inertSource("remote:next"));
+test("clearing the serving owner retires the predecessor's tab and reads the new owner", async () => {
+  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      return child ? this.insertBefore(node, child) : this.appendChild(node);
+    },
+  });
+  try {
+    const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3")).mockResolvedValue(inertSource("remote:next"));
+    vi.stubGlobal("fetch", fetch);
+    const view = render(ownerTree(hydratedServing("remote:s3"), item));
+    const conversation = screen.getByTestId("conversation");
+    const source = await screen.findByText("source:remote:s3");
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(source)).toBe(true));
+    expect(docs()).toHaveLength(1);
+    // Clear serves the same stable ref from a new owner and shows a new display.
+    view.rerender(ownerTree(hydratedServing("remote:next"), clearedItem));
+    await screen.findByText("source:remote:next");
+    await waitFor(() => expect(docs()).toHaveLength(0));
+    expect(screen.queryByText("source:remote:s3")).toBeNull();
+    expect(conversation.isConnected).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  }
+});
+
+test("clearing the serving owner closes the tab of a dropped row", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3"));
   vi.stubGlobal("fetch", fetch);
   const view = render(ownerTree(hydratedServing("remote:s3"), item));
   const conversation = screen.getByTestId("conversation");
   const source = await screen.findByText("source:remote:s3");
-  fireEvent.click(screen.getByRole("button", { name: new RegExp(id.slice(0, 12)) }));
-  expect(screen.getByRole("complementary").contains(source)).toBe(true);
-  view.rerender(ownerTree(hydratedServing("remote:next"), clearedItem));
-  await screen.findByText("source:remote:next");
-  await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+  fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+  await waitFor(() => expect(screen.getByTestId("doc-tab").contains(source)).toBe(true));
+  // The virtualized row is dropped while the same owner still serves it.
+  view.rerender(ownerTree(hydratedServing("remote:s3")));
+  expect(source.isConnected).toBe(true);
+  expect(screen.getByTestId("doc-tab").contains(source)).toBe(true);
+  // Clear hands the workspace to an owner with no display row.
+  view.rerender(ownerTree(hydratedServing("remote:next")));
+  await waitFor(() => expect(docs()).toHaveLength(0));
   expect(screen.queryByText("source:remote:s3")).toBeNull();
   expect(conversation.isConnected).toBe(true);
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
-test("clearing the serving owner releases the predecessor's parked preview", async () => {
+test("a deleted conversation retires its snapshot tab", async () => {
   const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
   Object.defineProperty(Element.prototype, "moveBefore", {
     configurable: true,
@@ -304,20 +441,24 @@ test("clearing the serving owner releases the predecessor's parked preview", asy
     },
   });
   try {
-    const fetch = vi.fn().mockResolvedValueOnce(inertSource("remote:s3"));
+    const fetch = vi.fn().mockResolvedValue(inertSource("remote:s3"));
     vi.stubGlobal("fetch", fetch);
     const view = render(ownerTree(hydratedServing("remote:s3"), item));
     const source = await screen.findByText("source:remote:s3");
-    const conversation = screen.getByTestId("conversation");
-    fireEvent.click(screen.getByRole("button", { name: new RegExp(id.slice(0, 12)) }));
-    // The virtualized row is dropped while the same owner still serves it.
-    view.rerender(ownerTree(hydratedServing("remote:s3")));
-    fireEvent.click(within(screen.getByRole("complementary")).getByRole("button"));
-    expect(source.closest("div[hidden]")).toBeTruthy();
-    // Clear hands the workspace to a new owner that renders no display row.
-    view.rerender(ownerTree(hydratedServing("remote:next")));
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(source)).toBe(true));
+    // The deleted conversation keeps the stable ref but owns no display.
+    view.rerender(
+      <SnapshotWorkspace>
+        <SnapshotSession sessionRef="remote:work" retire>
+          <div data-testid="deleted" />
+        </SnapshotSession>
+        <DocTab />
+      </SnapshotWorkspace>,
+    );
+    await waitFor(() => expect(docs()).toHaveLength(0));
+    expect(source.isConnected).toBe(false);
     expect(screen.queryByText("source:remote:s3")).toBeNull();
-    expect(conversation.isConnected).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
     if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);

@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } fr
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
+import { presentedPanes, resetWorkspaceStoreForTests, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -23,7 +23,10 @@ import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/fl
 import { RECOVERY_HINT_DELAY_MS } from "./Session";
 import { installMobileViewport } from "./testing/mobileViewport";
 import "./index";
+import type { SnapshotParams } from "../doc/openDoc";
 import { CommittedSession as Session } from "./testing/CommittedSession";
+import { SnapshotPane } from "./transcript/tools/displayHtml";
+import { SnapshotWorkspace } from "./transcript/tools/SnapshotWorkspace";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
@@ -43,6 +46,13 @@ import {
 import { writeSeenWatermark } from "./transcript/flow/seenWatermark";
 
 stubSessionSlots();
+
+const snapshotDocs = () => presentedPanes(workspaceStore.getState().panes).filter((pane) => pane.type === "doc");
+function DocTab() {
+  const panes = useWorkspaceStore((state) => state.panes);
+  const doc = presentedPanes(panes).find((pane) => pane.type === "doc");
+  return <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>;
+}
 
 // flushUntil drains microtask turns until `done()` reports true - same
 // contract/name as stores/threads.test.ts's own helper (duplicated here:
@@ -440,13 +450,17 @@ test("a deleted ref unmounts its expanded app preview with the workspace", async
       }) as unknown as ThreadReadResponse,
   );
   render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_gone" }} paneId="p1" focused={true} />
-    </ClientProvider>,
+    <SnapshotWorkspace>
+      <ClientProvider client={fake}>
+        <Session params={{ ref: "ref_gone" }} paneId="p1" focused={true} />
+      </ClientProvider>
+      <DocTab />
+    </SnapshotWorkspace>,
   );
   await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: new RegExp(displayID.slice(0, 12)) }));
-  expect(screen.getByRole("complementary").querySelector("iframe")).toBeTruthy();
+  fireEvent.click(document.querySelector("[data-open-shell] button")!);
+  expect(snapshotDocs()).toHaveLength(1);
+  expect(screen.getByTestId("doc-tab").querySelector("iframe")).toBeTruthy();
 
   fake.on("thread/read", () => {
     throw new WireError("target has been deleted: local:ref_gone", -32001, {
@@ -463,7 +477,7 @@ test("a deleted ref unmounts its expanded app preview with the workspace", async
   });
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["deleted"]));
-  expect(screen.queryByRole("complementary")).toBeNull();
+  await waitFor(() => expect(snapshotDocs()).toHaveLength(0));
   expect(document.querySelector("iframe")).toBeNull();
 });
 

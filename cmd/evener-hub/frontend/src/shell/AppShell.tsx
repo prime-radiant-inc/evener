@@ -12,6 +12,7 @@ import { MotionProvider } from "../motion";
 import { initNotifications } from "../notifications";
 import { requestComposerFocus } from "../panes/session/composer/composerFocus";
 import { conversationContextIncludes } from "../panes/session/transcript/openTranscript";
+import { SnapshotWorkspace } from "../panes/session/transcript/tools/SnapshotWorkspace";
 import { isKnownSettingsSection, resolveSettingsSection } from "../panes/settings/sections";
 import { zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
 import { isCascadeReturnedOrigin } from "../panes/zoom/inspectionOrigin";
@@ -1045,7 +1046,9 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
 export function AppShell(props: AppShellProps) {
   return (
     <NeedsYouProvider>
-      <AppShellContent {...props} />
+      <SnapshotWorkspace>
+        <AppShellContent {...props} />
+      </SnapshotWorkspace>
     </NeedsYouProvider>
   );
 }

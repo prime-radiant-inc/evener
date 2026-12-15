@@ -1,12 +1,13 @@
 import { htmlDisplayID } from "@evener/appwire-client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useThreadsStore } from "../../../../stores/threads";
-import { Button, DisclosureHeading, EmptyState, PaneScaffold } from "../../../../widgets";
+import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
+import { DisclosureHeading, EmptyState, OpenButton, PaneScaffold } from "../../../../widgets";
 import { filenameOf } from "../../../doc/docFile";
-import type { SnapshotParams } from "../../../doc/openDoc";
+import { openSnapshotBeside, type SnapshotParams } from "../../../doc/openDoc";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import styles from "./displayHtml.module.css";
-import { useSnapshotWorkspace } from "./SnapshotWorkspace";
+import { useSnapshotSession, useSnapshotWorkspace } from "./SnapshotWorkspace";
 
 type SnapshotOwner = { url: string; threadRef: string };
 
@@ -24,16 +25,41 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
     usableSnapshotKey(owner) &&
     typeof displayID === "string" &&
     /^[\da-f]{64}$/.test(displayID);
+  const url = snapshotDisplayURL(owner, displayID);
   return (
     <PaneScaffold title={typeof params.path === "string" ? filenameOf(params.path) : undefined}>
       {valid ? (
-        <div className={styles.expandedSource}>
-          <SnapshotSource url={snapshotDisplayURL(owner, displayID)} threadRef={session} reopen={0} />
-        </div>
+        <SnapshotSlot field="tab" url={url} threadRef={session} />
       ) : (
         <EmptyState title="Snapshot unavailable" reason="unavailable" />
       )}
     </PaneScaffold>
+  );
+}
+
+// Both targets register the same seat under their own field; with no host the slot reads directly.
+function SnapshotSlot({
+  field,
+  url,
+  threadRef,
+  reopen = 0,
+  hidden,
+}: SnapshotOwner & { field: "slot" | "tab"; reopen?: number; hidden?: boolean }) {
+  const register = useSnapshotWorkspace();
+  const source = useMemo(
+    () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
+    [url, threadRef, reopen],
+  );
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = slot.current;
+    if (!register || !node) return;
+    return register(field === "slot" ? { key: url, source, slot: node } : { key: url, source, tab: node });
+  }, [register, url, source, field]);
+  return (
+    <div className={field === "slot" ? styles.source : styles.expandedSource} ref={slot} hidden={hidden}>
+      {register ? null : source}
+    </div>
   );
 }
 
@@ -82,53 +108,52 @@ function SnapshotSource({ url, threadRef, reopen }: SnapshotOwner & { reopen: nu
 }
 
 export function DisplayBody({ item, sessionRef: ref }: ToolRenderProps) {
-  const sessionRef = useSnapshotWorkspace()?.resolved ?? ref;
+  const sessionRef = useSnapshotSession() ?? ref;
   const id = htmlDisplayID(item);
   if (!sessionRef || !id || sessionRef === "." || sessionRef === "..") return null;
-  const url = snapshotDisplayURL(sessionRef, id);
   const name =
     item.raw && typeof item.raw === "object" && "path" in item.raw && typeof item.raw.path === "string"
       ? item.raw.path
       : id.slice(0, 12);
-  return <Snapshot key={url} seatKey={`${item.id}:${url}`} url={url} name={name} threadRef={ref ?? sessionRef} />;
+  return (
+    <Snapshot
+      key={id}
+      params={{ kind: "snapshot", session: ref ?? sessionRef, owner: sessionRef, displayID: id, path: name }}
+    />
+  );
 }
 
-function Snapshot({ seatKey, url, name, threadRef }: SnapshotOwner & { seatKey: string; name: string }) {
+function Snapshot({ params }: { params: SnapshotParams }) {
   const [open, setOpen] = useState(true);
   const [reopen, setReopen] = useState(0);
   const changeOpen = (next: boolean) => {
     setOpen(next);
     if (next) setReopen((n) => n + 1);
   };
-  const source = useMemo(
-    () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
-    [url, threadRef, reopen],
-  );
+  const url = snapshotDisplayURL(params.owner, params.displayID);
   const workspace = useSnapshotWorkspace();
-  const register = workspace?.register;
-  const slot = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (register && slot.current && trigger.current)
-      return register({
-        key: seatKey,
-        name,
-        source,
-        slot: slot.current,
-        trigger: trigger.current,
-      });
-  }, [register, seatKey, name, source]);
+  const sourcePaneId = useOptionalTranscriptRenderContext()?.sourcePaneId;
   return (
     <div>
-      <DisclosureHeading level={4} label="HTML snapshot" open={open} onOpenChange={changeOpen} />
-      {workspace && (
-        <Button ref={trigger} onClick={() => workspace.expand(seatKey)}>
-          Expand {name}
-        </Button>
-      )}
-      <div hidden={!open && workspace?.expandedKey !== seatKey} className={styles.source} ref={slot}>
-        {!workspace && source}
-      </div>
+      <DisclosureHeading
+        level={4}
+        label={params.path}
+        open={open}
+        onOpenChange={changeOpen}
+        action={
+          workspace !== null &&
+          sourcePaneId !== undefined && (
+            <OpenButton
+              label={`Open beside: ${params.path}`}
+              onClick={(event) => {
+                openSnapshotBeside(params, sourcePaneId);
+                event.currentTarget.focus({ preventScroll: true });
+              }}
+            />
+          )
+        }
+      />
+      <SnapshotSlot field="slot" url={url} threadRef={params.session} reopen={reopen} hidden={!open} />
     </div>
   );
 }
