@@ -46,12 +46,7 @@ struct ComposerBar: View {
             ComposerCapsule(fieldBottomPadding: showsModelEffort ? 0 : 11) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
                         acceptsAttachments: scope.thread.model?.hasForeignHarness != true,
-                        preparing: preparing, stage: stage, pasteText: appendPastedText) { prefix in
-                    let text = scope.composer.draft.text
-                    let space = text.last.map { $0.isWhitespace ? "" : " " } ?? ""
-                    do { try scope.composer.setText(text + space + prefix); focused = true }
-                    catch { problem = .draftNotSaved }
-                }
+                        preparing: preparing, stage: stage, pasteText: appendPastedText)
                 .disabled(scope.composer.readIssue != nil)
             } field: {
                 VStack(alignment: .leading, spacing: 8) {
@@ -207,7 +202,6 @@ struct AddMenu: View {
     let preparing: Int
     let stage: ([AttachmentSource]) -> Void
     let pasteText: (String) -> Void
-    var insert: ((String) -> Void)? = nil
 
     @State private var picking: Picker?
     @State private var photos: [PhotosPickerItem] = []
@@ -219,12 +213,6 @@ struct AddMenu: View {
     var body: some View {
         let room = AttachmentLimits.maxAttachments - count - preparing
         Menu {
-            if let insert {
-                Button { insert("/") } label: { Label("Slash commands", systemImage: "command") }
-                    .accessibilityHint("Browse commands and skills")
-                Button { insert("@") } label: { Label("Mention file", systemImage: "at") }
-                Divider()
-            }
             // A full draft says why its attachment items are dimmed.
             if room <= 0 {
                 Text(
@@ -326,7 +314,7 @@ struct AddMenu: View {
 private struct AddLabel: View {
     var body: some View {
         Label {
-            Text("Add to message", comment: "The composer's add button for attachments, commands, file mentions and paste.")
+            Text("Add to message", comment: "The composer's add button for attachments and paste.")
         } icon: {
             Image(systemName: "plus")
         }
