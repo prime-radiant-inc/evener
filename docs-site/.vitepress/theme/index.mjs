@@ -1,3 +1,5 @@
+import { MERMAID_FORBID_TAGS, MERMAID_SANITIZE_CONFIG } from "@evener/appwire-client";
+import DOMPurify from "dompurify";
 import DefaultTheme from "vitepress/theme";
 import { useRoute } from "vitepress";
 import { defineComponent, h, nextTick, onMounted, watch } from "vue";
@@ -16,6 +18,7 @@ async function renderDiagrams() {
       startOnLoad: false,
       securityLevel: "strict",
       suppressErrorRendering: true,
+      dompurifyConfig: { FORBID_TAGS: [...MERMAID_FORBID_TAGS] },
     });
     return mermaid;
   });
@@ -31,7 +34,7 @@ async function renderDiagrams() {
       if (!block.isConnected) continue;
       const diagram = document.createElement("div");
       diagram.className = "mermaid-diagram";
-      diagram.innerHTML = svg;
+      diagram.innerHTML = DOMPurify.sanitize(svg, MERMAID_SANITIZE_CONFIG);
       block.replaceWith(diagram);
     } catch (error) {
       // A fence mermaid cannot parse stays as its raw code block - the visible
