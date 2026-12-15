@@ -38,20 +38,6 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 			wantDetail: "content→body",
 		},
 		{
-			name:       "job_status job_id to target",
-			def:        tool.DefJobStatus(),
-			args:       `{"job_id":"job_1"}`,
-			canonical:  "target",
-			wantDetail: "job_id→target",
-		},
-		{
-			name:       "job_stop job_id to target",
-			def:        tool.DefJobStop(),
-			args:       `{"job_id":"job_1"}`,
-			canonical:  "target",
-			wantDetail: "job_id→target",
-		},
-		{
 			name:       "job_watch job_id to source",
 			def:        tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"),
 			args:       `{"operation":"create","job_id":"job_1","note":"n"}`,
@@ -198,6 +184,66 @@ func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
 			res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
 			if res.PrevalErr != "" {
 				t.Fatalf("neutral receiver value refused: %s", res.PrevalErr)
+			}
+		})
+	}
+}
+
+// The job tools name their identifier job_id — the spelling the rest of the
+// harness already uses for the concept (transcript refs, watch frames,
+// jobstore wire JSON). The old target spelling is a clean break: refused as
+// an unknown property with no reverse alias, per the unification ruling.
+func TestPrepareToolCall_JobToolsJobIdIsCanonical(t *testing.T) {
+	t.Parallel()
+	for _, def := range []llm.ToolDefinition{tool.DefJobStatus(), tool.DefJobStop()} {
+		reg := tool.NewRegistry()
+		if err := reg.Register(regTool(def)); err != nil {
+			t.Fatal(err)
+		}
+		call := llm.ToolCallData{ID: "jid-" + def.Name, Name: def.Name, Arguments: json.RawMessage(`{"job_id":"job_1"}`)}
+		res := prepareToolCall(call, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+		if res.PrevalErr != "" {
+			t.Fatalf("%s: canonical job_id refused: %s", def.Name, res.PrevalErr)
+		}
+		for _, c := range res.Changes {
+			if c.Kind == repair.ChangeAlias {
+				t.Fatalf("%s: canonical job_id renamed: %+v", def.Name, res.Changes)
+			}
+		}
+		old := llm.ToolCallData{ID: "old-" + def.Name, Name: def.Name, Arguments: json.RawMessage(`{"target":"job_1"}`)}
+		res2 := prepareToolCall(old, reg.Get(def.Name), []string{def.Name}, def.Name, "communicate", "")
+		if res2.PrevalErr == "" {
+			t.Fatalf("%s: old target spelling must be a clean break, not healed: %+v", def.Name, res2.Changes)
+		}
+	}
+}
+
+// The retired target spelling is refused during preparation for both job
+// tools, before generic repair can drop it: a call carrying both target and
+// job_id would otherwise run the job_id while the transcript still names the
+// old target — a mismatch between what was asked and what ran.
+func TestPrepareToolCall_JobToolsRefuseRetiredTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		def  llm.ToolDefinition
+		args string
+	}{
+		{name: "job_status target beside job_id", def: tool.DefJobStatus(), args: `{"target":"job_a","job_id":"job_b"}`},
+		{name: "job_stop target alone", def: tool.DefJobStop(), args: `{"target":"job_a"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(tc.def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "retired-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.args)}
+			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			if res.PrevalErr == "" {
+				t.Fatalf("retired target ran instead of refusing: %+v", res.Changes)
+			}
+			if !strings.Contains(res.PrevalErr, "uses job_id, not target") {
+				t.Fatalf("refusal does not teach the new name: %s", res.PrevalErr)
 			}
 		})
 	}

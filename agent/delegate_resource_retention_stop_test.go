@@ -51,7 +51,7 @@ func TestDelegateResourceStop_IncludeChildrenFalseIsIgnoredForDelegate(t *testin
 	seedDelegateControllerRunning(t, c, "dlg_child", "dlg_parent")
 
 	value, err := jobStopTool(context.Background(), root, map[string]any{
-		"target":           "dlg_parent",
+		"job_id":           "dlg_parent",
 		"include_children": false,
 	}, jobToolResultDefaultMaxChar)
 	if err != nil {
@@ -381,7 +381,7 @@ func TestDelegateResourceStop_PositiveWaitCannotOwnOrCancelDriver(t *testing.T) 
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		value, err := jobStopTool(waitCtx, harness.root, map[string]any{
-			"target":      harness.fixture.delegateID,
+			"job_id":      harness.fixture.delegateID,
 			"max_wait_ms": 60_000,
 		}, jobToolResultDefaultMaxChar)
 		result <- stableJobStopInvocation{value: value, err: err}

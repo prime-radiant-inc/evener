@@ -1736,7 +1736,7 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 	if !inspectRes.IsError {
 		t.Fatalf("job_status({}) unexpectedly succeeded: %s", inspectRes.Output)
 	}
-	if !strings.Contains(inspectRes.Output, "<system-notification>") || !strings.Contains(inspectRes.Output, `"name":"job_status"`) || !strings.Contains(inspectRes.Output, `"target"`) {
+	if !strings.Contains(inspectRes.Output, "<system-notification>") || !strings.Contains(inspectRes.Output, `"name":"job_status"`) || !strings.Contains(inspectRes.Output, `"job_id"`) {
 		t.Fatalf("job_status({}) should disclose schema cleanly, got:\n%s", inspectRes.Output)
 	}
 

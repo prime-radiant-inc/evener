@@ -290,7 +290,7 @@ default).**"); this card only runs with the raised config below.
   `job_stop(COORD2, max_wait_ms 8000)` HALTS the live subtree: the
   step-5.5 re-list shows BOTH workers no longer `running` (the cascade
   reached into the subtree without a flag — "`job_stop`"
-  "`job_stop(target=dlg_...)` always cascades into the stable delegate
+  "`job_stop(job_id=dlg_...)` always cascades into the stable delegate
   subtree" and "`include_children` has no effect"). This is the DECISIVE
   assertion — a `job_stop` on the coordinator MUST stop its running
   workers.

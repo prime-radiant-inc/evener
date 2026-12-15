@@ -37,11 +37,11 @@ func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
 	jobID := startBackgroundShellJob(t, s, "ls; sleep 30")
 	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
 
-	first := callTool(s, "job_status", map[string]any{"target": jobID})
+	first := callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if first.IsError {
 		t.Fatalf("first job_status on a target was refused: %s", first.Output)
 	}
-	second := callTool(s, "job_status", map[string]any{"target": jobID})
+	second := callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if !isWaitRefused(second) {
 		t.Fatalf("repeat job_status on an unchanged running job executed: %+v", second)
 	}
@@ -52,11 +52,11 @@ func TestRepeatedJobStatusOnUnchangedRunningJobIsRefused(t *testing.T) {
 	s.jobManager.mu.Lock()
 	s.jobManager.running[jobID].rec.Phase = "stalled"
 	s.jobManager.mu.Unlock()
-	third := callTool(s, "job_status", map[string]any{"target": jobID})
+	third := callTool(s, "job_status", map[string]any{"job_id": jobID})
 	if third.IsError {
 		t.Fatalf("job_status after the phase changed was refused: %s", third.Output)
 	}
-	if again := callTool(s, "job_status", map[string]any{"target": jobID}); !isWaitRefused(again) {
+	if again := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(again) {
 		t.Fatalf("repeat after the new phase executed: %+v", again)
 	}
 }
@@ -67,12 +67,12 @@ func TestJobStatusAfterNotificationIsAllowed(t *testing.T) {
 	jobID := startBackgroundShellJob(t, s, "ls; sleep 30")
 	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
 
-	callTool(s, "job_status", map[string]any{"target": jobID})
-	if res := callTool(s, "job_status", map[string]any{"target": jobID}); !isWaitRefused(res) {
+	callTool(s, "job_status", map[string]any{"job_id": jobID})
+	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(res) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
 	s.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, JobID: jobID, WatchID: "w1"})
-	if res := callTool(s, "job_status", map[string]any{"target": jobID}); res.IsError {
+	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
 		t.Fatalf("job_status after a notification about the job was refused: %s", res.Output)
 	}
 }
@@ -83,7 +83,7 @@ func TestFirstJobStatusOnQuietDelegateIsAllowed(t *testing.T) {
 	id := "dlg_quiet_wait"
 	seedStableToolRunningDelegate(t, s, id, "", time.Unix(10, 0).UTC())
 
-	if res := callTool(s, "job_status", map[string]any{"target": id}); res.IsError {
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); res.IsError {
 		t.Fatalf("first job_status on a quiet delegate was refused: %s", res.Output)
 	}
 }
@@ -150,10 +150,10 @@ func TestRepeatedJobStatusOnUnchangedRunningDelegateIsRefused(t *testing.T) {
 	id := "dlg_repeat_wait"
 	seedStableToolRunningDelegate(t, s, id, "", time.Unix(10, 0).UTC())
 
-	if res := callTool(s, "job_status", map[string]any{"target": id}); res.IsError {
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); res.IsError {
 		t.Fatalf("first job_status on a delegate was refused: %s", res.Output)
 	}
-	if res := callTool(s, "job_status", map[string]any{"target": id}); !isWaitRefused(res) {
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); !isWaitRefused(res) {
 		t.Fatalf("repeat job_status on an unchanged running delegate executed: %+v", res)
 	}
 }
@@ -168,14 +168,14 @@ func TestJobStatusOnDelegateAfterAttentionReportIsAllowed(t *testing.T) {
 	id := "dlg_quiet_recheck"
 	seedStableToolRunningDelegate(t, s, id, "", time.Unix(10, 0).UTC())
 
-	callTool(s, "job_status", map[string]any{"target": id})
-	if res := callTool(s, "job_status", map[string]any{"target": id}); !isWaitRefused(res) {
+	callTool(s, "job_status", map[string]any{"job_id": id})
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); !isWaitRefused(res) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
 	if _, err := s.appendDelegateNotificationDurably("delegate:dlg_quiet_recheck/delivery/1", `<delegate-notification delegate_id="dlg_quiet_recheck">quiet</delegate-notification>`); err != nil {
 		t.Fatalf("append attention: %v", err)
 	}
-	if res := callTool(s, "job_status", map[string]any{"target": id}); res.IsError {
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); res.IsError {
 		t.Fatalf("job_status after a delegate attention report was refused: %s", res.Output)
 	}
 }
@@ -212,13 +212,13 @@ func TestJobStatusAfterSelfTimerWakeIsAllowed(t *testing.T) {
 	jobID := startBackgroundShellJob(t, s, idleShellCommand)
 	t.Cleanup(func() { _, _ = s.jobManager.stop(jobID) })
 
-	callTool(s, "job_status", map[string]any{"target": jobID})
-	if res := callTool(s, "job_status", map[string]any{"target": jobID}); !isWaitRefused(res) {
+	callTool(s, "job_status", map[string]any{"job_id": jobID})
+	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(res) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
 	// A self timer carries no job id: it is not about any one job.
 	s.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, WatchID: "timer1", Fires: 1})
-	if res := callTool(s, "job_status", map[string]any{"target": jobID}); res.IsError {
+	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
 		t.Fatalf("scheduled recheck after a self-timer wake was refused: %s", res.Output)
 	}
 }
@@ -231,17 +231,17 @@ func TestJobStatusOnDelegateFollowsNewActivityReportOnly(t *testing.T) {
 	seedStableToolRunningDelegate(t, s, id, "", start)
 	lease := delegateLease{delegateID: id, generation: 1}
 
-	callTool(s, "job_status", map[string]any{"target": id})
-	if res := callTool(s, "job_status", map[string]any{"target": id}); !isWaitRefused(res) {
+	callTool(s, "job_status", map[string]any{"job_id": id})
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); !isWaitRefused(res) {
 		t.Fatalf("repeat with no new activity report executed: %+v", res)
 	}
 	if err := s.delegateController.ReportActivityPhase(lease, start.Add(time.Minute), "tool_running"); err != nil {
 		t.Fatal(err)
 	}
-	if res := callTool(s, "job_status", map[string]any{"target": id}); res.IsError {
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); res.IsError {
 		t.Fatalf("job_status after a new activity report was refused: %s", res.Output)
 	}
-	if res := callTool(s, "job_status", map[string]any{"target": id}); !isWaitRefused(res) {
+	if res := callTool(s, "job_status", map[string]any{"job_id": id}); !isWaitRefused(res) {
 		t.Fatalf("repeat after consuming the activity report executed: %+v", res)
 	}
 }

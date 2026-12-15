@@ -636,9 +636,9 @@ func DefJobStatusNamed(resultTool string) llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"target": map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
+				"job_id": map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
 			},
-			"required": []string{"target"},
+			"required": []string{"job_id"},
 		},
 	}
 }
@@ -698,11 +698,11 @@ func DefJobStop() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"target":           map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
+				"job_id":           map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
 				"max_wait_ms":      map[string]any{"type": "integer", "description": "0 (default) returns now; >0 waits ms for settlement."},
 				"include_children": map[string]any{"type": "boolean", "default": false, "description": "Also stop nested child shell jobs."},
 			},
-			"required": []string{"target"},
+			"required": []string{"job_id"},
 		},
 	}
 }

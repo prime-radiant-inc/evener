@@ -118,11 +118,11 @@ func TestManagerDeleteSchemaStaysRefOnly(t *testing.T) {
 }
 
 func TestManagerStopModesTypedScopes(t *testing.T) {
-	base := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"target": map[string]any{"type": "string"}, "include_children": map[string]any{"type": "boolean"}}, "required": []string{"target"}}
+	base := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"job_id": map[string]any{"type": "string"}, "include_children": map[string]any{"type": "boolean"}}, "required": []string{"job_id"}}
 	schema := managerStopSchema(base)
 	props := schema["properties"].(map[string]any)
-	if _, ordinary := props["target"]; !ordinary {
-		t.Fatal("ordinary recursive job_stop target disappeared")
+	if _, ordinary := props["job_id"]; !ordinary {
+		t.Fatal("ordinary recursive job_stop job_id disappeared")
 	}
 	branches := props["hub"].(map[string]any)["oneOf"].([]any)
 	if len(branches) != 6 {

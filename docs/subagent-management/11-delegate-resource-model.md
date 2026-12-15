@@ -101,7 +101,7 @@ more important than parallel lifecycle mutation.
 2. Make one component authoritative for lifecycle, generation, runtime binding,
    subtree admission, and stop ordering.
 3. Make delegate_send reliably steer a running delegate or start an idle one.
-4. Make job_stop(target=dlg_...) stop exactly the work current at its
+4. Make job_stop(job_id=dlg_...) stop exactly the work current at its
    linearization point and recursively fence that delegate's subtree.
 5. Preserve one serial model activation per delegate.
 6. Preserve nested delegation, direct-owner authorization, transcript
@@ -282,7 +282,7 @@ communicate: end_turn=false posts an update into the delegate's ordered
 delivery queue, and end_turn=true settles its report. delegate_send(to="caller")
 is rejected, at the root as well.
 
-job_status accepts target=job_... or target=dlg_.... A delegate result is
+job_status accepts job_id=job_... or job_id=dlg_.... A delegate result is
 metadata-only:
 
 ~~~json
@@ -302,7 +302,7 @@ metadata-only:
 job_status does not return full terminal result content and does not
 acknowledge terminal delivery.
 
-job_stop accepts target=job_... or target=dlg_..., include_children, and
+job_stop accepts job_id=job_... or job_id=dlg_..., include_children, and
 max_wait_ms. Shell behavior remains unchanged. A delegate target always means
 stable-resource subtree stop. include_children has no effect for a delegate:
 both values perform mandatory recursive stop.
@@ -865,7 +865,7 @@ set.
 
 ## Stable-resource subtree stop
 
-job_stop(target=dlg_...) invokes StopSubtree on the controller.
+job_stop(job_id=dlg_...) invokes StopSubtree on the controller.
 
 ### Locked phase
 
@@ -2084,7 +2084,7 @@ At minimum, characterize:
    request exactly once;
 3. an idle delegate_send starts exactly one successor generation;
 4. concurrent idle sends never start two model runs;
-5. job_stop(target=dlg_...) cancels the current run and descendant work;
+5. job_stop(job_id=dlg_...) cancels the current run and descendant work;
 6. stop racing an idle start follows one controller order and never reports
    success while leaving the stopped generation running;
 7. stop racing steering either accepts-before-stop or rejects-after-stop, with

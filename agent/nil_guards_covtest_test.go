@@ -232,7 +232,7 @@ func TestCovJobStatusTool_EmptyTarget(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	_, err := jobStatusTool(s, map[string]any{}, 0)
-	if err == nil || !strings.Contains(err.Error(), "target is required") {
+	if err == nil || !strings.Contains(err.Error(), "job_id is required") {
 		t.Fatalf("empty target: %v", err)
 	}
 }

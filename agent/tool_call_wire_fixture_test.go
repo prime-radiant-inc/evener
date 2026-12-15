@@ -360,7 +360,7 @@ func jobTarget(t *testing.T, callID string) func(map[string]tool.ExecResult) map
 		if job == "" {
 			t.Fatalf("%s's result names no job: %q", callID, earlier[callID].Output)
 		}
-		return map[string]any{"target": job}
+		return map[string]any{"job_id": job}
 	}
 }
 
@@ -897,11 +897,11 @@ func TestToolWireCallArgumentsFromEarlierResults(t *testing.T) {
 	built := toolWireCall{
 		args: map[string]any{"ignored": true},
 		argsFrom: func(earlier map[string]tool.ExecResult) map[string]any {
-			return map[string]any{"target": earlier["call_a"].Output}
+			return map[string]any{"job_id": earlier["call_a"].Output}
 		},
 	}
 	got := built.arguments(map[string]tool.ExecResult{"call_a": {Output: "job_123"}})
-	if len(got) != 1 || got["target"] != "job_123" {
+	if len(got) != 1 || got["job_id"] != "job_123" {
 		t.Fatalf("built arguments = %v, want the earlier result's output as target", got)
 	}
 }

@@ -228,7 +228,7 @@
       "turnId": "turn_1",
       "toolName": "job_status",
       "callId": "call_job_status",
-      "argumentsJson": "{\"target\":\"job_fixture_1\"}",
+      "argumentsJson": "{\"job_id\":\"job_fixture_1\"}",
       "status": "inProgress",
       "startedAt": 1790625600000
     },
@@ -248,7 +248,7 @@
       "turnId": "turn_1",
       "toolName": "job_stop",
       "callId": "call_job_stop",
-      "argumentsJson": "{\"target\":\"job_fixture_1\"}",
+      "argumentsJson": "{\"job_id\":\"job_fixture_1\"}",
       "status": "inProgress",
       "startedAt": 1790625600000
     },
