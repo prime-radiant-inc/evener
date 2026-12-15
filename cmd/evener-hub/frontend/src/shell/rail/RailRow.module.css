@@ -130,6 +130,7 @@
 }
 
 .railRow[data-row-focused="true"] .actions,
+.actions:focus-within,
 .actions:has([data-open="true"]),
 .railRow:hover .actions {
   opacity: 1;
@@ -164,6 +165,7 @@
   }
 
   .railRow[data-row-focused="true"] .rightSlot > :not(.actions),
+  .rightSlot:focus-within > :not(.actions),
   .rightSlot:has([data-open="true"]) > :not(.actions),
   .railRow:hover .rightSlot > :not(.actions) {
     opacity: 0;
@@ -601,6 +603,10 @@
 @media (hover: hover) and (min-width: 900px) and (not (any-pointer: coarse)) {
   .bandRow {
     padding-left: 0;
+  }
+
+  .bandRowFlat {
+    padding-left: var(--space-2);
   }
 
   .flatSession {

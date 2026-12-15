@@ -171,6 +171,7 @@ const CLASS = {
   why: requireClass(styles.why, "RailRow.module.css", "why"),
   whyReason: requireClass(styles.whyReason, "RailRow.module.css", "whyReason"),
   bandRow: requireClass(styles.bandRow, "RailRow.module.css", "bandRow"),
+  bandRowFlat: requireClass(styles.bandRowFlat, "RailRow.module.css", "bandRowFlat"),
   bandLabel: requireClass(styles.bandLabel, "RailRow.module.css", "bandLabel"),
   railCount: requireClass(styles.railCount, "RailRow.module.css", "railCount"),
   countNum: requireClass(styles.countNum, "RailRow.module.css", "countNum"),
@@ -1286,10 +1287,11 @@ const bandLabel = (band: RailBand): string =>
   band === "waiting" ? stateWord("waiting") : STATE_LABELS[band === "needsYou" ? "needs-you" : band];
 
 function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
+  const flat = useContext(RailFlatContext);
   return (
     <RailRowShell
       info={info}
-      rowClassName={CLASS.bandRow}
+      rowClassName={flat ? `${CLASS.bandRow} ${CLASS.bandRowFlat}` : CLASS.bandRow}
       rowProps={{ "data-testid": "rail-row-band", "data-band": node.band }}
       activateOnTextCol
       label={<span className={`${CLASS.label} ${CLASS.bandLabel}`}>{bandLabel(node.band)}</span>}
