@@ -572,7 +572,7 @@ private struct OptionsValue: View {
         if parts.isEmpty {
             EmptyView()
         } else {
-            parts.dropFirst().reduce(parts[0]) { $0 + Text(verbatim: " · ") + $1 }
+            parts.dropFirst().reduce(parts[0]) { Text("\($0) · \($1)") }
                 .foregroundStyle(Theme.ink)
         }
     }
