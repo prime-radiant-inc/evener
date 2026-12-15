@@ -2,7 +2,7 @@ import AppWireTypes
 import Foundation
 
 // A session shaped like a real hub's transcript, where the rows are less
-// tidy than the authored stories: a failed call beside an action group, a
+// tidy than the authored stories: a failed call inside an action group, a
 // hook that exited nonzero, notices in a run, and a watch whose note is a
 // whole sentence. Only the `transcriptRows` scenario holds it.
 
@@ -38,8 +38,8 @@ extension DemoWorld {
             ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed, steeringKind: kind.rawValue)
         }
         addHistory(session, [DemoTurnScript(input: .user("Tidy the hook notes, then watch the dispatcher tests."), rounds: [
-            // Three ordinary calls fold into an action group; the call that
-            // fails stands outside it, so folding never hides it.
+            // Four ordinary calls fold into an action group, including the
+            // call that fails.
             DemoRound(prose: "Reading the notes before touching them.", tools: [
                 DemoTools.read("docs/hooks.md", "Read the hook notes", "# Hooks\n"),
                 DemoTools.read("docs/watches.md", "Read the watch notes", "# Watches\n"),

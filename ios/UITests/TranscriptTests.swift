@@ -559,6 +559,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testTappingAFailedStepsMarkOpensTheStep() {
         launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        readOnFromTheFirstMessage(until: "transcript.actionGroup")
         let identifier = waitFor(first("transcript.call.memory_write.")).identifier
         let call = visibleTranscriptAction(identifier, searchEarlier: true)
         let step = call.buttons["transcript.step"].firstMatch
@@ -568,6 +569,7 @@ final class TranscriptTests: EvenerUITestCase {
         // title's tap target reaches the call's bottom, so it holds the mark.
         XCTAssertEqual(step.frame.minY, call.frame.minY, accuracy: 1)
         XCTAssertEqual(step.frame.maxY, call.frame.maxY, accuracy: 1)
+        shot("failed-call-inside-group")
         // The mark's own line, at the leading edge.
         step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1))
             .withOffset(CGVector(dx: 30, dy: -12)).tap()
