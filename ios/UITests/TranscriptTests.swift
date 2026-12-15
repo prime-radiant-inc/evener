@@ -137,7 +137,7 @@ final class TranscriptTests: EvenerUITestCase {
         let reading = readingRow().label
         shot("transcript-place-left")
         backToTheBoard()
-        app.typeKey("k", modifierFlags: .command)
+        pressShortcut("k", modifiers: .command)
         waitFor("palette.query").typeText(title)
         waitFor(first("palette.session.")).tap()
         waitFor("transcript.jumpToLatest")

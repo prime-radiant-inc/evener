@@ -6,7 +6,7 @@ final class ShellTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         waitFor("transcript")
 
-        app.typeKey("k", modifierFlags: .command)
+        pressShortcut("k", modifiers: .command)
         let query = waitFor("palette.query")
         query.typeText("board")
         tap("palette.board")
@@ -20,7 +20,7 @@ final class ShellTests: EvenerUITestCase {
         launch("-demo", "-session", "long")
         waitFor("transcript")
 
-        app.typeKey("k", modifierFlags: .command)
+        pressShortcut("k", modifiers: .command)
         let query = waitFor("palette.query")
         query.typeText("board")
         tap("palette.board")
@@ -44,7 +44,7 @@ final class ShellTests: EvenerUITestCase {
         shot("conversation-needs-you", wholeScreen: true)
         // Back through the palette: its session list leads with the
         // conversation just left, named by the title it carries.
-        app.typeKey("k", modifierFlags: .command)
+        pressShortcut("k", modifiers: .command)
         waitFor("palette.query").typeText(conversation)
         let back = app.buttons
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "palette.session."))
