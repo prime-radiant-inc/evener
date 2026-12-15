@@ -138,7 +138,7 @@ struct SessionCommandEditor: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Text("Applies from the next turn.", comment: "Note under the model picker: the change takes effect on the next turn.")
+                Text("Applies from the next turn; switching models can resume a quota wait.", comment: "Note under the model picker: the change takes effect on the next turn, and switching models can resume a turn waiting on quota.")
                     .textStyle(.caption)
                     .foregroundStyle(Theme.inkSecondary)
                     .frame(maxWidth: .infinity)
@@ -166,7 +166,7 @@ struct SessionCommandEditor: View {
                             .accessibilityIdentifier(level.isEmpty ? "session.effort.default" : "session.effort.option.\(level)")
                         }
                     } footer: {
-                        Text("Applies from the next turn.", comment: "Footer under the effort picker: the change takes effect on the next turn.")
+                        Text("Applies from the next model request.", comment: "Footer under the effort picker: the change takes effect on the next model request.")
                     }
                 case .goal:
                     TextField("What should this session accomplish?", text: $goal, axis: .vertical).lineLimit(2...8)

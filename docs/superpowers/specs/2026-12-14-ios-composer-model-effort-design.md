@@ -55,7 +55,7 @@ At empty, unfocused rest the capsule remains the current single row.
 - Effort portion: button labeled “Effort, <level>” with identifier `dock.effort`; opens `SessionCommandSheet(command: .effort, scope:)` when `scope.supports(.effort)`, otherwise plain text.
 - In the compact row, the model label has `.lineLimit(1)` and tail truncation while the effort control keeps its intrinsic width; at accessibility dynamic type sizes the two controls stack vertically and both allow wrapping.
 - Each button has a 44 pt minimum target.
-- The effort sheet rows gain identifiers `session.effort.default` and `session.effort.option.<level>` and an `.isSelected` trait for the current level. Both model and effort sheets tell the person changes apply from the next turn.
+- The effort sheet rows gain identifiers `session.effort.default` and `session.effort.option.<level>` and an `.isSelected` trait for the current level. The model sheet says the change applies from the next turn and can resume a quota wait; the effort sheet says it applies from the next model request.
 
 ### Mockups
 
@@ -63,6 +63,6 @@ Design review mockups: https://artifacts.trout-rigel.ts.net/p/ios-composer-model
 
 ## Verification
 
-- UI test: controls are absent at rest, appear when the composer is focused or has a draft, and open their pickers. Changing the model keeps the draft and remembers the selection. Changing effort updates the selected level. The existing working-turn queue UI test keeps a queued message card reachable above the expanded composer.
+- UI test: controls are absent at rest, appear when the composer is focused or has a draft, and open their pickers. Changing the model with an unfocused draft keeps the draft, keeps the keyboard dismissed, and remembers the selection. Changing effort updates the selected level. The existing working-turn queue UI test keeps a queued message card reachable above the expanded composer.
 - EvenerCore test: a successful model catalog read is retained on the session scope for display-name lookup.
 - Simulator screenshots on iPhone Duo cover and Pro in light/dark, plus `make test-kit` / `ios/scripts/test-kit.sh` and build.

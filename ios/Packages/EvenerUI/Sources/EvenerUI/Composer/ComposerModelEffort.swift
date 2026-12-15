@@ -13,43 +13,62 @@ struct ComposerModelEffort: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        if let model = scope.thread.model, let name = Self.modelName(scope: scope, model: model) {
+        let stacked = typeSize.isAccessibilitySize
+        if let model = scope.thread.model {
+            let name = Self.modelName(scope: scope, model: model)
             let effort = Self.effort(model)
-            let stacked = typeSize.isAccessibilitySize
             let changeable = scope.unavailableModelHost == nil
-            let modelEnabled = changeable && scope.supports(.model)
-            let effortEnabled = changeable && scope.supports(.effort)
-            if stacked {
-                VStack(alignment: .leading, spacing: 0) {
-                    modelControl(name, enabled: modelEnabled, stacked: true)
-                    if let effort {
-                        effortControl(effort, enabled: effortEnabled, stacked: true)
-                    }
+            let layout =
+                stacked
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(HStackLayout(alignment: .center, spacing: 0))
+            layout {
+                if let name {
+                    entry(
+                        Text(verbatim: name),
+                        accessibility: Text(
+                            "Model, \(name)",
+                            comment: "VoiceOver label of the composer's model control. The placeholder is the model's name."),
+                        identifier: "dock.model", stacked: stacked, keepsWidth: false,
+                        action: changeable && scope.supports(.model) ? { open(.model) } : nil)
                 }
-            } else {
-                HStack(alignment: .center, spacing: 0) {
-                    modelControl(name, enabled: modelEnabled, stacked: false)
-                    if let effort {
+                if let effort {
+                    if !stacked, name != nil {
                         Text(verbatim: "·")
                             .textStyle(.supporting)
                             .foregroundStyle(Theme.inkTertiary)
                             .padding(.horizontal, 1)
                             .accessibilityHidden(true)
-                        effortControl(effort, enabled: effortEnabled, stacked: false)
                     }
+                    entry(
+                        effort.text,
+                        accessibility: Text(
+                            "Effort, \(effort.name)",
+                            comment: "VoiceOver label of the composer's effort control. The placeholder is the current effort level."),
+                        identifier: "dock.effort", stacked: stacked, keepsWidth: true,
+                        action: changeable && scope.supports(.effort) ? { open(.effort) } : nil)
                 }
             }
+        } else if let name = Self.boardModelName(scope) {
+            entry(
+                Text(verbatim: name),
+                accessibility: Text(
+                    "Model, \(name)", comment: "VoiceOver label of the composer's model value."),
+                identifier: "dock.model", stacked: stacked, keepsWidth: false, action: nil)
         }
     }
 
-    @ViewBuilder private func modelControl(_ name: String, enabled: Bool, stacked: Bool) -> some View {
-        let label = Text(verbatim: name)
+    @ViewBuilder private func entry(
+        _ title: Text, accessibility: Text, identifier: String,
+        stacked: Bool, keepsWidth: Bool, action: (() -> Void)?
+    ) -> some View {
+        let label = title
             .textStyle(.supporting)
             .foregroundStyle(Theme.inkSecondary)
             .lineLimit(stacked ? nil : 1)
             .truncationMode(.tail)
-        if enabled {
-            Button { open(.model) } label: {
+        if let action {
+            Button(action: action) {
                 HStack(alignment: .center, spacing: 3) {
                     label.frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
                     chevron
@@ -60,50 +79,15 @@ struct ComposerModelEffort: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(
-                Text("Model, \(name)", comment: "VoiceOver label of the composer's model control. The placeholder is the model's name."))
-            .accessibilityIdentifier("dock.model")
+            .fixedSize(horizontal: keepsWidth && !stacked, vertical: false)
+            .layoutPriority(keepsWidth && !stacked ? 1 : 0)
+            .accessibilityLabel(accessibility)
+            .accessibilityIdentifier(identifier)
         } else {
             label
-                .frame(
-                    maxWidth: stacked ? .infinity : nil, minHeight: Metrics.minimumTarget, alignment: .leading)
-                .accessibilityLabel(
-                    Text("Model, \(name)", comment: "VoiceOver label of the composer's model value."))
-                .accessibilityIdentifier("dock.model")
-        }
-    }
-
-    @ViewBuilder private func effortControl(_ effort: (text: Text, name: String), enabled: Bool, stacked: Bool)
-        -> some View
-    {
-        let label = effort.text
-            .textStyle(.supporting)
-            .foregroundStyle(Theme.inkSecondary)
-            .lineLimit(stacked ? nil : 1)
-        if enabled {
-            Button { open(.effort) } label: {
-                HStack(alignment: .center, spacing: 3) {
-                    label.frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
-                    chevron
-                }
-                .frame(
-                    minWidth: stacked ? nil : Metrics.minimumTarget, maxWidth: stacked ? .infinity : nil,
-                    minHeight: Metrics.minimumTarget, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: !stacked, vertical: false)
-            .layoutPriority(stacked ? 0 : 1)
-            .accessibilityLabel(
-                Text("Effort, \(effort.name)", comment: "VoiceOver label of the composer's effort control. The placeholder is the current effort level."))
-            .accessibilityIdentifier("dock.effort")
-        } else {
-            label
-                .frame(
-                    maxWidth: stacked ? .infinity : nil, minHeight: Metrics.minimumTarget, alignment: .leading)
-                .accessibilityLabel(
-                    Text("Effort, \(effort.name)", comment: "VoiceOver label of the composer's effort value."))
-                .accessibilityIdentifier("dock.effort")
+                .frame(maxWidth: stacked ? .infinity : nil, minHeight: Metrics.minimumTarget, alignment: .leading)
+                .accessibilityLabel(accessibility)
+                .accessibilityIdentifier(identifier)
         }
     }
 
@@ -123,12 +107,15 @@ struct ComposerModelEffort: View {
             if !display.isEmpty { return display }
             if !entry.model.isEmpty { return entry.model }
         }
-        if let row = scope.boardRow?.summary.modelName.trimmingCharacters(in: .whitespacesAndNewlines), !row.isEmpty {
-            return row
-        }
+        if let board = boardModelName(scope) { return board }
         if !model.model.isEmpty { return model.model }
         if !model.modelProvider.isEmpty { return model.modelProvider }
         return nil
+    }
+
+    private static func boardModelName(_ scope: SessionScope) -> String? {
+        let row = scope.boardRow?.summary.modelName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return row.isEmpty ? nil : row
     }
 
     /// The effort the session runs at, else its reported default tier, else a

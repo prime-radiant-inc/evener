@@ -185,9 +185,10 @@ eligible stopped session’s own conversation. In the composer, `/model`,
 message field is focused or holds a draft, the capsule also shows the session’s
 model and reasoning effort as one quiet cluster: tap the model to open the
 catalog, or the effort value to choose a level. Offline or read-only sessions
-show the values without controls. Both pickers apply changes from the next
-turn. Touch and hold a sent message to fork at that point and edit its original
-text in the child.
+show the values without controls. Reasoning effort applies from the next model
+request; a model switch applies from the next turn and can resume a turn
+waiting on quota. Touch and hold a sent message to fork at that point and edit
+its original text in the child.
 
 The model picker groups the host’s catalog by provider instance. Search by name,
 model ID, or full `provider/model` identity. Recent entries use the current

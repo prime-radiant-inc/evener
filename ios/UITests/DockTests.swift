@@ -181,6 +181,8 @@ final class DockTests: EvenerUITestCase {
         let initialModel = waitFor("dock.model")
         let initialModelLabel = initialModel.label
         shot("composer-model-effort-typing")
+        dismissTranscriptKeyboard()
+        waitFor("dock.model")
         tap("dock.model")
         waitFor("session.model.provider")
         shot("composer-model-sheet")
@@ -196,6 +198,7 @@ final class DockTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("dock.field").value as? String, draft)
         waitFor("dock.model")
         waitUntil("the model label updates") { self.element("dock.model").label != initialModelLabel }
+        XCTAssertFalse(keyboardIsVisible(app.keyboards.firstMatch))
 
         tap("dock.model")
         waitFor("session.model.provider")

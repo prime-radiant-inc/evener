@@ -89,13 +89,8 @@ struct ComposerBar: View {
         ) { Button("OK") {} } message: { Text(verbatim: submissionError ?? "") }
     }
 
-    private var hasDraft: Bool {
-        let draft = scope.composer.draft
-        return !draft.text.isEmpty || !draft.attachments.isEmpty || !draft.separateSelections.isEmpty
-    }
-
     private var showsModelEffort: Bool {
-        focused || hasDraft || invoked != nil
+        focused || !scope.composer.draft.isEmpty || invoked != nil
     }
 
     private func openPicker(_ command: SessionCommand) {
