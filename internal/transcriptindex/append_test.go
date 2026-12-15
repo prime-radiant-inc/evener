@@ -541,9 +541,12 @@ func TestCorruptSidecarRebuilds(t *testing.T) {
 		{"projection before task outlines resolved card visibility and summary", func(t *testing.T, dir string) {
 			// A stored task_list outline carries resolved card visibility and
 			// folded summary now; a v21 sidecar would keep the old
-			// request-shape bit and no detail, so it must rebuild. The suffix
-			// is the current schemaID (the stored shapes did not change).
-			rewriteMetaField(t, dir, "projection", strconv.Quote("transcript-read-model-v21"+":"+schemaID))
+			// request-shape bit and no detail, so it must rebuild. Keep the
+			// current schema and layout suffixes so only the projection name
+			// distinguishes this from the current build.
+			rewriteMetaField(t, dir, "projection", strconv.Quote(
+				"transcript-read-model-v21:"+schemaID+":format"+strconv.Itoa(formatVersion),
+			))
 		}},
 		{"other schema identity", func(t *testing.T, dir string) {
 			// A sidecar built by a binary whose schema.Turn/llm.Message shape
