@@ -1842,6 +1842,7 @@ type checkRunner struct {
 // goSubcommands are the go commands a check may invoke. The list keeps a
 // non-Go check that merely mentions "go" from requiring a toolchain.
 const goSubcommands = " build clean doc env fix fmt generate get install list mod run test tool version vet work "
+const goTmpDirEnv = "GOTMPDIR"
 
 // checksNeedGo reports whether any check invokes the go command, so a
 // checkless or non-Go probe never has to resolve a toolchain.
@@ -2034,6 +2035,13 @@ func canonicalizePathDirs(env []string, policy sandbox.ResolvedPolicy) []string 
 	return env
 }
 
+func scrubCheckEnv(env []string) []string {
+	return slices.DeleteFunc(sandbox.ScrubSecretEnv(env), func(kv string) bool {
+		name, _, ok := strings.Cut(kv, "=")
+		return ok && (strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_PAT"))
+	})
+}
+
 // runCheck runs one check in workDir with no stdin. It reports whether the
 // check passed and, when it failed, why. The check runs under the probe's
 // sandbox (when the probe had one) and with credential-named environment
@@ -2043,7 +2051,7 @@ func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", check.Run)
 	cmd.Dir = workDir
-	cmd.Env = sandbox.ScrubSecretEnv(fixtureEnv(workDir))
+	cmd.Env = scrubCheckEnv(fixtureEnv(workDir))
 	if checks != nil && checks.goBinDir != "" {
 		cmd.Env = envvars.Set(cmd.Env, envvars.Path.Name, checks.goBinDir+string(os.PathListSeparator)+os.Getenv(envvars.Path.Name))
 	}
@@ -2065,7 +2073,7 @@ func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time
 			return false, fmt.Sprintf("sandbox: %v", err)
 		}
 		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, checks.wrapper.Policy(), checks.wrapper.SessionTmp(), workDir)
-		cmd.Env = envvars.Set(cmd.Env, envvars.GoTmpDir.Name, checks.wrapper.SessionTmp())
+		cmd.Env = envvars.Set(cmd.Env, goTmpDirEnv, checks.wrapper.SessionTmp())
 		cmd.Env = canonicalizePathDirs(cmd.Env, checks.wrapper.Policy())
 		// Run the canonical target of the host-resolved bash, not its profile symlink.
 		cmd.Args[0] = cmp.Or(sandbox.CanonicalPath(cmd.Path), cmd.Args[0])

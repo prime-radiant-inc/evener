@@ -66,16 +66,35 @@ func requireEnforcingSandboxHost(t *testing.T) {
 func TestRunCheckScrubsOperatorCredentials(t *testing.T) {
 	work := t.TempDir()
 	t.Setenv("EVENER_FLUENCY_TEST_API_KEY", "s3cret")
+	t.Setenv("EXAMPLE_KEY", "present")
+	t.Setenv("EXAMPLE_PAT", "present")
 	t.Setenv("EVENER_FLUENCY_TEST_BENIGN", "visible")
+	t.Setenv("EVENER_FLUENCY_TEST_KEYSTORE", "kept")
+	t.Setenv("EXAMPLE_PATH", "kept")
 	check := checkSpec{
 		Name: "credential env",
-		Run: `if env | grep -q '^EVENER_FLUENCY_TEST_API_KEY='; then echo leaked; exit 1; fi
-printf '%s' "$EVENER_FLUENCY_TEST_BENIGN"`,
+		Run: `for name in EVENER_FLUENCY_TEST_API_KEY EXAMPLE_KEY EXAMPLE_PAT; do
+	if env | grep -q "^$name="; then echo "$name leaked"; exit 1; fi
+done
+[ "$EVENER_FLUENCY_TEST_BENIGN" = visible ] && [ "$EVENER_FLUENCY_TEST_KEYSTORE" = kept ] && [ "$EXAMPLE_PATH" = kept ]`,
 	}
-	ok, detail := runCheck(nil, work, check, time.Minute)
-	if !ok {
-		t.Fatalf("check did not see a scrubbed environment: %s", detail)
-	}
+	t.Run("off", func(t *testing.T) {
+		if ok, detail := runCheck(nil, work, check, time.Minute); !ok {
+			t.Fatalf("check did not see a scrubbed environment: %s", detail)
+		}
+	})
+	t.Run("restricted", func(t *testing.T) {
+		requireEnforcingSandboxHost(t)
+		probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+		runner, err := newCheckRunner(runConfig{sandbox: "restricted", sandboxNet: "off"}, probe, work)
+		if err != nil {
+			t.Fatalf("newCheckRunner: %v", err)
+		}
+		t.Cleanup(runner.Close)
+		if ok, detail := runCheck(runner, work, check, time.Minute); !ok {
+			t.Fatalf("check did not see a scrubbed environment: %s", detail)
+		}
+	})
 }
 
 // TestCheckRunsUnderProbeSandbox: a check executes agent-authored code, so it

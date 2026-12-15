@@ -161,7 +161,6 @@ var (
 	GoGC           = Var{Name: "GOGC", Summary: "The Go collector's target for evener's own processes. Unset or empty tunes it to 200; an exported value is honored as it stands and parsed by the Go runtime (off disables collection).", Visibility: Inherited}
 	GoModCache     = Var{Name: "GOMODCACHE", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	GoPath         = Var{Name: "GOPATH", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
-	GoTmpDir       = Var{Name: "GOTMPDIR", Summary: "Confined tool-fluency checks use the sandbox session scratch; unsandboxed checks inherit the operator's value.", Visibility: Inherited}
 	Home           = Var{Name: "HOME", Summary: "Home directory fallback for state/config paths and path expansion.", Visibility: Inherited}
 	Lang           = Var{Name: "LANG", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
 	NVMDir         = Var{Name: "NVM_DIR", Summary: "Inherited by core-only command environments.", Visibility: Inherited}
@@ -295,7 +294,6 @@ var allVars = []Var{
 	GoGC,
 	GoModCache,
 	GoPath,
-	GoTmpDir,
 	Home,
 	Lang,
 	NVMDir,
