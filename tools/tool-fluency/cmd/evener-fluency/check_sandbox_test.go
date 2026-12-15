@@ -315,7 +315,7 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 			if ok, detail := runCheck(nil, work, checkSpec{Name: "reference", Run: probe.Reference}, 3*time.Minute); !ok {
 				t.Fatalf("reference solution failed: %s", detail)
 			}
-			runner, err := newCheckRunner(runConfig{sandbox: "workspace-write", sandboxNet: "on"}, probe, work)
+			runner, err := newCheckRunner(runConfig{sandbox: "workspace-write", sandboxExplicit: true, sandboxNet: "off"}, probe, work)
 			if err != nil {
 				t.Fatalf("newCheckRunner: %v", err)
 			}
