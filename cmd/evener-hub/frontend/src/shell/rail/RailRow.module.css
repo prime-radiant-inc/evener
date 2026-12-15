@@ -635,6 +635,9 @@
 
   :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
     padding-block: var(--space-1);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
     padding-right: var(--space-6);
   }
 
@@ -646,7 +649,6 @@
     position: absolute;
     right: 0;
     top: 50%;
-    bottom: auto;
     transform: translateY(-50%);
     margin-left: 0;
     pointer-events: none;
@@ -671,7 +673,7 @@
 /* A coarse pointer's menu trigger grows to the tap floor even at desktop
  * width, so the whole reading target reserves that much trailing room. */
 @media (min-width: 900px) and (any-pointer: coarse) {
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
     padding-right: var(--tap-min);
   }
 }
