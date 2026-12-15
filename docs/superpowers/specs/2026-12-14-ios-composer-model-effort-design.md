@@ -45,7 +45,7 @@ At empty, unfocused rest the capsule remains the current single row.
 
 ### Labels
 
-- **Model:** the cached model catalog's display name for the session's `catalogModelID` when available, else the Board row's `modelName`, else the Thread model's model id/provider. A successful `modelCatalog()` read stores the catalog on `SessionScope` so a model picked from the composer updates the label immediately without waiting for navigation refresh.
+- **Model:** the cached model catalog's display name for the session's `catalogModelID` when available, else the live Thread model's model id/provider, else the Board row's `modelName` while the Thread has no model identity. A successful `modelCatalog()` read stores the catalog on `SessionScope` so a model picked from the composer updates the label immediately without waiting for navigation refresh.
 - **Effort:** the overridden reasoning effort when set, else the resolved default tier when reported, else “Model default”. Hidden when the model does not support reasoning and has no effort value.
 - The cluster uses the session picker's `reasoningEffortName` capitalization and `.supporting` text style with secondary ink and tertiary chevrons.
 
@@ -63,6 +63,6 @@ Design review mockups: https://artifacts.trout-rigel.ts.net/p/ios-composer-model
 
 ## Verification
 
-- UI test: controls are absent at rest, appear when the composer is focused or has a draft, and open their pickers. Changing the model with an unfocused draft keeps the draft, keeps the keyboard dismissed, and remembers the selection. Changing effort updates the selected level. The existing working-turn queue UI test keeps a queued message card reachable above the expanded composer.
+- UI test: controls are absent at rest, appear when the composer is focused or has a draft, and open their pickers. Changing the model with an unfocused draft keeps the draft, keeps the keyboard dismissed, and remembers the selection. Changing effort updates the selected level. The existing working-turn queue UI test keeps a queued message card reachable above the expanded composer, and a queued action remains tappable above a multiline draft while the keyboard and model controls remain visible.
 - EvenerCore test: a successful model catalog read is retained on the session scope for display-name lookup.
 - Simulator screenshots on iPhone Duo cover and Pro in light/dark, plus `make test-kit` / `ios/scripts/test-kit.sh` and build.

@@ -384,25 +384,32 @@ final class DockTests: EvenerUITestCase {
         XCTAssertEqual(count(of: "transcript.row.user", holding: second), 0)
     }
 
-    func testAQueuedMessageStaysReachableWhileTheExpandedComposerFillsTheRoom() {
+    func testAQueuedActionStaysReachableWhileTheExpandedComposerFillsTheRoom() {
         launch("-demo", "approval-testing", "-session", "working")
-        type(message, into: "dock.field")
-        waitFor("dock.steer")
-        tap("dock.send")
-        waitForField(message, gone: true)
-        let queued = waitFor(element("dock.waiting.row", holding: message))
+        let first = "Check the invoice"
+        let second = "Then verify the total"
+        for text in [first, second] {
+            type(text, into: "dock.field")
+            waitFor("dock.steer")
+            tap("dock.send")
+            waitForField(text, gone: true)
+            waitFor(element("dock.waiting.row", holding: text))
+        }
         waitForKeyboard()
 
-        // A multiline draft expands the composer. The room above it must
-        // still show the queued row and its action.
-        let expandedDraft = "One\nTwo\nThree"
+        // A taller phone takes one more line to bring the composer's share
+        // of the dock below the reserved scrolling height; the shorter cover
+        // reaches it with one line less.
+        let lines = app.windows.firstMatch.frame.height > 700 ? 4 : 3
+        let expandedDraft = (1...lines).map { "Line \($0)" }.joined(separator: "\n")
         element("dock.field").typeText(expandedDraft)
         waitForField(expandedDraft)
         let keyboard = waitForKeyboard()
         let model = waitFor("dock.model")
         shot("dock-queued-expanded-composer")
-        let steer = element("dock.waiting.steerNow")
-        XCTAssertTrue(steer.exists, "steer missing; queued \(queued.exists) model \(model.frame) keyboard \(keyboard.frame)")
+
+        let steer = element("dock.waiting.steerAll")
+        XCTAssertTrue(steer.exists, "steer missing; model \(model.frame) keyboard \(keyboard.frame)")
         XCTAssertTrue(keyboardIsVisible(keyboard), "keyboard \(keyboard.frame)")
         XCTAssertTrue(model.exists, "model missing")
         XCTAssertLessThanOrEqual(model.frame.maxY, keyboard.frame.minY, "model \(model.frame) keyboard \(keyboard.frame)")
@@ -410,8 +417,10 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(steer.isHittable, "steer \(steer.frame) keyboard \(keyboard.frame)")
 
         steer.tap()
-        waitUntilGone(queued)
-        waitFor(element("transcript.row.user", holding: message))
+        waitUntilGone(element("dock.waiting.row", holding: first))
+        waitUntilGone(element("dock.waiting.row", holding: second))
+        waitFor(element("transcript.row.user", holding: first))
+        waitFor(element("transcript.row.user", holding: second))
     }
 
     func testSteerAllDeliversQueuedMessagesTogetherWhileStopRemainsAvailable() {

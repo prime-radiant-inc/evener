@@ -14,8 +14,9 @@ struct ComposerModelEffort: View {
 
     var body: some View {
         let stacked = typeSize.isAccessibilitySize
+        let boardName = Self.boardModelName(scope)
         if let model = scope.thread.model {
-            let name = Self.modelName(scope: scope, model: model)
+            let name = model.displayModelName(catalog: scope.knownModelCatalog, boardName: boardName)
             let effort = Self.effort(model)
             let changeable = scope.unavailableModelHost == nil
             let layout =
@@ -49,7 +50,7 @@ struct ComposerModelEffort: View {
                         action: changeable && scope.supports(.effort) ? { open(.effort) } : nil)
                 }
             }
-        } else if let name = Self.boardModelName(scope) {
+        } else if let name = boardName {
             entry(
                 Text(verbatim: name),
                 accessibility: Text(
@@ -96,21 +97,6 @@ struct ComposerModelEffort: View {
             .font(.system(.caption2, design: .default, weight: .semibold))
             .foregroundStyle(Theme.inkTertiary)
             .accessibilityHidden(true)
-    }
-
-    /// The catalog's display name for the current model when this session has
-    /// read one, else the Board row's name, else the thread's model identifier.
-    private static func modelName(scope: SessionScope, model: ThreadModel) -> String? {
-        let id = model.catalogModelID
-        if let entry = scope.knownModelCatalog?.data.first(where: { $0.qualifiedID == id }) {
-            let display = entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !display.isEmpty { return display }
-            if !entry.model.isEmpty { return entry.model }
-        }
-        if let board = boardModelName(scope) { return board }
-        if !model.model.isEmpty { return model.model }
-        if !model.modelProvider.isEmpty { return model.modelProvider }
-        return nil
     }
 
     private static func boardModelName(_ scope: SessionScope) -> String? {
