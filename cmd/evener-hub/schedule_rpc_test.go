@@ -53,6 +53,7 @@ func TestRoutes_ListRunsSetEnabledRunNowDelete(t *testing.T) {
 	}
 
 	f := newScheduleRPCWebFixture(t, prov)
+	f.useChildDaemons(t, prov)
 	client := f.client
 	// One valid hand-authored TOML (with a comment so set_enabled can prove
 	// comment preservation) and one broken TOML to verify Warnings.
@@ -439,6 +440,7 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 	defer cancel()
 
 	f := newScheduleRPCWebFixture(t, nil)
+	f.useChildDaemons(t, f.spawner.provider)
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "No Sub Leak", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionSticky,
 		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "run now without subscribing browser",

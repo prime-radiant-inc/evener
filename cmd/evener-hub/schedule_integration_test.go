@@ -74,6 +74,7 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 
 	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	f, clock := newScheduleIntegrationFixture(t, prov, t0)
+	f.useChildDaemons(t, prov)
 
 	keepRuns := 2
 	created, err := f.service.Create(ctx, schedule.JobInput{
@@ -112,7 +113,7 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	f.spawner.mu.Lock()
 	daemon := f.spawner.daemons[0]
 	f.spawner.mu.Unlock()
-	if got := daemon.startCalls.Load(); got != 1 {
+	if got := daemon.startCallCount(); got != 1 {
 		t.Fatalf("daemon startCalls after fire 1 = %d, want 1 (create must send turn 1 once)", got)
 	}
 	st1, err := f.web.schedules.store.Load()
@@ -242,6 +243,7 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	f, clock := newScheduleIntegrationFixture(t, prov, t0)
+	f.useChildDaemons(t, prov)
 
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "Restart Reconcile", Cron: "0 * * * *", Timezone: "UTC", Session: schedule.SessionSticky,
@@ -457,6 +459,7 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	f, clock := newScheduleIntegrationFixture(t, prov, t0)
+	f.useChildDaemons(t, prov)
 
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "Sticky Timeout Recovery", Cron: "*/5 * * * *", Timezone: "UTC", Session: schedule.SessionSticky,

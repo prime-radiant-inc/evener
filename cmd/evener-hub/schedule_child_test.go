@@ -36,9 +36,10 @@ const (
 const scheduleChildExitGrace = 5 * time.Second
 
 type scheduleChildProcess struct {
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
-	done  chan struct{}
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	done       chan struct{}
+	controlURL string
 
 	stopOnce sync.Once
 }
@@ -104,12 +105,52 @@ func startScheduleChildProcess(t *testing.T, stateDir, workDir string, nonIntera
 	if err := readyR.SetReadDeadline(time.Now().Add(testwait.Budget(t))); err != nil {
 		t.Fatalf("bound child readiness: %v", err)
 	}
-	var entry rendezvous.Entry
-	if err := json.NewDecoder(readyR).Decode(&entry); err != nil {
+	var published scheduleChildPublished
+	if err := json.NewDecoder(readyR).Decode(&published); err != nil {
 		t.Fatalf("schedule child did not publish its entry: %v", err)
 	}
 	_ = readyR.Close()
-	return entry, child
+	child.controlURL = published.ControlURL
+	return published.Entry, child
+}
+
+type scheduleChildPublished struct {
+	Entry      rendezvous.Entry `json:"entry"`
+	ControlURL string           `json:"control_url"`
+}
+
+// control reads one child-side fixture observation. The child owns the real
+// session, so the parent observes it through this test-only endpoint instead
+// of reaching into an in-process daemon.
+func (p *scheduleChildProcess) control(t *testing.T, path string, out any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.controlURL+path, nil)
+	if err != nil {
+		t.Fatalf("child control request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("child control %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("child control %s = %s: %s", path, resp.Status, body)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatalf("child control %s decode: %v", path, err)
+		}
+	}
+}
+
+func (p *scheduleChildProcess) startCalls(t *testing.T) int32 {
+	t.Helper()
+	var calls int32
+	p.control(t, "/start-calls", &calls)
+	return calls
 }
 
 // TestScheduleAdapterChildProcess is the test-binary child entry point. The
@@ -127,14 +168,20 @@ func TestScheduleAdapterChildProcess(t *testing.T) {
 	}
 	prov := &scheduleScriptedProvider{name: providerName, forwardURL: providerURL}
 	daemon := newScheduleTestDaemon(t, stateDir, workDir, os.Getenv(scheduleChildNonInteractiveEnv) == "true", prov)
-	entry := daemon.entry
-	entry.PID = os.Getpid()
-	entry.StartedAt = hubtest.PeerStartTimestamp()
+	daemon.entry.PID = os.Getpid()
+	daemon.entry.StartedAt = hubtest.PeerStartTimestamp()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start-calls", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(daemon.startCalls.Load())
+	})
+	control := httptest.NewServer(mux)
+	t.Cleanup(control.Close)
 	ready := os.NewFile(3, "schedule-child-ready")
 	if ready == nil {
 		t.Fatal("schedule child readiness fd is unavailable")
 	}
-	if err := json.NewEncoder(ready).Encode(entry); err != nil {
+	published := scheduleChildPublished{Entry: daemon.entry, ControlURL: control.URL}
+	if err := json.NewEncoder(ready).Encode(published); err != nil {
 		t.Fatalf("publish schedule child entry: %v", err)
 	}
 	_ = ready.Close()

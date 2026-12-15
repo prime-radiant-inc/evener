@@ -295,6 +295,13 @@ func (d *scheduleTestDaemon) currentSession() *agent.Session {
 	return d.sess
 }
 
+func (d *scheduleTestDaemon) startCallCount() int32 {
+	if d.child != nil {
+		return d.child.startCalls(d.t)
+	}
+	return d.startCalls.Load()
+}
+
 func (d *scheduleTestDaemon) signalWake() {
 	select {
 	case d.wake <- struct{}{}:
@@ -667,6 +674,16 @@ func (f *scheduleRPCWebFixture) addDaemon(t *testing.T, nonInteractive bool, pro
 	return daemon
 }
 
+// useChildDaemons makes this fixture's spawns run in the verified child
+// process so their roster entries name the real session owner.
+func (f *scheduleRPCWebFixture) useChildDaemons(t *testing.T, prov *scheduleScriptedProvider) {
+	t.Helper()
+	if prov == nil {
+		prov = f.spawner.provider
+	}
+	f.spawner.childProviderURL = scheduleChildProviderServer(t, prov).URL
+}
+
 func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-chan struct{}, func()) {
 	entered := make(chan struct{})
 	releaseCh := make(chan struct{})
@@ -895,6 +912,7 @@ func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
 	prov, turnEntered, releaseTurn := newBlockingTurnProvider(1)
 	defer releaseTurn()
 	f := newScheduleRPCWebFixture(t, prov)
+	f.useChildDaemons(t, prov)
 
 	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
 		JobID: "job-busy", Model: "openai/gpt-5.2", CWD: f.workDir, Input: "turn-1", NonInteractive: true,
