@@ -22,8 +22,8 @@
 
 import {
   AnsiTailBuffer,
+  activityNodeID,
   backgroundJobIdOf,
-  findEntityView,
   parseArgs,
   shellCommand,
   shellOutput,
@@ -34,7 +34,12 @@ import {
 } from "@evener/appwire-client";
 import { useEffect, useRef, useState } from "react";
 import { useThreadsStore } from "../../../../stores/threads";
-import { useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
+import {
+  useEntityOwnerRef,
+  useEntityRoutingRef,
+  useEntityViews,
+  useJobStatusDemand,
+} from "../../../../transcriptDisplay/entityViews";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { AnsiLineContent, CodeBlock, OpenButton, ShellCommandBlock } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
@@ -64,37 +69,31 @@ const CLASS = {
   statusLine: requireClass(styles.statusLine, "shellTool.module.css", "statusLine"),
 };
 
-// One job-tail read shared by the row's two surfaces: the strip and the
-// expanded body each own their fetch (a bounded 512-byte read; the hub
-// answers from the journal), re-reading while the job is live, freezing at
-// settlement. The read carries the freshest owner-authoritative projection;
-// the entity-view row stands in when the read fails or predates the rider, and
-// terminal evidence wins either way — an activity refresh can notice
-// settlement before the next tail read does.
+// Workspace routes can name a different ref from the session that owns
+// the activity rows. Only resolve the enclosing route through its context.
+function useShellJob(jobId: string | undefined, sessionRef: string | undefined) {
+  const entities = useEntityViews();
+  const contextOwner = useEntityOwnerRef();
+  const route = useEntityRoutingRef();
+  const ownerRef = sessionRef === route || !sessionRef ? (contextOwner ?? sessionRef) : sessionRef;
+  const view = ownerRef && jobId ? entities?.get(activityNodeID({ kind: "shell", jobId, ownerRef })) : undefined;
+  return { job: view?.kind === "job" ? view.row?.job : undefined, ownerRef, contextOwner };
+}
+
+// Only an expanded body needs output. Terminal evidence wins if the
+// activity list notices settlement before the next tail read does.
 function useJobTailRead(
   jobId: string | undefined,
   ownerRef: string | undefined,
-  now = useNowTick(30_000),
+  tick: number,
 ): LatestJobTail | undefined {
-  const entities = useEntityViews();
-  const contextOwner = useEntityOwnerRef();
+  const { job: entityJob, contextOwner } = useShellJob(jobId, ownerRef);
   const resolvedOwner = ownerRef ?? contextOwner;
-  const entityView =
-    entities && resolvedOwner && jobId !== undefined
-      ? findEntityView(entities, "job", jobId, resolvedOwner)
-      : undefined;
-  const entityJob = entityView?.kind === "job" ? entityView.row?.job : undefined;
   const [read, setRead] = useState<LatestJobTail | undefined>(undefined);
   const readJob = read?.job;
   const job = entityJob?.terminal && !readJob?.terminal ? entityJob : (readJob ?? entityJob);
   const live = job?.terminal !== true;
-  // The strip re-renders on its own clock with a fresh elapsed; a live row
-  // re-reads on the same tick (the caller's when it supplies one), so the tail
-  // stays honest even when no entity projection arrives to retrigger it (a row
-  // outside the paged activity map still updates). A settled row reads nothing
-  // more.
-  const tick = now;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the entity projection and the clock's tick are the live-only refresh triggers; `read` is deliberately absent — the guard consults the latest result to decide whether another read is owed without retriggering itself on every fetch
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh on a live tick or settlement, not every new list or tail object
   useEffect(() => {
     if (jobId === undefined || resolvedOwner === undefined) return;
     // The first read happens whatever the row already knows (a body opened
@@ -111,7 +110,7 @@ function useJobTailRead(
     return () => {
       cancelled = true;
     };
-  }, [jobId, resolvedOwner, live, live ? tick : undefined, live ? entityJob : undefined]);
+  }, [jobId, resolvedOwner, live, live ? tick : undefined]);
   // The caller sees one resolved projection: the read's own rider when it
   // carried one, else the entity row standing in whole.
   if (read === undefined && job === undefined) return undefined;
@@ -135,8 +134,8 @@ function BackgroundedShellBody({
   rawCommand: string;
 }) {
   const jobId = backgroundJobIdOf(item);
-  const read = useJobTailRead(jobId, sessionRef);
   const now = useNowTick(30_000);
+  const read = useJobTailRead(jobId, sessionRef, now);
   if (jobId === undefined) return null;
   const tail = read?.tail.length ? read.tail : undefined;
   // The body owns the strip while expanded: one read states both the tail
@@ -165,12 +164,7 @@ function BackgroundedShellBody({
   );
 }
 
-// The backgrounded row's standalone status line: live, the strip the job
-// read supplies; settled, the outcome the read states. Foreground rows keep
-// the row's existing surfaces (the inline exit mark, the body's own footer).
-// The dispatcher holds no hooks of its own: a foreground row mounts no reader
-// and no clock at all, and a backgrounded row's strip and refresh share one
-// 30s tick.
+// The collapsed strip reads status from the transcript's session jobs list.
 function ShellStatusLine({ item, sessionRef, expanded }: ToolStatusLineProps) {
   const jobId = backgroundJobIdOf(item);
   // An expanded row states its strip from the body's own read, so one reader
@@ -180,11 +174,10 @@ function ShellStatusLine({ item, sessionRef, expanded }: ToolStatusLineProps) {
 }
 
 function BackgroundStatusLine({ jobId, sessionRef }: { jobId: string; sessionRef?: string }) {
-  const now = useNowTick(30_000);
-  const read = useJobTailRead(jobId, sessionRef, now);
-  const meta = read?.job;
+  const { job: meta, ownerRef, contextOwner } = useShellJob(jobId, sessionRef);
+  useJobStatusDemand(jobId, ownerRef !== contextOwner || meta?.terminal ? undefined : meta ? "live" : "missing");
   if (meta === undefined) return null;
-  const strip = jobStatusStrip(meta, now);
+  const strip = jobStatusStrip(meta, Date.now());
   if (strip === undefined) return null;
   return (
     <span className={CLASS.statusLine} data-shell-status>

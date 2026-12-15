@@ -47,6 +47,8 @@ const EntityOwnerRefContext = createContext<string | undefined>(undefined);
 const EntityRoutingRefContext = createContext<string | undefined>(undefined);
 
 const EntityDelegateDemandContext = createContext<(() => void) | undefined>(undefined);
+export type ObserveJobStatus = (id: string, state: "missing" | "live") => undefined | (() => void);
+const JobStatusContext = createContext<ObserveJobStatus | undefined>(undefined);
 const EntityViewsContext = createContext<ReadonlyMap<string, EntityView> | undefined>(undefined);
 
 /** Supplies the entity views EntityRef resolves ids from. The value is the map
@@ -57,19 +59,23 @@ export function EntityViewsProvider({
   ownerRef,
   routingRef,
   requestMoreDelegates,
+  observeJobStatus,
   children,
 }: {
   entities?: ReadonlyMap<string, EntityView>;
   ownerRef?: string;
   routingRef?: string;
   requestMoreDelegates?: () => void;
+  observeJobStatus?: ObserveJobStatus;
   children: ReactNode;
 }): ReactNode {
   return (
     <EntityOwnerRefContext.Provider value={ownerRef}>
       <EntityRoutingRefContext.Provider value={routingRef}>
         <EntityDelegateDemandContext.Provider value={requestMoreDelegates}>
-          <EntityViewsContext.Provider value={entities}>{children}</EntityViewsContext.Provider>
+          <JobStatusContext.Provider value={observeJobStatus}>
+            <EntityViewsContext.Provider value={entities}>{children}</EntityViewsContext.Provider>
+          </JobStatusContext.Provider>
         </EntityDelegateDemandContext.Provider>
       </EntityRoutingRefContext.Provider>
     </EntityOwnerRefContext.Provider>
@@ -88,6 +94,13 @@ export function useEntityOwnerRef(): string | undefined {
 
 export function useEntityRoutingRef(): string | undefined {
   return useContext(EntityRoutingRefContext);
+}
+
+export function useJobStatusDemand(id: string, state: "missing" | "live" | undefined): void {
+  const observe = useContext(JobStatusContext);
+  useEffect(() => {
+    if (state) return observe?.(id, state);
+  }, [id, state, observe]);
 }
 
 /** Requests the next page of delegate activity when a mounted transcript

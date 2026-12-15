@@ -1,8 +1,10 @@
 import type { SessionActivitySnapshot, ThreadModel } from "@evener/appwire-client";
-import { type EntityView, watchFoldKey } from "@evener/appwire-client";
-import { useMemo } from "react";
+import { jobOwnerSessionId, watchFoldKey } from "@evener/appwire-client";
+import { useCallback, useMemo, useState } from "react";
+import { usePaneDocument } from "../../../shell/paneDocument";
+import { useVisibleInterval } from "../../../shell/useVisibleInterval";
 import { useSessionActivity } from "../../../stores/sessionActivity";
-import { sessionEntityViews } from "../../../transcriptDisplay/entityViews";
+import { type ObserveJobStatus, sessionEntityViews } from "../../../transcriptDisplay/entityViews";
 
 function combineActivitySnapshots(
   jobsSnapshot: SessionActivitySnapshot | null,
@@ -26,10 +28,27 @@ function combineActivitySnapshots(
   };
 }
 
-export function useEntityView(
-  sessionRef: string,
-  model: ThreadModel,
-): { entities: Map<string, EntityView>; ownerRef: string; requestMoreDelegates: (() => void) | undefined } {
+// Each completed page gives mounted rows one new chance to ask for the next.
+// The store combines same-turn demand before it starts the cursor read.
+function useNextPage(
+  snapshot: SessionActivitySnapshot | null,
+  resource: "delegates" | "jobs",
+  loadMore: ReturnType<typeof useSessionActivity>["loadMore"],
+) {
+  const page = snapshot?.[resource];
+  const rows = page?.hasMore && !page.loading && !page.error && !page.permanent ? page.rows : undefined;
+  return useMemo(
+    () =>
+      rows
+        ? () => {
+            void loadMore(resource);
+          }
+        : undefined,
+    [rows, resource, loadMore],
+  );
+}
+
+export function useEntityView(sessionRef: string, model: ThreadModel) {
   const jobsActivity = useSessionActivity(sessionRef, "session", "jobs");
   const delegatesActivity = useSessionActivity(sessionRef, "subtree", "delegates");
   const watchKey = watchFoldKey(model.turns);
@@ -51,25 +70,23 @@ export function useEntityView(
     [ownerRef, snapshot, model.delegates, watchKey],
   );
 
-  const delegates = snapshot?.delegates;
-  const canLoadMore = Boolean(delegates?.hasMore && !delegates.loading && !delegates.error && !delegates.permanent);
-  const delegatesRows = delegates?.rows;
-  const loadMoreDelegates = delegatesActivity.loadMore;
-
-  // Rotate the demand callback once per completed page (delegatesRows) so any
-  // mounted consumer still missing a delegate advances one cursor step even
-  // when React batches loading transitions, while staying undefined on error.
-  const requestMoreDelegates = useMemo(
-    () =>
-      canLoadMore && delegatesRows
-        ? () => {
-            void Promise.resolve()
-              .then(() => loadMoreDelegates("delegates"))
-              .catch(() => {});
-          }
-        : undefined,
-    [canLoadMore, delegatesRows, loadMoreDelegates],
+  const requestMoreDelegates = useNextPage(snapshot, "delegates", delegatesActivity.loadMore);
+  const requestMoreJobs = useNextPage(snapshot, "jobs", jobsActivity.loadMore);
+  const [liveStrips, setLiveStrips] = useState(0);
+  const sessionId = snapshot?.context?.sessionId;
+  const observeJobStatus = useCallback<ObserveJobStatus>(
+    (id, state) => {
+      if (state === "missing") {
+        if (sessionId && jobOwnerSessionId(id) === sessionId) requestMoreJobs?.();
+        return;
+      }
+      setLiveStrips((n) => n + 1);
+      return () => setLiveStrips((n) => n - 1);
+    },
+    [sessionId, requestMoreJobs],
   );
-
-  return { entities, ownerRef, requestMoreDelegates };
+  // Start and finish invalidate the list. Output alone changes quiet time
+  // without an invalidation, so only mounted live strips need a sample.
+  useVisibleInterval(() => jobsActivity.refresh("jobs"), 30_000, liveStrips > 0, usePaneDocument());
+  return { entities, ownerRef, requestMoreDelegates, observeJobStatus };
 }

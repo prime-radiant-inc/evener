@@ -1007,6 +1007,14 @@ so a running job can append after an empty read.
 
 ### Browser output reading
 
+Collapsed [background shell rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx)
+read status from `evener/thread/jobs/list` for the viewed session. The transcript
+and Jobs panel share the list. A mounted receipt for that session can request
+the next page until the row appears. Start and finish events invalidate the
+list. Output alone can change quiet time, so the visible transcript refreshes
+the list every 30 seconds while a mounted strip shows a running job. An expanded
+row reads `evener/jobs/output` for its tail and uses the same reply for status.
+
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
 512 KiB of live output, with at most 1 MiB in their union. This is a retained
