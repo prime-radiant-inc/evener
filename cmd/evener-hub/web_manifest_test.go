@@ -50,11 +50,26 @@ func TestWeb_Manifest_CarriesAuthTokenInStartURL(t *testing.T) {
 	if cookieRec.Code != http.StatusUnauthorized {
 		t.Fatalf("cookie-only manifest fetch: status %d, want 401", cookieRec.Code)
 	}
+	if strings.Contains(cookieRec.Body.String(), token) {
+		t.Fatal("cookie-only manifest response contains the credential")
+	}
 	cookieReq.Header.Set("Authorization", "Bearer "+token)
 	cookieRec = httptest.NewRecorder()
 	web.Handler().ServeHTTP(cookieRec, cookieReq)
 	if cookieRec.Code != http.StatusOK {
 		t.Fatalf("cookie plus bearer manifest fetch: status %d, want 200", cookieRec.Code)
+	}
+
+	// The SPA's manifest link carries the origin-scoped token as a query
+	// credential (frontend/src/main.tsx), so the same real handler serves it.
+	queryReq := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest?token="+token, nil)
+	queryRec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(queryRec, queryReq)
+	if queryRec.Code != http.StatusOK {
+		t.Fatalf("query-token manifest fetch: status %d, want 200", queryRec.Code)
+	}
+	if !strings.Contains(queryRec.Body.String(), token) {
+		t.Fatal("query-token manifest response is missing the start_url credential")
 	}
 
 	// Authorized fetch returns the manifest with the token baked into start_url.
