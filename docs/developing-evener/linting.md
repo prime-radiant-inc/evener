@@ -221,6 +221,29 @@ hatch when a caller needs a particular cache. Reclaim only the current
 worktree's cache with `make lint-cache-clean`; this does not clean the user's
 global golangci-lint cache or sibling worktrees.
 
+## The shared Go build cache and concurrent cleaning
+
+The Go-backed lint lanes (`lint-evenerfuzz`, `lint-eval`, and
+`lint-golangci`) compile and load packages through Go's build cache. Every
+lane on a machine shares the ambient `GOCACHE`, and one lane's
+`go clean -cache` removes cache subdirectories out from under a concurrent
+lane's loader. That surfaces as a wall of spurious `could not import ... (open
+...-d: no such file or directory)` errors in a lint run whose sources are
+fine. Go's own cache trim is safe under concurrency (it only removes entries
+unused for days), so the wipe is always an explicit clean.
+
+Those three lint lanes run with `GOCACHE` set to a sibling of the configured
+`GOCACHE` (printed by `scripts/lib/lint-gocache.sh`), on the same volume so
+the big-volume cache setup still applies, but outside the directory
+`go clean -cache` empties. The sibling cache is shared across worktrees and
+reused like the ambient cache. `LINT_GOCACHE=/path make lint-evenerfuzz`
+overrides it for a caller that needs a particular cache.
+
+Never run `go clean -cache` while sibling lanes are building or testing: tests
+and fuzz runs still use the ambient cache, and the clean evicts entries they
+are reading. Any ambient-cache user already in flight when another lane cleans
+it fails with cache-miss errors and needs a rerun.
+
 ## Targets
 
 <!-- BEGIN GENERATED: make targets. Edit make/linting.mk, then run `make generate`. -->
