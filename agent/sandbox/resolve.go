@@ -539,9 +539,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		backend = chosen
 	}
 
-masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
-	masked = withEvenerHubStateMask(masked, host)
-	masked = withEvenerStateMask(masked, host)
+	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked = withEvenerStateMask(masked, host.EvenerHubStateRoot)
+	masked = withEvenerStateMask(masked, host.EvenerStateRoot)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 
@@ -1190,31 +1190,6 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 	return out
 }
 
-// withEvenerHubStateMask adds the hub-owned credential and runtime paths
-// under the hub state root the hub passed to this spawned session. The root
-// is independent of the XDG state root the session's own resolution would
-// name, so the hub names it explicitly. Managed worktrees live under the
-// root's projects/ directory and stay subject to the session's normal
-// grants; only these credential paths are masked.
-func withEvenerHubStateMask(masked []string, host HostFacts) []string {
-	raw := host.EvenerHubStateRoot
-	if strings.TrimSpace(raw) == "" {
-		return masked
-	}
-	root := filepath.Clean(raw)
-	if !filepath.IsAbs(root) {
-		return masked
-	}
-	out := slices.Clone(masked)
-	for _, name := range []string{"auth-token", "auth", "run"} {
-		p := filepath.Join(root, name)
-		if !slices.Contains(out, p) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // withEvenerConfigMask returns the masked set with Evener's own config root in
 // it, plus the masks that stand for that root: ~/.config/evener while the
 // denylist holds it, and the host's configured root (HostFacts.EvenerConfigRoot)
@@ -1261,16 +1236,20 @@ func evenerStateCredentialPaths(stateRoot string) []string {
 	}
 }
 
-// withEvenerStateMask returns the masked set with the credential-bearing paths
-// under Evener's own state root in it. Unlike the config root, the state root
-// has no default denylist entry to follow, so they are masked whenever the root
-// resolves. The rest of the state root stays readable and writable, since
-// managed delegate worktrees live under it.
-func withEvenerStateMask(masked []string, host HostFacts) []string {
-	if !filepath.IsAbs(host.EvenerStateRoot) {
+// withEvenerStateMask adds the credential-bearing paths under an Evener state
+// root: the hub auth token, provider OAuth records and run/ tokens. The
+// daemon's own root and the hub-selected root are named independently, so both
+// are masked. Managed worktrees live under the root's projects/ directory and
+// stay subject to the session's normal grants; only these credential paths are
+// masked. An empty or relative root contributes nothing.
+func withEvenerStateMask(masked []string, raw string) []string {
+	if strings.TrimSpace(raw) == "" {
 		return masked
 	}
-	root := filepath.Clean(host.EvenerStateRoot)
+	root := filepath.Clean(raw)
+	if !filepath.IsAbs(root) {
+		return masked
+	}
 	out := slices.Clone(masked)
 	for _, p := range evenerStateCredentialPaths(root) {
 		if !slices.Contains(out, p) {

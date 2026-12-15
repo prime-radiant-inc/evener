@@ -165,7 +165,7 @@ type HostFacts struct {
 	// hub configuration and credentials are kept.
 	EvenerConfigRoot string
 
-// EvenerHubStateRoot is the hub's resolved state root, passed to a
+	// EvenerHubStateRoot is the hub's resolved state root, passed to a
 	// hub-spawned session as EVENER_HUB_STATE_ROOT. It is independent of the
 	// session's own state-root resolution and holds the hub capability token,
 	// so Resolve masks it wherever it lives.
@@ -485,7 +485,7 @@ func probeHost(system probeSystem) HostFacts {
 	facts.GitGlobalConfigPaths = probeGitGlobalConfigPaths(system)
 	facts.GitSystemConfigPaths = probeGitSystemConfigPaths(system)
 	facts.GitCeilingDirs = parseGitCeilingDirs(system.getenv("GIT_CEILING_DIRECTORIES"))
-facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
+	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
 	facts.EvenerHubStateRoot = system.getenv(envvars.EVENERHubStateRoot.Name)
 	facts.EvenerStateRoot = probeEvenerStateRoot(system)
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
