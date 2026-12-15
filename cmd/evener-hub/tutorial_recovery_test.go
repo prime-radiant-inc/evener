@@ -194,7 +194,8 @@ func TestTutorialHubTokenRotationRunbook(t *testing.T) {
 	oldCookies := bootstrap(first.addr, oldToken)
 	check(first.addr, "", nil, http.StatusUnauthorized)
 	check(first.addr, oldToken, nil, http.StatusOK)
-	check(first.addr, "", oldCookies, http.StatusOK)
+	check(first.addr, "", oldCookies, http.StatusUnauthorized)
+	check(first.addr, oldToken, oldCookies, http.StatusOK)
 	// Deliberately replace only the disposable file while the guard is still running.
 	if err := os.Remove(filepath.Join(root, hubedge.TokenFileName)); err != nil {
 		t.Fatal(err)
@@ -214,7 +215,7 @@ func TestTutorialHubTokenRotationRunbook(t *testing.T) {
 		t.Fatalf("token permissions = %o", info.Mode().Perm())
 	}
 	check(first.addr, oldToken, nil, http.StatusOK)
-	check(first.addr, "", oldCookies, http.StatusOK)
+	check(first.addr, "", oldCookies, http.StatusUnauthorized)
 	check(first.addr, replacement, nil, http.StatusUnauthorized)
 	list(oldClient)
 	stop()
@@ -248,11 +249,12 @@ closed:
 	check(second.addr, "", oldCookies, http.StatusUnauthorized)
 	check(second.addr, replacement, nil, http.StatusUnauthorized)
 	check(second.addr, startupToken, nil, http.StatusOK)
-	check(second.addr, "", bootstrap(second.addr, startupToken), http.StatusOK)
+	check(second.addr, "", bootstrap(second.addr, startupToken), http.StatusUnauthorized)
+	check(second.addr, startupToken, bootstrap(second.addr, startupToken), http.StatusOK)
 	second.token = startupToken
 	list(second.dialRPC(ctx, t))
 	if _, err := os.Stat(filepath.Join(home, "state", "evener", hubedge.TokenFileName)); !os.IsNotExist(err) {
 		t.Fatal("token was not confined to configured hub_state_root")
 	}
-	t.Log("file-only replacement retained old access; restart closed socket; old bearer/cookie=401, replacement bearer/cookie=200, trusted thread/list succeeded")
+	t.Log("file-only replacement retained old access; restart closed socket; old bearer/cookie=401, cookie alone=401, cookie+bearer=200, trusted thread/list succeeded")
 }

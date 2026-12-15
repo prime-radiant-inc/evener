@@ -18,7 +18,7 @@ func FuzzHubEdgeBehaviorProgram(f *testing.F) {
 		checkAuthGuard_RejectsLegacyRawTokenCookie,
 		checkAuthGuard_RejectsQueryFormOnAuthEndpoint,
 		checkAuthGuard_RejectsMissingToken,
-		checkAuthGuard_AcceptsCookie,
+		checkAuthGuard_RejectsCookieAlone,
 		checkAuthGuard_AcceptsBearer,
 		checkAuthGuard_RejectsWrongToken,
 		checkAuthGuard_EmptyTokenBypassesAuth,
@@ -39,10 +39,10 @@ func FuzzHubEdgeBehaviorProgram(f *testing.F) {
 		checkAuthGuard_RejectsWrongQueryToken,
 		checkAuthGuard_IgnoresQueryTokenOnPOST,
 		checkAuthGuard_401IsNoStore,
-		checkAuthGuard_RefreshesCookieOnAuthenticatedRequest,
+		checkAuthGuard_RefreshesDerivedCookieOnAuthenticatedRequest,
 		checkAuthGuard_NoCookieRefreshForBearer,
 		checkAuthGuard_ReturnsPlainForAPI,
-		checkAuthGuard_ReloadSurvivesAnotherSameHostHub,
+		checkAuthGuard_SameHostHubsKeepDistinctDerivedCookies,
 		checkCookieName_DistinctPerToken,
 	}
 	for i := range checks {

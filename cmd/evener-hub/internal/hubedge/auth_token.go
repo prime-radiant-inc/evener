@@ -1,6 +1,6 @@
-// Package hubedge implements capability-URL / cookie authentication for the
+// Package hubedge implements capability-URL / bearer authentication for the
 // hub web edge: token load/create, the AuthGuard + HandleAuth middleware,
-// bearer/cookie extraction, and constant-time comparison. It is the
+// bearer extraction, and constant-time comparison. It is the
 // authentication half of the hub's HTTP security edge (sibling of httpsec).
 package hubedge
 
@@ -79,8 +79,9 @@ func cookieCredential(token string) string {
 }
 
 // CookieCredentialValid reports whether presented is the derived session
-// credential for token. It is the single check for cookie authentication;
-// callers must not compare a presented cookie against the raw token.
+// credential for token. It is the single check for the human-presence
+// signal; callers must not treat it as authentication or compare a
+// presented cookie against the raw token.
 func CookieCredentialValid(presented, token string) bool {
 	return tokensEqual(presented, cookieCredential(token))
 }
@@ -120,18 +121,15 @@ func loadOrCreateAuthToken(hubStateRoot string, random io.Reader) (string, error
 	return tok, nil
 }
 
-// tokenFromRequest extracts a valid capability credential from the hub's
-// own cookie (cookieName) or an Authorization: Bearer header. The cookie
-// value is a derived credential, never the raw token, and a stale cookie
-// must not mask a valid bearer token. Empty string means "not presented."
+// tokenFromRequest extracts a valid bearer credential from the
+// Authorization header. The derived cookie is a human-presence signal only,
+// never an authentication input; CookieCredentialValid is the check for that
+// signal. Empty string means "not presented."
 func tokenFromRequest(r *http.Request, expected string) string {
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		if presented := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")); tokensEqual(presented, expected) {
 			return expected
 		}
-	}
-	if c, err := r.Cookie(cookieName(expected)); err == nil && CookieCredentialValid(c.Value, expected) {
-		return expected
 	}
 	return ""
 }
@@ -238,8 +236,8 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 				return
 			}
 			if tokensEqual(tokenFromRequest(r, token), token) {
-				// Slide the non-JS cookie's expiry forward on every
-				// cookie-authed request. Bearer clients get no cookie.
+				// Slide the derived cookie's expiry forward when a bearer-authenticated
+				// request also presents it. Bearer-only clients get no cookie.
 				if c, err := r.Cookie(cookieName(token)); err == nil && CookieCredentialValid(c.Value, token) {
 					setAuthCookie(w, token)
 				}
