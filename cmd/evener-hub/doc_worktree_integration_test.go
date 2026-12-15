@@ -38,7 +38,6 @@ import (
 
 type worktreeDocumentFixture struct {
 	child             *scheduleChildProcess
-	stateDir          string
 	daemonClient      *appwire.Client
 	remoteDocumentURL string
 	hubClient         *appwire.Client
@@ -327,7 +326,6 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 
 	fixture := &worktreeDocumentFixture{
 		child:             child,
-		stateDir:          stateDir,
 		daemonClient:      daemonClient,
 		remoteDocumentURL: controllerHTTP.URL + "/doc/file",
 		hubClient:         hubClient,
