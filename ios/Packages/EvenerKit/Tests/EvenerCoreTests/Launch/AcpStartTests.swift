@@ -124,6 +124,38 @@ struct AcpStartTests {
         await hub.shutDown()
     }
 
+    @Test func anInstalledHarnessHoldsStartForARetainedSelectionUntilItIsRemoved() async throws {
+        let hub = try LaunchHub(auto: ["model/list": "{}"])
+        await hub.connect()
+        let store = try await acpStore(hub)
+        await store.setCwd("/project", refresh: false)
+        // A retained skill stays visible and removable; it holds Start on an
+        // installed harness, which accepts only text.
+        store.toggleSelection(.skill("probe"))
+        #expect(store.selections == [.skill("probe")])
+        #expect(store.selectionsUnsupported)
+        #expect(store.startBlockReason == .waiting)
+        #expect(await store.start() == .blocked)
+        try await hub.settle()
+        #expect(hub.sentCount("thread/start") == 0)
+
+        store.setPrompt("hello")
+        #expect(store.selections == [.skill("probe")])
+        #expect(await store.start() == .blocked)
+        try await hub.settle()
+        #expect(hub.sentCount("thread/start") == 0)
+
+        store.toggleSelection(.skill("probe"))
+        #expect(store.selections.isEmpty)
+        #expect(!store.selectionsUnsupported)
+        let starting = Task { await store.start() }
+        let start = await hub.request("thread/start")
+        #expect(try startParams(start).input == [InputItem(type: "text", text: "hello")])
+        hub.reply(start, startedThread())
+        #expect(createdRef(await starting.value) != nil)
+        await hub.shutDown()
+    }
+
     @Test func aDraftRememberingNativeChoicesStillStartsCleanOnAnInstalledHarness() async throws {
         // A draft saved by a build that let a foreign harness carry model,
         // manager and access choices: reopening it must not send them.

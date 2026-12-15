@@ -156,6 +156,13 @@ public final class LaunchStore {
         (!acceptsFiles && stagedAttachments.contains { $0.kind == .file })
             || (knownForeignHarness && !stagedAttachments.isEmpty)
     }
+    /// Whether a retained skill or command selection cannot ride a start as
+    /// the form stands: an installed harness takes text only, so the
+    /// selection stays visible and removable while Start waits (the rule
+    /// keys on the harness identity, as the attachment rule does).
+    public var selectionsUnsupported: Bool {
+        knownForeignHarness && !selections.isEmpty
+    }
     /// A confinement the draft remembers that the chosen installed harness
     /// cannot honor: a real sandbox choice, not the no-sandbox "off". The
     /// hub refuses any launch override on a foreign harness, so dropping it
@@ -431,7 +438,7 @@ public final class LaunchStore {
         startBlock(StartGateInput(
             ready: isReady,
             busy: !storageLoaded || submitting || loadingModels || movingHost || awaitingModelList
-                || attachmentsUnsupported || preparingAttachments > 0,
+                || attachmentsUnsupported || selectionsUnsupported || preparingAttachments > 0,
             cwd: cwd,
             hasFirstMessage: hasFirstMessage,
             reach: hostReach,
@@ -1168,7 +1175,8 @@ public final class LaunchStore {
     public func start() async -> LaunchOutcome {
         let generation = connection
         guard isReady, !retired, !submitting, !startMayRepeat, !movingHost, !refreshingModels,
-              !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !attachmentsUnsupported, preparingAttachments == 0,
+              !trimmed(cwd).isEmpty, hasFirstMessage, storageLoaded, !attachmentsUnsupported,
+              !selectionsUnsupported, preparingAttachments == 0,
               heldHarnessConfinement == nil, model == nil || knownForeignHarness || loadedContext == currentPlace
         else { return .blocked }
         // The hub refuses a foreign harness start that carries any native
