@@ -734,27 +734,34 @@ test("closing the tab while its opener is scrolled away keeps the live app", asy
   }
 });
 
-test("collapsing and reopening the row puts the preview back in its slot", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-  );
+test("collapsing and reopening the row keeps the running app in its slot", async () => {
+  const fetch = interactiveFetch();
   const view = render(localTree());
-  const before = await waitFor(() => {
-    const preview = view.container.querySelector("iframe");
-    if (!preview) throw new Error("Waiting for the viewer");
-    return preview;
-  });
+  const before = await inlineFrame(view);
+  const originalWindow = before.contentWindow!;
   fireEvent.click(screen.getByRole("button", { expanded: true }));
   fireEvent.click(screen.getByRole("button", { expanded: false }));
-  const frame = await waitFor(() => {
-    const preview = view.container.querySelector("iframe");
-    if (!preview) throw new Error("Waiting for the viewer");
-    return preview;
-  });
-  // Reopening re-registers the same slot; missing it leaves the frame parked.
-  expect(frame).toBe(before);
+  await waitFor(() => expect(screen.getByTestId("port").contains(before)).toBe(true));
+  // Reparenting the frame drops its browsing context; jsdom throws reading the dead window.
+  expect(before.contentWindow === originalWindow).toBe(true);
+  expect(view.container.querySelector("iframe")).toBe(before);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+test("reopening the row retries a failed inline read in place", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(localTree());
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  await act(async () => {});
+  fireEvent.click(screen.getByRole("button", { expanded: true }));
+  fireEvent.click(screen.getByRole("button", { expanded: false }));
+  const frame = await inlineFrame(view);
   expect(screen.getByTestId("port").contains(frame)).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 test("a confirmed delete closes an open snapshot after its origin pane is gone", async () => {

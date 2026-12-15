@@ -47,8 +47,12 @@ function SnapshotSlot({ field, params: { owner, displayID, session: threadRef },
   useLayoutEffect(() => {
     const node = slot.current;
     if (!register || !node) return;
-    return register({ key: url, source, owner, [field]: node });
-  }, [register, url, source, owner, field]);
+    return register({ key: url, owner, [field]: node });
+  }, [register, url, owner, field]);
+  // Merge a retried source without re-registering, so reopening a row never parks the live frame.
+  useLayoutEffect(() => {
+    if (register) register({ key: url, source });
+  }, [register, url, source]);
   // Merge visibility without re-registering, so a tab switch never parks the frame.
   useLayoutEffect(() => {
     if (field === "tab") register?.({ key: url, visible });
