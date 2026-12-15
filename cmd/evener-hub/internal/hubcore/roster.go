@@ -1025,8 +1025,15 @@ func classifyMissedProbe(prev LiveEntry, had bool, e rendezvous.Entry, identity 
 	if had {
 		// Prefer the roster's own richer last-seen snapshot (ask/
 		// subagent state) when available; a crash always overrides
-		// whatever status the daemon last reported before dying.
+		// whatever status the daemon last reported before dying. The
+		// rendezvous record on disk is the latest identity, though: a
+		// daemon may have rewritten it (a thread clear changes its
+		// session and workspace ref) since the last probe, and the
+		// replacement's supersede check must compare against what is
+		// on disk to reclaim the file.
 		crashed = prev
+		crashed.Entry = e
+		crashed.SessionID = sessionID
 	}
 	crashed.Status = "errored"
 	crashed.Crashed = true

@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
@@ -120,14 +121,20 @@ func (a *activityRelayAdapter) Complete(ctx context.Context, req llm.Request) (l
 
 func awaitActivityRelaySignal(ctx context.Context, t *testing.T, signal <-chan struct{}, name string) {
 	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
 	select {
 	case <-signal:
 	case <-ctx.Done():
 		t.Fatalf("%s: %v", name, ctx.Err())
+	case <-timer.C:
+		t.Fatalf("%s: timed out", name)
 	}
 }
 func awaitActivityRelayNotice(ctx context.Context, t *testing.T, client *appwire.Client, target, owner string, resource appwire.SessionActivityResource) appwire.SessionActivityChangedParams {
 	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
 	for {
 		select {
 		case note, ok := <-client.Notifications():
@@ -146,6 +153,8 @@ func awaitActivityRelayNotice(ctx context.Context, t *testing.T, client *appwire
 			}
 		case <-ctx.Done():
 			t.Fatalf("no %s notice target=%s owner=%s: %v", resource, target, owner, ctx.Err())
+		case <-timer.C:
+			t.Fatalf("no %s notice target=%s owner=%s: timed out", resource, target, owner)
 		}
 	}
 }
@@ -169,7 +178,7 @@ type activityRelayFixture struct {
 
 func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture)) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	adapter := &activityRelayAdapter{steps: map[string]int{}, rootReady: make(chan struct{}), childReady: make(chan struct{}), grandReady: make(chan struct{}), childSend: make(chan struct{}), grandSend: make(chan struct{}), clearRootWatch: make(chan struct{}), rootCleared: make(chan struct{})}
 	llmClient := llm.NewClient()
@@ -249,9 +258,11 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	stop := func() {
 		stopOnce.Do(func() {
 			cancel()
+			timer := time.NewTimer(testwait.Budget(t))
+			defer timer.Stop()
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-timer.C:
 				t.Error("scripted root did not stop")
 			}
 			sess.Close()
@@ -623,14 +634,15 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 func awaitActivityRelayCondition(ctx context.Context, t *testing.T, condition func() bool, name string) {
 	t.Helper()
 	// Subscriber cleanup has no public acknowledgement after a socket closes.
-	// Poll that server condition, with the test context as the tripwire.
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !condition() {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			t.Fatalf("%s: %v", name, ctx.Err())
+	// Poll that server condition, with the test context and shared wait budget
+	// as tripwires.
+	testwait.UntilSeen(t, name, func() (bool, string) {
+		if condition() {
+			return true, ""
 		}
-	}
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return false, ""
+	})
 }
