@@ -191,8 +191,8 @@ func newTwoHubProvisionFixture(t *testing.T) *twoHubProvisionFixture {
 		RemoteHostOpsStore:         opsStore,
 		HubBootID:                  "two-hub-controller-boot",
 	}
-	controllerSrv, _ := newHubRPCTestServerWithWeb(t, testWebConfig(t, controllerCfg))
-	fx.controller = dialHubRPCInitialized(t, controllerSrv)
+	controllerSrv, _ := newHumanRPCServer(t, testWebConfig(t, controllerCfg))
+	fx.controller = dialHubRPCAdmittedHuman(t, controllerSrv)
 
 	// The controller's marketplace is a real local bare git repository holding
 	// one plugin, registered and installed through the controller's own RPCs.

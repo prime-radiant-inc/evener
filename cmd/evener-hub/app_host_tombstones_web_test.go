@@ -28,9 +28,9 @@ func TestHostTombstoneTreeMergeAndManifest(t *testing.T) {
 	cfg, _, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
 	cfg.RemoteHostClientIfAttached = nil
 	cfg.RemoteThreadCache = &hubcore.RemoteThreadCache{}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, nil); err != nil {
 		t.Fatalf("evener/host/add: %v", err)
 	}
@@ -192,9 +192,9 @@ func TestHostTombstoneMergeDoesNotShadowLiveRows(t *testing.T) {
 	cfg, _, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
 	cfg.RemoteHostClientIfAttached = nil
 	cfg.RemoteThreadCache = &hubcore.RemoteThreadCache{}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, nil); err != nil {
 		t.Fatalf("evener/host/add: %v", err)
 	}

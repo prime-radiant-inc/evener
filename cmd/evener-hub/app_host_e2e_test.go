@@ -297,14 +297,10 @@ func TestHostAddCommittedRowDecodesTheUnion(t *testing.T) {
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
 		&dialRecordingRunner{})
-	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	hub, _ := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPC(t, hub)
-	defer client.Close()
+	client := dialHubRPCAdmittedHuman(t, hub)
 	ctx := context.Background()
-	if _, err := client.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatalf("Initialize: %v", err)
-	}
 
 	row, err := hostAddCommittedRow(ctx, client, appwire.HostAddParams{
 		Entry: appwire.HostEntry{Name: "decode-check", Address: "decode.example"},

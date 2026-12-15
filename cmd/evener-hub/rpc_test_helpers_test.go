@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -52,6 +53,39 @@ func dialHubRPCInitialized(t *testing.T, hub *httptest.Server) *appwire.Client {
 	client := dialHubRPC(t, hub)
 	t.Cleanup(func() { _ = client.Close() })
 	mustInitializeHubClient(t, client)
+	return client
+}
+
+// humanRPCConfig opts a test hub into the hub edge's real credential. Pair it
+// with newHumanRPCServer or dialHubRPCAdmittedHuman; tests that do not need
+// human-only RPCs keep the default unauthenticated shape.
+func humanRPCConfig(cfg hubcore.WebConfig) hubcore.WebConfig {
+	cfg.AuthToken = matrixFixtureCredential
+	return cfg
+}
+
+func newHumanRPCServer(t *testing.T, cfg hubcore.WebConfig) (*httptest.Server, *WebServer) {
+	t.Helper()
+	return newHubRPCTestServerWithWeb(t, humanRPCConfig(cfg))
+}
+
+// dialHubRPCAdmittedHuman signs in through the real /auth handler and dials
+// /rpc with the issued cookie, so the connection carries positive human
+// admission instead of a synthesized actor context.
+func dialHubRPCAdmittedHuman(t *testing.T, hub *httptest.Server) *appwire.Client {
+	t.Helper()
+	cookie := matrixCookie(t, hub)
+	client := matrixDial(t, hub, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "")
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// dialHubRPCBearer authenticates with the raw hub token, which admission
+// classifies as a non-human bearer.
+func dialHubRPCBearer(t *testing.T, hub *httptest.Server) *appwire.Client {
+	t.Helper()
+	client := matrixDial(t, hub, matrixBearer(matrixFixtureCredential), "")
+	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
 

@@ -71,12 +71,12 @@ func TestHostManageConfiguredHostThroughRealServer(t *testing.T) {
 	cfg, reg, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example", User: "ops"}},
 		detachRefusingRunner{})
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
 	if web.hostManage == nil {
 		t.Fatal("the real server construction did not install the host-management surface")
 	}
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	// host/list shows the configured hub.toml host with its origin and entry
 	// fields, rendered offline because nothing dialed.
@@ -151,9 +151,9 @@ func TestHostManageUIAddedHostThroughRealServer(t *testing.T) {
 	cfg, reg, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
 		&dialRecordingRunner{})
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	// Add through the real server: the result is the mutation-result union
 	// (registry spec 08 §11), and the row renders the one origin + offline.
@@ -270,9 +270,9 @@ func TestHostManageNilRegistryAddAttachThroughRealServer(t *testing.T) {
 			return &appwire.Client{}, nil
 		},
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	var addedResult appwire.HostMutationResult
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, &addedResult); err != nil {
@@ -367,9 +367,9 @@ func TestHostManageRuntimeHostClassifiedRemoteThroughRealServer(t *testing.T) {
 	runner := &dialRecordingRunner{}
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}}, runner)
-	hub, _ := newHubRPCTestServerWithWeb(t, cfg)
+	hub, _ := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	var added appwire.HostRow
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, &added); err != nil {
 		t.Fatalf("evener/host/add: %v", err)
@@ -447,9 +447,9 @@ func TestHostManageManagerWithoutRegistrySharesTheManagers(t *testing.T) {
 			return &appwire.Client{}, nil
 		},
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	// The fallback the constructor built IS the manager's registry: attach,
 	// management, and the admin proxy all validate against the instance the
@@ -510,9 +510,9 @@ func TestHostManageRemovePrunesRemoteThreadCache(t *testing.T) {
 		RemoteHostConfigPath: configPath,
 		RemoteThreadCache:    cache,
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	// A UI-added host, then the cache the background refresher would have
 	// populated for it: one live session row it owns.
@@ -590,9 +590,9 @@ func TestHostManageRemoveBlocksInFlightRefreshRepublish(t *testing.T) {
 		RemoteHostConfigPath: configPath,
 		RemoteThreadCache:    cache,
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	// rowsFor counts the host's presence in the tree inputs.
 	rowsFor := func() (metas, live int) {
@@ -702,9 +702,9 @@ func TestHostManageRemoveDropsLastGoodThreads(t *testing.T) {
 	cfg, _, _ := hostManageWiringConfig(t, configPath,
 		[]hostreg.Host{{Name: "m4", SSH: "m4.example"}},
 		detachRefusingRunner{})
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, nil); err != nil {
 		t.Fatalf("evener/host/add: %v", err)
 	}
@@ -747,9 +747,9 @@ func TestHostManageRemoveChurnBoundedLastGoodThreads(t *testing.T) {
 		t.Fatalf("write hub.toml: %v", err)
 	}
 	cfg, _, _ := hostManageWiringConfig(t, configPath, nil, detachRefusingRunner{})
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	const churn = 3
 	for i := range churn {
 		name := fmt.Sprintf("churn-%d", i)
@@ -796,9 +796,9 @@ func TestHostManageRemoveDuringInFlightListSkipsLastGoodStore(t *testing.T) {
 	// the walk reaches the victim's list without a live SSH channel.
 	cfg.RemoteThreadCache = cache
 	cfg.RemoteHostClientIfAttached = nil
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, nil); err != nil {
 		t.Fatalf("evener/host/add: %v", err)
 	}
@@ -895,9 +895,9 @@ func TestHostManageRemoveBlocksPostCaptureAddedHostRepublish(t *testing.T) {
 		RemoteHostConfigPath: configPath,
 		RemoteThreadCache:    cache,
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	rowsFor := func() (metas, live int) {
 		t.Helper()
@@ -976,9 +976,9 @@ func TestHostManageRemoveReAddStillBlocksPostCaptureAddedHostRepublish(t *testin
 		RemoteHostConfigPath: configPath,
 		RemoteThreadCache:    cache,
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 
 	rowsFor := func() (metas, live int) {
 		t.Helper()
@@ -1060,9 +1060,9 @@ func TestHostManageStillLiveHostAddedMidWalkPublishes(t *testing.T) {
 		RemoteHostConfigPath: configPath,
 		RemoteThreadCache:    cache,
 	}
-	hub, web := newHubRPCTestServerWithWeb(t, cfg)
+	hub, web := newHumanRPCServer(t, cfg)
 	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
+	client := dialHubRPCAdmittedHuman(t, hub)
 	// The host registers mid-walk; the walk enumerates it and captures its
 	// generation immediately before reading its row — the read-time capture
 	// the background walk has performed since round 10.
@@ -1157,7 +1157,8 @@ func TestHostManageMutationsInvalidateNavigationThroughTheRegisteredSink(t *test
 	}
 	registerHostManageHandlers(server, sources, cfg, hosts, navigation, nil)
 
-	if _, err := dispatchAppwire[appwire.HostMutationResult](t.Context(), t, server.Router(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
+	ctx := admittedHumanContext(t, cfg, matrixFixtureCredential)
+	if _, err := dispatchAppwire[appwire.HostMutationResult](ctx, t, server.Router(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "m4", Address: "m4.example"}}); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	// The sink fires only after the live phase, so the source the commit

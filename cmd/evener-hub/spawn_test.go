@@ -807,12 +807,16 @@ func TestToEnvUsesExplicitConfigBeforeInheritedEnv(t *testing.T) {
 }
 
 func TestToEnvPerLaunchEnvWinsOverHubToken(t *testing.T) {
-	// Per-launch Env (Effective.Env) is applied last in ToEnv, so it wins
-	// over the HubToken. In practice, Spawn never puts EVENER_HUB_TOKEN in
-	// Effective.Env, so the generated token always reaches the child.
+	// Per-launch Env applies last in ToEnv, but the hub-minted session token
+	// is reserved: an attempted EVENER_HUB_TOKEN override cannot replace the
+	// credential the hub minted for this spawn, while an unrelated launch
+	// setting still wins.
 	env := launchconfig.ToEnv(launchconfig.EnvInputs{
 		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
-			Env: map[string]string{"EVENER_HUB_TOKEN": "per-launch-override"},
+			Env: map[string]string{
+				"EVENER_HUB_TOKEN":      "per-launch-override",
+				"UNRELATED_LAUNCH_TEST": "launch-override",
+			},
 		}},
 		RunDir:    "/tmp/run",
 		StateDir:  "/tmp/state",
@@ -821,8 +825,11 @@ func TestToEnvPerLaunchEnvWinsOverHubToken(t *testing.T) {
 	})
 	got := envMap(env)
 
-	if got["EVENER_HUB_TOKEN"] != "per-launch-override" {
-		t.Fatalf("EVENER_HUB_TOKEN=%q, want per-launch-override (per-launch env wins)", got["EVENER_HUB_TOKEN"])
+	if got["EVENER_HUB_TOKEN"] != "generated-token" {
+		t.Fatalf("EVENER_HUB_TOKEN=%q, want generated-token (hub-minted ticket wins)", got["EVENER_HUB_TOKEN"])
+	}
+	if got["UNRELATED_LAUNCH_TEST"] != "launch-override" {
+		t.Fatalf("UNRELATED_LAUNCH_TEST=%q, want launch-override (unrelated per-launch env still applies)", got["UNRELATED_LAUNCH_TEST"])
 	}
 }
 
