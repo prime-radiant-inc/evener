@@ -2321,9 +2321,11 @@ test.each(["", "preserved draft"])("a pending ask restores the slot with draft '
   // byRole queries respect it, matching real assistive-tech behavior) -
   // a stronger, more meaningful signal than probing the `inert` IDL
   // property directly, and it also proves the textarea can't be tabbed to.
+  // The pending question also omits the composer chrome: no session menu or
+  // model chooser is mounted.
   await waitFor(() => expect(textarea()).toBeNull());
-  expect(screen.getAllByRole("button", { name: /session actions/i })).toHaveLength(1);
-  expect(screen.getAllByRole("button", { name: /session actions/i, hidden: true })).toHaveLength(1);
+  expect(screen.queryAllByRole("button", { name: /session actions/i, hidden: true })).toEqual([]);
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   // Nothing ask-shaped renders here: the answering surface is the
@@ -2345,6 +2347,8 @@ test.each(["", "preserved draft"])("a pending ask restores the slot with draft '
     input: [{ type: "text", text: "[answers]\n1. [Deploy?] → skipped (no answer)" }],
   });
   expect(screen.getByRole("textbox", { name: /message/i })).toBeTruthy(); // composer un-hides again
+  expect(screen.getByRole("button", { name: /session actions/i })).toBeTruthy();
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
   expect(textarea()?.textContent).toBe(draft);
   if (draft) {
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
@@ -2357,6 +2361,33 @@ test.each(["", "preserved draft"])("a pending ask restores the slot with draft '
     act(() => vi.advanceTimersByTime(500));
     expect((screen.getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled).toBe(false);
   }
+});
+
+test("a pending ask closes an open slash completion menu", async () => {
+  const fake = await mountComposer("root", skillFocusThread("root"));
+  await settleActivityDiscovery("root");
+  const editor = textarea();
+  if (!editor) throw new Error("composer editor did not mount");
+  replaceEditorText(editor, "Run /skill-1");
+  expect(screen.getByTestId("composer-slash-menu")).toBeTruthy();
+
+  act(() => {
+    fake.emitNotification({
+      method: "history/updated",
+      params: {
+        threadId: "thr_root",
+        ref: "root",
+        bootGeneration: "1",
+        epoch: 1,
+        snapshot: { incarnation: "inc-1", length: 1 },
+        turns: [{ id: "turn_1", status: "inProgress", itemsView: "" }],
+      },
+    });
+  });
+  act(() => ackAskUserCall(fake, "root", "turn_1", "item_1", "call_1"));
+
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull());
+  expect(screen.queryByTestId("composer-slash-menu")).toBeNull();
 });
 
 // AskDock's own anchor (askDock/AskDock.tsx) announces entering ask-pending

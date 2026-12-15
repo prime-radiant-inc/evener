@@ -85,9 +85,7 @@ export interface SessionChromeProps {
    * The composer's leading slot mounts this chrome on one horizontal line it
    * shares with attach and the activity strip, where it must carry its
    * measured compact rung as the flex basis (its container-contained .body
-   * cannot report one) or the row starves the model picker. The standalone
-   * pending-question mount passes nothing: the composer's column there is
-   * vertical, and a 200px basis would inflate the chrome's height instead.
+   * cannot report one) or the row starves the model picker.
    */
   compactRung?: boolean;
 }
