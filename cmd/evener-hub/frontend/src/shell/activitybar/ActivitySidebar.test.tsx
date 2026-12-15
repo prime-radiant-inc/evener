@@ -800,11 +800,22 @@ test("parent crumbs pop the six-level cascade at the unchanged root URL", async 
     expect(sidebar.queryByRole("button", { name: "root work" })).toBeNull();
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:child");
     expect(activitySidebarStore.getState().tab).toBe("about");
+    const centerStatus = () => conversation.getByTestId("statusbar");
+    const inspectorStatus = () => within(screen.getByTestId(`inspection-${inspectorId}`)).getByTestId("statusbar");
+    const expectJobsChip = (status: HTMLElement, sessionRef: string, count: string) => {
+      const chip = status.querySelector<HTMLElement>('[data-activity-tab="jobs"]');
+      expect(chip?.getAttribute("data-session-ref")).toBe(sessionRef);
+      expect(chip?.textContent).toContain(count);
+    };
+    expectJobsChip(centerStatus(), root, "1/101");
+    await waitFor(() => expectJobsChip(inspectorStatus(), "remote:child", "2/102"));
     // Re-drilling from the retained Agents view keeps the per-scope view
     // state working across the ref change.
     fireEvent.click(sidebar.getByRole("tab", { name: /^Agents,/ }));
     fireEvent.click(await sidebar.findByRole("button", { name: /^(?!Collapse ).*Open remote:grandchild/ }));
     await waitFor(() => expect(currentSessionRef(workspaceStore.getState())).toBe("remote:grandchild"));
+    await waitFor(() => expectJobsChip(inspectorStatus(), "remote:grandchild", "3/103"));
+    expectJobsChip(centerStatus(), root, "1/101");
     expect(activitySidebarStore.getState().tab).toBe("agents");
     fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
     await sidebar.findByText("wire-remote:grandchild");
