@@ -375,8 +375,8 @@ property. Evener writes a frontmatter block holding `when`, stamps the page
 Writing a path that exists replaces the page whole. Two calls are refused and
 write nothing: a blank or missing `when` ("memory_write needs a when: one line
 saying when a future session needs the page"), and a `content` that opens with a
-frontmatter block ("content starts with a frontmatter block; put the when line in
-its own field and pass only the page's Markdown as content"). `memory_edit` stays
+frontmatter block ("page Markdown starts with a frontmatter block; remove it and
+supply the when line separately"). `memory_edit` stays
 a plain string edit, so a session changes a page's `when` by editing its
 frontmatter line or by rewriting the page with `memory_write`.
 

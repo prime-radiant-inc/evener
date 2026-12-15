@@ -1402,7 +1402,7 @@ func recordedTaskStates(raw json.RawMessage) []recordedTaskState {
 // arguments describe a pending send; a settled result state, when present,
 // carries the child identity and outcome.
 func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.OutlineDelegateMeta {
-	prompt := envvars.FirstNonEmpty(stringArg(args, "prompt"), stringArg(args, "message"))
+	prompt := envvars.FirstNonEmpty(stringArg(args, "prompt"), stringArg(args, "content"), stringArg(args, "message"))
 	meta := &appwire.OutlineDelegateMeta{
 		DelegateID:    envvars.FirstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "to")),
 		PromptPreview: clipBytes(prompt, outlineSummaryTargetClip),

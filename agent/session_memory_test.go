@@ -479,7 +479,7 @@ func TestMemoryScopeRootRecovery(t *testing.T) {
 			for _, name := range []string{"memory_read", "memory_write", "memory_delete"} {
 				args := map[string]any{"scope": scope, "file_path": "fact.md"}
 				if name == "memory_write" {
-					args["when"], args["body"] = "w", "bad"
+					args["when"], args["content"] = "w", "bad"
 				}
 				if res := memoryExec(t, s, name, args); !res.IsError {
 					t.Fatalf("symlink replacement accepted %s", name)
@@ -2792,7 +2792,7 @@ func TestMemoryPathAuthority(t *testing.T) {
 				args["file_path"] = path
 			}
 			if name == "memory_write" {
-				args["when"], args["body"] = "w", "bad"
+				args["when"], args["content"] = "w", "bad"
 			}
 			if name == "memory_edit" {
 				args["edits"] = []any{map[string]any{"old_string": "opaque", "new_string": "bad"}}

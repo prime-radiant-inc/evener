@@ -114,8 +114,8 @@ func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) no
 	if t.consecutiveBareText <= maxBareTextRetries && t.totalBareText <= maxTotalBareTextResponses {
 		steering := "You responded with bare text instead of a tool call. " +
 			"All user-facing messages MUST use " + resultToolName + ". " +
-			"If that bare text was meant for the user or caller, call " + resultToolName + " now with that text in message (and output when required by your schema). " +
-			"If you are waiting on running work or a notification/watch frame needs nothing from you, call " + resultToolName + ` with next="log_quietly_and_end_turn" and a brief wait note in message. ` +
+			"If that bare text was meant for the user or caller, call " + resultToolName + " now with that text in content (and output when required by your schema). " +
+			"If you are waiting on running work or a notification/watch frame needs nothing from you, call " + resultToolName + ` with next="log_quietly_and_end_turn" and a brief wait note in content. ` +
 			"Otherwise call your next tool and keep working."
 		return noToolCallsDecision{
 			Tracker:      t,

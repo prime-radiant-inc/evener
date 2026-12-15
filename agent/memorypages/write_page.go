@@ -9,7 +9,7 @@ import (
 
 var (
 	errMemoryWriteNeedsWhen  = errors.New("memory_write needs a when: one line saying when a future session needs the page")
-	errMemoryBodyFrontmatter = errors.New("content starts with a frontmatter block; put the when line in its own field and pass only the page's Markdown as content")
+	errMemoryBodyFrontmatter = errors.New("page Markdown starts with a frontmatter block; remove it and supply the when line separately")
 )
 
 // PageFromFields assembles a page from memory_write's arguments: a
