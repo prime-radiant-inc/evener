@@ -342,7 +342,7 @@ for (const engine of engines) {
       // and a height-dependent block are the same feedback. A capped applied
       // height is not the requested size, so the ceiling is one more cycle.
       for (const path of ["app-loop", "app-media", "app-resize-loop", "app-ceiling-loop", "app-bands"]) {
-        await openApp(path);
+        const app = await openApp(path);
         const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
           const seen = [];
           for (let i = 0; i < 40; i++) {
@@ -352,7 +352,35 @@ for (const engine of engines) {
           return [Math.min(...seen), Math.max(...seen)];
         });
         assert.ok(cycles[1] - cycles[0] <= 1, `${engine.name} ${path} viewport-dependent size alternated: ${cycles}`);
+        assert.ok(
+          (await app
+            .frameLocator("iframe")
+            .locator("body")
+            .evaluate(() => document.documentElement.scrollHeight - innerHeight)) <= 1,
+          `${engine.name} ${path} settled with author content clipped`,
+        );
       }
+
+      // A correction applies only to the height that produced it: a later
+      // height-only resize with its own mutation must still report the shrink.
+      await page.goto(`${origin}/chat?viewer=/app-carried?viewer=1&frame=400`);
+      const carried = page.frameLocator("#seat iframe");
+      await settle(carried, true);
+      const resizeSeat = (px) =>
+        page.locator("#seat iframe").evaluate((el, height) => (el.style.height = `${height}px`), px);
+      const hintSettles = (target) =>
+        page.waitForFunction(
+          (t) =>
+            Math.abs(
+              Number.parseFloat(document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height")) - t,
+            ) <= 3,
+          target,
+          { timeout: 5000 },
+        );
+      await resizeSeat(500);
+      await hintSettles(600);
+      await resizeSeat(700);
+      await hintSettles(450);
 
       // A width change is reflow even when the author content height follows it.
       await openApp("app-reflow");

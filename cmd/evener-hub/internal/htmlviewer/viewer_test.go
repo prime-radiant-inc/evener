@@ -107,6 +107,12 @@ const collapseRequestApp = `<style>html,body{margin:0;overflow:hidden}button{dis
 	counter + `<div id="box"></div>` +
 	`<script>addEventListener("resize", () => { if (innerHeight === 500 && !window.__collapsed) { window.__collapsed = 1; document.getElementById("box").style.height = "370px"; } })</script>`
 
+// The author shrinks its content in a later resize at a height that differs
+// from the size its previous correction reported, so the shrink must report.
+const carriedApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:970px}</style>` +
+	counter + `<div id="box"></div>` +
+	`<script>const box = document.getElementById("box"); addEventListener("resize", () => { if (innerHeight === 500) box.style.height = "570px"; else if (innerHeight === 700) box.style.height = "420px" })</script>`
+
 func dataImage(height int) string {
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="%d"><rect width="10" height="%d"/></svg>`, height, height)
 	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
@@ -195,6 +201,7 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-bands", []byte(bandsApp)},
 		{"/app-insert-rule", []byte(insertRuleApp)},
 		{"/app-collapse-request", []byte(collapseRequestApp)},
+		{"/app-carried", []byte(carriedApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}

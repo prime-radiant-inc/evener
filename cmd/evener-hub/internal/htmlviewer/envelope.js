@@ -93,8 +93,8 @@
         rect.bottom + scrollY + parseFloat(getComputedStyle(document.body).marginBottom),
         rect.top + scrollY + document.body.scrollHeight,
       );
-      // One height-only correction is allowed until a width change or a stable-viewport post; CSS-only shrink or follow is always feedback.
-      const echo = innerWidth === width && innerHeight !== height && (!fresh ? next < extent || Math.abs(next - extent - innerHeight + height) < 1 : corrected);
+      // One height-only correction is allowed until a width change or stable post; after it only a shrink from the applied size is feedback, as is any CSS-only shrink or follow.
+      const echo = innerWidth === width && innerHeight !== height && (!fresh ? next < extent || Math.abs(next - extent - innerHeight + height) < 1 : corrected && next < extent && Math.abs(extent - innerHeight) < 1);
       // No in-flow content means no measurable flow; keep the initial size.
       const posted = Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - extent) >= 1;
       if (posted) parent.postMessage({ type: "snapshot-size", height: next }, "*");
