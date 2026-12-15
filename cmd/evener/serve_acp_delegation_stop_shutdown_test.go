@@ -23,14 +23,17 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // dialConcurrentACPClient opens an independent AppWire connection whose
 // requests dispatch while another connection's serial worker is busy, so a
 // concurrent turn/start can land while shutdown is held inside its drain.
-func dialConcurrentACPClient(t *testing.T, f *acpMCPFixture, endpoint string) *appwire.Client {
+func dialConcurrentACPClient(t *testing.T, f *acpMCPFixture, entry rendezvous.Entry) *appwire.Client {
 	t.Helper()
-	transport, err := appwire.DialWebSocket(f.ctx, endpoint, http.DefaultClient)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+entry.HubToken)
+	transport, err := appwire.DialWebSocketWithHeaders(f.ctx, entry.Endpoint, http.DefaultClient, header)
 	if err != nil {
 		t.Fatalf("dial concurrent AppWire client: %v", err)
 	}
@@ -896,7 +899,7 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 	defer closeOwner()
 	releaseBarrier := sync.OnceFunc(func() { close(releaseDrain) })
 	defer releaseBarrier()
-	racingClient := dialConcurrentACPClient(t, f, entry.Endpoint)
+	racingClient := dialConcurrentACPClient(t, f, entry)
 	_ = f.startHeldTurn(client, entry)
 
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
