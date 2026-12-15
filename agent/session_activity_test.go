@@ -656,6 +656,76 @@ func TestSessionActivityMultiJournalRawInputBudget(t *testing.T) {
 	}
 }
 
+func TestSessionActivityActiveDelegatePrefix(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	at := time.Unix(100, 0).UTC()
+	seedStableToolDelegate(t, s, "dlg_a", "", at, at.Add(time.Second))
+	seedStableToolRunningDelegate(t, s, "dlg_b", "dlg_a", at)
+	seedStableToolDelegate(t, s, "dlg_c", "", at, at.Add(time.Second))
+	check := func(id string, scope appwire.SessionActivityScope, want int) {
+		t.Helper()
+		summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: encodeRef("", id), Scope: scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			ActiveDelegatePrefix *int `json:"activeDelegatePrefix"`
+		}
+		if err := json.Unmarshal(data, &wire); err != nil || wire.ActiveDelegatePrefix == nil || *wire.ActiveDelegatePrefix != want {
+			t.Fatalf("want prefix %d, got %s (%v)", want, data, err)
+		}
+	}
+	check(s.ID(), appwire.SessionActivityScopeSubtree, 2)
+	check(s.ID(), appwire.SessionActivityScopeSession, 0)
+	check("child-dlg_a", appwire.SessionActivityScopeSubtree, 1)
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", "child-dlg_a"), Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
+	page, err := s.ListActivityDelegates(t.Context(), params)
+	if err != nil || len(page.Delegates) != 1 || page.Delegates[0].DelegateID != "dlg_b" || page.Page.NextCursor == "" {
+		t.Fatalf("nested page: %+v, %v", page, err)
+	}
+	params.Cursor = page.Page.NextCursor
+	last, err := s.ListActivityDelegates(t.Context(), params)
+	if err != nil || len(last.Delegates) != 0 || !last.Page.Complete {
+		t.Fatalf("nested continuation: %+v, %v", last, err)
+	}
+	if _, err := s.delegateController.FinishGeneration(delegateLease{delegateID: "dlg_b", generation: 1}, delegateFinish{}); err != nil {
+		t.Fatal(err)
+	}
+	check(s.ID(), appwire.SessionActivityScopeSubtree, 0)
+}
+
+// Not parallel: AllocsPerRun counts allocations across the process.
+func TestSessionActivityDelegatePageWork(t *testing.T) {
+	state := make(delegatestore.State)
+	measure := func(size int) float64 {
+		for i := len(state); i < size; i++ {
+			id := fmt.Sprintf("dlg_%04d", i)
+			state[id] = &delegatestore.Aggregate{DelegateID: id, Descriptor: delegatestore.Descriptor{OwnerSessionID: "root", ChildSessionID: "child-" + id}}
+		}
+		controller := &delegateTreeController{durable: state, activityKeys: deriveSessionActivityDelegateKeys(state)}
+		index := &sessionActivityIndex{controller: controller}
+		return testing.AllocsPerRun(5, func() {
+			read := sessionActivityRead{index: index, rootID: "root", scope: appwire.SessionActivityScopeSubtree, budget: activityMaxWorkUnits}
+			read.context.SessionID = "root"
+			token := sessionActivityToken{After: controller.activityKeys[size-1]}
+			rows, _, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, &sessionActivityWalk{})
+			if err != nil || len(rows) != 1 || !rows[0].included || rows[0].key != controller.activityKeys[size-2] {
+				t.Fatalf("continuation: rows=%v error=%v", rows, err)
+			}
+		})
+	}
+	small, large := measure(2), measure(501)
+	t.Logf("one-row continuation allocations: 2 delegates %.0f, 501 delegates %.0f", small, large)
+	if large > small+5 {
+		t.Fatal("page work grew with unrelated history")
+	}
+}
+
 func TestSessionActivitySummaryUsesDelegateTerminalClassifier(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
@@ -727,7 +797,7 @@ func TestSessionActivityRetainedAncestryMakesBoundedProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Context.AncestryKnown || first.Context.ParentRef != "" || len(first.Context.Ancestors) != 0 || first.Delegates.Known || first.Context.RootRef != encodeRef("", rootID) {
+	if first.Context.AncestryKnown || first.Context.ParentRef != "" || len(first.Context.Ancestors) != 0 || first.Delegates.Known || first.ActiveDelegatePrefix != nil || first.Context.RootRef != encodeRef("", rootID) {
 		t.Fatalf("pending ancestry implied a root/known collection: %+v", first)
 	}
 	second, err := LoadSessionActivitySummary(t.Context(), stateDir, childID, params)
@@ -743,6 +813,10 @@ func TestSessionActivityRetainedAncestryMakesBoundedProgress(t *testing.T) {
 	}
 	if len(page.Delegates) != 1 || page.Delegates[0].ChildRef != params.Ref {
 		t.Fatalf("retained owner mismatch: %+v", page)
+	}
+	warm, err := LoadSessionActivitySummary(t.Context(), stateDir, rootID, appwire.SessionActivityReadParams{Ref: encodeRef("", rootID)})
+	if err != nil || warm.ActiveDelegatePrefix == nil || *warm.ActiveDelegatePrefix != len(batch) {
+		t.Fatalf("retained active coverage: %+v, %v", warm, err)
 	}
 }
 

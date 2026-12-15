@@ -4620,6 +4620,11 @@ export interface SessionActivitySummary {
   delegates: SessionActivityCounts;
   jobs: SessionActivityCounts;
   watches: SessionActivityCounts;
+  /**
+   * ActiveDelegatePrefix counts scoped rows, newest first, through the
+   * oldest active run. Zero means all settled; absent means unknown.
+   */
+  activeDelegatePrefix?: number;
 }
 
 export interface SessionActor {

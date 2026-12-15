@@ -484,11 +484,19 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	owners := read.owners()
 	if controller != nil || read.index.delegateComplete {
 		result.Delegates.Known = true
-		for _, row := range read.state() {
-			if row != nil && owners[sessionActivityDelegateOwner(read.state(), row)] {
+		keys := read.index.delegateKeys
+		if controller != nil {
+			keys = controller.activityKeys
+		}
+		state := read.state()
+		prefix := 0
+		for i := len(keys) - 1; i >= 0; i-- {
+			row := state[keys[i].ID]
+			if row != nil && owners[sessionActivityDelegateOwner(state, row)] {
 				result.Delegates.Total++
 				if !delegateRunTerminal(row.LatestOutcome, row.CurrentRunOpen) {
 					result.Delegates.Active++
+					prefix = result.Delegates.Total
 				} else if activityDelegateOutcome(string(row.LatestOutcome.Status)) == "failure" {
 					result.Delegates.Failed++
 				} else {
@@ -496,6 +504,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 				}
 			}
 		}
+		result.ActiveDelegatePrefix = &prefix
 	}
 	if controller != nil {
 		controller.mu.Unlock()
@@ -534,6 +543,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	result.Context.Epoch = read.index.epoch
 	if controller == nil && !read.index.delegateComplete {
 		result.Delegates = appwire.SessionActivityCounts{}
+		result.ActiveDelegatePrefix = nil
 	}
 	// Cold sources have no complete authority to catch up from.
 	result.Jobs.Known = true

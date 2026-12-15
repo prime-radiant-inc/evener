@@ -140,7 +140,6 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 		}
 		walk.Ready = true
 	}
-	owners := read.owners()
 	state := read.state()
 	start := len(keys) - 1
 	if token.After.ID != "" {
@@ -160,7 +159,7 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 			continue
 		}
 		row := state[key.ID]
-		if row == nil || !owners[sessionActivityDelegateOwner(state, row)] ||
+		if !read.ownsDelegate(state, row) ||
 			(controller != nil && controller.activityAdmissions[key.ID] > walk.Admission) ||
 			(controller == nil && read.index.delegateOffsets[key.ID] > walk.Cutoffs[read.rootID]) {
 			candidates = append(candidates, sessionActivityDelegateCandidate{key: key})
@@ -216,6 +215,21 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 		}
 	}
 	return candidates, start < 0, nil
+}
+
+// Created parentage is immutable, so a page only needs the ancestry of the
+// candidates it visits, even when the session has a long settled history.
+func (read *sessionActivityRead) ownsDelegate(state delegatestore.State, row *delegatestore.Aggregate) bool {
+	for remaining := len(state); row != nil && remaining > 0; remaining-- {
+		if sessionActivityDelegateOwner(state, row) == read.context.SessionID {
+			return true
+		}
+		if read.scope != appwire.SessionActivityScopeSubtree || row.Descriptor.ParentDelegateID == "" {
+			return false
+		}
+		row = state[row.Descriptor.ParentDelegateID]
+	}
+	return false
 }
 
 // The compact projection reads only already-owned fields, without cloning the
