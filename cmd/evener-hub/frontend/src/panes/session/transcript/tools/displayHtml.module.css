@@ -12,14 +12,12 @@
   inline-size: 100%;
   min-block-size: 0;
 }
-.expandedSource, .expandedSource > div { display: block; block-size: 100%; }
 .preview {
   inline-size: 100%;
   /* --snapshot-height is the author extent; 200dvh caps one long app. */
   block-size: min(var(--snapshot-height, min(28rem, 55vh)), 200dvh);
   border: 0;
 }
-.expandedSource .preview { display: block; block-size: 100%; }
 .floating {
   position: fixed;
   inset: auto;
@@ -30,6 +28,9 @@
   color: inherit;
   overflow: auto;
 }
+.expandedSource,
+.expandedSource > div,
+.expandedSource .preview,
 .floating .preview {
   display: block;
   block-size: 100%;

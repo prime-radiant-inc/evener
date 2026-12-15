@@ -1,5 +1,5 @@
 import { htmlDisplayID } from "@evener/appwire-client";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePaneVisible } from "../../../../shell/paneVisibility";
 import { useThreadsStore } from "../../../../stores/threads";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
@@ -12,9 +12,6 @@ import { useSnapshotSession, useSnapshotWorkspace } from "./SnapshotWorkspace";
 
 type SnapshotOwner = { url: string; threadRef: string };
 
-export const snapshotDisplayURL = (owner: string, displayID: string): string =>
-  `/api/html-displays/${encodeURIComponent(owner)}/${displayID}`;
-
 function usableSnapshotKey(value: unknown): value is string {
   return typeof value === "string" && value !== "" && value !== "." && value !== "..";
 }
@@ -26,12 +23,10 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
     usableSnapshotKey(owner) &&
     typeof displayID === "string" &&
     /^[\da-f]{64}$/.test(displayID);
-  const url = snapshotDisplayURL(owner, displayID);
-  const source = useMemo(() => <SnapshotSource url={url} threadRef={session} reopen={0} />, [url, session]);
   return (
     <PaneScaffold title={typeof params.path === "string" ? filenameOf(params.path) : undefined}>
       {valid ? (
-        <SnapshotSlot field="tab" url={url} source={source} />
+        <SnapshotSlot field="tab" params={params} />
       ) : (
         <EmptyState title="Snapshot unavailable" reason="unavailable" />
       )}
@@ -39,18 +34,25 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
   );
 }
 
-type Slot = { field: "slot" | "tab"; url: string; source: ReactNode; hidden?: boolean };
-function SnapshotSlot({ field, url, source, hidden }: Slot) {
-  const register = useSnapshotWorkspace();
+type Slot = { field: "slot" | "tab"; params: SnapshotParams; reopen?: number; hidden?: boolean };
+function SnapshotSlot({ field, params: { owner, displayID, session: threadRef }, reopen = 0, hidden }: Slot) {
+  const register = useSnapshotWorkspace()?.register;
   const visible = usePaneVisible();
   const slot = useRef<HTMLDivElement>(null);
+  const url = `/api/html-displays/${encodeURIComponent(owner)}/${displayID}`;
+  const source = useMemo(
+    () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
+    [url, threadRef, reopen],
+  );
   useLayoutEffect(() => {
     const node = slot.current;
     if (!register || !node) return;
-    return register(field === "slot" ? { key: url, source, slot: node } : { key: url, source, tab: node });
-  }, [register, url, source, field]);
+    return register({ key: url, source, owner, [field]: node });
+  }, [register, url, source, owner, field]);
   // Merge visibility without re-registering, so a tab switch never parks the frame.
-  useLayoutEffect(() => void (field === "tab" && register?.({ key: url, visible })), [register, url, field, visible]);
+  useLayoutEffect(() => {
+    if (field === "tab") register?.({ key: url, visible });
+  }, [register, url, field, visible]);
   return (
     <div className={field === "slot" ? styles.source : styles.expandedSource} ref={slot} hidden={hidden}>
       {register ? null : source}
@@ -110,12 +112,14 @@ export function DisplayBody({ item, sessionRef: ref }: ToolRenderProps) {
     item.raw && typeof item.raw === "object" && "path" in item.raw && typeof item.raw.path === "string"
       ? item.raw.path
       : id.slice(0, 12);
-  return (
-    <Snapshot
-      key={id}
-      params={{ kind: "snapshot", session: ref ?? sessionRef, owner: sessionRef, displayID: id, path: name }}
-    />
-  );
+  const params: SnapshotParams = {
+    kind: "snapshot",
+    session: ref ?? sessionRef,
+    owner: sessionRef,
+    displayID: id,
+    path: name,
+  };
+  return <Snapshot key={id} params={params} />;
 }
 
 function Snapshot({ params }: { params: SnapshotParams }) {
@@ -125,11 +129,6 @@ function Snapshot({ params }: { params: SnapshotParams }) {
     setOpen(next);
     if (next) setReopen((n) => n + 1);
   };
-  const url = snapshotDisplayURL(params.owner, params.displayID);
-  const source = useMemo(
-    () => <SnapshotSource url={url} threadRef={params.session} reopen={reopen} />,
-    [url, params.session, reopen],
-  );
   const workspace = useSnapshotWorkspace();
   const sourcePaneId = useOptionalTranscriptRenderContext()?.sourcePaneId;
   return (
@@ -152,7 +151,7 @@ function Snapshot({ params }: { params: SnapshotParams }) {
           )
         }
       />
-      <SnapshotSlot field="slot" url={url} source={source} hidden={!open} />
+      <SnapshotSlot field="slot" params={params} reopen={reopen} hidden={!open} />
     </div>
   );
 }

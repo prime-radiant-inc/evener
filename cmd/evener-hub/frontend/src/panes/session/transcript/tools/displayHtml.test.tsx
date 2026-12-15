@@ -1,5 +1,5 @@
 import { hydrateThread, type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import type { DockviewApi } from "dockview-core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closePanesForDeletedSessions } from "../../../../shell/deletedSessionPanes";
@@ -90,6 +90,36 @@ const localTree = (visible = true) => (
     <DocTab visible={visible} />
   </SnapshotWorkspace>
 );
+const interactiveFetch = () => {
+  const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+};
+const rowTree = (row?: ItemModel, session = true) => (
+  <SnapshotWorkspace>
+    {session && (
+      <SnapshotSession sessionRef="local:s">
+        <Button variant="quiet" data-testid="away" onClick={() => {}}>
+          elsewhere
+        </Button>
+        <div data-testid="port">{row && rowView("local:s", row)}</div>
+      </SnapshotSession>
+    )}
+    <DocTab />
+  </SnapshotWorkspace>
+);
+const inlineFrame = (view: RenderResult) =>
+  waitFor(() => {
+    const preview = view.container.querySelector("iframe");
+    if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
+    return preview;
+  });
+const openTab = async (view: RenderResult) => {
+  const frame = await inlineFrame(view);
+  fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+  await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+  return frame;
+};
 const rowView = (session: string, row: ItemModel) => (
   <TranscriptRenderProvider
     config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
@@ -368,6 +398,7 @@ test("closing the tab returns focus and scroll to the opener without a reload", 
     act(() => workspaceStore.getState().closePane(docs()[0]!.id));
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(false));
     expect(frame.isConnected).toBe(true);
+    expect(port.contains(frame)).toBe(true);
     expect(port.scrollTop).toBe(90);
     expect(document.activeElement).toBe(open);
     fireEvent.click(open);
@@ -685,32 +716,18 @@ test("without atomic moves a hidden tab's frame does not float over the visible 
 test("closing the tab while its opener is scrolled away keeps the live app", async () => {
   const restore = stubAtomicMoves();
   try {
-    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
-    vi.stubGlobal("fetch", fetch);
-    const tree = (row?: ItemModel) => (
-      <SnapshotWorkspace>
-        <SnapshotSession sessionRef="local:s">
-          <div data-testid="port">{row && rowView("local:s", row)}</div>
-        </SnapshotSession>
-        <DocTab />
-      </SnapshotWorkspace>
-    );
-    const view = render(tree(item));
-    const frame = await waitFor(() => {
-      const preview = view.container.querySelector("iframe");
-      if (!preview) throw new Error("Waiting for the viewer");
-      return preview;
-    });
-    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
-    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    const fetch = interactiveFetch();
+    const view = render(rowTree(item));
+    const frame = await openTab(view);
     // The transcript recycles the opener's row while the document tab is open.
-    view.rerender(tree());
+    view.rerender(rowTree());
     expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true);
     act(() => workspaceStore.getState().closePane(docs()[0]!.id));
     // Closing the tab with no row to return to must keep the app alive for it.
     expect(frame.isConnected).toBe(true);
-    view.rerender(tree(item));
-    await waitFor(() => expect(view.container.querySelector("iframe")).toBe(frame));
+    view.rerender(rowTree(item));
+    await waitFor(() => expect(screen.getByTestId("port").contains(frame)).toBe(true));
+    expect(view.container.querySelector("iframe")).toBe(frame);
     expect(fetch).toHaveBeenCalledOnce();
   } finally {
     restore();
@@ -723,7 +740,11 @@ test("collapsing and reopening the row puts the preview back in its slot", async
     vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
   );
   const view = render(localTree());
-  await waitFor(() => expect(view.container.querySelector("iframe")).toBeTruthy());
+  const before = await waitFor(() => {
+    const preview = view.container.querySelector("iframe");
+    if (!preview) throw new Error("Waiting for the viewer");
+    return preview;
+  });
   fireEvent.click(screen.getByRole("button", { expanded: true }));
   fireEvent.click(screen.getByRole("button", { expanded: false }));
   const frame = await waitFor(() => {
@@ -732,6 +753,7 @@ test("collapsing and reopening the row puts the preview back in its slot", async
     return preview;
   });
   // Reopening re-registers the same slot; missing it leaves the frame parked.
+  expect(frame).toBe(before);
   expect(screen.getByTestId("port").contains(frame)).toBe(true);
 });
 
@@ -765,6 +787,15 @@ test("a confirmed delete closes an open snapshot after its origin pane is gone",
   );
   act(() => openSnapshotBeside(params, childPane));
   expect(docs()).toHaveLength(1);
+  const frame = await waitFor(() => {
+    const preview = view.container.querySelector("iframe");
+    if (!preview) throw new Error("Waiting for the viewer");
+    return preview;
+  });
+  // Closing the origin pane leaves the document and its loaded frame running.
+  act(() => workspaceStore.getState().closePane(childPane));
+  expect(docs()).toHaveLength(1);
+  expect(frame.isConnected).toBe(true);
   // The origin conversation, and its retirement watcher, unmounts with its pane.
   view.rerender(
     <SnapshotWorkspace>
@@ -772,13 +803,91 @@ test("a confirmed delete closes an open snapshot after its origin pane is gone",
       <DocTab />
     </SnapshotWorkspace>,
   );
-  const frame = await waitFor(() => {
-    const preview = view.container.querySelector("iframe");
-    if (!preview) throw new Error("Waiting for the viewer");
-    return preview;
-  });
   act(() => closePanesForDeletedSessions(["child"]));
   // A real delete must close the document too, even with no watcher left.
   expect(docs()).toHaveLength(0);
   expect(frame.isConnected).toBe(false);
+});
+
+test("a pending return is released when its conversation unmounts", async () => {
+  const restore = stubAtomicMoves();
+  try {
+    const fetch = interactiveFetch();
+    const view = render(rowTree(item));
+    const frame = await openTab(view);
+    // The row recycles, then the tab closes with no row to return to.
+    view.rerender(rowTree());
+    act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+    expect(frame.isConnected).toBe(true);
+    // The conversation itself goes away: its pending frame must not leak.
+    view.rerender(rowTree(undefined, false));
+    expect(frame.isConnected).toBe(false);
+    expect(view.container.querySelector("iframe")).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    restore();
+  }
+});
+
+test("a delayed row remount reclaims the pending frame without stealing focus", async () => {
+  const restore = stubAtomicMoves();
+  try {
+    const fetch = interactiveFetch();
+    const view = render(rowTree(item));
+    const frame = await openTab(view);
+    view.rerender(rowTree());
+    act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+    expect(frame.isConnected).toBe(true);
+    const away = screen.getByTestId("away");
+    away.focus();
+    view.rerender(rowTree(item));
+    await waitFor(() => expect(screen.getByTestId("port").contains(frame)).toBe(true));
+    expect(document.activeElement).toBe(away);
+    expect(document.activeElement).not.toBe(view.container.querySelector("[data-open-shell] button"));
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    restore();
+  }
+});
+
+test("a recycled inline frame with no document tab is released", async () => {
+  const fetch = interactiveFetch();
+  const view = render(rowTree(item));
+  const frame = await inlineFrame(view);
+  expect(docs()).toHaveLength(0);
+  view.rerender(rowTree());
+  expect(frame.isConnected).toBe(false);
+  expect(view.container.querySelector("iframe")).toBeNull();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+test("deleting a session closes its snapshot but not an ordinary document", () => {
+  const snapshot: SnapshotParams = {
+    kind: "snapshot",
+    session: "local:child",
+    owner: "local:child",
+    displayID: id,
+    path: "report.html",
+  };
+  workspaceStore.setState({
+    panes: [
+      { id: sourcePane, type: "session", params: { ref: "local:parent" }, slot: "main" },
+      { id: "pane_snapshot", type: "doc", params: snapshot, slot: "secondary" },
+      {
+        id: "pane_file",
+        type: "doc",
+        params: { kind: "file", session: "local:child", path: "notes.md" },
+        slot: "secondary",
+      },
+      {
+        id: "pane_survivor",
+        type: "doc",
+        params: { ...snapshot, session: "local:other", owner: "local:other" },
+        slot: "secondary",
+      },
+    ],
+    focusedPaneId: "pane_snapshot",
+  });
+  closePanesForDeletedSessions(["child"]);
+  expect(workspaceStore.getState().panes.map((pane) => pane.id)).toEqual([sourcePane, "pane_file", "pane_survivor"]);
 });

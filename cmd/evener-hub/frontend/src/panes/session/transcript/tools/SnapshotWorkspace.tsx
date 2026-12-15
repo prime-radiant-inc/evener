@@ -11,13 +11,15 @@ interface SnapshotSeat {
   slot?: HTMLElement;
   tab?: HTMLElement;
   visible?: boolean;
+  owner?: string;
+  pending?: boolean;
 }
 
 type ParkingNode = { current: HTMLDivElement | null };
 
 type WorkspaceProps = { children: ReactNode };
 type Register = (seat: SnapshotSeat) => () => void;
-const Workspace = createContext<Register | null>(null);
+const Workspace = createContext<{ register: Register; claim: (owner: string) => () => void } | null>(null);
 export const useSnapshotWorkspace = () => useContext(Workspace);
 
 const Session = createContext<string | undefined>(undefined);
@@ -71,16 +73,15 @@ function Surface({ seat, target, parking }: { seat: SnapshotSeat; target: HTMLEl
   }, [container, target, seat.tab, seat.visible]);
   // A returning frame releases the held row and focuses its opener; a first mount has no connected frame.
   useLayoutEffect(() => {
-    if (seat.slot !== target || !container.isConnected) return;
+    if (seat.slot !== target || !container.isConnected || seat.pending) return;
     seat.slot.style.removeProperty("min-block-size");
     seat.slot.parentElement?.querySelector<HTMLElement>("[data-open-shell] button")?.focus({ preventScroll: true });
-  }, [container, seat.slot, target]);
+  }, [container, seat.slot, seat.pending, target]);
   useLayoutEffect(() => {
     if (!target.isConnected || target === container.parentElement) return;
     // Measure the inline row before the move so it keeps its reader's place.
     if (seat.slot && target !== seat.slot && container.parentElement === seat.slot)
       seat.slot.style.minBlockSize = `${container.getBoundingClientRect().height}px`;
-    else if (seat.slot && target === seat.slot) seat.slot.style.removeProperty("min-block-size");
     if (container.isConnected && typeof target.moveBefore === "function") {
       target.moveBefore(container, null);
     } else if (
@@ -97,7 +98,7 @@ function Surface({ seat, target, parking }: { seat: SnapshotSeat; target: HTMLEl
     } else {
       target.appendChild(container);
     }
-  }, [container, target, seat.slot]);
+  }, [container, target, seat]);
   useLayoutEffect(() => () => container.remove(), [container]);
   return createPortal(seat.source, container);
 }
@@ -105,6 +106,15 @@ function Surface({ seat, target, parking }: { seat: SnapshotSeat; target: HTMLEl
 export function SnapshotWorkspace({ children }: WorkspaceProps) {
   const [seats, setSeats] = useState<Map<string, SnapshotSeat>>(() => new Map());
   const parking = useRef<HTMLDivElement>(null);
+  const live = useRef(new Set<string>());
+  // A pending seat belongs to a live conversation; its unmount releases the frame.
+  const claim = useCallback((owner: string) => {
+    live.current.add(owner);
+    return () => {
+      live.current.delete(owner);
+      setSeats((old) => new Map([...old].filter(([, seat]) => seat.slot || seat.tab || seat.owner !== owner)));
+    };
+  }, []);
   const register = useCallback((seat: SnapshotSeat) => {
     setSeats((old) => new Map(old).set(seat.key, { ...old.get(seat.key), ...seat }));
     return () => {
@@ -119,19 +129,26 @@ export function SnapshotWorkspace({ children }: WorkspaceProps) {
       setSeats((old) => {
         const entry = old.get(seat.key);
         if (!entry || entry[field] !== node) return old;
-        const next = new Map(old).set(seat.key, { ...entry, [field]: undefined });
-        if (!next.get(seat.key)?.slot && !next.get(seat.key)?.tab) next.delete(seat.key);
-        return next;
+        // A tab closed with no row to return to stays pending while its own
+        // conversation is still mounted, so a later remount can reclaim it.
+        const pending = field === "tab" && entry.slot === undefined;
+        const next: SnapshotSeat = { ...entry, [field]: undefined, pending };
+        const ownerMounted = pending && next.owner !== undefined && live.current.has(next.owner);
+        const keep = next.slot !== undefined || next.tab !== undefined || ownerMounted;
+        const seats = new Map(old);
+        if (keep) seats.set(seat.key, next);
+        else seats.delete(seat.key);
+        return seats;
       });
     };
   }, []);
   return (
-    <Workspace.Provider value={register}>
+    <Workspace.Provider value={{ register, claim }}>
       <div hidden ref={parking} />
       {children}
       {Array.from(seats.values(), (seat) => {
-        const target = seat.tab ?? seat.slot;
-        return seat.source !== undefined && target !== undefined ? (
+        const target = seat.tab ?? seat.slot ?? parking.current;
+        return seat.source !== undefined && target !== null ? (
           <Surface key={seat.key} seat={seat} target={target} parking={parking} />
         ) : null;
       })}
@@ -145,6 +162,8 @@ export function SnapshotSession({ children, sessionRef, serving, retire = false 
   // Clear replaces the session that serves the pins but keeps the stable ref.
   const host = sessionRef?.slice(0, sessionRef.indexOf(":") + 1) ?? "";
   const resolved = serving ? host + serving.replace(/^[^:]*:/, "") : sessionRef;
+  const claim = useSnapshotWorkspace()?.claim;
+  useLayoutEffect(() => (retire || resolved === undefined ? undefined : claim?.(resolved)), [claim, resolved, retire]);
   const previous = useRef(resolved);
   useLayoutEffect(() => {
     const stale = previous.current;
