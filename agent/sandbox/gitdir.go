@@ -304,15 +304,10 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	// worktrees/<id>/modules, which its whole-git-dir writable grant covers, so scan
 	// that tree too.
 	moduleRoots := []string{commonDir}
-	if kind == MainCheckout {
-		// The main checkout's .git is inside its writable worktree root, so every
-		// linked worktree's module store under .git/worktrees/<id> is writable too.
-		for _, wtDir := range worktreeGitDirs(commonDir) {
-			moduleRoots = append(moduleRoots, wtDir)
-		}
-	} else if gitDir != commonDir {
-		moduleRoots = append(moduleRoots, gitDir)
-	}
+	// The common dir is bound writable as a whole for linked worktrees, and a
+	// main checkout's .git sits inside its writable worktree root, so every
+	// linked worktree's module store under worktrees/<id> is writable too.
+	moduleRoots = append(moduleRoots, worktreeGitDirs(commonDir)...)
 	for _, root := range moduleRoots {
 		for _, mp := range moduleConfigProtections(root) {
 			if filepath.Base(mp) == ".git" && !isUnderAnyRoot(mp, []string{l.WorktreeRoot}) {

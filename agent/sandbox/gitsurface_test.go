@@ -118,6 +118,48 @@ func TestBwrapSkipsMissingSubmodulePointer(t *testing.T) {
 	}
 }
 
+// A linked worktree's bwrap common-dir bind is writable, so a sibling lane's
+// submodule metadata under .git/worktrees/<id>/modules must be protected too.
+// The sibling checkout's own .git pointer stays outside the active checkout.
+func TestLinkedWorktreeProtectsSiblingSubmoduleMetadata(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	laneA := filepath.Join(base, "lane-a")
+	laneB := filepath.Join(base, "lane-b")
+	gittest.Run(t, main, "worktree", "add", "-q", laneA)
+	gittest.Run(t, main, "worktree", "add", "-q", laneB)
+	gittest.Run(t, laneB, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	laneA = clean(laneA)
+	laneB = clean(laneB)
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), laneA)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	siblingConfig := filepath.Join(main, ".git", "worktrees", "lane-b", "modules", "sub", "config")
+	siblingHooks := filepath.Join(main, ".git", "worktrees", "lane-b", "modules", "sub", "hooks")
+	mustContain(t, rp.Git.ProtectedPaths, siblingConfig, "ProtectedPaths (sibling submodule config)")
+	mustContain(t, rp.Git.ProtectedPaths, siblingHooks, "ProtectedPaths (sibling submodule hooks)")
+	args := buildBwrapArgv(rp, "", laneA)
+	if !hasSeq(args, "--ro-bind", siblingConfig, siblingConfig) {
+		t.Errorf("sibling submodule config must be re-bound read-only: %v", args)
+	}
+	if !hasSeq(args, "--ro-bind", siblingHooks, siblingHooks) {
+		t.Errorf("sibling submodule hooks must be re-bound read-only: %v", args)
+	}
+	if slices.Contains(rp.Git.ProtectedPaths, filepath.Join(laneB, "sub", ".git")) {
+		t.Errorf("sibling checkout pointer must stay outside the active checkout: %q", filepath.Join(laneB, "sub", ".git"))
+	}
+}
+
 // TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
 // git rm removes the submodule checkout but leaves its module git dir and
 // core.worktree. Protecting the missing .git path would make bwrap materialize an
