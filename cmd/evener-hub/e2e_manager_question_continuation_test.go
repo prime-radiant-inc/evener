@@ -100,7 +100,7 @@ func TestE2E_ManagerQuestionContinuation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			managerCall.RespondToolCall("delegate_send", map[string]any{"to": worker, "input_mode": "start", "message": "CONTINUATION-ANSWER", "client_mutation_id": newMutationID(t), "expected_instance_id": instance})
+			managerCall.RespondToolCall("delegate_send", map[string]any{"to": worker, "input_mode": "start", "content": "CONTINUATION-ANSWER", "client_mutation_id": newMutationID(t), "expected_instance_id": instance})
 			for {
 				call, err := provider.Next(ctx.Done())
 				if err != nil {
@@ -141,7 +141,7 @@ func TestE2E_ManagerQuestionContinuation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				managerCall.RespondToolCall("delegate_send", map[string]any{"to": worker, "input_mode": "start", "message": "SECOND-ANSWER", "client_mutation_id": newMutationID(t), "expected_instance_id": instance})
+				managerCall.RespondToolCall("delegate_send", map[string]any{"to": worker, "input_mode": "start", "content": "SECOND-ANSWER", "client_mutation_id": newMutationID(t), "expected_instance_id": instance})
 				for {
 					call, err := provider.Next(ctx.Done())
 					if err != nil {

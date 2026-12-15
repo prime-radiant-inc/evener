@@ -233,7 +233,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             $0.raw = .object(["commentary": .string("maintenance checkpoint seven")])
         }
         var note = tool("note", "notes_agent_set")
-        note.argumentsJSON = #"{"note":"requested wording"}"#
+        note.argumentsJSON = #"{"content":"requested wording"}"#
         note.raw = .object(["agentNote": .string("maintenance checkpoint eight")])
         let blocks = await arrange([makeTurn([user("input"), notice, note])])
         let hits = blocks.flatMap { TranscriptMatch.occurrences(of: "checkpoint", in: $0.searchText, block: $0.id) }

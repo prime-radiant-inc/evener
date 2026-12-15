@@ -180,7 +180,7 @@ func TestAnswerE2EModelCallRoutesPromptToolAndAttachment(t *testing.T) {
 
 	// Plain prompt -> communicate echo.
 	name, args := send([]map[string]any{{"role": "user", "content": "E2E_ECHO_ALPHA"}})
-	if name != "communicate" || !strings.Contains(args["message"].(string), "E2E_REPLY E2E_ECHO_ALPHA") {
+	if name != "communicate" || !strings.Contains(args["content"].(string), "E2E_REPLY E2E_ECHO_ALPHA") {
 		t.Fatalf("plain prompt -> %s(%v)", name, args)
 	}
 
@@ -193,13 +193,13 @@ func TestAnswerE2EModelCallRoutesPromptToolAndAttachment(t *testing.T) {
 		{"role": "user", "content": e2eToolTrigger},
 		{"role": "tool", "content": "1\t" + e2eNotesSentinel},
 	})
-	if name != "communicate" || !strings.Contains(args["message"].(string), "E2E_TOOL_DONE "+e2eNotesSentinel) {
+	if name != "communicate" || !strings.Contains(args["content"].(string), "E2E_TOOL_DONE "+e2eNotesSentinel) {
 		t.Fatalf("tool result -> %s(%v)", name, args)
 	}
 
 	// Trigger text WITHOUT an actual materialized attachment must NOT emit E2E_ATTACH_ACK.
 	name, args = send([]map[string]any{{"role": "user", "content": "E2E_ATTACH_TRIGGER E2E_NO_FILE"}})
-	if name != "communicate" || strings.Contains(args["message"].(string), "E2E_ATTACH_ACK") {
+	if name != "communicate" || strings.Contains(args["content"].(string), "E2E_ATTACH_ACK") {
 		t.Fatalf("trigger text without attachment must not emit E2E_ATTACH_ACK, got %s(%v)", name, args)
 	}
 
@@ -214,7 +214,7 @@ func TestAnswerE2EModelCallRoutesPromptToolAndAttachment(t *testing.T) {
 			},
 		},
 	}})
-	if name != "communicate" || !strings.Contains(args["message"].(string), "E2E_ATTACH_ACK") {
+	if name != "communicate" || !strings.Contains(args["content"].(string), "E2E_ATTACH_ACK") {
 		t.Fatalf("materialized attachment manifest -> %s(%v)", name, args)
 	}
 
@@ -226,7 +226,7 @@ func TestAnswerE2EModelCallRoutesPromptToolAndAttachment(t *testing.T) {
 			{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AAAA"}},
 		},
 	}})
-	if name != "communicate" || !strings.Contains(args["message"].(string), "E2E_ATTACH_ACK E2E_IMG_TOKEN") {
+	if name != "communicate" || !strings.Contains(args["content"].(string), "E2E_ATTACH_ACK E2E_IMG_TOKEN") {
 		t.Fatalf("attachment prompt -> %s(%v)", name, args)
 	}
 }

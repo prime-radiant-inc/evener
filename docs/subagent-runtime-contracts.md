@@ -42,7 +42,7 @@ attention, and fresh owner work remains admissible after the attention settles.
 ## Delegate report preservation
 
 A successfully reported generation's terminal packet `message` is the accepted
-terminal `communicate.message`, with communicate's existing trimming and
+terminal `communicate.content`, with communicate's existing trimming and
 `output.message` fallback. Its structured result remains separate, including a
 different summary, data, artifacts, or a custom-schema value. Both come from the
 same accepted capture under the session lock

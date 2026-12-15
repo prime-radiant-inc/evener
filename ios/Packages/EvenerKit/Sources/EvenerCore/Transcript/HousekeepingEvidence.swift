@@ -37,8 +37,9 @@ public struct HousekeepingEvidence: Equatable, Sendable {
         }
         switch item.toolName {
         case "notes_agent_set":
-            let requested = takeString("note")
-            guard item.error == nil, !hasItemFailure(item), let stored = item.raw?["agentNote"]?.stringValue ?? requested else { return nil }
+            let content = takeString("content")
+            let legacyNote = takeString("note")
+            guard item.error == nil, !hasItemFailure(item), let stored = item.raw?["agentNote"]?.stringValue ?? content ?? legacyNote else { return nil }
             change = .note(nonblank(stored))
             confirmation = diagnostic()
         case "urls_add":

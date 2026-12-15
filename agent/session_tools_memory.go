@@ -283,7 +283,7 @@ func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, writ
 }
 
 func (s *Session) execMemoryWrite(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-	page, err := memorypages.PageFromFields(stringArg(args, "when"), stringArg(args, "body"))
+	page, err := memorypages.PageFromFields(stringArg(args, "when"), stringArg(args, "content"))
 	if err != nil {
 		return nil, err
 	}

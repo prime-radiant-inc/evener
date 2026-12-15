@@ -88,7 +88,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 	)
 
 	adapter := newFakeAdapter("openai", func(_ llm.Request) llm.Response {
-		args, _ := json.Marshal(map[string]any{"note": agentNoteSentinel, "intent": "setting agent note"})
+		args, _ := json.Marshal(map[string]any{"content": agentNoteSentinel, "intent": "setting agent note"})
 		return llm.Response{
 			Message: llm.Message{
 				Role: llm.RoleAssistant,
@@ -143,7 +143,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 		}
 	}, func(_ llm.Request) llm.Response {
 		args, _ := json.Marshal(map[string]any{
-			"message": "done",
+			"content": "done",
 			"next":    "send_and_end_turn",
 			"output":  map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}},
 			"intent":  "finishing turn",
@@ -252,14 +252,14 @@ func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testi
 
 	s.appendTurn(schema.TurnUserInput, llm.User("go"))
 
-	args, _ := json.Marshal(map[string]any{"note": "opaque-agent-704"})
+	args, _ := json.Marshal(map[string]any{"content": "opaque-agent-704"})
 	call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 	assistantTurn := newResponsesAnchorTurn("1", call)
 	s.mu.Lock()
 	s.history = append(s.history, assistantTurn)
 	s.mu.Unlock()
 
-	out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-704"})
+	out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-704"})
 	s.appendTurn(schema.TurnToolResults, llm.Message{
 		Role: llm.RoleTool,
 		Content: []llm.ContentPart{{
@@ -303,13 +303,13 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		s := newNotesToolSession(t)
 		defer s.Close()
 
-		args, _ := json.Marshal(map[string]any{"note": "opaque-agent-705"})
+		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-705"})
 		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 		s.appendTurn(schema.TurnAssistant, llm.Message{
 			Role:    llm.RoleAssistant,
 			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
 		})
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-705"})
+		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-705"})
 		s.appendTurn(schema.TurnToolResults, llm.Message{
 			Role: llm.RoleTool,
 			Content: []llm.ContentPart{{
@@ -350,13 +350,13 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		}
 		s.maybeAppendNotesContext()
 
-		args, _ := json.Marshal(map[string]any{"note": "opaque-agent-706"})
+		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-706"})
 		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 		asst := newResponsesAnchorTurn("706", call)
 		s.mu.Lock()
 		s.history = append(s.history, asst)
 		s.mu.Unlock()
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-706"})
+		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-706"})
 		s.appendTurn(schema.TurnToolResults, llm.Message{
 			Role: llm.RoleTool,
 			Content: []llm.ContentPart{{
@@ -407,14 +407,14 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		}
 		s.maybeAppendNotesContext()
 
-		args, _ := json.Marshal(map[string]any{"note": "opaque-agent-706b"})
+		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-706b"})
 		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 		asst := newResponsesAnchorTurn("706b", call)
 		s.mu.Lock()
 		s.history = append(s.history, asst)
 		s.mu.Unlock()
 
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-706b"})
+		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-706b"})
 		s.appendTurn(schema.TurnToolResults, llm.Message{
 			Role: llm.RoleTool,
 			Content: []llm.ContentPart{{
@@ -454,13 +454,13 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		s := newNotesToolSession(t)
 		defer s.Close()
 
-		args, _ := json.Marshal(map[string]any{"note": "opaque-agent-707"})
+		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-707"})
 		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 		s.appendTurn(schema.TurnAssistant, llm.Message{
 			Role:    llm.RoleAssistant,
 			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
 		})
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-707"})
+		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-707"})
 		s.appendTurn(schema.TurnToolResults, llm.Message{
 			Role: llm.RoleTool,
 			Content: []llm.ContentPart{{
@@ -505,14 +505,14 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		defer s.Close()
 
 		t0 := time.Now().UTC().Add(-2 * time.Minute)
-		args, _ := json.Marshal(map[string]any{"note": "opaque-agent-708"})
+		args, _ := json.Marshal(map[string]any{"content": "opaque-agent-708"})
 		call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 		asst := schema.NewTurn(schema.TurnAssistant, llm.Message{
 			Role:    llm.RoleAssistant,
 			Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
 		})
 		asst.Timestamp = t0
-		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-708"})
+		out := notesToolExec(context.Background(), t, s, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-708"})
 		tr := schema.NewTurn(schema.TurnToolResults, llm.Message{
 			Role: llm.RoleTool,
 			Content: []llm.ContentPart{{
@@ -578,13 +578,13 @@ func TestNotesSelfEchoSurvivesRestoreAndForkWithoutReprojectingDuplicate(t *test
 	}
 
 	live.appendTurn(schema.TurnUserInput, llm.User("start"))
-	args, _ := json.Marshal(map[string]any{"note": "opaque-agent-709"})
+	args, _ := json.Marshal(map[string]any{"content": "opaque-agent-709"})
 	call := llm.ToolCallData{ID: "call-1", Name: "notes_agent_set", Arguments: args}
 	live.appendTurn(schema.TurnAssistant, llm.Message{
 		Role:    llm.RoleAssistant,
 		Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}},
 	})
-	out := notesToolExec(context.Background(), t, live, "call-1", "notes_agent_set", map[string]any{"note": "opaque-agent-709"})
+	out := notesToolExec(context.Background(), t, live, "call-1", "notes_agent_set", map[string]any{"content": "opaque-agent-709"})
 	live.appendTurn(schema.TurnToolResults, llm.Message{
 		Role: llm.RoleTool,
 		Content: []llm.ContentPart{{

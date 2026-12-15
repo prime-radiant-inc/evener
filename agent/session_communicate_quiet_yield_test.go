@@ -78,17 +78,17 @@ func TestCommunicateSchemaIsUniformAcrossRoles(t *testing.T) {
 			}
 			found = true
 			props, _ := def.Parameters["properties"].(map[string]any)
-			if len(props) != 3 || props["message"] == nil || props["next"] == nil || props["output"] == nil {
-				t.Fatalf("advertised properties = %#v, want only message, next, output", props)
+			if len(props) != 3 || props["content"] == nil || props["next"] == nil || props["output"] == nil {
+				t.Fatalf("advertised properties = %#v, want only content, next, output", props)
 			}
-			for key, want := range map[string]string{"message": "string", "next": "string", "output": "object"} {
+			for key, want := range map[string]string{"content": "string", "next": "string", "output": "object"} {
 				prop, _ := props[key].(map[string]any)
 				if prop["type"] != want || (key == "next" && prop["default"] != tool.CommunicateNextSendAndEndTurn) {
 					t.Fatalf("property %s = %#v, want type %s and next default %q", key, prop, want, tool.CommunicateNextSendAndEndTurn)
 				}
 			}
-			if req, _ := def.Parameters["required"].([]string); len(req) != 1 || req[0] != "message" {
-				t.Fatalf("required = %#v, want [message]", def.Parameters["required"])
+			if req, _ := def.Parameters["required"].([]string); len(req) != 1 || req[0] != "content" {
+				t.Fatalf("required = %#v, want [content]", def.Parameters["required"])
 			}
 		}
 		if !found {
@@ -109,18 +109,18 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 		wantQuiet bool
 		wantError bool
 	}{
-		{name: "final reply defaults to ending", args: `{"message":"done"}`, kind: EntryUserInput},
+		{name: "final reply defaults to ending", args: `{"content":"done"}`, kind: EntryUserInput},
 		{name: "empty object rejected", args: `{}`, kind: EntryUserInput, job: true, wantError: true},
-		{name: "quiet empty message rejected", args: `{"message":"   ","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantError: true},
-		{name: "quiet with output rejected", args: `{"message":"waiting on job","next":"log_quietly_and_end_turn","output":{"data":{"answer":1}}}`, kind: EntryUserInput, job: true, wantError: true},
-		{name: "unknown next rejected", args: `{"message":"done","next":"unknown_mode"}`, kind: EntryUserInput, wantError: true},
-		{name: "no wake source", args: `{"message":"waiting on nothing","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, wantError: true},
-		{name: "self timer", args: `{"message":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, wantQuiet: true},
-		{name: "one-shot self timer refused", args: `{"message":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, oneShot: true, wantError: true},
-		{name: "managed shell", args: `{"message":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantQuiet: true},
-		{name: "one-shot managed shell accepted", args: `{"message":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, oneShot: true, wantQuiet: true},
-		{name: "last notification", args: `{"message":"no action needed","next":"log_quietly_and_end_turn"}`, kind: EntryNotification, wantQuiet: true},
-		{name: "message required for updates", args: `{"message":"   ","next":"send_and_continue"}`, kind: EntryUserInput, wantError: true},
+		{name: "quiet empty message rejected", args: `{"content":"   ","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantError: true},
+		{name: "quiet with output rejected", args: `{"content":"waiting on job","next":"log_quietly_and_end_turn","output":{"data":{"answer":1}}}`, kind: EntryUserInput, job: true, wantError: true},
+		{name: "unknown next rejected", args: `{"content":"done","next":"unknown_mode"}`, kind: EntryUserInput, wantError: true},
+		{name: "no wake source", args: `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, wantError: true},
+		{name: "self timer", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, wantQuiet: true},
+		{name: "one-shot self timer refused", args: `{"content":"waiting on timer","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, watch: true, oneShot: true, wantError: true},
+		{name: "managed shell", args: `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, wantQuiet: true},
+		{name: "one-shot managed shell accepted", args: `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`, kind: EntryUserInput, job: true, oneShot: true, wantQuiet: true},
+		{name: "last notification", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`, kind: EntryNotification, wantQuiet: true},
+		{name: "message required for updates", args: `{"content":"   ","next":"send_and_continue"}`, kind: EntryUserInput, wantError: true},
 		{name: "message required for structured reply", args: `{"output":{"data":{"answer":1}}}`, kind: EntryUserInput, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,7 +205,7 @@ func TestCommunicateQuietYieldRoot(t *testing.T) {
 func TestCommunicateQuietYieldKeepsPendingQuestionAndGatesNotifications(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(askUserCall("ask", askUserArgsValid()), rawCommunicateCall("quiet", `{"message":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
+		return agenttest.ToolCallResponse(askUserCall("ask", askUserArgsValid()), rawCommunicateCall("quiet", `{"content":"waiting for user answer","next":"log_quietly_and_end_turn"}`))
 	}, func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("unexpected extra request")
 	})
@@ -251,11 +251,11 @@ func TestCommunicateCustomSchemaUsesPresenceNotTruthiness(t *testing.T) {
 			t.Parallel()
 			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), map[string]any{"type": tc.typ})
 			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-				return quietYieldResponse("progress", `{"message":"working","next":"send_and_continue"}`)
+				return quietYieldResponse("progress", `{"content":"working","next":"send_and_continue"}`)
 			}, func(llm.Request) llm.Response {
 				return quietYieldResponse("structured-only", `{"output":`+tc.value+`}`)
 			}, func(llm.Request) llm.Response {
-				return quietYieldResponse("final", `{"message":"done","output":`+tc.value+`}`)
+				return quietYieldResponse("final", `{"content":"done","output":`+tc.value+`}`)
 			})
 			s := newSession(t, withAdapter(adapter), withProfile(profile))
 			if reply, err := s.ProcessInput(tripwireCtx(t), "start", nil); err != nil || reply != "done" {
@@ -282,17 +282,17 @@ func TestCommunicateExplicitDefaultOutputSchema(t *testing.T) {
 		wantOutput  string
 		copyBinding bool
 	}{
-		{name: "final without output", args: `{"message":"done"}`, wantError: true},
-		{name: "copied binding rejects final without output", args: `{"message":"done"}`, wantError: true, copyBinding: true},
-		{name: "progress without output", args: `{"message":"working","next":"send_and_continue"}`},
-		{name: "quiet notification", args: `{"message":"no action needed","next":"log_quietly_and_end_turn"}`, wantQuiet: true},
-		{name: "quiet with empty output object rejected under bound schema", args: `{"message":"no action needed","next":"log_quietly_and_end_turn","output":{}}`, wantError: true},
+		{name: "final without output", args: `{"content":"done"}`, wantError: true},
+		{name: "copied binding rejects final without output", args: `{"content":"done"}`, wantError: true, copyBinding: true},
+		{name: "progress without output", args: `{"content":"working","next":"send_and_continue"}`},
+		{name: "quiet notification", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`, wantQuiet: true},
+		{name: "quiet with empty output object rejected under bound schema", args: `{"content":"no action needed","next":"log_quietly_and_end_turn","output":{}}`, wantError: true},
 		{name: "empty object rejected under bound schema", args: `{}`, wantError: true},
-		{name: "final with empty object", args: `{"message":"done","output":{}}`, wantFinal: true, wantOutput: `{}`},
+		{name: "final with empty object", args: `{"content":"done","output":{}}`, wantFinal: true, wantOutput: `{}`},
 		{name: "missing top-level message rejected under bound schema", args: `{"output":{"message":"nested"}}`, wantError: true},
-		{name: "blank top-level message uses output.message", args: `{"message":"   ","output":{"message":"nested report","data":{"ok":true}}}`, wantFinal: true, wantOutput: `{"data":{"ok":true},"message":"nested report"}`},
-		{name: "blank top-level and blank output.message rejected", args: `{"message":"   ","output":{"message":"   "}}`, wantError: true},
-		{name: "output encoded as string", args: `{"message":"done","output":"{}"}`, wantError: true},
+		{name: "blank top-level message uses output.message", args: `{"content":"   ","output":{"message":"nested report","data":{"ok":true}}}`, wantFinal: true, wantOutput: `{"data":{"ok":true},"message":"nested report"}`},
+		{name: "blank top-level and blank output.message rejected", args: `{"content":"   ","output":{"message":"   "}}`, wantError: true},
+		{name: "output encoded as string", args: `{"content":"done","output":"{}"}`, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := WithCommunicateOutputSchema(NewOpenAIProfile("gpt-5.2"), defaultOutput)
@@ -323,11 +323,11 @@ func TestCommunicateOptionalOutputEmitsNoRepairNotice(t *testing.T) {
 		name string
 		args string
 	}{
-		{name: "message only", args: `{"message":"done"}`},
-		{name: "progress without output", args: `{"message":"working","next":"send_and_continue"}`},
-		{name: "quiet log note", args: `{"message":"no action needed","next":"log_quietly_and_end_turn"}`},
-		{name: "partial default output", args: `{"message":"done","output":{"data":{"sum":1000}}}`},
-		{name: "empty default output", args: `{"message":"done","output":{}}`},
+		{name: "message only", args: `{"content":"done"}`},
+		{name: "progress without output", args: `{"content":"working","next":"send_and_continue"}`},
+		{name: "quiet log note", args: `{"content":"no action needed","next":"log_quietly_and_end_turn"}`},
+		{name: "partial default output", args: `{"content":"done","output":{"data":{"sum":1000}}}`},
+		{name: "empty default output", args: `{"content":"done","output":{}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -367,7 +367,7 @@ func TestCommunicateQuietYieldPreservesInFlightClientSteering(t *testing.T) {
 				t.Errorf("AcceptClientMutationSteer: %v", err)
 			}
 		}
-		return quietYieldResponse("quiet-yield", `{"message":"waiting on shell","next":"log_quietly_and_end_turn"}`)
+		return quietYieldResponse("quiet-yield", `{"content":"waiting on shell","next":"log_quietly_and_end_turn"}`)
 	}, func(req llm.Request) llm.Response {
 		if requestContainsText(req, "STEER_DURING_QUIET_SENTINEL") {
 			close(steerDelivered)
@@ -399,9 +399,9 @@ func TestCommunicateQuietYieldAfterBlockedStopHookDoesNotAcceptBlockedReply(t *t
 		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "bg-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 		}, func(llm.Request) llm.Response {
-			return quietYieldResponse("early-reply", `{"message":"done too soon"}`)
+			return quietYieldResponse("early-reply", `{"content":"done too soon"}`)
 		}, func(llm.Request) llm.Response {
-			return quietYieldResponse("quiet-wait", `{"message":"waiting on running job","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet-wait", `{"content":"waiting on running job","next":"log_quietly_and_end_turn"}`)
 		})
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()), withConfig(SessionConfig{TurnEndsProcess: true}))
 		t.Cleanup(env.releaseJob)
@@ -439,11 +439,11 @@ func TestCommunicateQuietYieldAfterBlockedStopHookDoesNotAcceptBlockedReply(t *t
 	t.Run("visible_continuation_preserves_first_winner_and_dead_wait_still_refused", func(t *testing.T) {
 		t.Parallel()
 		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-			return quietYieldResponse("first-winner", `{"message":"first reply"}`)
+			return quietYieldResponse("first-winner", `{"content":"first reply"}`)
 		}, func(llm.Request) llm.Response {
-			return quietYieldResponse("dead-quiet", `{"message":"waiting","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("dead-quiet", `{"content":"waiting","next":"log_quietly_and_end_turn"}`)
 		}, func(llm.Request) llm.Response {
-			return quietYieldResponse("second-loser", `{"message":"second reply"}`)
+			return quietYieldResponse("second-loser", `{"content":"second reply"}`)
 		})
 		s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
 
@@ -483,6 +483,8 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 	t.Parallel()
 	legacyPrompt := "Legacy prompt fixture. Use communicate with end_turn=false for updates and communicate({}) to wait."
 	upgradedPrompt := "Upgraded prompt fixture. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly."
+	legacyWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `note` string holding the mission/progress line."
+	upgradedWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `content` string holding the mission/progress line."
 
 	setupLegacySession := func(t *testing.T, stateDir string, prompt, resultTool string, withInitialTurn bool) string {
 		t.Helper()
@@ -492,7 +494,7 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 		}
 		s := newSession(t, withDir(stateDir), withSteps(func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(llm.ToolCallData{
-				ID: "seed-call", Name: seedToolName, Arguments: json.RawMessage(`{"message":"seed","next":"send_and_end_turn"}`), Type: "function",
+				ID: "seed-call", Name: seedToolName, Arguments: json.RawMessage(`{"content":"seed","next":"send_and_end_turn"}`), Type: "function",
 			})
 		}), withConfig(SessionConfig{
 			StateDir:       stateDir,
@@ -558,8 +560,22 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 			wantDiff:        true,
 		},
 		{
+			name:            "legacy_whiteboard_note_emits_contract_diff",
+			prompt:          legacyWhiteboardPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        true,
+		},
+		{
 			name:            "upgraded_prompt_emits_no_contract_diff",
 			prompt:          upgradedPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        false,
+		},
+		{
+			name:            "upgraded_whiteboard_prompt_emits_no_contract_diff",
+			prompt:          upgradedWhiteboardPrompt,
 			withInitialTurn: true,
 			entryKind:       EntryUserInput,
 			wantDiff:        false,
@@ -578,7 +594,7 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
 					ID:        "done-" + msg,
 					Name:      toolName,
-					Arguments: json.RawMessage(`{"message":` + mustJSONString(msg) + `,"next":"send_and_end_turn"}`),
+					Arguments: json.RawMessage(`{"content":` + mustJSONString(msg) + `,"next":"send_and_end_turn"}`),
 					Type:      "function",
 				})
 			}
@@ -619,6 +635,9 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 						!strings.Contains(txt, schema.CommunicateNextSendAndContinue) ||
 						!strings.Contains(txt, schema.CommunicateNextLogQuietlyAndEndTurn) {
 						t.Fatalf("contract diff missing result tool or next values:\n%s", txt)
+					}
+					if strings.Contains(tc.prompt, "notes_agent_set") && !strings.Contains(txt, `notes_agent_set uses required "content"`) {
+						t.Fatalf("contract diff missing whiteboard content guidance:\n%s", txt)
 					}
 				}
 			}
@@ -680,7 +699,7 @@ func TestCommunicateQuietNoteNormalizationPreservesFullMessage(t *testing.T) {
 			s := newSession(t, withStateDir(t.TempDir()))
 			enqueueCompletedJobNotification(t, s, "note-job")
 			ctx := context.WithValue(t.Context(), communicateEntryKindKey{}, EntryNotification)
-			args, _ := json.Marshal(map[string]any{"message": tc.message, "next": tool.CommunicateNextLogQuietlyAndEndTurn})
+			args, _ := json.Marshal(map[string]any{"content": tc.message, "next": tool.CommunicateNextLogQuietlyAndEndTurn})
 			res := s.execTool(ctx, rawCommunicateCall("quiet-note", string(args)), "")
 			if res.IsError {
 				t.Fatalf("execTool quiet note failed: %s", res.FullOutput)
@@ -700,9 +719,9 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 		t.Parallel()
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-start", `{"message":"waiting","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-start", `{"content":"waiting","next":"log_quietly_and_end_turn"}`)
 			},
-			func(llm.Request) llm.Response { return quietYieldResponse("reply-start", `{"message":"addressed"}`) },
+			func(llm.Request) llm.Response { return quietYieldResponse("reply-start", `{"content":"addressed"}`) },
 		)
 		s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
 		if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
@@ -731,9 +750,9 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 		t.Parallel()
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-queue", `{"message":"waiting","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-queue", `{"content":"waiting","next":"log_quietly_and_end_turn"}`)
 			},
-			func(llm.Request) llm.Response { return quietYieldResponse("reply-queue", `{"message":"addressed"}`) },
+			func(llm.Request) llm.Response { return quietYieldResponse("reply-queue", `{"content":"addressed"}`) },
 		)
 		s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
 		if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -773,13 +792,13 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 						t.Errorf("AcceptClientMutationQueue: %v", err)
 					}
 				}
-				return quietYieldResponse("quiet-start-with-queue", `{"message":"handling queued follow-up","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-start-with-queue", `{"content":"handling queued follow-up","next":"log_quietly_and_end_turn"}`)
 			},
 			func(req llm.Request) llm.Response {
 				if !requestContainsText(req, "QUEUED_FOLLOWUP_SENTINEL") {
 					t.Errorf("second turn did not receive queued followup")
 				}
-				return quietYieldResponse("reply-queued-followup", `{"message":"handled queued"}`)
+				return quietYieldResponse("reply-queued-followup", `{"content":"handled queued"}`)
 			},
 		)
 		s = newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
@@ -803,13 +822,13 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 		t.Parallel()
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-queue-with-second", `{"message":"handling second queued","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-queue-with-second", `{"content":"handling second queued","next":"log_quietly_and_end_turn"}`)
 			},
 			func(req llm.Request) llm.Response {
 				if !requestContainsText(req, "SECOND_QUEUED_SENTINEL") {
 					t.Errorf("second queued turn did not receive expected text")
 				}
-				return quietYieldResponse("reply-second-queued", `{"message":"handled second queued"}`)
+				return quietYieldResponse("reply-second-queued", `{"content":"handled second queued"}`)
 			},
 		)
 		s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
@@ -843,7 +862,7 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "bg-shell", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-start-with-job", `{"message":"waiting on go test","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-start-with-job", `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`)
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
@@ -899,10 +918,10 @@ func TestCommunicateQuietYieldHubClientMutations(t *testing.T) {
 								t.Errorf("AcceptClientMutationStart follow-up: %v", err)
 							}
 						}
-						return quietYieldResponse("quiet-recovered", `{"message":"waiting on follow-up","next":"log_quietly_and_end_turn"}`)
+						return quietYieldResponse("quiet-recovered", `{"content":"waiting on follow-up","next":"log_quietly_and_end_turn"}`)
 					},
 					func(llm.Request) llm.Response {
-						return quietYieldResponse("reply-recovered", `{"message":"recovered reply"}`)
+						return quietYieldResponse("reply-recovered", `{"content":"recovered reply"}`)
 					},
 				}
 				adapter := newFakeAdapter("openai", steps...)
@@ -996,7 +1015,7 @@ func TestQuietYieldAttentionNoActionNotLatchedWhenRoundStoppedByHook(t *testing.
 			}
 			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(
-					rawCommunicateCall("quiet-0", `{"message":"no action needed","next":"log_quietly_and_end_turn"}`),
+					rawCommunicateCall("quiet-0", `{"content":"no action needed","next":"log_quietly_and_end_turn"}`),
 					llm.ToolCallData{
 						ID:        "read-0",
 						Name:      "read_file",
@@ -1066,8 +1085,8 @@ func TestQuietYieldAttentionNoActionNotLatchedAlongsideVisibleCommunicate(t *tes
 			var lease delegateLease
 			var secondRoundSnap delegateCompletionSnapshot
 			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-				quietCall := rawCommunicateCall("quiet-0", `{"message":"no action needed","next":"log_quietly_and_end_turn"}`)
-				visibleCall := rawCommunicateCall("visible-0", `{"message":"real reply"}`)
+				quietCall := rawCommunicateCall("quiet-0", `{"content":"no action needed","next":"log_quietly_and_end_turn"}`)
+				visibleCall := rawCommunicateCall("visible-0", `{"content":"real reply"}`)
 				if tc.quietFirst {
 					return agenttest.ToolCallResponse(quietCall, visibleCall)
 				}
@@ -1309,10 +1328,10 @@ func TestKeepingReportRestoresSettledReportWhenFollowUpAbortsBeforeStopSettles(t
 	t.Parallel()
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("settled-call", `{"message":"settled report","output":{"message":"settled summary","data":{"version":1}}}`)
+			return quietYieldResponse("settled-call", `{"content":"settled report","output":{"message":"settled summary","data":{"version":1}}}`)
 		},
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("aborted-call", `{"message":"aborted follow-up","output":{"message":"aborted summary","data":{"version":2}}}`)
+			return quietYieldResponse("aborted-call", `{"content":"aborted follow-up","output":{"message":"aborted summary","data":{"version":2}}}`)
 		},
 	)
 	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
@@ -1360,7 +1379,7 @@ func TestStopHookContinuationPreservesOrInjectsInFlightSteer(t *testing.T) {
 		steered := false
 		carrierSawSteer := make(chan struct{})
 		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-			return quietYieldResponse("draft-reply", `{"message":"draft reply"}`)
+			return quietYieldResponse("draft-reply", `{"content":"draft reply"}`)
 		}, func(llm.Request) llm.Response {
 			if !steered {
 				steered = true
@@ -1381,7 +1400,7 @@ func TestStopHookContinuationPreservesOrInjectsInFlightSteer(t *testing.T) {
 			if requestContainsText(req, "STEER_DURING_STOP_CHECK") {
 				close(carrierSawSteer)
 			}
-			return quietYieldResponse("carrier-reply", `{"message":"handled steer"}`)
+			return quietYieldResponse("carrier-reply", `{"content":"handled steer"}`)
 		})
 		s = newSession(t, withDir(dir), withAdapter(adapter), withStateDir(t.TempDir()))
 		if err := s.ensureClientMutationStore(); err != nil {
@@ -1417,7 +1436,7 @@ func TestStopHookContinuationPreservesOrInjectsInFlightSteer(t *testing.T) {
 		steered := false
 		nextRoundSawSteer := false
 		adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-			return quietYieldResponse("draft-reply", `{"message":"draft reply"}`)
+			return quietYieldResponse("draft-reply", `{"content":"draft reply"}`)
 		}, func(llm.Request) llm.Response {
 			if !steered {
 				steered = true
@@ -1533,7 +1552,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "shell", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 			},
 			func(llm.Request) llm.Response {
-				return companionQuietResponse("probe", "  Running the suite.  ", `{"message":"waiting on go test","next":"log_quietly_and_end_turn"}`)
+				return companionQuietResponse("probe", "  Running the suite.  ", `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response { return agenttest.FinalResponse("recovered") },
 		)
@@ -1567,7 +1586,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 
 	t.Run("loud call keeps companion visible", func(t *testing.T) {
 		t.Parallel()
-		turns := run(t, `{"message":"done","next":"send_and_end_turn"}`)
+		turns := run(t, `{"content":"done","next":"send_and_end_turn"}`)
 		turn := assistantTurnWithText(t, turns, "Running the suite.")
 		if turn.QuietCompanion {
 			t.Fatalf("assistant turn QuietCompanion = true, want false for a loud call")
@@ -1580,7 +1599,7 @@ func TestQuietCompanionStampedAtProducer(t *testing.T) {
 			Kind: llm.ContentToolCall,
 			ToolCall: &llm.ToolCallData{
 				ID: "probe", Name: "communicate",
-				Arguments: json.RawMessage(`{"message":"waiting on go test","next":"log_quietly_and_end_turn"}`),
+				Arguments: json.RawMessage(`{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`),
 				Type:      "function",
 			},
 		}
@@ -1752,7 +1771,7 @@ func TestQuietCompanionRuntimeRejectionStaysOutOfHistory(t *testing.T) {
 		Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 			{Kind: llm.ContentText, Text: companionSentinel},
 			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
-				ID: "quiet-dead", Name: "communicate", Arguments: json.RawMessage(`{"message":"Waiting","next":"log_quietly_and_end_turn"}`), Type: "function",
+				ID: "quiet-dead", Name: "communicate", Arguments: json.RawMessage(`{"content":"Waiting","next":"log_quietly_and_end_turn"}`), Type: "function",
 			}},
 		}},
 		Finish: llm.FinishReason{Reason: llm.FinishReasonStop},
@@ -1760,7 +1779,7 @@ func TestQuietCompanionRuntimeRejectionStaysOutOfHistory(t *testing.T) {
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response { return roundOne },
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("final", `{"message":"`+replySentinel+`","next":"send_and_end_turn"}`)
+			return quietYieldResponse("final", `{"content":"`+replySentinel+`","next":"send_and_end_turn"}`)
 		},
 	)
 	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))

@@ -720,7 +720,7 @@ func TestToolCallWireFixtures(t *testing.T) {
 		{
 			id: "call_notes_agent_set", tool: "notes_agent_set",
 			note: "The agent's own note cleared with an empty note. The output is the tool's plain acknowledgement; the step's words read the empty note as a clear.",
-			args: map[string]any{"note": ""},
+			args: map[string]any{"content": ""},
 		},
 		{
 			id: "call_notes_read", tool: "notes_read",
@@ -786,7 +786,7 @@ func TestToolCallWireFixtures(t *testing.T) {
 			id: "call_communicate", tool: "communicate",
 			note: "A final report to the parent: next=\"send_and_end_turn\" (default) ends the turn, and the step's words read it as done. The output envelope is optional unless a schema requires it.",
 			args: map[string]any{
-				"message": "The settle race is fixed.",
+				"content": "The settle race is fixed.",
 				"next":    "send_and_end_turn",
 				"output":  map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}},
 			},

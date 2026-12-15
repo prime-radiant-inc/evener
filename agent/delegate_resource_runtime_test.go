@@ -293,7 +293,7 @@ func TestDelegateResourceRuntime_RegisteredIdleRestoreFailureReturnsStableResult
 	call := root.reg.ExecuteCall(context.Background(), root.env, llm.ToolCallData{
 		ID:        "registered-cold-restore-failure",
 		Name:      "delegate_send",
-		Arguments: json.RawMessage(fmt.Sprintf(`{"to":%q,"message":"resume through registered tool"}`, fixture.delegateID)),
+		Arguments: json.RawMessage(fmt.Sprintf(`{"to":%q,"content":"resume through registered tool"}`, fixture.delegateID)),
 	})
 	if !call.IsError {
 		t.Fatalf("registered post-commit restore failure was not marked as an error: %s", call.Output)
@@ -361,7 +361,7 @@ func TestDelegateResourceRuntime_RegisteredIdleSendClampsInlineWaitOnSuccessAndF
 				}
 				arguments, err := json.Marshal(map[string]any{
 					"to":          fixture.delegateID,
-					"message":     "exercise registered wait clamp",
+					"content":     "exercise registered wait clamp",
 					"max_wait_ms": tc.requested,
 				})
 				if err != nil {
@@ -1872,7 +1872,7 @@ func TestDelegateResourceRuntime_StructuredResultExplicitNullIsPresent(t *testin
 	}
 	_ = registerCommunicateTool(reg, deps)
 	if _, err := reg.Get("communicate").Exec(context.Background(), nil, map[string]any{
-		"message": "explicit null", "next": "send_and_end_turn", "output": nil,
+		"content": "explicit null", "next": "send_and_end_turn", "output": nil,
 	}); err != nil {
 		t.Fatalf("communicate explicit null: %v", err)
 	}

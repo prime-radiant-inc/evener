@@ -83,7 +83,7 @@ func TestModelFallbackWarning_AnthropicEndToEnd(t *testing.T) {
 					writeEvent("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, idx))
 					idx++
 				}
-				argsJSON, _ := json.Marshal(`{"message":"done","next":"send_and_end_turn","output":{"message":"","data":{},"artifacts":[]}}`)
+				argsJSON, _ := json.Marshal(`{"content":"done","next":"send_and_end_turn","output":{"message":"","data":{},"artifacts":[]}}`)
 				writeEvent("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":{"type":"tool_use","id":"tu_done","name":"communicate"}}`, idx))
 				writeEvent("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"input_json_delta","partial_json":%s}}`, idx, argsJSON))
 				writeEvent("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, idx))

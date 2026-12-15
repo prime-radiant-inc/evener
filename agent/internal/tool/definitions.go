@@ -68,9 +68,9 @@ func DefMemoryWrite() llm.ToolDefinition {
 			"properties": map[string]any{
 				"file_path": map[string]any{"type": "string"},
 				"when":      map[string]any{"type": "string", "description": "When a future session needs this fact."},
-				"body":      map[string]any{"type": "string", "description": "Heading, single fact, **Why:**, and **How to apply:** (no frontmatter)."},
+				"content":   map[string]any{"type": "string", "description": "Heading, single fact, **Why:**, and **How to apply:** (no frontmatter)."},
 			},
-			"required": []string{"file_path", "when", "body"},
+			"required": []string{"file_path", "when", "content"},
 		},
 	}, "memory_write")
 }
@@ -527,10 +527,10 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"to":          map[string]any{"type": "string", "description": "Child by `dlg_...` ID."},
-				"message":     map[string]any{"type": "string", "description": "Message."},
+				"content":     map[string]any{"type": "string", "description": "Content."},
 				"max_wait_ms": map[string]any{"type": "integer", "description": "0 (default) sends/steers now; >0 waits if idle (`earlier_results`), fails `target_busy` if running."},
 			},
-			"required": []string{"to", "message"},
+			"required": []string{"to", "content"},
 		},
 	}
 }
@@ -844,7 +844,7 @@ func DefCommunicateNamed(name string) llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"message": map[string]any{
+				"content": map[string]any{
 					"type":        "string",
 					"description": "Reply, update, or wait note.",
 				},
@@ -874,7 +874,7 @@ func DefCommunicateNamed(name string) llm.ToolDefinition {
 					},
 				},
 			},
-			"required": []string{"message"},
+			"required": []string{"content"},
 		},
 	}
 }
@@ -894,7 +894,7 @@ func ObserverReporting(resultTool string) string {
 func WithCommunicateDelegateUpdates(def llm.ToolDefinition) llm.ToolDefinition {
 	params := CloneSchemaMap(def.Parameters)
 	props, _ := params["properties"].(map[string]any)
-	if message, ok := props["message"].(map[string]any); ok {
+	if message, ok := props["content"].(map[string]any); ok {
 		message["description"] = "Report, update, or wait note."
 	}
 	if nextProp, ok := props["next"].(map[string]any); ok {
@@ -1397,18 +1397,18 @@ func DefNotesAgentSet() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name: "notes_agent_set",
 		Description: `Replace your session whiteboard (under 600 characters, plain words with no paths, IDs, or jargon). ` +
-			`The whole whiteboard is a single ` + "`note`" + ` string containing three parts on separate lines: a short mission/progress summary, a "Now:" line, and one or two "Next:" lines. ` +
+			`The whole whiteboard is a single ` + "`content`" + ` string containing three parts on separate lines: a short mission/progress summary, a "Now:" line, and one or two "Next:" lines. ` +
 			`Update when a phase finishes, the plan changes, you are blocked, and before your final report.`,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"note": map[string]any{
+				"content": map[string]any{
 					"type":        "string",
 					"description": "The whole whiteboard in one string: the mission/progress line, a \"Now:\" line, and \"Next:\" lines (empty clears it).",
 				},
 			},
-			"required": []string{"note"},
+			"required": []string{"content"},
 		},
 	}
 }

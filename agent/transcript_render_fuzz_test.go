@@ -543,7 +543,7 @@ func FuzzToolInputSummary(f *testing.F) {
 		{"web_search", `{"query":"how to fuzz"}`},
 		{"delegate", `{"prompt":"do the thing","agent_type":"coder","max_wait_ms":5000}`},
 		{"job_send_message", `{"target":"job7","message":"ping"}`},
-		{"delegate_send", `{"to":"child","message":"go on"}`},
+		{"delegate_send", `{"to":"child","content":"go on"}`},
 		{"use_skill", `{"skill_name":"par"}`},
 		{"unknown_tool", `{"z":1,"a":"two","m":{"nested":true},"b":false}`},
 		{"", ``},

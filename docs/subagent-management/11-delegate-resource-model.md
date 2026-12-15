@@ -243,7 +243,7 @@ never returns a job ID. Completion is notification-driven; subsequent
 interaction uses delegate_send. watch_parent remains a non-transitive grant to
 the new child and is persisted in the stable descriptor.
 
-delegate_send accepts to=dlg_..., message, and max_wait_ms:
+delegate_send accepts to=dlg_..., content, and max_wait_ms:
 
 - If the delegate is running and max_wait_ms is unset or 0, the message is
   durably admitted to that generation's child transcript and bound into the

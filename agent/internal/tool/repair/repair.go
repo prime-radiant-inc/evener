@@ -57,7 +57,6 @@ var aliasTable = map[string]string{
 	"contents": "content",
 	"cmd":      "command",
 	"query":    "pattern",
-	"content":  "body",
 }
 
 // toolAliasTable scopes off-distribution renames to one tool, consulted

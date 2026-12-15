@@ -102,7 +102,7 @@ func (a *waiterInterruptAdapter) Complete(ctx context.Context, req llm.Request) 
 		}
 		args, _ := json.Marshal(map[string]any{
 			"to":          delegateID,
-			"message":     "finish and report inline",
+			"content":     "finish and report inline",
 			"max_wait_ms": 60_000,
 		})
 		return scriptedToolCalls(llm.ToolCallData{

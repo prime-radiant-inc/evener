@@ -1178,7 +1178,7 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	pending := appwire.ThreadItem{
 		Type:          "commandExecution",
 		ToolName:      "delegate_send",
-		ArgumentsJSON: `{"to":"dlg_8","message":"wait for me","run_in_background":true}`,
+		ArgumentsJSON: `{"to":"dlg_8","content":"wait for me","run_in_background":true}`,
 	}
 	pendingMeta := ExtractOutlineMeta(pending)
 	if pendingMeta == nil || pendingMeta.Delegate == nil {
@@ -1186,6 +1186,9 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	}
 	if pendingMeta.Delegate.DelegateID != "dlg_8" || !pendingMeta.Delegate.RunningInBackground {
 		t.Fatalf("pending delegate = %+v", pendingMeta.Delegate)
+	}
+	if pendingMeta.Delegate.PromptPreview == "" {
+		t.Fatal("PromptPreview is empty for a pending content send")
 	}
 
 	create := appwire.ThreadItem{

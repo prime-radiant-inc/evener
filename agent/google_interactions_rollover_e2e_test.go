@@ -184,7 +184,7 @@ func TestSessionGoogleInteractions_DeepMultiTurnNotificationRolloverRegression(t
 	dir := t.TempDir()
 	script := &scriptedInteractions{t: t}
 	script.enqueueSSE(interactionsFunctionCallSSE("gemini-4-carbon", "int_rollover", "call_comm", "communicate", map[string]any{
-		"message": "rollover settled",
+		"content": "rollover settled",
 		"next":    "send_and_end_turn",
 		"output": map[string]any{
 			"message":   "",
@@ -456,7 +456,7 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 
 	script := &scriptedInteractions{t: t}
 	script.enqueueSSE(interactionsFunctionCallSSE(model, "int_restored", "call_comm", "communicate", map[string]any{
-		"message": "restored turn settled",
+		"content": "restored turn settled",
 		"next":    "send_and_end_turn",
 		"output": map[string]any{
 			"message":   "",

@@ -23,7 +23,7 @@ import (
 
 // communicateCall builds a tool call to the communicate tool.
 func communicateCall(id, message string) llm.ToolCallData {
-	return communicateCallArgs(id, map[string]any{"message": message})
+	return communicateCallArgs(id, map[string]any{"content": message})
 }
 
 func communicateCallArgs(id string, args map[string]any) llm.ToolCallData {
@@ -109,7 +109,7 @@ func TestCommunicate_StatusMessageContinuesTurn(t *testing.T) {
 	c := llm.NewClient()
 
 	status := communicateCallArgs("c1", map[string]any{
-		"message": "Starting the work.",
+		"content": "Starting the work.",
 		"next":    tool.CommunicateNextSendAndContinue,
 	})
 	final := communicateCall("c2", "Finished the work.")
@@ -149,7 +149,7 @@ func TestCommunicateRejectsLegacyAwaitReply(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	rawArgs, _ := json.Marshal(map[string]any{
-		"message":     "legacy",
+		"content":     "legacy",
 		"await_reply": false,
 		"output": map[string]any{
 			"message":   "",
@@ -174,8 +174,8 @@ func TestCommunicateRejectsLegacyEndTurn(t *testing.T) {
 		name string
 		args string
 	}{
-		{name: "end_turn_false", args: `{"message":"progress","end_turn":false}`},
-		{name: "end_turn_true", args: `{"message":"done","end_turn":true}`},
+		{name: "end_turn_false", args: `{"content":"progress","end_turn":false}`},
+		{name: "end_turn_true", args: `{"content":"done","end_turn":true}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -359,7 +359,7 @@ func TestCommunicate_StatusBatchedWithDelegateDoesNotEndTurn(t *testing.T) {
 		Type:      "function",
 	}
 	status := communicateCallArgs("status_1", map[string]any{
-		"message": "Starting observer delegate and watch flow.",
+		"content": "Starting observer delegate and watch flow.",
 		"next":    tool.CommunicateNextSendAndContinue,
 	})
 	childDone := communicateCall("child_done", "CHILD_DONE")
@@ -453,7 +453,7 @@ func TestCommunicateCapturesRawStructuredOutput(t *testing.T) {
 	}
 
 	args := map[string]any{
-		"message": "report",
+		"content": "report",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output": map[string]any{
 			"summary": "did the thing",
@@ -495,7 +495,7 @@ func TestCommunicateRegistryDispatchPreservesExactStructuredIntegers(t *testing.
 		t.Fatalf("register communicate: %v", err)
 	}
 	call := communicateCallArgs("comm-exact", map[string]any{
-		"message": "report",
+		"content": "report",
 		"output": map[string]any{
 			"message":   "report",
 			"data":      map[string]any{"large_id": uint64(9007199254740993)},
@@ -610,7 +610,7 @@ func TestCommunicateCapturesEmptyRawStructuredOutputForCustomSchema(t *testing.T
 
 	output := map[string]any{}
 	args := map[string]any{
-		"message": "report",
+		"content": "report",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output":  output,
 	}
@@ -996,7 +996,7 @@ func TestCommunicate_SchemaRejectsIntentInsideOutput(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	rawArgs, _ := json.Marshal(map[string]any{
-		"message": "RESULT_LIST_DIR visible-item.txt",
+		"content": "RESULT_LIST_DIR visible-item.txt",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output": map[string]any{
 			"message":   "RESULT_LIST_DIR visible-item.txt",
@@ -1028,7 +1028,7 @@ func TestCommunicate_SchemaRejectsTopLevelIntent(t *testing.T) {
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
 
 	rawArgs, _ := json.Marshal(map[string]any{
-		"message": "RESULT_LIST_DIR visible-item.txt",
+		"content": "RESULT_LIST_DIR visible-item.txt",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"intent":  "final_result",
 		"output": map[string]any{
@@ -1239,7 +1239,7 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 
 	t.Run("send_and_continue never warns while a job is running", func(t *testing.T) {
 		res := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("no-warn-not-end-turn", map[string]any{
-			"message": "still working",
+			"content": "still working",
 			"next":    tool.CommunicateNextSendAndContinue,
 		}))
 		if res.IsError {
@@ -1256,7 +1256,7 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 
 	t.Run("send_and_end_turn warns and names the running job id", func(t *testing.T) {
 		res := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("warn-end-turn", map[string]any{
-			"message": "done for now",
+			"content": "done for now",
 			"next":    tool.CommunicateNextSendAndEndTurn,
 		}))
 		if res.IsError {
@@ -1285,7 +1285,7 @@ func TestCommunicate_EndTurnWarnsAboutRunningJobs(t *testing.T) {
 
 	t.Run("no warning once no jobs are running", func(t *testing.T) {
 		res := s.reg.ExecuteCall(context.Background(), s.env, communicateCallArgs("no-warn-no-jobs", map[string]any{
-			"message": "all clear",
+			"content": "all clear",
 			"next":    tool.CommunicateNextSendAndEndTurn,
 		}))
 		if res.IsError {

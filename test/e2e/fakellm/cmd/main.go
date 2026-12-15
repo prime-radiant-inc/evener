@@ -322,7 +322,7 @@ func answer(ctx context.Context, live *sessions, call *fakellm.Call, hold time.D
 	endTurn := func(message string) {
 		live.endedTurn(state, call)
 		call.RespondToolCall("communicate", map[string]any{
-			"message": message,
+			"content": message,
 			"next":    "send_and_end_turn",
 			"output":  map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}},
 		})

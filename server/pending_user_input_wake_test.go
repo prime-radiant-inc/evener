@@ -214,7 +214,7 @@ func (a *queuedInputRecordingAdapter) Complete(ctx context.Context, req llm.Requ
 		}, nil
 	}
 	args, _ := json.Marshal(map[string]any{
-		"message": "done",
+		"content": "done",
 		"next":    "send_and_end_turn",
 		"output": map[string]any{
 			"message":   "",

@@ -265,7 +265,7 @@ func TestToolMode_CodeModeOnlyEnforcesDirectDispatchAllowsGoalAndImageAndSuppres
 								ID:        "final-comm",
 								Name:      "communicate",
 								Type:      "function",
-								Arguments: json.RawMessage(`{"message":"done","next":"send_and_end_turn"}`),
+								Arguments: json.RawMessage(`{"content":"done","next":"send_and_end_turn"}`),
 							},
 						},
 					},

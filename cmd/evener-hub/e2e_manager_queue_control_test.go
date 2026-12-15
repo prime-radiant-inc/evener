@@ -26,7 +26,7 @@ func acceptanceRemoteQueueControls(ctx context.Context, t *testing.T, provider *
 		{mode: "steer", payload: "ACCEPT-REMOTE-MANAGER-STEERED"},
 	} {
 		mutationID := newMutationID(t)
-		manager.RespondToolCall("delegate_send", map[string]any{"to": target, "input_mode": tc.mode, "message": tc.payload, "client_mutation_id": mutationID, "expected_instance_id": instance})
+		manager.RespondToolCall("delegate_send", map[string]any{"to": target, "input_mode": tc.mode, "content": tc.payload, "client_mutation_id": mutationID, "expected_instance_id": instance})
 		var err error
 		manager, err = provider.Next(ctx.Done())
 		if err != nil || !manager.Contains(opening) {

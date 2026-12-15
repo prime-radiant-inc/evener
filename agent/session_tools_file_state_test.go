@@ -634,7 +634,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 			"scope":     "personal",
 			"file_path": "shared.md",
 			"when":      "personal fact",
-			"body":      "old-personal\n",
+			"content":   "old-personal\n",
 		}); res.IsError || strings.Contains(res.Output, "WARNING:") {
 			t.Fatalf("personal memory_write = %+v", res)
 		}
@@ -687,7 +687,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 			"scope":     "personal",
 			"file_path": "unread.md",
 			"when":      "",
-			"body":      "new\n",
+			"content":   "new\n",
 		}); !res.IsError {
 			t.Fatalf("expected memory_write without when to fail: %+v", res)
 		}

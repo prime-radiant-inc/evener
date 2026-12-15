@@ -2340,7 +2340,7 @@ func TestFormatShellResultBackgroundReminderOneShot(t *testing.T) {
 				overflowRes.JobID,
 				"104857600 bytes dropped (retention cap)",
 				fmt.Sprintf(`job_watch(operation="create", source=%q, progress_interval_ms=180000)`, overflowRes.JobID),
-				`communicate(next="log_quietly_and_end_turn", message="Waiting.")`,
+				`communicate(next="log_quietly_and_end_turn", content="Waiting.")`,
 				"output_match",
 			} {
 				if !strings.Contains(overflowOut.Output, token) {

@@ -851,7 +851,7 @@ func TestExecNestedTool_DelegateSendReplaysOmittedReplyAndUpdatesViaParentNotifi
 				ID:        "child-upd-1",
 				Name:      "communicate",
 				Type:      "function",
-				Arguments: json.RawMessage(`{"message":"earlier-progress-update","next":"send_and_continue"}`),
+				Arguments: json.RawMessage(`{"content":"earlier-progress-update","next":"send_and_continue"}`),
 			})
 		default:
 			return agenttest.CommunicateResponse(true, "nested-delegate-reply")
@@ -920,7 +920,7 @@ func TestExecNestedTool_DelegateSendReplaysOmittedReplyAndUpdatesViaParentNotifi
 	innerCallID := "inner_delegate_send_1"
 	sendArgs, _ := json.Marshal(map[string]any{
 		"to":          created.DelegateID,
-		"message":     "Reply inline",
+		"content":     "Reply inline",
 		"max_wait_ms": 10000,
 		"intent":      "Sending inline follow-up to child",
 	})

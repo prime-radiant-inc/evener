@@ -18,7 +18,7 @@
       "turnId": "turn_1",
       "toolName": "delegate_send",
       "callId": "call_send_1",
-      "argumentsJson": "{\"intent\":\"Tell it to check drain ordering\",\"message\":\"Also check drain ordering.\",\"to\":\"dlg_02wMz5TxvSettleRace001\"}",
+      "argumentsJson": "{\"content\":\"Also check drain ordering.\",\"intent\":\"Tell it to check drain ordering\",\"to\":\"dlg_02wMz5TxvSettleRace001\"}",
       "description": "Tell it to check drain ordering",
       "status": "inProgress",
       "startedAt": 1790625600000
@@ -29,7 +29,7 @@
       "turnId": "turn_1",
       "toolName": "delegate_send",
       "callId": "call_send_2",
-      "argumentsJson": "{\"intent\":\"Ask whether drain ordering is safe\",\"max_wait_ms\":60000,\"message\":\"Is drain ordering safe now?\",\"to\":\"dlg_02wMz5TxvSettleRace001\"}",
+      "argumentsJson": "{\"content\":\"Is drain ordering safe now?\",\"intent\":\"Ask whether drain ordering is safe\",\"max_wait_ms\":60000,\"to\":\"dlg_02wMz5TxvSettleRace001\"}",
       "description": "Ask whether drain ordering is safe",
       "status": "inProgress",
       "startedAt": 1790625600000

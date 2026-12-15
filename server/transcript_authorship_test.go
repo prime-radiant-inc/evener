@@ -312,13 +312,13 @@ func (p *namedParentAuthorshipProvider) Complete(ctx context.Context, req llm.Re
 			if err := authorshipGate(ctx, p.leafStarted); err != nil {
 				return llm.Response{}, err
 			}
-			return parityResponse(parityCall("steer-leaf", "delegate_send", map[string]any{"to": p.leafID, "message": "leaf-active-steer", "max_wait_ms": 0})), nil
+			return parityResponse(parityCall("steer-leaf", "delegate_send", map[string]any{"to": p.leafID, "content": "leaf-active-steer", "max_wait_ms": 0})), nil
 		case 3:
 			close(p.steered)
 			if err := authorshipGate(ctx, p.sendCompleted); err != nil {
 				return llm.Response{}, err
 			}
-			return parityResponse(parityCall("resume-leaf", "delegate_send", map[string]any{"to": p.leafID, "message": "leaf-completed-send", "max_wait_ms": 0})), nil
+			return parityResponse(parityCall("resume-leaf", "delegate_send", map[string]any{"to": p.leafID, "content": "leaf-completed-send", "max_wait_ms": 0})), nil
 		case 4:
 			close(p.middleFinalStarted)
 			if err := authorshipGate(ctx, p.finishMiddle); err != nil {

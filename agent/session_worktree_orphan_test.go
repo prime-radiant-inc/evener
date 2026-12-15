@@ -977,7 +977,7 @@ func takeSharedDescendantAnnounceHold(laneName string) chan struct{} {
 }
 
 func quietWorktreeAttentionResponse(llm.Request) llm.Response {
-	return quietYieldResponse("ack-worktree-attention", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+	return quietYieldResponse("ack-worktree-attention", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 }
 
 // spawnSharedDescendantLane builds that tree: a cold fixture delegate with an
@@ -3183,7 +3183,7 @@ func TestDrainSkipsChildWhoseLaneRefusedDriveValidation(t *testing.T) {
 		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "call_bg_shell", Name: "shell", Arguments: args, Type: "function"})
 	}
 	report := func(llm.Request) llm.Response {
-		return quietYieldResponse("refused-drive-report", `{"message":"done"}`)
+		return quietYieldResponse("refused-drive-report", `{"content":"done"}`)
 	}
 	fixture, root, lanePath := spawnRetainedDelegateLane(t, r, "refused-drive-lane", "dlg_orphanactive000005", "034orphanactive0005", bgCall, report)
 

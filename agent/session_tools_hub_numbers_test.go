@@ -156,7 +156,7 @@ func TestManagerAskRevisionPreparationRefusesUnrepresentableValues(t *testing.T)
 					pair["ref"] = "local:worker"
 					args = map[string]any{"hub": pair}
 				} else {
-					args["to"], args["input_mode"], args["message"] = "local:worker", "queue", "answer-sentinel"
+					args["to"], args["input_mode"], args["content"] = "local:worker", "queue", "answer-sentinel"
 					args["client_mutation_id"], args["expected_instance_id"] = "mutation-sentinel", "instance-sentinel"
 				}
 				raw, err := json.Marshal(args)

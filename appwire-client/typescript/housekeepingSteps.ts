@@ -51,15 +51,18 @@ function storedAgentNote(raw: unknown): string | undefined {
 
 /**
  * The note a notes_agent_set call left, when its row can say: the stored
- * whiteboard its result carried, else the `note` it asked to store. Undefined
- * for a call that failed (it stored nothing) and for a row that carries
- * neither, so a rejected or wrong-typed `note` never reads as a clear.
+ * whiteboard its result carried, else the `content` it asked to store (or the
+ * older `note` spelling). Undefined for a call that failed (it stored nothing)
+ * and for a row that carries neither, so a rejected or wrong-typed `content`
+ * never reads as a clear.
  */
 export function noteLeft(step: Pick<ItemModel, "argumentsJSON" | "error" | "raw">): string | undefined {
   if (step.error !== undefined) return undefined;
   const stored = storedAgentNote(step.raw);
   if (stored !== undefined) return stored;
-  return step.argumentsJSON === undefined ? undefined : str(parseArgs(step.argumentsJSON), "note");
+  if (step.argumentsJSON === undefined) return undefined;
+  const args = parseArgs(step.argumentsJSON);
+  return str(args, "content") ?? str(args, "note");
 }
 
 const CLEARED_NOTE = "cleared its note";
@@ -109,7 +112,7 @@ export interface AgentNoteBody {
   leftovers?: Record<string, unknown>;
   /** The call's own argument text, painted when the body would otherwise hide
    * it: text that decoded to no fields at all, and a call's arguments when
-   * the note is unknown and nothing else is shown (a failed call's `note`,
+   * the note is unknown and nothing else is shown (a failed call's `content`,
    * which the failure kept from being the note the call left). */
   rawArguments?: string;
   /** The confirmation to paint; absent when the note itself is shown. */
@@ -118,13 +121,13 @@ export interface AgentNoteBody {
 
 // What the call says beyond its note: the intent argument's disposition and
 // the arguments a string note does not consume (the package's
-// intentDisposition). A wrong-typed note stays unconsumed, so it surfaces as
-// evidence rather than vanishing. Reads the call's parsed arguments, which
-// the body's other rules share.
+// intentDisposition). A wrong-typed content (or older `note`) stays unconsumed,
+// so it surfaces as evidence rather than vanishing. Reads the call's parsed
+// arguments, which the body's other rules share.
 function noteArguments(step: Pick<ItemModel, "description">, args: Record<string, unknown>) {
-  const noteArg = str(args, "note");
   const consumed = new Set<string>();
-  if (noteArg !== undefined) consumed.add("note");
+  if (str(args, "content") !== undefined) consumed.add("content");
+  if (str(args, "note") !== undefined) consumed.add("note");
   const { text: intent, leftovers } = intentDisposition(step, args, consumed);
   return {
     ...(intent !== undefined ? { intent } : {}),

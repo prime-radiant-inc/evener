@@ -284,7 +284,7 @@ func TestDelegateUpdateNotDeliveredStillSucceeds(t *testing.T) {
 			if refusal == nil {
 				t.Fatal("the controller accepted an update it should refuse")
 			}
-			out, err := reg.Get("communicate").Exec(ctx, nil, map[string]any{"message": "need the schema", "next": "send_and_continue"})
+			out, err := reg.Get("communicate").Exec(ctx, nil, map[string]any{"content": "need the schema", "next": "send_and_continue"})
 			if err != nil {
 				t.Fatalf("communicate: %v", err)
 			}
@@ -1482,7 +1482,7 @@ func TestDelegateDrainTurnWithoutAReportKeepsTheEarlierReport(t *testing.T) {
 		attempts int
 	}{
 		"quiet yield": {func(llm.Request) llm.Response {
-			return quietYieldResponse("drain-no-action", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("drain-no-action", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		}, 1},
 		"bare text":      {bareTextDrainTurn, maxBareTextRetries + 1},
 		"empty response": {emptyResponse, maxEmptyRetries + 1},

@@ -138,7 +138,7 @@ func TestBranchCombinator_AnyOfAttributionIsStructural(t *testing.T) {
 func TestExplainSchemaError_AnyOfExampleMatchesABranchOrIsOmitted(t *testing.T) {
 	params := map[string]any{
 		"type":       "object",
-		"properties": map[string]any{"to": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}},
+		"properties": map[string]any{"to": map[string]any{"type": "string"}, "content": map[string]any{"type": "string"}},
 		"required":   []any{"to"},
 		"anyOf": []any{
 			map[string]any{"type": "object", "required": []any{"message"}, "not": map[string]any{"anyOf": []any{
@@ -150,7 +150,7 @@ func TestExplainSchemaError_AnyOfExampleMatchesABranchOrIsOmitted(t *testing.T) 
 	// The arm-0 `not` with a nested anyOf is branch-structural, so the branch
 	// prose renders; the example {"to": ...} satisfies neither arm and must be
 	// withheld.
-	msg := ExplainSchemaError("probe_tool", params, map[string]any{"to": "local:s", "message": "m", "input_mode": "start"}, "", "/anyOf/0/not")
+	msg := ExplainSchemaError("probe_tool", params, map[string]any{"to": "local:s", "content": "m", "input_mode": "start"}, "", "/anyOf/0/not")
 	wantMsg(t, msg, "anyOf constraint", "message must name the anyOf constraint")
 	notMsg(t, msg, `{"to"`, "example satisfied no anyOf arm and would coach a failing retry")
 }

@@ -100,6 +100,17 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		res.PrevalErr = errText
 		return res
 	}
+	if t.Definition.Name == resultToolName {
+		// The retired top-level message spelling must refuse here, before
+		// generic repair drops it: a call carrying both message and a different
+		// output.message would otherwise deliver the summary in place of the reply.
+		if _, ok := args["message"]; ok {
+			err := fmt.Errorf("invalid_request: %s uses content, not message", t.Definition.Name)
+			res.PrevalErr = err.Error()
+			res.Err = err
+			return res
+		}
+	}
 
 	if err := rejectUnavailableDelegateSandboxControls(t.Definition.Name, t.Definition.Parameters, args); err != nil {
 		res.PrevalErr = err.Error()
@@ -143,10 +154,14 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 	// message) without synthesizing or filling optional fields the schema
 	// already permits to be omitted. Commit only if validation passes.
 	var fillChanges []repair.Change
+	var aliasChanges []repair.Change
 	promotedOutputString := false
 	if envelope, ok := communicateEnvelopeFor(t, resultToolName); ok {
 		filled := make(map[string]any, len(args))
 		maps.Copy(filled, args)
+		// Resolve argument aliases before the envelope fill so a supplied alias
+		// (e.g. contents) wins over the output.message fallback.
+		aliasChanges = repair.NormalizeAliases(t.Definition.Name, t.Definition.Parameters, filled)
 		var err error
 		fillChanges, promotedOutputString, err = repairDefaultCommunicateEnvelope(envelope, filled)
 		if err != nil {
@@ -237,6 +252,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		}
 		args = healed
 		committedChanges := append([]repair.Change(nil), pendingJSONChanges...)
+		committedChanges = append(committedChanges, aliasChanges...)
 		// The healed form carries the fill (it was validated above), so the
 		// fill's changes belong in the record alongside the healing changes.
 		committedChanges = append(committedChanges, fillChanges...)
@@ -248,6 +264,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		}
 	} else {
 		committedChanges := append([]repair.Change(nil), pendingJSONChanges...)
+		committedChanges = append(committedChanges, aliasChanges...)
 		committedChanges = append(committedChanges, fillChanges...)
 		committedChanges = append(committedChanges, retainedReadChanges...)
 		if err := commitPreparedRepairs(&res, args, committedChanges); err != nil {
@@ -313,11 +330,11 @@ func repairDefaultCommunicateEnvelope(envelope, args map[string]any) ([]repair.C
 	}
 
 	if !quietMode {
-		if _, present := args["message"]; !present {
+		if _, present := args["content"]; !present {
 			if output, ok := args["output"].(map[string]any); ok {
 				if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
-					args["message"] = message
-					changes = append(changes, repair.Change{Kind: repair.ChangeCopy, Field: "message", Detail: "copied output.message"})
+					args["content"] = message
+					changes = append(changes, repair.Change{Kind: repair.ChangeCopy, Field: "content", Detail: "copied output.message"})
 				}
 			}
 		}

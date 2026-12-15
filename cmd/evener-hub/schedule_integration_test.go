@@ -68,7 +68,7 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 					return llm.Response{}, callCtx.Err()
 				}
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "turn done", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "turn done", "next": "send_and_end_turn"}), nil
 		},
 	}
 
@@ -236,7 +236,7 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 					return llm.Response{}, callCtx.Err()
 				}
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "restart-reconcile ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "restart-reconcile ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 
@@ -315,7 +315,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 			if callIndex == 1 {
 				return scheduleAskUserResponse("call_remote_ask", "Approve remote deploy?"), nil
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "remote hub ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "remote hub ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 
@@ -451,7 +451,7 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 				<-callCtx.Done()
 				return llm.Response{}, callCtx.Err()
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "turn after timeout succeeded", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "turn after timeout succeeded", "next": "send_and_end_turn"}), nil
 		},
 	}
 

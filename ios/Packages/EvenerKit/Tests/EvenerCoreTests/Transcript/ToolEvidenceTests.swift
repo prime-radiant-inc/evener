@@ -164,7 +164,7 @@ import Testing
     @Test func notesPreferTheStoredTextAndKeepOnlyAdditionalEvidence() throws {
         var step = try wire.step("call_unknown")
         step.toolName = "notes_agent_set"
-        step.argumentsJSON = #"{"note":"attempt","intent":"  audit  ","extra":3}"#
+        step.argumentsJSON = #"{"content":"attempt","intent":"  audit  ","extra":3}"#
         step.description = "audit"
         step.raw = ["agentNote": "  **stored**"]
         step.output = "confirmation\n\nrepeat warning"
@@ -174,6 +174,23 @@ import Testing
         #expect(body.output == "repeat warning")
         step.error = "denied"
         #expect(ToolEvidence(step) == .raw(argumentsJSON: step.argumentsJSON, output: step.output))
+    }
+
+    @Test func notesReadContentAndAcceptTheLegacyNoteSpelling() throws {
+        var step = try wire.step("call_unknown")
+        step.toolName = "notes_agent_set"
+        step.description = "clear"
+        step.argumentsJSON = #"{"content":"","intent":"clear"}"#
+        step.raw = ["agentNote": ""]
+        guard case .housekeeping(let cleared) = ToolEvidence(step) else { Issue.record("missing cleared note"); return }
+        #expect(cleared.change == .note(nil))
+        #expect(cleared.additionalArguments.isEmpty)
+
+        step.raw = nil
+        step.argumentsJSON = #"{"note":"legacy wording"}"#
+        guard case .housekeeping(let legacy) = ToolEvidence(step) else { Issue.record("missing legacy note"); return }
+        #expect(legacy.change == .note("legacy wording"))
+        #expect(legacy.additionalArguments.isEmpty)
     }
 
     @Test func compactionDistinguishesAnEmptySkillSelectionAndPreservesMalformedFields() throws {

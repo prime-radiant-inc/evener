@@ -157,7 +157,7 @@ func TestAllTranscriptToolCountsIncludesChildSessions(t *testing.T) {
 			Role: llm.RoleAssistant,
 			Content: []llm.ContentPart{
 				fluencyToolCall("job_watch", `{"source":"parent"}`),
-				fluencyToolCall("communicate", `{"message":"OBSERVER_READY","end_turn":true}`),
+				fluencyToolCall("communicate", `{"content":"OBSERVER_READY","end_turn":true}`),
 				// read_file also appears in rootID; its counts must be summed, not overwritten.
 				fluencyToolCall("read_file", `{"file_path":"child-result.txt"}`),
 			},

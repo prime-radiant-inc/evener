@@ -198,7 +198,7 @@ func TestMemoryLaunchBindingFailure(t *testing.T) {
 			return scriptedToolCalls(scriptedWriteFileCall("ordinary-write", "ordinary.txt", "opaque-ordinary-46"))
 		},
 		func(llm.Request) llm.Response {
-			return scriptedToolCalls(llm.ToolCallData{ID: "personal-write", Name: "memory_write", Type: "function", Arguments: []byte(`{"scope":"personal","file_path":"topic.txt","when":"w","body":"opaque-personal-58"}`)})
+			return scriptedToolCalls(llm.ToolCallData{ID: "personal-write", Name: "memory_write", Type: "function", Arguments: []byte(`{"scope":"personal","file_path":"topic.txt","when":"w","content":"opaque-personal-58"}`)})
 		},
 		func(llm.Request) llm.Response { return scriptedCommunicate("fixture complete") },
 	}}

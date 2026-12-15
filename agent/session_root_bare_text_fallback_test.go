@@ -121,9 +121,9 @@ func TestRootBareTextFallback(t *testing.T) {
 				calls++
 				switch tc.name {
 				case "explicit default envelope":
-					return quietYieldResponse("recovered", `{"message":"Explicit answer","output":{}}`)
+					return quietYieldResponse("recovered", `{"content":"Explicit answer","output":{}}`)
 				case "output schema", "allowed decisions", "subagent with output schema":
-					return quietYieldResponse("recovered", `{"message":"Explicit answer","output":{"decision":"approve"}}`)
+					return quietYieldResponse("recovered", `{"content":"Explicit answer","output":{"decision":"approve"}}`)
 				default:
 					return agenttest.FinalResponse("Explicit answer")
 				}
@@ -272,7 +272,7 @@ func TestRootBareTextFallback(t *testing.T) {
 			},
 			func(llm.Request) llm.Response {
 				calls++
-				return quietYieldResponse("quiet-wait", `{"message":"waiting on go test","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-wait", `{"content":"waiting on go test","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response {
 				calls++
@@ -346,7 +346,7 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 			},
 			func(llm.Request) llm.Response {
 				rootTurnCount++
-				return quietYieldResponse("ack-obs-ready", `{"message":"observer ready","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("ack-obs-ready", `{"content":"observer ready","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response {
 				rootTurnCount++
@@ -374,7 +374,7 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 				case observerFrameReq <- req:
 				default:
 				}
-				return quietYieldResponse("obs-ack", `{"message":"noted","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("obs-ack", `{"content":"noted","next":"log_quietly_and_end_turn"}`)
 			},
 		)
 		root := newMessagingRoot(t, adapter, nil)
@@ -478,7 +478,7 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 			func(req llm.Request) llm.Response {
 				calls++
 				watchReq = req
-				return quietYieldResponse("ack-self-watch", `{"message":"noted","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("ack-self-watch", `{"content":"noted","next":"log_quietly_and_end_turn"}`)
 			},
 		))
 		watchRes := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
@@ -531,7 +531,7 @@ func TestRootBareTextFallbackNotifiesCommunicateWatches(t *testing.T) {
 				return bareTextResponse("Root bare answer", llm.FinishReasonStop)
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("ack-self-watch", `{"message":"noted","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("ack-self-watch", `{"content":"noted","next":"log_quietly_and_end_turn"}`)
 			},
 		))
 		installWatchBelowValidation(t, s.jobManager, watchArgs{
@@ -817,7 +817,7 @@ func TestRootBareTextFallbackAfterSubagentReportSteers(t *testing.T) {
 			return delegateToolResponse("spawn-1", "SUM_CHILD: compute sum")
 		},
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("quiet-wait", `{"message":"Waiting on subagent","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet-wait", `{"content":"Waiting on subagent","next":"log_quietly_and_end_turn"}`)
 		},
 		func(llm.Request) llm.Response {
 			return bareTextResponse("SUB_SUM=78", llm.FinishReasonStop)
@@ -1110,7 +1110,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 				})
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-1", `{"message":"waiting on background shell","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-1", `{"content":"waiting on background shell","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response {
 				return bareTextResponse("4", llm.FinishReasonStop)
@@ -1215,7 +1215,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 				})
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-1", `{"message":"waiting on background shell","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-1", `{"content":"waiting on background shell","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1282,7 +1282,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 				})
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-1", `{"message":"waiting on background shell","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-1", `{"content":"waiting on background shell","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1295,7 +1295,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 				return bareTextResponse("Port 9180.", llm.FinishReasonStop)
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("typed-reply", `{"message":"Port 9180.","output":{"port":9180}}`)
+				return quietYieldResponse("typed-reply", `{"content":"Port 9180.","output":{"port":9180}}`)
 			},
 		)
 		s := newSession(t, withProfile(structured), withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
@@ -1339,7 +1339,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 				})
 			},
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet-1", `{"message":"waiting on first shell","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-1", `{"content":"waiting on first shell","next":"log_quietly_and_end_turn"}`)
 			},
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1378,7 +1378,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 func TestQuietYieldRenamedResultToolHasNoProjectedToolCard(t *testing.T) {
 	const name = "respond"
 	s := newSession(t, withConfig(SessionConfig{ResultToolName: name}), withSteps(func(llm.Request) llm.Response {
-		call := rawCommunicateCall("quiet", `{"message":"waiting on watch","next":"log_quietly_and_end_turn"}`)
+		call := rawCommunicateCall("quiet", `{"content":"waiting on watch","next":"log_quietly_and_end_turn"}`)
 		call.Name = name
 		return agenttest.ToolCallResponse(call)
 	}), withStateDir(t.TempDir()))

@@ -62,7 +62,7 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 	if target == runtimeMessageAliasCaller {
 		return nil, errors.New(`invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`)
 	}
-	message := strings.TrimSpace(stringArg(args, "message"))
+	message := strings.TrimSpace(stringArg(args, "content"))
 	wait := 0
 	if n, ok := shellIntArg(args, "max_wait_ms"); ok {
 		if n < 0 {

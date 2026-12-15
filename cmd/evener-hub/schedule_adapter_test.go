@@ -67,7 +67,7 @@ func (p *scheduleScriptedProvider) Complete(ctx context.Context, req llm.Request
 	fn := p.handler
 	p.mu.Unlock()
 	if fn == nil {
-		return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		return activityRelayTool("communicate", map[string]any{"content": "ok", "next": "send_and_end_turn"}), nil
 	}
 	return fn(ctx, idx, req)
 }
@@ -656,7 +656,7 @@ func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-cha
 					return llm.Response{}, callCtx.Err()
 				}
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 	return prov, entered, func() { releaseOnce.Do(func() { close(releaseCh) }) }
@@ -756,7 +756,7 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 		case turnSeen <- struct{}{}:
 		default:
 		}
-		return activityRelayTool("communicate", map[string]any{"message": "done", "next": "send_and_end_turn"}), nil
+		return activityRelayTool("communicate", map[string]any{"content": "done", "next": "send_and_end_turn"}), nil
 	}}
 	f := newScheduleRPCWebFixture(t, prov)
 	if err := os.WriteFile(filepath.Join(f.launchRoot, "launch.toml"), []byte("sandbox = \"workspace-write\"\n"), 0o600); err != nil {
@@ -827,7 +827,7 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 		case turnSeen <- struct{}{}:
 		default:
 		}
-		return activityRelayTool("communicate", map[string]any{"message": "ok", "next": "send_and_end_turn"}), nil
+		return activityRelayTool("communicate", map[string]any{"content": "ok", "next": "send_and_end_turn"}), nil
 	}}
 	f := newScheduleRPCWebFixture(t, prov)
 	daemon := f.addDaemon(t, true, prov)

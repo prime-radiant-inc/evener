@@ -48,7 +48,7 @@ func TestRoutes_ListRunsSetEnabledRunNowDelete(t *testing.T) {
 			case <-callCtx.Done():
 				return llm.Response{}, callCtx.Err()
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "manual run ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "manual run ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 

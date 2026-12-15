@@ -488,7 +488,7 @@ func (s *Session) consumeModelStream(ctx context.Context, req llm.Request, st ll
 		wasFound := decoder != nil && decoder.found
 		wasClosed := decoder != nil && decoder.closed
 		if decoder == nil {
-			decoder = &communicatePreviewDecoder{field: "message"}
+			decoder = &communicatePreviewDecoder{field: "content"}
 			communicatePreviewDecoders[callID] = decoder
 		}
 		message, ok := decoder.message(args)
@@ -658,7 +658,7 @@ func isQuietCommunicatePreviewArgs(raw string) bool {
 
 // partialJSONStringField pulls ONE named string field out of possibly-truncated
 // JSON object text, for the streaming preview above: the communicate tool's
-// message field, rendered live as its arguments arrive.
+// content field, rendered live as its arguments arrive.
 //
 // The scanner it runs on — scanPartialJSONStringBody, plus the all-fields
 // generalization partialJSONStringFields that settlement uses — lives in

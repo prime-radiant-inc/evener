@@ -181,7 +181,7 @@ func TestHistoryPublicationWaitsForRestoreAttach(t *testing.T) {
 		}
 		return hooks
 	})
-	run("failed-restore-391", "delegate_send", map[string]any{"to": child.DelegateID, "message": "retry-input-391", "max_wait_ms": 10000})
+	run("failed-restore-391", "delegate_send", map[string]any{"to": child.DelegateID, "content": "retry-input-391", "max_wait_ms": 10000})
 	if binds.Load() != 1 || completes.Load() != 0 {
 		t.Fatalf("restore did not fail between bind and attach: binds=%d completes=%d", binds.Load(), completes.Load())
 	}
@@ -195,7 +195,7 @@ func TestHistoryPublicationWaitsForRestoreAttach(t *testing.T) {
 	if err := os.Rename(jobsPath+".saved", jobsPath); err != nil {
 		t.Fatal(err)
 	}
-	run("successful-restore-391", "delegate_send", map[string]any{"to": child.DelegateID, "message": "retry-input-392", "max_wait_ms": 10000})
+	run("successful-restore-391", "delegate_send", map[string]any{"to": child.DelegateID, "content": "retry-input-392", "max_wait_ms": 10000})
 	if binds.Load() != 2 || completes.Load() == 0 {
 		t.Fatalf("retry did not reach real attach: binds=%d completes=%d", binds.Load(), completes.Load())
 	}

@@ -340,7 +340,7 @@ func TestCommunicatePreviewSuppressesAndResetsQuietYield(t *testing.T) {
 		{
 			name:       "next_before_message_quiet_yield_emits_no_preview",
 			kind:       EntryNotification,
-			chunks:     []string{`{"next":"log_quietly_and_end_turn",`, `"message":"waiting on job"}`},
+			chunks:     []string{`{"next":"log_quietly_and_end_turn",`, `"content":"waiting on job"}`},
 			wantStarts: 0,
 			wantResets: 0,
 			wantComms:  0,
@@ -348,7 +348,7 @@ func TestCommunicatePreviewSuppressesAndResetsQuietYield(t *testing.T) {
 		{
 			name:       "next_and_message_opening_in_same_delta_emits_no_preview",
 			kind:       EntryNotification,
-			chunks:     []string{`{"next":"log_quietly_and_end_turn","message":"waiting `, `on job"}`},
+			chunks:     []string{`{"next":"log_quietly_and_end_turn","content":"waiting `, `on job"}`},
 			wantStarts: 0,
 			wantResets: 0,
 			wantComms:  0,
@@ -356,7 +356,7 @@ func TestCommunicatePreviewSuppressesAndResetsQuietYield(t *testing.T) {
 		{
 			name:            "message_before_next_quiet_yield_resets_preview_once",
 			kind:            EntryNotification,
-			chunks:          []string{`{"message":"waiting `, `on job",`, `"next":"log_quietly_and_end_turn"}`},
+			chunks:          []string{`{"content":"waiting `, `on job",`, `"next":"log_quietly_and_end_turn"}`},
 			wantStarts:      1,
 			wantResets:      1,
 			wantComms:       0,
@@ -366,7 +366,7 @@ func TestCommunicatePreviewSuppressesAndResetsQuietYield(t *testing.T) {
 		{
 			name:            "trailing_next_split_past_closed_message_resets_at_end",
 			kind:            EntryNotification,
-			chunks:          []string{`{"message":"waiting on job"`, `,"next":"log_`, `quietly_and_end_turn"}`},
+			chunks:          []string{`{"content":"waiting on job"`, `,"next":"log_`, `quietly_and_end_turn"}`},
 			wantStarts:      1,
 			wantResets:      1,
 			wantComms:       0,
@@ -376,7 +376,7 @@ func TestCommunicatePreviewSuppressesAndResetsQuietYield(t *testing.T) {
 		{
 			name:       "loud_message_mentioning_log_quietly_is_not_suppressed",
 			kind:       EntryUserInput,
-			chunks:     []string{`{"message":"Use \"next\":\"log_quietly_and_end_turn\" when waiting",`, `"next":"send_and_end_turn"}`},
+			chunks:     []string{`{"content":"Use \"next\":\"log_quietly_and_end_turn\" when waiting",`, `"next":"send_and_end_turn"}`},
 			wantStarts: 1,
 			wantResets: 1,
 			wantComms:  1,
@@ -629,14 +629,14 @@ func TestCommunicatePreviewWaitsForNonWhitespaceMessage(t *testing.T) {
 		{
 			name:       "whitespace_only_message_emits_no_preview",
 			kind:       EntryNotification,
-			chunks:     []string{`{"message":"   "}`},
+			chunks:     []string{`{"content":"   "}`},
 			wantStarts: 0,
 			wantText:   "",
 		},
 		{
 			name:       "leading_whitespace_streams_full_message_once_nonwhitespace_arrives",
 			kind:       EntryUserInput,
-			chunks:     []string{`{"message":"  `, `hello"}`},
+			chunks:     []string{`{"content":"  `, `hello"}`},
 			wantStarts: 1,
 			wantText:   "  hello",
 		},
@@ -648,7 +648,7 @@ func TestCommunicatePreviewWaitsForNonWhitespaceMessage(t *testing.T) {
 			var streamAttempt atomic.Int32
 			client.Register(&streamingAdapter{name: "openai", streamScript: func(st *llm.ChanStream) {
 				if streamAttempt.Add(1) > 1 {
-					finishCall := llm.ToolCallData{ID: "preview-ws-finish", Name: "communicate", Arguments: json.RawMessage(`{"next":"log_quietly_and_end_turn","message":"no action needed"}`)}
+					finishCall := llm.ToolCallData{ID: "preview-ws-finish", Name: "communicate", Arguments: json.RawMessage(`{"next":"log_quietly_and_end_turn","content":"no action needed"}`)}
 					sendCommunicatePreview(st, finishCall)
 					st.Send(llm.StreamEvent{Type: llm.StreamEventToolCallEnd, ToolCall: &finishCall})
 					finish := llm.FinishReason{Reason: llm.FinishReasonToolCalls}
