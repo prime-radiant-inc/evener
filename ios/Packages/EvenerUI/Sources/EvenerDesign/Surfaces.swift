@@ -10,6 +10,7 @@ import SwiftUI
 public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View>: View {
     private let stacksField: Bool
     @State private var footerHeight: CGFloat = Metrics.minimumTarget
+    @State private var actionWidth: CGFloat = Metrics.minimumTarget
     private let add: Add
     private let field: Field
     private let action: Action
@@ -34,13 +35,15 @@ public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View
                 .foregroundStyle(Theme.ink)
                 .padding(.top, 11)
                 .padding(.bottom, stacksField ? footerHeight + 2 : 11)
-                .padding(.horizontal, stacksField ? 16 : Metrics.minimumTarget)
+                .padding(.leading, stacksField ? 16 : Metrics.minimumTarget)
+                .padding(.trailing, stacksField ? 16 : max(Metrics.minimumTarget, actionWidth))
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .center, spacing: 0) {
                 addControl
                 Spacer(minLength: 0)
                 footer
                 action
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionWidth = $0 }
             }
             .frame(maxWidth: .infinity)
             .frame(minHeight: Metrics.minimumTarget)

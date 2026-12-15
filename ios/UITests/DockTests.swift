@@ -364,6 +364,25 @@ final class DockTests: EvenerUITestCase {
         shot("composer-accessibility-stacked")
     }
 
+    func testRestingComposerStaysClearOfTheSteerAction() {
+        launch("-demo", "approval-testing", "-session", "working")
+        waitFor("dock.stop")
+        type(message, into: "dock.field")
+        waitFor("dock.steer")
+        tap("dock.send")
+        waitForField(message, gone: true)
+        waitFor(element("dock.waiting.row", holding: message))
+        tap("dock.stop")
+        waitUntilGone(element("dock.stop"))
+        dismissTranscriptKeyboard()
+        let steer = waitFor("dock.steer")
+        let field = waitFor("dock.field")
+        XCTAssertLessThanOrEqual(
+            field.frame.maxX, steer.frame.minX + 1,
+            "resting draft \(field.frame) overlaps Steer \(steer.frame)")
+        shot("composer-resting-steer")
+    }
+
     func testAMessageQueuedBehindAWorkingTurnCanBeSteeredEditedAndRemoved() {
         launch("-demo", "approval-testing", "-session", "working")
         // The agent is working: with nothing typed the action is Stop.

@@ -114,8 +114,9 @@ moves these controls into its vertical bar.
 
 **Transcript.** Agent prose is set in New York (the system serif) at a
 reading size with generous leading, full width, no bubble. The person's
-messages are accent-filled bubbles at the leading edge of the reading column.
-Time markers, notes, notices, and tool and agent rows share that edge.
+delivered and pending messages are accent-filled or outlined bubbles at the
+trailing edge of the reading column. Time markers, notes, notices, and tool
+and agent rows keep the leading edge.
 
 - Thinking folds to "Thought · 12s".
 - A run of tool calls folds to one line per call: glyph, the agent's stated
