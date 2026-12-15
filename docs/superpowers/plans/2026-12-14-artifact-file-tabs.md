@@ -12,7 +12,7 @@
 
 ## Global constraints
 
-- At most 325 new handwritten production lines against `96db7e0e94`, excluding tests, docs and exact moves, shared between both steps. Reuse the existing live frame, retry logic and non-atomic fallback. Report measured overage before proceeding.
+- Keep the change focused on inline sizing and the file-tab handoff. Reuse the existing live frame, retry logic and non-atomic fallback. Prefer readable code and ask before expanding scope.
 - Keep the sandbox, eligibility check, inert fallback and authenticated reads. No reporting, native, inspector, dependency, widget API or setting changes.
 - Paths below start at `cmd/evener-hub/`; `src` means `frontend/src`, `tools` means `src/panes/session/transcript/tools`. Run Make and Go at the repository root and frontend commands in `frontend`.
 - Set `PLAYWRIGHT_BROWSERS_PATH` to the pinned browser directory for browser and docs checks. In the planning session it is `$EVENER_SCRATCH_DIR/engines`; pass the resolved path to each worker.
@@ -37,7 +37,7 @@
 - [ ] Run `EVENER_HTML_VIEWER_BROWSER_TESTS=1 EVENER_CHROMIUM_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' go test -count=1 -v ./cmd/evener-hub/internal/htmlviewer` with the pinned Playwright installs. Expect unchanged height on Chrome before the fix.
 - [ ] After the sentinel succeeds, observe content inside the author document. Account for body margins and reflow, avoid feeding viewport height back as intrinsic size, and coalesce changes. Accept only a bounded positive finite size from this child. Keep the initial size for apps with no measurable flow. Remove both inline caps for live frames, replacing them with one `200dvh` ceiling. Retain bounded source scrolling.
 - [ ] Rerun the same four-engine check. Expect Chrome to run the app and the three pinned engines to show source. In the built hub, narrow and widen the chat to check reflow without scaling text. Verify `assert.ok(tall.height <= 2 * viewport.height)` with a longer document and stable height for viewport-based content.
-- [ ] Review the staged diff, count additions and commit sizing alone.
+- [ ] Review the staged diff and commit sizing alone.
 
 ### Task 2: Hand the same app to the normal file tab
 
@@ -52,4 +52,4 @@
 - [ ] Lift the existing frame handoff above `DockHost` and `StackHost`. Keep owner resolution local to each conversation. Use one portal per owner and display, move its container before disconnection, and park it only for a live tab or pending return. Use Dockview’s `onWillMutateLayout` if removal precedes React cleanup. Retain the existing non-atomic fallback. Remove the custom splitter, phone dialog and return action. Preserve focus without resetting current scroll. Close stale tabs on Clear and deletion.
 - [ ] Repeat the focused tests. Use disposable published artifacts in the built hub. In Chrome at 1440×900 and 1280×720, change a control, open twice, type in chat, move the divider, switch tabs, scroll chat and close. At 390×844, open and use Back. Verify the same value and version inline, one frame, current reading position, keyboard access and both themes. Repeat without atomic moves, allowing a restart only where the documented fallback does. Keep the original playground untouched.
 - [ ] Run Biome on changed frontend sources, `npm run typecheck`, `node scripts/ds-audit.mjs` (no increase), `make test-web`, `make test-web-browser` and `make docs-check` sequentially.
-- [ ] Compare the complete production diff to the ceiling, review staged changes, commit by path and independently review the integrated change. Stop before publication or merge.
+- [ ] Check the complete diff for unnecessary behavior, abstractions and dependencies. Review staged changes, commit by path and independently review the integrated change. Stop before publication or merge.
