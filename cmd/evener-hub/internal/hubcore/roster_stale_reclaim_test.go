@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -146,10 +147,15 @@ func TestPublishConfirmedEntryReclaimsRewrittenCrashedEntry(t *testing.T) {
 	owner := deadEntry("01OLD", 100, time.Now().Add(-time.Minute).UTC())
 	writeRendezvous(t, dir, owner)
 
-	r := NewRoster(dir, pidProber{sessionID: "01OLD", livePIDs: map[int]bool{owner.PID: true}})
+	r := NewRoster(dir, &runningSubagentProber{result: ProbeResult{
+		SessionID: "01OLD", Status: "active", RunningSubagentIDs: []string{"01OLD-child"}, OK: true,
+	}})
 	r.Refresh()
 	if got, ok := r.Find("01OLD"); !ok || got.Crashed || got.PID != owner.PID {
 		t.Fatalf("Find(01OLD) = %+v, ok=%v, want the live owner", got, ok)
+	}
+	if got, _ := r.Find("01OLD"); !slices.Contains(got.RunningSubagentIDs, "01OLD-child") {
+		t.Fatalf("Find(01OLD) = %+v, want the previous probe snapshot", got)
 	}
 
 	rewritten := owner
@@ -163,6 +169,9 @@ func TestPublishConfirmedEntryReclaimsRewrittenCrashedEntry(t *testing.T) {
 	r.Refresh()
 	if got, ok := r.Find("01NEW"); !ok || !got.Crashed || got.PID != owner.PID {
 		t.Fatalf("Find(01NEW) = %+v, ok=%v, want the rewritten crashed entry", got, ok)
+	}
+	if got, _ := r.Find("01NEW"); got.Entry.SessionID != "01NEW" || got.SessionID != "01NEW" || len(got.RunningSubagentIDs) != 0 {
+		t.Fatalf("Find(01NEW) = %+v, want the on-disk identity without the predecessor's probe fields", got)
 	}
 
 	replacement := deadEntry("01NEW", 200, time.Now().UTC())
