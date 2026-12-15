@@ -57,6 +57,7 @@ import {
   documentPaneState,
   getDockviewApi,
   type OpenPaneRecord,
+  presentedPanes,
   recordConversationOpenParent,
   recordDocumentPaneState,
   resetWorkspaceStoreForTests,
@@ -3047,6 +3048,74 @@ test("a shared image deep link opens the doc pane with the recipient's token", a
     const imageRequest = requests.find((request) => request.url.pathname === "/doc/image");
     expect(imageRequest?.url.searchParams.get("path")).toBe("/work/a/out/pic.png");
     expect(imageRequest?.auth).toBe("Bearer secret");
+    expect(window.location.href).not.toContain("token=");
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+  }
+});
+
+test("a fresh shared document waits for delayed session placement and stays visible", async () => {
+  const ref = "local:session-a";
+  const held = heldRouteLocation(ref);
+  const url = docDeepLinkURL({
+    session: ref,
+    reference: {
+      path: "docs/spec.md",
+      cwd: "/work/a",
+      readTarget: "/work/a/docs/spec.md",
+      provenance: "relative",
+    },
+  });
+  window.history.pushState({}, "", url);
+  render(<AppShell client={held.client} />);
+  await waitFor(() => {
+    const locationReads = held.client.calls.filter(
+      (call) =>
+        call.method === "evener/navigation/read" && (call.params as NavigationReadParams).resource === "location",
+    );
+    expect(locationReads).toHaveLength(1);
+  });
+  expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(false);
+  act(() => held.release());
+  await waitFor(() =>
+    expect(presentedPanes(workspaceStore.getState().panes).some((pane) => pane.type === "doc")).toBe(true),
+  );
+  expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref });
+});
+
+test("a shared file deep link fetches with the recipient's token", async () => {
+  const ref = "local:session-a";
+  installLocationForRoute(ref);
+  const url = docDeepLinkURL({
+    session: ref,
+    reference: {
+      path: "docs/report.md",
+      cwd: "/work/a",
+      readTarget: "/work/a/docs/report.md",
+      provenance: "relative",
+    },
+  });
+  window.history.pushState({}, "", url);
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  const requests: Array<{ url: URL; auth: string | null }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, options?: RequestInit) => {
+      requests.push({
+        url: new URL(input, window.location.href),
+        auth: new Headers(options?.headers).get("Authorization"),
+      });
+      return new Response("shared report body", { status: 200 });
+    }),
+  );
+  try {
+    render(<AppShell client={new FakeClient("ready")} />);
+    await waitFor(() => expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(true));
+    await waitFor(() =>
+      expect(requests.some((request) => request.url.pathname === "/doc/file" && request.auth === "Bearer secret")).toBe(
+        true,
+      ),
+    );
     expect(window.location.href).not.toContain("token=");
   } finally {
     window.localStorage.removeItem("evener_hub_auth_token");

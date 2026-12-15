@@ -185,7 +185,6 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
 
       {openIndex !== null && activeImage !== undefined && (
         <AuthedLightbox
-          key={activeImage.src}
           open
           onClose={() => setOpenIndex(null)}
           title={altFor(openIndex, total)}

@@ -8,7 +8,6 @@ import {
   resolveFileLink,
   type ServedRoots,
 } from "@evener/appwire-client/docContent";
-import { withAuthToken } from "../../../../authToken";
 import { openInNewTab } from "../../../../shell/openInNewTab";
 import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { browserDocPort } from "../../../doc/browserDocPort";
@@ -59,17 +58,15 @@ export function enhanceFileReferences(
       ? docImageURL(browserDocPort.origin, request.session, request.reference.readTarget)
       : docFileRawURL(browserDocPort.origin, request.session, request.reference.readTarget);
     link.href = target;
-    const openWithCredential = (event: MouseEvent) => {
+    const openInNewDocument = (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      openInNewTab(
-        image ? docDeepLinkURL({ session: request.session, reference: request.reference }) : withAuthToken(target),
-      );
+      openInNewTab(docDeepLinkURL({ session: request.session, reference: request.reference }));
     };
     const onClick = (event: MouseEvent) => {
       if (event.button !== 0) return;
       if (event.ctrlKey || event.metaKey) {
-        openWithCredential(event);
+        openInNewDocument(event);
         return;
       }
       if (event.shiftKey || event.altKey) return;
@@ -78,7 +75,7 @@ export function enhanceFileReferences(
       openDocBeside(request);
     };
     const onAuxClick = (event: MouseEvent) => {
-      if (event.button === 1) openWithCredential(event);
+      if (event.button === 1) openInNewDocument(event);
     };
     link.addEventListener("click", onClick);
     link.addEventListener("auxclick", onAuxClick);

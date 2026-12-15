@@ -17,24 +17,28 @@ export async function loadProtectedImage(src: string): Promise<string> {
   return URL.createObjectURL(await response.blob());
 }
 export function useProtectedImage(src: string): string | null | undefined {
-  const [resolved, setResolved] = useState<string | null | undefined>(() => (isProtectedImage(src) ? undefined : src));
+  const [resolved, setResolved] = useState<{ source: string; url: string | null | undefined }>(() => ({
+    source: src,
+    url: isProtectedImage(src) ? undefined : src,
+  }));
+  const current = resolved.source === src ? resolved.url : isProtectedImage(src) ? undefined : src;
   useEffect(() => {
-    if (!isProtectedImage(src)) return setResolved(src);
+    if (!isProtectedImage(src)) return setResolved({ source: src, url: src });
     let active = true;
     let objectUrl: string | undefined;
-    setResolved(undefined);
+    setResolved({ source: src, url: undefined });
     loadProtectedImage(src).then(
       (url) => {
         if (!active) return URL.revokeObjectURL(url);
         objectUrl = url;
-        setResolved(url);
+        setResolved({ source: src, url });
       },
-      () => active && setResolved(null),
+      () => active && setResolved({ source: src, url: null }),
     );
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [src]);
-  return resolved;
+  return current;
 }

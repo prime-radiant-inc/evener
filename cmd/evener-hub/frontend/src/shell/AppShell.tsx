@@ -486,12 +486,6 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   });
   const { controller } = useNeedsYou();
 
-  // Open a shared document URL through the existing doc pane; the
-  // recipient's own origin-scoped credential authorizes reads.
-  useEffect(() => {
-    openDocDeepLink(window.location.hash);
-  }, []);
-
   // Global chord wiring (floor §2.1 + the UX-fix chords), now driven by the
   // keybindings dispatcher (src/keybindings/, installed app-wide by
   // installKeybindings): this effect registers the three actions AppShell
@@ -820,6 +814,14 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     (route?.type === "session" && pendingSessionRef.current !== null) ||
     (attentionToken !== null && restoredAttentionTokenRef.current !== attentionToken);
   const routeDeferred = isRouteDeferred();
+
+  // Open a shared document URL through the existing doc pane only after
+  // async session placement, so the routed conversation cannot replace the
+  // document it just opened.
+  useEffect(() => {
+    if (routeDeferred) return;
+    openDocDeepLink(window.location.hash);
+  }, [routeDeferred]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: workspacePanesVersion is a deliberate trigger-only dep for route-owned primary replacement ordering
   useEffect(() => {

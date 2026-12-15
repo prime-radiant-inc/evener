@@ -109,9 +109,11 @@ test("keeps the lightbox and navigation mounted while the next image loads", asy
         "https://example.com/first.png",
       ),
     );
-    await user.click(screen.getByTestId("image-gallery-next"));
+    const next = screen.getByTestId("image-gallery-next");
+    await user.click(next);
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(screen.getByTestId("image-gallery-next")).toBeTruthy();
+    expect(screen.getByTestId("image-gallery-next")).toBe(next);
+    expect(next).toBe(document.activeElement);
     expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toMatch(/^data:image/);
     resolveNext?.(new Response("image", { status: 200 }));
     await waitFor(() =>

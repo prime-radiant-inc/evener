@@ -13,10 +13,16 @@ operation, and smoke checks. For non-local hosts, see
 
 ## Trust boundary
 
-The hub requires a capability token on every route except the `/auth/<token>`
-bootstrap, `/api/health`, `/api/device-pairing`, and the PWA icons. Device pairing
-uses an invitation and requires approval before releasing credentials; it does
-not require the hub token or cookie. See [device pairing](device-pairing.md).
+The hub serves the static SPA shell and its assets without credentials; they
+carry no user data. This covers SPA page routes (`/`, `/new`, `/schedules`,
+`/settings`, `/credentials`, and `/s/<ref>`), `/popout.html`, `/assets/*`, and
+`/webassets/*`. Authenticated data requires the capability token: session,
+document, and image reads, protected `/api/*` endpoints, and the dynamic PWA
+manifest (which embeds the token in its start URL). `/auth/<token>` is the
+bootstrap, `/api/health` is a liveness check, and the PWA icons are public so the
+OS can install the app without credentials. Device pairing uses an invitation and
+requires approval before releasing credentials; it does not require the hub
+token or cookie. See [device pairing](device-pairing.md).
 At startup it loads
 `<hub_state_root>/auth-token`; the default `hub_state_root` is
 `${XDG_STATE_HOME:-$HOME/.local/state}/evener`, and `hub.toml` may override it.
