@@ -1867,11 +1867,21 @@ func resolveGoToolchainRoot(workDir string) (string, error) {
 	if identifier.PathUnder(sandbox.CanonicalPath(goBin), sandbox.CanonicalPath(workDir)) {
 		return "", fmt.Errorf("go on PATH resolves inside the probe work dir: %q", goBin)
 	}
+	dir := os.TempDir()
+	if data, err := os.ReadFile(filepath.Join(workDir, "go.mod")); err == nil {
+		if dir, err = os.MkdirTemp("", "evener-fluency-toolchain"); err != nil {
+			return "", err
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), data, 0o600); err != nil {
+			return "", err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goBin, "env", "GOROOT")
-	cmd.Dir = os.TempDir()
-	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GOENV=off", "GO111MODULE=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off")
+	cmd.Dir = dir
+	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GOENV=off", "GO111MODULE=on", "GOWORK=off", "GOPROXY=off")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go env GOROOT: %w", err)

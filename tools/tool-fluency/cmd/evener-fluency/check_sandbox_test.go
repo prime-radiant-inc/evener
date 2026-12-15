@@ -257,6 +257,21 @@ func TestCheckRunnerRefusesAnUnusableGoToolchain(t *testing.T) {
 	}
 }
 
+// TestCheckRunnerRefusesAnUnavailableGoToolchain: a fixture whose go.mod
+// requires a toolchain that is not installed must fail before grading rather
+// than silently use the launcher's Go.
+func TestCheckRunnerRefusesAnUnavailableGoToolchain(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	t.Setenv("GOTOOLCHAIN", "auto")
+	work := t.TempDir()
+	mustWrite(t, filepath.Join(work, "go.mod"), "module fixture\n\ngo 1.22\n\ntoolchain go1.99.0\n")
+	check := checkSpec{Name: "go", Run: "go test ./..."}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	if _, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work); err == nil {
+		t.Fatal("expected an infrastructure error")
+	}
+}
+
 // TestCheckRunnerRefusesAToolchainTheSandboxMasks: a real Go installation under
 // a masked credential directory resolves outside the sandbox but cannot run
 // inside it, so the runner must fail before grading.
