@@ -28,8 +28,10 @@ flowchart LR
   hands the token to the SPA in the URL fragment. The SPA keeps it in
   origin-scoped storage and sends it as a bearer token on protected HTTP
   requests and the WebSocket upgrade. Every sign-in also sets a derived
-  session cookie; because cookies are host-scoped, same-host ports share it,
-  and it never contains the raw token. Host pickers route work through that same controller.
+  session cookie as a human-presence signal only; it never contains the raw
+  token and does not authenticate a request. Because cookies are host-scoped,
+  same-host ports can receive the signal, but it grants no access on its own.
+  Host pickers route work through that same controller.
 - **Placement.** [AppShell](../../cmd/evener-hub/frontend/src/shell/AppShell.tsx)
   initializes display preferences and notifications. Routes, browser history
   and pane actions update the [workspace](../../cmd/evener-hub/frontend/src/shell/workspace.ts):

@@ -120,18 +120,15 @@ func loadOrCreateAuthToken(hubStateRoot string, random io.Reader) (string, error
 	return tok, nil
 }
 
-// tokenFromRequest extracts a valid capability credential from the hub's
-// own cookie (cookieName) or an Authorization: Bearer header. The cookie
-// value is a derived credential, never the raw token, and a stale cookie
-// must not mask a valid bearer token. Empty string means "not presented."
+// tokenFromRequest extracts a valid bearer credential from the
+// Authorization header. The derived cookie is a human-presence signal only,
+// never an authentication input; CookieCredentialValid is the check for that
+// signal. Empty string means "not presented."
 func tokenFromRequest(r *http.Request, expected string) string {
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		if presented := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")); tokensEqual(presented, expected) {
 			return expected
 		}
-	}
-	if c, err := r.Cookie(cookieName(expected)); err == nil && CookieCredentialValid(c.Value, expected) {
-		return expected
 	}
 	return ""
 }

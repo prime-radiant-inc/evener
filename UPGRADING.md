@@ -28,6 +28,12 @@ end. Review their results in the transcript and start any remaining work as new
 delegates. `evener migrate` moves supported layouts and provider
 configuration; it does not convert this retired state.
 
+A hub upgrade does not rotate its auth token. If a browser may hold a
+pre-change raw-token cookie, follow
+[Rotate a leaked token or revoke a lost device](docs/evener-hub.md#rotate-a-leaked-token-or-revoke-a-lost-device)
+to rotate it and reauthorize trusted clients; the old raw bearer remains
+valid until then.
+
 Finish essential work on the old runtime before the
 [maintenance shutdown](docs/evener-hub.md#upgrading-and-migrating-safely), make
 a consistent private backup, and run the provider-free

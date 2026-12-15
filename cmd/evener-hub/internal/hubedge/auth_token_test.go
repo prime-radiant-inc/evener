@@ -68,13 +68,10 @@ func checkLoadOrCreateAuthToken_PersistsAndReloads(t *testing.T) {
 	}
 }
 
-// A browser reloading a hub must keep its authorization even after it has
-// separately authorized another hub on the same host. Cookies are not
-// isolated by port (RFC 6265), so a shared cookie name lets the most recent
-// hub's /auth overwrite the earlier hub's cookie — 401ing the earlier hub on
-// its very next reload until the user re-visits its /auth/<token> URL. This
-// models the browser's by-name cookie jar to prove reloads survive it.
-func checkAuthGuard_ReloadSurvivesAnotherSameHostHub(t *testing.T) {
+// Two hubs on one host keep distinct derived cookies, so the later hub's
+// sign-in does not overwrite the earlier hub's human signal. The cookies are
+// signals only: neither one authenticates a data route on its own.
+func checkAuthGuard_SameHostHubsKeepDistinctDerivedCookies(t *testing.T) {
 	// The browser stores one cookie per (host, path, name); a later Set-Cookie
 	// with the same name replaces the earlier one. A map keyed by name models
 	// exactly that.
@@ -86,19 +83,29 @@ func checkAuthGuard_ReloadSurvivesAnotherSameHostHub(t *testing.T) {
 			jar[c.Name] = c
 		}
 	}
-	// User authorizes hub A, then later authorizes hub B on the same host.
 	authorize("token-hub-A")
 	authorize("token-hub-B")
+	if len(jar) != 2 {
+		t.Fatalf("jar has %d cookies, want one per hub", len(jar))
+	}
+	for _, token := range []string{"token-hub-A", "token-hub-B"} {
+		c, ok := jar[cookieName(token)]
+		if !ok {
+			t.Fatalf("missing derived cookie for %s", token)
+		}
+		if !CookieCredentialValid(c.Value, token) {
+			t.Fatalf("cookie for %s is not its derived credential", token)
+		}
+	}
 
-	// Now reload hub A, presenting every cookie the shared jar holds.
 	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	for _, c := range jar {
 		req.AddCookie(c)
 	}
 	rec := httptest.NewRecorder()
 	AuthGuard("token-hub-A")(okHandler()).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reload of hub A after authorizing hub B on the same host: code = %d, want 200", rec.Code)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie-only data request: code = %d, want 401", rec.Code)
 	}
 }
 
@@ -260,8 +267,11 @@ func checkAuthCookie_LegacyRawCookieReplacedOnSPASignIn(t *testing.T) {
 	if cookies[0].Value == token {
 		t.Fatal("replacement cookie must not carry the raw capability token")
 	}
-	if rec := get("/api/debug/subscriptions", nil); rec.Code != http.StatusOK {
-		t.Fatalf("replacement cookie: code = %d, want 200", rec.Code)
+	if rec := get("/api/debug/subscriptions", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("replacement cookie alone: code = %d, want 401", rec.Code)
+	}
+	if rec := get("/api/debug/subscriptions", map[string]string{"Authorization": "Bearer " + token}); rec.Code != http.StatusOK {
+		t.Fatalf("replacement cookie plus bearer: code = %d, want 200", rec.Code)
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "http://hub.example.test/api/debug/subscriptions", nil)
@@ -313,15 +323,17 @@ func checkAuthGuard_PublicShellNeedsNoCredential(t *testing.T) {
 			t.Errorf("shell %s: code = %d, want 200", path, rec.Code)
 		}
 	}
+	derived := authCookieForTest(t)
 	for _, path := range []string{
 		"/api/debug/subscriptions", "/manifest.webmanifest", "/rpc",
 		"/s/abc123/images/deadbeef", "/doc/file?path=x", "/doc/image?path=x",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(derived)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
-			t.Errorf("data %s: code = %d, want 401", path, rec.Code)
+			t.Errorf("data %s with cookie alone: code = %d, want 401", path, rec.Code)
 		}
 	}
 }
@@ -369,22 +381,22 @@ func checkAuthGuard_RejectsMissingToken(t *testing.T) {
 	}
 }
 
-func checkAuthGuard_AcceptsCookie(t *testing.T) {
+func checkAuthGuard_RejectsCookieAlone(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	req.AddCookie(authCookieForTest(t))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Errorf("code = %d, want 200", rec.Code)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("code = %d, want 401", rec.Code)
 	}
 }
 
 func checkAuthGuard_AcceptsBearer(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
 	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -814,10 +826,11 @@ func checkAuthGuard_401IsNoStore(t *testing.T) {
 
 // Every cookie-authenticated request slides the cookie's one-year expiry
 // forward, so an installed PWA's jar never ages out while in use.
-func checkAuthGuard_RefreshesCookieOnAuthenticatedRequest(t *testing.T) {
+func checkAuthGuard_RefreshesDerivedCookieOnAuthenticatedRequest(t *testing.T) {
 	guard := AuthGuard("secret")
 	h := guard(okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	req.Header.Set("Authorization", "Bearer secret")
 	req.AddCookie(authCookieForTest(t))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -826,7 +839,7 @@ func checkAuthGuard_RefreshesCookieOnAuthenticatedRequest(t *testing.T) {
 	}
 	cookies := rec.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != cookieName("secret") || cookies[0].MaxAge != authCookieMaxAgeSeconds {
-		t.Errorf("authenticated request should refresh the auth cookie, got %+v", cookies)
+		t.Errorf("authenticated request should refresh the derived cookie, got %d cookies", len(cookies))
 	}
 }
 

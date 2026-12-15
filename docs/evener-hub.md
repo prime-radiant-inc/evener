@@ -35,9 +35,10 @@ URL explicitly, use `evener hub login-url` with the running hub's config and env
 A browser authorizes by visiting that URL once. The hub redirects with the
 token in the URL fragment, and the SPA keeps it in origin-scoped storage
 (scheme, host, and port), sending it as `Authorization: Bearer`. Every
-sign-in also sets a derived `SameSite=Lax` session cookie; because cookies
-are host-scoped, same-host ports share it, and it never contains the raw
-token. Non-browser clients use the same derived cookie. Treat the token as a
+sign-in also sets a derived `SameSite=Lax` session cookie as a human-presence
+signal; it does not authenticate a request. Because cookies are host-scoped,
+same-host ports can receive that signal, but it grants no access on its own.
+Non-browser clients authenticate with the bearer token. Treat the token as a
 credential: anyone holding it has full hub access.
 
 Daemons spawned by the hub authenticate to it with a separate per-hub bearer

@@ -27,8 +27,37 @@ func TestWeb_Manifest_CarriesAuthTokenInStartURL(t *testing.T) {
 		t.Fatalf("anonymous manifest fetch: status %d, want 401", anonRec.Code)
 	}
 
-	// Authorized fetch (bearer, as a browser would send the cookie) returns the
-	// manifest with the token baked into start_url.
+	// The derived cookie is only a human signal: it must not read the manifest
+	// or its token-bearing start_url on its own.
+	authReq := httptest.NewRequest(http.MethodGet, "/auth/"+token, nil)
+	authReq.Header.Set("Accept", "text/html")
+	authReq.Header.Set("Sec-Fetch-Dest", "document")
+	authRec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusFound {
+		t.Fatalf("browser sign-in: code = %d, want 302", authRec.Code)
+	}
+	cookies := authRec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("browser sign-in set %d cookies, want 1", len(cookies))
+	}
+	cookieReq := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
+	for _, c := range cookies {
+		cookieReq.AddCookie(c)
+	}
+	cookieRec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(cookieRec, cookieReq)
+	if cookieRec.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie-only manifest fetch: status %d, want 401", cookieRec.Code)
+	}
+	cookieReq.Header.Set("Authorization", "Bearer "+token)
+	cookieRec = httptest.NewRecorder()
+	web.Handler().ServeHTTP(cookieRec, cookieReq)
+	if cookieRec.Code != http.StatusOK {
+		t.Fatalf("cookie plus bearer manifest fetch: status %d, want 200", cookieRec.Code)
+	}
+
+	// Authorized fetch returns the manifest with the token baked into start_url.
 	req := httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
