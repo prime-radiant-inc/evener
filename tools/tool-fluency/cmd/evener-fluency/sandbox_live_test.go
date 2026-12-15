@@ -195,6 +195,67 @@ func TestRestrictedProbeCannotReadItsTaskManifest(t *testing.T) {
 	}
 }
 
+// TestDefaultProbeSandboxCannotReadSiblingRunArtifacts is #8207's regression:
+// the harness writes asks.jsonl, result.json, stdout.txt, stderr.ndjson and
+// state/ beside work/ in each repetition directory, and earlier repetitions or
+// other probes sit beside it. A workspace-write probe's reads reach all of
+// them through `..`; a default probe's sandbox must keep them out of reach
+// while the fixture stays readable.
+func TestDefaultProbeSandboxCannotReadSiblingRunArtifacts(t *testing.T) {
+	host := sandbox.RealProber{}.Probe()
+	if host.OS != "linux" || !host.BwrapCapable || host.BwrapPath == "" {
+		t.Skip("bwrap cannot create namespaces on this host")
+	}
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+
+	base, err := os.MkdirTemp("/var/tmp", "probe-artifacts-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	host.Home = filepath.Join(base, "home")
+	if err := os.MkdirAll(host.Home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probeDir := filepath.Join(base, "out", "probe")
+	rep1 := filepath.Join(probeDir, "rep-01")
+	rep2 := filepath.Join(probeDir, "rep-02")
+	work := filepath.Join(rep2, "work")
+	for _, d := range []string{rep1, work} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(work, "fixture.txt"), "fixture")
+	mustWrite(t, filepath.Join(rep1, "asks.jsonl"), `{"question":"q","answer":"earlier repetition secret"}`+"\n")
+	mustWrite(t, filepath.Join(rep2, "asks.jsonl"), `{"question":"q","answer":"current repetition secret"}`+"\n")
+	mustWrite(t, filepath.Join(rep2, "result.json"), `{"asks":[{"answer":"current repetition secret"}]}`)
+
+	cfg := parseRunFlags(t)
+	mode := probeSandbox(cfg, probeFile{ID: "plain", Prompt: "p"})
+	if mode != sandbox.ModeRestricted.String() {
+		t.Fatalf("default probe sandbox = %q, want restricted", mode)
+	}
+	env := newSandboxTestEnv(t, work)
+	sessionCfg := agent.SessionConfig{}
+	if err := cmdutil.ConfigureSandbox(&sessionCfg, mode, "on"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdutil.ProvisionSandboxWithHost(env, &sessionCfg, work, host); err != nil {
+		t.Fatalf("provision %s: %v", mode, err)
+	}
+	ctx := context.Background()
+	if out, err := env.ExecArgv(ctx, "cat", []string{"fixture.txt"}, 5000, "", nil); err != nil || !strings.Contains(out.Stdout, "fixture") {
+		t.Fatalf("default probe could not read its fixture: %q, %v", out.Stdout, err)
+	}
+	for _, path := range []string{"../asks.jsonl", "../result.json", "../../rep-01/asks.jsonl"} {
+		out, err := env.ExecArgv(ctx, "cat", []string{path}, 5000, "", nil)
+		if err == nil {
+			t.Fatalf("default probe read %s: %q", path, out.Stdout)
+		}
+	}
+}
+
 // newSandboxTestEnv builds a local environment rooted at dir and registers its
 // teardown, so a provisioned scratch (lease and directory) never outlives the
 // test.
@@ -311,7 +372,7 @@ func TestProvisionLiveSandboxEnforcesAndFailsClosed(t *testing.T) {
 }
 
 // TestCLIProbeArgsForwardSandbox: a declared mode reaches the spawned evener so
-// the CLI harness confines its worker too; the default (off) forwards nothing.
+// the CLI harness confines its worker too; an explicit off forwards nothing.
 func TestCLIProbeArgsForwardSandbox(t *testing.T) {
 	args, err := cliProbeArgs(runConfig{model: "openai/m", sandbox: "restricted", sandboxNet: "off"}, probeFile{Prompt: "p"}, probeResult{WorkDir: "/w", StateDir: "/s"})
 	if err != nil {
@@ -326,7 +387,7 @@ func TestCLIProbeArgsForwardSandbox(t *testing.T) {
 	}
 	assertSubsequence(t, normalized, []string{"--sandbox", "read-only"})
 
-	off, err := cliProbeArgs(runConfig{model: "openai/m"}, probeFile{}, probeResult{})
+	off, err := cliProbeArgs(runConfig{model: "openai/m", sandbox: "off"}, probeFile{}, probeResult{})
 	if err != nil {
 		t.Fatalf("cliProbeArgs: %v", err)
 	}

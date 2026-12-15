@@ -57,12 +57,19 @@ type RunRef struct {
 	Group *GroupRun
 	// Prefix is the queue branch prefix, empty when no base was read.
 	Prefix string
+	// ChecksURL is the merge-group candidate's checks page, used when a
+	// failed_checks drop cannot name one failed run because sibling workflows
+	// are still running.
+	ChecksURL string
 }
 
 // String renders the reference inside a drop reason. Every drop branch names
 // this pull request's merge-group run, so the operator can go straight to it
 // instead of hunting through the Actions API.
 func (r RunRef) String() string {
+	if r.ChecksURL != "" {
+		return "the merge-group candidate's checks page: " + r.ChecksURL
+	}
 	if r.Group != nil {
 		conclusion := r.Group.Conclusion
 		if conclusion == "" {
@@ -92,8 +99,12 @@ func dropOutcome(ctx context.Context, opts Options, st Status, c Client, now fun
 	// same answer an unreadable reason already gets.
 	readCtx, stopReads := context.WithTimeout(ctx, dropDiagnosticAllowance)
 	defer stopReads()
-	ref := mergeGroupRef(readCtx, opts, st.Base, c)
 	event, err := c.QueueDrop(readCtx, opts.Repo, opts.PR)
+	reason := ""
+	if event != nil {
+		reason = event.Reason
+	}
+	ref := mergeGroupRef(readCtx, opts, st.Base, c, reason)
 	// The context is checked whether or not the read returned an error, and it is
 	// checked before the error is interpreted. A ctx whose deadline expired or
 	// whose cancellation arrived while a descendant held the output pipe can still
@@ -124,23 +135,23 @@ func dropOutcome(ctx context.Context, opts Options, st Status, c Client, now fun
 	// nil-returning branch under a live error to object to, so nothing here needs
 	// a //nolint and none is used.
 	class := DropReasonUnavailable
-	reason := "the queue removal reason was unavailable; see " + ref.String() + " before re-enqueueing"
+	advice := "the queue removal reason was unavailable; see " + ref.String() + " before re-enqueueing"
 	switch {
 	case err != nil:
 		class = DropReasonUnreadable
-		reason = "could not read the queue removal reason; see " + ref.String() + " before re-enqueueing"
+		advice = "could not read the queue removal reason; see " + ref.String() + " before re-enqueueing"
 	case event != nil:
-		class, reason = classifyDropReason(event.Reason, ref)
+		class, advice = classifyDropReason(event.Reason, ref)
 		if now().Sub(event.CreatedAt) > stalenessWindow {
 			class = DropEventStale
-			reason = "the latest queue removal event predates this drop; see " + ref.String() + " before re-enqueueing"
+			advice = "the latest queue removal event predates this drop; see " + ref.String() + " before re-enqueueing"
 		}
 	}
 	return Outcome{
 		Kind:      Dropped,
 		PRState:   st.State,
 		DropClass: class,
-		Reason:    reason,
+		Reason:    advice,
 		Run:       ref,
 	}, nil
 }
@@ -167,10 +178,14 @@ func classifyDropReason(reason string, ref RunRef) (DropClass, string) {
 // A merge-group run's headBranch is gh-readonly-queue/<base>/pr-<N>-<base tip>:
 // GitHub puts the base tip the queue tested on top of, not the pull request
 // head, so the exact branch cannot be built before the run exists and the
-// suffix is matched on its prefix. It never fails the run: a lookup that
-// errors or finds nothing falls back to the prefix, and a base the status read
-// did not supply falls back to the generic run.
-func mergeGroupRef(ctx context.Context, opts Options, base string, c Client) RunRef {
+// suffix is matched on its prefix. Several workflows can run on one
+// merge-group branch; a failed_checks drop prefers a failed run among those
+// matches, and while they are still running falls back to the candidate's
+// checks page rather than pointing at an arbitrary successful or in-progress
+// sibling. It never fails the run: a lookup that errors or finds nothing falls
+// back to the prefix, and a base the status read did not supply falls back to
+// the generic run.
+func mergeGroupRef(ctx context.Context, opts Options, base string, c Client, reason string) RunRef {
 	if base == "" || base == absent || base == "null" {
 		return RunRef{}
 	}
@@ -179,10 +194,64 @@ func mergeGroupRef(ctx context.Context, opts Options, base string, c Client) Run
 	if err != nil {
 		return RunRef{Prefix: prefix}
 	}
+	matches := make([]GroupRun, 0, len(runs))
 	for i := range runs {
 		if strings.HasPrefix(runs[i].HeadBranch, prefix) {
-			return RunRef{Group: &runs[i]}
+			matches = append(matches, runs[i])
 		}
 	}
-	return RunRef{Prefix: prefix}
+	if len(matches) == 0 {
+		return RunRef{Prefix: prefix}
+	}
+	if reason == "failed_checks" {
+		for i := range matches {
+			if failedConclusion(matches[i].Conclusion) {
+				return RunRef{Group: &matches[i]}
+			}
+		}
+		if len(matches) > 1 {
+			if sha := matchingHeadSHA(matches); sha != "" {
+				if url := candidateChecksURL(opts.Repo, sha); url != "" {
+					return RunRef{ChecksURL: url}
+				}
+			}
+			return RunRef{Prefix: prefix}
+		}
+	}
+	return RunRef{Group: &matches[0]}
+}
+
+// failedConclusion reports whether a workflow run's conclusion names a failed
+// required check rather than a sibling that passed or was skipped.
+func failedConclusion(conclusion string) bool {
+	switch strings.ToLower(strings.TrimSpace(conclusion)) {
+	case "failure", "timed_out", "startup_failure", "action_required":
+		return true
+	}
+	return false
+}
+
+// matchingHeadSHA is the merge-group candidate commit the matching runs tested.
+// Sibling workflows on the same queue branch share it.
+func matchingHeadSHA(matches []GroupRun) string {
+	for i := range matches {
+		if sha := strings.TrimSpace(matches[i].HeadSHA); sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// candidateChecksURL is the commit's checks page, where the failed required
+// check appears even while a sibling workflow's run list conclusion is unknown.
+func candidateChecksURL(repo, sha string) string {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return ""
+	}
+	sha = strings.TrimSpace(sha)
+	if sha == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/%s/commit/%s/checks", owner, name, sha)
 }
