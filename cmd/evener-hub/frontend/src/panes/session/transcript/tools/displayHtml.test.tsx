@@ -1,15 +1,18 @@
 import { hydrateThread, type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { DockviewApi } from "dockview-core";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { SnapshotParams } from "../../../doc/openDoc";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
 import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
+import { PaneVisibilityContext } from "../../../../shell/paneVisibility";
 import { useIsMobile } from "../../../../shell/useIsMobile";
 import {
   documentPaneState,
   presentedPanes,
+  registerDockviewApi,
   resetWorkspaceStoreForTests,
   useWorkspaceStore,
   workspaceStore,
@@ -35,7 +38,10 @@ const item: ItemModel = {
   status: "completed",
   raw: { version: 1, display_id: id },
 };
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  registerDockviewApi(null);
+  vi.unstubAllGlobals();
+});
 
 const turn: TurnModel = { id: "t", status: "completed", items: [item] };
 // Clear re-points the serving session behind the stable ref; hydrateThread
@@ -66,11 +72,23 @@ beforeEach(() => {
 const docs = () => presentedPanes(workspaceStore.getState().panes).filter((pane) => pane.type === "doc");
 // The real registered snapshot pane renders for whatever document the shell
 // holds, exactly as DocHost would mount it.
-function DocTab() {
+function DocTab({ visible = true }: { visible?: boolean }) {
   const panes = useWorkspaceStore((state) => state.panes);
   const doc = presentedPanes(panes).find((pane) => pane.type === "doc");
-  return <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>;
+  return (
+    <PaneVisibilityContext.Provider value={visible}>
+      <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>
+    </PaneVisibilityContext.Provider>
+  );
 }
+const localTree = (visible = true) => (
+  <SnapshotWorkspace>
+    <SnapshotSession sessionRef="local:s">
+      <div data-testid="port">{rowView("local:s", item)}</div>
+    </SnapshotSession>
+    <DocTab visible={visible} />
+  </SnapshotWorkspace>
+);
 const rowView = (session: string, row: ItemModel) => (
   <TranscriptRenderProvider
     config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
@@ -86,6 +104,8 @@ function stubAtomicMoves() {
   Object.defineProperty(Element.prototype, "moveBefore", {
     configurable: true,
     value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      // The real call rejects a node that is no longer connected.
+      if (!node.isConnected) throw new DOMException("invalid hierarchy", "HierarchyRequestError");
       return child ? this.insertBefore(node, child) : this.appendChild(node);
     },
   });
@@ -93,6 +113,39 @@ function stubAtomicMoves() {
     prior
       ? Object.defineProperty(Element.prototype, "moveBefore", prior)
       : Reflect.deleteProperty(Element.prototype, "moveBefore");
+}
+// A browser without atomic moves floats the live frame in a manual popover instead.
+function stubFallbackBrowser() {
+  const moves = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  const popover = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+  Reflect.deleteProperty(Element.prototype, "moveBefore");
+  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: vi.fn() });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  return () => {
+    if (moves) Object.defineProperty(Element.prototype, "moveBefore", moves);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    if (popover) Object.defineProperty(HTMLElement.prototype, "showPopover", popover);
+    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+  };
+}
+// Dockview brackets a structural change with these events and detaches a
+// removed panel's DOM before React's unmount cleanup runs.
+function stubDockviewMutations() {
+  const will = new Set<() => void>();
+  const did = new Set<() => void>();
+  const subscribe = (listeners: Set<() => void>) => (listener: () => void) => {
+    listeners.add(listener);
+    return { dispose: () => listeners.delete(listener) };
+  };
+  registerDockviewApi({
+    onWillMutateLayout: subscribe(will),
+    onDidMutateLayout: subscribe(did),
+  } as unknown as DockviewApi);
+  return (change: () => void) => {
+    for (const listener of will) listener();
+    change();
+    for (const listener of did) listener();
+  };
 }
 const restored = {
   kind: "snapshot",
@@ -473,5 +526,157 @@ test("a deleted conversation retires its snapshot tab", async () => {
   } finally {
     if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
     else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  }
+});
+
+test("a tab Dockview detaches before unmount keeps the same live frame", async () => {
+  const restore = stubAtomicMoves();
+  const mutate = stubDockviewMutations();
+  try {
+    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+    vi.stubGlobal("fetch", fetch);
+    const view = render(localTree());
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    const tab = screen.getByTestId("doc-tab");
+    act(() =>
+      mutate(() => {
+        // The panel's DOM leaves the document while React still holds the tree.
+        tab.remove();
+        workspaceStore.getState().closePane(docs()[0]!.id);
+      }),
+    );
+    // React still owns this node, so give it back to its parent for test teardown.
+    view.container.appendChild(tab);
+    await waitFor(() => expect(screen.getByTestId("port").contains(frame)).toBe(true));
+    expect(frame.isConnected).toBe(true);
+    expect(view.container.querySelectorAll("iframe")).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    restore();
+  }
+});
+
+test("a layout move restores the frame into its surviving tab", async () => {
+  const restore = stubAtomicMoves();
+  const mutate = stubDockviewMutations();
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+    );
+    const view = render(localTree());
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    const tab = screen.getByTestId("doc-tab");
+    const holder = document.createElement("div");
+    view.container.appendChild(holder);
+    act(() => mutate(() => holder.appendChild(tab)));
+    expect(tab.contains(frame)).toBe(true);
+    expect(frame.isConnected).toBe(true);
+    view.container.appendChild(tab);
+    holder.remove();
+  } finally {
+    restore();
+  }
+});
+
+test("a tab visibility flip leaves the frame in its tab", async () => {
+  const restore = stubAtomicMoves();
+  try {
+    const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+    vi.stubGlobal("fetch", fetch);
+    const view = render(localTree());
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    const tab = screen.getByTestId("doc-tab");
+    view.rerender(localTree(false));
+    expect(tab.contains(frame)).toBe(true);
+    view.rerender(localTree());
+    expect(tab.contains(frame)).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    restore();
+  }
+});
+
+test("an inline app does not take focus when it mounts", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+  );
+  const view = render(localTree());
+  const open = await waitFor(() => {
+    const button = view.container.querySelector<HTMLElement>("[data-open-shell] button");
+    if (!button) throw new Error("Waiting for the opener");
+    return button;
+  });
+  expect(document.activeElement).not.toBe(open);
+});
+
+test("without atomic moves closing the tab releases the inline row height", async () => {
+  const restore = stubFallbackBrowser();
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+    );
+    const view = render(localTree());
+    await waitFor(() => expect(view.container.querySelector("iframe")).toBeTruthy());
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(docs()).toHaveLength(1));
+    const held = await waitFor(() => {
+      const element = view.container.querySelector<HTMLElement>('[style*="min-block-size"]');
+      if (!element) throw new Error("Waiting for the held row");
+      return element;
+    });
+    expect(held.style.minBlockSize).not.toBe("");
+    act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+    await waitFor(() => expect(held.style.minBlockSize).toBe(""));
+    expect(view.container.querySelector("iframe")).toBeTruthy();
+  } finally {
+    restore();
+  }
+});
+
+test("without atomic moves a hidden tab's frame does not float over the visible one", async () => {
+  const restore = stubFallbackBrowser();
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+    );
+    const view = render(localTree());
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    const overlay = frame.parentElement;
+    if (!overlay) throw new Error("Waiting for the floating frame");
+    expect(overlay.style.visibility).toBe("");
+    view.rerender(localTree(false));
+    expect(overlay.style.visibility).toBe("hidden");
+    expect(view.container.querySelector("iframe")).toBe(frame);
+    view.rerender(localTree());
+    expect(overlay.style.visibility).toBe("");
+  } finally {
+    restore();
   }
 });

@@ -1,5 +1,6 @@
 import { htmlDisplayID } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePaneVisible } from "../../../../shell/paneVisibility";
 import { useThreadsStore } from "../../../../stores/threads";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { DisclosureHeading, EmptyState, OpenButton, PaneScaffold } from "../../../../widgets";
@@ -41,12 +42,15 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
 type Slot = { field: "slot" | "tab"; url: string; source: ReactNode; hidden?: boolean };
 function SnapshotSlot({ field, url, source, hidden }: Slot) {
   const register = useSnapshotWorkspace();
+  const visible = usePaneVisible();
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = slot.current;
     if (!register || !node) return;
     return register(field === "slot" ? { key: url, source, slot: node } : { key: url, source, tab: node });
   }, [register, url, source, field]);
+  // Merge visibility without re-registering, so a tab switch never parks the frame.
+  useLayoutEffect(() => void (field === "tab" && register?.({ key: url, visible })), [register, url, field, visible]);
   return (
     <div className={field === "slot" ? styles.source : styles.expandedSource} ref={slot} hidden={hidden}>
       {register ? null : source}

@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { presentedPanes, workspaceStore } from "../../../../shell/workspace";
+import { getDockviewApi, presentedPanes, workspaceStore } from "../../../../shell/workspace";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import type { SnapshotParams } from "../../../doc/openDoc";
 import styles from "./displayHtml.module.css";
@@ -10,7 +10,10 @@ interface SnapshotSeat {
   source?: ReactNode;
   slot?: HTMLElement;
   tab?: HTMLElement;
+  visible?: boolean;
 }
+
+type ParkingNode = { current: HTMLDivElement | null };
 
 type WorkspaceProps = { children: ReactNode };
 type Register = (seat: SnapshotSeat) => () => void;
@@ -56,8 +59,25 @@ function expandInPlace(container: HTMLElement, target: HTMLElement) {
   };
 }
 
-function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement }) {
+function Surface({ seat, target, parking }: { seat: SnapshotSeat; target: HTMLElement; parking: ParkingNode }) {
   const [container] = useState(() => target.ownerDocument.createElement("div"));
+  useLayoutEffect(() => {
+    const api = getDockviewApi();
+    const park = parking.current;
+    if (!api || !park || typeof park.moveBefore !== "function") return;
+    const parkFrame = api.onWillMutateLayout(() => container.isConnected && park.moveBefore(container, null));
+    const restoreFrame = api.onDidMutateLayout(() => target.isConnected && target.moveBefore(container, null));
+    return () => [parkFrame, restoreFrame].forEach((event) => void event.dispose());
+  }, [container, target, parking]);
+  useLayoutEffect(() => {
+    container.style.visibility = seat.tab === target && seat.visible === false ? "hidden" : "";
+  }, [container, target, seat.tab, seat.visible]);
+  // A returning frame releases the held row and focuses its opener; a first mount has no connected frame.
+  useLayoutEffect(() => {
+    if (seat.slot !== target || !container.isConnected) return;
+    seat.slot.style.removeProperty("min-block-size");
+    seat.slot.parentElement?.querySelector<HTMLElement>("[data-open-shell] button")?.focus({ preventScroll: true });
+  }, [container, seat.slot, target]);
   useLayoutEffect(() => {
     if (!target.isConnected || target === container.parentElement) return;
     // Measure the inline row before the move so it keeps its reader's place.
@@ -77,8 +97,6 @@ function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement }) 
     } else {
       target.appendChild(container);
     }
-    if (target === seat.slot && container.isConnected)
-      seat.slot?.parentElement?.querySelector<HTMLElement>("[data-open-shell] button")?.focus({ preventScroll: true });
   }, [container, target, seat.slot]);
   useLayoutEffect(() => () => container.remove(), [container]);
   return createPortal(seat.source, container);
@@ -94,7 +112,7 @@ export function SnapshotWorkspace({ children }: WorkspaceProps) {
       const field = seat.slot ? "slot" : "tab";
       // Park the departing target's frame so its browsing context survives.
       const container = node?.firstElementChild;
-      if (container && parking.current) {
+      if (container?.isConnected && parking.current) {
         if (typeof parking.current.moveBefore === "function") parking.current.moveBefore(container, null);
         else parking.current.appendChild(container);
       }
@@ -114,7 +132,7 @@ export function SnapshotWorkspace({ children }: WorkspaceProps) {
       {Array.from(seats.values(), (seat) => {
         const target = seat.tab ?? seat.slot;
         return seat.source !== undefined && target !== undefined ? (
-          <Surface key={seat.key} seat={seat} target={target} />
+          <Surface key={seat.key} seat={seat} target={target} parking={parking} />
         ) : null;
       })}
     </Workspace.Provider>
