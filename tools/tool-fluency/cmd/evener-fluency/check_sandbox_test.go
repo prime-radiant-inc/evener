@@ -68,12 +68,14 @@ func TestRunCheckScrubsOperatorCredentials(t *testing.T) {
 	t.Setenv("EVENER_FLUENCY_TEST_API_KEY", "s3cret")
 	t.Setenv("EXAMPLE_KEY", "present")
 	t.Setenv("EXAMPLE_PAT", "present")
+	t.Setenv("WATSONX_AI_APIKEY", "present")
+	t.Setenv("Watsonx_Ai_ApiKey", "present")
 	t.Setenv("EVENER_FLUENCY_TEST_BENIGN", "visible")
 	t.Setenv("EVENER_FLUENCY_TEST_KEYSTORE", "kept")
 	t.Setenv("EXAMPLE_PATH", "kept")
 	check := checkSpec{
 		Name: "credential env",
-		Run: `for name in EVENER_FLUENCY_TEST_API_KEY EXAMPLE_KEY EXAMPLE_PAT; do
+		Run: `for name in EVENER_FLUENCY_TEST_API_KEY EXAMPLE_KEY EXAMPLE_PAT WATSONX_AI_APIKEY Watsonx_Ai_ApiKey; do
 	if env | grep -q "^$name="; then echo "$name leaked"; exit 1; fi
 done
 [ "$EVENER_FLUENCY_TEST_BENIGN" = visible ] && [ "$EVENER_FLUENCY_TEST_KEYSTORE" = kept ] && [ "$EXAMPLE_PATH" = kept ]`,
@@ -420,6 +422,7 @@ func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
 	base := t.TempDir()
 	toolchain := filepath.Join(base, "toolchain with spaces")
 	copyToolchain(t, goroot, toolchain)
+	t.Setenv("GOTOOLCHAIN", "local")
 	mustWrite(t, filepath.Join(toolchain, "pkg", "tool", "marker"), "toolchain\n")
 	goBin := filepath.Join(toolchain, "bin", "go")
 	work := filepath.Join(base, "work")
@@ -492,6 +495,7 @@ func TestCheckRunnerWorkspaceWriteOfflineGoCheckSelectsToolchain(t *testing.T) {
 	base := t.TempDir()
 	toolchain := filepath.Join(base, "toolchain with spaces")
 	copyToolchain(t, goroot, toolchain)
+	t.Setenv("GOTOOLCHAIN", "local")
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
@@ -563,6 +567,7 @@ func TestResolveGoToolchainRootHonorsOperatorGoEnv(t *testing.T) {
 	base := t.TempDir()
 	toolchain := filepath.Join(base, "toolchain")
 	copyToolchain(t, goroot, toolchain)
+	t.Setenv("GOTOOLCHAIN", "local")
 	goEnv := filepath.Join(base, "goenv")
 	mustWrite(t, goEnv, "GOROOT="+toolchain+"\n")
 	t.Setenv("GOENV", goEnv)
@@ -636,6 +641,7 @@ func TestCheckRunnerRefusesAToolchainTheSandboxMasks(t *testing.T) {
 	t.Setenv("GOROOT", "")
 	toolchain := filepath.Join(home, ".ssh", "toolchain")
 	copyToolchain(t, goroot, toolchain)
+	t.Setenv("GOTOOLCHAIN", "local")
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)

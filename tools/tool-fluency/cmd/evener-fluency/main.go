@@ -2038,7 +2038,7 @@ func canonicalizePathDirs(env []string, policy sandbox.ResolvedPolicy) []string 
 func scrubCheckEnv(env []string) []string {
 	return slices.DeleteFunc(sandbox.ScrubSecretEnv(env), func(kv string) bool {
 		name, _, ok := strings.Cut(kv, "=")
-		return ok && (strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_PAT"))
+		return ok && (strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_PAT") || strings.HasSuffix(strings.ToUpper(name), "APIKEY"))
 	})
 }
 
