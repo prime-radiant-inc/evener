@@ -1779,3 +1779,19 @@ func TestDefShellWithDetach_DescriptionOmitsReadTranscriptWhenAbsent(t *testing.
 		t.Errorf("shell description must not name a tool the session cannot call:\n%s", def.Description)
 	}
 }
+
+// The pattern argument on grep and memory_search runs an RE2 regex, and the
+// description must say so — and that plain words match literally — so a model
+// does not read it as a keyword-search query (tool_search's query is the
+// keyword form).
+func TestGrepAndMemorySearchPatternDescriptionNamesRegex(t *testing.T) {
+	t.Parallel()
+	for _, def := range []llm.ToolDefinition{DefGrep(), MemoryDefinition(DefGrep(), "memory_search")} {
+		props, _ := def.Parameters["properties"].(map[string]any)
+		pattern, _ := props["pattern"].(map[string]any)
+		desc, _ := pattern["description"].(string)
+		if !strings.Contains(desc, "RE2 regex") || !strings.Contains(desc, "plain words match literally") {
+			t.Errorf("%s pattern description = %q, want it to name the RE2 regex format and that plain words match literally", def.Name, desc)
+		}
+	}
+}

@@ -715,7 +715,7 @@ func DefGrep() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"pattern":          map[string]any{"type": "string", "description": "Regex."},
+				"pattern":          map[string]any{"type": "string", "description": "RE2 regex; plain words match literally."},
 				"path":             map[string]any{"type": "string", "description": "File or dir."},
 				"glob_filter":      map[string]any{"type": "string", "description": "File glob (e.g. `*.go`)."},
 				"case_insensitive": map[string]any{"type": "boolean", "description": "Ignore case."},
