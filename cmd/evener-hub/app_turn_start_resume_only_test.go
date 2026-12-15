@@ -360,8 +360,7 @@ func TestTurnStartResumeOnlyFenceLaunchesDaemonAndDeliversTurn(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)

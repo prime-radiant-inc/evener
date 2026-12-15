@@ -511,11 +511,11 @@ func TestHubRPCConcurrentMutationsResumeExitedSessionOnce(t *testing.T) {
 			// guaranteed to be waiting on the per-session lock while this one
 			// registers the daemon.
 			time.Sleep(150 * time.Millisecond)
-			entry := rendezvous.Entry{
+			entry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 				PID: 106 + int(n), Protocol: appwire.ProtocolVersion,
 				Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 				ThreadID: sessionID, SessionID: sessionID, WorkingDir: workingDir,
-			}
+			})
 			// Write directly (not the writeRendezvous helper) so a losing
 			// concurrent resume can't t.Fatalf from this goroutine. A unique PID
 			// per call keeps two racing resumes from colliding on one file, so

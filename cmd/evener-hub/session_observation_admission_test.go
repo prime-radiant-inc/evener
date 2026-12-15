@@ -36,8 +36,8 @@ func TestManagerWatchAdmissionRequiresTargetSessionTools(t *testing.T) {
 			const managerRef, targetRef = "local:manager", "local:target"
 			peer := newObservationAdmissionPeer(t, tc.upgraded)
 			entries := []appsource.LocalDaemonEntry{
-				{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: managerRef}, SessionID: "manager", Manager: true},
-				{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: peer.URL, SourceID: "local", ThreadID: "target", SessionID: "target", WorkspaceRef: targetRef}, SessionID: "target"},
+				{Entry: withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: managerRef}), SessionID: "manager", Manager: true},
+				{Entry: withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: peer.URL, SourceID: "local", ThreadID: "target", SessionID: "target", WorkspaceRef: targetRef}), SessionID: "target"},
 			}
 			source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, nil)
 			sources := appsource.NewRegistry()

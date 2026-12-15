@@ -74,8 +74,7 @@ func TestHubRPCThreadReasoningEffortSetNotifiesColdSubscriber(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)
@@ -197,8 +196,7 @@ func TestHubRPCThreadReasoningEffortSetReachesSubscriberAfterColdModelSet(t *tes
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)
@@ -309,8 +307,7 @@ func TestHubRPCThreadReasoningEffortSetResumesPastThread(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)

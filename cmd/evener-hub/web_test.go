@@ -92,7 +92,7 @@ func startAppwireTestDaemonWithProtocol(t *testing.T, dir, sessionID, protocolVe
 		}
 		app.ServeWebSocket(w, r)
 	}))
-	writeRendezvous(t, dir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, dir, rendezvous.Entry{
 		PID: 200, Address: strings.TrimPrefix(srv.URL, "http://"), Protocol: protocolVersion,
 		Endpoint: "ws" + srv.URL[len("http"):] + "/rpc", SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkingDir: "/tmp", Model: "gpt-5",

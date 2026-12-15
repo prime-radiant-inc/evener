@@ -86,14 +86,14 @@ func TestMutationStatusReadsLiveLocalDaemon(t *testing.T) {
 	})
 	httpServer := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(httpServer.Close)
-	entry := rendezvous.Entry{
+	entry := withSyntheticIdentity(rendezvous.Entry{
 		PID:       os.Getpid(),
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + strings.TrimPrefix(httpServer.URL, "http"),
 		SourceID:  "local",
 		ThreadID:  sessionID,
 		SessionID: sessionID,
-	}
+	})
 	registry := appsource.NewRegistry()
 	registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
 		return []rendezvous.Entry{entry}
@@ -131,14 +131,14 @@ func TestMutationStatusLiveIgnoresCorruptLocalNativeJournal(t *testing.T) {
 	})
 	httpServer := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(httpServer.Close)
-	rvEntry := rendezvous.Entry{
+	rvEntry := withSyntheticIdentity(rendezvous.Entry{
 		PID:       os.Getpid(),
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + strings.TrimPrefix(httpServer.URL, "http"),
 		SourceID:  "local",
 		ThreadID:  sessionID,
 		SessionID: sessionID,
-	}
+	})
 	registry := appsource.NewRegistry()
 	registry.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry {
 		return []rendezvous.Entry{rvEntry}

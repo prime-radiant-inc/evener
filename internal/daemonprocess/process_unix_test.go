@@ -140,7 +140,7 @@ func TestIdentifyDialRefusesOwnProcess(t *testing.T) {
 		PID:       os.Getpid(),
 		SessionID: "session",
 		StateDir:  dir,
-		StartedAt: time.Now().Add(-time.Minute),
+		StartedAt: fixtureRendezvousTime(t, Target{PID: os.Getpid(), SessionID: "session", StateDir: dir}),
 	}
 	if got := IdentifyDial(entry); got == IdentityOwner {
 		t.Fatal("dial proof accepted the hub's own process")

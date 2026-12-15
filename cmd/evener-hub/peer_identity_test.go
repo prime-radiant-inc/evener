@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -27,6 +28,19 @@ func withSyntheticIdentity(entry rendezvous.Entry) rendezvous.Entry {
 // present a specific owner slot. Distinct slots are distinct owners.
 func withSyntheticIdentitySlot(entry rendezvous.Entry, slot int) rendezvous.Entry {
 	return hubtest.WithPeerIdentitySlot(entry, slot)
+}
+
+var ownedFixtureSlot atomic.Int32
+
+// withOwnedFixtureIdentity gives one entry its own helper child and releases
+// the slot when the test ends. Use it where two entries must be distinct
+// owners; use one shared slot when they must be the same owner. The high base
+// keeps these test-owned slots clear of the fixed slots fixtures name.
+func withOwnedFixtureIdentity(t testing.TB, entry rendezvous.Entry) rendezvous.Entry {
+	t.Helper()
+	slot := 1<<30 + int(ownedFixtureSlot.Add(1))
+	t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(slot) })
+	return withSyntheticIdentitySlot(entry, slot)
 }
 
 // withSyntheticLocalDaemonEntryIdentity resolves the entry the source will
@@ -52,9 +66,11 @@ func withSyntheticLocalDaemonEntryIdentity(item appsource.LocalDaemonEntry) apps
 
 // writeSyntheticRendezvous is writeRendezvous for a synthetic entry whose
 // process identity must be real to the dial verifier.
-func writeSyntheticRendezvous(t testing.TB, dir string, entry rendezvous.Entry) {
+func writeSyntheticRendezvous(t testing.TB, dir string, entry rendezvous.Entry) rendezvous.Entry {
 	t.Helper()
-	writeRendezvous(t, dir, withSyntheticIdentity(entry))
+	identified := withSyntheticIdentity(entry)
+	writeRendezvous(t, dir, identified)
+	return identified
 }
 
 // withSyntheticIdentityReplacing removes the fake entry a fixture spawner

@@ -73,7 +73,7 @@ func TestHubRPCRetainedHydrationLifecycle(t *testing.T) {
 				source.readErr = errors.New("saved metadata is unreadable")
 			}
 			runDir := t.TempDir()
-			writeRendezvous(t, runDir, rendezvous.Entry{PID: 104, Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: id, SessionID: id})
+			writeSyntheticRendezvous(t, runDir, rendezvous.Entry{PID: 104, Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: id, SessionID: id})
 			roster := liveClaimRoster(runDir, fakeProber{sessionID: id, status: appwire.ThreadStatusRestartRequired})
 			roster.Refresh()
 			registry := appsource.NewRegistry()
@@ -206,8 +206,7 @@ func TestHubRPCSubscribedPastReadReceivesIndependentResume(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)

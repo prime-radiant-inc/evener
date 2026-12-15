@@ -29,7 +29,7 @@ func TestHubRelayStableCompletedLifecycle(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer upstream.Close()
 			source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-				return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "stable", SessionID: "current", WorkspaceRef: "local:stable", Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion}}}
+				return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{SourceID: "local", ThreadID: "stable", SessionID: "current", WorkspaceRef: "local:stable", Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion})}}
 			}, http.DefaultClient)
 			sources := appsource.NewRegistry()
 			sources.Add(source)

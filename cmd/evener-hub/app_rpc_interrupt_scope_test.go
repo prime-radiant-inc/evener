@@ -42,7 +42,7 @@ func TestHubRPCRelaysSessionScopedInterrupt(t *testing.T) {
 	defer daemonHTTP.Close()
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID:       os.Getpid(),
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),

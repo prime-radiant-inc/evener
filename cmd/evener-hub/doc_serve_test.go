@@ -359,11 +359,11 @@ func TestDocImageServesLiveDescriptorURLWithoutPast(t *testing.T) {
 	seedDaemonStatus(daemon, daemonserver.StatusInfo{SessionID: sessionID, State: appwire.ThreadStatusIdle, WorkingDir: cwd})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
-	entry := rendezvous.Entry{
+	entry := withSyntheticIdentity(rendezvous.Entry{
 		PID: 91, Protocol: appwire.ProtocolVersion, Endpoint: daemonHTTP.URL,
 		SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
 		WorkspaceRef: "local:" + sessionID, WorkingDir: cwd,
-	}
+	})
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
 		Entry:     entry,
 		SessionID: sessionID,

@@ -49,10 +49,11 @@ func newSourceRetryHub(t *testing.T, republish bool, configure ...func(*hubcore.
 	})
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(upstream.Close)
-	entry := rendezvous.Entry{
+	entry := withSyntheticIdentity(rendezvous.Entry{
 		SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
 		WorkspaceRef: "local:" + sessionID, Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion,
-	}
+		StateDir: stateDir,
+	})
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{Entry: entry}}
 	}, http.DefaultClient)

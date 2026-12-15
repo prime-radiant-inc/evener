@@ -21,7 +21,7 @@ func askFenceHubFixture(t *testing.T, supported bool) (*appwire.Client, *hubSkil
 func askHubClientForDaemon(t *testing.T, sessionID, daemonURL string) *appwire.Client {
 	t.Helper()
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID: 401, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonURL[len("http"):],
 		SourceID: "local", ThreadID: sessionID, SessionID: sessionID, WorkingDir: "/tmp", Model: "gpt-5",
 	})

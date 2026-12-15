@@ -2363,3 +2363,19 @@ func TestBuildInitialProfileRosterMembership(t *testing.T) {
 		})
 	}
 }
+
+func TestServeOwnerEntryPublishesLoopbackForWildcardListener(t *testing.T) {
+	ln, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	entry := serveOwnerEntry(ln, "id", "local:id", "/tmp", t.TempDir(), "token")
+	if entry.Address != ln.Addr().String() {
+		t.Fatalf("address = %q, want bind address %q", entry.Address, ln.Addr())
+	}
+	if want := "ws://127.0.0.1:" + port + "/rpc"; entry.Endpoint != want {
+		t.Fatalf("endpoint = %q, want loopback %q", entry.Endpoint, want)
+	}
+}

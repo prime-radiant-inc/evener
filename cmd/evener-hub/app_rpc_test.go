@@ -379,7 +379,7 @@ func TestHubRPCTurnMutationsForwardWithoutDynamicCapabilityGates(t *testing.T) {
 	defer daemonHTTP.Close()
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID:       os.Getpid(),
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
@@ -552,8 +552,7 @@ func TestHubRPCThreadCompactStartResumesPastThread(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)
@@ -625,8 +624,7 @@ func TestHubRPCThreadModelSetResumesPastThread(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)
@@ -703,8 +701,7 @@ func TestHubRPCThreadVisionModelSetResumesPastThread(t *testing.T) {
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
 			}
-			writeRendezvous(t, runDir, entry)
-			return entry, nil
+			return writeSyntheticRendezvous(t, runDir, entry), nil
 		},
 	}
 	roster := hubcore.NewRoster(runDir, nil)

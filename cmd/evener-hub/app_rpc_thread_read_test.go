@@ -3593,14 +3593,14 @@ func TestHubRPCThreadReadRoutesReachableErroredDaemon(t *testing.T) {
 	defer daemonHTTP.Close()
 
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		Entry: rendezvous.Entry{
+		Entry: withSyntheticIdentity(rendezvous.Entry{
 			PID:       103,
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws" + daemonHTTP.URL[len("http"):],
 			SourceID:  "local",
 			ThreadID:  sessionID,
 			SessionID: sessionID,
-		},
+		}),
 		SessionID: sessionID,
 		Status:    "errored",
 	})
