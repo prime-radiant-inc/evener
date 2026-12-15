@@ -246,8 +246,10 @@ func TestRelayedStatusRefreshesNavigation(t *testing.T) {
 					rows := []appwire.Thread{thread}
 					if tc.next == appwire.ThreadStatusIdle {
 						rows[0].Evener.LastTurnEndedAt = 1000
+						rows[0].Evener.LastMessage = "reply-1"
 						rows[0].Evener.Failure = &appwire.ThreadFailure{ResumesAt: 1500}
 						current.Evener.LastTurnEndedAt = 2000
+						current.Evener.LastMessage = "reply-2"
 					}
 					cache.Store(hubcore.RemoteThreadSnapshot{Threads: rows, Complete: true, Sources: map[string]hubcore.RemoteSourceSnapshot{
 						host: {Threads: rows, Complete: true},
@@ -264,10 +266,11 @@ func TestRelayedStatusRefreshesNavigation(t *testing.T) {
 					}
 					read = func() (string, bool) {
 						row := cache.Get()[0]
-						if tc.next == appwire.ThreadStatusIdle && (row.Evener.LastTurnEndedAt != 2000 || row.Evener.Failure != nil) {
-							t.Errorf("idle row: ended=%d failure=%+v", row.Evener.LastTurnEndedAt, row.Evener.Failure)
+						e := row.Evener
+						if tc.next == appwire.ThreadStatusIdle && (e.LastTurnEndedAt != 2000 || e.Failure != nil || e.LastMessage != current.Evener.LastMessage) {
+							t.Errorf("idle row: ended=%d failure=%+v reply=%q", e.LastTurnEndedAt, e.Failure, e.LastMessage)
 						}
-						return row.Status.Type, row.Evener.AskPending
+						return row.Status.Type, e.AskPending
 					}
 					cache.SetOnChange(onChange)
 					source.notifications <- notice

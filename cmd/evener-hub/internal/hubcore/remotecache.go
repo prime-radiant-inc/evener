@@ -129,7 +129,7 @@ func (s RemoteThreadSnapshot) updateStatus(updates map[string]*remoteStatus) boo
 			row.Status = t.Status
 			e, fresh := &row.Evener, t.Evener
 			e.ActiveTurnID, e.ActiveTurnStartedAt = fresh.ActiveTurnID, fresh.ActiveTurnStartedAt
-			e.LastTurnEndedAt, e.Failure = fresh.LastTurnEndedAt, fresh.Failure
+			e.LastTurnEndedAt, e.LastMessage, e.Failure = fresh.LastTurnEndedAt, fresh.LastMessage, fresh.Failure
 			e.AskPending, e.PendingQuestion, e.PendingAsk = fresh.AskPending, fresh.PendingQuestion, fresh.PendingAsk
 			e.AwaitingAnswer, e.AwaitingAnswerTurnID = fresh.AwaitingAnswer, fresh.AwaitingAnswerTurnID
 			e.PendingEscalations, e.PendingACPPermissions = fresh.PendingEscalations, fresh.PendingACPPermissions
