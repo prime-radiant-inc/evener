@@ -50,7 +50,7 @@ func TestAdmitSessionConnectionClassifiesHumanOnce(t *testing.T) {
 	if ctx := admitSessionConnection(context.Background(), hubcore.WebConfig{}); isHumanClient(ctx) {
 		t.Fatal("a connection with no admitted actor became human")
 	}
-	noToken := (&WebServer{cfg: hubcore.WebConfig{}}).admitRPCRequest(httptest.NewRequest("GET", "/rpc", nil))
+	noToken := (&WebServer{cfg: hubcore.WebConfig{}}).admitRPCRequest(httptest.NewRequest(http.MethodGet, "/rpc", nil))
 	if isHumanClient(noToken) {
 		t.Fatal("a no-token request with no cookie was treated as human")
 	}
@@ -77,7 +77,7 @@ func TestAdmitSessionConnectionClassifiesHumanOnce(t *testing.T) {
 func issuedCookie(t *testing.T, token string) *http.Cookie {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	hubedge.HandleAuth(token).ServeHTTP(recorder, httptest.NewRequest("GET", "/auth/"+token, nil))
+	hubedge.HandleAuth(token).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/auth/"+token, nil))
 	for _, cookie := range recorder.Result().Cookies() {
 		return cookie
 	}
@@ -92,7 +92,7 @@ func admittedHumanContext(t *testing.T, cfg hubcore.WebConfig, token string) con
 	t.Helper()
 	cfg.AuthToken = token
 	cookie := issuedCookie(t, token)
-	req := httptest.NewRequest("GET", "/rpc", nil)
+	req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	req.AddCookie(cookie)
 	web := &WebServer{cfg: cfg}
 	return admitSessionConnection(web.admitRPCRequest(req), cfg)
@@ -106,25 +106,25 @@ func TestAdmitRPCRequestCredentialMatrix(t *testing.T) {
 		t.Fatal("missing issued cookie")
 	}
 
-	cookieOnly := httptest.NewRequest("GET", "/rpc", nil)
+	cookieOnly := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	cookieOnly.AddCookie(cookie)
 	if actor, ok := clientActorFrom(s.admitRPCRequest(cookieOnly)); !ok || actor.Kind != clientActorHuman {
 		t.Fatalf("cookie-only actor = %+v, %v; want human", actor, ok)
 	}
 
-	browser := httptest.NewRequest("GET", "/rpc?token="+token, nil)
+	browser := httptest.NewRequest(http.MethodGet, "/rpc?token="+token, nil)
 	browser.AddCookie(cookie)
 	if actor, ok := clientActorFrom(s.admitRPCRequest(browser)); !ok || actor.Kind != clientActorHuman {
 		t.Fatalf("browser cookie+query actor = %+v, %v; want human", actor, ok)
 	}
 
-	bearer := httptest.NewRequest("GET", "/rpc", nil)
+	bearer := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	bearer.Header.Set("Authorization", "Bearer "+token)
 	if actor, ok := clientActorFrom(s.admitRPCRequest(bearer)); !ok || actor.Kind != clientActorBearer {
 		t.Fatalf("raw bearer actor = %+v, %v; want bearer", actor, ok)
 	}
 
-	bearerCookie := httptest.NewRequest("GET", "/rpc", nil)
+	bearerCookie := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	bearerCookie.Header.Set("Authorization", "Bearer "+token)
 	bearerCookie.AddCookie(cookie)
 	if actor, ok := clientActorFrom(s.admitRPCRequest(bearerCookie)); !ok || actor.Kind != clientActorHuman {
@@ -132,7 +132,7 @@ func TestAdmitRPCRequestCredentialMatrix(t *testing.T) {
 	}
 
 	session := withClientActor(context.Background(), clientActor{Kind: clientActorSession, SessionRef: "local:sess-1"})
-	sessionReq := httptest.NewRequest("GET", "/rpc", nil).WithContext(session)
+	sessionReq := httptest.NewRequest(http.MethodGet, "/rpc", nil).WithContext(session)
 	if actor, ok := clientActorFrom(s.admitRPCRequest(sessionReq)); !ok || actor.Kind != clientActorSession {
 		t.Fatalf("session actor = %+v, %v; want session", actor, ok)
 	}
@@ -191,7 +191,7 @@ func TestSessionForBearer(t *testing.T) {
 	registry.Add(source)
 	s := &WebServer{sources: registry}
 
-	req := httptest.NewRequest("GET", "/rpc", nil)
+	req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	req.Header.Set("Authorization", "Bearer session-token")
 	if ref, ok := s.sessionForBearer(req); !ok || ref != "local:sess-1" {
 		t.Fatalf("sessionForBearer = %q, %v; want local:sess-1, true", ref, ok)
@@ -213,7 +213,7 @@ func TestSessionForBearer(t *testing.T) {
 		t.Fatalf("roster entry sessionForBearer = %q, %v; want local:sess-2, true", ref, ok)
 	}
 
-	cookieReq := httptest.NewRequest("GET", "/rpc", nil)
+	cookieReq := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	cookieReq.AddCookie(&http.Cookie{Name: "session", Value: "session-token"})
 	if _, ok := s.sessionForBearer(cookieReq); ok {
 		t.Fatal("a cookie was accepted as a session credential")

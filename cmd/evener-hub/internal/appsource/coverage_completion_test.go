@@ -53,12 +53,22 @@ func fuzzScenarioLocalDaemonSourceRPCSurface(t *testing.T) {
 	appserver.HandleTyped(app.Router(), appwire.MethodEvenerJobsGet, func(context.Context, appwire.JobsGetParams) (appwire.JobsGetResponse, error) {
 		return appwire.JobsGetResponse{}, nil
 	})
+	appserver.HandleTyped(app.Router(), appwire.MethodThreadRead, func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+		return appwire.ThreadReadResponse{Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:thread", InstanceID: "session"}}}, nil
+	})
+	app.InstallSessionTools(func(context.Context, appwire.SessionBinding, appwire.SessionHubClient) error { return nil })
 	server := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	t.Cleanup(server.Close)
 	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), SourceID: "local", ThreadID: "thread", SessionID: "session", WorkspaceRef: "local:thread", InstanceID: "session"}
 	source := NewLocalDaemonSourceWithEntries("", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, server.Client())
-	ctx := context.Background()
+	source.SetSessionTools(func(appwire.SessionBinding) (appwire.SessionHubClient, error) {
+		return bindingTestOwner{}, nil
+	}, func() (string, error) { return "hub-test", nil })
+	ctx := t.Context()
 	ref := "local:thread"
+	if _, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+		t.Fatal(err)
+	}
 
 	if source.ID() != "local" {
 		t.Fatalf("ID = %q", source.ID())
