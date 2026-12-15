@@ -507,6 +507,7 @@ func TestHubRPCConcurrentMutationsResumeExitedSessionOnce(t *testing.T) {
 		Protocol: appwire.ProtocolVersion,
 		Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkingDir: workingDir,
+		StateDir: stateDir,
 	})
 	var resumeCalls atomic.Int32
 	spawner := &fakeRPCSpawner{
