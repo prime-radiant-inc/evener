@@ -347,6 +347,23 @@ final class DockTests: EvenerUITestCase {
         shot("composer-indicators-centered")
     }
 
+    func testComposerDraftSitsAboveStackedControlsAtAccessibilitySize() {
+        launch(
+            "-demo", "-session", "long",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM")
+        let field = waitFor("dock.field")
+        field.tap()
+        field.typeText("Accessible draft")
+        waitForKeyboard()
+        let model = waitFor("dock.model")
+        let effort = waitFor("dock.effort")
+        XCTAssertGreaterThanOrEqual(effort.frame.minY, model.frame.maxY - 1, "controls should stack")
+        XCTAssertLessThanOrEqual(
+            field.frame.maxY, model.frame.minY - 1,
+            "draft \(field.frame) should end above stacked controls \(model.frame)")
+        shot("composer-accessibility-stacked")
+    }
+
     func testAMessageQueuedBehindAWorkingTurnCanBeSteeredEditedAndRemoved() {
         launch("-demo", "approval-testing", "-session", "working")
         // The agent is working: with nothing typed the action is Stop.

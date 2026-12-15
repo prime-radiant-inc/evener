@@ -9,6 +9,7 @@ import SwiftUI
 /// stays concentric with the capsule corner.
 public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View>: View {
     private let stacksField: Bool
+    @State private var footerHeight: CGFloat = Metrics.minimumTarget
     private let add: Add
     private let field: Field
     private let action: Action
@@ -32,7 +33,7 @@ public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View
                 .textStyle(.message)
                 .foregroundStyle(Theme.ink)
                 .padding(.top, 11)
-                .padding(.bottom, stacksField ? Metrics.minimumTarget + 2 : 11)
+                .padding(.bottom, stacksField ? footerHeight + 2 : 11)
                 .padding(.horizontal, stacksField ? 16 : Metrics.minimumTarget)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .center, spacing: 0) {
@@ -43,6 +44,7 @@ public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View
             }
             .frame(maxWidth: .infinity)
             .frame(minHeight: Metrics.minimumTarget)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(minHeight: Metrics.minimumTarget)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Metrics.minimumTarget / 2, style: .continuous))
