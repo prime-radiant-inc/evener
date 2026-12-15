@@ -1,8 +1,9 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { act, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { HubProfile } from "../connection";
+import { HubProfiles, type HubProfile } from "../connection";
 import { fonts, palettes } from "../design/tokens";
+import { HubEditor } from "../HubEditor";
 import { alertRequests, render, renderedText, testIDSuffixes, offersButton } from "../renderNative.testkit";
 import { HubDetailsPage } from "./HubDetailsPage";
 import type { HubRoutes } from "./hubSheetContext";
@@ -124,25 +125,58 @@ it("edits the hub in a grouped form: its name, its address, and a token only whe
 });
 
 it("repairs a blocked hub's address and token from the existing editor", async () => {
-	connection.profiles = [...connection.profiles, BLOCKED];
-	connection.updateHub.mockResolvedValue(undefined);
-	const { tree } = mount("hub-3");
-	await press(tree, "Name, blocked");
-	const address = tree.root.find(
-		(node) => String(node.type) === "TextInput" && node.props.accessibilityLabel === "Hub address",
-	);
-	act(() => address.props.onChangeText("https://hub.example"));
-	act(() => tree.root.findByProps({ accessibilityLabel: "Replace saved token" }).props.onValueChange(true));
-	const token = tree.root.find(
-		(node) => String(node.type) === "TextInput" && node.props.accessibilityLabel === "New bearer token",
-	);
-	act(() => token.props.onChangeText("new"));
-	await press(tree, "Save");
-	expect(connection.updateHub).toHaveBeenCalledWith("hub-3", {
-		name: "blocked",
-		origin: "https://hub.example",
-		token: "new",
+	const data = new Map<string, string>([
+		["evener.hubs", JSON.stringify(["hub-3"])],
+		[
+			"evener.hub.hub-3",
+			JSON.stringify({
+				id: "hub-3",
+				name: "blocked",
+				origin: "http://hub.example:9180",
+				token: "secret",
+			}),
+		],
+	]);
+	const profiles = new HubProfiles({
+		getItemAsync: async (key) => data.get(key) ?? null,
+		setItemAsync: async (key, value) => {
+			data.set(key, value);
+		},
+		deleteItemAsync: async (key) => {
+			data.delete(key);
+		},
 	});
+	const close = vi.fn();
+	const tree = render(
+		<HubEditor
+			profile={BLOCKED}
+			save={async (id, update) => {
+				await profiles.update(id, update);
+			}}
+			close={close}
+		/>,
+	);
+	const inputs = () => tree.root.findAll((node) => String(node.type) === "TextInput");
+	const name = inputs().find((node) => node.props.value === "blocked");
+	const address = inputs().find((node) => node.props.value === "http://hub.example:9180");
+	expect(name).toBeDefined();
+	expect(address).toBeDefined();
+	act(() => name?.props.onChangeText("Repaired"));
+	act(() => address?.props.onChangeText("https://hub.example"));
+	const tokenSwitch = tree.root.findAll(
+		(node) => typeof node.props.onValueChange === "function" && typeof node.props.value === "boolean",
+	);
+	expect(tokenSwitch).toHaveLength(1);
+	act(() => tokenSwitch[0].props.onValueChange(true));
+	const token = inputs().find((node) => node.props.secureTextEntry === true);
+	expect(token).toBeDefined();
+	act(() => token?.props.onChangeText("new"));
+	await act(async () => {
+		token?.props.onSubmitEditing();
+	});
+	await vi.waitFor(() => expect(close).toHaveBeenCalled());
+	expect(await profiles.list()).toEqual([{ id: "hub-3", name: "Repaired", origin: "https://hub.example" }]);
+	expect(await profiles.token("hub-3")).toBe("new");
 });
 
 it("says Saving, busy, while the hub saves, and puts a failed save's reason at the top", async () => {

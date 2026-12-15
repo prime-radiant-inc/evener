@@ -108,6 +108,21 @@ describe("hub connections", () => {
 		expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example:9180" }]);
 		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
 	});
+	it("keeps the saved record when a replacement token is blank or multiline", async () => {
+		for (const token of ["", "   ", "first\nsecond"]) {
+			const data = new Map<string, string>([
+				["evener.hubs", JSON.stringify(["a"])],
+				[
+					"evener.hub.a",
+					JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example:9180", token: "secret" }),
+				],
+			]);
+			const profiles = profilesBackedBy(data);
+			await expect(profiles.update("a", { name: "Repaired", origin: "https://hub.example", token })).rejects.toThrow();
+			expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example:9180" }]);
+			expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
+		}
+	});
 	it("does not change the address of a healthy profile", async () => {
 		const data = new Map<string, string>([
 			["evener.hubs", JSON.stringify(["a"])],

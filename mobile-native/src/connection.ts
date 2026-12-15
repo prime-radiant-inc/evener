@@ -176,7 +176,7 @@ export class HubProfiles {
 			if (input.origin !== undefined && input.origin !== current.origin) {
 				const from = new URL(current.origin);
 				if (from.protocol === "https:" || isLocalHubHostname(from.hostname)) throw new Error("Address cannot change.");
-				if (input.token === undefined) throw new Error("Enter the hub's token to use a new address.");
+				if (!input.token?.trim()) throw new Error("Enter the hub's token to use a new address.");
 				const to = new URL(requireSecureHubOrigin(input.origin));
 				if (to.hostname !== from.hostname || (to.host !== from.host && to.host !== from.hostname))
 					throw new Error("The replacement must be this hub's HTTPS address.");
