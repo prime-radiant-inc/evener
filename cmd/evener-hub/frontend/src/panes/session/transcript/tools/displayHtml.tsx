@@ -1,5 +1,5 @@
 import { htmlDisplayID } from "@evener/appwire-client";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useThreadsStore } from "../../../../stores/threads";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { DisclosureHeading, EmptyState, OpenButton, PaneScaffold } from "../../../../widgets";
@@ -26,10 +26,11 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
     typeof displayID === "string" &&
     /^[\da-f]{64}$/.test(displayID);
   const url = snapshotDisplayURL(owner, displayID);
+  const source = useMemo(() => <SnapshotSource url={url} threadRef={session} reopen={0} />, [url, session]);
   return (
     <PaneScaffold title={typeof params.path === "string" ? filenameOf(params.path) : undefined}>
       {valid ? (
-        <SnapshotSlot field="tab" url={url} threadRef={session} />
+        <SnapshotSlot field="tab" url={url} source={source} />
       ) : (
         <EmptyState title="Snapshot unavailable" reason="unavailable" />
       )}
@@ -37,19 +38,9 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
   );
 }
 
-// Both targets register the same seat under their own field; with no host the slot reads directly.
-function SnapshotSlot({
-  field,
-  url,
-  threadRef,
-  reopen = 0,
-  hidden,
-}: SnapshotOwner & { field: "slot" | "tab"; reopen?: number; hidden?: boolean }) {
+type Slot = { field: "slot" | "tab"; url: string; source: ReactNode; hidden?: boolean };
+function SnapshotSlot({ field, url, source, hidden }: Slot) {
   const register = useSnapshotWorkspace();
-  const source = useMemo(
-    () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
-    [url, threadRef, reopen],
-  );
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = slot.current;
@@ -131,6 +122,10 @@ function Snapshot({ params }: { params: SnapshotParams }) {
     if (next) setReopen((n) => n + 1);
   };
   const url = snapshotDisplayURL(params.owner, params.displayID);
+  const source = useMemo(
+    () => <SnapshotSource url={url} threadRef={params.session} reopen={reopen} />,
+    [url, params.session, reopen],
+  );
   const workspace = useSnapshotWorkspace();
   const sourcePaneId = useOptionalTranscriptRenderContext()?.sourcePaneId;
   return (
@@ -153,7 +148,7 @@ function Snapshot({ params }: { params: SnapshotParams }) {
           )
         }
       />
-      <SnapshotSlot field="slot" url={url} threadRef={params.session} reopen={reopen} hidden={!open} />
+      <SnapshotSlot field="slot" url={url} source={source} hidden={!open} />
     </div>
   );
 }

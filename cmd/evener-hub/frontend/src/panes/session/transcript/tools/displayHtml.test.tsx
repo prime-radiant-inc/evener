@@ -5,6 +5,7 @@ import type { SnapshotParams } from "../../../doc/openDoc";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
+import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
 import { useIsMobile } from "../../../../shell/useIsMobile";
 import {
   documentPaneState,
@@ -15,6 +16,7 @@ import {
 } from "../../../../shell/workspace";
 import { activityDetailsThread } from "../../../../stores/sessionActivityTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
+import { Button } from "../../../../widgets";
 import { SnapshotPane } from "./displayHtml";
 import { SnapshotSession, SnapshotWorkspace } from "./SnapshotWorkspace";
 
@@ -45,16 +47,7 @@ const ownerTree = (serving: string | undefined, row?: ItemModel) => (
   <SnapshotWorkspace>
     <SnapshotSession sessionRef="remote:work" serving={serving}>
       <div data-testid="conversation" />
-      {row && (
-        <TranscriptRenderProvider
-          config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
-          surface="readOnly"
-          disclosureScope="test:doc-tab"
-          sourcePaneId={sourcePane}
-        >
-          <ToolCallItem item={row} turn={turn} live={false} sessionRef="remote:work" />
-        </TranscriptRenderProvider>
-      )}
+      {row && rowView("remote:work", row)}
     </SnapshotSession>
     <DocTab />
   </SnapshotWorkspace>
@@ -77,6 +70,29 @@ function DocTab() {
   const panes = useWorkspaceStore((state) => state.panes);
   const doc = presentedPanes(panes).find((pane) => pane.type === "doc");
   return <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>;
+}
+const rowView = (session: string, row: ItemModel) => (
+  <TranscriptRenderProvider
+    config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
+    surface="readOnly"
+    disclosureScope="test:doc-tab"
+    sourcePaneId={sourcePane}
+  >
+    <ToolCallItem item={row} turn={turn} live={false} sessionRef={session} />
+  </TranscriptRenderProvider>
+);
+function stubAtomicMoves() {
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      return child ? this.insertBefore(node, child) : this.appendChild(node);
+    },
+  });
+  return () =>
+    prior
+      ? Object.defineProperty(Element.prototype, "moveBefore", prior)
+      : Reflect.deleteProperty(Element.prototype, "moveBefore");
 }
 const restored = {
   kind: "snapshot",
@@ -204,6 +220,10 @@ test("opening a snapshot shows the same live frame in one real document tab", as
     path: id.slice(0, 12),
   });
   await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+  const toggle = screen.getByRole("button", { expanded: true });
+  fireEvent.click(toggle);
+  expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true);
+  fireEvent.click(toggle);
   fireEvent.click(open!);
   expect(docs()).toHaveLength(1);
   expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true);
@@ -215,22 +235,12 @@ test("a second revision and a recycled row leave the open app in its tab", async
   const newer = "<div>second</div>";
   const fetch = vi.fn().mockResolvedValueOnce(new Response(old)).mockResolvedValueOnce(new Response(newer));
   vi.stubGlobal("fetch", fetch);
-  const Body = toolRendererFor("display_html").body!;
   const next = { ...item, id: "next", raw: { version: 1, display_id: "b".repeat(64) } };
   const tree = (row?: ItemModel) => (
     <SnapshotWorkspace>
       <SnapshotSession sessionRef="remote:s">
         <div style={{ overflowY: "auto" }} data-testid="port">
-          {row && (
-            <TranscriptRenderProvider
-              config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
-              surface="readOnly"
-              disclosureScope="test:doc-tab"
-              sourcePaneId={sourcePane}
-            >
-              <Body item={row} sessionRef="remote:s" live={false} />
-            </TranscriptRenderProvider>
-          )}
+          {row && rowView("remote:s", row)}
         </div>
       </SnapshotSession>
       <DocTab />
@@ -255,58 +265,37 @@ test("a second revision and a recycled row leave the open app in its tab", async
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
-test.each([true, false])("an enabled response selects the trusted viewer with moveBefore=%s", async (supported) => {
-  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  Object.defineProperty(Element.prototype, "moveBefore", {
-    configurable: true,
-    value: supported ? vi.fn() : undefined,
-  });
-  try {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValue(new Response("<p>ignored source</p>", { headers: { "X-Evener-HTML-Interactive": "1" } })),
-    );
-    const Body = toolRendererFor("display_html").body!;
-    const view = render(<Body item={item} sessionRef="remote:s" live={false} />);
-    await waitFor(() =>
-      expect(view.container.querySelector("iframe")?.getAttribute("src")).toBe(
-        `/api/html-displays/remote%3As/${id}?viewer=1`,
-      ),
-    );
-    expect(view.container.querySelector("pre")).toBeNull();
-  } finally {
-    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
-  }
+test("an enabled response selects the trusted viewer", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response("<p>ignored source</p>", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+  );
+  const Body = toolRendererFor("display_html").body!;
+  const view = render(<Body item={item} sessionRef="remote:s" live={false} />);
+  await waitFor(() =>
+    expect(view.container.querySelector("iframe")?.getAttribute("src")).toBe(
+      `/api/html-displays/remote%3As/${id}?viewer=1`,
+    ),
+  );
+  expect(view.container.querySelector("pre")).toBeNull();
 });
 
-test("closing and reopening the tab returns the same frame node", async () => {
-  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  Object.defineProperty(Element.prototype, "moveBefore", {
-    configurable: true,
-    value: function moveBefore(this: Element, node: Node, child: Node | null) {
-      return child ? this.insertBefore(node, child) : this.appendChild(node);
-    },
-  });
+test("closing the tab returns focus and scroll to the opener without a reload", async () => {
+  const restore = stubAtomicMoves();
   try {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
     );
-    const Body = toolRendererFor("display_html").body!;
     const view = render(
       <SnapshotWorkspace>
         <SnapshotSession sessionRef="local:s">
-          <TranscriptRenderProvider
-            config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
-            surface="readOnly"
-            disclosureScope="test:doc-tab"
-            sourcePaneId={sourcePane}
-          >
-            <Body item={item} sessionRef="local:s" live={false} />
-          </TranscriptRenderProvider>
+          <div style={{ overflowY: "auto" }} data-testid="port">
+            {rowView("local:s", item)}
+            <Button variant="quiet" data-testid="away" onClick={() => {}}>
+              elsewhere
+            </Button>
+          </div>
         </SnapshotSession>
         <DocTab />
       </SnapshotWorkspace>,
@@ -317,49 +306,71 @@ test("closing and reopening the tab returns the same frame node", async () => {
       return preview;
     });
     const open = view.container.querySelector("[data-open-shell] button")!;
+    const port = screen.getByTestId("port");
     fireEvent.click(open);
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
+    screen.getByTestId("away").focus();
+    port.scrollTop = 90;
     act(() => workspaceStore.getState().closePane(docs()[0]!.id));
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(false));
     expect(frame.isConnected).toBe(true);
+    expect(port.scrollTop).toBe(90);
+    expect(document.activeElement).toBe(open);
     fireEvent.click(open);
     await waitFor(() => expect(screen.getByTestId("doc-tab").contains(frame)).toBe(true));
     expect(view.container.querySelectorAll("iframe")).toHaveLength(1);
     expect(view.container.querySelector("iframe")).toBe(frame);
     expect(fetch).toHaveBeenCalledOnce();
   } finally {
-    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    restore();
   }
 });
 
-test("a phone Back that unmounts the chat keeps the open app connected in its tab", async () => {
+test("without atomic moves the live frame floats over the tab and keeps its window", async () => {
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  const popover = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "showPopover");
+  Reflect.deleteProperty(Element.prototype, "moveBefore");
+  Object.defineProperty(HTMLElement.prototype, "showPopover", { configurable: true, value: vi.fn() });
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  try {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+    );
+    const view = render(
+      <SnapshotWorkspace>
+        <SnapshotSession sessionRef="local:s">{rowView("local:s", item)}</SnapshotSession>
+        <DocTab />
+      </SnapshotWorkspace>,
+    );
+    const frame = await waitFor(() => {
+      const preview = view.container.querySelector("iframe");
+      if (!preview?.contentWindow) throw new Error("Waiting for the viewer");
+      return preview;
+    });
+    const original = frame.contentWindow;
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(docs()).toHaveLength(1));
+    expect(screen.getByTestId("doc-tab").contains(frame)).toBe(false);
+    expect(vi.mocked(HTMLElement.prototype.showPopover)).toHaveBeenCalled();
+    expect(frame.contentWindow).toBe(original);
+  } finally {
+    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    if (popover) Object.defineProperty(HTMLElement.prototype, "showPopover", popover);
+    else Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+  }
+});
+
+test("a chat that unmounts while its app is open keeps the document frame connected", async () => {
   vi.mocked(useIsMobile).mockReturnValue(true);
-  const move = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
-  Object.defineProperty(Element.prototype, "moveBefore", {
-    configurable: true,
-    value: function moveBefore(this: Element, node: Node, child: Node | null) {
-      return child ? this.insertBefore(node, child) : this.appendChild(node);
-    },
-  });
+  const restore = stubAtomicMoves();
   try {
     const fetch = vi.fn().mockResolvedValue(new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
     vi.stubGlobal("fetch", fetch);
-    const Body = toolRendererFor("display_html").body!;
     const tree = (chat: boolean) => (
       <SnapshotWorkspace>
-        <SnapshotSession sessionRef="local:s">
-          {chat && (
-            <TranscriptRenderProvider
-              config={makeTranscriptDisplayConfig({ kind: "preset", level: "full" })}
-              surface="readOnly"
-              disclosureScope="test:doc-tab"
-              sourcePaneId={sourcePane}
-            >
-              <Body item={item} sessionRef="local:s" live={false} />
-            </TranscriptRenderProvider>
-          )}
-        </SnapshotSession>
+        <SnapshotSession sessionRef="local:s">{chat && rowView("local:s", item)}</SnapshotSession>
         <DocTab />
       </SnapshotWorkspace>
     );
@@ -377,8 +388,7 @@ test("a phone Back that unmounts the chat keeps the open app connected in its ta
     expect(fetch).toHaveBeenCalledOnce();
   } finally {
     vi.mocked(useIsMobile).mockReturnValue(false);
-    if (move) Object.defineProperty(Element.prototype, "moveBefore", move);
-    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+    restore();
   }
 });
 

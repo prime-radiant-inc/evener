@@ -77,6 +77,8 @@ function Surface({ seat, target }: { seat: SnapshotSeat; target: HTMLElement }) 
     } else {
       target.appendChild(container);
     }
+    if (target === seat.slot && container.isConnected)
+      seat.slot?.parentElement?.querySelector<HTMLElement>("[data-open-shell] button")?.focus({ preventScroll: true });
   }, [container, target, seat.slot]);
   useLayoutEffect(() => () => container.remove(), [container]);
   return createPortal(seat.source, container);
@@ -90,8 +92,7 @@ export function SnapshotWorkspace({ children }: WorkspaceProps) {
     return () => {
       const node = seat.slot ?? seat.tab;
       const field = seat.slot ? "slot" : "tab";
-      // Release a departing target before it disconnects, moving its container
-      // to the connected parking node so the frame keeps its browsing context.
+      // Park the departing target's frame so its browsing context survives.
       const container = node?.firstElementChild;
       if (container && parking.current) {
         if (typeof parking.current.moveBefore === "function") parking.current.moveBefore(container, null);
