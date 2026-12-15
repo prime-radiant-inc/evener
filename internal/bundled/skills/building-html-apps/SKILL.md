@@ -1,17 +1,14 @@
 ---
 name: building-html-apps
-description: Create, edit and display a self-contained interactive HTML app in chat.
+description: Use when offering an interactive comparison or exploration would help, when a labeled inline visual explains a relationship better than prose, or when building or revising a single-page HTML app, tool, prototype or game.
 user-invocable: true
 ---
-# Build a counter
+# Apps and artifacts
 
-Use the actual apps directory in your session instructions, not the checkout. Write `counter.html` there with the ordinary file tools. Keep scripts, styles and images inside the document; there is no asset server. Size the page for its container so the same file fits inline, expanded and on a phone.
+Respect requests for a direct answer. A labeled diagram may be the whole answer.
 
-```html
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{margin:1rem}button{color:blue;font:inherit;max-width:100%}</style>
-<button type="button">0</button>
-<script>const button=document.querySelector('button');button.onclick=()=>{button.textContent=String(Number(button.textContent)+1)}</script>
-```
+When interaction helps, offer a specific view. Say what the person can change and learn: “I can add a slider so you can vary usage and see which plan costs less.” If an app is the quickest solution and you have the inputs, build it directly. Make the main interaction work first.
 
-Call `display_html` on that file and keep the returned `snapshot_ref`. Edit `color:blue` to `color:pink` in the same file and display again. Use the second reference to check pink; the first still identifies blue.
+Write one responsive UTF-8 HTML file (≤1 MiB) under `$EVENER_APPS_DIR`. Inline data and assets. Use a local browser bundle or fetch a pinned version from a trusted CDN while authoring. Verify the bundle and inline it with the full required copyright and permission notices.
+
+Check one meaningful outcome against the person’s facts. Show the first usable version with `display_html` before polishing. Say what to try, what you checked and what remains unverified. To revise, edit the same file and display it again.

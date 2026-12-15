@@ -18,7 +18,7 @@ func displayHTMLTool(stateDir, sessionID string) tool.RegisteredTool {
 		ReadOnly: true,
 		Definition: llm.ToolDefinition{
 			Name:        "display_html",
-			Description: "Display an immutable snapshot of one self-contained UTF-8 HTML file from this session's apps directory. Use its relative path.",
+			Description: "Show a saved version of one self-contained UTF-8 HTML file from this session’s apps directory. Use its relative path. Inline libraries, data and assets: sibling files and live URLs won’t load. Include full required copyright and permission notices. Success confirms the save, not that the page ran.",
 			Parameters: map[string]any{
 				"type": "object", "additionalProperties": false,
 				"properties": map[string]any{"path": map[string]any{"type": "string", "description": "Relative .html path inside the session apps directory."}},
