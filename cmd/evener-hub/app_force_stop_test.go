@@ -888,6 +888,7 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 			spawner := cfg.Spawner.(*fakeRPCSpawner)
 			spawn := spawner.resume
 			const resumeSlot = 100
+			t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(resumeSlot) })
 			var resumedPIDs []int
 			var resumedEntry rendezvous.Entry
 			spawner.resume = func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -899,6 +900,7 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 				if err := os.Remove(filepath.Join(cfg.RunDir, strconv.Itoa(entry.PID)+".json")); err != nil {
 					return rendezvous.Entry{}, err
 				}
+				entry.StateDir = req.StateDir
 				entry = withSyntheticIdentitySlot(entry, resumeSlot)
 				resumedPIDs = append(resumedPIDs, entry.PID)
 				resumedEntry = entry

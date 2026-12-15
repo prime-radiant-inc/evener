@@ -250,6 +250,7 @@ func TestListDaemonsStaleProbeOffersNoRetireAfterFailure(t *testing.T) {
 // valid arm then proves a freshly rendered identity forwards retire verbatim
 // and still runs the verified force-stop path with explicit ResumeRequired.
 func TestDaemonActionRefusesStaleRenderedIdentity(t *testing.T) {
+	t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(1) })
 	runDir := t.TempDir()
 	entryA := withSyntheticIdentitySlot(residentEntryForTest(t, 4101), 0)
 	writeRendezvous(t, runDir, entryA)
@@ -1241,6 +1242,7 @@ func TestDaemonActionDiscoveryReadFailure(t *testing.T) {
 // identity must reach that daemon instead of being rejected as ref-ambiguous
 // before the identity is consulted.
 func TestDaemonActionRetireResolvesExactIdentityAmongSameRefResidents(t *testing.T) {
+	t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(1) })
 	const shared = "shared-retire"
 	runDir := t.TempDir()
 	retireCalls := 0

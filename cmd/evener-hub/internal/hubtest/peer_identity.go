@@ -39,6 +39,7 @@ type peerChild struct {
 	stdin io.WriteCloser
 	enc   *json.Encoder
 	dec   *json.Decoder
+	done  chan struct{}
 }
 
 type peerSlot struct {
@@ -88,10 +89,27 @@ func stopPeerSlotLocked(slot *peerSlot) {
 	if slot == nil || slot.child == nil {
 		return
 	}
-	_ = slot.child.stdin.Close()
-	_ = slot.child.cmd.Process.Kill()
-	_, _ = slot.child.cmd.Process.Wait()
+	child := slot.child
+	_ = child.stdin.Close()
+	if child.alive() {
+		_ = child.cmd.Process.Kill()
+	}
+	<-child.done
 	slot.child = nil
+	slot.replies = nil
+}
+
+// alive reports whether the slot's helper child still owns its livelocks.
+func (c *peerChild) alive() bool {
+	if c == nil {
+		return false
+	}
+	select {
+	case <-c.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // StopPeerChild ends every slot's helper child and waits for each. TestMain
@@ -151,6 +169,9 @@ func startPeerChildLocked(slot *peerSlot) {
 	if slot.child != nil {
 		return
 	}
+	// A new child is a new owner, so replies cached for a previous child
+	// no longer describe the slot.
+	slot.replies = nil
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = append(os.Environ(), peerHelperEnv+"=1")
 	stdin, err := cmd.StdinPipe()
@@ -165,31 +186,55 @@ func startPeerChildLocked(slot *peerSlot) {
 	if err := cmd.Start(); err != nil {
 		panic(err)
 	}
-	slot.child = &peerChild{
+	child := &peerChild{
 		cmd:   cmd,
 		stdin: stdin,
 		enc:   json.NewEncoder(stdin),
 		dec:   json.NewDecoder(stdout),
+		done:  make(chan struct{}),
 	}
+	slot.child = child
+	go func() {
+		_, _ = cmd.Process.Wait()
+		close(child.done)
+	}()
+}
+
+func peerRoundTrip(child *peerChild, dir, id string) (peerReply, error) {
+	if err := child.enc.Encode(peerRequest{StateDir: dir, SessionID: id}); err != nil {
+		return peerReply{}, err
+	}
+	var reply peerReply
+	if err := child.dec.Decode(&reply); err != nil {
+		return peerReply{}, err
+	}
+	return reply, nil
 }
 
 // peerIdentityLocked returns the slot child's identity for one (stateDir,
 // sessionID), asking that child to take the session's livelock on first use.
-// The same key within a slot always returns the cached reply.
+// The same key within one live child returns the cached reply. A child that
+// has exited is replaced, and a request that races its exit is retried once
+// on the fresh child; a reply that reports a livelock conflict still panics.
 func peerIdentityLocked(dir, id string, slotID int) peerReply {
 	slot := peerSlotLocked(slotID)
 	key := dir + "\x00" + id
-	if reply, ok := slot.replies[key]; ok {
-		return reply
+	if slot.child != nil && slot.child.alive() {
+		if reply, ok := slot.replies[key]; ok {
+			return reply
+		}
+	} else if slot.child != nil {
+		stopPeerSlotLocked(slot)
 	}
 	startPeerChildLocked(slot)
-	child := slot.child
-	if err := child.enc.Encode(peerRequest{StateDir: dir, SessionID: id}); err != nil {
-		panic(err)
-	}
-	var reply peerReply
-	if err := child.dec.Decode(&reply); err != nil {
-		panic(err)
+	reply, err := peerRoundTrip(slot.child, dir, id)
+	if err != nil {
+		stopPeerSlotLocked(slot)
+		startPeerChildLocked(slot)
+		reply, err = peerRoundTrip(slot.child, dir, id)
+		if err != nil {
+			panic(err)
+		}
 	}
 	if reply.Error != "" {
 		panic(reply.Error)
