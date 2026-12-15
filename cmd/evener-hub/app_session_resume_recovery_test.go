@@ -40,7 +40,7 @@ func TestAutomaticResumePreservesRecoveryMutationError(t *testing.T) {
 			})
 			peer := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer peer.Close()
-			entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, SessionID: sessionID, ThreadID: sessionID, SourceID: "local", Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http")}
+			entry := withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, SessionID: sessionID, ThreadID: sessionID, SourceID: "local", Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http")})
 			sources := appsource.NewRegistry()
 			sources.Add(appsource.NewLocalDaemonSource("local", func() []rendezvous.Entry { return []rendezvous.Entry{entry} }, peer.Client()))
 			hub := newHubAppServer(cfg, sources)

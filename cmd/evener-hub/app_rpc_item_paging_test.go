@@ -367,7 +367,7 @@ func TestHubRPCRealLocalItemReadUsesOneReadAndPreservesHandoff(t *testing.T) {
 	t.Cleanup(daemonHTTP.Close)
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID: 21 * 1000, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):],
 		SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
 	})
@@ -1210,7 +1210,7 @@ func newRealLocalPagingSource(
 		InstanceID: "instance-1", HubToken: "paging-token",
 	}
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, Status: status}}
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(entry), Status: status}}
 	}, httpServer.Client())
 	return source, source, func() { entry.InstanceID = "instance-2" }
 }

@@ -363,7 +363,7 @@ func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *test
 		SessionID: sessionID,
 	}
 	spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
-		writeRendezvous(t, runDir, entry)
+		writeSyntheticRendezvous(t, runDir, entry)
 		return entry, nil
 	}}
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})

@@ -240,7 +240,6 @@ func TestRelaySessionRecoveryReplaysMetadataOnlyStableRef(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(root)}, alias}
 	}, nil)
-	stubPeerIdentity(source)
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source.dial = relayTestDial(daemon)
 
@@ -319,7 +318,6 @@ func TestRelaySessionRecoveryReplaysDescendantByWireRef(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(root)}, child}
 	}, nil)
-	stubPeerIdentity(source)
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source.dial = relayTestDial(daemon)
 
@@ -412,7 +410,6 @@ func newOutlineDaemonSource(t *testing.T, fixture *outlineDaemonFixture) *LocalD
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
-	stubPeerIdentity(source)
 	source.dial = func(_ context.Context, _ string, _ *http.Client, _ http.Header) (appwire.Transport, error) {
 		return newScriptedReplyTransport(false, func(request *appwire.Request) (any, error) {
 			if request.Method == appwire.MethodInitialize {

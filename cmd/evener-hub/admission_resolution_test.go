@@ -81,7 +81,7 @@ func TestHubReadAdmissionCancellationPreservesUnavailable(t *testing.T) {
 					})
 					upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 					defer upstream.Close()
-					source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+					source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 						return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "current", SessionID: "current", WorkspaceRef: "local:current", Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion}}}
 					}, http.DefaultClient)
 					sources := appsource.NewRegistry()
@@ -160,7 +160,7 @@ func testHubAdmissionInventoryChange(t *testing.T, sameOwner bool, method string
 	defer upstream.Close()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var lookups atomic.Int32
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		// First inventory lookup is ResolveSubscriptionAdmission at ingress;
 		// second is ResolveRelaySession in the concurrent read handler.
 		if lookups.Add(1) == 2 {
@@ -255,7 +255,7 @@ func TestHubUnsubscribeAcceptedExtraField(t *testing.T) {
 			})
 			upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer upstream.Close()
-			source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 				return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "stable", SessionID: "current", WorkspaceRef: "local:stable", Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion}}}
 			}, http.DefaultClient)
 			sources := appsource.NewRegistry()
@@ -336,7 +336,7 @@ func TestHubUnsubscribeOfUnresolvedRefWithdrawsItsSubscription(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer upstream.Close()
 			var gone atomic.Bool
-			source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 				if gone.Load() {
 					return nil
 				}

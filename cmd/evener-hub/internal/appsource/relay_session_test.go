@@ -47,9 +47,7 @@ func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry) (*L
 		}
 		return out
 	}, nil)
-	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
-	stubPeerIdentity(source)
 	return source, daemon
 }
 
@@ -1058,7 +1056,6 @@ func TestRelaySessionRecoveryRestoresSubscriptionOverwrittenByDescendantSnapshot
 			{Entry: withTestPeerIdentity(root), SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
 		}
 	}, nil)
-	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
 	consumerParams := appwire.ThreadReadParams{Ref: "local:thread-1", Subscribe: true}
 	consumer, err := source.acquireRelaySession(consumerParams)
@@ -1167,7 +1164,6 @@ func TestRelaySessionRecoverySkipsReleasedSubscriptionMidPlan(t *testing.T) {
 			{Entry: withTestPeerIdentity(root), SessionID: "sess_warm", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
 		}
 	}, nil)
-	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
 
 	// A consumer on the root ref keeps its delivery channel drained so the
@@ -2514,11 +2510,10 @@ func openCommittedRelay(t *testing.T, source *LocalDaemonSource, daemon *relayTe
 // relay session was keyed by it. The departure announcement must use that
 // resolved id, or it never finds the relay session to tell.
 func TestRelaySessionDaemonGoneReachesALegacyEntryThroughItsResolvedSession(t *testing.T) {
-	legacy := withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/thread-1", SourceID: "local", ThreadID: "thread-1"})
+	legacy := withTestPeerIdentityForSession(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/thread-1", SourceID: "local", ThreadID: "thread-1"}, "resolved")
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16)}
 	listing, leaveRoster := rosterListing([]LocalDaemonEntry{{Entry: legacy, SessionID: "resolved"}})
 	source := NewLocalDaemonSourceWithEntries("local", listing, nil)
-	stubPeerIdentity(source)
 	source.dial = relayTestDial(daemon)
 	_, deliveries, call := openCommittedRelay(t, source, daemon, "resolved")
 

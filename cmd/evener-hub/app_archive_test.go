@@ -839,7 +839,7 @@ func TestArchiveSetBoundedWhenDaemonNudgeWedges(t *testing.T) {
 // and unarchive land their nudges in the order the decisions persisted, so the
 // last durable decision is also the last deadline the daemon applied.
 func TestArchiveSetSerializesConcurrentDecisions(t *testing.T) {
-	entry := residentEntryForTest(t, 4506)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4506))
 	entered := make(chan appwire.DaemonIdleTimeoutSetParams, 1)
 	releaseFirst := make(chan struct{})
 	var releaseOnce sync.Once

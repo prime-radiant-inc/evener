@@ -34,7 +34,6 @@ func newTestLocalDaemonSource(httpServer *httptest.Server) *LocalDaemonSource {
 			SessionID: "sess_1",
 		})}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 	return source
 }
 
@@ -49,7 +48,6 @@ func TestRelaySessionHealthyRejoinUsesCanonicalConnection(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
-	stubPeerIdentity(source)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -282,7 +280,6 @@ func fuzzScenarioLocalDaemonSourceReadThreadMapsIOTimeoutToSessionUnavailable(t 
 			SessionID: "sess_1",
 		})}
 	}, nil)
-	stubPeerIdentity(source)
 
 	// Use a context whose deadline expires while the daemon hangs. Because
 	// ctx.Err() will be DeadlineExceeded at the moment dial returns, the
@@ -1169,7 +1166,6 @@ func fuzzScenarioLocalDaemonSourceSendsHubTokenBearer(t *testing.T) {
 			HubToken:  "secret-token",
 		})}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 
 	if _, err := source.ReadThread(context.Background(), appwire.ThreadReadParams{Ref: "local:th_1"}); err != nil {
 		t.Fatalf("ReadThread: %v", err)

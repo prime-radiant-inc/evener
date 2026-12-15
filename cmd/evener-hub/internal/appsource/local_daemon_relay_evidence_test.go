@@ -48,7 +48,6 @@ func newLegacyRelaySource(t *testing.T, daemonRef string) *LocalDaemonSource {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
-	stubPeerIdentity(source)
 	source.dial = dialTransport(transport)
 	return source
 }
@@ -398,7 +397,6 @@ func TestLocalDaemonStopDelegateForwardsToRootDaemon(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 
 	if _, err := source.StopDelegate(t.Context(), appwire.DelegateStopParams{Ref: "local:missing", DelegateID: "dlg_1"}); err == nil {
 		t.Fatal("StopDelegate reached a daemon for an unknown thread")
@@ -434,7 +432,6 @@ func TestCommandSelectionGatedOnCommandInputCapability(t *testing.T) {
 			t.Parallel()
 			srv, rec := startSkillInputGateDaemon(t, tc.caps, nil)
 			source := skillInputGateSource(t, srv)
-			stubPeerIdentity(source)
 			input := []appwire.InputItem{
 				{Type: "text", Text: "REQUEST_713"},
 				{Type: "command", Name: "plan"},
