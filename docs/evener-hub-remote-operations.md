@@ -85,6 +85,19 @@ Adjust the executable path to the installed build. `--addr` overrides the config
 
 A managed host needs SSH connectivity, the required tools, and repository/configuration paths on that host. Use host-scoped settings for provider connections and launch defaults. Check the selected host before saving a credential or trusting a repository launch file.
 
+### Update selected remote hubs
+
+1. On the web, open **Settings → Hosts → Update hubs**. On iPhone, open
+   **Settings → Manage hub → Manage hosts and updates → Update hubs**.
+2. Choose one host. The list shows connection and reported build information;
+   it does not check every machine for an upgrade. Opening a review requests
+   a plan and supersedes any previous plan for that host.
+3. Check the target build and whether deployment restarts the remote hub.
+   Confirm **Deploy** for that host or cancel without deploying.
+4. Follow the operation on the host. Choose another host to update it
+   independently. If a reply is lost, check the operation record before
+   starting another deployment.
+
 ### Remote Manager and input support
 
 A Manager manages sessions reachable through its own hub. Start it with
@@ -274,6 +287,13 @@ empty plan with `remoteSupportsBundle: false` and a warning directing the
 operator to deploy the latest build before provisioning.
 
 ## Restart and upgrade safely
+
+To update the controller itself, open **Settings → Hub → Updates** on the web
+or **Settings → Manage hub → Hub updates** on iPhone. **Restart to apply**
+runs the installed build even if the selected channel offers a newer one.
+Review the other offer only to replace the staged build. Expand **Build details**
+to compare builds. If the restart cannot be confirmed, check again before
+deciding whether to retry.
 
 Record the actual supervisor job, executable, flags, and config paths when provisioning. Keep environment sources private. Restart that exact service rather than killing every process named `evener`; session daemons can share the same executable name.
 

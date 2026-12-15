@@ -202,11 +202,15 @@ use the same picker.
 Tap **+** at the leading end of the composer’s bottom row to attach a photo or
 file or paste from the clipboard. Typing `@` completes `@file` references, and
 typing `/` offers the target’s skills and plugin commands. Selected skills and commands stay in the
-draft as removable items. In New session, attach photos or files to the
-first turn and use **Launch options** to choose a harness, enable plugins or
-start as Manager. Start waits for pending picks and sends them in selection order.
+draft as removable items.
+
+In **New session**, write the first message and add photos or files. Choose
+the project and, if needed, the host. Choosing a model returns to the draft.
+If the model offers reasoning levels, change **Effort** directly on the form.
+Use **Options** to choose a harness, enable plugins or start as Manager.
+**Start** waits for pending picks and sends them in selection order.
 Inspect a launch plugin to see the components and diagnostics the host reports.
-Under **Launch options → Advanced options**, edit settings for this session
+Under **Options → Advanced options**, edit settings for this session
 and preview the configuration the host will apply. The saved new-session
 draft keeps these choices. Project and hub defaults are edited in Settings.
 
@@ -321,11 +325,22 @@ configuring a remote host through that hub, you can inspect its advertised
 models and edit its MCP configuration.
 For launch paths, MCP configuration files and project overrides, **Browse**
 lists folders on the machine you selected. You can also type a path.
-**Manage hub → Hub details** shows the controller’s build, storage locations,
-session index and available agent definitions.
-**Hub updates** checks a release channel, installs a build and shows which
-build is running after a restart. **Resident daemons** lists running processes
-and shows their sessions, retirement eligibility and process identity.
+
+Under **Manage hub**:
+
+- **Hub updates** shows what is running and what to do next. **Restart to apply**
+  uses the build already on disk. If the channel offers a different build,
+  expand its review to replace the installed build instead. **Build details**
+  shows the revisions, dates and installation path the hub reports.
+- **Hub details** shows the controller’s build and agent definitions. Expand
+  **Build and storage details** for the storage locations and session index.
+- **Manage hosts and updates → Update hubs** lists managed machines. Choose
+  one host, review the target and restart behavior, then confirm deployment
+  to that host. Return to the list to check progress or choose another host.
+  Use **Manage** to add a host, edit its connection or provision configuration.
+- **Resident daemons** lists running session processes and shows their
+  retirement eligibility and process identity.
+
 **Settings → Pair another client** creates an invitation. Scan its QR code on
 the receiver or play the setup sound, compare all four lines, and approve the
 matching device. The direct sign-in link in that screen grants immediate access.
@@ -538,8 +553,11 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `overview.directory.files`, `files.folder.<name>`, `files.file.<name>`, `files.result.<path>`, `files.showHidden`, `files.more` | The inspected workspace, folders, recursive search and hidden files |
 | `file.contents`, `file.save`, `file.share`, `file.closeBeside` | Current contents, full-file exports and closing the companion reader |
 | `settings.launchField.browse`, `hostPath.parent`, `hostPath.entry.<name>`, `hostPath.useFolder` | Choosing a configuration path on its host |
-| `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.access`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
-| `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort`, `.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
+| `settings.administration`, `settings.hubDetails`, `hubDetails.updates`, `settings.hubUpdates`, `settings.hosts` | Manage hub and its destinations |
+| `hubUpdates.channel`, `.check`, `.details`, `.location`, `.current`, `.pending`, `.alternate`, `.install`, `.installAndRestart`, `.restart`, `.confirmRestart` | Current hub build, channel and actions |
+| `hosts.mode`, `.empty`, `.emptyUpdates`, `.row.<name>`, `.deploy` | Host management and individual hub updates |
+| `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.effort`, `.access`, `.options`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
+| `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
 | `session.model.option`, `.recent`, `.provider`; `settings.launchField.chooseModel`, `settings.model.option`, `.recent`, `.provider` | Model choice in a conversation or launch default |
 | `session.effort.default`, `session.effort.option.<level>` | Reasoning-effort choices in the conversation picker |
 | `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
