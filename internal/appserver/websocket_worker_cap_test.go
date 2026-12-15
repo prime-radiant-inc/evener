@@ -509,8 +509,16 @@ func TestServeWebSocketSlowReadCapComposedSaturationRecoversOnRelease(t *testing
 		serialRuns.Add(1)
 		return appwire.ThreadListResponse{}, nil
 	})
-	transport, _ := rawParkedCapConnection(t, server, started)
+	transport, conn := rawParkedCapConnection(t, server, started)
 	frames := collectFrames(transport)
+	// rawParkedCapConnection signals at dequeue, before executeOrdered records
+	// the worker's slot-wait phase. Wait for the worker to park in the full
+	// cap's acquire so the refusal snapshot below observes it there.
+	testwait.Until(t, "the worker to park in the slow-read slot acquire", func() bool {
+		conn.slowReadMu.Lock()
+		defer conn.slowReadMu.Unlock()
+		return conn.workerMethod == appwire.MethodThreadRead && conn.workerPhase == "slot"
+	})
 
 	// Below queue saturation, ping answers even though the worker is parked.
 	sendRaw(t, transport, rawRequest(t, 100, appwire.MethodPing, appwire.EmptyParams{}))
