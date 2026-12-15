@@ -181,8 +181,13 @@ from the host’s catalog, a reasoning effort or default, or a Board pin section
 **Session actions** offers commands the session supports, including forking,
 compaction, clearing context and shutdown. Archive is available from an
 eligible stopped session’s own conversation. In the composer, `/model`,
-`/effort` and `/goal` open their editors or accept a value directly. Touch and hold a
-sent message to fork at that point and edit its original text in the child.
+`/effort` and `/goal` open their editors or accept a value directly. When the
+message field is focused or holds a draft, the capsule also shows the session’s
+model and reasoning effort as one quiet cluster: tap the model to open the
+catalog, or the effort value to choose a level. Offline or read-only sessions
+show the values without controls. Both pickers apply changes from the next
+turn. Touch and hold a sent message to fork at that point and edit its original
+text in the child.
 
 The model picker groups the host’s catalog by provider instance. Search by name,
 model ID, or full `provider/model` identity. Recent entries use the current
@@ -512,6 +517,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
+| `dock.model`, `dock.effort` | The composer’s model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `conversation.status` | Current activity at the top of the conversation |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
@@ -533,6 +539,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.access`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
 | `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort`, `.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
 | `session.model.option`, `.recent`, `.provider`; `settings.launchField.chooseModel`, `settings.model.option`, `.recent`, `.provider` | Model choice in a conversation or launch default |
+| `session.effort.default`, `session.effort.option.<level>` | Reasoning-effort choices in the conversation picker |
 | `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
 | `settings.notifications`, `settings.needsYouAlerts`, `settings.failureAlerts`, `settings.stopAlerts`, `settings.holdAlerts`; `settings.notifications.allow`, `.denied`, `.openSystemSettings`; `settings.notifications.backgroundRefreshOff`, `.openRefreshSettings` | Settings → Notifications: the switches, where iOS's permission stands, and whether iOS runs Evener in the background |
 | `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |

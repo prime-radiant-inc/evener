@@ -156,6 +156,76 @@ final class DockTests: EvenerUITestCase {
         waitUntil("the chosen entry is selected") { options.count == 1 && options.firstMatch.isSelected }
     }
 
+    func testComposerModelControlOpensTheCatalogAndKeepsTheDraft() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        XCTAssertFalse(element("dock.model").exists)
+        XCTAssertFalse(element("dock.effort").exists)
+
+        let field = waitFor("dock.field")
+        field.tap()
+        waitFor("dock.model")
+        waitFor("dock.effort")
+        shot("composer-model-effort-focused")
+        tap("dock.effort")
+        waitFor("session.effort.option.low").tap()
+        waitUntilGone(element("session.effort.option.low"))
+        waitForKeyboard()
+        waitFor("dock.model")
+        dismissTranscriptKeyboard()
+        waitUntilGone(element("dock.model"))
+        waitUntilGone(element("dock.effort"))
+
+        let draft = "Keep this draft while switching models"
+        type(draft, into: "dock.field")
+        let initialModel = waitFor("dock.model")
+        let initialModelLabel = initialModel.label
+        shot("composer-model-effort-typing")
+        tap("dock.model")
+        waitFor("session.model.provider")
+        shot("composer-model-sheet")
+        let options = app.buttons.matching(identifier: "session.model.option")
+        let search = app.searchFields.firstMatch
+        let requested = "meridian/meridian-swift-2"
+        waitFor(search).tap()
+        search.typeText(requested)
+        waitUntil("one matching model") { options.count == 1 }
+        options.firstMatch.tap()
+        waitUntilGone(element("session.model.option"))
+        shot("composer-model-changed")
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+        waitFor("dock.model")
+        waitUntil("the model label updates") { self.element("dock.model").label != initialModelLabel }
+
+        tap("dock.model")
+        waitFor("session.model.provider")
+        waitFor(search).tap()
+        search.typeText(requested)
+        waitUntil("the chosen entry is selected") { options.count == 1 && options.firstMatch.isSelected }
+    }
+
+    func testComposerEffortControlChangesReasoningEffortAndKeepsTheDraft() {
+        launch("-demo", "-session", "long")
+        waitFor(first("transcript.row."))
+        let draft = "Keep this draft while changing effort"
+        type(draft, into: "dock.field")
+        let initialEffortLabel = waitFor("dock.effort").label
+        tap("dock.effort")
+        waitFor("session.effort.option.low")
+        waitUntil("the default effort is selected") { self.element("session.effort.default").isSelected }
+        shot("composer-effort-sheet")
+        tap("session.effort.option.low")
+        waitUntilGone(element("session.effort.option.low"))
+        shot("composer-effort-changed")
+        XCTAssertEqual(waitFor("dock.field").value as? String, draft)
+        waitFor("dock.effort")
+        waitUntil("the effort label updates") { self.element("dock.effort").label != initialEffortLabel }
+
+        tap("dock.effort")
+        waitFor("session.effort.option.low")
+        waitUntil("the chosen effort is selected") { self.element("session.effort.option.low").isSelected }
+    }
+
     func testSoftwareKeyboardKeepsAMultilineDraftWhenHardwareReturnSends() {
         launch("-demo", "-session", "long", "-sheet", "settings")
         tap("settings.keyboard")
