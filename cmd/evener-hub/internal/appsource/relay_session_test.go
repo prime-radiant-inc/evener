@@ -36,14 +36,18 @@ func newRelayTestSource(t *testing.T, entries []rendezvous.Entry) (*LocalDaemonS
 
 // newRelayTestSourceListing is newRelayTestSource over a live entry list, for
 // tests where a daemon leaves the roster mid-test.
-func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry) (*LocalDaemonSource, *relayTestDaemon) {
+func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry, publish ...func(rendezvous.Entry) rendezvous.Entry) (*LocalDaemonSource, *relayTestDaemon) {
 	t.Helper()
+	identity := withTestPeerIdentity
+	if len(publish) > 0 {
+		identity = publish[0]
+	}
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		entries := list()
 		out := make([]LocalDaemonEntry, 0, len(entries))
 		for _, entry := range entries {
-			out = append(out, LocalDaemonEntry{Entry: entry})
+			out = append(out, LocalDaemonEntry{Entry: identity(entry)})
 		}
 		return out
 	}, nil)
@@ -119,13 +123,13 @@ func (t *countedRelayTransport) Close() error {
 }
 
 func relayEntry(threadID string) rendezvous.Entry {
-	return rendezvous.Entry{
+	return withTestPeerIdentity(rendezvous.Entry{
 		Protocol:  appwire.ProtocolVersion,
-		Endpoint:  "ws://" + threadID,
+		Endpoint:  "ws://127.0.0.1/" + threadID,
 		SourceID:  "local",
 		ThreadID:  threadID,
 		SessionID: threadID,
-	}
+	})
 }
 
 func readRelayAsync(ctx context.Context, lease RelaySessionLease, params appwire.ThreadReadParams) <-chan relayReadOutcome {
@@ -1052,8 +1056,8 @@ func TestRelaySessionRecoveryRestoresSubscriptionOverwrittenByDescendantSnapshot
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: root},
-			{Entry: root, SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(root)},
+			{Entry: withTestPeerIdentity(root), SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
 		}
 	}, nil)
 	source.dial = relayTestDial(daemon)
@@ -1159,9 +1163,9 @@ func TestRelaySessionRecoverySkipsReleasedSubscriptionMidPlan(t *testing.T) {
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: root},
-			{Entry: root, SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
-			{Entry: root, SessionID: "sess_warm", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(root)},
+			{Entry: withTestPeerIdentity(root), SessionID: "sess_alias", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
+			{Entry: withTestPeerIdentity(root), SessionID: "sess_warm", OwnerSessionID: "thread-1", ReadOnlyAlias: true},
 		}
 	}, nil)
 	source.dial = relayTestDial(daemon)
@@ -2510,7 +2514,7 @@ func openCommittedRelay(t *testing.T, source *LocalDaemonSource, daemon *relayTe
 // relay session was keyed by it. The departure announcement must use that
 // resolved id, or it never finds the relay session to tell.
 func TestRelaySessionDaemonGoneReachesALegacyEntryThroughItsResolvedSession(t *testing.T) {
-	legacy := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://thread-1", SourceID: "local", ThreadID: "thread-1"}
+	legacy := withTestPeerIdentityForSession(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/thread-1", SourceID: "local", ThreadID: "thread-1"}, "resolved")
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16)}
 	listing, leaveRoster := rosterListing([]LocalDaemonEntry{{Entry: legacy, SessionID: "resolved"}})
 	source := NewLocalDaemonSourceWithEntries("local", listing, nil)

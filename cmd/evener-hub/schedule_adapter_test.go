@@ -33,10 +33,11 @@ import (
 // scheduleScriptedProvider is a deterministic LLM provider adapter for hub
 // schedule adapter and RPC tests. Every non-namer model call invokes handler.
 type scheduleScriptedProvider struct {
-	name    string
-	mu      sync.Mutex
-	calls   []llm.Request
-	handler func(ctx context.Context, callIndex int, req llm.Request) (llm.Response, error)
+	name       string
+	forwardURL string
+	mu         sync.Mutex
+	calls      []llm.Request
+	handler    func(ctx context.Context, callIndex int, req llm.Request) (llm.Response, error)
 }
 
 func (p *scheduleScriptedProvider) Name() string {
@@ -51,6 +52,9 @@ func (p *scheduleScriptedProvider) Stream(context.Context, llm.Request) (llm.Str
 }
 
 func (p *scheduleScriptedProvider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if p.forwardURL != "" {
+		return forwardScheduleProvider(ctx, p.forwardURL, req)
+	}
 	// Background session namer calls carry no tools; answer deterministically
 	// without counting them as session turn requests.
 	if len(req.Tools) == 0 {
@@ -159,6 +163,7 @@ type scheduleTestDaemon struct {
 	httpSrv    *httptest.Server
 	envelope   *scheduleDaemonEnvelopeSource
 	entry      rendezvous.Entry
+	child      *scheduleChildProcess
 	startCalls atomic.Int32
 
 	closeOnce  sync.Once
@@ -290,6 +295,35 @@ func (d *scheduleTestDaemon) currentSession() *agent.Session {
 	return d.sess
 }
 
+func (d *scheduleTestDaemon) startCallCount() int32 {
+	if d.child != nil {
+		return d.child.startCalls(d.t)
+	}
+	return d.startCalls.Load()
+}
+
+func (d *scheduleTestDaemon) subscriberCount(ref string) int {
+	if d.child != nil {
+		return d.child.subscriberCount(d.t, ref)
+	}
+	return d.daemon.AppServer().SubscriberCount(ref)
+}
+
+func (d *scheduleTestDaemon) hasPendingAsk() bool {
+	if d.child != nil {
+		return d.child.hasPendingAsk(d.t)
+	}
+	return d.currentSession().HasPendingAsk()
+}
+
+func (d *scheduleTestDaemon) closeDaemonAPI() {
+	if d.child != nil {
+		d.child.closeDaemon(d.t)
+		return
+	}
+	d.daemon.Close()
+}
+
 func (d *scheduleTestDaemon) signalWake() {
 	select {
 	case d.wake <- struct{}{}:
@@ -358,6 +392,10 @@ func (d *scheduleTestDaemon) runServeLoop(ctx context.Context) {
 // the same workspace ref while keeping the old session saved on disk.
 func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	t.Helper()
+	if d.child != nil {
+		d.entry = d.child.replaceInstance(t)
+		return nil
+	}
 	d.currentSession().Close()
 	next := newScheduleTestSession(t, d.stateDir, d.workDir, false, d.provider)
 	d.mu.Lock()
@@ -382,6 +420,10 @@ func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 
 func (d *scheduleTestDaemon) close() {
 	d.closeOnce.Do(func() {
+		if d.child != nil {
+			d.child.stop()
+			return
+		}
 		d.stopLoop()
 		d.cancelAndWaitRunner()
 		<-d.loopDone
@@ -401,6 +443,8 @@ type scheduleTestSpawner struct {
 	stateDir string
 	provider *scheduleScriptedProvider
 
+	childProviderURL string
+
 	mu       sync.Mutex
 	requests []hubcore.SpawnRequest
 	daemons  []*scheduleTestDaemon
@@ -411,7 +455,21 @@ func (s *scheduleTestSpawner) Spawn(_ context.Context, req hubcore.SpawnRequest)
 	s.requests = append(s.requests, req)
 	s.mu.Unlock()
 	nonInteractive := req.Resolved.Effective.NonInteractive != nil && *req.Resolved.Effective.NonInteractive
-	td := newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
+	var td *scheduleTestDaemon
+	if s.childProviderURL != "" {
+		entry, child := startScheduleChildProcess(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.childProviderURL, s.provider.Name())
+		td = &scheduleTestDaemon{
+			t:        s.t,
+			ref:      entry.WorkspaceRef,
+			stateDir: s.stateDir,
+			workDir:  req.WorkingDir,
+			provider: s.provider,
+			entry:    entry,
+			child:    child,
+		}
+	} else {
+		td = newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
+	}
 	s.mu.Lock()
 	s.daemons = append(s.daemons, td)
 	s.mu.Unlock()
@@ -637,9 +695,32 @@ func (f *scheduleRPCWebFixture) startCompletedTurn(t *testing.T, daemon *schedul
 // registers it with the spawner so the hub sees it as a live entry.
 func (f *scheduleRPCWebFixture) addDaemon(t *testing.T, nonInteractive bool, prov *scheduleScriptedProvider) *scheduleTestDaemon {
 	t.Helper()
-	daemon := newScheduleTestDaemon(t, f.spawner.stateDir, f.workDir, nonInteractive, prov)
+	if prov == nil {
+		prov = &scheduleScriptedProvider{}
+	}
+	providerURL := scheduleChildProviderServer(t, prov).URL
+	entry, child := startScheduleChildProcess(t, f.spawner.stateDir, f.workDir, nonInteractive, providerURL, prov.Name())
+	daemon := &scheduleTestDaemon{
+		t:        t,
+		ref:      entry.WorkspaceRef,
+		stateDir: f.spawner.stateDir,
+		workDir:  f.workDir,
+		provider: prov,
+		entry:    entry,
+		child:    child,
+	}
 	f.spawner.addExistingDaemon(daemon)
 	return daemon
+}
+
+// useChildDaemons makes this fixture's spawns run in the verified child
+// process so their roster entries name the real session owner.
+func (f *scheduleRPCWebFixture) useChildDaemons(t *testing.T, prov *scheduleScriptedProvider) {
+	t.Helper()
+	if prov == nil {
+		prov = f.spawner.provider
+	}
+	f.spawner.childProviderURL = scheduleChildProviderServer(t, prov).URL
 }
 
 func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-chan struct{}, func()) {
@@ -759,6 +840,9 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 		return activityRelayTool("communicate", map[string]any{"content": "done", "next": "send_and_end_turn"}), nil
 	}}
 	f := newScheduleRPCWebFixture(t, prov)
+	// The session runs in a real child process so its livelock is owned by
+	// the PID the roster entry names; the parent keeps the scripted provider.
+	f.spawner.childProviderURL = scheduleChildProviderServer(t, prov).URL
 	if err := os.WriteFile(filepath.Join(f.launchRoot, "launch.toml"), []byte("sandbox = \"workspace-write\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +921,7 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 	}); !errors.Is(err, schedule.ErrLaunchRejected) {
 		t.Fatalf("StartTurn(blank ExpectedInstanceID) err = %v, want ErrLaunchRejected", err)
 	}
-	if got := daemon.startCalls.Load(); got != 0 {
+	if got := daemon.startCallCount(); got != 0 {
 		t.Fatalf("daemon startCalls = %d, want 0 when ExpectedInstanceID is empty", got)
 	}
 
@@ -867,6 +951,7 @@ func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
 	prov, turnEntered, releaseTurn := newBlockingTurnProvider(1)
 	defer releaseTurn()
 	f := newScheduleRPCWebFixture(t, prov)
+	f.useChildDaemons(t, prov)
 
 	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
 		JobID: "job-busy", Model: "openai/gpt-5.2", CWD: f.workDir, Input: "turn-1", NonInteractive: true,
@@ -960,7 +1045,7 @@ func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
 	<-turn2Entered
 	// Drain the daemon's history writer so saved reads won't race its index lock.
 	// Server.Close leaves the route registered and turn 2 blocked in the provider.
-	daemon.daemon.Close()
+	daemon.closeDaemonAPI()
 
 	transientErr := appwire.SessionUnavailable("local daemon unavailable: connection reset")
 	faultSrc.setReadErr(transientErr)
@@ -1165,14 +1250,14 @@ func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testin
 	f := newScheduleRPCWebFixture(t, nil)
 	daemon := f.addDaemon(t, false, f.spawner.provider)
 
-	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 0 {
+	if got := daemon.subscriberCount(daemon.ref); got != 0 {
 		t.Fatalf("initial daemon SubscriberCount(%q) = %d, want 0", daemon.ref, got)
 	}
 
 	// Scheduled RequireIdle start on an unwatched interactive session must leave
 	// the daemon's subscriber count at zero so escalation never waits on a phantom viewer.
 	f.startCompletedTurn(t, daemon, "sched-unwatched-1", "run without viewer")
-	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 0 {
+	if got := daemon.subscriberCount(daemon.ref); got != 0 {
 		t.Fatalf("daemon SubscriberCount(%q) after unwatched RequireIdle StartTurn = %d, want 0", daemon.ref, got)
 	}
 
@@ -1183,11 +1268,11 @@ func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testin
 	if err := f.client.Request(ctx, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: daemon.ref, Subscribe: true}, &readResp); err != nil {
 		t.Fatalf("viewer thread/read Subscribe: %v", err)
 	}
-	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
+	if got := daemon.subscriberCount(daemon.ref); got != 1 {
 		t.Fatalf("daemon SubscriberCount(%q) with viewer = %d, want 1", daemon.ref, got)
 	}
 	f.startCompletedTurn(t, daemon, "sched-watched-2", "run with viewer")
-	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
+	if got := daemon.subscriberCount(daemon.ref); got != 1 {
 		t.Fatalf("daemon SubscriberCount(%q) after watched RequireIdle StartTurn = %d, want 1", daemon.ref, got)
 	}
 }

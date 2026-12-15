@@ -27,10 +27,10 @@ var legacyRelayReadParams = appwire.ThreadReadParams{
 // request-identity fallback key).
 func newLegacyRelaySource(t *testing.T, daemonRef string) *LocalDaemonSource {
 	t.Helper()
-	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+	entry := withTestPeerIdentity(rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread-1", SessionID: "thread-1",
-	}
+	})
 	transport := respondingTransport(func(method string) (any, error) {
 		switch method {
 		case appwire.MethodInitialize:
@@ -46,7 +46,7 @@ func newLegacyRelaySource(t *testing.T, daemonRef string) *LocalDaemonSource {
 		}
 	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
 	source.dial = dialTransport(transport)
 	return source
@@ -113,13 +113,13 @@ func TestLocalDaemonDirectThreadMutationsAreUnavailable(t *testing.T) {
 func TestLocalDaemonListThreadsStopsWhenContextCancelsDuringListing(t *testing.T) {
 	t.Parallel()
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "t1", SessionID: "t1",
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		cancel()
-		return []LocalDaemonEntry{{Entry: entry}, {Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}, {Entry: withTestPeerIdentity(entry)}}
 	}, nil)
 
 	_, err := source.ListThreads(ctx, appwire.ThreadListParams{})
@@ -144,11 +144,11 @@ func TestLocalDaemonListThreadsWithoutEntryListing(t *testing.T) {
 func TestLocalDaemonMalformedIdentityBlocksRelayAdmission(t *testing.T) {
 	t.Parallel()
 	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread one",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry, SessionID: "thread one"}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry), SessionID: "thread one"}}
 	}, nil)
 
 	// A roster entry whose identity cannot form a workspace ref announces to
@@ -193,12 +193,12 @@ func TestLocalDaemonAcquireRelaySessionRejectsForeignAndEmptyRefs(t *testing.T) 
 
 func TestLocalDaemonReadThreadSubscribeErrorClosesLease(t *testing.T) {
 	t.Parallel()
-	entry := rendezvous.Entry{
-		Protocol: appwire.ProtocolVersion, Endpoint: "ws://daemon", SourceID: "local",
+	entry := withTestPeerIdentity(rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/daemon", SourceID: "local",
 		ThreadID: "thread-1", SessionID: "thread-1",
-	}
+	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
 	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
 		return nil, errors.New("connection reset by peer")
@@ -395,7 +395,7 @@ func TestLocalDaemonStopDelegateForwardsToRootDaemon(t *testing.T) {
 		SessionID: "thread-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, httpServer.Client())
 
 	if _, err := source.StopDelegate(t.Context(), appwire.DelegateStopParams{Ref: "local:missing", DelegateID: "dlg_1"}); err == nil {

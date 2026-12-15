@@ -8,12 +8,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
@@ -136,26 +140,40 @@ func TestResumeRendezvousSurvivesAReadStorm(t *testing.T) {
 	daemonEndpoint := "ws" + strings.TrimPrefix(peer.URL, "http")
 	daemonAddress := strings.TrimPrefix(peer.URL, "http://")
 	binary := filepath.Join(root, "fixture-evener")
-	// The entry is published by rename, as the daemon's own writer does: the
-	// storm's strict roster reads would decode a torn file under a plain redirect.
 	script := `#!/bin/sh
 if [ "$1" = "launch-check" ]; then
   printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
-  cat > "$EVENER_RUN_DIR/$$.json.tmp" <<EOF
-{"pid":$$,"address":"` + daemonAddress + `","protocol":"evener-appwire-v7","source_id":"local","endpoint":"` + daemonEndpoint + `","session_id":"` + resumeID + `","thread_id":"` + resumeID + `","started_at":"2999-01-01T00:00:00Z"}
-EOF
-  mv "$EVENER_RUN_DIR/$$.json.tmp" "$EVENER_RUN_DIR/$$.json"
-  sleep 1
   exit 0
 fi
 exit 2
 `
 	writeFakeEvener(t, binary, script)
 
+	var startMu sync.Mutex
+	var child resumeChild
+	originalStart := startResumeChild
+	startResumeChild = func(cmd *exec.Cmd) (resumeChild, error) {
+		startMu.Lock()
+		defer startMu.Unlock()
+		if t.Context().Err() != nil {
+			return resumeChild{}, context.Canceled
+		}
+		cmd.Path, cmd.Args = os.Args[0], []string{os.Args[0], "read-storm-fixture-daemon", runDir, stateDir, resumeID, daemonEndpoint, daemonAddress, workDir}
+		startedChild, err := originalStart(cmd)
+		if err != nil {
+			return resumeChild{}, err
+		}
+		child = startedChild
+		return startedChild, nil
+	}
+	t.Cleanup(func() {
+		startResumeChild = originalStart
+		startMu.Lock()
+		defer startMu.Unlock()
+		if child.pid > 0 {
+			_ = child.kill()
+		}
+	})
 	// The repair registry is armed by the hub server's own construction —
 	// web.go wires it with the server's lifetime, the same wiring a directly
 	// constructed production server uses to recover a staled sidecar on its
@@ -511,7 +529,7 @@ func TestResumeConfirmationSurvivesConcurrentUnconfirmedRefresh(t *testing.T) {
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	entry := rendezvous.Entry{
+	entry := withSyntheticIdentity(rendezvous.Entry{
 		PID:          1001,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(peer.URL, "http"),
@@ -522,7 +540,7 @@ func TestResumeConfirmationSurvivesConcurrentUnconfirmedRefresh(t *testing.T) {
 		WorkspaceRef: localAppRef(resumeID),
 		WorkingDir:   workDir,
 		StartedAt:    time.Now().UTC(),
-	}
+	})
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 	roster.SetProcessAlive(func(int) bool { return true })
 	spawner := &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
@@ -565,4 +583,30 @@ func TestResumeConfirmationSurvivesConcurrentUnconfirmedRefresh(t *testing.T) {
 	if !roster.HasConfirmedEntry(entry) {
 		t.Fatal("resumed daemon was not confirmed in roster")
 	}
+}
+func init() {
+	if len(os.Args) == 8 && os.Args[1] == "read-storm-fixture-daemon" {
+		os.Exit(runReadStormFixtureDaemon(os.Args[2:]))
+	}
+}
+func runReadStormFixtureDaemon(args []string) int {
+	release, applied, err := schema.AcquireSessionLivelock(args[1], args[2])
+	if err != nil || !applied {
+		return 1
+	}
+	defer release()
+	entry := rendezvous.Entry{
+		PID: os.Getpid(), Address: args[4], Protocol: appwire.ProtocolVersion, Endpoint: args[3], SourceID: "local", ThreadID: args[2], SessionID: args[2],
+		WorkspaceRef: localAppRef(args[2]), InstanceID: args[2], WorkingDir: args[5], StateDir: args[1], StartedAt: hubtest.PeerStartTimestamp(),
+	}
+	if _, err := rendezvous.Write(args[0], entry); err != nil {
+		return 1
+	}
+	terminated := make(chan os.Signal, 1)
+	signal.Notify(terminated, os.Interrupt)
+	select {
+	case <-terminated:
+	case <-time.After(90 * time.Second):
+	}
+	return 0
 }

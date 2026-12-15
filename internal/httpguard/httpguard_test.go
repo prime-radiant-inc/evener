@@ -34,6 +34,48 @@ func FuzzPolicy(f *testing.F) {
 	})
 }
 
+func TestWildcardAllowedHostIncludesAdvertisedLoopback(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		allowed string
+		host    string
+		origin  string
+		want    bool
+	}{
+		{name: "IPv4 bind", allowed: "0.0.0.0:8080", host: "0.0.0.0:8080", want: true},
+		{name: "IPv4 loopback", allowed: "0.0.0.0:8080", host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080", want: true},
+		{name: "IPv4 explicit loopback alias", allowed: "127.0.0.1:8080", host: "localhost:8080", origin: "http://localhost:8080", want: true},
+		{name: "IPv6 loopback", allowed: "[::]:8080", host: "[::1]:8080", origin: "http://[::1]:8080", want: true},
+		{name: "IPv6 explicit loopback alias", allowed: "[::1]:8080", host: "localhost:8080", origin: "http://localhost:8080", want: true},
+		{name: "unrelated host", allowed: "0.0.0.0:8080", host: "192.0.2.1:8080", want: false},
+		{name: "unrelated origin", allowed: "0.0.0.0:8080", host: "127.0.0.1:8080", origin: "http://192.0.2.1:8080", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &http.Request{Host: tc.host, Header: make(http.Header)}
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			if got := NewSameOriginPolicy(tc.allowed).Rejection(r) == ""; got != tc.want {
+				t.Fatalf("allowed = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWildcardAllowedHostOmitsLocalhostAlias(t *testing.T) {
+	for _, wildcard := range []string{"0.0.0.0:8080", "[::]:8080"} {
+		for _, origin := range []string{"", "http://localhost:8080"} {
+			r := &http.Request{Host: "localhost:8080", Header: make(http.Header)}
+			if origin != "" {
+				r.Header.Set("Origin", origin)
+			}
+			if reason := NewSameOriginPolicy(wildcard).Rejection(r); reason == "" {
+				t.Fatalf("wildcard %q admitted localhost alias with origin %q", wildcard, origin)
+			}
+		}
+	}
+}
+
 func TestHubTokenAuthorizedRejectsEmptyExpected(t *testing.T) {
 	for _, header := range []string{"", "Bearer ", "Bearer anything", "Basic anything"} {
 		if HubTokenAuthorized("", header) {

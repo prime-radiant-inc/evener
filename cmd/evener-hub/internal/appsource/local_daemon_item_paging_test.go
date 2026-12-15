@@ -194,13 +194,14 @@ func TestLocalItemPagingRejectsNonIncreasingCandidatesBeforeStateMutation(t *tes
 
 func newLocalItemReadConversionSource(t *testing.T, threadID string) *LocalDaemonSource {
 	t.Helper()
-	entry := rendezvous.Entry{
+	entry := withTestPeerIdentity(rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, SourceID: "local", ThreadID: threadID, SessionID: threadID,
-		WorkspaceRef: "local:" + threadID, InstanceID: "instance-1", Endpoint: "ws://unused.test",
-	}
-	return NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		WorkspaceRef: "local:" + threadID, InstanceID: "instance-1", Endpoint: "ws://127.0.0.1/unused.test",
+	})
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
+	return source
 }
 
 func positionedItemReadResponse(first, last uint64, olderCursor string) appwire.ThreadReadResponse {

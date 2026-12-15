@@ -401,8 +401,7 @@ func TestResumeRosterDoubleCheckReturnsProjectIdentity(t *testing.T) {
 		WorkingDir: workingDir,
 	}
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
-		writeRendezvous(t, runDir, entry)
-		return entry, nil
+		return writeSyntheticRendezvous(t, runDir, entry), nil
 	}}
 	// A failed probe leaves discovery unable to confirm the spawned entry, so
 	// resume must confirm it through the daemon's own read.

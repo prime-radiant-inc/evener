@@ -56,7 +56,7 @@ func fuzzScenarioLocalDaemonSourceRPCSurface(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(app.ServeWebSocket))
 	t.Cleanup(server.Close)
 	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), SourceID: "local", ThreadID: "thread", SessionID: "session", WorkspaceRef: "local:thread", InstanceID: "session"}
-	source := NewLocalDaemonSourceWithEntries("", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: entry}} }, server.Client())
+	source := NewLocalDaemonSourceWithEntries("", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, server.Client())
 	ctx := context.Background()
 	ref := "local:thread"
 
@@ -208,11 +208,11 @@ func fuzzScenarioLocalDaemonSourceRejectsUnknownReferenceAcrossRPCSurface(t *tes
 func fuzzScenarioLocalDaemonFilteringAndRegistryInvalidRef(t *testing.T) {
 	s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{
-			{Entry: rendezvous.Entry{Protocol: "wrong", Endpoint: "ws://x", ThreadID: "a"}},
+			{Entry: rendezvous.Entry{Protocol: "wrong", Endpoint: "ws://127.0.0.1/x", ThreadID: "a"}},
 			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, ThreadID: "b"}},
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://x"}},
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://x", ThreadID: "c", SourceID: "other"}},
-			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://x", ThreadID: "ok"}},
+			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/x"}},
+			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/x", ThreadID: "c", SourceID: "other"}},
+			{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/x", ThreadID: "ok"}},
 		}
 	}, nil)
 	if got := s.liveEntries(); len(got) != 1 {

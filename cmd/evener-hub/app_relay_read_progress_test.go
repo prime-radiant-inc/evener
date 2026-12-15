@@ -533,7 +533,7 @@ func TestHubRelayRoutePublicationUnblocksPendingDelivery(t *testing.T) {
 	replacementHTTP := httptest.NewServer(http.HandlerFunc(replacement.AppServer().ServeWebSocket))
 	t.Cleanup(replacementHTTP.Close)
 	t.Cleanup(func() { releaseOld(); releaseGate() })
-	f.remapChild(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: replacementHTTP.URL, SourceID: "local", ThreadID: replacementID, SessionID: replacementID, WorkspaceRef: "local:" + replacementID})
+	f.remapChild(withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: replacementHTTP.URL, SourceID: "local", ThreadID: replacementID, SessionID: replacementID, WorkspaceRef: "local:" + replacementID}))
 	canonical := appwire.Ref{SourceID: "local", ThreadID: replacementID}
 	t.Cleanup(func() { f.relays.stopCanonicalRelay(canonical) })
 	// Retain a real upstream subscription before the hub learns the replacement
@@ -822,7 +822,7 @@ func newHubRelayProgressFixtureWithSessionTools(t *testing.T, hooks hubcore.Rela
 	}
 	t.Cleanup(closeUpstream)
 	t.Cleanup(daemonHTTP.Close)
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: daemonHTTP.URL, SourceID: "local", ThreadID: rootID, SessionID: rootID, WorkspaceRef: rootRef}
+	entry := withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: daemonHTTP.URL, SourceID: "local", ThreadID: rootID, SessionID: rootID, WorkspaceRef: rootRef})
 	var inventoryMu sync.Mutex
 	inventory := []appsource.LocalDaemonEntry{
 		{Entry: entry, SessionID: rootID},

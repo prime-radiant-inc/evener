@@ -137,7 +137,7 @@ func TestHubRPCMutationReceiptEcho(t *testing.T) {
 			daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer daemonHTTP.Close()
 			runDir := t.TempDir()
-			writeRendezvous(t, runDir, rendezvous.Entry{
+			writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 				PID: 106, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):],
 				SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
 			})

@@ -362,8 +362,7 @@ func TestThreadStartFailuresFromTheSpawnOnLeaveTheOutcomeOpen(t *testing.T) {
 			RunDir: runDir,
 			Roster: hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusActive}),
 			Spawner: &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
-				writeRendezvous(t, runDir, entry)
-				return entry, nil
+				return writeSyntheticRendezvous(t, runDir, entry), nil
 			}},
 		}))
 		defer hub.Close()

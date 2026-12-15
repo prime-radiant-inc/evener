@@ -245,7 +245,7 @@ func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 			if req.SessionID != "sess_old" {
 				t.Fatalf("resume session=%q", req.SessionID)
 			}
-			entry := rendezvous.Entry{
+			entry := withSyntheticIdentity(rendezvous.Entry{
 				// The probe, not this PID, decides whether the entry is
 				// listed; it still has to be a live process.
 				PID:       os.Getpid(),
@@ -254,7 +254,7 @@ func TestHubRPCThreadResumeSpawnsAndReadsDaemon(t *testing.T) {
 				SourceID:  "local",
 				ThreadID:  "th_resumed",
 				SessionID: "th_resumed",
-			}
+			})
 			writeRendezvous(t, runDir, entry)
 			return entry, nil
 		},
@@ -346,7 +346,7 @@ func TestHubRPCModelSetPickOverLiveOwnerConflicts(t *testing.T) {
 	defer peer.Close()
 	runDir := t.TempDir()
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID:       os.Getpid(),
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + strings.TrimPrefix(peer.URL, "http"),
@@ -454,7 +454,7 @@ func TestHubRPCThreadResumeConfirmsSpawnAfterDiscoveryFailure(t *testing.T) {
 			defer peer.Close()
 			runDir := t.TempDir()
 			roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
-			entry := rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID}
+			entry := withSyntheticIdentity(rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID})
 			spawns := 0
 			spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 				spawns++
@@ -555,7 +555,7 @@ func TestHubRPCThreadResumeVerifiesExistingOwnerWhenDiscoveryFails(t *testing.T)
 			runDir := t.TempDir()
 			roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 			if state != "absent" {
-				writeRendezvous(t, runDir, rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID})
+				writeSyntheticRendezvous(t, runDir, rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID})
 				roster.Refresh()
 				if _, ok := roster.Find(sessionID); !ok {
 					t.Fatal("owner was not confirmed")
@@ -633,14 +633,14 @@ func TestHubRPCThreadResumeReplacesIncompatibleRosterDaemon(t *testing.T) {
 				t.Fatalf("resume session=%q", req.SessionID)
 			}
 			resumeCalls++
-			entry := rendezvous.Entry{
+			entry := withSyntheticIdentity(rendezvous.Entry{
 				PID:       105,
 				Protocol:  appwire.ProtocolVersion,
 				Endpoint:  "ws" + daemonHTTP.URL[len("http"):],
 				SourceID:  "local",
 				ThreadID:  sessionID,
 				SessionID: sessionID,
-			}
+			})
 			writeRendezvous(t, runDir, entry)
 			roster.Refresh()
 			return entry, nil
@@ -923,7 +923,7 @@ func TestHubRPCTurnStartResumesPastThread(t *testing.T) {
 			if req.WorkingDir != workingDir {
 				t.Fatalf("resume request=%+v", req)
 			}
-			entry := rendezvous.Entry{
+			entry := withSyntheticIdentity(rendezvous.Entry{
 				PID:        106,
 				Protocol:   appwire.ProtocolVersion,
 				Endpoint:   "ws" + daemonHTTP.URL[len("http"):],
@@ -931,7 +931,7 @@ func TestHubRPCTurnStartResumesPastThread(t *testing.T) {
 				ThreadID:   sessionID,
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
-			}
+			})
 			writeRendezvous(t, runDir, entry)
 			return entry, nil
 		},
@@ -1088,7 +1088,7 @@ func TestHubRPCTurnStartResumesPastThreadAndRelaysNotifications(t *testing.T) {
 			if req.WorkingDir != workingDir {
 				t.Fatalf("resume request=%+v", req)
 			}
-			entry := rendezvous.Entry{
+			entry := withSyntheticIdentity(rendezvous.Entry{
 				PID:        107,
 				Protocol:   appwire.ProtocolVersion,
 				Endpoint:   "ws" + daemonHTTP.URL[len("http"):],
@@ -1096,7 +1096,7 @@ func TestHubRPCTurnStartResumesPastThreadAndRelaysNotifications(t *testing.T) {
 				ThreadID:   sessionID,
 				SessionID:  sessionID,
 				WorkingDir: workingDir,
-			}
+			})
 			writeRendezvous(t, runDir, entry)
 			return entry, nil
 		},
@@ -1185,7 +1185,7 @@ func TestHubRPCTurnStartResumesPastThreadAfterLocalTransportError(t *testing.T) 
 						t.Fatalf("resume request=%+v", req)
 					}
 					resumeCalled = true
-					entry := rendezvous.Entry{
+					entry := withSyntheticIdentity(rendezvous.Entry{
 						PID:        110,
 						Address:    daemonHTTP.Listener.Addr().String(),
 						Protocol:   appwire.ProtocolVersion,
@@ -1195,7 +1195,7 @@ func TestHubRPCTurnStartResumesPastThreadAfterLocalTransportError(t *testing.T) 
 						SessionID:  sessionID,
 						WorkingDir: workingDir,
 						StartedAt:  time.Now().UTC(), // a real spawn stamps StartedAt; it must outrank the stale crashed entry
-					}
+					})
 					prober.byAddr[entry.Address] = struct{ SessionID, Status string }{SessionID: sessionID, Status: "idle"}
 					writeRendezvous(t, runDir, entry)
 					if refreshFailure {

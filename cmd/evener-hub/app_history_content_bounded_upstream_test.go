@@ -161,7 +161,7 @@ func TestManagerWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
 	t.Cleanup(httpServer.Close)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
@@ -243,7 +243,7 @@ func TestManagerSinceWindowReadWalksBoundedUpstreamPages(t *testing.T) {
 	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
 	t.Cleanup(httpServer.Close)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
@@ -415,7 +415,7 @@ func TestManagerWindowReadResumesInsideAnOversizedTurn(t *testing.T) {
 	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
 	t.Cleanup(httpServer.Close)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
@@ -498,7 +498,7 @@ func TestManagerWindowReadKeepsGatheredPageWhenDaemonRefusesResume(t *testing.T)
 	httpServer := httptest.NewServer(daemon.handler(sessionID, ref))
 	t.Cleanup(httpServer.Close)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),
@@ -610,7 +610,7 @@ func TestManagerWindowReadGathersPagesUnderFencedSnapshots(t *testing.T) {
 	httpServer := httptest.NewServer(daemon.fencedWindowHandler(t, sessionID, ref))
 	t.Cleanup(httpServer.Close)
 
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(httpServer.URL, "http"),

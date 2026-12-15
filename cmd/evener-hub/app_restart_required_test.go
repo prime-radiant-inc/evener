@@ -1295,7 +1295,7 @@ func TestHubResumeRetainedChildWaitsForOwnerRelease(t *testing.T) {
 				}
 			}
 			runDir := t.TempDir()
-			entry := rendezvous.Entry{PID: 1001, Protocol: appwire.ProtocolVersion, ThreadID: rootID, SessionID: rootID, Endpoint: "ws://unused"}
+			entry := rendezvous.Entry{PID: 1001, Protocol: appwire.ProtocolVersion, ThreadID: rootID, SessionID: rootID, Endpoint: "ws://127.0.0.1/unused"}
 			writeRendezvous(t, runDir, entry)
 			roster := hubcore.NewRoster(runDir, &changedOwnershipProber{sessionID: rootID})
 			spawned := 0
@@ -1529,7 +1529,7 @@ func TestHubClearedOwnerReleasesHistoricalDelegate(t *testing.T) {
 				t.Fatal(err)
 			}
 			runDir := t.TempDir()
-			entry := rendezvous.Entry{PID: 1001, Protocol: appwire.ProtocolVersion, ThreadID: oldID, SessionID: oldID, WorkspaceRef: localAppRef(oldID), Endpoint: "ws://unused"}
+			entry := rendezvous.Entry{PID: 1001, Protocol: appwire.ProtocolVersion, ThreadID: oldID, SessionID: oldID, WorkspaceRef: localAppRef(oldID), Endpoint: "ws://127.0.0.1/unused"}
 			prober := &changedOwnershipProber{sessionID: oldID}
 			roster := hubcore.NewRoster(runDir, prober)
 			if !compatible {

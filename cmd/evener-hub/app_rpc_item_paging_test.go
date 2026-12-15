@@ -367,7 +367,7 @@ func TestHubRPCRealLocalItemReadUsesOneReadAndPreservesHandoff(t *testing.T) {
 	t.Cleanup(daemonHTTP.Close)
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID: 21 * 1000, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):],
 		SourceID: "local", ThreadID: sessionID, SessionID: sessionID,
 	})
@@ -432,7 +432,7 @@ func TestHubRPCRealLocalBoundedItemReadContinuesNativeCursor(t *testing.T) {
 	t.Cleanup(daemonHTTP.Close)
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
@@ -496,7 +496,7 @@ func TestHubRPCRealLocalFreshReadRecoversHiddenNativeReset(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
@@ -562,7 +562,7 @@ func TestHubRPCRealLocalBoundedItemReadRebasesByteFitBoundary(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
@@ -623,7 +623,7 @@ func TestHubRPCRealLocalExhaustedNativePageSplitsByteFit(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
@@ -1210,7 +1210,7 @@ func newRealLocalPagingSource(
 		InstanceID: "instance-1", HubToken: "paging-token",
 	}
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: entry, Status: status}}
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(entry), Status: status}}
 	}, httpServer.Client())
 	return source, source, func() { entry.InstanceID = "instance-2" }
 }
@@ -1509,8 +1509,8 @@ func realDaemonBehindHub(t *testing.T, sessionID string, n int) (*appwire.Client
 	t.Cleanup(daemonHTTP.Close)
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})

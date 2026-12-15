@@ -229,7 +229,7 @@ func TestRelaySessionPostCaptureFailureRollsBackNewDemand(t *testing.T) {
 }
 
 func TestRelaySessionRecoveryReplaysMetadataOnlyStableRef(t *testing.T) {
-	root := relayEntry("thread-1")
+	root := withTestPeerIdentity(relayEntry("thread-1"))
 	root.WorkspaceRef = "local:thread-1"
 	alias := LocalDaemonEntry{
 		Entry:          root,
@@ -238,7 +238,7 @@ func TestRelaySessionRecoveryReplaysMetadataOnlyStableRef(t *testing.T) {
 		ReadOnlyAlias:  true,
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: root}, alias}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(root)}, alias}
 	}, nil)
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source.dial = relayTestDial(daemon)
@@ -307,7 +307,7 @@ func TestRelaySessionRecoveryReplaysMetadataOnlyStableRef(t *testing.T) {
 }
 
 func TestRelaySessionRecoveryReplaysDescendantByWireRef(t *testing.T) {
-	root := relayEntry("thread-1")
+	root := withTestPeerIdentity(relayEntry("thread-1"))
 	root.WorkspaceRef = "local:thread-1"
 	child := LocalDaemonEntry{
 		Entry:          root,
@@ -316,7 +316,7 @@ func TestRelaySessionRecoveryReplaysDescendantByWireRef(t *testing.T) {
 		ReadOnlyAlias:  true,
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: root}, child}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(root)}, child}
 	}, nil)
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source.dial = relayTestDial(daemon)
@@ -398,17 +398,17 @@ func (f *outlineDaemonFixture) recordedCalls() []appwire.Request {
 
 func newOutlineDaemonSource(t *testing.T, fixture *outlineDaemonFixture) *LocalDaemonSource {
 	t.Helper()
-	entry := rendezvous.Entry{
+	entry := withTestPeerIdentity(rendezvous.Entry{
 		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws://local-outline",
+		Endpoint:     "ws://127.0.0.1/local-outline",
 		SourceID:     "local",
 		ThreadID:     "thread-outline",
 		SessionID:    "thread-outline",
 		WorkspaceRef: "local:thread-outline",
 		InstanceID:   "instance-1",
-	}
+	})
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
 	source.dial = func(_ context.Context, _ string, _ *http.Client, _ http.Header) (appwire.Transport, error) {
 		return newScriptedReplyTransport(false, func(request *appwire.Request) (any, error) {
@@ -437,7 +437,7 @@ func TestLocalDaemonOutlineFeatureGate(t *testing.T) {
 		return nil, nil
 	}}
 	source := newOutlineDaemonSource(t, fixture)
-	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://local-outline", SourceID: "local", ThreadID: "thread-outline", SessionID: "thread-outline"}
+	entry := withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws://127.0.0.1/local-outline", SourceID: "local", ThreadID: "thread-outline", SessionID: "thread-outline"})
 	outline := appwire.ThreadReadParams{Ref: "local:thread-outline", ItemsView: appwire.ItemsViewOutline, IncludeTurns: true}
 	if _, err := source.ReadThreadAtEntry(t.Context(), entry, outline); !appwire.IsOutlineUnsupported(err) {
 		t.Fatalf("legacy outline read = %v, want outline unsupported", err)

@@ -57,7 +57,7 @@ func answeringReplacementDaemon(t *testing.T, sessionID, workingDir string, pid 
 	})
 	server := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	t.Cleanup(server.Close)
-	return rendezvous.Entry{
+	return withSyntheticIdentity(rendezvous.Entry{
 		PID:          pid,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(server.URL, "http"),
@@ -67,7 +67,7 @@ func answeringReplacementDaemon(t *testing.T, sessionID, workingDir string, pid 
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   workingDir,
 		StartedAt:    time.Now().UTC(),
-	}
+	})
 }
 
 // TestBootResumeCandidatesMatchesDaemonsThisBootFindsGone pins the live-set

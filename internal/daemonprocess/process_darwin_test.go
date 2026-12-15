@@ -6,9 +6,22 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/agent/schema"
 )
 
 func fixtureRendezvousTime(*testing.T, Target) time.Time { return time.Now() }
+
+func TestIdentifyDialLivelockProofRefusesNonExclusiveLocks(t *testing.T) {
+	shared, _ := startOwnerChild(t, "shared", schema.SessionLivelockPath, "serve")
+	if got := IdentifyDial(dialEntry(shared)); got != IdentityUnknown {
+		t.Fatalf("shared lock owner = %v, want IdentityUnknown", got)
+	}
+	released, _ := startOwnerChild(t, "released", schema.SessionLivelockPath, "serve")
+	if got := IdentifyDial(dialEntry(released)); got != IdentityUnknown {
+		t.Fatalf("released lock owner = %v, want IdentityUnknown", got)
+	}
+}
 
 func TestDarwinAuditTokenRefusesDifferentGeneration(t *testing.T) {
 	target, _ := startNativeChild(t, "locked")

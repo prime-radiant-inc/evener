@@ -42,7 +42,10 @@ token recorded in their rendezvous file, and are forced to loopback. Direct
 `evener serve` also defaults to loopback. When `EVENER_HUB_TOKEN` is unset it
 mints a per-daemon token and records that in its rendezvous file; a
 non-loopback `--addr` requires an explicit token and refuses to start without
-one. The hub serves a strict content security policy. When you expose it
+one. Wildcard listeners advertise a numeric loopback endpoint, so only a
+direct `evener serve --addr` bound to a specific non-loopback address is
+refused by the hub's dial path; restart `evener serve` with a loopback `--addr`.
+The hub serves a strict content security policy. When you expose it
 further, put it behind an SSH tunnel, VPN or private-network firewall, or an
 authenticated reverse proxy — the token is a bearer capability, not a per-user
 login system.

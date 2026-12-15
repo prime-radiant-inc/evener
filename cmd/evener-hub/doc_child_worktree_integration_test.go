@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,9 +23,9 @@ type childDocumentAction struct {
 }
 type childDocumentReady struct{ id, toolError string }
 type childDocumentAdapter struct {
-	rootID    string
+	rootID    atomic.Value // string, published once the child session exists
 	isolation string
-	spawned   bool
+	spawned   atomic.Bool
 	ready     chan childDocumentReady
 	actions   chan childDocumentAction
 }
@@ -37,9 +38,9 @@ func (a *childDocumentAdapter) Complete(ctx context.Context, req llm.Request) (l
 	if req.ResponseFormat != nil || req.SessionID == "" {
 		return llm.Response{Message: llm.Assistant(`{"name":"child documents"}`)}, nil
 	}
-	if req.SessionID == a.rootID {
-		if !a.spawned {
-			a.spawned = true
+	rootID, _ := a.rootID.Load().(string)
+	if req.SessionID == rootID {
+		if a.spawned.CompareAndSwap(false, true) {
 			// A non-isolated coordinator may manage worktrees. A leaf may not;
 			// an isolated coordinator has only the dispose operation.
 			args := map[string]any{"prompt": "exercise child documents", "delegation_allowance": 1}
@@ -77,10 +78,10 @@ func TestDocumentWorktree_ChildCurrentDirectory(t *testing.T) {
 		t.Run(isolation, func(t *testing.T) {
 			adapter := &childDocumentAdapter{isolation: isolation, ready: make(chan childDocumentReady), actions: make(chan childDocumentAction)}
 			f := newWorktreeDocumentFixture(t, adapter)
-			adapter.rootID = f.sessionID
+			adapter.rootID.Store(f.sessionID)
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			done := make(chan error, 1)
-			go func() { _, err := f.session.ProcessInput(ctx, "spawn document child", nil); done <- err }()
+			go func() { _, err := f.child.processInput(ctx, "spawn document child"); done <- err }()
 			t.Cleanup(func() { cancel(); <-done })
 			await := func() string {
 				t.Helper()

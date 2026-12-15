@@ -262,8 +262,7 @@ func TestSkillInputHubGatesStartSteerQueueDrainOnTargetCapability(t *testing.T) 
 			sessionID := hubtest.SessionID(t)
 			daemon, rec := startSkillInputHubDaemon(t, sessionID, tc.caps, nil)
 			runDir := t.TempDir()
-			writeRendezvous(t, runDir, rendezvous.Entry{
-				PID:        401,
+			writeRendezvous(t, runDir, withSyntheticIdentity(rendezvous.Entry{
 				Protocol:   appwire.ProtocolVersion,
 				Endpoint:   "ws" + daemon.URL[len("http"):],
 				SourceID:   "local",
@@ -271,7 +270,7 @@ func TestSkillInputHubGatesStartSteerQueueDrainOnTargetCapability(t *testing.T) 
 				SessionID:  sessionID,
 				WorkingDir: "/tmp",
 				Model:      "gpt-5",
-			})
+			}))
 			roster := hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusActive})
 			roster.Refresh()
 			hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
@@ -436,8 +435,7 @@ func TestSkillInputHubColdStartGatesInitialInputOnTargetCapability(t *testing.T)
 			sessionID := hubtest.SessionID(t)
 			daemon, rec := startSkillInputHubDaemon(t, sessionID, tc.caps, nil)
 			runDir := t.TempDir()
-			entry := rendezvous.Entry{
-				PID:        403,
+			entry := withSyntheticIdentity(rendezvous.Entry{
 				Protocol:   appwire.ProtocolVersion,
 				Endpoint:   "ws" + daemon.URL[len("http"):],
 				SourceID:   "local",
@@ -445,7 +443,7 @@ func TestSkillInputHubColdStartGatesInitialInputOnTargetCapability(t *testing.T)
 				SessionID:  sessionID,
 				WorkingDir: "/tmp",
 				Model:      "gpt-5",
-			}
+			})
 			spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
 				writeRendezvous(t, runDir, entry)
 				return entry, nil
@@ -514,15 +512,14 @@ func TestSkillInputHubResumedStartRechecksCapability(t *testing.T) {
 				if req.WorkingDir != workingDir {
 					t.Fatalf("resume request=%+v", req)
 				}
-				entry := rendezvous.Entry{
-					PID:        404,
+				entry := withSyntheticIdentity(rendezvous.Entry{
 					Protocol:   appwire.ProtocolVersion,
 					Endpoint:   "ws" + daemon.URL[len("http"):],
 					SourceID:   "local",
 					ThreadID:   sessionID,
 					SessionID:  sessionID,
 					WorkingDir: workingDir,
-				}
+				})
 				writeRendezvous(t, runDir, entry)
 				return entry, nil
 			}}

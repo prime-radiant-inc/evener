@@ -211,7 +211,7 @@ func TestHubRPCInitialItemReadRejectsCompleteLegacyV3Metadata(t *testing.T) {
 	defer daemonHTTP.Close()
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID: 22 * 1000, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):],
 		SourceID: "local", ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: routeRef,
 		InstanceID: "legacy-initial-v3-instance", HubToken: hubToken,

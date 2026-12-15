@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/e2ecap"
 	"primeradiant.com/evener/internal/testfs"
@@ -55,7 +56,8 @@ func TestE2E_PendingAskPageWholeResponseMeasurement(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	endpoints := startPendingAskMeasurementDaemons(t, workingDir, stateDir)
+	endpoints, pid := startPendingAskMeasurementDaemons(t, workingDir, stateDir)
+	startedAt := hubtest.PeerStartTimestamp()
 	var entries []appsource.LocalDaemonEntry
 	for _, endpoint := range endpoints {
 		// These are real allocator-owned directories and persisted metadata,
@@ -81,6 +83,7 @@ func TestE2E_PendingAskPageWholeResponseMeasurement(t *testing.T) {
 			Protocol: appwire.ProtocolVersion, Endpoint: endpoint.URL, SourceID: "local",
 			SessionID: endpoint.SessionID, ThreadID: endpoint.SessionID,
 			WorkspaceRef: "local:" + endpoint.SessionID, InstanceID: endpoint.SessionID,
+			PID: pid, StartedAt: startedAt, StateDir: stateDir,
 		}, SessionID: endpoint.SessionID})
 	}
 	cfg := hubcore.WebConfig{
@@ -247,7 +250,7 @@ func pendingAskMeasurementDir(t *testing.T, leaf string) string {
 
 type pendingAskMeasurementEndpoint struct{ SessionID, TurnID, URL string }
 
-func startPendingAskMeasurementDaemons(t *testing.T, workingDir, stateDir string) []pendingAskMeasurementEndpoint {
+func startPendingAskMeasurementDaemons(t *testing.T, workingDir, stateDir string) ([]pendingAskMeasurementEndpoint, int) {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "pending-ask-server.test")
 	args := []string{"test", "-c", "-o", binary}
@@ -326,5 +329,5 @@ func startPendingAskMeasurementDaemons(t *testing.T, workingDir, stateDir string
 		t.Fatalf("ready daemon populations=%d, want 3", len(endpoints))
 	}
 	t.Logf("finite fixture ready: cwd=%d stateRoot parent=%d populations=%d", len(workingDir), len(filepath.Dir(filepath.Dir(stateDir))), len(endpoints))
-	return endpoints
+	return endpoints, command.Process.Pid
 }

@@ -140,7 +140,7 @@ func TestThreadStartIdempotencyPreSpawnAndPreExecRefusals(t *testing.T) {
 	runDir := t.TempDir()
 	sessionID := hubtest.SessionID(t)
 	daemon, _ := startSkillInputHubDaemon(t, sessionID, appwire.ThreadCapabilities{Send: true}, nil)
-	entry := localEntry(daemon.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemon.URL, sessionID))
 
 	var preExecFail atomic.Bool
 	preExecFail.Store(true)
@@ -478,7 +478,7 @@ func TestThreadStartIdempotencyCorruptJournalFailSoft(t *testing.T) {
 	runDir := t.TempDir()
 	sessionID := hubtest.SessionID(t)
 	daemon, _ := startSkillInputHubDaemon(t, sessionID, appwire.ThreadCapabilities{Send: true}, nil)
-	entry := localEntry(daemon.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemon.URL, sessionID))
 	var spawns atomic.Int32
 	spawner := spawnerWritingEntry(t, runDir, entry, &spawns)
 	hub, web := newHubRPCTestServerWithWeb(t, testWebConfig(t, hubcore.WebConfig{
@@ -564,7 +564,7 @@ func TestThreadStartIdempotencyCompletedReplayAfterDroppedResponse(t *testing.T)
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	entry := localEntry(daemonHTTP.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemonHTTP.URL, sessionID))
 	var spawns atomic.Int32
 	spawner := spawnerWritingEntry(t, runDir, entry, &spawns)
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
@@ -787,7 +787,7 @@ func TestThreadStartIdempotencyTransientReadFailurePartialErrorAndRetry(t *testi
 	})
 	daemon2HTTP := httptest.NewServer(http.HandlerFunc(daemon2.ServeWebSocket))
 	defer daemon2HTTP.Close()
-	entry2 := localEntry(daemon2HTTP.URL, sessionID)
+	entry2 := withSyntheticIdentity(localEntry(daemon2HTTP.URL, sessionID))
 	spawner2 := spawnerWritingEntry(t, runDir, entry2, &spawns)
 	roster := hubcore.NewRoster(runDir, failedRPCProber{}).SetProcessIdentity(func(rendezvous.Entry) hubcore.ProcessIdentity { return hubcore.ProcessOwnsEntry })
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
@@ -834,7 +834,7 @@ func TestThreadStartIdempotencyHubRestartRecovery(t *testing.T) {
 		runDir := t.TempDir()
 		sessionID := hubtest.SessionID(t)
 		daemon, _ := startSkillInputHubDaemon(t, sessionID, appwire.ThreadCapabilities{Send: true}, nil)
-		entry := localEntry(daemon.URL, sessionID)
+		entry := withSyntheticIdentity(localEntry(daemon.URL, sessionID))
 		var spawns atomic.Int32
 		spawner := spawnerWritingEntry(t, runDir, entry, &spawns)
 		params := appwire.ThreadStartParams{
@@ -930,7 +930,7 @@ func TestThreadStartIdempotencyHubRestartRecovery(t *testing.T) {
 			},
 			resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 				resumes.Add(1)
-				entry := localEntry(resumedHTTP.URL, req.SessionID)
+				entry := withSyntheticIdentity(localEntry(resumedHTTP.URL, req.SessionID))
 				writeRendezvous(t, runDir2, entry)
 				return entry, nil
 			},
@@ -1065,7 +1065,7 @@ func TestThreadStartIdempotencyCoalescingAndCancelledWaiter(t *testing.T) {
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	entry := localEntry(daemonHTTP.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemonHTTP.URL, sessionID))
 
 	spawnEntered := make(chan struct{})
 	releaseSpawn := make(chan struct{})
@@ -1160,7 +1160,7 @@ func TestThreadStartIdempotencyPayloadConflictAndTargetDeleted(t *testing.T) {
 	runDir := t.TempDir()
 	sessionID := hubtest.SessionID(t)
 	daemon, _ := startSkillInputHubDaemon(t, sessionID, appwire.ThreadCapabilities{Send: true}, nil)
-	entry := localEntry(daemon.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemon.URL, sessionID))
 	delStore, err := hubcore.NewDeletionStore(stateRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -1787,7 +1787,7 @@ func TestThreadStartIdempotencyCommitSpawnedAfterRenameRetainsSpawnedAndFinishes
 		return nil
 	})
 
-	entry := localEntry(daemonHTTP.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemonHTTP.URL, sessionID))
 	var spawns atomic.Int32
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
 		HubStateRoot:  stateRoot,

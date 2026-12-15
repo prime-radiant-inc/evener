@@ -348,7 +348,7 @@ func TestSavedACPReattachLiveOwner(t *testing.T) {
 	})
 	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer owner.Close()
-	writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(owner.URL, "http"), SourceID: "local", ThreadID: id, SessionID: id})
+	writeSyntheticRendezvous(t, cfg.RunDir, rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(owner.URL, "http"), SourceID: "local", ThreadID: id, SessionID: id})
 	cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "must-not-spawn")}
 	hub := newHubRPCTestServer(t, cfg)
 	defer hub.Close()
@@ -388,7 +388,7 @@ func TestSavedACPResumeCarriesHarnessFailure(t *testing.T) {
 	})
 	owner := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer owner.Close()
-	writeRendezvous(t, cfg.RunDir, rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(owner.URL, "http"), SourceID: "local", ThreadID: id, SessionID: id})
+	writeSyntheticRendezvous(t, cfg.RunDir, rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(owner.URL, "http"), SourceID: "local", ThreadID: id, SessionID: id})
 	cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "must-not-spawn")}
 	hub := newHubRPCTestServer(t, cfg)
 	defer hub.Close()

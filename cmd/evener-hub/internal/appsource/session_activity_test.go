@@ -168,7 +168,7 @@ func TestSessionActivityLocalDescendantReadRouting(t *testing.T) {
 	t.Cleanup(host.Close)
 	entry := rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: host.URL, SourceID: "local", ThreadID: "root", SessionID: "root", WorkspaceRef: "local:workspace"}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		return []LocalDaemonEntry{{Entry: entry, SessionID: "root"}, {Entry: entry, SessionID: "grandchild", OwnerSessionID: "root", ReadOnlyAlias: true}}
+		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry), SessionID: "root"}, {Entry: withTestPeerIdentity(entry), SessionID: "grandchild", OwnerSessionID: "root", ReadOnlyAlias: true}}
 	}, host.Client())
 	for _, method := range []string{appwire.MethodEvenerThreadActivityRead, appwire.MethodEvenerThreadDelegatesList, appwire.MethodEvenerThreadJobsList, appwire.MethodEvenerThreadWatchesList} {
 		t.Run(method, func(t *testing.T) {
@@ -266,7 +266,7 @@ func TestSessionActivityLocalReadCancellation(t *testing.T) {
 	t.Cleanup(host.Close)
 	t.Cleanup(func() { close(release) })
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{Protocol: appwire.ProtocolVersion, Endpoint: host.URL, SourceID: "local", ThreadID: "root", SessionID: "root"}}
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: host.URL, SourceID: "local", ThreadID: "root", SessionID: "root"})}
 	}, host.Client())
 	request, cancel := context.WithCancel(ctx)
 	defer cancel()

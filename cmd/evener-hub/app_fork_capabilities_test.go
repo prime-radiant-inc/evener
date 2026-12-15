@@ -40,7 +40,7 @@ func TestHubForkCapabilityReadAndStatusMatchHubOwnership(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "fork-test-token",
 	})
@@ -436,6 +436,7 @@ func TestHubExplicitResumeResponseAdvertisesClearedForkFence(t *testing.T) {
 		})
 	})
 	sessionID = id
+	withResumeIdentity(t, &cfg, 0)
 	locks := hubcore.NewResumeLocks()
 	finish := locks.BeginForceStop([]string{sessionID})
 	if _, err := locks.PersistForceStop([]string{sessionID}, sessionID, daemonprocess.Target{}); err != nil {
@@ -730,7 +731,7 @@ func TestHubRelayedForkCapabilityFollowsLiveRecovery(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "fork-relay-token",
 	})
@@ -1164,7 +1165,7 @@ func TestHubForkCapabilityHonoursDaemonReportedRecoveryStatus(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "status-test-token",
 	})
@@ -2035,10 +2036,10 @@ func TestHubForkCapabilityFencesTheSessionAStableRefResolvesTo(t *testing.T) {
 			daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 			t.Cleanup(daemonHTTP.Close)
 			runDir := t.TempDir()
-			writeRendezvous(t, runDir, rendezvous.Entry{
+			writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 				ThreadID: currentID, SessionID: currentID, WorkspaceRef: ref, InstanceID: currentID,
-				StateDir: stateDir, HubToken: "resolved-fence-token", StartedAt: time.Now().UTC(),
+				StateDir: stateDir, HubToken: "resolved-fence-token",
 			})
 			roster := hubcore.NewRoster(runDir, nil)
 			roster.Refresh()
@@ -2555,7 +2556,7 @@ func TestHubRelayProjectsForkOnlyForStatusNotifications(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "hot-path-token",
 	})

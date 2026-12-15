@@ -46,6 +46,7 @@ func TestHubRecoveryRequirementSurvivesRecreation(t *testing.T) {
 					return appwire.ThreadListResponse{Data: []appwire.Thread{thread(localAppRef(sessionID))}}, nil
 				})
 			})
+			withResumeIdentity(t, &cfg, 0)
 			sessionID = id
 			cfg.HubStateRoot = t.TempDir()
 			if cfg.ResumeLocks != nil {

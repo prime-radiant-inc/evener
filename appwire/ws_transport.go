@@ -77,9 +77,20 @@ func DialWebSocket(ctx context.Context, url string, client *http.Client) (*WSTra
 }
 
 func DialWebSocketWithHeaders(ctx context.Context, url string, client *http.Client, header http.Header) (*WSTransport, error) {
+	return dialWebSocket(ctx, url, client, header, "")
+}
+
+// DialWebSocketWithHost is DialWebSocketWithHeaders with an explicit HTTP Host
+// authority for the handshake.
+func DialWebSocketWithHost(ctx context.Context, url string, client *http.Client, header http.Header, host string) (*WSTransport, error) {
+	return dialWebSocket(ctx, url, client, header, host)
+}
+
+func dialWebSocket(ctx context.Context, url string, client *http.Client, header http.Header, host string) (*WSTransport, error) {
 	opts := &websocket.DialOptions{
 		HTTPClient:           client,
 		HTTPHeader:           header,
+		Host:                 host,
 		CompressionMode:      WebSocketCompressionMode,
 		CompressionThreshold: WebSocketCompressionThreshold,
 	}

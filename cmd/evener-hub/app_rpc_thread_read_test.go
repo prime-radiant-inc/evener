@@ -227,7 +227,7 @@ func TestSessionOperationsExactWindowPreservesEmptyCheckpointTurn(t *testing.T) 
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
@@ -285,7 +285,7 @@ func TestSessionOperationsCompatibilityWindowPreservesPagedEmptyTurn(t *testing.
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
@@ -337,7 +337,7 @@ func TestManagerTurnsPublishesPerTurnElisionFollowUp(t *testing.T) {
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
@@ -498,7 +498,7 @@ func TestSessionOperationsFetchesServingDaemonItem(t *testing.T) {
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
@@ -1041,7 +1041,7 @@ func TestSessionOperationsUsesVisibleHubCompatibilityForOlderDaemon(t *testing.T
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
@@ -1400,7 +1400,7 @@ func TestSessionOperationsRejectsUnsupportedOlderDaemonWindows(t *testing.T) {
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
@@ -1474,7 +1474,7 @@ func TestSessionOperationsCompletesOlderDaemonLatestWindow(t *testing.T) {
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "legacy-partial", SessionID: "legacy-partial", WorkspaceRef: "local:legacy-partial"},
 			CapabilitiesKnown: true,
@@ -1681,7 +1681,7 @@ func TestSessionOperationsContinuesHubCompatibilityIntraTurnCapForward(t *testin
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
 			Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local",
 			ThreadID: "compat-cap", SessionID: "compat-cap", WorkspaceRef: "local:compat-cap",
@@ -1741,7 +1741,7 @@ func TestSessionOperationsRetriesStalePositiveWindowProbeAsHubCompatibility(t *t
 	defer daemonHTTP.Close()
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
 		SourceID: "local", ThreadID: "stale-positive", SessionID: "stale-positive", WorkspaceRef: "local:stale-positive",
 	})
@@ -1787,7 +1787,7 @@ func TestSessionOperationsKeepsWindowFailureWhenFreshProbeStillAdvertisesSupport
 	defer daemonHTTP.Close()
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
 		SourceID: "local", ThreadID: "window-failure", SessionID: "window-failure", WorkspaceRef: "local:window-failure",
 	})
@@ -1848,7 +1848,7 @@ func TestSessionOperationsFetchesHubCompatibilityItemFromNewestLegacyPage(t *tes
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-fetch", SessionID: "compat-fetch", WorkspaceRef: "local:compat-fetch"},
 			CapabilitiesKnown: true,
@@ -1946,7 +1946,7 @@ func TestSessionOperationsRejectsHubCompatibilityCursorWithoutCanonicalBytes(t *
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-page-back", SessionID: "compat-page-back", WorkspaceRef: "local:compat-page-back"},
 			Capabilities:      appwire.ThreadCapabilities{PageBefore: true},
@@ -2002,7 +2002,7 @@ func TestSessionOperationsBoundsPreBeforeHubCompatibilityFetchToNewestPage(t *te
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-pre-before", SessionID: "compat-pre-before", WorkspaceRef: "local:compat-pre-before"},
 			CapabilitiesKnown: true,
@@ -2085,7 +2085,7 @@ func TestSessionOperationsBoundsUnreachableHubCompatibilityFetch(t *testing.T) {
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-unreachable", SessionID: "compat-unreachable", WorkspaceRef: "local:compat-unreachable"},
 			Capabilities:      appwire.ThreadCapabilities{PageBefore: true},
@@ -2149,7 +2149,7 @@ func TestSessionOperationsRejectsHubCompatibilityFetchAcrossHistoryIncarnation(t
 	})
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry:             rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"), SourceID: "local", ThreadID: "compat-rewritten", SessionID: "compat-rewritten", WorkspaceRef: "local:compat-rewritten"},
 			Capabilities:      appwire.ThreadCapabilities{PageBefore: true},
@@ -3004,7 +3004,7 @@ func TestSessionOperationsTurnsPreservesWindowSelectorsOnInitialRead(t *testing.
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
 	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local",
@@ -3060,7 +3060,7 @@ func TestSessionOperationsTurnsPacksWindowByExactType(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
 	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local",
@@ -3123,7 +3123,7 @@ func TestSessionOperationsTurnsContinuesInsideWindowedTurn(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
 	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
 			Entry: rendezvous.Entry{
 				Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local",
@@ -3209,7 +3209,7 @@ func TestSessionOperationsReadPreservesHumanAndManagerSubscriptionModes(t *testi
 		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "human", SessionID: "human", WorkspaceRef: "local:human"}},
 		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: "local:manager"}},
 	}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
 	sources := appsource.NewRegistry()
 	sources.Add(source)
 	cfg := testWebConfig(t, hubcore.WebConfig{})
@@ -3272,7 +3272,7 @@ func TestManagerSnapshotReadDoesNotAskDaemonForSubscription(t *testing.T) {
 		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "human", SessionID: "human", WorkspaceRef: "local:human"}},
 		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: "local:manager"}},
 	}
-	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
+	source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry { return entries }, http.DefaultClient)
 	sources := appsource.NewRegistry()
 	sources.Add(source)
 	cfg := testWebConfig(t, hubcore.WebConfig{})
@@ -3361,7 +3361,7 @@ func TestManagerRemoteSnapshotReadLeavesTargetDaemonUnsubscribed(t *testing.T) {
 	defer daemonHTTP.Close()
 	endpoint := "ws" + strings.TrimPrefix(daemonHTTP.URL, "http")
 	sourcesB := appsource.NewRegistry()
-	sourcesB.Add(appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+	sourcesB.Add(newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: endpoint, SourceID: "local", ThreadID: "manager", SessionID: "manager", WorkspaceRef: "local:manager"}}}
 	}, http.DefaultClient))
 	cfgB := testWebConfig(t, hubcore.WebConfig{})
@@ -3593,14 +3593,14 @@ func TestHubRPCThreadReadRoutesReachableErroredDaemon(t *testing.T) {
 	defer daemonHTTP.Close()
 
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		Entry: rendezvous.Entry{
+		Entry: withSyntheticIdentity(rendezvous.Entry{
 			PID:       103,
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws" + daemonHTTP.URL[len("http"):],
 			SourceID:  "local",
 			ThreadID:  sessionID,
 			SessionID: sessionID,
-		},
+		}),
 		SessionID: sessionID,
 		Status:    "errored",
 	})
@@ -3975,7 +3975,7 @@ func TestHubRPCThreadReadEnrichesLiveToolOutputImagesFromFiles(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID:       17 * 1000,
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + daemonHTTP.URL[len("http"):],
@@ -4033,7 +4033,7 @@ func TestHubRPCThreadReadStampsTheSHARouteOnLiveDaemonTurns(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 		PID:       19 * 1000,
 		Protocol:  appwire.ProtocolVersion,
 		Endpoint:  "ws" + daemonHTTP.URL[len("http"):],
@@ -4186,7 +4186,7 @@ func TestHubRPCStableCurrentAdmissionCancellation(t *testing.T) {
 			})
 			daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer daemonHTTP.Close()
-			source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 				return []appsource.LocalDaemonEntry{
 					{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "stable", SessionID: "current", WorkspaceRef: "local:stable", Endpoint: daemonHTTP.URL, Protocol: appwire.ProtocolVersion}},
 					{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "other", SessionID: "other", WorkspaceRef: "local:other", Endpoint: daemonHTTP.URL, Protocol: appwire.ProtocolVersion}},
@@ -4303,7 +4303,7 @@ func TestHubRPCRootChildAdmissionIsolation(t *testing.T) {
 			})
 			daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 			defer daemonHTTP.Close()
-			source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+			source := newLocalSourceWithEntriesIdentity("local", func() []appsource.LocalDaemonEntry {
 				return []appsource.LocalDaemonEntry{
 					{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "stable", SessionID: "current", WorkspaceRef: "local:stable", Endpoint: daemonHTTP.URL, Protocol: appwire.ProtocolVersion}},
 					{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "stable", SessionID: "current", WorkspaceRef: "local:stable", Endpoint: daemonHTTP.URL, Protocol: appwire.ProtocolVersion}, SessionID: "child", OwnerSessionID: "current", ReadOnlyAlias: true},
@@ -4391,7 +4391,7 @@ func TestHubSourceRegistryRoutesRunningSubagentThroughOwnerDaemon(t *testing.T) 
 		SessionID: "root",
 	}
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		Entry:              entry,
+		Entry:              withSyntheticIdentity(entry),
 		SessionID:          "root",
 		RunningSubagentIDs: []string{"child"},
 		RunningJobs: []appwire.EvenerJobInfo{{

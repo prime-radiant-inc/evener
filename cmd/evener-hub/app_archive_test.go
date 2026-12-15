@@ -314,7 +314,7 @@ func assertSessionArchived(t *testing.T, archive *hubcore.ArchiveStore, sessionI
 // unarchiving restores the Hub's configured timeout. The forwarded identity is
 // the exact ownership fingerprint, so a replacement daemon refuses it.
 func TestArchiveSetRetargetsResidentDaemonIdleDeadline(t *testing.T) {
-	entry := residentEntryForTest(t, 4501)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4501))
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
 	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
 		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
@@ -356,7 +356,7 @@ func TestArchiveSetRetargetsResidentDaemonIdleDeadline(t *testing.T) {
 // sub-minute daemon idle timeout archives to that shorter timeout, not to the
 // one-minute constant.
 func TestArchiveSetNeverLengthensShorterConfiguredDeadline(t *testing.T) {
-	entry := residentEntryForTest(t, 4507)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4507))
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
 	_, web, archive := archiveTestHubWithTimeout(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
 		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
@@ -698,6 +698,7 @@ func TestArchiveSetNeverRetargetsClearedSuccessorsDaemon(t *testing.T) {
 	entry := residentEntryForTest(t, 4512)
 	predecessorID := entry.ThreadID
 	entry.SessionID = hubtest.SessionID(t) // thread/clear advanced the current session
+	entry = withSyntheticIdentity(entry)
 	rec := idleTimeoutRecordingDaemon(t, &entry, false)
 	_, web, archive := archiveTestHub(t, entry, func(e rendezvous.Entry) hubcore.ProbeResult {
 		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: appwire.ThreadStatusIdle}
@@ -839,7 +840,7 @@ func TestArchiveSetBoundedWhenDaemonNudgeWedges(t *testing.T) {
 // and unarchive land their nudges in the order the decisions persisted, so the
 // last durable decision is also the last deadline the daemon applied.
 func TestArchiveSetSerializesConcurrentDecisions(t *testing.T) {
-	entry := residentEntryForTest(t, 4506)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4506))
 	entered := make(chan appwire.DaemonIdleTimeoutSetParams, 1)
 	releaseFirst := make(chan struct{})
 	var releaseOnce sync.Once

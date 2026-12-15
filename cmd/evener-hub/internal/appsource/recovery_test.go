@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -60,7 +61,7 @@ func TestRecoveryCancelsInitializedDaemonRPC(t *testing.T) {
 		}
 		t.Run(tc.method+"/"+boundary, func(t *testing.T) {
 			source := NewLocalDaemonSource("local", nil, nil)
-			entry := rendezvousEntry("ws://daemon")
+			entry := rendezvousEntry("ws://127.0.0.1/daemon")
 			accepted := 0
 			attempted := 0
 			var transport *scriptedAppwireTransport
@@ -112,14 +113,23 @@ func TestRecoveryCancelsInitializedDaemonRPC(t *testing.T) {
 }
 
 func TestRecoveryAllowsReadOnlyRelayReplacementWithoutAdmittingDaemonActions(t *testing.T) {
-	entry := relayEntry("thread")
-	entry.PID = 4242
-	entry.StartedAt = time.Now()
-	entry.StateDir = t.TempDir()
+	const originalSlot, replacementSlot = 41, 42
+	t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(originalSlot) })
+	t.Cleanup(func() { hubtest.ReleasePeerIdentitySlot(replacementSlot) })
+	raw := rendezvous.Entry{
+		Protocol:  appwire.ProtocolVersion,
+		Endpoint:  "ws://127.0.0.1/thread",
+		SourceID:  "local",
+		ThreadID:  "thread",
+		SessionID: "thread",
+		StateDir:  t.TempDir(),
+	}
+	entry := hubtest.WithPeerIdentitySlot(raw, originalSlot)
 	entries := []rendezvous.Entry{entry}
 	// This external transport accepts only initialization and subscribed reads;
 	// any attempted mutation makes connection recovery fail instead of succeeding.
-	source, daemon := newRelayTestSource(t, entries)
+	preserve := func(entry rendezvous.Entry) rendezvous.Entry { return entry }
+	source, daemon := newRelayTestSourceListing(t, func() []rendezvous.Entry { return entries }, preserve)
 	params := appwire.ThreadReadParams{Ref: "local:thread", Subscribe: true}
 	lease, err := source.acquireRelaySession(params)
 	if err != nil {
@@ -142,9 +152,12 @@ func TestRecoveryAllowsReadOnlyRelayReplacementWithoutAdmittingDaemonActions(t *
 	}
 	release := source.BeginRecovery(entry)
 	defer release()
-	replacement := entry
-	replacement.PID++
-	replacement.Endpoint = "ws://replacement"
+	// The first owner exits before the replacement can take the same session
+	// livelock. Its identity remains in the recovery fence, while the exact
+	// replacement entry is what the relay may use for read-only observations.
+	hubtest.ReleasePeerIdentitySlot(originalSlot)
+	replacement := hubtest.WithPeerIdentitySlot(raw, replacementSlot)
+	replacement.Endpoint = "ws://127.0.0.1/replacement"
 	// An externally present replacement is observation, not a hub daemon launch.
 	entries[0] = replacement
 	if err := initialCall.transport.Close(); err != nil {

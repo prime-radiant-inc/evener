@@ -182,13 +182,13 @@ func startSkillInputGateDaemon(t *testing.T, caps appwire.ThreadCapabilities, re
 func skillInputGateSource(t *testing.T, srv *httptest.Server) *LocalDaemonSource {
 	t.Helper()
 	return NewLocalDaemonSource("local", func() []rendezvous.Entry {
-		return []rendezvous.Entry{{
+		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{
 			Protocol:  appwire.ProtocolVersion,
 			Endpoint:  "ws" + srv.URL[len("http"):],
 			SourceID:  "local",
 			ThreadID:  "th_1",
 			SessionID: "sess_1",
-		}}
+		})}
 	}, srv.Client())
 }
 

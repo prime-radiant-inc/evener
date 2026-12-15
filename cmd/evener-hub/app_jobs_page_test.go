@@ -29,10 +29,10 @@ func TestJobsOutputPageLocalAndRemoteWire(t *testing.T) {
 	t.Cleanup(upstream.Close)
 	sources := appsource.NewRegistry()
 	sources.Add(appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{
 			SourceID: "local", SessionID: sessionID, ThreadID: sessionID,
 			Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion,
-		}}}
+		})}}
 	}, upstream.Client()))
 	remote, calls, _ := newPushableScriptedRemoteHub(t, func(method string, raw json.RawMessage) any {
 		if method == appwire.MethodInitialize {
@@ -155,10 +155,10 @@ func TestJobsOutputPageProtocolV6OwnerPreserved(t *testing.T) {
 				PID: worker.Process.Pid, SourceID: "local", SessionID: oldID, ThreadID: oldID,
 				Endpoint: oldPeer.URL, Protocol: "evener-appwire-v6",
 			}, Status: appwire.ThreadStatusRestartRequired},
-			{Entry: rendezvous.Entry{
+			{Entry: withSyntheticIdentity(rendezvous.Entry{
 				SourceID: "local", SessionID: healthyID, ThreadID: healthyID,
 				Endpoint: healthyPeer.URL, Protocol: appwire.ProtocolVersion,
-			}},
+			})},
 		}
 	}, oldPeer.Client())
 	sources := appsource.NewRegistry()

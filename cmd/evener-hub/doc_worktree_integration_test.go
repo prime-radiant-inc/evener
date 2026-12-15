@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
@@ -36,7 +37,7 @@ import (
 )
 
 type worktreeDocumentFixture struct {
-	session           *agent.Session
+	child             *scheduleChildProcess
 	daemonClient      *appwire.Client
 	remoteDocumentURL string
 	hubClient         *appwire.Client
@@ -50,6 +51,116 @@ type worktreeDocumentFixture struct {
 	remoteRead        func(t *testing.T, path string) (int, []byte)
 	localImageRead    func(t *testing.T, path string) (int, []byte)
 	remoteImageRead   func(t *testing.T, path string) (int, []byte)
+}
+
+const (
+	docWorktreeChildHelperEnv       = "EVENER_DOC_WORKTREE_CHILD"
+	docWorktreeChildStateDirEnv     = "EVENER_DOC_WORKTREE_CHILD_STATE_DIR"
+	docWorktreeChildWorkDirEnv      = "EVENER_DOC_WORKTREE_CHILD_WORK_DIR"
+	docWorktreeChildProviderURLEnv  = "EVENER_DOC_WORKTREE_CHILD_PROVIDER_URL"
+	docWorktreeChildProviderNameEnv = "EVENER_DOC_WORKTREE_CHILD_PROVIDER_NAME"
+)
+
+// TestDocumentWorktreeChildProcess is the test-binary child entry point for
+// document worktree fixtures. The parent re-executes this test alone; a
+// normal suite run skips it. The child owns the real session and its livelock
+// so the hub's local daemon source verifies the published entry.
+func TestDocumentWorktreeChildProcess(t *testing.T) {
+	if os.Getenv(docWorktreeChildHelperEnv) != "1" {
+		t.Skip("document worktree child helper")
+	}
+	stateDir := os.Getenv(docWorktreeChildStateDirEnv)
+	workDir := os.Getenv(docWorktreeChildWorkDirEnv)
+	providerURL := os.Getenv(docWorktreeChildProviderURLEnv)
+	providerName := os.Getenv(docWorktreeChildProviderNameEnv)
+	if stateDir == "" || workDir == "" || providerURL == "" || providerName == "" {
+		t.Fatal("document worktree child environment is incomplete")
+	}
+	prov := &scheduleScriptedProvider{name: providerName, forwardURL: providerURL}
+	client := llm.NewClient()
+	client.Register(prov)
+	sess, err := agent.NewSession(
+		client,
+		provider.NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(workDir),
+		agent.SessionConfig{StateDir: stateDir, Sandbox: "off", MaxSubagentDepth: 2},
+	)
+	if err != nil {
+		t.Fatalf("agent.NewSession: %v", err)
+	}
+	sessionID := sess.ID()
+	ref := appwire.LocalRef(sessionID).String()
+	daemon := daemonserver.NewServer(daemonserver.ServerConfig{})
+	// Its thread history projects into the transcript's index directory
+	// until closed, which must happen before stateDir is removed. The
+	// session closes first, so the history sees everything it records.
+	t.Cleanup(func() {
+		sess.Close()
+		daemon.Close()
+	})
+	prepared, err := daemonserver.PrepareAppIdentityForRef("local", sessionID, ref, sess.TranscriptPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon.ReplaceAppIdentity(prepared, nil)
+	seedDaemonStatus(daemon, daemonserver.StatusInfo{SessionID: sessionID, State: appwire.ThreadStatusIdle, WorkingDir: workDir})
+	daemon.WireTranscriptHistory(sess)
+	daemon.SetDescendantTranscriptPathFunc(func(id string) string { return schema.SessionTranscriptPath(stateDir, id) })
+	sess.SetDescendantEventFunc(func(event events.SessionEvent) { daemon.RecordDescendantAppEvent(sessionID, event) })
+	sess.ConsumeEventsLossless(func(event events.SessionEvent) {
+		daemonserver.BridgeEvent(daemon, event, nil)
+	}, func() {})
+	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
+	t.Cleanup(daemonHTTP.Close)
+
+	entry := rendezvous.Entry{
+		PID:          os.Getpid(),
+		StartedAt:    hubtest.PeerStartTimestamp(),
+		Protocol:     appwire.ProtocolVersion,
+		Endpoint:     daemonHTTP.URL,
+		SourceID:     "local",
+		ThreadID:     sessionID,
+		SessionID:    sessionID,
+		WorkspaceRef: ref,
+		WorkingDir:   workDir,
+		StateDir:     stateDir,
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/process-input", func(w http.ResponseWriter, r *http.Request) {
+		_, processErr := sess.ProcessInput(r.Context(), r.URL.Query().Get("input"), nil)
+		result := struct {
+			CWD   string `json:"cwd"`
+			Error string `json:"error,omitempty"`
+		}{CWD: strings.TrimSpace(sess.Meta().EnvInfo.WorkingDir)}
+		if processErr != nil {
+			result.Error = processErr.Error()
+		}
+		_ = json.NewEncoder(w).Encode(result)
+	})
+	control := httptest.NewServer(mux)
+	t.Cleanup(control.Close)
+	ready := os.NewFile(3, "document-worktree-child-ready")
+	if ready == nil {
+		t.Fatal("document worktree child readiness fd is unavailable")
+	}
+	published := scheduleChildPublished{Entry: entry, ControlURL: control.URL}
+	if err := json.NewEncoder(ready).Encode(published); err != nil {
+		t.Fatalf("publish document worktree child entry: %v", err)
+	}
+	_ = ready.Close()
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func startDocumentWorktreeChild(t *testing.T, stateDir, workDir, providerURL, providerName string) (rendezvous.Entry, *scheduleChildProcess) {
+	t.Helper()
+	published, child := startOwnedChildProcess(t, "^TestDocumentWorktreeChildProcess$", []string{
+		docWorktreeChildHelperEnv + "=1",
+		docWorktreeChildStateDirEnv + "=" + stateDir,
+		docWorktreeChildWorkDirEnv + "=" + workDir,
+		docWorktreeChildProviderURLEnv + "=" + providerURL,
+		docWorktreeChildProviderNameEnv + "=" + providerName,
+	})
+	return published.Entry, child
 }
 
 var (
@@ -149,58 +260,14 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 	stateRoot := t.TempDir()
 	stateDir := filepath.Join(stateRoot, "projects", project.ID)
 	adapter := &worktreeDocumentAdapter{steps: make(chan map[string]any, 1)}
-	llmClient := llm.NewClient()
-	if len(scripted) == 0 {
-		llmClient.Register(adapter)
-	} else {
-		llmClient.Register(scripted[0])
+	var providerAdapter llm.ProviderAdapter = adapter
+	if len(scripted) > 0 {
+		providerAdapter = scripted[0]
 	}
-	sess, err := agent.NewSession(
-		llmClient,
-		provider.NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(root),
-		agent.SessionConfig{StateDir: stateDir, Sandbox: "off", MaxSubagentDepth: 2},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sessionID := sess.ID()
-	ref := "local:" + sessionID
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{})
-	// Its thread history projects into the transcript's index directory
-	// until closed, which must happen before stateDir is removed. The
-	// session closes first, so the history sees everything it records.
-	t.Cleanup(func() {
-		sess.Close()
-		daemon.Close()
-	})
-	prepared, err := daemonserver.PrepareAppIdentityForRef("local", sessionID, ref, sess.TranscriptPath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	daemon.ReplaceAppIdentity(prepared, nil)
-	seedDaemonStatus(daemon, daemonserver.StatusInfo{SessionID: sessionID, State: appwire.ThreadStatusIdle, WorkingDir: root})
-	daemon.WireTranscriptHistory(sess)
-	daemon.SetDescendantTranscriptPathFunc(func(id string) string { return schema.SessionTranscriptPath(stateDir, id) })
-	sess.SetDescendantEventFunc(func(event events.SessionEvent) { daemon.RecordDescendantAppEvent(sessionID, event) })
-	sess.ConsumeEventsLossless(func(event events.SessionEvent) {
-		daemonserver.BridgeEvent(daemon, event, nil)
-	}, func() {})
-	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
-	t.Cleanup(daemonHTTP.Close)
-
-	entry := rendezvous.Entry{
-		PID:          os.Getpid(),
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     daemonHTTP.URL,
-		SourceID:     "local",
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: ref,
-		WorkingDir:   root,
-		StateDir:     stateDir,
-	}
+	providerURL := scheduleChildProviderServer(t, providerAdapter).URL
+	entry, child := startDocumentWorktreeChild(t, stateDir, root, providerURL, providerAdapter.Name())
+	sessionID := entry.SessionID
+	ref := entry.WorkspaceRef
 	runDir := t.TempDir()
 	if _, err := rendezvous.Write(runDir, entry); err != nil {
 		t.Fatal(err)
@@ -235,10 +302,7 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 	}
 	t.Cleanup(func() { _ = proxyHostClient.Close() })
 
-	daemonClient := dialHubRPC(t, daemonHTTP)
-	if _, err := daemonClient.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
-		t.Fatal(err)
-	}
+	daemonClient := dialWorktreeDocumentClient(t, entry.Endpoint)
 	t.Cleanup(func() { _ = daemonClient.Close() })
 
 	initial, err := hubClient.ThreadRead(ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true})
@@ -261,7 +325,7 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 	t.Cleanup(controllerHTTP.Close)
 
 	fixture := &worktreeDocumentFixture{
-		session:           sess,
+		child:             child,
 		daemonClient:      daemonClient,
 		remoteDocumentURL: controllerHTTP.URL + "/doc/file",
 		hubClient:         hubClient,
@@ -296,11 +360,11 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 			args["name"] = name
 		}
 		adapter.steps <- args
-		if _, err := sess.ProcessInput(ctx, operation+" "+name, nil); err != nil {
+		installed, err := fixture.child.processInput(ctx, operation+" "+name)
+		if err != nil {
 			t.Fatalf("ProcessInput(%s, %s): %v", operation, name, err)
 		}
-
-		installed := strings.TrimSpace(sess.Meta().EnvInfo.WorkingDir)
+		installed = strings.TrimSpace(installed)
 		meta, err := schema.LoadSessionMeta(stateDir, sessionID)
 		if err != nil {
 			t.Fatal(err)
@@ -320,7 +384,7 @@ func newWorktreeDocumentFixture(t *testing.T, scripted ...llm.ProviderAdapter) *
 		switch operation {
 		case "create":
 			if installed == root || installed == lastHydrated {
-				transcript, _ := os.ReadFile(sess.TranscriptPath())
+				transcript, _ := os.ReadFile(schema.SessionTranscriptPath(stateDir, sessionID))
 				t.Fatalf("create %q left cwd at %q; transcript:\n%s", name, installed, transcript)
 			}
 			created[name] = installed

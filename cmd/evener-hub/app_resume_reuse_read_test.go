@@ -72,7 +72,7 @@ func TestResumeUnreadableOwnerSpawnsReplacement(t *testing.T) {
 	defer replacementHTTP.Close()
 
 	started := time.Now().UTC().Add(-time.Minute)
-	oldEntry := rendezvous.Entry{
+	oldEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 		PID:          108084,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(oldHTTP.URL, "http"),
@@ -81,9 +81,10 @@ func TestResumeUnreadableOwnerSpawnsReplacement(t *testing.T) {
 		SessionID:    sessionID,
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   workingDir,
+		StateDir:     t.TempDir(),
 		StartedAt:    started,
-	}
-	replacementEntry := rendezvous.Entry{
+	})
+	replacementEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 		PID:          108085,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(replacementHTTP.URL, "http"),
@@ -92,8 +93,9 @@ func TestResumeUnreadableOwnerSpawnsReplacement(t *testing.T) {
 		SessionID:    sessionID,
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   workingDir,
+		StateDir:     t.TempDir(),
 		StartedAt:    started.Add(30 * time.Second),
-	}
+	})
 
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, oldEntry)
@@ -227,7 +229,7 @@ func newUnreadableOwnerResumeFixture(t *testing.T, project, readMessage string) 
 	oldHTTP := httptest.NewServer(http.HandlerFunc(oldDaemon.ServeWebSocket))
 	t.Cleanup(oldHTTP.Close)
 
-	oldEntry := rendezvous.Entry{
+	oldEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 		PID:          108084,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(oldHTTP.URL, "http"),
@@ -237,7 +239,7 @@ func newUnreadableOwnerResumeFixture(t *testing.T, project, readMessage string) 
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   workingDir,
 		StartedAt:    time.Now().UTC().Add(-time.Minute),
-	}
+	})
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, oldEntry)
 	prober := &flippableReadProber{sessionID: sessionID}
@@ -332,7 +334,7 @@ func TestResumeReplacementTemporaryFailureIsRetried(t *testing.T) {
 	})
 	replacementHTTP := httptest.NewServer(http.HandlerFunc(replacementDaemon.ServeWebSocket))
 	t.Cleanup(replacementHTTP.Close)
-	replacementEntry := rendezvous.Entry{
+	replacementEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 		PID:          108085,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(replacementHTTP.URL, "http"),
@@ -341,8 +343,9 @@ func TestResumeReplacementTemporaryFailureIsRetried(t *testing.T) {
 		SessionID:    sessionID,
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   replacementWorkingDir,
+		StateDir:     t.TempDir(),
 		StartedAt:    time.Now().UTC(),
-	}
+	})
 	spawnCalls := 0
 	spawner := &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		spawnCalls++
@@ -418,7 +421,7 @@ func TestResumeFailedConfirmationCompletesRetirementOnRetry(t *testing.T) {
 	t.Cleanup(replacementHTTP.Close)
 
 	started := time.Now().UTC().Add(-time.Minute)
-	oldEntry := rendezvous.Entry{
+	oldEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 		PID:          108084,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(oldHTTP.URL, "http"),
@@ -427,9 +430,10 @@ func TestResumeFailedConfirmationCompletesRetirementOnRetry(t *testing.T) {
 		SessionID:    sessionID,
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   workingDir,
+		StateDir:     t.TempDir(),
 		StartedAt:    started,
-	}
-	replacementEntry := rendezvous.Entry{
+	})
+	replacementEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
 		PID:          108085,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(replacementHTTP.URL, "http"),
@@ -438,8 +442,9 @@ func TestResumeFailedConfirmationCompletesRetirementOnRetry(t *testing.T) {
 		SessionID:    sessionID,
 		WorkspaceRef: appwire.Ref{SourceID: appwire.LocalSourceID, ThreadID: sessionID}.String(),
 		WorkingDir:   workingDir,
+		StateDir:     t.TempDir(),
 		StartedAt:    started.Add(30 * time.Second),
-	}
+	})
 	runDir := t.TempDir()
 	writeRendezvous(t, runDir, oldEntry)
 	prober := &flippableReadProber{sessionID: sessionID}

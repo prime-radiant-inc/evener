@@ -190,6 +190,7 @@ func TestConcurrentAliasResumeSpawnsOneCurrentDaemon(t *testing.T) {
 			return appwire.ThreadReadResponse{Thread: appwire.Thread{ID: current, SessionID: current, Source: "local", Status: appwire.ThreadStatus{Type: "idle"}, Evener: appwire.EvenerThread{Ref: params.Ref, InstanceID: current}}}, nil
 		})
 	})
+	withResumeIdentity(t, &cfg, 0)
 	current = id
 	cfg.Roster = hubcore.NewRoster(cfg.RunDir, &hubcore.StatusProber{}).SetProcessAlive(func(int) bool { return false })
 	stable := "stable-workspace"
@@ -218,6 +219,7 @@ func TestConcurrentAliasResumeSpawnsOneCurrentDaemon(t *testing.T) {
 	entered := make(chan struct{})
 	var enterOnce sync.Once
 	release := make(chan struct{})
+	var resumedPID int
 	cfg.Spawner = &fakeRPCSpawner{resume: func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		for _, alias := range []string{stable, current} {
 			lock := cfg.ResumeLocks.For(alias)
@@ -232,6 +234,7 @@ func TestConcurrentAliasResumeSpawnsOneCurrentDaemon(t *testing.T) {
 		if err == nil {
 			entry.WorkspaceRef = "local:" + stable
 			writeRendezvous(t, cfg.RunDir, entry)
+			resumedPID = entry.PID
 		}
 		return entry, err
 	}}
@@ -278,7 +281,7 @@ func TestConcurrentAliasResumeSpawnsOneCurrentDaemon(t *testing.T) {
 	// Normal daemon shutdown removes its marker after recovery completed. Both
 	// identities must remain resumable without recreating the hub's lock registry.
 	for _, alias := range []string{stable, current} {
-		if err := rendezvous.Remove(cfg.RunDir, 106); err != nil {
+		if err := rendezvous.Remove(cfg.RunDir, resumedPID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := appwiretest.ThreadResume(t.Context(), first, appwire.ThreadResumeParams{Ref: "local:" + alias}); err != nil {
@@ -608,6 +611,7 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 		return &forceStopProcess{events: new([]string)}, nil
 	})
 	launches := 0
+	resumedPID := 0
 	cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		launches++
 		want := c
@@ -626,7 +630,8 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 				}
 			}
 		}
-		entry := rendezvous.Entry{PID: 103, SessionID: req.SessionID, ThreadID: req.SessionID, Protocol: appwire.ProtocolVersion, Endpoint: endpoints[req.SessionID], SourceID: "local", StartedAt: time.Now()}
+		entry := withSyntheticIdentity(rendezvous.Entry{SessionID: req.SessionID, ThreadID: req.SessionID, Protocol: appwire.ProtocolVersion, Endpoint: endpoints[req.SessionID], SourceID: "local"})
+		resumedPID = entry.PID
 		writeRendezvous(t, cfg.RunDir, entry)
 		return entry, nil
 	}}
@@ -650,7 +655,7 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rendezvous.Remove(cfg.RunDir, 103); err != nil {
+		if err := rendezvous.Remove(cfg.RunDir, resumedPID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -792,6 +797,7 @@ type aliasRecoveryDaemon struct {
 	server  *httptest.Server
 	session atomic.Value
 	entry   rendezvous.Entry
+	slot    int
 
 	connsMu sync.Mutex
 	conns   map[net.Conn]struct{}
@@ -799,6 +805,7 @@ type aliasRecoveryDaemon struct {
 
 func (d *aliasRecoveryDaemon) Kill() error {
 	d.CloseEndpoint()
+	hubtest.ReleasePeerIdentitySlot(d.slot)
 	return d.fixtureExitProcess.Kill()
 }
 
@@ -825,9 +832,10 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	fixture := &aliasRecoveryDaemon{fixtureExitProcess: &fixtureExitProcess{input: input, command: command}}
+	fixture := &aliasRecoveryDaemon{fixtureExitProcess: &fixtureExitProcess{input: input, command: command}, slot: 1_000_000 + command.Process.Pid}
 	fixture.session.Store(sessionID)
 	t.Cleanup(func() {
+		hubtest.ReleasePeerIdentitySlot(fixture.slot)
 		_ = input.Close()
 		if command.ProcessState == nil {
 			_ = command.Wait()
@@ -864,7 +872,7 @@ func startAliasRecoveryDaemon(t *testing.T, sessionID, workspaceID string) *alia
 	// connections open, so without this the upgraded sockets outlive the
 	// test.
 	t.Cleanup(fixture.CloseEndpoint)
-	fixture.entry = rendezvous.Entry{PID: command.Process.Pid, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + workspaceID, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(fixture.server.URL, "http"), SourceID: "local", StartedAt: time.Now()}
+	fixture.entry = withSyntheticIdentitySlot(rendezvous.Entry{PID: command.Process.Pid, SessionID: sessionID, ThreadID: sessionID, WorkspaceRef: "local:" + workspaceID, Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(fixture.server.URL, "http"), SourceID: "local", StartedAt: time.Now()}, fixture.slot)
 	return fixture
 }
 

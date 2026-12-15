@@ -53,6 +53,7 @@ func TestRoutes_ListRunsSetEnabledRunNowDelete(t *testing.T) {
 	}
 
 	f := newScheduleRPCWebFixture(t, prov)
+	f.useChildDaemons(t, prov)
 	client := f.client
 	// One valid hand-authored TOML (with a comment so set_enabled can prove
 	// comment preservation) and one broken TOML to verify Warnings.
@@ -293,11 +294,11 @@ func TestRoutes_RunNowStartTurnBusyRacePreservesTargetBusyCause(t *testing.T) {
 		raceHTTP.Close()
 	})
 	raceSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{
 			Protocol: appwire.ProtocolVersion, Endpoint: raceHTTP.URL, SourceID: appwire.LocalSourceID,
 			ThreadID: instID, SessionID: instID, WorkspaceRef: targetRef, InstanceID: instID,
 			HubToken: "schedule-test-token",
-		}, SessionID: instID}}
+		}), SessionID: instID}}
 	}, raceHTTP.Client())
 	f.web.sources.Add(raceSrc)
 
@@ -439,6 +440,7 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 	defer cancel()
 
 	f := newScheduleRPCWebFixture(t, nil)
+	f.useChildDaemons(t, f.spawner.provider)
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "No Sub Leak", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionSticky,
 		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "run now without subscribing browser",

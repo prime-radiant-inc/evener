@@ -3,6 +3,7 @@ package daemonprocess
 import (
 	"path/filepath"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -29,6 +30,19 @@ func IdentifyEntry(entry rendezvous.Entry) Identity {
 		return IdentityNotOwner
 	}
 	identity, _ := Identify(DaemonTarget(entry))
+	return identity
+}
+
+// IdentifyDial reports whether the process at an entry's PID is the daemon
+// for a credential-bearing dial: the strict native API-log proof, or the
+// exact session livelock held by that PID without a serve-command requirement.
+func IdentifyDial(entry rendezvous.Entry) Identity {
+	target := DaemonTarget(entry)
+	if identity, _ := Identify(target); identity == IdentityOwner {
+		return IdentityOwner
+	}
+	target.proofPath = schema.SessionLivelockPath(target.StateDir, target.SessionID)
+	identity, _ := Identify(target)
 	return identity
 }
 
