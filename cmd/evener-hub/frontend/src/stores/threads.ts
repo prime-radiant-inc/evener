@@ -7544,6 +7544,8 @@ interface TrackedRefreshOptions {
   onAuthoritativePublished?: (model: ThreadModel) => void;
   /** Schedule through the transcript-residency scheduler even for a foreground-intent read. */
   paced?: boolean;
+  /** A scheduled foreground recovery a cold pane claim can join as its own. */
+  adoptable?: boolean;
 }
 
 async function refreshTrackedThread(
@@ -7572,7 +7574,7 @@ async function refreshTrackedThread(
         epoch,
         ref,
         targetedResync,
-        { ...options, intent: scheduledIntent },
+        { ...options, intent: scheduledIntent, ...(scheduledIntent === "foreground" ? { adoptable: true } : {}) },
         signal,
       );
     },
@@ -7653,7 +7655,8 @@ async function refreshTrackedThreadNow(
   // Keep the newest targeted read adoptable by the still-active initial
   // caller until a sufficient model has actually published.
   const trackForActiveLifecycle =
-    !hasPublishedModel && (previous !== undefined || targetedResync || intent === "background");
+    !hasPublishedModel &&
+    (previous !== undefined || targetedResync || intent === "background" || options.adoptable === true);
   if (trackForActiveLifecycle) {
     inflightHydrates.start(ref, hydration, client, epoch);
   }
@@ -8509,6 +8512,18 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       return hydration;
     };
 
+    // A cold or cache-preview foreground claim adopts compatible queued
+    // recovery work instead of issuing a second read after that queued task
+    // frees a slot. Clear reconciliation needs its own authoritative base,
+    // and a confirmed model still needing its bodies is refreshed by the
+    // foreground read below; both retire an unstarted queued task instead.
+    if (needsClearLifetimeReconciliation(ref)) {
+      if (!inflightHydrates.has(ref)) residencyIfCreated?.removed(ref);
+    } else if (displayed === undefined || !displayConfirmedLive(displayed)) {
+      residencyIfCreated?.promoteQueuedHydration(ref);
+    } else if (!inflightHydrates.has(ref)) {
+      residencyIfCreated?.removed(ref);
+    }
     let inflight = inflightHydrates.get(ref);
     if (!inflight) inflight = startHydration(client, cachedBase !== undefined ? getReadyEpoch() : claimEpoch);
     cachedBase = undefined; // the claim's arming consumed the shell; every re-arm reads the current model
