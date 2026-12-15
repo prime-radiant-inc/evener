@@ -26,7 +26,7 @@ var detailedStatusMCPServers = func(s *Session) []mcpconfig.ServerInfo { return 
 // ToolInfo describes a registered tool and its source.
 type ToolInfo struct {
 	Name   string `json:"name"`   // e.g. "shell", "linear__search"
-	Source string `json:"source"` // "core", "mcp:<server>", "custom"
+	Source string `json:"source"` // "core", "mcp:<server>", "provider", "custom"
 }
 
 // PluginInfo summarizes a loaded plugin.
@@ -294,9 +294,10 @@ func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo
 	s.mu.Lock()
 	available := s.availableToolNamesLocked()
 	s.mu.Unlock()
+	nativeWebSearch := s.providerNativeWebSearchEnabled(s.currentProfile())
 	var out []ToolInfo
 	for _, name := range s.reg.Names() {
-		if !available[name] {
+		if !available[name] || (nativeWebSearch && name == "web_search") {
 			continue
 		}
 		source := "custom"
@@ -307,6 +308,10 @@ func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo
 		}
 		out = append(out, ToolInfo{Name: name, Source: source})
 	}
+	if nativeWebSearch {
+		out = append(out, ToolInfo{Name: "web_search", Source: "provider"})
+	}
+	slices.SortFunc(out, func(a, b ToolInfo) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 

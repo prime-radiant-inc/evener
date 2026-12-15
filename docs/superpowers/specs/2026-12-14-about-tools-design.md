@@ -42,9 +42,11 @@ for a subagent whose tool policy may be narrower than its parent's.
 - `diagnostics.tools` is the source of truth: it lists every callable tool.
   Directly advertised tools (including deferred tools offered through
   `tool_search`) are included, plus, when `run_code` is advertised, every
-  registered tool its nested bridge can invoke (including MCP tools). Tools
-  neither route admits (for example `update_goal` with no configured goal) are
-  omitted. Each entry carries `core`, `mcp:<server>`, or `custom` source.
+  registered tool its nested bridge can invoke (including MCP tools). Provider-
+  native web search is included once when the same profile, protocol, tool-mode,
+  and network checks that govern model requests admit it. Tools neither route
+  admits (for example `update_goal` with no configured goal) are omitted. Each
+  entry carries `core`, `mcp:<server>`, `provider`, or `custom` source.
 - Unknown inventory (`diagnostics` or `diagnostics.tools` absent) renders no row,
   matching the Plugins distinction between unknown and empty.
 - Launch settings remains omitted when a session reports none of access,
@@ -56,7 +58,8 @@ for a subagent whose tool policy may be narrower than its parent's.
 
 1. `agent/status.go` exposes the callable-tool inventory as a helper shared by
    `DetailedStatus` and the session-start path, using the session's advertised
-   tool definitions and `run_code`'s nested admission rules.
+   tool definitions, `run_code`'s nested admission rules, and the provider-native
+   web search admission rule.
 2. The daemon's outline `thread/read` projection copies tools; the full
    projection already does. Outline is the normal web read path
    (`HistoryOutlineV1`), so this is required for the row to appear.
@@ -113,7 +116,8 @@ for a subagent whose tool policy may be narrower than its parent's.
 - `agent` tests: a subagent's `SessionStartData` carries the callable tools
   with a source; `DetailedStatus` filters tools by direct and `run_code`
   admission (omitting `update_goal` without a goal, keeping tools reachable
-  through `run_code`, including MCP tools).
+  through `run_code`, including MCP tools) and includes provider-native
+  `web_search` only when model-request admission allows it.
 - `server/history_outline_test.go`: an outline `thread/read` retains tools
   (updated from the old assertion that it strips them).
 - `server` descendant tests: a child `thread/read` returns the tools carried by
@@ -131,6 +135,8 @@ for a subagent whose tool policy may be narrower than its parent's.
 - `DetailsPanel.test.tsx`: a session reporting core and MCP tools shows both in
   the Tools row inside Launch settings; a session reporting no tools shows no
   Tools row.
+- store tests: an accepted goal presence change or model switch refreshes the
+  tracked and watched thread reads so the returned tool inventory updates.
 - Targeted runs: the Go tests above, then the three Vitest files, then
   `npm run typecheck` and Biome on touched files. Full `make test-web` and the
   affected Go packages in CI.
@@ -144,7 +150,9 @@ for a subagent whose tool policy may be narrower than its parent's.
   subagent's About pane shows its own inventory, not its parent's.
 - Given a `code_mode_only` session with no goal, the Tools row omits
   `update_goal`; once a goal is configured it includes `update_goal`, and MCP
-  tools reachable through `run_code` remain listed.
+  tools reachable through `run_code` remain listed. Provider-native `web_search`
+  appears only when the provider, protocol, tool-mode, and network checks admit
+  it; a live goal or model change refreshes the row.
 - Given a session whose diagnostics omit tools, no Tools row renders and the
   existing Launch settings omission behavior is unchanged.
 - Product docs (`docs/product/session-activity.md`) mention the tool inventory

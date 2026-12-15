@@ -9,6 +9,41 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func TestDetailedStatusIncludesProviderNativeWebSearch(t *testing.T) {
+	profile := newAnthropicProfile("claude-sonnet-4-6")
+	if !profile.SupportsWebSearch() {
+		t.Fatal("pre-condition: Anthropic profile must support provider-native web search")
+	}
+	session := newSession(t, withAdapter(&fakeAdapter{name: "anthropic"}), withProfile(profile), withConfig(SessionConfig{StateDir: t.TempDir()}))
+	count := 0
+	for _, ti := range session.DetailedStatus().Tools {
+		if ti.Name == "web_search" {
+			count++
+			if ti.Source != "provider" {
+				t.Fatalf("web_search source = %q, want provider", ti.Source)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("web_search entries = %d, want 1 in %+v", count, session.DetailedStatus().Tools)
+	}
+}
+
+func TestDetailedStatusOmitsProviderNativeWebSearchInCodeModeOnly(t *testing.T) {
+	profile := newAnthropicProfile("claude-sonnet-4-6")
+	session := newSession(t, withAdapter(&fakeAdapter{name: "anthropic"}), withProfile(profile), withConfig(SessionConfig{
+		StateDir:       t.TempDir(),
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	for _, ti := range session.DetailedStatus().Tools {
+		if ti.Name == "web_search" {
+			t.Fatalf("code_mode_only inventory listed provider-native web_search: %+v", session.DetailedStatus().Tools)
+		}
+	}
+}
+
 func TestDetailedStatusToolsOnlyListCallableTools(t *testing.T) {
 	toolNames := func(ds DetailedStatus) map[string]bool {
 		out := make(map[string]bool, len(ds.Tools))

@@ -330,8 +330,12 @@ func TestSession_DetailedStatus_CoreTools(t *testing.T) {
 		t.Fatal("expected at least one tool")
 	}
 
-	// All tools from a vanilla session should be "core".
+	// Every registered tool from a vanilla session is "core"; provider-native
+	// web search is an extra capability carried by the provider.
 	for _, tool := range ds.Tools {
+		if tool.Name == "web_search" && tool.Source == "provider" {
+			continue
+		}
 		if tool.Source != "core" {
 			t.Errorf("tool %q has source %q, want core", tool.Name, tool.Source)
 		}
