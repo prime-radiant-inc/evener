@@ -611,6 +611,7 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 		return &forceStopProcess{events: new([]string)}, nil
 	})
 	launches := 0
+	resumedPID := 0
 	cfg.Spawner = &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		launches++
 		want := c
@@ -629,7 +630,8 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 				}
 			}
 		}
-		entry := rendezvous.Entry{PID: 103, SessionID: req.SessionID, ThreadID: req.SessionID, Protocol: appwire.ProtocolVersion, Endpoint: endpoints[req.SessionID], SourceID: "local", StartedAt: time.Now()}
+		entry := withSyntheticIdentity(rendezvous.Entry{SessionID: req.SessionID, ThreadID: req.SessionID, Protocol: appwire.ProtocolVersion, Endpoint: endpoints[req.SessionID], SourceID: "local"})
+		resumedPID = entry.PID
 		writeRendezvous(t, cfg.RunDir, entry)
 		return entry, nil
 	}}
@@ -653,7 +655,7 @@ func TestResumeTraversesTwoCompletedRecoveryCycles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rendezvous.Remove(cfg.RunDir, 103); err != nil {
+		if err := rendezvous.Remove(cfg.RunDir, resumedPID); err != nil {
 			t.Fatal(err)
 		}
 	}

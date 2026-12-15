@@ -503,23 +503,24 @@ func TestHubRPCConcurrentMutationsResumeExitedSessionOnce(t *testing.T) {
 
 	runDir := t.TempDir()
 	roster := hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusIdle})
+	resumeEntry := withOwnedFixtureIdentity(t, rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion,
+		Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
+		ThreadID: sessionID, SessionID: sessionID, WorkingDir: workingDir,
+	})
 	var resumeCalls atomic.Int32
 	spawner := &fakeRPCSpawner{
 		resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
-			n := resumeCalls.Add(1)
+			resumeCalls.Add(1)
 			// Hold the resume in flight so a second concurrent caller is
 			// guaranteed to be waiting on the per-session lock while this one
 			// registers the daemon.
 			time.Sleep(150 * time.Millisecond)
-			entry := withOwnedFixtureIdentity(t, rendezvous.Entry{
-				PID: 106 + int(n), Protocol: appwire.ProtocolVersion,
-				Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
-				ThreadID: sessionID, SessionID: sessionID, WorkingDir: workingDir,
-			})
+			entry := resumeEntry
 			// Write directly (not the writeRendezvous helper) so a losing
-			// concurrent resume can't t.Fatalf from this goroutine. A unique PID
-			// per call keeps two racing resumes from colliding on one file, so
-			// the failure surfaces cleanly as a resume-count mismatch.
+			// concurrent resume can't t.Fatalf from this goroutine. Both calls
+			// share one owner, so only serialization can keep them from
+			// contending for the same session livelock.
 			if _, err := rendezvous.Write(runDir, entry); err != nil {
 				return rendezvous.Entry{}, err
 			}

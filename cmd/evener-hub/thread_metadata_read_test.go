@@ -90,7 +90,7 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 	defer upstream.Close()
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
+			Entry: withSyntheticIdentity(rendezvous.Entry{
 				Protocol:     appwire.ProtocolVersion,
 				Endpoint:     upstream.URL,
 				SourceID:     "local",
@@ -98,7 +98,7 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 				ThreadID:     id,
 				WorkspaceRef: ref,
 				InstanceID:   id,
-			},
+			}),
 			SessionID: id,
 		}}
 	}, upstream.Client())
@@ -227,7 +227,7 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 		defer legacyHTTP.Close()
 		legacySource := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 			return []appsource.LocalDaemonEntry{{
-				Entry: rendezvous.Entry{
+				Entry: withSyntheticIdentity(rendezvous.Entry{
 					Protocol:     appwire.ProtocolVersion,
 					Endpoint:     "ws" + strings.TrimPrefix(legacyHTTP.URL, "http"),
 					SourceID:     "local",
@@ -235,7 +235,7 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 					ThreadID:     legacyID,
 					WorkspaceRef: legacyRef,
 					InstanceID:   legacyID,
-				},
+				}),
 				SessionID: legacyID,
 			}}
 		}, legacyHTTP.Client())
@@ -304,7 +304,7 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 		defer liveHTTP.Close()
 		liveSource := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 			return []appsource.LocalDaemonEntry{{
-				Entry: rendezvous.Entry{
+				Entry: withSyntheticIdentity(rendezvous.Entry{
 					Protocol:     appwire.ProtocolVersion,
 					Endpoint:     "ws" + strings.TrimPrefix(liveHTTP.URL, "http"),
 					SourceID:     "local",
@@ -312,7 +312,7 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 					ThreadID:     liveID,
 					WorkspaceRef: liveRef,
 					InstanceID:   liveID,
-				},
+				}),
 				SessionID: liveID,
 			}}
 		}, liveHTTP.Client())
@@ -563,7 +563,7 @@ func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
 	defer daemonSrv.Close()
 	peerLocalSource := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
 		return []appsource.LocalDaemonEntry{{
-			Entry: rendezvous.Entry{
+			Entry: withSyntheticIdentity(rendezvous.Entry{
 				Protocol:     appwire.ProtocolVersion,
 				Endpoint:     daemonSrv.URL,
 				SourceID:     "local",
@@ -571,7 +571,7 @@ func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
 				ThreadID:     id,
 				WorkspaceRef: peerLocalRef,
 				InstanceID:   id,
-			},
+			}),
 			SessionID: id,
 		}}
 	}, daemonSrv.Client())

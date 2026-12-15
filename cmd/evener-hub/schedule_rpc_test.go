@@ -285,11 +285,11 @@ func TestRoutes_RunNowStartTurnBusyRacePreservesTargetBusyCause(t *testing.T) {
 		raceHTTP.Close()
 	})
 	raceSrc := appsource.NewLocalDaemonSourceWithEntries(appwire.LocalSourceID, func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{
 			Protocol: appwire.ProtocolVersion, Endpoint: raceHTTP.URL, SourceID: appwire.LocalSourceID,
 			ThreadID: instID, SessionID: instID, WorkspaceRef: targetRef, InstanceID: instID,
 			HubToken: "schedule-test-token",
-		}, SessionID: instID}}
+		}), SessionID: instID}}
 	}, raceHTTP.Client())
 	f.web.sources.Add(raceSrc)
 
