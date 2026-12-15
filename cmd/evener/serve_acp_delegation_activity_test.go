@@ -381,7 +381,7 @@ func settleParentTurnThroughPermission(t *testing.T, client *appwire.Client, ent
 	if err != nil || len(pendingPage.Thread.Evener.PendingACPPermissions) != 1 || pendingPage.Thread.Evener.PendingACPPermissions[0].RequestID != card.RequestID {
 		t.Fatalf("no-proof decision did not leave the same parent permission pending: %+v, %v", pendingPage.Thread.Evener.PendingACPPermissions, err)
 	}
-	params.ActorProof = bindVerifiedHuman(t, t.Context(), client, entry)
+	params.ActorProof = bindVerifiedHuman(t.Context(), t, client, entry)
 	if err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{}); err != nil {
 		t.Fatalf("resolve the parent permission: %v", err)
 	}

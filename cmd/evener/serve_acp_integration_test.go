@@ -306,7 +306,7 @@ func serveTestDeps(life context.Context, stop context.CancelFunc) (serveDeps, *b
 
 // bindVerifiedHuman establishes a real runtime binding through the daemon's
 // session-tools handshake; it never installs a resolver or bypasses admission.
-func bindVerifiedHuman(t *testing.T, ctx context.Context, client *appwire.Client, entry rendezvous.Entry) *appwire.SessionActorProof {
+func bindVerifiedHuman(ctx context.Context, t *testing.T, client *appwire.Client, entry rendezvous.Entry) *appwire.SessionActorProof {
 	t.Helper()
 	binding := appwire.SessionBinding{Ref: entry.WorkspaceRef, InstanceID: entry.SessionID, HubID: "human-test", BindingID: "human-binding"}
 	var bound appwire.SessionBinding
@@ -550,7 +550,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		params := appwire.ACPPermissionResolveParams{Ref: ref, RequestID: card.RequestID, OptionID: key}
 		if verified {
 			if proof == nil {
-				proof = bindVerifiedHuman(t, ctx, client, entry)
+				proof = bindVerifiedHuman(ctx, t, client, entry)
 			}
 			params.ActorProof = proof
 		}
@@ -964,7 +964,7 @@ func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
 	if err != nil || len(pendingPage.Thread.Evener.PendingACPPermissions) != 1 || pendingPage.Thread.Evener.PendingACPPermissions[0].RequestID != card.RequestID {
 		t.Fatalf("no-proof decision did not leave the same MCP approval pending: %+v, %v", pendingPage.Thread.Evener.PendingACPPermissions, err)
 	}
-	params.ActorProof = bindVerifiedHuman(t, f.ctx, client, entry)
+	params.ActorProof = bindVerifiedHuman(f.ctx, t, client, entry)
 	if err := client.Request(f.ctx, appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{}); err != nil {
 		t.Fatalf("resolve the MCP approval to allow: %v", err)
 	}
