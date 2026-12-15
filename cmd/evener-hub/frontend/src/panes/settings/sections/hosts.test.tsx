@@ -198,11 +198,15 @@ test("the add dialog submits every entry field", async () => {
   await user.type(screen.getByLabelText("Name"), "gamma");
   await enterText(user, screen.getByLabelText("SSH address"), "operator@g.example");
   expect(screen.queryByLabelText("User")).toBeNull();
+  expect(within(screen.getByRole("dialog")).getAllByRole("textbox")).toHaveLength(2);
+  const options = screen.getByTestId("host-connection-options").querySelector("summary")!;
+  await user.click(options);
   await user.type(screen.getByLabelText("Key path"), "/keys/g");
   await enterText(user, screen.getByLabelText("Evener path"), "/opt/evener");
   await enterText(user, screen.getByLabelText("Hub config path"), "/etc/evener/hub.toml");
   await enterText(user, screen.getByLabelText("Hub address"), "127.0.0.1:9180");
   await enterText(user, screen.getByLabelText("Roots"), "/srv/one\n/srv/two");
+  await user.click(options);
   const dialog = screen.getByRole("dialog");
   await user.click(within(dialog).getByRole("button", { name: "Add only" }));
   await waitFor(() => {
@@ -224,6 +228,26 @@ test("the add dialog submits every entry field", async () => {
   expect(fake.calls.some((c) => c.method === "evener/host/attach" || c.method === "evener/host/provision/plan")).toBe(
     false,
   );
+});
+
+test("a rejected optional host field opens for correction without dropping the draft", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({ hosts: [] }));
+  fake.on("evener/host/add", () => {
+    throw new WireError("invalid path", -32602, { evenerErrorInfo: "invalidHostField", field: "keyPath" });
+  });
+  render(<HostsSection sectionId="hosts" />);
+  await user.click(await screen.findByRole("button", { name: "Add host" }));
+  const options = screen.getByTestId("host-connection-options").querySelector("summary")!;
+  await user.click(options);
+  await user.type(screen.getByLabelText("Key path"), "/keys/missing");
+  await user.click(options);
+  await user.click(screen.getByRole("button", { name: "Add only" }));
+  const alert = await screen.findByRole("alert");
+  const input = screen.getByLabelText("Key path");
+  expect(alert.parentElement?.contains(input)).toBe(true);
+  expect(input).toHaveProperty("value", "/keys/missing");
 });
 
 test("a host row offers Edit, prefills the whole entry, and sends no name input", async () => {
@@ -652,6 +676,71 @@ test("a live row offers Deploy and Restart; a tombstone row renders both disable
   fireEvent.click(deploy);
   fireEvent.click(restart);
   expect(fake.calls.some((c) => c.method === "evener/host/plan" || c.method === "evener/host/restart")).toBe(false);
+});
+
+test("update mode plans only the selected host and deploys only the confirmed review", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  const hosts = [
+    row({ name: "alpha", hubVersion: "1.2.3" }),
+    row({ name: "beta", attached: true, hubVersion: "1.4.2" }),
+  ];
+  fake.on("evener/host/list", () => ({ hosts }));
+  fake.on("evener/host/plan", ({ name }) => ({
+    outcome: "planned",
+    plan: planFixture({ host: name }),
+    token: `review-${name}`,
+  }));
+  fake.on("evener/host/deploy", () => ({ id: "op-1", clientOperationId: "client-op-1", state: "pending" }));
+  fake.on("evener/host/operations", () => ({ operations: [operationRecord()] }));
+  const plans = () => fake.calls.filter((c) => c.method === "evener/host/plan").map((c) => c.params);
+  const deploys = () => fake.calls.filter((c) => c.method === "evener/host/deploy").map((c) => c.params);
+  render(<HostsSection sectionId="hosts" />);
+
+  await user.click(await screen.findByRole("radio", { name: "Update hubs" }));
+  expect(plans()).toEqual([]);
+  for (const host of hosts) expect(listRowFor(host.name).textContent).toContain(host.hubVersion);
+  await user.click(within(listRowFor("alpha")).getByRole("button"));
+  const first = await screen.findByRole("dialog");
+  expect(await within(first).findByText("alpha")).toBeTruthy();
+  expect(plans()).toEqual([{ name: "alpha" }]);
+  await user.click(within(first).getByRole("button", { name: "Cancel" }));
+  expect(hostOpsStore.getState().plans.alpha).toBeUndefined();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await user.click(within(listRowFor("beta")).getByRole("button"));
+  const second = await screen.findByRole("dialog");
+  expect(await within(second).findByText("beta")).toBeTruthy();
+  expect(plans()).toEqual([{ name: "alpha" }, { name: "beta" }]);
+  expect(deploys()).toEqual([]);
+  await user.click(within(second).getByRole("button", { name: "Deploy" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(deploys()).toEqual([{ name: "beta", token: "review-beta", operationId: expect.any(String) }]);
+  expect(listRowFor("alpha").getAttribute("data-operation")).toBeNull();
+  await waitFor(() => expect(listRowFor("beta").getAttribute("data-operation")).toBe("running"));
+  const progress = await openHost("beta");
+  expect(operationState(progress)).toBe("running");
+  await closeSheet("beta");
+  await user.click(screen.getByRole("radio", { name: "Manage" }));
+  await openHost("alpha");
+  expect(plans()).toHaveLength(2);
+  expect(deploys()).toHaveLength(1);
+});
+
+test("update mode opens host details instead of planning while removed or awaiting teardown", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/host/list", () => ({
+    hosts: [row({ name: "retired", removed: true }), row({ name: "repair", openRemnantId: "remnant" })],
+  }));
+  render(<HostsSection sectionId="hosts" />);
+  await userEvent.click(await screen.findByRole("radio", { name: "Update hubs" }));
+  const retired = await openHost("retired");
+  expect(within(retired).getByRole("button", { name: "Deploy" })).toHaveProperty("disabled", true);
+  await closeSheet("retired");
+  const repair = await openHost("repair");
+  await userEvent.click(within(repair).getByRole("button", { name: "Teardown retry" }));
+  expect(screen.getAllByRole("dialog", { hidden: true }).length).toBeGreaterThan(1);
+  expect(fake.calls.some((c) => c.method === "evener/host/plan" || c.method === "evener/host/deploy")).toBe(false);
 });
 
 test("Deploy opens the plan confirmation and renders the controller-minted plan", async () => {

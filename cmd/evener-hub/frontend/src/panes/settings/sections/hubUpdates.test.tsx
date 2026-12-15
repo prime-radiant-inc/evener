@@ -1,6 +1,6 @@
 import type { SettingsOverviewResponse, UpdateCheckResponse } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -9,6 +9,7 @@ import { APPLY_TIMEOUT_MS, resetHubUpdateStoreForTests } from "../../../stores/h
 import { resetSettingsOverviewStoreForTests, settingsOverviewStore } from "../../../stores/settingsOverview";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { Toast } from "../../../widgets";
+import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { getToasts, resetToastStoreForTests } from "../../../widgets/toast/store";
 import { HubSection } from "./hub";
 
@@ -97,6 +98,7 @@ beforeEach(() => {
   resetSettingsOverviewStoreForTests();
   resetHubUpdateStoreForTests({ fetchImpl: vi.fn() as unknown as typeof fetch, reload: vi.fn() });
   resetDaemonResidentsStoreForTests();
+  resetDisclosureStoreForTests();
   resetToastStoreForTests();
 });
 
@@ -122,6 +124,8 @@ test("renders unified version links, compare link, and ISO date stamps for relea
   renderHub();
   await updateStateIs("update-available");
 
+  expect(screen.queryAllByRole("link")).toHaveLength(0);
+  await userEvent.click(screen.getByTestId("hub-build-details").querySelector("summary")!);
   const hrefs = screen.getAllByRole("link").map((el) => el.getAttribute("href"));
   expect(hrefs).toContain(`${REPO}/releases/tag/v0.4.1`);
   expect(hrefs).toContain(`${REPO}/commit/8e12c04`);
@@ -140,19 +144,59 @@ test("renders unified version links, compare link, and ISO date stamps for relea
   expect(screen.queryByTestId("hub-on-disk-build")).toBeNull();
 });
 
-test("shows a separate On disk row only when on-disk differs from both running and channel latest", async () => {
+test("restarting an installed build never downloads the different channel offer", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/settings/overview", () => overview("snapshot"));
   fake.on("evener/update/check", () => INSTALLED_DISTINCT);
+  fake.on("evener/hub/restart", () => new Promise(() => {}));
   fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 3600000, daemons: [] }));
 
   renderHub();
-  await updateStateIs("update-available");
+  await updateStateIs("restart-pending");
 
+  expect(screen.getByTestId("hub-restart-pending")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Update and restart" })).toBeNull();
+  await userEvent.click(screen.getByTestId("hub-build-details").querySelector("summary")!);
   const onDiskRow = screen.getByTestId("hub-on-disk-build");
   expect(onDiskRow.textContent).toContain("c48d112");
-  expect(screen.getByTestId("hub-restart-pending")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Restart to apply" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog.textContent).toContain(INSTALLED_DISTINCT.onDiskCommit);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Restart hub" }));
+  await updateStateIs("restarting");
+  expect(fake.calls.filter((c) => c.method === "evener/hub/restart")).toHaveLength(1);
+  expect(fake.calls.some((c) => c.method === "evener/upgrade")).toBe(false);
 });
+
+test.each([UPDATE_AVAILABLE, INSTALLED_DISTINCT])(
+  "can stage a different offer without restarting (pending: $restartPending)",
+  async (offer) => {
+    const fake = connectReadyFakeClient();
+    fake.on("evener/settings/overview", () => overview("snapshot"));
+    fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 3600000, daemons: [] }));
+    let installed = false;
+    fake.on("evener/update/check", () => (installed ? INSTALLED_LATEST : offer));
+    fake.on("evener/upgrade", () => {
+      installed = true;
+      return {} as never;
+    });
+
+    renderHub();
+    await updateStateIs(offer.restartPending ? "restart-pending" : "update-available");
+    if (offer.restartPending) {
+      await userEvent.click(screen.getByTestId("hub-alternate-build").querySelector("summary")!);
+    }
+    expect(fake.calls.some((c) => c.method === "evener/upgrade")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Install without restarting" }));
+    await waitFor(() => expect(screen.queryByTestId("hub-alternate-build")).toBeNull());
+    await updateStateIs("restart-pending");
+    expect(fake.calls.filter((c) => c.method === "evener/upgrade").map((c) => c.params)).toEqual([
+      { requested: "snapshot" },
+    ]);
+    expect(fake.calls.some((c) => c.method === "evener/hub/restart")).toBe(false);
+    expect(screen.getByRole("button", { name: "Restart to apply" })).toHaveProperty("disabled", false);
+  },
+);
 
 test("Update and restart installs and automatically restarts the hub", async () => {
   const fake = connectReadyFakeClient();
@@ -182,6 +226,42 @@ test("Update and restart installs and automatically restarts the hub", async () 
     }),
   );
   await updateStateIs("restarting");
+});
+
+test("an interrupted install waits for a fresh check before offering another mutation", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/settings/overview", () => overview("snapshot"));
+  fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 3600000, daemons: [] }));
+  let installed = false;
+  fake.on("evener/update/check", () => (installed ? INSTALLED_LATEST : UPDATE_AVAILABLE));
+  fake.on("evener/upgrade", () => {
+    installed = true;
+    connectionStore.setState({ state: "reconnecting" });
+    throw new Error("lost reply");
+  });
+  renderHub();
+  await updateStateIs("update-available");
+  await userEvent.click(screen.getByRole("button", { name: "Install without restarting" }));
+  await updateStateIs("install-unconfirmed");
+  expect(screen.queryByRole("button", { name: "Install without restarting" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Restart hub" })).toBeNull();
+  act(() => connectionStore.setState({ state: "ready" }));
+  await updateStateIs("restart-pending");
+  expect(fake.calls.filter((c) => c.method === "evener/upgrade")).toHaveLength(1);
+  expect(fake.calls.some((c) => c.method === "evener/hub/restart")).toBe(false);
+});
+
+test("a failed channel lookup preserves the staged restart and hides an unverified offer", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/settings/overview", () => overview("snapshot"));
+  fake.on("evener/update/check", () => ({ ...INSTALLED_DISTINCT, checkError: "unavailable" }));
+  fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 3600000, daemons: [] }));
+  renderHub();
+  await updateStateIs("restart-pending");
+  expect(screen.queryByTestId("hub-alternate-build")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Restart to apply" }));
+  expect(screen.getByRole("dialog").textContent).toContain(INSTALLED_DISTINCT.onDiskCommit);
+  expect(fake.calls.some((c) => c.method === "evener/hub/restart")).toBe(false);
 });
 
 test("local build shows channel controls and installs published build with automatic restart", async () => {
@@ -410,7 +490,7 @@ test("staged on-disk build promotes Restart to apply and confirms before sending
   fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 3600000, daemons: [] }));
 
   renderHub();
-  await updateStateIs("up-to-date");
+  await updateStateIs("restart-pending");
   expect(screen.getByTestId("hub-restart-pending")).toBeTruthy();
 
   await userEvent.click(screen.getByRole("button", { name: "Restart to apply" }));
@@ -470,4 +550,8 @@ test("restarting and timed-out states update status and push a timeout toast", a
   act(() => hubUpdateStore.setState({ restarting: false, restartTimedOut: true }));
   await updateStateIs("restart-timed-out");
   await waitFor(() => expect(getToasts().some((t) => t.kind === "error")).toBe(true));
+  expect(screen.queryByRole("button", { name: "Restart hub" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+  await updateStateIs("up-to-date");
+  expect(fake.calls.some((c) => c.method === "evener/hub/restart")).toBe(false);
 });
