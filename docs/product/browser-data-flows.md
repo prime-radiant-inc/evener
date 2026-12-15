@@ -268,7 +268,11 @@ for the background queue.
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or
   reloading can issue another read; superseded results cannot replace it.
   [Transcript images](../../cmd/evener-hub/web_workspace.go) use a separate
-  content-addressed route, `/s/<ref>/images/<sha>`.
+  content-addressed route, `/s/<ref>/images/<sha>`. That route re-derives the
+  media type from the stored bytes and serves only allowlisted raster image
+  types; local and host-proxied transcript image responses are attachments
+  with `X-Content-Type-Options: nosniff`, and a client-declared transcript
+  media type is never replayed.
 - **Local choices.** [Preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts),
   layout and read progress use browser storage. Theme, focus, scrolling and
   selection can change the view without a hub write. [Transcript display](../../cmd/evener-hub/frontend/src/stores/transcriptDisplay/crossTabSync.ts)
