@@ -786,6 +786,9 @@ func delegateAbandonedByDrain(row delegateSnapshot, now, drainStartedAt time.Tim
 	}
 	since := row.pendingStopAt
 	if since.IsZero() {
+		if drainStartedAt.IsZero() {
+			return false
+		}
 		since = drainStartedAt
 		if row.latestProductiveActivityAt.After(since) {
 			since = row.latestProductiveActivityAt
@@ -795,6 +798,17 @@ func delegateAbandonedByDrain(row delegateSnapshot, now, drainStartedAt time.Tim
 		return false
 	}
 	return !now.Before(since.Add(DrainStallTimeout))
+}
+
+// drainAbandonmentReference returns the timestamp that arms the drain's
+// one-shot unstopped-delegate abandonment clock. A quiet yield means the root
+// is waiting for managed work, not declaring it over; leave the reference zero
+// so an unstopped delegate is not abandoned while the root waits for it.
+func (s *Session) drainAbandonmentReference(now time.Time) time.Time {
+	if s.quietlyYielded() {
+		return time.Time{}
+	}
+	return now
 }
 
 // markDrainAbandonedDelegates advances the two-window policy across this session
@@ -1272,8 +1286,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	// drainStartedAt is the instant the root declared the work over: in a
 	// one-shot run this loop starts the moment the coordinator's terminal
 	// communicate ended its turn. It is the reference delegateAbandonedByDrain
-	// uses for a delegate nobody stopped — see its doc.
-	drainStartedAt := s.sclock().Now()
+	// uses for a delegate nobody stopped — see its doc. A quiet yield waits for
+	// managed work instead of declaring it over, so it leaves this unarmed.
+	drainStartedAt := s.drainAbandonmentReference(s.sclock().Now())
 	// bgAnnounced counts undisposed-background-job announcements per job SET
 	// (sorted ids joined). Keying on the set, not a bool, is what lets a job
 	// started during an announcement turn get its own full escalation instead of

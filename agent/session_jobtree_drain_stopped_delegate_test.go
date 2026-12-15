@@ -922,6 +922,39 @@ func TestDrainAbandonmentDoesNotFenceSuccessorGeneration(t *testing.T) {
 	}
 }
 
+func TestQuietYieldLeavesUnstoppedDelegateAbandonmentUnarmed(t *testing.T) {
+	f := newWedgedDelegateFixture(t, "dlg_quiet_wait")
+	f.root.mu.Lock()
+	f.root.comm.roundQuiet = true
+	f.root.mu.Unlock()
+	if !f.root.quietlyYielded() {
+		t.Fatal("root did not enter the quiet-yield boundary")
+	}
+	if ref := f.root.drainAbandonmentReference(f.clk.Now()); !ref.IsZero() {
+		t.Fatalf("quiet yield set drain abandonment reference = %v, want zero", ref)
+	}
+	f.clk.Advance(DrainStallTimeout * 10)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), time.Time{})
+	if f.root.childDrainAbandoned(f.child.ID()) {
+		t.Fatal("quiet-yielded root abandoned a running unstopped delegate")
+	}
+}
+
+func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}
+	if !delegateAbandonedByDrain(open, base.Add(DrainStallTimeout), time.Time{}) {
+		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
+	}
+	if delegateAbandonedByDrain(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
+		t.Fatal("explicit stop abandoned before the stall window")
+	}
+	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
+	if delegateAbandonedByDrain(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
+		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
+	}
+}
+
 // seedForwardedChildPending records, in the PARENT's job store, a terminal
 // managed job owned by the child and still owing a notification — the drive
 // signal driveChildrenWithUndeliveredAttention settles on a successful handoff.

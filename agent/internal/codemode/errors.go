@@ -244,6 +244,9 @@ func isTemplateLiteralEscapeError(errMsg, code string, failLine int) bool {
 	if strings.Contains(errMsg, "SyntaxError: expecting '}'") && strings.Contains(code, "`") {
 		return true
 	}
+	if strings.Contains(errMsg, "unexpected syntax") && strings.Contains(code, "`") {
+		return true
+	}
 	if !strings.Contains(code, "`") {
 		return false
 	}
