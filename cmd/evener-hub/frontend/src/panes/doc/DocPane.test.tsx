@@ -122,6 +122,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   cleanup();
+  window.localStorage.removeItem("evener_hub_auth_token");
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
   vi.useRealTimers();
@@ -454,6 +455,33 @@ async function loadImage() {
   await waitFor(() => expect(images.length).toBeGreaterThan(0));
   await act(async () => fireEvent.load(images.at(-1) as HTMLImageElement));
 }
+test("authenticated image loads use the bearer header and an object URL", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  const authHeaders: Array<string | null> = [];
+  const baseFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+    authHeaders.push(new Headers(options?.headers).get("Authorization"));
+    return baseFetch(url, options);
+  });
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:fixture";
+      static revokeObjectURL = () => {};
+    },
+  );
+  try {
+    renderDoc("out/pic.png", "image");
+    await waitFor(() => expect(images[0]?.getAttribute("src")).toBe("blob:fixture"));
+    await act(async () => fireEvent.load(images[0] as HTMLImageElement));
+    await waitFor(() => expect(screen.getByTestId("doc-image").getAttribute("src")).toBe("blob:fixture"));
+    expect(authHeaders).toContain("Bearer secret");
+    expect(screen.getByTestId("doc-image").getAttribute("src")).not.toContain("token=");
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+  }
+});
+
 test("image authenticated generation request, filename, no raw read and zoom behavior", async () => {
   onTestFinished(installMobileViewport());
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
@@ -516,7 +544,7 @@ test("a failed remote image falls back to its readable file and later recovers",
   const anchors = captureDownloadAnchors();
   fireEvent.click(screen.getByRole("button", { name: "Download" }));
   expect(anchors).toHaveLength(1);
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/huge.png", "huge.png");
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/work/a/out/huge.png", "huge.png", null);
 });
 
 test.each(["main", "secondary"] as const)(
@@ -987,16 +1015,24 @@ function captureDownloadAnchors() {
   return anchors;
 }
 
-function expectDownloadAnchor(anchor: HTMLAnchorElement, path: string, name: string) {
+function expectDownloadAnchor(
+  anchor: HTMLAnchorElement,
+  path: string,
+  name: string,
+  token: string | null = "origin-marker",
+) {
   const url = new URL(anchor.getAttribute("href") ?? "", "http://fixture");
   expect(url.pathname).toBe("/doc/file");
   expect(url.searchParams.get("format")).toBe("download");
   expect(url.searchParams.get("session")).toBe(ref);
   expect(url.searchParams.get("path")).toBe(path);
+  if (token === null) expect(url.searchParams.has("token")).toBe(false);
+  else expect(url.searchParams.get("token")).toBe(token);
   expect(anchor.getAttribute("download")).toBe(name);
 }
 
 test("a local binary file offers one whole-file download above its content", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   ref = "local:document";
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
@@ -1013,6 +1049,7 @@ test("a local binary file offers one whole-file download above its content", asy
 });
 
 test("a local truncated file keeps one whole-file download above its preview", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   ref = "local:document";
   respond(`partial head${" ".repeat(DOC_FILE_MAX_BYTES - 12)}`, 200, {
     "X-Doc-Truncated": "true",
@@ -1030,6 +1067,7 @@ test("a local truncated file keeps one whole-file download above its preview", a
 });
 
 test("a host-qualified binary preview downloads through its owning host", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   respond(new Uint8Array(2048), 200, { "Content-Type": "application/octet-stream" });
   renderDoc("out/blob.bin");
   expect(await screen.findByTestId("empty-state")).toBeTruthy();
@@ -1045,6 +1083,7 @@ test("a host-qualified binary preview downloads through its owning host", async 
 // The visible caption is the button's own description, so a touch user reads
 // the same guidance a pointer user would get from hover.
 test("a remote download's visible help describes its owning-host requirement without another read", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   const source = "# Heading\n\nbody";
   respond(source);
   const { container } = renderDoc("docs/README.md");
@@ -1068,6 +1107,7 @@ test("a remote download's visible help describes its owning-host requirement wit
 });
 
 test("markdown keeps one whole-file download above the content in both modes", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   ref = "local:document";
   respond("# Heading\n\nbody");
   renderDoc("docs/README.md");
@@ -1084,6 +1124,7 @@ test("markdown keeps one whole-file download above the content in both modes", a
 });
 
 test("a local image's action area downloads its original whole-file bytes", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   ref = "local:document";
   renderDoc("out/pic.png", "image");
   await loadImage();
@@ -1120,13 +1161,14 @@ test("an attached image that cannot preview still offers its staged original dow
 
   fireEvent.click(screen.getByRole("button", { name: "Download" }));
 
-  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/scratch/uploads/broken.png", "broken.png");
+  expectDownloadAnchor(anchors[0] as HTMLAnchorElement, "/scratch/uploads/broken.png", "broken.png", null);
 });
 
 // Two uploads can share a display name while the hub stages each under its own
 // name. The pane shows report.csv, so the download it offers is named
 // report.csv too, even though the bytes come from the staged target.
 test("an attached upload downloads its staged bytes under its display name", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "origin-marker");
   respond("gamma,3\n");
   const sourcePaneId = workspaceStore.getState().openPane("session", { ref });
   const reference = bindAttachedFilePath("/state/scratch/uploads/report-cfb8a6b9.csv", "report.csv");

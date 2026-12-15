@@ -75,6 +75,7 @@ afterEach(() => {
   cleanup();
   closeStaleClient();
   connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
+  window.localStorage.removeItem("evener_hub_auth_token");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -394,12 +395,17 @@ describe("clicking Retry", () => {
   // DEFAULT factory (no createClient override, the production path
   // AppShell's unmodified call site exercises) really does construct a
   // real AppwireClient - not silently a fake forever.
-  test("defaults to constructing a real AppwireClient when createClient is not overridden", async () => {
+  test("defaults to constructing an authenticated real AppwireClient when createClient is not overridden", async () => {
+    window.localStorage.setItem("evener_hub_auth_token", "secret");
     const user = userEvent.setup();
     render(<ConnectionBanner state="closed" delayMs={0} />);
     await user.click(screen.getByRole("button", { name: "Retry" }));
 
     await waitFor(() => expect(connectionStore.getState().client).toBeInstanceOf(AppwireClient));
+    const client = connectionStore.getState().client as unknown as { url: string };
+    const url = new URL(client.url);
+    expect(url.pathname).toBe("/rpc");
+    expect(url.searchParams.get("token")).toBe("secret");
   });
 
   // Holding `state` fixed at "closed" throughout isolates the mechanic this
@@ -432,7 +438,12 @@ describe("clicking Retry", () => {
 
     await screen.findByText("Connection closed.");
     expect(screen.queryByText(SIGN_IN_PROMPT_MESSAGE)).toBeNull();
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/", "/", "/", "/"]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/debug/subscriptions",
+      "/",
+      "/api/debug/subscriptions",
+      "/",
+    ]);
   });
 });
 

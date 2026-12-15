@@ -11,13 +11,13 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { FAKE_INITIALIZE_RESULT } from "@evener/appwire-client/testing/fakeSocket";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../stores/connection";
 import { resetThreadsStoreForTests } from "../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../stores/transcriptDisplay";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../threadTestUtils";
-import { DevHarness } from "./DevHarness";
+import { bootstrapClient, DevHarness } from "./DevHarness";
 
 // Mirrors the fixture helpers in ../stores/threads.test.ts (duplicated
 // rather than imported: the two test files share no test-utils module).
@@ -247,5 +247,37 @@ describe("DevHarness", () => {
       expect(transcriptDisplayStore.getState().hub.mobile?.revision).toBe(8);
     });
     expect(fake.calls.filter((call) => call.method === "evener/settings/transcriptDisplay/get")).toHaveLength(1);
+  });
+
+  test("uses the origin-scoped token for the real bootstrap client", () => {
+    vi.stubEnv("MODE", "development");
+    const urls: string[] = [];
+    class RecordingWebSocket {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        urls.push(url);
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(): void {}
+      close(): void {}
+    }
+    vi.stubGlobal("WebSocket", RecordingWebSocket);
+    window.localStorage.setItem("evener_hub_auth_token", "secret");
+    try {
+      bootstrapClient();
+      expect(urls.length).toBeGreaterThan(0);
+      for (const raw of urls) {
+        const url = new URL(raw);
+        expect(url.pathname).toBe("/rpc");
+        expect(url.searchParams.get("token")).toBe("secret");
+      }
+    } finally {
+      window.localStorage.removeItem("evener_hub_auth_token");
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });

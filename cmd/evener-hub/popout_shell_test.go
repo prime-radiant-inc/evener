@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/net/html"
+
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
 
@@ -53,20 +55,20 @@ func TestWeb_PopoutShell_ServesMinimalSameOriginDocument(t *testing.T) {
 	}
 }
 
-// The shell is served through the normal auth path — it is NOT in
-// hubedge.isAuthExempt — because a same-origin window.open carries the
-// SameSite=Lax session cookie: an authorized browser loads it, an anonymous
-// client is refused.
-func TestWeb_PopoutShell_RequiresAuth(t *testing.T) {
+// The popout shell is public and inert: an empty static document with no
+// scripts, styles, or data, so it carries no credential and exposes nothing.
+// Data routes stay behind the capability credential.
+func TestWeb_PopoutShell_PublicInertDocument(t *testing.T) {
 	const token = "test-token-popout"
 	s := NewWebServer(hubcore.WebConfig{AuthToken: token, Past: hubcore.NewPastIndex("")})
 
 	anon := httptest.NewRequest(http.MethodGet, "/popout.html", nil)
 	anonRec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(anonRec, anon)
-	if anonRec.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous /popout.html: code=%d, want 401", anonRec.Code)
+	if anonRec.Code != http.StatusOK {
+		t.Fatalf("anonymous /popout.html: code=%d body=%q", anonRec.Code, anonRec.Body.String())
 	}
+	assertInertPopoutDocument(t, anonRec.Body.String())
 
 	authed := httptest.NewRequest(http.MethodGet, "/popout.html", nil)
 	authed.Header.Set("Authorization", "Bearer "+token)
@@ -74,5 +76,78 @@ func TestWeb_PopoutShell_RequiresAuth(t *testing.T) {
 	s.Handler().ServeHTTP(authedRec, authed)
 	if authedRec.Code != http.StatusOK {
 		t.Fatalf("authed /popout.html: code=%d body=%q", authedRec.Code, authedRec.Body.String())
+	}
+	assertInertPopoutDocument(t, authedRec.Body.String())
+
+	protected := httptest.NewRequest(http.MethodGet, "/api/debug/subscriptions", nil)
+	protectedRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(protectedRec, protected)
+	if protectedRec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous protected route: code=%d, want 401", protectedRec.Code)
+	}
+}
+
+// assertInertPopoutDocument parses the served body and proves its structure
+// independently of the production constant: only the empty document skeleton
+// may exist, non-whitespace text is confined to the title, and attributes are
+// limited to lang on <html> and charset on <meta>.
+func assertInertPopoutDocument(t *testing.T, body string) {
+	t.Helper()
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("parse popout shell: %v", err)
+	}
+	var elements []string
+	var bodyNode *html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		switch n.Type {
+		case html.DocumentNode:
+		case html.DoctypeNode:
+			if n.Data != "html" {
+				t.Fatalf("unexpected doctype %q", n.Data)
+			}
+		case html.ElementNode:
+			elements = append(elements, n.Data)
+			if n.Data == "body" {
+				bodyNode = n
+			}
+			for _, attr := range n.Attr {
+				switch n.Data {
+				case "html":
+					if attr.Key != "lang" {
+						t.Fatalf("unexpected <html> attribute %q", attr.Key)
+					}
+				case "meta":
+					if attr.Key != "charset" {
+						t.Fatalf("unexpected <meta> attribute %q", attr.Key)
+					}
+				default:
+					t.Fatalf("unexpected attribute %q on <%s>", attr.Key, n.Data)
+				}
+			}
+		case html.TextNode:
+			if strings.TrimSpace(n.Data) == "" {
+				break
+			}
+			if n.Parent == nil || n.Parent.Type != html.ElementNode || n.Parent.Data != "title" {
+				t.Fatalf("unexpected text outside <title>: %q", n.Data)
+			}
+		default:
+			t.Fatalf("unexpected node type %v in popout shell", n.Type)
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	if got, want := strings.Join(elements, ","), "html,head,meta,title,body"; got != want {
+		t.Fatalf("popout shell elements = %q, want %q", got, want)
+	}
+	if bodyNode == nil {
+		t.Fatal("popout shell has no body")
+	}
+	if bodyNode.FirstChild != nil {
+		t.Fatal("popout shell body is not empty")
 	}
 }

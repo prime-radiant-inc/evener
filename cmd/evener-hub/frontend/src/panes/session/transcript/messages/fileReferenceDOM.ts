@@ -1,15 +1,12 @@
 import { isValidTranscriptRef } from "@evener/appwire-client";
 import {
-  docFileRawURL,
-  docImageURL,
   findFileReferences,
-  isImagePath,
   parseFileReference,
   resolveFileLink,
   type ServedRoots,
 } from "@evener/appwire-client/docContent";
 import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
-import { browserDocPort } from "../../../doc/browserDocPort";
+import { docDeepLinkURL } from "../../../doc/docDeepLink";
 import { type DocumentOpenRequest, openDocBeside } from "../../../doc/openDoc";
 import type { AnalysisCache } from "./analysisCache";
 
@@ -48,9 +45,15 @@ export function enhanceFileReferences(
 
   function activate(link: HTMLAnchorElement, request: DocumentOpenRequest) {
     const href = link.getAttribute("href");
-    link.href = isImagePath(request.reference.path)
-      ? docImageURL(browserDocPort.origin, request.session, request.reference.readTarget)
-      : docFileRawURL(browserDocPort.origin, request.session, request.reference.readTarget);
+    const target = link.getAttribute("target");
+    const rel = link.getAttribute("rel");
+    // The anchor's native destination is the clean SPA document URL. The
+    // recipient tab's own stored token authorizes the read; no credential is
+    // in the link. Modified clicks and the context menu use the browser's
+    // native new-tab behavior with the opener policy below.
+    link.href = docDeepLinkURL({ session: request.session, reference: request.reference });
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
     const onClick = (event: MouseEvent) => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -63,6 +66,10 @@ export function enhanceFileReferences(
       if (!owns(link)) return;
       if (href === null) link.removeAttribute("href");
       else link.setAttribute("href", href);
+      if (target === null) link.removeAttribute("target");
+      else link.setAttribute("target", target);
+      if (rel === null) link.removeAttribute("rel");
+      else link.setAttribute("rel", rel);
     });
   }
 

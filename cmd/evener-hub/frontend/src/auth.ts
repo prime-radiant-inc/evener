@@ -14,34 +14,27 @@
 // HTTP status code of a failed WebSocket handshake to JS. A rejected
 // upgrade surfaces to AppwireClient only as a generic error/close event
 // (protocol/client.ts's waitForOpen), indistinguishable from "hub
-// unreachable," a bad network, or any other failure. A dropped or
-// never-established /rpc connection can NOT, by itself, tell you "wrong or
-// missing auth cookie" - the only reliable way to read back a real 401 is a
-// plain fetch(), which DOES expose response.status.
+// unreachable," a bad network, or any other failure.
+import { AUTH_PROBE_PATH, authHeaders } from "./authToken";
+
 export type AuthCheckResult = "authenticated" | "unauthenticated" | "unknown";
 
-// checkAuthStatus fetches "/" - always registered (cmd/evener-hub/web.go),
-// and auth-guarded unless the guard is disabled entirely (an empty token,
-// a testing-only escape hatch AuthGuard's own comment documents; a live hub
-// never runs with one) - and reads back exactly what AuthGuard produces:
-// 401 means this browser has no valid cookie/bearer token. Any OTHER status
-// means the request got PAST the guard, so this browser IS authenticated,
-// regardless of what (if anything) went wrong afterward - including 503,
-// the separate "web app not built" fallback (webnext.go's serveSPAIndex,
-// checked independently by shell/chrome/webNotBuilt.ts): AuthGuard runs
-// before that fallback logic ever sees the request, so 401 and 503 can
-// never both describe the same response. A thrown fetch (network failure,
-// hub unreachable) isn't an auth signal either way - "unknown" leaves that
-// case to the generic closed-connection UI instead of a guess.
+// checkAuthStatus probes /api/debug/subscriptions, a capability-gated route:
+// the static SPA shell is public, so "/" would answer 200 even without a
+// token. 401 means this browser has no valid capability credential. Any
+// other status got past AuthGuard. A thrown fetch (network failure, hub
+// unreachable) is not an auth signal either way - "unknown" leaves that case
+// to the generic closed-connection UI.
 //
-// /api/health was the obvious-looking alternative and is deliberately NOT
-// used: hubedge.isAuthExempt() explicitly exempts it, so it returns 200
-// unconditionally regardless of auth state - fetching it can never observe
-// a 401 at all.
+// /api/health is deliberately NOT used: hubedge.isAuthExempt() exempts it,
+// so it returns 200 unconditionally regardless of auth state.
 export async function checkAuthStatus(fetchImpl: typeof fetch = fetch): Promise<AuthCheckResult> {
   let response: Response;
   try {
-    response = await fetchImpl("/", { credentials: "same-origin" });
+    response = await fetchImpl(AUTH_PROBE_PATH, {
+      credentials: "same-origin",
+      headers: authHeaders(),
+    });
   } catch {
     return "unknown";
   }

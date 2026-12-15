@@ -23,7 +23,8 @@
 // exact same step() below, not a new grouping.
 
 import type { ItemImage } from "@evener/appwire-client";
-import { useCallback, useEffect, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useState } from "react";
+import { useProtectedImage } from "../../../../authImage";
 import { Button, ImageThumbnail, MediaLightbox } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./imagegallery.module.css";
@@ -61,6 +62,27 @@ function altFor(index: number, total: number): string {
 // line at all.
 function captionFor(image: ItemImage): string | undefined {
   return image.name ?? image.path ?? image.source;
+}
+
+type AuthedThumbnailProps = {
+  image: ItemImage;
+  onImageError: () => void;
+} & Omit<ComponentProps<typeof ImageThumbnail>, "src" | "onImageError">;
+function AuthedThumbnail({ image, onImageError, ...props }: AuthedThumbnailProps) {
+  const src = useProtectedImage(image.src);
+  useEffect(() => {
+    if (src === null) onImageError();
+  }, [src, onImageError]);
+  if (src == null) return null;
+  return <ImageThumbnail {...props} src={src} onImageError={onImageError} />;
+}
+
+const PENDING_IMAGE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+type AuthedLightboxProps = { src: string } & Omit<ComponentProps<typeof MediaLightbox>, "src">;
+function AuthedLightbox({ src, ...props }: AuthedLightboxProps) {
+  const resolved = useProtectedImage(src);
+  return <MediaLightbox {...props} src={resolved ?? PENDING_IMAGE} />;
 }
 
 export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
@@ -131,10 +153,10 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
           // on its own; +i here is belt-and-suspenders against a literal
           // duplicate (two entries hashing the same, which would collide as
           // a bare-src key), not standing in for a missing real id.
-          <ImageThumbnail
+          <AuthedThumbnail
             // biome-ignore lint/suspicious/noArrayIndexKey: src is already content-stable, see above
             key={image.src + i}
-            src={image.src}
+            image={image}
             alt={altFor(i, total)}
             // No label: the thumbnail's alt text and caption name it.
             onOpen={() => setOpenIndex(i)}
@@ -162,7 +184,7 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
       })}
 
       {openIndex !== null && activeImage !== undefined && (
-        <MediaLightbox
+        <AuthedLightbox
           open
           onClose={() => setOpenIndex(null)}
           title={altFor(openIndex, total)}
@@ -182,7 +204,7 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
               </Button>
             </div>
           )}
-        </MediaLightbox>
+        </AuthedLightbox>
       )}
     </div>
   );

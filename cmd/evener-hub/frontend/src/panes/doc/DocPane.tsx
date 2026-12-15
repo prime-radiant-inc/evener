@@ -14,6 +14,8 @@ import {
 } from "@evener/appwire-client/docContent";
 import { Upload } from "lucide-react";
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
+import { useProtectedImage } from "../../authImage";
+import { withAuthToken } from "../../authToken";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { usePaneVisible } from "../../shell/paneVisibility";
@@ -169,14 +171,17 @@ function DocFileView({ content, path, downloadURL, remote }: DocFileViewProps) {
 function DocImageView({ src, path }: { src: string; path: string }) {
   const [zoomed, setZoomed] = useState(false);
   const name = filenameOf(path);
+  const image = useProtectedImage(src);
+  if (image === undefined) return null;
+  if (image === null) return <EmptyState title="Image not available" />;
   return (
     <>
       <ZoomableMedia label="Zoom image" onOpen={() => setZoomed(true)}>
-        <img data-testid="doc-image" className={CLASS.image} src={src} alt={name} />
+        <img data-testid="doc-image" className={CLASS.image} src={image} alt={name} />
       </ZoomableMedia>
       {zoomed && (
         <Dialog open onClose={() => setZoomed(false)} title={name} size="large">
-          <img data-testid="doc-lightbox-img" className={CLASS.lightboxImg} src={src} alt={name} />
+          <img data-testid="doc-lightbox-img" className={CLASS.lightboxImg} src={image} alt={name} />
         </Dialog>
       )}
     </>
@@ -198,14 +203,16 @@ function BoundDocument({
   // serves the whole file even when only a preview was read here.
   const local = hostIdOf(params.session) === LOCAL_HOST;
   const canShare = hasContent && (local || read.imageGeneration !== undefined);
-  const downloadURL = docDownloadURL(browserDocPort.origin, params.session, reference.readTarget, reference.path);
+  const downloadURL = withAuthToken(
+    docDownloadURL(browserDocPort.origin, params.session, reference.readTarget, reference.path),
+  );
   let body: ReactNode;
   if (params.kind === "image" && read.imageGeneration) {
     body = (
       <>
         <DocActions downloadURL={downloadURL} filename={filenameOf(reference.path)} remote={!local} />
         <DocImageView
-          key={JSON.stringify([params.session, reference])}
+          key={JSON.stringify([params.session, reference, read.imageGeneration])}
           path={reference.path}
           src={docImageReadURL(browserDocPort.origin, params.session, reference.readTarget, read.imageGeneration)}
         />

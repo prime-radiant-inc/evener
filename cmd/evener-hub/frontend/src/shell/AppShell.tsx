@@ -10,6 +10,7 @@ import { keybindingsRegistry } from "../keybindings/appRegistry";
 import { isEditableTarget } from "../keybindings/dispatcher";
 import { MotionProvider } from "../motion";
 import { initNotifications } from "../notifications";
+import { openDocDeepLink } from "../panes/doc/docDeepLink";
 import { requestComposerFocus } from "../panes/session/composer/composerFocus";
 import { conversationContextIncludes } from "../panes/session/transcript/openTranscript";
 import { isKnownSettingsSection, resolveSettingsSection } from "../panes/settings/sections";
@@ -198,12 +199,14 @@ function usePathname(interactiveNavigation: MutableRefObject<string | null>): re
       readRouteState();
     };
     window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", readRouteState);
     const unobserve = observeRouteHistory(() => bumpHistoryRevision());
     // A child mount effect may already have canonicalized the focused pane's
     // URL. Subscribe before catching up so that first navigation is not lost.
     readRouteState();
     return () => {
       window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", readRouteState);
       unobserve();
     };
   }, [interactiveNavigation]);
@@ -813,6 +816,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     (route?.type === "session" && pendingSessionRef.current !== null) ||
     (attentionToken !== null && restoredAttentionTokenRef.current !== attentionToken);
   const routeDeferred = isRouteDeferred();
+  const sharedDocumentHash = window.location.hash;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: workspacePanesVersion is a deliberate trigger-only dep for route-owned primary replacement ordering
   useEffect(() => {
@@ -966,6 +970,13 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   useEffect(() => {
     if (routeDeferred !== isRouteDeferred()) publishRoutePlacement();
   });
+
+  // Open a shared document URL after route placement and focus settle, so the
+  // routed conversation cannot replace the document it just opened.
+  useEffect(() => {
+    if (routeDeferred) return;
+    openDocDeepLink(sharedDocumentHash);
+  }, [routeDeferred, sharedDocumentHash]);
 
   const [mobileOverlayHost, setMobileOverlayHost] = useState<HTMLDivElement | null>(null);
 

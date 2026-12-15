@@ -39,8 +39,14 @@ export { expect };
 
 export async function authenticate(page: Page): Promise<ServerInfo> {
   const info = readServerInfo();
+  const expectedToken = decodeURIComponent(new URL(info.auth_url).pathname.split("/").pop() ?? "");
   await page.goto(info.auth_url);
   await page.waitForURL((url) => !url.pathname.startsWith("/auth/"));
+  await page.waitForFunction(
+    (token) =>
+      window.localStorage.getItem("evener_hub_auth_token") === token && !window.location.hash.includes("evener_auth"),
+    expectedToken,
+  );
   // The shell route mounts behind a dynamic import after the document load
   // event. Wait for its root before returning so a test that immediately
   // navigates away cannot abort the in-flight shell import.

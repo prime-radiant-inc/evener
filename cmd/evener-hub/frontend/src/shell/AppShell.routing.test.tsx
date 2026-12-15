@@ -4,12 +4,13 @@ import { keyID } from "@evener/appwire-client/state/navigation";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { flushSync } from "react-dom";
 
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
+import { docDeepLinkURL } from "../panes/doc/docDeepLink";
 import { openDocBeside } from "../panes/doc/openDoc";
 import { askDockStore } from "../panes/session/composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "../panes/session/composer/askDock/askDockTestUtils";
@@ -56,6 +57,7 @@ import {
   documentPaneState,
   getDockviewApi,
   type OpenPaneRecord,
+  presentedPanes,
   recordConversationOpenParent,
   recordDocumentPaneState,
   resetWorkspaceStoreForTests,
@@ -2996,4 +2998,160 @@ test("opening /schedules retains the open conversation pane lifetime and staged 
   await waitFor(() => expect(workspaceStore.getState().mainPane()).toBe(convPane));
   expect(lifetime.alive).toBe(true);
   expect(lifetime.composer?.getSnapshot().text).toBe("draft with staged attachment");
+});
+
+test("a shared image deep link opens the doc pane with the recipient's token", async () => {
+  const ref = "local:session-a";
+  installLocationForRoute(ref);
+  const url = docDeepLinkURL({
+    session: ref,
+    reference: {
+      path: "out/pic.png",
+      cwd: "/work/a",
+      readTarget: "/work/a/out/pic.png",
+      provenance: "relative",
+    },
+  });
+  window.history.pushState({}, "", url);
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  const requests: Array<{ url: URL; auth: string | null }> = [];
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal("Image", function imageRequest() {
+    const image = document.createElement("img");
+    images.push(image);
+    return image;
+  });
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:fixture";
+      static revokeObjectURL = () => {};
+    },
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, options?: RequestInit) => {
+      requests.push({
+        url: new URL(input, window.location.href),
+        auth: new Headers(options?.headers).get("Authorization"),
+      });
+      return new Response("image", { status: 200 });
+    }),
+  );
+  try {
+    const client = new FakeClient("ready");
+    render(<AppShell client={client} />);
+    await waitFor(() => expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(true));
+    await waitFor(() => expect(images.length).toBeGreaterThan(0));
+    await act(async () => fireEvent.load(images[0] as HTMLImageElement));
+    await waitFor(() => expect(screen.getByTestId("doc-image").getAttribute("src")).toBe("blob:fixture"));
+    const imageRequest = requests.find((request) => request.url.pathname === "/doc/image");
+    expect(imageRequest?.url.searchParams.get("path")).toBe("/work/a/out/pic.png");
+    expect(imageRequest?.auth).toBe("Bearer secret");
+    expect(window.location.href).not.toContain("token=");
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+  }
+});
+
+test("a fresh shared document waits for delayed session placement and stays visible", async () => {
+  const ref = "local:session-a";
+  const held = heldRouteLocation(ref);
+  const url = docDeepLinkURL({
+    session: ref,
+    reference: {
+      path: "docs/spec.md",
+      cwd: "/work/a",
+      readTarget: "/work/a/docs/spec.md",
+      provenance: "relative",
+    },
+  });
+  window.history.pushState({}, "", url);
+  render(<AppShell client={held.client} />);
+  await waitFor(() => {
+    const locationReads = held.client.calls.filter(
+      (call) =>
+        call.method === "evener/navigation/read" && (call.params as NavigationReadParams).resource === "location",
+    );
+    expect(locationReads).toHaveLength(1);
+  });
+  expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(false);
+  act(() => held.release());
+  await waitFor(() =>
+    expect(presentedPanes(workspaceStore.getState().panes).some((pane) => pane.type === "doc")).toBe(true),
+  );
+  expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref });
+});
+
+test("same-session document fragment changes open once after placement", async () => {
+  const ref = "local:session-a";
+  installLocationForRoute(ref);
+  const linkFor = (path: string) =>
+    docDeepLinkURL({
+      session: ref,
+      reference: { path, cwd: "/work/a", readTarget: `/work/a/${path}`, provenance: "relative" },
+    });
+  window.history.pushState({}, "", linkFor("docs/a.md"));
+  render(<AppShell client={new FakeClient("ready")} />);
+  const first = () =>
+    workspaceStore
+      .getState()
+      .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: string }).path === "docs/a.md");
+  const second = () =>
+    workspaceStore
+      .getState()
+      .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: string }).path === "docs/b.md");
+  await waitFor(() => expect(first()).toBeDefined());
+  act(() => navigate(linkFor("docs/b.md")));
+  await waitFor(() => expect(second()).toBeDefined());
+  const docB = second();
+  expect(docB && documentPaneState(docB)?.reopen).toBe(0);
+  act(() => {
+    window.history.pushState({}, "", linkFor("docs/a.md"));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await waitFor(() => {
+    const docA = first();
+    expect(docA && documentPaneState(docA)?.reopen).toBe(1);
+  });
+  expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(2);
+});
+
+test("a shared file deep link fetches with the recipient's token", async () => {
+  const ref = "local:session-a";
+  installLocationForRoute(ref);
+  const url = docDeepLinkURL({
+    session: ref,
+    reference: {
+      path: "docs/report.md",
+      cwd: "/work/a",
+      readTarget: "/work/a/docs/report.md",
+      provenance: "relative",
+    },
+  });
+  window.history.pushState({}, "", url);
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  const requests: Array<{ url: URL; auth: string | null }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, options?: RequestInit) => {
+      requests.push({
+        url: new URL(input, window.location.href),
+        auth: new Headers(options?.headers).get("Authorization"),
+      });
+      return new Response("shared report body", { status: 200 });
+    }),
+  );
+  try {
+    render(<AppShell client={new FakeClient("ready")} />);
+    await waitFor(() => expect(workspaceStore.getState().panes.some((pane) => pane.type === "doc")).toBe(true));
+    await waitFor(() =>
+      expect(requests.some((request) => request.url.pathname === "/doc/file" && request.auth === "Bearer secret")).toBe(
+        true,
+      ),
+    );
+    expect(window.location.href).not.toContain("token=");
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+  }
 });

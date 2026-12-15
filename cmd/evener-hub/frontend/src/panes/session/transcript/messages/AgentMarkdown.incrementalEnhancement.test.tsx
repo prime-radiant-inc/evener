@@ -58,8 +58,8 @@ function view(source: string, live: boolean) {
 // filenames found in prose).
 function decorationCounts(container: HTMLElement) {
   const docLinks = [...container.querySelectorAll("a[href]")].filter((link) => {
-    const href = link.getAttribute("href") ?? "";
-    return new URL(href, "https://hub.example").pathname.startsWith("/doc/");
+    const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
+    return url.pathname.startsWith("/s/") && url.hash.startsWith("#doc:");
   });
   return { entityHosts: container.querySelectorAll("[data-entity-host]").length, docLinks: docLinks.length };
 }

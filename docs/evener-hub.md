@@ -13,10 +13,16 @@ operation, and smoke checks. For non-local hosts, see
 
 ## Trust boundary
 
-The hub requires a capability token on every route except the `/auth/<token>`
-bootstrap, `/api/health`, `/api/device-pairing`, and the PWA icons. Device pairing
-uses an invitation and requires approval before releasing credentials; it does
-not require the hub token or cookie. See [device pairing](device-pairing.md).
+The hub serves the static SPA shell and its assets without credentials; they
+carry no user data. This covers SPA page routes (`/`, `/new`, `/schedules`,
+`/settings`, `/credentials`, and `/s/<ref>`), `/popout.html`, `/assets/*`, and
+`/webassets/*`. Authenticated data requires the capability token: session,
+document, and image reads, protected `/api/*` endpoints, and the dynamic PWA
+manifest (which embeds the token in its start URL). `/auth/<token>` is the
+bootstrap, `/api/health` is a liveness check, and the PWA icons are public so the
+OS can install the app without credentials. Device pairing uses an invitation and
+requires approval before releasing credentials; it does not require the hub
+token or cookie. See [device pairing](device-pairing.md).
 At startup it loads
 `<hub_state_root>/auth-token`; the default `hub_state_root` is
 `${XDG_STATE_HOME:-$HOME/.local/state}/evener`, and `hub.toml` may override it.
@@ -32,10 +38,16 @@ output directly on an interactive terminal, the hub prints an authorization URL:
 Routine logs contain only a safe browser address. To request the credential-bearing
 URL explicitly, use `evener hub login-url` with the running hub's config and environment.
 
-A browser authorizes by visiting that URL once; the hub sets a long-lived
-`SameSite=Lax` cookie and slides its expiry forward on each visit. Scripted
-clients pass the token as `Authorization: Bearer`. Treat the token as a
-credential: anyone holding it has full hub access.
+A browser authorizes by visiting that URL once. The hub redirects with the
+token in the URL fragment, and the SPA keeps it in origin-scoped storage
+(scheme, host, and port), sending it as `Authorization: Bearer`. Every
+sign-in also sets a derived `SameSite=Lax` session cookie as a human-presence
+signal; it does not authenticate a request. Because cookies are host-scoped,
+same-host ports can receive that signal, but it grants no access on its own.
+Non-browser clients authenticate with the bearer token. Treat the token as a
+credential: anyone holding it has full hub access. Reverse proxies must
+redact the capability from both ordinary HTTP (`Authorization` header) and
+WebSocket/subresource (`token` query parameter) access logs.
 
 Daemons spawned by the hub authenticate to it with a separate per-hub bearer
 token recorded in their rendezvous file, and are forced to loopback. Direct
@@ -110,11 +122,9 @@ itself is compromised, isolate and recover it before issuing a replacement.
    privately with `evener hub login-url` using that service's config and environment.
    Supervisor output does not contain the private sign-in link.
 5. **Verify revocation before distributing the replacement.** Existing clients
-   must disconnect. In a browser still holding only the old cookie, open the
-   plain `/api/debug/subscriptions` URL and require HTTP 401. Do not visit the
-   new authorization URL first. Check old and new bearer access with this
-   Python 3 probe; its arguments are paths, never credentials. Set `hub_origin`
-   to the direct, trusted hub origin, with no path or embedded credential:
+   must disconnect. Check old and new bearer access with this Python 3 probe;
+   its arguments are paths, never credentials. Set `hub_origin` to the direct,
+   trusted hub origin, with no path or embedded credential:
 
    ```bash
    python3 - "$hub_origin" "$revoked_dir/auth-token" "$hub_state_root/auth-token" <<'PY'
@@ -820,7 +830,7 @@ correlate an `open` record, its frames, and the final `close` record.
 
 ## Check the running hub
 
-Visit the private authorization URL once in your browser. It sets the cookie; afterward, open the plain hub origin without the token path.
+Visit the private authorization URL once in your browser. It hands the token to the SPA; afterward, open the plain hub origin without the token path.
 
 This unauthenticated health check requires only `curl`:
 

@@ -198,8 +198,25 @@ func TestLoginURLCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.Body.Close()
-	if api.StatusCode != http.StatusOK {
-		t.Fatalf("cookie did not authenticate subsequent API access: status %d", api.StatusCode)
+	if api.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("derived cookie alone must not authenticate API access: status %d", api.StatusCode)
+	}
+	loginToken := strings.TrimPrefix(login.Path, "/auth/")
+	if loginToken == "" || loginToken == login.Path {
+		t.Fatal("login URL did not carry the token path")
+	}
+	authorizedRequest, err := http.NewRequest(http.MethodGet, report.Running.LocalURL+"/api/debug/subscriptions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorizedRequest.Header.Set("Authorization", "Bearer "+loginToken)
+	authorized, err := client.Do(authorizedRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorized.Body.Close()
+	if authorized.StatusCode != http.StatusOK {
+		t.Fatalf("cookie plus bearer did not authenticate API access: status %d", authorized.StatusCode)
 	}
 	withoutCookie, err := http.Get(report.Running.LocalURL + "/api/debug/subscriptions")
 	if err != nil {

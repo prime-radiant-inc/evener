@@ -12,6 +12,7 @@ import {
   readDocFile,
 } from "@evener/appwire-client/docContent";
 import { useLayoutEffect, useRef, useState } from "react";
+import { loadProtectedImage } from "../../authImage";
 import { connectionStore, onConnectionNotification, readyConnectionTransition } from "../../stores/connection";
 import { browserDocPort } from "./browserDocPort";
 
@@ -90,12 +91,17 @@ export function useDocumentRead(
         return new Promise((resolve) => {
           const image = new Image();
           let settled = false;
+          let objectUrl: string | undefined;
           const finish = (loaded: boolean, abandoned = false) => {
             if (settled) return;
             settled = true;
             image.onload = null;
             image.onerror = null;
             abandonImage.current = undefined;
+            if (objectUrl !== undefined) {
+              URL.revokeObjectURL(objectUrl);
+              objectUrl = undefined;
+            }
             if (abandoned) {
               resolve("transient");
               return;
@@ -146,11 +152,22 @@ export function useDocumentRead(
           };
           image.onload = () => finish(true);
           image.onerror = () => finish(false);
-          image.src = docImageReadURL(
+          const source = docImageReadURL(
             captured.port.origin,
             captured.session,
             captured.reference.readTarget,
             attempt.generation,
+          );
+          loadProtectedImage(source).then(
+            (resolved) => {
+              if (settled) {
+                if (resolved !== source) URL.revokeObjectURL(resolved);
+                return;
+              }
+              if (resolved !== source) objectUrl = resolved;
+              image.src = resolved;
+            },
+            () => finish(false),
           );
         });
       }

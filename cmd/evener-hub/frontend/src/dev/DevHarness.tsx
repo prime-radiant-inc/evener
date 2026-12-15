@@ -9,8 +9,8 @@
 // DevHarness.module.css and kata j3t1.
 
 import type { AppwireClientLike, Thread } from "@evener/appwire-client";
-import { AppwireClient, rpcURLFromLocation } from "@evener/appwire-client";
 import { useEffect, useState } from "react";
+import { createBrowserClient } from "../shell/useBrowserConnection";
 import { connectionStore, useConnectionStore } from "../stores/connection";
 import { useThreadsStore } from "../stores/threads";
 import { initTranscriptDisplay } from "../stores/transcriptDisplay";
@@ -31,7 +31,7 @@ export function bootstrapClient(injectedClient?: AppwireClientLike): void {
   if (connectionStore.getState().client) return;
   if (import.meta.env.MODE === "test" && injectedClient === undefined) return;
   initTranscriptDisplay();
-  const client = injectedClient ?? new AppwireClient({ url: rpcURLFromLocation(window.location) });
+  const client = injectedClient ?? createBrowserClient();
   connectionStore.getState().connect(client);
   void client.connect().catch(() => {
     // The client's state-change listener already publishes the failed
