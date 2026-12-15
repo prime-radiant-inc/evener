@@ -154,10 +154,14 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 	// message) without synthesizing or filling optional fields the schema
 	// already permits to be omitted. Commit only if validation passes.
 	var fillChanges []repair.Change
+	var aliasChanges []repair.Change
 	promotedOutputString := false
 	if envelope, ok := communicateEnvelopeFor(t, resultToolName); ok {
 		filled := make(map[string]any, len(args))
 		maps.Copy(filled, args)
+		// Resolve argument aliases before the envelope fill so a supplied alias
+		// (e.g. contents) wins over the output.message fallback.
+		aliasChanges = repair.NormalizeAliases(t.Definition.Name, t.Definition.Parameters, filled)
 		var err error
 		fillChanges, promotedOutputString, err = repairDefaultCommunicateEnvelope(envelope, filled)
 		if err != nil {
@@ -248,6 +252,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		}
 		args = healed
 		committedChanges := append([]repair.Change(nil), pendingJSONChanges...)
+		committedChanges = append(committedChanges, aliasChanges...)
 		// The healed form carries the fill (it was validated above), so the
 		// fill's changes belong in the record alongside the healing changes.
 		committedChanges = append(committedChanges, fillChanges...)
@@ -259,6 +264,7 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		}
 	} else {
 		committedChanges := append([]repair.Change(nil), pendingJSONChanges...)
+		committedChanges = append(committedChanges, aliasChanges...)
 		committedChanges = append(committedChanges, fillChanges...)
 		committedChanges = append(committedChanges, retainedReadChanges...)
 		if err := commitPreparedRepairs(&res, args, committedChanges); err != nil {

@@ -776,6 +776,27 @@ func TestPrepareToolCall_RejectsLegacyCommunicateMessageBeforeRepairIssue831(t *
 	}
 }
 
+func TestPrepareToolCall_ResolvesContentAliasBeforeOutputMessageFallback(t *testing.T) {
+	t.Parallel()
+	_, rt := registerCommunicateForIssue627(t)
+	raw := json.RawMessage(`{"next":"send_and_end_turn","contents":"actual reply","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
+	res := prepareToolCall(llm.ToolCallData{ID: "contents-alias", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr != "" {
+		t.Fatalf("PrevalErr = %q", res.PrevalErr)
+	}
+	if !strings.Contains(string(res.Call.Arguments), `"content":"actual reply"`) || strings.Contains(string(res.Call.Arguments), `"contents"`) {
+		t.Fatalf("contents alias not resolved before output.message fallback: %s", res.Call.Arguments)
+	}
+	if !strings.Contains(string(res.Call.Arguments), `"output":{"artifacts":[],"data":{},"message":"structured summary"`) {
+		t.Fatalf("output envelope changed: %s", res.Call.Arguments)
+	}
+	raw = json.RawMessage(`{"next":"send_and_end_turn","content":"explicit","contents":"other","output":{"message":"summary","data":{},"artifacts":[]}}`)
+	res = prepareToolCall(llm.ToolCallData{ID: "content-wins", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr != "" || !strings.Contains(string(res.Call.Arguments), `"content":"explicit"`) || strings.Contains(string(res.Call.Arguments), `"contents"`) {
+		t.Fatalf("explicit content not authoritative: PrevalErr=%q args=%s", res.PrevalErr, res.Call.Arguments)
+	}
+}
+
 func boundedStringForIssue831(values []string) string {
 	if len(values) == 0 {
 		return ""
