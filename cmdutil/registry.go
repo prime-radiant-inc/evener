@@ -15,6 +15,10 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+// NoConfigLocationDiagnostic is the actionable message surfaces show when no
+// providers.toml location resolves: it names the environment that selects one.
+const NoConfigLocationDiagnostic = "no user config location resolves; set HOME or XDG_CONFIG_HOME, or set EVENER_PROVIDERS_CONFIG to a providers.toml path"
+
 // ProvidersConfigPath is the user layer's location under the tri-state
 // rule (spec §10): unset → <config-root>/providers.toml; present and empty
 // → no user layer at all; set → that path.

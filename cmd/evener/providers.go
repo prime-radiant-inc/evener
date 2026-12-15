@@ -19,9 +19,6 @@ import (
 // listing or one probe request per instance and protocol.
 const providerNetworkTimeout = 10 * time.Second
 
-// noUserConfigLocation names the environment that selects a providers.toml location.
-const noUserConfigLocation = "no user config location resolves; set HOME or XDG_CONFIG_HOME, or set EVENER_PROVIDERS_CONFIG to a providers.toml path"
-
 // The refusals of `evener providers add` that come before anything is written.
 var (
 	errInvalidInstanceName = errors.New("invalid instance name")
@@ -406,7 +403,7 @@ func writeProbedProtocol(name, current string, protocols []string, results map[s
 	}
 	path, noUserLayer := cmdutil.ProvidersConfigPath()
 	if noUserLayer {
-		return fmt.Errorf("cannot record protocol = %s: %s", worked[0], noUserConfigLocation)
+		return fmt.Errorf("cannot record protocol = %s: %s", worked[0], cmdutil.NoConfigLocationDiagnostic)
 	}
 	l, _, err := registry.ReadConfigFile(path)
 	if err != nil {
@@ -483,7 +480,7 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) error {
 	}
 	path, noUserLayer := cmdutil.ProvidersConfigPath()
 	if noUserLayer {
-		return fmt.Errorf("cannot add an instance: %s", noUserConfigLocation)
+		return fmt.Errorf("cannot add an instance: %s", cmdutil.NoConfigLocationDiagnostic)
 	}
 	l, _, err := registry.ReadConfigFile(path)
 	if err != nil {

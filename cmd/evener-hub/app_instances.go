@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/auth/githubcopilot"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -403,6 +404,9 @@ func (c *hubInstancesController) listLocked(key []byte, keyErr error) appwire.In
 		userLayer = r.UserLayerNote()
 	}
 	diagnostics := c.reg.Diagnostics()
+	if c.providersConfigPath == "" {
+		diagnostics = append(diagnostics, cmdutil.NoConfigLocationDiagnostic)
+	}
 	// The pane has to be able to say why every fingerprint is missing: a state
 	// root whose key cannot be read or written is what omits them, and the
 	// writes that would otherwise assert one are refused (verifyEndpointFingerprint).
@@ -416,7 +420,7 @@ func (c *hubInstancesController) listLocked(key []byte, keyErr error) appwire.In
 		UserLayer:          userLayer,
 		// The wire bit is the refusal the mutators would give, asked once, so
 		// the pane cannot offer an edit this controller would reject.
-		WritesRefused: c.refuseWhenBroken() != nil,
+		WritesRefused: c.refuseWhenBroken() != nil || c.providersConfigPath == "",
 	}
 }
 

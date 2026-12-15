@@ -312,13 +312,20 @@ func TestCopilotRecordWatcherObservesExternalLoginWithoutUserLayer(t *testing.T)
 		ProvidersConfigPath: "", NoUserLayer: true,
 	})
 	defer hub.Close()
-	// The record watcher is the one surface this mode keeps: even though the
-	// controller is constructed, the instance CRUD/list handlers stay
-	// unregistered exactly as they were when the controller did not exist.
+	// The read-only listing stays available so the pane can show the built-ins
+	// and why writes are off; the mutations stay unregistered.
 	client := dialHubRPCInitialized(t, hub)
-	for _, method := range []string{appwire.MethodEvenerInstanceList, appwire.MethodEvenerInstanceCreate} {
-		err := client.Request(context.Background(), method, appwire.EmptyParams{}, nil)
+	var list appwire.InstanceListResponse
+	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &list); err != nil {
+		t.Fatalf("read-only instance list: %v", err)
+	}
+	if !list.WritesRefused {
+		t.Fatal("writes must be refused without a user layer")
+	}
+	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceCreate, appwire.EmptyParams{}, nil); err != nil {
 		requireWireError(t, err, appwire.CodeMethodNotFound)
+	} else {
+		t.Fatal("instance create must stay unregistered without a user layer")
 	}
 	// Startup observations belong to the process, not to this client.
 	web.notices.OnCommitted(func(noticeCommitted) {})
@@ -335,9 +342,12 @@ func TestCopilotRecordWatcherObservesExternalLoginWithoutUserLayer(t *testing.T)
 	if !reg.Get().HasInstance("github-copilot") {
 		t.Fatal("the external login did not add the Copilot instance")
 	}
-	// Still absent after the reload: observing the record must not expose the
-	// handlers this mode never registered.
-	err := client.Request(context.Background(), appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, nil)
+	// Still read-only after the reload: observing the record must not expose the
+	// mutations this mode never registered.
+	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, nil); err != nil {
+		t.Fatalf("read-only instance list after the reload: %v", err)
+	}
+	err := client.Request(context.Background(), appwire.MethodEvenerInstanceCreate, appwire.EmptyParams{}, nil)
 	requireWireError(t, err, appwire.CodeMethodNotFound)
 
 	cli.logout(t, stateDir, "github-copilot")
@@ -350,7 +360,7 @@ func TestCopilotRecordWatcherObservesExternalLoginWithoutUserLayer(t *testing.T)
 	}
 }
 
-func TestHubWithoutConfigRootLeavesInstanceHandlersUnregistered(t *testing.T) {
+func TestHubWithoutConfigRootListsBuiltinsAndRefusesWrites(t *testing.T) {
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
 		t.Setenv(name, "")
 		os.Unsetenv(name)
@@ -364,11 +374,33 @@ func TestHubWithoutConfigRootLeavesInstanceHandlersUnregistered(t *testing.T) {
 		ProvidersConfigPath: path, NoUserLayer: noUserLayer,
 	})
 	defer hub.Close()
-	if _, ok := reg.Get().Provider("openai"); !ok {
-		t.Fatal("built-in providers must remain available without a user config root")
-	}
 	client := dialHubRPCInitialized(t, hub)
-	for _, method := range []string{appwire.MethodEvenerInstanceList, appwire.MethodEvenerInstanceCreate} {
+	var list appwire.InstanceListResponse
+	if err := client.Request(context.Background(), appwire.MethodEvenerInstanceList, appwire.EmptyParams{}, &list); err != nil {
+		t.Fatalf("read-only instance list must stay available: %v", err)
+	}
+	found := false
+	for _, p := range list.AvailableProviders {
+		found = found || p.ID == "openai"
+	}
+	if !found {
+		t.Fatal("built-in providers must remain listed without a user config root")
+	}
+	if len(list.Diagnostics) == 0 {
+		t.Fatal("the listing must carry an actionable config-location diagnostic")
+	}
+	if !list.WritesRefused {
+		t.Fatal("writes must be refused without a config location")
+	}
+	for _, method := range []string{
+		appwire.MethodEvenerInstanceCreate,
+		appwire.MethodEvenerInstanceEdit,
+		appwire.MethodEvenerInstanceRemove,
+		appwire.MethodEvenerInstanceSetDefault,
+		appwire.MethodEvenerInstanceSetModelDisabled,
+		appwire.MethodEvenerInstanceRefreshModels,
+		appwire.MethodEvenerInstanceModelEdit,
+	} {
 		err := client.Request(context.Background(), method, appwire.EmptyParams{}, nil)
 		requireWireError(t, err, appwire.CodeMethodNotFound)
 	}
