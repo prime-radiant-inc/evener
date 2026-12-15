@@ -82,9 +82,8 @@ func TestRestrictedBwrapOmitsMainCheckoutSubmodulePointer(t *testing.T) {
 	}
 }
 
-// TestBwrapSkipsMissingSubmodulePointer is a review regression: a session's
-// resolved policy is static, so a submodule removed after resolution must not be
-// pinned as an empty .git file on the next sandboxed command. Missing
+// A session's resolved policy is static, so a submodule removed after resolution
+// must not be pinned as an empty .git file on the next sandboxed command. Missing
 // config/hook surfaces keep their existing pinning behavior.
 func TestBwrapSkipsMissingSubmodulePointer(t *testing.T) {
 	requireGit(t)

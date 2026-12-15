@@ -335,34 +335,64 @@ func TestClassifyMainCheckoutProtectsContentNamedSubmodule(t *testing.T) {
 
 // An initialized submodule can keep core.worktree in config.worktree when
 // extensions.worktreeConfig is enabled. Pointer discovery must honor that
-// Git-supported location.
+// Git-supported location and Git's precedence when config also sets it.
 func TestClassifySubmoduleWorktreeConfigPointer(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
-	base := clean(t.TempDir())
-	upstream := filepath.Join(base, "upstream")
-	super := filepath.Join(base, "super")
-	gittest.Run(t, base, "init", "-q", "upstream")
-	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, base, "init", "-q", "super")
-	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
-	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
-	moduleDir := filepath.Join(super, ".git", "modules", "sub")
-	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "extensions.worktreeConfig", "true")
-	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "--unset", "core.worktree")
-	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config.worktree"), "core.worktree", "../../../sub")
-	subWT := clean(filepath.Join(super, "sub"))
-	// The fixture is only meaningful if Git itself resolves the worktree from
-	// config.worktree.
-	gittest.Run(t, subWT, "status", "--short")
-	super = clean(super)
+	for _, tc := range []struct {
+		name    string
+		primary string
+	}{
+		{name: "config.worktree only"},
+		{name: "config.worktree overrides config", primary: "../../../decoy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := clean(t.TempDir())
+			upstream := filepath.Join(base, "upstream")
+			super := filepath.Join(base, "super")
+			gittest.Run(t, base, "init", "-q", "upstream")
+			gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, base, "init", "-q", "super")
+			gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+			moduleDir := filepath.Join(super, ".git", "modules", "sub")
+			gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "extensions.worktreeConfig", "true")
+			if tc.primary == "" {
+				gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "--unset", "core.worktree")
+			} else {
+				gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "core.worktree", tc.primary)
+			}
+			gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config.worktree"), "core.worktree", "../../../sub")
+			subWT := clean(filepath.Join(super, "sub"))
+			// Git's own selection is the oracle: config.worktree must win.
+			if root := gittest.Run(t, subWT, "rev-parse", "--show-toplevel"); root != subWT {
+				t.Fatalf("git worktree = %q, want %q", root, subWT)
+			}
+			var decoyPointer string
+			if tc.primary != "" {
+				decoy := clean(filepath.Join(moduleDir, tc.primary))
+				if err := os.MkdirAll(decoy, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				decoyPointer = filepath.Join(decoy, ".git")
+				if err := os.WriteFile(decoyPointer, []byte("gitdir: "+moduleDir+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			super = clean(super)
 
-	got, err := ClassifyWorkspace(super, nil)
-	if err != nil {
-		t.Fatalf("ClassifyWorkspace: %v", err)
+			got, err := ClassifyWorkspace(super, nil)
+			if err != nil {
+				t.Fatalf("ClassifyWorkspace: %v", err)
+			}
+			mustContain(t, got.ProtectedPaths, filepath.Join(subWT, ".git"), "ProtectedPaths (config.worktree submodule pointer)")
+			if decoyPointer != "" && slices.Contains(got.ProtectedPaths, decoyPointer) {
+				t.Errorf("lower-priority config core.worktree won: %q", decoyPointer)
+			}
+			assertNoWritableProtected(t, got)
+		})
 	}
-	mustContain(t, got.ProtectedPaths, filepath.Join(super, "sub", ".git"), "ProtectedPaths (config.worktree submodule pointer)")
-	assertNoWritableProtected(t, got)
 }
 
 // TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef is a PR #8899 review

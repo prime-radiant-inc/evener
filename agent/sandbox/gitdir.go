@@ -653,9 +653,10 @@ func configSectionName(header string) string {
 	return h
 }
 
-// parseWorktreeConfigEnabled reports whether Git reads config.worktree.
-func parseWorktreeConfigEnabled(text string) bool {
-	inExtensions := false
+// configValueInSection returns the value of key in the named git config
+// section, or "" when the section or key is absent.
+func configValueInSection(text, section, key string) string {
+	inSection := false
 	for raw := range strings.SplitSeq(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -663,17 +664,23 @@ func parseWorktreeConfigEnabled(text string) bool {
 		}
 		if strings.HasPrefix(line, "[") {
 			end := strings.Index(line, "]")
-			inExtensions = end >= 0 && strings.EqualFold(configSectionName(line[:end+1]), "extensions")
+			inSection = end >= 0 && strings.EqualFold(configSectionName(line[:end+1]), section)
 			continue
 		}
-		if !inExtensions {
+		if !inSection {
 			continue
 		}
-		if v := configValueForKey(line, "worktreeConfig"); v != "" {
-			return parseGitConfigBool(v)
+		if v := configValueForKey(line, key); v != "" {
+			return v
 		}
 	}
-	return false
+	return ""
+}
+
+// parseWorktreeConfigEnabled reports whether Git reads config.worktree.
+func parseWorktreeConfigEnabled(text string) bool {
+	v := configValueInSection(text, "extensions", "worktreeConfig")
+	return v != "" && parseGitConfigBool(v)
 }
 
 func parseGitConfigBool(v string) bool {
@@ -693,25 +700,7 @@ func parseGitConfigBool(v string) bool {
 // parseCoreWorktree extracts core.worktree from a protected submodule config.
 // Empty means unset, in which case git uses its default worktree.
 func parseCoreWorktree(text string) string {
-	inCore := false
-	for raw := range strings.SplitSeq(text, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") {
-			end := strings.Index(line, "]")
-			inCore = end >= 0 && strings.EqualFold(configSectionName(line[:end+1]), "core")
-			continue
-		}
-		if !inCore {
-			continue
-		}
-		if v := configValueForKey(line, "worktree"); v != "" {
-			return v
-		}
-	}
-	return ""
+	return configValueInSection(text, "core", "worktree")
 }
 
 // includePathValue returns the path value of a "path = <value>" config line
