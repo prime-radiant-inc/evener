@@ -97,9 +97,17 @@ const NO_CATALOG: MarketplaceCatalogEntry = { status: "loaded", plugins: [] };
 
 /** The fold's summary names what remains to install: uncounted until the
  * catalog loads, the count with the group's name when installed rows sit
- * above it, the plain count otherwise. */
-function foldSummaryText(name: string, installedAbove: number, folded: number, loaded: boolean): string {
+ * above it, the plain count otherwise. A query that hides every remaining
+ * catalog plugin is a no-matches state, not an empty catalog. */
+function foldSummaryText(
+  name: string,
+  installedAbove: number,
+  folded: number,
+  loaded: boolean,
+  hiddenByFilter: boolean,
+): string {
   if (!loaded) return "Catalog";
+  if (hiddenByFilter) return "No matches";
   // A catalog that landed empty answers zero: the count stands on its own
   // instead of reading "0 more from <name>" under the rows above it.
   if (folded === 0) return `Catalog (0)`;
@@ -168,13 +176,22 @@ function PluginGroup({
     : installed;
   const shownFolded =
     narrow && cache?.status === "loaded" ? folded.filter((p) => pluginMatchesQuery(p, query)) : folded;
+  // Filter-induced emptiness: the catalog still has installable plugins, but
+  // the active query matches none of them.
+  const hiddenByFilter = narrow && cache?.status === "loaded" && folded.length > 0 && shownFolded.length === 0;
   // A closed fold hides only under a narrowing query with nothing left to
   // show; at rest it keeps its place - a catalog that landed empty says so
   // under its fold ("Catalog (0)") instead of vanishing after the user has
   // looked inside, and a fold the user opened keeps its place under a
   // query too (the query's own visual forced-open does not).
   const showFold = header !== null && (cache?.status !== "loaded" || shownFolded.length > 0 || userOpen || !narrow);
-  const summary = foldSummaryText(name, shownInstalled.length, shownFolded.length, cache?.status === "loaded");
+  const summary = foldSummaryText(
+    name,
+    shownInstalled.length,
+    shownFolded.length,
+    cache?.status === "loaded",
+    hiddenByFilter,
+  );
   /** One pair-selection test for both row kinds: the open sheet names this
    * marketplace and this plugin. */
   const isSelected = (pluginName: string): boolean =>
@@ -224,7 +241,11 @@ function PluginGroup({
               </li>
             ) : shownFolded.length === 0 ? (
               <li>
-                <EmptyState size="compact" reason="empty" title="This marketplace has no more plugins." />
+                {hiddenByFilter ? (
+                  <EmptyState size="compact" title="No plugins match this filter." />
+                ) : (
+                  <EmptyState size="compact" reason="empty" title="This marketplace has no more plugins." />
+                )}
               </li>
             ) : (
               shownFolded.map((p) => (
@@ -375,6 +396,7 @@ export function PluginsSection({
     <section className={CLASS.section}>
       <div className={CLASS.filterRow}>
         <Input
+          fill
           value={filterQuery}
           onChange={(event) => setFilterQuery(event.target.value)}
           placeholder="Filter plugins and marketplaces…"
