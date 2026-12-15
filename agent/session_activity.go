@@ -196,20 +196,25 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	return read.withBoundedContext()
 }
 
+func sessionActivityDelegateOwner(state delegatestore.State, row *delegatestore.Aggregate) string {
+	owner, _ := sessionActivityDelegateParent(state, row)
+	return owner
+}
+
 // ParentDelegateID identifies logical ownership; OwnerSessionID can name the
 // physical root that admitted a nested delegate's runtime.
-func sessionActivityDelegateOwner(state delegatestore.State, row *delegatestore.Aggregate) string {
+func sessionActivityDelegateParent(state delegatestore.State, row *delegatestore.Aggregate) (string, *delegatestore.Aggregate) {
 	if row == nil {
-		return ""
+		return "", nil
 	}
 	parentID := row.Descriptor.ParentDelegateID
 	if parentID == "" {
-		return row.Descriptor.OwnerSessionID
+		return row.Descriptor.OwnerSessionID, nil
 	}
 	if parent := state[parentID]; parent != nil {
-		return parent.Descriptor.ChildSessionID
+		return parent.Descriptor.ChildSessionID, parent
 	}
-	return ""
+	return "", nil
 }
 
 // sessionSubtreeDelegateIDs lists, in id order, the delegates in sessionID's

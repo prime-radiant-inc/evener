@@ -221,13 +221,14 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 // candidates it visits, even when the session has a long settled history.
 func (read *sessionActivityRead) ownsDelegate(state delegatestore.State, row *delegatestore.Aggregate) bool {
 	for remaining := len(state); row != nil && remaining > 0; remaining-- {
-		if sessionActivityDelegateOwner(state, row) == read.context.SessionID {
+		owner, parent := sessionActivityDelegateParent(state, row)
+		if owner == read.context.SessionID {
 			return true
 		}
-		if read.scope != appwire.SessionActivityScopeSubtree || row.Descriptor.ParentDelegateID == "" {
+		if read.scope != appwire.SessionActivityScopeSubtree {
 			return false
 		}
-		row = state[row.Descriptor.ParentDelegateID]
+		row = parent
 	}
 	return false
 }

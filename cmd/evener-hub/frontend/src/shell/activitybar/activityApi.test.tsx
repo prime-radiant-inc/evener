@@ -371,15 +371,13 @@ it("pages through the active branch's settled parent but defers older history un
   const requests: (string | undefined)[] = [];
   client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
     requests.push(cursor);
+    let nextCursor: string | undefined;
+    if (cursor !== "older") nextCursor = cursor ? "older" : "parent";
     return {
       context: activityContext(ref),
       scope: scope ?? "session",
       delegates: cursor ? [settled(cursor)] : [child, settled("sibling")],
-      page: {
-        complete: cursor === "older",
-        nextCursor: cursor === "older" ? undefined : cursor ? "older" : "parent",
-        issues: [],
-      },
+      page: { complete: nextCursor === undefined, nextCursor, issues: [] },
     };
   });
   try {
@@ -391,7 +389,7 @@ it("pages through the active branch's settled parent but defers older history un
     expect(requests).toEqual([undefined, "parent"]);
     await act(async () => ActivityBoundaryObserver.latest().emit(true));
     expect(requests).toEqual([undefined, "parent"]);
-    fireEvent.click(document.querySelector("details:not([open]) > summary")!);
+    fireEvent.click(inactiveFold(document.body, 3).querySelector("summary")!);
     await act(async () => ActivityBoundaryObserver.intersect());
     expect(requests).toEqual([undefined, "parent", "older"]);
     expect(document.querySelector('[data-activity-anchor*="remote:older"]')).not.toBeNull();
