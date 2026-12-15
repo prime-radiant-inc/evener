@@ -1856,9 +1856,9 @@ func checksNeedGo(checks []checkSpec) bool {
 	return false
 }
 
-// resolveGoToolchainRoot returns the GOROOT of the go on the operator's PATH,
-// the toolchain a check's go command will use. Toolchain switching and network
-// are off so the grant names the local installation.
+// resolveGoToolchainRoot returns the GOROOT of the installed toolchain a
+// check's go command will select for the fixture's go.mod, resolved offline
+// through the operator's PATH/toolchain selection.
 func resolveGoToolchainRoot(workDir string) (string, error) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
