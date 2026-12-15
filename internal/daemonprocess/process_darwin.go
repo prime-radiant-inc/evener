@@ -220,22 +220,15 @@ func darwinOwnsLog(pid int, t Target) (bool, error) {
 		if binary.NativeEndian.Uint32(data[24:]) != uint32(expected.Dev) || binary.NativeEndian.Uint64(data[32:]) != expected.Ino {
 			continue
 		}
-		// FWASLOCKED is historical, not proof of current ownership. Evener's
-		// APILogger never unlocks a retained descriptor: Close closes it, and exec
-		// closes its O_CLOEXEC descriptor. Together with live exclusive contention,
-		// a still-open matching descriptor proves ownership within that lifecycle.
-		// This does not defend against a same-user process impersonating Evener.
-		err = unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB)
-		if err == nil {
-			if err := unix.Flock(fd, unix.LOCK_UN); err != nil {
-				return false, err
-			}
-			return false, nil
+		// FWASLOCKED is historical, not proof of current ownership. Query the
+		// current lock state without taking even a temporary shared flock, so the
+		// probe cannot make a concurrent exclusive mint fail. The descriptor and
+		// inode checks above keep this bound to the inspected process's file.
+		lock := unix.Flock_t{Type: unix.F_WRLCK}
+		if err := unix.FcntlFlock(uintptr(fd), unix.F_GETLK, &lock); err != nil {
+			return false, err
 		}
-		if errors.Is(err, unix.EWOULDBLOCK) {
-			return true, nil
-		}
-		return false, err
+		return lock.Type != unix.F_UNLCK, nil
 	}
 	return false, nil
 }

@@ -37,7 +37,11 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 		if os.Args[3] != "unlocked" {
-			if unix.Flock(int(file.Fd()), unix.LOCK_EX) != nil {
+			lock := unix.LOCK_EX
+			if os.Args[3] == "shared" {
+				lock = unix.LOCK_SH
+			}
+			if unix.Flock(int(file.Fd()), lock) != nil {
 				os.Exit(3)
 			}
 		}
