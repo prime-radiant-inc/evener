@@ -397,8 +397,8 @@ func moduleConfigProtections(commonDir string) []string {
 	return out
 }
 
-// isGitDir reports whether dir is an existing git dir: it holds regular config
-// and HEAD files. A registered name may be only a path prefix, and a
+// isGitDir reports whether dir is an existing git dir: it holds non-directory
+// config and HEAD files. A registered name may be only a path prefix, and a
 // deinitialized submodule may leave a loose refs/heads/config; neither is a git
 // dir.
 func isGitDir(dir string) bool {

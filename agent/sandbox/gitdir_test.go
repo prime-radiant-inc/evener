@@ -364,10 +364,9 @@ func TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef(t *testing.T) {
 	mustContain(t, got.ProtectedPaths, filepath.Join(super, ".git", "modules", "sub", "config"), "ProtectedPaths (real submodule config)")
 }
 
-// TestClassifyLinkedWorktreeProtectsOwnSubmodule is a PR #8899 review
-// regression: a submodule initialized in a linked worktree stores its git dir
-// under that worktree's own worktrees/<id>/modules, which the common-dir scan
-// does not reach. Its config, hooks, and checkout pointer must be protected.
+// A submodule initialized in a linked worktree stores its git dir under that
+// worktree's own worktrees/<id>/modules. Its config, hooks, and checkout pointer
+// must be protected just like a main checkout's submodule.
 func TestClassifyLinkedWorktreeProtectsOwnSubmodule(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
@@ -398,10 +397,9 @@ func TestClassifyLinkedWorktreeProtectsOwnSubmodule(t *testing.T) {
 	assertNoWritableProtected(t, got)
 }
 
-// TestClassifyRegisteredNamePrefixDoesNotPruneRealSubmodule is a PR #8899 review
-// regression: a registration for a name that was never cloned must not make the
-// walk prune a real submodule whose name extends that prefix through a
-// content-named component.
+// A registration for a name that was never cloned must not make the walk prune a
+// real submodule whose name extends that prefix through a content-named
+// component.
 func TestClassifyRegisteredNamePrefixDoesNotPruneRealSubmodule(t *testing.T) {
 	t.Parallel()
 	requireGit(t)
