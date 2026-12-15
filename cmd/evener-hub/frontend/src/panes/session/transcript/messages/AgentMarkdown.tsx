@@ -21,7 +21,15 @@ function deferrableFileHref(href: string): boolean {
 
 /** Adds source-bound file actions to sanitized assistant prose without changing
  * the shared Markdown renderer's URL policy or admitting authored HTML. */
-export function AgentMarkdown({ source, live = false }: { source: string; live?: boolean }) {
+export function AgentMarkdown({
+  source,
+  live = false,
+  breaks = false,
+}: {
+  source: string;
+  live?: boolean;
+  breaks?: boolean;
+}) {
   const { thread, sourcePaneId } = useTranscriptRenderContext();
   const sessionRef = thread?.ref;
   const cwd = thread?.cwd;
@@ -53,11 +61,14 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
   if (live && analysisRef.current === null) analysisRef.current = createAnalysisCache();
   const analysis = live ? (analysisRef.current ?? undefined) : undefined;
   // Portal updates must not replace the innerHTML that owns their mount points.
-  const markdown = useMemo(() => <Markdown ref={root} source={source} live={live} />, [source, live]);
+  const markdown = useMemo(
+    () => <Markdown ref={root} source={source} live={live} breaks={breaks} />,
+    [source, live, breaks],
+  );
 
   // One lifetime restores entities before files, including hydration with
-  // unchanged text. source/live invalidate the sanitized Markdown DOM itself.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: source/live invalidate the child Markdown DOM
+  // unchanged text. source/live/breaks invalidate the sanitized Markdown DOM itself.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: source/live/breaks invalidate the child Markdown DOM
   useLayoutEffect(() => {
     // Released after the commit rather than during render: a settled instance
     // keeps no analysis, and a stream that settles in place drops the cache it
@@ -143,7 +154,7 @@ export function AgentMarkdown({ source, live = false }: { source: string; live?:
       for (const slot of slots) slot.remove();
       entityLinksResult.cleanup();
     };
-  }, [source, live, sessionRef, cwd, artifactsDir, scratchDir, sourcePaneId]);
+  }, [source, live, breaks, sessionRef, cwd, artifactsDir, scratchDir, sourcePaneId]);
 
   return (
     <>
