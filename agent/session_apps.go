@@ -83,9 +83,13 @@ func promptWithoutAppsDisclosure(prompt, sandboxLine string) string {
 	bound := strings.Contains(sandboxLine, appsPromptSegment)
 	lines := strings.Split(prompt, "\n")
 	kept := lines[:0]
+	inCallableTools := false
 	for _, line := range lines {
+		inCallableTools = line == "Currently callable tools:" || (inCallableTools && strings.HasPrefix(line, "- `"))
 		appsSandboxRow := strings.HasPrefix(line, "Sandbox: ") && strings.Contains(line, appsPromptSegment)
 		switch {
+		case !bound && inCallableTools && line == "- `display_html`":
+			continue
 		case strings.HasPrefix(line, appsCatalogLine) && !bound, appsSandboxRow && sandboxLine == "":
 			continue
 		case appsSandboxRow:

@@ -174,12 +174,13 @@ func TestSessionAppsRestoreEligibility(t *testing.T) {
 		}, nil, false, true},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T, disableSubagents bool) {
 			workspace, state := t.TempDir(), t.TempDir()
 			cfg := SessionConfig{
-				StateDir:       state,
-				Project:        identifier.Project{ID: "project", CanonicalPath: workspace},
-				NonInteractive: tc.savedNonInteractive,
+				StateDir:         state,
+				Project:          identifier.Project{ID: "project", CanonicalPath: workspace},
+				NonInteractive:   tc.savedNonInteractive,
+				DisableSubagents: disableSubagents,
 			}
 			var req llm.Request
 			s := newSession(t, withDir(workspace), withConfig(cfg), withSteps(
@@ -226,7 +227,14 @@ func TestSessionAppsRestoreEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireAppsSurface(t, r, req, tc.want)
+			if disableSubagents && tc.want && !strings.Contains(requestAllText(req), "\n- `display_html`\n") {
+				t.Error("eligible restore lost display_html from the tool list")
+			}
 			if tc.fallbackPrompt {
+				const operatorBullet = "\n\n- `display_html`"
+				if got := promptWithoutAppsDisclosure(launchPrompt+operatorBullet, ""); !strings.HasSuffix(got, operatorBullet) {
+					t.Error("removed an operator bullet outside the tool list")
+				}
 				// A restore that scrubs its frozen copy must not rewrite the
 				// recorded launch prompt a later restore would recover.
 				saved, err := schema.LoadSessionMeta(state, r.id)
@@ -247,7 +255,9 @@ func TestSessionAppsRestoreEligibility(t *testing.T) {
 					t.Errorf("restore removed the saved apps dir: %v", err)
 				}
 			}
-		})
+		}
+		t.Run(tc.name, func(t *testing.T) { run(t, false) })
+		t.Run(tc.name+" without delegation", func(t *testing.T) { run(t, true) })
 	}
 }
 
