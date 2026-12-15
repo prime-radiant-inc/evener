@@ -586,14 +586,13 @@ func TestResumeConfirmationSurvivesConcurrentUnconfirmedRefresh(t *testing.T) {
 }
 func init() {
 	if len(os.Args) == 8 && os.Args[1] == "read-storm-fixture-daemon" {
-		runReadStormFixtureDaemon(os.Args[2:])
-		os.Exit(0)
+		os.Exit(runReadStormFixtureDaemon(os.Args[2:]))
 	}
 }
-func runReadStormFixtureDaemon(args []string) {
+func runReadStormFixtureDaemon(args []string) int {
 	release, applied, err := schema.AcquireSessionLivelock(args[1], args[2])
 	if err != nil || !applied {
-		os.Exit(1)
+		return 1
 	}
 	defer release()
 	entry := rendezvous.Entry{
@@ -601,7 +600,7 @@ func runReadStormFixtureDaemon(args []string) {
 		WorkspaceRef: localAppRef(args[2]), InstanceID: args[2], WorkingDir: args[5], StateDir: args[1], StartedAt: hubtest.PeerStartTimestamp(),
 	}
 	if _, err := rendezvous.Write(args[0], entry); err != nil {
-		os.Exit(1)
+		return 1
 	}
 	terminated := make(chan os.Signal, 1)
 	signal.Notify(terminated, os.Interrupt)
@@ -609,4 +608,5 @@ func runReadStormFixtureDaemon(args []string) {
 	case <-terminated:
 	case <-time.After(90 * time.Second):
 	}
+	return 0
 }
