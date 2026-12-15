@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -443,8 +444,38 @@ func registeredModuleGitDirs(commonDir string) map[string]bool {
 	return out
 }
 
+// gitMetadataMaxBytes bounds a git metadata read. Real configs and submodule
+// registries are tiny; a larger file is corrupt or hostile.
+const gitMetadataMaxBytes = 1 << 20
+
+// readGitMetadataFile reads a workspace-controlled git metadata file without
+// following a leaf symlink, blocking on a special file, or reading a
+// pseudo-filesystem stream, and bounds the bytes.
+func readGitMetadataFile(path string) ([]byte, error) {
+	f, err := identifier.OpenRegularNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	if identifier.FDOnPseudoMount(int(f.Fd())) {
+		_ = f.Close()
+		return nil, fmt.Errorf("open %q: %w", path, identifier.ErrNotRegularFile)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, gitMetadataMaxBytes+1))
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	if len(data) > gitMetadataMaxBytes {
+		return nil, fmt.Errorf("read %q: git metadata file exceeds %d bytes", path, gitMetadataMaxBytes)
+	}
+	return data, nil
+}
+
 func submoduleNames(path string) []string {
-	data, err := os.ReadFile(path)
+	data, err := readGitMetadataFile(path)
 	if err != nil {
 		return nil
 	}
@@ -484,13 +515,13 @@ func submoduleSectionName(header string) (string, bool) {
 // write-denied like the classified workspace's own pointer. A .git DIRECTORY is
 // a real git dir, not a redirect, and is left alone.
 func submoduleWorktreeGitPointer(gitDir string) []string {
-	data, err := os.ReadFile(filepath.Join(gitDir, "config"))
+	data, err := readGitMetadataFile(filepath.Join(gitDir, "config"))
 	if err != nil {
 		return nil //nolint:nilerr // an unreadable config has no worktree to protect
 	}
 	worktree := parseCoreWorktree(string(data))
 	if parseWorktreeConfigEnabled(string(data)) {
-		if extra, err := os.ReadFile(filepath.Join(gitDir, "config.worktree")); err == nil {
+		if extra, err := readGitMetadataFile(filepath.Join(gitDir, "config.worktree")); err == nil {
 			if wt := parseCoreWorktree(string(extra)); wt != "" {
 				worktree = wt
 			}
@@ -573,7 +604,7 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	}
 	seen[configFile] = true
 
-	data, err := os.ReadFile(configFile)
+	data, err := readGitMetadataFile(configFile)
 	if err != nil {
 		return nil, nil //nolint:nilerr // a not-yet-created/unreadable config has no includes to follow
 	}

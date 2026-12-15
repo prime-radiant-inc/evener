@@ -198,6 +198,83 @@ func TestGitSurfacesRefuseSymlinkedWorktreeRegistry(t *testing.T) {
 	}
 }
 
+// requireMountOrder asserts that first appears in args before second.
+func requireMountOrder(t *testing.T, args []string, first, second []string, label string) {
+	t.Helper()
+	i, j := seqIndex(args, first...), seqIndex(args, second...)
+	if i < 0 {
+		t.Errorf("%s: missing %v", label, first)
+	}
+	if j < 0 {
+		t.Errorf("%s: missing %v", label, second)
+	}
+	if i >= 0 && j >= 0 && i > j {
+		t.Errorf("%s: %v must precede %v", label, first, second)
+	}
+}
+
+// A redirect file's writable ancestor directories must be pinned as
+// mountpoints before the file itself is made read-only; otherwise a sandboxed
+// process can rename an ancestor out from under the read-only mount.
+func TestBwrapRedirectMountsHaveStableAncestors(t *testing.T) {
+	requireGit(t)
+	main, laneA, _ := twoLinkedLanes(t)
+	upstreamBase := clean(t.TempDir())
+	upstream := filepath.Join(upstreamBase, "upstream")
+	gittest.Run(t, upstreamBase, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, laneA, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	main, laneA = clean(main), clean(laneA)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), laneA)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", laneA)
+
+	// Submodule pointer: its writable parent must be a mountpoint first.
+	subDir := filepath.Join(laneA, "sub")
+	pointer := filepath.Join(subDir, ".git")
+	requireMountOrder(t, args,
+		[]string{"--bind", subDir, subDir},
+		[]string{"--ro-bind", pointer, pointer},
+		"submodule pointer ancestor")
+
+	// Linked-worktree redirect files: the shared worktrees dir must be pinned.
+	worktreesRoot := filepath.Dir(rp.Git.GitDir)
+	for _, leaf := range []string{"commondir", "gitdir"} {
+		redirect := filepath.Join(rp.Git.GitDir, leaf)
+		requireMountOrder(t, args,
+			[]string{"--bind", worktreesRoot, worktreesRoot},
+			[]string{"--ro-bind", redirect, redirect},
+			"linked worktree "+leaf+" ancestor")
+	}
+
+	// Ordinary checkout write roots keep their writable binds.
+	if !hasSeq(args, "--bind", laneA, laneA) {
+		t.Errorf("lane worktree write root must stay writable: %v", args)
+	}
+	if !hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
+		t.Errorf("common dir write grant must stay writable: %v", args)
+	}
+
+	// Trusted worktree removal must not inherit ancestor pins for lane registry
+	// dirs; its control policy already drops their protected paths.
+	control, err := rp.ControlPolicy(main)
+	if err != nil {
+		t.Fatalf("ControlPolicy: %v", err)
+	}
+	controlArgs := buildBwrapArgv(*control, "", main)
+	laneGitDir := filepath.Join(main, ".git", "worktrees", filepath.Base(laneA))
+	if hasSeq(controlArgs, "--bind", laneGitDir, laneGitDir) {
+		t.Errorf("control policy must not pin the lane registry dir: %v", controlArgs)
+	}
+	if hasSeq(controlArgs, "--ro-bind", filepath.Join(laneGitDir, "commondir"), filepath.Join(laneGitDir, "commondir")) {
+		t.Errorf("control policy must leave lane registry files removable: %v", controlArgs)
+	}
+}
+
 // TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
 // git rm removes the submodule checkout but leaves its module git dir and
 // core.worktree. Protecting the missing .git path would make bwrap materialize an
@@ -408,9 +485,17 @@ func TestBwrapCommonDirNotGrantedForMainCheckout(t *testing.T) {
 	if got := commonDirWriteGrant(rp); got != "" {
 		t.Errorf("a main checkout's .git is already under the worktree write root; extra grant %q is a widening", got)
 	}
+	// .git may be pinned once as a mountpoint to stabilize its redirect files,
+	// but a second bind would be the separate common-dir write grant.
 	args := buildBwrapArgv(rp, t.TempDir(), cwd)
-	if hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
-		t.Errorf("main checkout must not get a separate common-dir bind: %v", args)
+	binds := 0
+	for i := 0; i+2 < len(args); i++ {
+		if args[i] == "--bind" && args[i+1] == rp.Git.CommonDir && args[i+2] == rp.Git.CommonDir {
+			binds++
+		}
+	}
+	if binds != 1 {
+		t.Errorf("main checkout common dir must be bound once as a stabilized ancestor, not granted separately: %v", args)
 	}
 }
 

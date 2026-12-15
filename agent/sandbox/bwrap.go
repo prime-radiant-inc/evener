@@ -197,6 +197,10 @@ func buildBwrapArgv(rp ResolvedPolicy, sessionTmp, cwd string) []string {
 	// unsandboxed. Applied after the writable binds — including the common-dir
 	// grant above — so the protection wins.
 	protectionRoots := bwrapWriteRoots(rp)
+	pinned := map[string]bool{}
+	for _, p := range rp.Git.ProtectedPaths {
+		pinWritableAncestors(&a, p, protectionRoots, pinned)
+	}
 	for _, p := range rp.Git.ProtectedPaths {
 		maskReadOnly(&a, p, protectionRoots)
 	}
@@ -328,6 +332,38 @@ func maskInvisible(a *[]string, seen map[string]bool, path string) {
 		return
 	}
 	*a = append(*a, "--ro-bind", "/dev/null", resolved)
+}
+
+// pinWritableAncestors makes every writable ancestor directory of a protected
+// surface a mountpoint first, so a sandboxed process cannot rename the directory
+// out from under the surface's read-only bind. Ancestors are mounted top-down
+// beneath the write roots; a missing submodule .git pointer is skipped because
+// its removal must stay possible.
+func pinWritableAncestors(a *[]string, path string, writeRoots []string, seen map[string]bool) {
+	if filepath.Base(path) == ".git" && !pathExists(path) {
+		return
+	}
+	if !isUnderAnyRoot(path, writeRoots) {
+		return
+	}
+	dir, err := openDirBeneath(writeRoots, filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	_ = dir.Close()
+	var dirs []string
+	for dir := filepath.Dir(path); isUnderAnyRoot(dir, writeRoots); dir = filepath.Dir(dir) {
+		if !slices.Contains(writeRoots, dir) && !seen[dir] {
+			seen[dir] = true
+			dirs = append(dirs, dir)
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	for _, dir := range slices.Backward(dirs) {
+		*a = append(*a, "--bind", dir, dir)
+	}
 }
 
 // maskReadOnly appends the flags that make a git config/hook surface readable but
