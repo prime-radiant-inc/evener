@@ -1035,7 +1035,7 @@ test.each(["unrelated", "owner"])(
       expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
       await act(async () => client.emitNotification(askPendingStatusChanged("local:owner")));
       expect(askDockStore.getState().byRef.get("local:owner")?.batches).toHaveLength(1);
-      expect(hasOwnerMenu()).toBe(true);
+      expect(hasOwnerMenu()).toBe(false);
       expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
       await act(async () => {
         childPanel.api.moveTo({ group: parentPanel.group, position: "center" });

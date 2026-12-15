@@ -223,7 +223,7 @@ const MOBILE_TABLET_CHROME_CASES = [
     query: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY],
     state: "ask",
     cold: false,
-    expectChrome: true,
+    expectChrome: false,
   },
   {
     name: "tablet portrait at rest",
@@ -277,7 +277,13 @@ test.each(MOBILE_TABLET_CHROME_CASES)(
       expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull();
     }
 
-    if (expectChrome) {
+    if (state === "ask") {
+      expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+      expect(screen.queryByTestId("status-row")).toBeNull();
+      expect(screen.queryByTestId("status-row-effort")).toBeNull();
+      expect(screen.queryByTestId("session-chrome-inline")).toBeNull();
+      expect(screen.queryByTestId("session-chrome-menu")).toBeNull();
+    } else if (expectChrome) {
       expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
       expect(screen.getByTestId("status-row")).toBeTruthy();
       expect(screen.getByTestId("status-row-effort")).toBeTruthy();
@@ -560,6 +566,9 @@ test("while ask_pending is open, the message textbox is hidden and the dock is n
   // contract: hiding the input row while a question is pending.
   expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull();
   expect(screen.queryByTestId("current-work")).toBeNull();
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+  expect(screen.queryByTestId("session-chrome-inline")).toBeNull();
+  expect(screen.queryByTestId("session-chrome-menu")).toBeNull();
   expect(document.querySelector("[data-ask-response-dock]")).toBeNull();
 });
 

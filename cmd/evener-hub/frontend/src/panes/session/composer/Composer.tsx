@@ -626,6 +626,7 @@ function ComposerWithSubmission({
     }),
     [textRef, source, writeDraft, scheduleCursorRestore],
   );
+  const askPending = useAskDockPending(ref);
   const {
     setToken: setSlashToken,
     items: slashItems,
@@ -638,11 +639,11 @@ function ComposerWithSubmission({
     reset: resetSlashCompletion,
   } = useSlashCompletion({
     catalog: slashMenuCatalog,
+    enabled: !askPending,
     editorRef,
     textRef,
     textEditor,
   });
-  const askPending = useAskDockPending(ref);
   const fileTarget = useMemo<FileMentionTarget>(() => ({ kind: "session", ref }), [ref]);
   const getProtectedFileMentionRanges = useCallback(() => {
     const snap = source.getSnapshot();
@@ -1433,13 +1434,10 @@ function ComposerWithSubmission({
   }
 
   // The leading slot's chrome carries its compact rung (one horizontal line
-  // shared with attach and the activity strip); the pending-question mount
-  // below keeps an automatic basis, because the composer's column is vertical
-  // there and a width-oriented rung would inflate the chrome's height.
+  // shared with attach and the activity strip).
   const leadingChrome = (
     <MemoizedSessionChrome ref={ref} paneId={paneId} placement="composer" turnVerbs={turnVerbs} compactRung />
   );
-  const askChrome = <MemoizedSessionChrome ref={ref} paneId={paneId} placement="composer" turnVerbs={turnVerbs} />;
   const menuChrome = (
     <div className={CLASS.menuSlot}>
       <MemoizedSessionChrome ref={ref} paneId={paneId} placement="menu" turnVerbs={turnVerbs} />
@@ -1500,8 +1498,8 @@ function ComposerWithSubmission({
           TranscriptBody's trailingRow), so the answering surface scrolls
           with the content instead of covering the footer. This component's
           own half of the contract is unchanged: useAskDockPending(ref)
-          (askPending, above) hides/inerts the input row below while a
-          question is pending. */}
+          (askPending, above) hides/inerts the input row below and omits the
+          composer chrome while a question is pending. */}
       {/* Screen-reader-only: announces the OTHER half of parity-m5-
           composer.md line 118's status-region transition - AskDock's own
           anchor announces "Answer the agent's questions." on entry but
@@ -1521,7 +1519,6 @@ function ComposerWithSubmission({
           region (PendingRowStack, ConversationBody's trailingRow), so the
           composer's footer carries no message renderings. The queue count
           pill stays a count only (StatusRow's queue depth figure). */}
-      {askPending && (compactPhoneComposer ? menuChrome : askChrome)}
       {/* Staged attachments. One rendering for every state, so nothing here
           swaps element types under a user mid-gesture - AttachmentTile.tsx's
           own header comment has the mechanism and the bug it closed. */}
