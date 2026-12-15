@@ -78,6 +78,13 @@ const rendered = async (page, viewer) => {
   assert.equal(await counter.evaluate(() => self.origin), "null", "author frame was not opaque");
   for (let i = 0; i < 3; i++) await counter.press("Enter");
   assert.equal(await counter.getAttribute("value"), "3", "author clicks did not run");
+  // The viewer height now follows the author content, so its size hint must
+  // settle before the expand and collapse boxes are comparable.
+  await page.waitForFunction(
+    () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
+    null,
+    { timeout: 5000 },
+  );
   const before = await viewer.locator("iframe").boundingBox();
   await page.locator("main > button").click();
   const after = await viewer.locator("iframe").boundingBox();
@@ -120,7 +127,7 @@ for (const engine of engines) {
     await page.goto(`${origin}/chat`);
     await unchanged("chat load");
     await control();
-    const viewer = page.frameLocator("main > iframe");
+    const viewer = page.frameLocator("#seat iframe");
     await settle(viewer, engine.armed);
     if (engine.armed) {
       await rendered(page, viewer);
@@ -145,7 +152,7 @@ for (const engine of engines) {
       ]) {
         await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
         await unchanged(`${policy} load`);
-        const fallback = page.frameLocator("main > iframe");
+        const fallback = page.frameLocator("#seat iframe");
         await settle(fallback, false);
         assert.equal(await reportDisposition(fallback), disposition, `${engine.name} ${policy} allowlist report`);
         await sourceOnly(fallback);
@@ -153,7 +160,7 @@ for (const engine of engines) {
       }
       await page.goto(`${origin}/chat?viewer=/viewer-withheld?viewer=1`);
       await unchanged("withheld load");
-      const withheld = page.frameLocator("main > iframe");
+      const withheld = page.frameLocator("#seat iframe");
       await settle(withheld, true);
       await rendered(page, withheld);
       assert.deepEqual(
@@ -162,6 +169,85 @@ for (const engine of engines) {
         `${engine.name} withheld-hint viewer still supplied its version list`,
       );
       await unchanged("withheld viewer");
+
+      // The live frame sizes to author content: it follows flow growth and
+      // shrinkage, keeps viewport-based content at its initial size, and
+      // caps one long document at two screen heights.
+      const height = async () => (await page.locator("#seat iframe").boundingBox()).height;
+      const heightSettles = (target) =>
+        page.waitForFunction(
+          (t) => Math.abs(document.querySelector("#seat iframe").getBoundingClientRect().height - t) <= 3,
+          target,
+          { timeout: 5000 },
+        );
+      const openApp = async (path) => {
+        await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
+        const app = page.frameLocator("#seat iframe");
+        await settle(app, true);
+        await page.waitForFunction(
+          () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
+          null,
+          { timeout: 5000 },
+        );
+        return app;
+      };
+      const flow = await openApp("app-flow");
+      const before = await height();
+      assert.ok(Math.abs(before - 380) <= 3, `${engine.name} flow app did not size to content: ${before}`);
+      await flow.frameLocator("iframe").locator("#toggle").click();
+      await heightSettles(980);
+      const grown = await height();
+      assert.ok(grown > before, `${engine.name} added flow did not grow the viewer`);
+      assert.ok(
+        (await flow
+          .frameLocator("iframe")
+          .locator("body")
+          .evaluate(() => document.documentElement.scrollHeight - innerHeight)) <= 1,
+        "grown frame clips author content",
+      );
+      await flow.frameLocator("iframe").locator("#toggle").click();
+      await heightSettles(380);
+      const shrunk = await height();
+      assert.ok(shrunk < grown, `${engine.name} removed flow did not shrink the viewer`);
+      assert.ok(Math.abs(shrunk - before) <= 3, "shrunk viewer did not return to its content size");
+      await flow.frameLocator("iframe").locator("#noise").click();
+      await page.waitForTimeout(300);
+      assert.ok(
+        Math.abs((await height()) - shrunk) <= 3,
+        `${engine.name} unrelated or unbounded child messages changed the size`,
+      );
+
+      await openApp("app-viewport");
+      const initial = await height();
+      await page.waitForTimeout(400);
+      assert.ok(Math.abs((await height()) - initial) <= 1, "viewport-based content did not keep a stable height");
+      await page.locator("main > button").click();
+      await heightSettles((await page.viewportSize()).height * 0.8);
+      await page.locator("main > button").click();
+      await heightSettles(initial);
+      assert.ok(Math.abs((await height()) - initial) <= 3, "collapse did not restore the viewport-based app");
+
+      const capped = await openApp("app-tall");
+      const viewport = await page.viewportSize();
+      await heightSettles(2 * viewport.height);
+      const tall = await height();
+      assert.ok(tall <= 2 * viewport.height + 1, `${engine.name} long app exceeded the two-screen ceiling`);
+      assert.ok(tall >= 2 * viewport.height - 3, `${engine.name} long app did not reach the ceiling`);
+      await capped
+        .frameLocator("iframe")
+        .locator("body")
+        .evaluate(() => scrollTo(0, 800));
+      await capped
+        .frameLocator("iframe")
+        .locator("body")
+        .evaluate(() => {
+          const grown = document.createElement("div");
+          grown.style.height = "10px";
+          document.body.appendChild(grown);
+        });
+      await page.waitForTimeout(300);
+      assert.ok(Math.abs((await height()) - tall) <= 3, "resize while the capped app scrolled changed its size");
+      await unchanged("sizing apps");
     }
     await unchanged("end of run");
     console.log(

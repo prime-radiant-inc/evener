@@ -83,9 +83,44 @@
       timer = setTimeout(() => finish(false), 2000);
       sentinel = mount("<script>(" + inspectBoundary + ")().then((p) => parent.postMessage(p, '*'))<" + "/script>");
     });
+  // The author frame is opaque, so it posts its own extent; viewport echoes would loop.
+  const trackSize = () => {
+    let prior;
+    const measure = () => {
+      const rect = document.body.getBoundingClientRect();
+      // Document coordinates keep the extent stable while a capped app scrolls.
+      const extent = Math.max(
+        rect.bottom + scrollY + parseFloat(getComputedStyle(document.body).marginBottom),
+        rect.top + scrollY + document.body.scrollHeight,
+      );
+      const viewport = innerHeight;
+      const echo = prior && Math.abs(extent - prior.extent - (viewport - prior.viewport)) < 1;
+      prior = { extent, viewport };
+      if (extent > 0 && !echo) parent.postMessage({ type: "snapshot-size", height: extent }, "*");
+    };
+    const schedule = () => requestAnimationFrame(measure);
+    new ResizeObserver(schedule).observe(document.documentElement);
+    new MutationObserver(schedule).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+    });
+    addEventListener("resize", schedule);
+    schedule();
+  };
+  // Only a positive finite hint from the mounted author frame applies.
+  const adoptSize = (child) => {
+    addEventListener("message", (event) => {
+      if (event.source !== child.contentWindow || !event.data || event.data.type !== "snapshot-size") return;
+      const height = event.data.height;
+      if (!Number.isFinite(height) || height <= 0 || height > 1e6) return;
+      frameElement?.style.setProperty("--snapshot-height", `${height}px`);
+    });
+  };
   sentinelProvesBoundary().then((proven) => {
     if (!proven)
       return showInert("This browser could not verify the document's connection restrictions, so the snapshot is shown as source.");
-    mount(source);
+    adoptSize(mount(source + "<script>(" + trackSize + ")()<" + "/script>"));
   });
 })();

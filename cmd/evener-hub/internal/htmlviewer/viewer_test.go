@@ -31,7 +31,21 @@ func TestViewerAllowlistHeader(t *testing.T) {
 	}
 }
 
-const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:100px;border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><iframe title="Viewer" src="%s"></iframe></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>`
+// The seat nests the frame one div deep and scrolls inside a bounded row,
+// matching how the workspace portals the live frame into its slot.
+const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:min(var(--snapshot-height,100px),200dvh);border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><div style="overflow-y:auto;block-size:100vh"><div id="seat"><div><iframe title="Viewer" src="%s"></iframe></div></div></div></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>`
+
+// The sizing apps give the live frame a deterministic extent, so the browser
+// check can assert the frame follows author content instead of its caps.
+const flowApp = `<style>body{margin:20px}button{display:block;height:30px;margin:0}#flow{height:250px;margin:0}#tall{margin:0}</style>` +
+	counter +
+	`<div id="flow"></div>` +
+	`<button id="toggle" onclick="var t=document.getElementById('tall');if(t)t.remove();else{t=document.createElement('div');t.id='tall';t.style.height='600px';document.body.appendChild(t)}">toggle</button>` +
+	`<button id="noise" onclick="parent.postMessage('noise','*');parent.postMessage(7,'*');parent.postMessage({type:'snapshot-size',height:1e9},'*');parent.postMessage({type:'snapshot-size',height:-4},'*');parent.postMessage({type:'snapshot-size',height:'900'},'*')">noise</button>`
+
+const viewportApp = `<style>html,body{margin:0;height:100%}#game{height:100%}</style>` + counter + `<div id="game"></div>`
+
+const tallApp = `<style>html,body{margin:0}#long{height:3000px;margin:0}</style>` + counter + `<div id="long"></div>`
 
 func TestBrowserPolicies(t *testing.T) {
 	if os.Getenv("EVENER_HTML_VIEWER_BROWSER_TESTS") != "1" {
@@ -91,6 +105,16 @@ func TestBrowserPolicies(t *testing.T) {
 		}
 		fmt.Fprintf(w, chatPage, src)
 	})
+	for _, app := range []struct {
+		path   string
+		source []byte
+	}{
+		{"/app-flow", []byte(flowApp)},
+		{"/app-viewport", []byte(viewportApp)},
+		{"/app-tall", []byte(tallApp)},
+	} {
+		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
+	}
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	cmd := exec.CommandContext(t.Context(), "node", "../../frontend/scripts/check-html-viewer.mjs", server.URL)
