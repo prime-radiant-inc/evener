@@ -1947,7 +1947,9 @@ func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunne
 	host := liveProbeSandboxHost(workDir)
 	var infra []string
 	goBinDir := ""
-	if mode == sandbox.ModeRestricted && checksNeedGo(probe.Expect.Checks) {
+	needsGo := checksNeedGo(probe.Expect.Checks)
+	offlineWorkspace := mode == sandbox.ModeWorkspaceWrite && !net
+	if needsGo && (mode == sandbox.ModeRestricted || offlineWorkspace) {
 		root, err := resolveGoToolchainRoot(workDir)
 		if err != nil {
 			return nil, fmt.Errorf("check sandbox needs the Go toolchain: %w", err)
@@ -2000,6 +2002,38 @@ func (r *checkRunner) Close() {
 	_ = r.tmp.Remove()
 }
 
+// canonicalizePathDirs points PATH entries at the real directory when the
+// entry is a symlink whose target the confined process can already read. It
+// never grants a new root, changes the order, or rewrites unreadable or
+// relative entries.
+func canonicalizePathDirs(env []string, policy sandbox.ResolvedPolicy) []string {
+	for i, kv := range env {
+		value, ok := strings.CutPrefix(kv, envvars.Path.Name+"=")
+		if !ok {
+			continue
+		}
+		dirs := filepath.SplitList(value)
+		for j, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			canonical := sandbox.CanonicalDir(dir)
+			if canonical == "" || canonical == dir || policy.Masks(canonical) {
+				continue
+			}
+			readable := policy.Spawned.Read == sandbox.ReadAnywhere
+			for _, root := range policy.Spawned.ReadRoots {
+				readable = readable || (filepath.IsAbs(root) && identifier.PathUnder(canonical, root))
+			}
+			if readable {
+				dirs[j] = canonical
+			}
+		}
+		env[i] = envvars.Path.Assignment(strings.Join(dirs, string(os.PathListSeparator)))
+	}
+	return env
+}
+
 // runCheck runs one check in workDir with no stdin. It reports whether the
 // check passed and, when it failed, why. The check runs under the probe's
 // sandbox (when the probe had one) and with credential-named environment
@@ -2031,6 +2065,7 @@ func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time
 			return false, fmt.Sprintf("sandbox: %v", err)
 		}
 		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, checks.wrapper.Policy(), checks.wrapper.SessionTmp(), workDir)
+		cmd.Env = canonicalizePathDirs(cmd.Env, checks.wrapper.Policy())
 		// Run the canonical target of the host-resolved bash, not its profile symlink.
 		cmd.Args[0] = cmp.Or(sandbox.CanonicalPath(cmd.Path), cmd.Args[0])
 		checks.wrapper.Confine(cmd, workDir)

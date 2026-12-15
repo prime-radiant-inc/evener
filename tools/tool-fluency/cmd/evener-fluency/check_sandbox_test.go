@@ -126,6 +126,87 @@ func TestCheckRunsUnderProbeSandbox(t *testing.T) {
 	}
 }
 
+// TestCheckRunnerUsesCanonicalProfilePath: PATH can point at symlinked
+// directories. When their targets are already readable under the spawned
+// policy, the wrapper must canonicalize the directories in place and preserve
+// their order, so a profile tool resolves through the real directory rather
+// than the profile spelling. The fixture tools are symlinks, like a Nix profile.
+func TestCheckRunnerUsesCanonicalProfilePath(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	hostBash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostCat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
+	base, err := os.MkdirTemp("/var/tmp", "fluency-path-profile-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	work := filepath.Join(base, "work")
+	first := filepath.Join(work, "first-bin")
+	second := filepath.Join(work, "second-bin")
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(hostBash, filepath.Join(first, "bash")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostCat, filepath.Join(first, "cat")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostCat, filepath.Join(second, "cat")); err != nil {
+		t.Fatal(err)
+	}
+	firstPath := filepath.Join(base, "first-path")
+	hiddenPath := filepath.Join(base, "hidden-path")
+	secondPath := filepath.Join(base, "second-path")
+	if err := os.Symlink(first, firstPath); err != nil {
+		t.Fatal(err)
+	}
+	hiddenTarget := filepath.Join(base, "hidden-target")
+	if err := os.MkdirAll(hiddenTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hiddenTarget, hiddenPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, secondPath); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(work, "fixture.txt"), "fixture")
+	t.Setenv("PATH", strings.Join([]string{firstPath, hiddenPath, secondPath}, string(os.PathListSeparator)))
+	wantBash := sandbox.CanonicalPath(hostBash)
+	canonicalFirst := sandbox.CanonicalPath(first)
+	canonicalSecond := sandbox.CanonicalPath(second)
+	wantCat := filepath.Join(canonicalFirst, "cat")
+	checks := []checkSpec{
+		{Name: "bash", Run: `if [ "$BASH" = ` + shellquote.RemoteWord(wantBash) + ` ]; then exit 0; fi
+printf 'BASH=%s\n' "$BASH"
+exit 1`},
+		{Name: "PATH order", Run: `IFS=: read -r -a dirs <<< "$PATH"
+[ "${dirs[0]}" = ` + shellquote.RemoteWord(canonicalFirst) + ` ] && [ "${dirs[1]}" = ` + shellquote.RemoteWord(hiddenPath) + ` ] && [ "${dirs[2]}" = ` + shellquote.RemoteWord(canonicalSecond) + ` ]`},
+		{Name: "profile cat", Run: `if [ "$(command -v cat)" = ` + shellquote.RemoteWord(wantCat) + ` ]; then cat ` + shellquote.RemoteWord(filepath.Join(work, "fixture.txt")) + `; else printf 'PATH=%s\n' "$PATH"; exit 1; fi`},
+	}
+	probe := probeFile{Expect: expectSpec{Checks: checks}}
+	runner, err := newCheckRunner(runConfig{sandbox: "restricted", sandboxNet: "off"}, probe, work)
+	if err != nil {
+		t.Fatalf("newCheckRunner: %v", err)
+	}
+	t.Cleanup(runner.Close)
+	for _, check := range checks {
+		if ok, detail := runCheck(runner, work, check, time.Minute); !ok {
+			t.Errorf("confined %s check failed: %s", check.Name, detail)
+		}
+	}
+}
+
 // TestCheckRunnerUsesCanonicalHostBash: a profile can reach bash through a
 // symlink outside the work tree. The confined wrapper must run the canonical
 // target, so a Nix-style profile symlink into /nix/store still executes; Bash
@@ -336,6 +417,69 @@ func TestCheckRunnerRefusesAnUnusableGoToolchain(t *testing.T) {
 	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
 	if _, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work); err == nil {
 		t.Fatal("expected an infrastructure error")
+	}
+}
+
+// TestCheckRunnerWorkspaceWriteOfflineGoCheckSelectsToolchain: workspace-write
+// with network off hides the operator's module cache, so the runner must select
+// the installed toolchain before the cache redirect and put it on the check's
+// PATH. The network decision itself must stay off.
+func TestCheckRunnerWorkspaceWriteOfflineGoCheckSelectsToolchain(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	goroot := hostGoRoot(t)
+	hostPath := os.Getenv("PATH")
+	t.Setenv("GOROOT", "")
+	base := t.TempDir()
+	toolchain := filepath.Join(base, "toolchain with spaces")
+	copyToolchain(t, goroot, toolchain)
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bashPath, filepath.Join(toolchain, "bin", "bash")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(toolchain, "bin")+string(os.PathListSeparator)+hostPath)
+	work := filepath.Join(base, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wantRoot := sandbox.CanonicalPath(toolchain)
+	check := checkSpec{Name: "go", Run: `if [ "$(go env GOROOT)" = ` + shellquote.RemoteWord(wantRoot) + ` ]; then exit 0; fi
+go env GOROOT
+exit 1`}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	runner, err := newCheckRunner(runConfig{sandbox: "workspace-write", sandboxExplicit: true, sandboxNet: "off"}, probe, work)
+	if err != nil {
+		t.Fatalf("newCheckRunner: %v", err)
+	}
+	t.Cleanup(runner.Close)
+	if want := filepath.Join(wantRoot, "bin"); runner.goBinDir != want {
+		t.Fatalf("check PATH toolchain bin = %q, want selected toolchain %q", runner.goBinDir, want)
+	}
+	if runner.wrapper == nil || runner.wrapper.Policy().Network {
+		t.Fatal("workspace-write check did not preserve network-off isolation")
+	}
+	// The check must use the runner's selected toolchain, not the copied
+	// installation that was first on PATH while the runner was built.
+	t.Setenv("PATH", hostPath)
+	if ok, detail := runCheck(runner, work, check, time.Minute); !ok {
+		t.Fatalf("check did not use selected toolchain: %s", detail)
+	}
+}
+
+// TestCheckRunnerWorkspaceWriteOfflineGoCheckRefusesMissingToolchain: the
+// network-off redirect leaves no toolchain to run, so setup must fail before
+// grading rather than reporting a normal outcome failure.
+func TestCheckRunnerWorkspaceWriteOfflineGoCheckRefusesMissingToolchain(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	t.Setenv("GOTOOLCHAIN", "auto")
+	work := t.TempDir()
+	mustWrite(t, filepath.Join(work, "go.mod"), "module fixture\n\ngo 1.22\n\ntoolchain go1.99.0\n")
+	check := checkSpec{Name: "go", Run: "go test ./..."}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	if _, err := newCheckRunner(runConfig{sandbox: "workspace-write", sandboxExplicit: true, sandboxNet: "off"}, probe, work); err == nil {
+		t.Fatal("expected an infrastructure error before grading")
 	}
 }
 
