@@ -206,7 +206,10 @@ export function SessionLinksSection({
 
     const reference =
       sourcePaneId !== undefined && isFileHref(entry.url)
-        ? fileBesideReference(fileURLToPath(entry.url), model.cwd)
+        ? fileBesideReference(fileURLToPath(entry.url), model.cwd, {
+            artifactsDir: model.artifactsDir,
+            scratchDir: model.scratchDir,
+          })
         : undefined;
     const fileAction =
       sourcePaneId !== undefined && reference !== undefined ? (

@@ -133,6 +133,54 @@ test("a file link outside the session cwd, or without a session, offers no open-
   expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
 });
 
+test.each([
+  { root: "artifacts", dir: "/state/p/sessions/s1/artifacts", path: "reports/audit.md" },
+  { root: "scratch", dir: "/tmp/evener-scratch-s1/s1", path: "notes/report.md" },
+] as const)(
+  "a file link inside the session's $root root offers the in-app open-beside control",
+  ({ root, dir, path }) => {
+    const Body = toolRendererFor("urls_add").body;
+    if (Body === undefined) throw new Error("urls_add has no body");
+    resetWorkspaceStoreForTests();
+    const sourcePaneId = workspaceStore.getState().openPane("transcript", { ref: "ref_a" });
+    const context = createTranscriptRenderContext({
+      config: makeTranscriptDisplayConfig({ kind: "preset", level: "activity" }),
+      sourcePaneId,
+    });
+    const artifactsDir = root === "artifacts" ? dir : undefined;
+    const scratchDir = root === "scratch" ? dir : undefined;
+    const target = `${dir}/${path}`;
+    render(
+      <TranscriptRenderProvider value={context}>
+        <Body
+          item={item({
+            toolName: "urls_add",
+            argumentsJSON: JSON.stringify({ url: `file://${target}` }),
+          })}
+          live={false}
+          sessionRef="ref_a"
+          cwd="/home/proj"
+          artifactsDir={artifactsDir}
+          scratchDir={scratchDir}
+        />
+      </TranscriptRenderProvider>,
+    );
+
+    expect(screen.queryByRole("link", { name: `file://${target}` })).toBe(null);
+    fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+    const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+    if (!document) throw new Error("the open-beside control did not open a document pane");
+    expect(document.params).toMatchObject({
+      session: "ref_a",
+      path,
+      root,
+      ...(root === "artifacts" ? { artifactTarget: target } : { scratchTarget: target }),
+      kind: "file",
+    });
+    expect(documentPaneState(document)?.reference).toMatchObject({ root, readTarget: target });
+  },
+);
+
 test("an unlabelled add links the URL its own summary names", () => {
   const namedURL = "https://example.com/ci/42";
   const descriptor = toolRendererFor("urls_add");
