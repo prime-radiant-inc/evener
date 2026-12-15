@@ -362,7 +362,10 @@ func TestServeACPDelegationChildPeer(t *testing.T) {
 				awaitDelegationExit(recordDir)
 			case "block":
 				// Stay inside the run: follow-up and concurrency cases need a
-				// child that has not ended its prompt.
+				// child that has not ended its prompt. Keep the prompt id so a
+				// session/cancel answers the prompt instead of waiting out the
+				// owner's stop budget.
+				active = msg.ID
 				continue
 			case "slow-cancel":
 				// Stay inside the run until the owner cancels it; the cancel
@@ -711,10 +714,14 @@ func startDelegation(t *testing.T, session *mcpSession, id int, arguments map[st
 	return receipt
 }
 
-// readDelegationRun asks for one run's report, optionally at one cursor.
-func readDelegationRun(t *testing.T, session *mcpSession, id int, run, cursor string) delegationReadResult {
+// readDelegationRun asks for one run's report, optionally at one cursor,
+// waiting up to waitMS for the run to settle.
+func readDelegationRun(t *testing.T, session *mcpSession, id int, run, cursor string, waitMS int) delegationReadResult {
 	t.Helper()
-	arguments := map[string]any{"run": run, "wait_ms": 5000}
+	arguments := map[string]any{"run": run}
+	if waitMS > 0 {
+		arguments["wait_ms"] = waitMS
+	}
 	if cursor != "" {
 		arguments["cursor"] = cursor
 	}
@@ -735,7 +742,7 @@ func waitDelegationSettled(t *testing.T, session *mcpSession, id int, run string
 	next := id
 	testwait.UntilSeen(t, "the delegate run to settle", func() (bool, string) {
 		next++
-		read := readDelegationRun(t, session, next, run, "")
+		read := readDelegationRun(t, session, next, run, "", 5000)
 		settled = read
 		return read.Outcome != "", fmt.Sprintf("phase %q outcome %q", read.Phase, read.Outcome)
 	})
@@ -1000,7 +1007,7 @@ func TestServeACPDelegationStartAndReadReport(t *testing.T) {
 	cursor := first.NextCursor
 	pages := 1
 	for cursor != "" {
-		page := readDelegationRun(t, session, 50+pages, beta.Run, cursor)
+		page := readDelegationRun(t, session, 50+pages, beta.Run, cursor, 0)
 		if len(page.Text) > delegationReportPageBytes {
 			t.Fatalf("report page %d is %d bytes, want at most %d", pages, len(page.Text), delegationReportPageBytes)
 		}
