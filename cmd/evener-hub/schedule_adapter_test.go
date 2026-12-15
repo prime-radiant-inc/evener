@@ -33,10 +33,11 @@ import (
 // scheduleScriptedProvider is a deterministic LLM provider adapter for hub
 // schedule adapter and RPC tests. Every non-namer model call invokes handler.
 type scheduleScriptedProvider struct {
-	name    string
-	mu      sync.Mutex
-	calls   []llm.Request
-	handler func(ctx context.Context, callIndex int, req llm.Request) (llm.Response, error)
+	name       string
+	forwardURL string
+	mu         sync.Mutex
+	calls      []llm.Request
+	handler    func(ctx context.Context, callIndex int, req llm.Request) (llm.Response, error)
 }
 
 func (p *scheduleScriptedProvider) Name() string {
@@ -51,6 +52,9 @@ func (p *scheduleScriptedProvider) Stream(context.Context, llm.Request) (llm.Str
 }
 
 func (p *scheduleScriptedProvider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	if p.forwardURL != "" {
+		return forwardScheduleProvider(ctx, p.forwardURL, req)
+	}
 	// Background session namer calls carry no tools; answer deterministically
 	// without counting them as session turn requests.
 	if len(req.Tools) == 0 {
@@ -159,6 +163,7 @@ type scheduleTestDaemon struct {
 	httpSrv    *httptest.Server
 	envelope   *scheduleDaemonEnvelopeSource
 	entry      rendezvous.Entry
+	child      *scheduleChildProcess
 	startCalls atomic.Int32
 
 	closeOnce  sync.Once
@@ -382,6 +387,10 @@ func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 
 func (d *scheduleTestDaemon) close() {
 	d.closeOnce.Do(func() {
+		if d.child != nil {
+			d.child.stop()
+			return
+		}
 		d.stopLoop()
 		d.cancelAndWaitRunner()
 		<-d.loopDone
@@ -401,6 +410,8 @@ type scheduleTestSpawner struct {
 	stateDir string
 	provider *scheduleScriptedProvider
 
+	childProviderURL string
+
 	mu       sync.Mutex
 	requests []hubcore.SpawnRequest
 	daemons  []*scheduleTestDaemon
@@ -411,7 +422,21 @@ func (s *scheduleTestSpawner) Spawn(_ context.Context, req hubcore.SpawnRequest)
 	s.requests = append(s.requests, req)
 	s.mu.Unlock()
 	nonInteractive := req.Resolved.Effective.NonInteractive != nil && *req.Resolved.Effective.NonInteractive
-	td := newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
+	var td *scheduleTestDaemon
+	if s.childProviderURL != "" {
+		entry, child := startScheduleChildProcess(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.childProviderURL, s.provider.Name())
+		td = &scheduleTestDaemon{
+			t:        s.t,
+			ref:      entry.WorkspaceRef,
+			stateDir: s.stateDir,
+			workDir:  req.WorkingDir,
+			provider: s.provider,
+			entry:    entry,
+			child:    child,
+		}
+	} else {
+		td = newScheduleTestDaemon(s.t, s.stateDir, req.WorkingDir, nonInteractive, s.provider)
+	}
 	s.mu.Lock()
 	s.daemons = append(s.daemons, td)
 	s.mu.Unlock()
@@ -759,6 +784,9 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 		return activityRelayTool("communicate", map[string]any{"content": "done", "next": "send_and_end_turn"}), nil
 	}}
 	f := newScheduleRPCWebFixture(t, prov)
+	// The session runs in a real child process so its livelock is owned by
+	// the PID the roster entry names; the parent keeps the scripted provider.
+	f.spawner.childProviderURL = scheduleChildProviderServer(t, prov).URL
 	if err := os.WriteFile(filepath.Join(f.launchRoot, "launch.toml"), []byte("sandbox = \"workspace-write\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
