@@ -267,7 +267,7 @@ func TestCapabilityProjectionsPreserveDaemonVoiceAdvertisement(t *testing.T) {
 				t.Cleanup(httpSrv.Close)
 				t.Cleanup(func() { _ = rpc.Shutdown(context.Background()) })
 				runDir := t.TempDir()
-				writeRendezvous(t, runDir, rendezvous.Entry{
+				writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
 					PID: 1, Protocol: appwire.ProtocolVersion,
 					Endpoint: "ws" + strings.TrimPrefix(httpSrv.URL, "http"),
 					SourceID: "local", ThreadID: sessionID, SessionID: sessionID,

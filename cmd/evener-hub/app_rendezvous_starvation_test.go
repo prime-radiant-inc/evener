@@ -511,7 +511,7 @@ func TestResumeConfirmationSurvivesConcurrentUnconfirmedRefresh(t *testing.T) {
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	entry := rendezvous.Entry{
+	entry := withSyntheticIdentity(rendezvous.Entry{
 		PID:          1001,
 		Protocol:     appwire.ProtocolVersion,
 		Endpoint:     "ws" + strings.TrimPrefix(peer.URL, "http"),
@@ -522,7 +522,7 @@ func TestResumeConfirmationSurvivesConcurrentUnconfirmedRefresh(t *testing.T) {
 		WorkspaceRef: localAppRef(resumeID),
 		WorkingDir:   workDir,
 		StartedAt:    time.Now().UTC(),
-	}
+	})
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
 	roster.SetProcessAlive(func(int) bool { return true })
 	spawner := &fakeRPCSpawner{resume: func(_ context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {

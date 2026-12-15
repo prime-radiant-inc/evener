@@ -18,6 +18,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -539,6 +540,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
+	hubtest.StopPeerChild()
 	os.Exit(code)
 }
 

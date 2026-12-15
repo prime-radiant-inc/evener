@@ -76,7 +76,7 @@ func TestAnswerContinuationReadRoutes(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	defer upstream.Close()
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", SessionID: id, ThreadID: id, WorkspaceRef: "local:" + id, InstanceID: id}, SessionID: id}}
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", SessionID: id, ThreadID: id, WorkspaceRef: "local:" + id, InstanceID: id}), SessionID: id}}
 	}, upstream.Client())
 	sources := appsource.NewRegistry()
 	sources.Add(source)
@@ -247,7 +247,7 @@ func TestAnswerContinuationFirstQueryWithoutSubscribers(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	defer upstream.Close()
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", SessionID: id, ThreadID: id, WorkspaceRef: "local:" + id, InstanceID: id}, SessionID: id}}
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: upstream.URL, SourceID: "local", SessionID: id, ThreadID: id, WorkspaceRef: "local:" + id, InstanceID: id}), SessionID: id}}
 	}, upstream.Client())
 	sources := appsource.NewRegistry()
 	sources.Add(source)

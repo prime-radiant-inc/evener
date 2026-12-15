@@ -170,7 +170,6 @@ func TestSessionActivityLocalDescendantReadRouting(t *testing.T) {
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry), SessionID: "root"}, {Entry: withTestPeerIdentity(entry), SessionID: "grandchild", OwnerSessionID: "root", ReadOnlyAlias: true}}
 	}, host.Client())
-	stubPeerIdentity(source)
 	for _, method := range []string{appwire.MethodEvenerThreadActivityRead, appwire.MethodEvenerThreadDelegatesList, appwire.MethodEvenerThreadJobsList, appwire.MethodEvenerThreadWatchesList} {
 		t.Run(method, func(t *testing.T) {
 			response := sessionActivitySourceRead(t, source, method, "local:grandchild")
@@ -269,7 +268,6 @@ func TestSessionActivityLocalReadCancellation(t *testing.T) {
 	source := NewLocalDaemonSource("local", func() []rendezvous.Entry {
 		return []rendezvous.Entry{withTestPeerIdentity(rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: host.URL, SourceID: "local", ThreadID: "root", SessionID: "root"})}
 	}, host.Client())
-	stubPeerIdentity(source)
 	request, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 1)

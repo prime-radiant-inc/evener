@@ -201,7 +201,6 @@ func newLocalItemReadConversionSource(t *testing.T, threadID string) *LocalDaemo
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, nil)
-	stubPeerIdentity(source)
 	return source
 }
 

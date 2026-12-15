@@ -143,6 +143,7 @@ Dev tooling and test rigs declare these themselves.
 | Variable | Doc row | Consumer |
 |---|---|---|
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
+| `EVENER_HUBTEST_PEER_HELPER` | none | `cmd/evener-hub/internal/hubtest` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_HUB_LIVE_STACK_WARM` | none | `internal/devtool/shardrun` |
 | `EVENER_HUB_TEST_ENV_ROOT` | none | `cmd/evener-hub/internal/hubtestenv` |

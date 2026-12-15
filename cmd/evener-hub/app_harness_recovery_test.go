@@ -220,7 +220,7 @@ func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 	sessionID := hubtest.SessionID(t)
 	daemon, _ := startSkillInputHubDaemon(t, sessionID, appwire.ThreadCapabilities{Send: true}, nil)
 	runDir := t.TempDir()
-	entry := localEntry(daemon.URL, sessionID)
+	entry := withSyntheticIdentity(localEntry(daemon.URL, sessionID))
 	var spawns atomic.Int32
 	spawner := &fakeRPCSpawner{spawn: func(_ context.Context, req hubcore.SpawnRequest) (rendezvous.Entry, error) {
 		spawns.Add(1)

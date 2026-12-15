@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -43,34 +44,30 @@ func callPeerTestEntry(source *LocalDaemonSource, entry rendezvous.Entry) error 
 
 // Tests in this package script daemon transports, so they must not depend on
 // the host's process table. Identity-specific tests below opt back into the
-// real daemonprocess.IdentifyEntry classifier.
+// real daemonprocess.IdentifyDial classifier.
 func useRealPeerIdentity(source *LocalDaemonSource) {
 	source.identifyEntry = daemonprocess.IdentifyDial
 }
 
-// stubPeerIdentity replaces the OS process inspection at its test seam for
-// synthetic fixtures that script a daemon transport.
-func stubPeerIdentity(source *LocalDaemonSource) {
-	source.identifyEntry = func(rendezvous.Entry) daemonprocess.Identity {
-		return daemonprocess.IdentityOwner
-	}
+func TestMain(m *testing.M) {
+	code := m.Run()
+	hubtest.StopPeerChild()
+	os.Exit(code)
 }
 
-// withTestPeerIdentity fills the process identity fields the production
-// metadata check requires before it consults the verifier.
+// withTestPeerIdentity gives a synthetic entry a real process identity: the
+// test binary's helper child holds the entry's exact session livelock and the
+// entry names that child, so the production dial verifier runs unchanged.
 func withTestPeerIdentity(entry rendezvous.Entry) rendezvous.Entry {
-	if entry.PID <= 0 {
-		entry.PID = 4242
-	}
-	if entry.StartedAt.IsZero() {
-		entry.StartedAt = time.Unix(1_700_000_000, 0).UTC()
-	}
-	if strings.TrimSpace(entry.StateDir) == "" {
-		entry.StateDir = "/tmp/evener-test-state"
-	}
-	if strings.TrimSpace(entry.InstanceID) == "" && strings.TrimSpace(entry.SessionID) == "" && strings.TrimSpace(entry.ThreadID) == "" {
-		entry.SessionID = "test-session"
-	}
+	return hubtest.WithPeerIdentity(entry)
+}
+
+// withTestPeerIdentityForSession is withTestPeerIdentity for a fixture whose
+// roster resolves a different session than the entry names: the child holds
+// that resolved session's livelock while the entry keeps its own fields.
+func withTestPeerIdentityForSession(entry rendezvous.Entry, sessionID string) rendezvous.Entry {
+	entry = withTestPeerIdentity(entry)
+	hubtest.PeerIdentity(entry.StateDir, sessionID)
 	return entry
 }
 

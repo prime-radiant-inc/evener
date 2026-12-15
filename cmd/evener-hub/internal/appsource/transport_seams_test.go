@@ -178,7 +178,6 @@ func TestWithClientPreservesCallerCancellationAfterCall(t *testing.T) {
 	})
 	local := NewLocalDaemonSource("local", nil, nil)
 	local.dial = dialTransport(transport)
-	stubPeerIdentity(local)
 
 	err := local.withClient(ctx, rendezvousEntry("ws://127.0.0.1/daemon"), func(context.Context, *appwire.Client) error {
 		cancel()
@@ -231,7 +230,6 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 			})
 			s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, nil)
 			s.dial = dialTransport(transport)
-			stubPeerIdentity(s)
 			if _, err := s.SubscribeThread(callCtx, appwire.ThreadReadParams{Ref: "local:thread"}); !errors.Is(err, context.Canceled) {
 				t.Fatalf("SubscribeThread error = %v", err)
 			}
@@ -243,7 +241,6 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 		transport := respondingTransport(func(string) (any, error) { cancel(); return nil, errors.New("failed") })
 		s := NewLocalDaemonSource("local", nil, nil)
 		s.dial = dialTransport(transport)
-		stubPeerIdentity(s)
 		if err := s.withClient(callCtx, entry, func(context.Context, *appwire.Client) error { return nil }); !errors.Is(err, context.Canceled) {
 			t.Fatalf("withClient error = %v", err)
 		}
@@ -255,7 +252,6 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 		}
 		s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, nil)
 		s.dial = dial
-		stubPeerIdentity(s)
 		if _, err := s.SubscribeThread(ctx, appwire.ThreadReadParams{Ref: "local:thread"}); err == nil {
 			t.Fatal("SubscribeThread returned nil")
 		}
@@ -275,7 +271,6 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 			})
 			s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, nil)
 			s.dial = dialTransport(transport)
-			stubPeerIdentity(s)
 			out, err := s.SubscribeThread(callCtx, appwire.ThreadReadParams{Ref: "local:thread"})
 			if err != nil {
 				cancel()
@@ -303,7 +298,6 @@ func fuzzScenarioLocalDaemonRemainingTransportBranches(t *testing.T) {
 		})
 		s := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, nil)
 		s.dial = dialTransport(transport)
-		stubPeerIdentity(s)
 		out, err := s.SubscribeThread(callCtx, appwire.ThreadReadParams{Ref: "local:thread"})
 		if err != nil {
 			t.Fatal(err)
@@ -345,7 +339,6 @@ func TestLocalDaemonItemPagingForwardsItemMode(t *testing.T) {
 			SourceID: "local", ThreadID: "thread", SessionID: "thread",
 		})}}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 	ctx := context.Background()
 	if _, err := source.ReadThread(ctx, appwire.ThreadReadParams{Ref: "local:thread", IncludeTurns: true, ItemLimit: 7}); err != nil {
 		t.Fatalf("item ReadThread: %v", err)
@@ -421,7 +414,6 @@ func TestLocalDaemonItemCandidatesMaterializeAuthenticatedSnapshot(t *testing.T)
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 
 	first, err := source.ReadItemCandidates(context.Background(), appwire.ThreadReadParams{
 		Ref:       "local:thread",
@@ -489,7 +481,6 @@ func TestLocalDaemonItemCandidatesMaterializeAuthenticatedSnapshot(t *testing.T)
 	continuitySource := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, httpServer.Client())
-	stubPeerIdentity(continuitySource)
 	bounded, err := continuitySource.ItemCandidatesFromRead(context.Background(), appwire.ThreadReadParams{
 		Ref: "local:thread", ItemLimit: 40,
 	}, partialResponse)
@@ -611,7 +602,6 @@ func TestLocalDaemonNativeSuccessorCursorIdentityMismatchStales(t *testing.T) {
 		ThreadID: "thread", SessionID: "thread", WorkspaceRef: "local:thread", InstanceID: "instance-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 	first, err := source.ItemCandidatesFromRead(context.Background(), appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: 4}, positionedItemReadResponse(3, 4, nativeCursorOne))
 	if err != nil {
 		t.Fatalf("bounded item read: %v", err)
@@ -658,7 +648,6 @@ func TestLocalDaemonNativeItemCursorBridgeRebasesBoundary(t *testing.T) {
 		ThreadID: "thread", SessionID: "thread", WorkspaceRef: "local:thread", InstanceID: "instance-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 	response := positionedItemReadResponse(1, 4, nativeCursor)
 	first, err := source.ItemCandidatesFromRead(context.Background(), appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: 4}, response)
 	if err != nil {
@@ -729,7 +718,6 @@ func TestLocalDaemonNativeCursorFenceRotatesAndRecoversAfterDestructiveReset(t *
 		ThreadID: "thread", SessionID: "thread", WorkspaceRef: "local:thread", InstanceID: "instance-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 	first, err := source.ItemCandidatesFromRead(context.Background(), appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: 5}, positionedItemReadResponseFor([]string{"item-10", "item-11", "item-12", "item-13", "item-14"}, []uint64{10, 11, 12, 13, 14}, nativeCursorOne))
 	if err != nil {
 		t.Fatalf("initial bounded item read: %v", err)
@@ -803,7 +791,6 @@ func TestLocalDaemonNativeCursorFencePreservesSameIncarnationTailAppend(t *testi
 		ThreadID: "thread", SessionID: "thread", WorkspaceRef: "local:thread", InstanceID: "instance-1",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 	initial := positionedItemReadResponseFor([]string{"item-10", "item-11", "item-12", "item-13", "item-14"}, []uint64{10, 11, 12, 13, 14}, nativeCursor)
 	first, err := source.ItemCandidatesFromRead(context.Background(), appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: 5}, initial)
 	if err != nil {
@@ -968,7 +955,6 @@ func newLocalDaemonItemTransitionSource(t *testing.T, items []appwire.ThreadItem
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 	return source, func(next []appwire.ThreadItem) { currentItems = next }
 }
 
@@ -1151,7 +1137,6 @@ func TestLocalDaemonHiddenCompletePrefixValidation(t *testing.T) {
 		source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 			return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}}
 		}, httpServer.Client())
-		stubPeerIdentity(source)
 		return source
 	}
 	nativeIdentity := appitempaging.CursorIdentity{ThreadRef: "local:thread", Incarnation: "daemon-incarnation", ProjectionVersion: 1}
@@ -1339,7 +1324,6 @@ func TestLocalDaemonItemPagingIsolatesSharedWorkspaceAliases(t *testing.T) {
 			{Entry: withTestPeerIdentity(daemonEntry), SessionID: childThreadID, ReadOnlyAlias: true, OwnerSessionID: rootThreadID},
 		}
 	}, httpServer.Client())
-	stubPeerIdentity(source)
 
 	readPage := func(ref, cursor string) (ItemCandidateResult, error) {
 		return source.ListItemCandidates(context.Background(), appwire.ThreadTurnsListParams{
@@ -1446,7 +1430,6 @@ func TestLocalDaemonItemCandidatesMaterializeNativePagesChronologically(t *testi
 		WorkspaceRef: "local:thread", InstanceID: "instance-1", HubToken: "authenticated-token",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 
 	result, err := source.ReadItemCandidates(context.Background(), appwire.ThreadReadParams{Ref: "local:thread", ItemLimit: 1})
 	if err != nil {
@@ -1505,7 +1488,6 @@ func TestLocalDaemonItemCandidatesRejectLegacyV3MaterializedMetadata(t *testing.
 		WorkspaceRef: "local:legacy-thread", InstanceID: "legacy-v3-instance", HubToken: "authenticated-token",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 
 	result, err := source.ReadItemCandidates(context.Background(), appwire.ThreadReadParams{
 		Ref: "local:legacy-thread", ItemLimit: 3,
@@ -1542,7 +1524,6 @@ func TestLocalDaemonMaterializedCompatibilityPreservesStrictMetadataBoundary(t *
 		WorkspaceRef: "local:metadata-thread", InstanceID: "metadata-v3-instance", HubToken: "authenticated-token",
 	}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry { return []LocalDaemonEntry{{Entry: withTestPeerIdentity(entry)}} }, httpServer.Client())
-	stubPeerIdentity(source)
 	read := func() (ItemCandidateResult, error) {
 		return source.ReadItemCandidates(context.Background(), appwire.ThreadReadParams{
 			Ref: "local:metadata-thread", ItemLimit: 10,

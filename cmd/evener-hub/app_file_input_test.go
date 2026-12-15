@@ -354,15 +354,15 @@ func TestHubRPCThreadStartWithFileDeliversInitialTurnAndServesScratchDoc(t *test
 	defer daemonHTTP.Close()
 
 	runDir := t.TempDir()
-	entry := rendezvous.Entry{
-		PID:       os.Getpid(),
-		Protocol:  appwire.ProtocolVersion,
-		Endpoint:  "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
-		SourceID:  "local",
-		ThreadID:  sessionID,
-		SessionID: sessionID,
-	}
 	spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		entry := withSyntheticIdentity(rendezvous.Entry{
+			Protocol:  appwire.ProtocolVersion,
+			Endpoint:  "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
+			SourceID:  "local",
+			ThreadID:  sessionID,
+			SessionID: sessionID,
+			StateDir:  proj,
+		})
 		writeRendezvous(t, runDir, entry)
 		return entry, nil
 	}}

@@ -282,7 +282,7 @@ func testHubSubscribedReadReplacedOwner(t *testing.T, sameEndpoint bool, method 
 	defer peer.Close()
 	runDir := t.TempDir()
 	entry := rendezvous.Entry{PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(peer.URL, "http"), SourceID: "local", ThreadID: sessionID, SessionID: sessionID}
-	writeRendezvous(t, runDir, entry)
+	writeSyntheticRendezvous(t, runDir, entry)
 	roster := liveClaimRoster(runDir, &hubcore.StatusProber{})
 	roster.Refresh()
 	if !roster.HasConfirmedEntry(entry) {
@@ -300,7 +300,7 @@ func testHubSubscribedReadReplacedOwner(t *testing.T, sameEndpoint bool, method 
 		peer.Close()
 		entry.Endpoint = protocolMismatchPeer(t)
 	}
-	writeRendezvous(t, runDir, entry)
+	writeSyntheticRendezvous(t, runDir, entry)
 	if method != appwire.MethodThreadRead {
 		params := map[string]any{"ref": "local:" + sessionID}
 		switch method {
