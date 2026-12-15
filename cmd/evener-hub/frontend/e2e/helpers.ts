@@ -47,6 +47,10 @@ export async function authenticate(page: Page): Promise<ServerInfo> {
       window.localStorage.getItem("evener_hub_auth_token") === token && !window.location.hash.includes("evener_auth"),
     expectedToken,
   );
+  // The shell route mounts behind a dynamic import after the document load
+  // event. Wait for its root before returning so a test that immediately
+  // navigates away cannot abort the in-flight shell import.
+  await page.locator("[data-mobile], [data-desktop-workspace]").waitFor();
   return info;
 }
 

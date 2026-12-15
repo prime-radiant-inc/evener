@@ -98,7 +98,7 @@ func TestPreToolHookManagerSendNumbers(t *testing.T) {
 				name = strconv.FormatUint(*revision, 10)
 			}
 			t.Run(mode+"/"+name, func(t *testing.T) {
-				args := map[string]any{"to": "local:worker", "input_mode": mode, "message": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel"}
+				args := map[string]any{"to": "local:worker", "input_mode": mode, "content": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel"}
 				boot := ""
 				if revision != nil {
 					args["expected_ask_revision"] = *revision
@@ -267,7 +267,7 @@ func TestPreToolHookManagerNumberReplacements(t *testing.T) {
 			t.Run(name+"/"+revision.String(), func(t *testing.T) {
 				pair := map[string]any{"expected_ask_revision": revision, "expected_ask_boot_generation": "boot-sentinel"}
 				patch := map[string]any{"intent": "hook-intent-sentinel"}
-				args := map[string]any{"to": "local:worker", "input_mode": "queue", "message": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel", "expected_ask_revision": 1, "expected_ask_boot_generation": "boot-sentinel"}
+				args := map[string]any{"to": "local:worker", "input_mode": "queue", "content": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel", "expected_ask_revision": 1, "expected_ask_boot_generation": "boot-sentinel"}
 				maxInt := int(^uint(0) >> 1)
 				if name == "job_status" {
 					pair["ref"], pair["offset"], pair["limit"] = "local:worker", maxInt, -maxInt-1
@@ -321,7 +321,7 @@ func TestPreToolHookManagerNumberReplacements(t *testing.T) {
 
 func numberHookOriginalCall(t *testing.T, name string) (llm.ToolCallData, appwire.SessionOperationRequest) {
 	t.Helper()
-	args := map[string]any{"to": "local:worker", "input_mode": "queue", "message": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel", "expected_ask_revision": 1, "expected_ask_boot_generation": "boot-sentinel"}
+	args := map[string]any{"to": "local:worker", "input_mode": "queue", "content": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel", "expected_ask_revision": 1, "expected_ask_boot_generation": "boot-sentinel"}
 	want := appwire.SessionOperationRequest{Queue: &appwire.TurnQueueParams{Ref: "local:worker", Input: []appwire.InputItem{{Type: "text", Text: "answer-sentinel"}}, ClientMutationID: "mutation-sentinel", ExpectedInstanceID: "instance-sentinel", ExpectedAskRevision: new(uint64(1)), ExpectedAskBootGeneration: "boot-sentinel"}}
 	if name == "job_status" {
 		args = map[string]any{"hub": map[string]any{"ref": "local:worker", "expected_ask_revision": 1, "expected_ask_boot_generation": "boot-sentinel"}}

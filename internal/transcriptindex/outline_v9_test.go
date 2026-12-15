@@ -430,7 +430,7 @@ func TestOutlineReadAtFallbackWritesNothingToTheSidecar(t *testing.T) {
 	bigMessage := strings.Repeat("m", 17<<10)
 	fx := fixture{name: "fallback", header: outlineHeader(), lines: []fixtureLine{
 		entryLine(at(user("talk"), 1)),
-		entryLine(at(assistant(text("hello"), call("k1", "communicate", `{"message":"hi"}`)), 2)),
+		entryLine(at(assistant(text("hello"), call("k1", "communicate", `{"content":"hi"}`)), 2)),
 		entryLine(at(assistant(text(bigMessage)), 3)),
 		entryLine(at(results(result("k1", "communicate", "delivered")), 4)),
 	}}

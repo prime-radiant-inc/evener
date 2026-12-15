@@ -67,7 +67,7 @@ type navigationSnapshot struct {
 	remoteRenameable    []string
 	remoteOwnership     map[string]favoriteRemoteOwnership
 	remoteRoots         *hubcore.RootIndex
-	remoteSources       map[string]hubcore.RemoteSourceSnapshot
+	remoteMembers       map[appwire.Ref]bool
 	remoteIncompleteIDs map[string]struct{}
 	remoteGeneration    uint64
 	// resolveDuration is the time ResolveProjectMap took inside this capture.
@@ -604,7 +604,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		remoteRenameable:    remoteRenameable,
 		remoteOwnership:     favoriteRemoteOwnerships(fetch.threads),
 		remoteRoots:         hubcore.NewRootIndex(remoteMetas),
-		remoteSources:       fetch.sources,
+		remoteMembers:       favoriteRemoteMembers(fetch.sources),
 		remoteIncompleteIDs: incompleteIDs,
 		remoteGeneration:    fetch.generation,
 		resolveDuration:     resolveDuration,
@@ -1324,7 +1324,7 @@ func referencedSessionAuthorities(ids []string, snapshot navigationSnapshot, loc
 			Aliases:  favoriteSessionAliases(id),
 			TopLevel: topLevel,
 			Lineage:  hubcore.FavoriteAuthorityComplete,
-			Source:   favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteSources, snapshot.remoteIncompleteIDs),
+			Source:   favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteMembers, snapshot.remoteIncompleteIDs),
 		})
 	}
 	return sessions, subagents
@@ -1355,7 +1355,7 @@ func favoriteSessionAliases(id string) []string {
 	return uniqueStrings(aliases)
 }
 
-func favoriteSessionSourceQuality(id string, remoteOwnership map[string]favoriteRemoteOwnership, remoteSources map[string]hubcore.RemoteSourceSnapshot, incompleteIDs map[string]struct{}) hubcore.FavoriteAuthorityQuality {
+func favoriteSessionSourceQuality(id string, remoteOwnership map[string]favoriteRemoteOwnership, remoteMembers map[appwire.Ref]bool, incompleteIDs map[string]struct{}) hubcore.FavoriteAuthorityQuality {
 	if strings.TrimSpace(id) == "" {
 		return hubcore.FavoriteAuthorityIncomplete
 	}
@@ -1373,23 +1373,29 @@ func favoriteSessionSourceQuality(id string, remoteOwnership map[string]favorite
 	if err != nil {
 		return hubcore.FavoriteAuthorityIncomplete
 	}
-	if ownership.sourceID != ref.SourceID {
+	if ownership.sourceID != ref.SourceID || !remoteMembers[ref] {
 		return hubcore.FavoriteAuthorityIncomplete
 	}
-	source, sourceKnown := remoteSources[ownership.sourceID]
-	if !sourceKnown || !source.Complete {
-		return hubcore.FavoriteAuthorityIncomplete
-	}
-	for _, thread := range source.Threads {
-		if sourceID := strings.TrimSpace(thread.Source); sourceID != "" && sourceID != ref.SourceID {
+	return hubcore.FavoriteAuthorityComplete
+}
+
+// Flat thread ownership alone does not prove membership in a complete source.
+func favoriteRemoteMembers(sources map[string]hubcore.RemoteSourceSnapshot) map[appwire.Ref]bool {
+	members := make(map[appwire.Ref]bool)
+	for id, source := range sources {
+		if !source.Complete {
 			continue
 		}
-		threadRef, ok := favoriteRemoteThreadRef(thread)
-		if ok && threadRef == ref {
-			return hubcore.FavoriteAuthorityComplete
+		for _, thread := range source.Threads {
+			if sourceID := strings.TrimSpace(thread.Source); sourceID != "" && sourceID != id {
+				continue
+			}
+			if ref, ok := favoriteRemoteThreadRef(thread); ok && ref.SourceID == id {
+				members[ref] = true
+			}
 		}
 	}
-	return hubcore.FavoriteAuthorityIncomplete
+	return members
 }
 
 func favoriteRemoteOwnerships(threads []appwire.Thread) map[string]favoriteRemoteOwnership {
@@ -1522,7 +1528,7 @@ type favoriteProjectOwnerEvidence struct {
 func favoriteProjectOwnerEvidenceAdd(owners map[string]favoriteProjectOwnerEvidence, id string, snapshot navigationSnapshot) {
 	source := favoriteProjectSourceClaim(id, snapshot)
 	evidence := owners[source]
-	quality := favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteSources, snapshot.remoteIncompleteIDs)
+	quality := favoriteSessionSourceQuality(id, snapshot.remoteOwnership, snapshot.remoteMembers, snapshot.remoteIncompleteIDs)
 	if evidence.hasEvidence {
 		evidence.quality = mergeFavoriteAuthorityQuality(evidence.quality, quality)
 	} else {

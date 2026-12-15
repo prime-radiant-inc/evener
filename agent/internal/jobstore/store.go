@@ -402,28 +402,51 @@ func (s *Store) AppendBatch(events []Event) error {
 	return nil
 }
 
-// Load reads every event and folds them to the current records.
+// Load returns an independent snapshot of all current job records.
 func (s *Store) Load() (map[string]*JobRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	jobs, err := s.foldedJobsLocked()
+	if err != nil {
+		return nil, err
+	}
+	return cloneFoldJobs(jobs), nil
+}
+
+// LoadJob returns an independent snapshot of jobID, or nil if absent.
+func (s *Store) LoadJob(jobID string) (*JobRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jobs, err := s.foldedJobsLocked()
+	if err != nil {
+		return nil, err
+	}
+	return jobs[jobID].Clone(), nil
+}
+
+// foldedJobsLocked borrows the current fold, which may share immutable
+// payloads with the cursor. Clone any records that leave the lock.
+func (s *Store) foldedJobsLocked() (map[string]*JobRecord, error) {
 	if err := s.ensureOpenLocked(); err != nil {
 		return nil, err
 	}
-	if folded, ok, err := s.foldJobsHitLocked(); err != nil {
-		return nil, err
-	} else if ok {
-		return folded, nil
+	if s.folds.jobsOK && s.folds.gen == s.foldGen {
+		current, err := s.foldCurrentLocked()
+		if err != nil {
+			return nil, err
+		}
+		if current {
+			return s.folds.jobs, nil
+		}
 	}
-	// Fold copies and stable-sorts this view itself, and the fold it builds may
-	// share this view's reference payloads: the cursor's decoded events are
-	// immutable after decode, so the cache keeps that fold directly and the note
-	// deep-copies it once for the caller. The whole-history event copy
-	// readAllLocked makes buys nothing here.
 	events, err := s.readEventsLocked()
 	if err != nil {
 		return nil, err
 	}
-	return s.noteFoldedJobsLocked(Fold(events)), nil
+	s.folds.gen = s.foldGen
+	s.folds.jobs = Fold(events)
+	s.folds.jobsOK = true
+	return s.folds.jobs, nil
 }
 
 // CommittedJournalState is one snapshot of a store's committed journal.
@@ -876,7 +899,7 @@ func (s *Store) CheckRetirementReady() error {
 // EndedAt, StructuredResult and StructuredResultValid out of a job_finished
 // event by reference and clones none of them. A caller of Fold may therefore
 // read those values but not write through them, and Fold's result may not reach
-// a caller until noteFoldedJobsLocked deep-copies it. Every reader that hands
+// a caller until Load or LoadJob deep-copies it. Every reader that hands
 // events out uses readAllLocked instead.
 func (s *Store) readEventsLocked() ([]Event, error) {
 	tail, err := s.refreshCursorLocked()
@@ -1900,17 +1923,6 @@ func (s *Store) foldCurrentLocked() (bool, error) {
 	return s.cursorTrustedLocked(info) && info.Size() == s.cursor.offset, nil
 }
 
-func (s *Store) foldJobsHitLocked() (map[string]*JobRecord, bool, error) {
-	if !s.folds.jobsOK || s.folds.gen != s.foldGen {
-		return nil, false, nil
-	}
-	ok, err := s.foldCurrentLocked()
-	if err != nil || !ok {
-		return nil, false, err
-	}
-	return cloneFoldJobs(s.folds.jobs), true, nil
-}
-
 func (s *Store) foldWatchesHitLocked() (map[string]*WatchRecord, bool, error) {
 	if !s.folds.watchesOK || s.folds.gen != s.foldGen {
 		return nil, false, nil
@@ -1934,19 +1946,7 @@ func (s *Store) foldSendsHitLocked() (WatchSendRecord, bool, error) {
 }
 
 // The noteFolded*Locked helpers cache a freshly computed fold at the current
-// generation and hand the caller its own deep copy. The cached job fold may
-// share the reference fields of the cursor's decoded events (see
-// readEventsLocked); that memory is immutable after decode, so the cache can
-// keep the fold itself. Every caller receives a copy, so caller mutations
-// reach neither the cache nor another caller — the same independence guarantee
-// loads have always carried (see TestStoreIncrementalReloadIndependentSnapshots).
-func (s *Store) noteFoldedJobsLocked(folded map[string]*JobRecord) map[string]*JobRecord {
-	s.folds.gen = s.foldGen
-	s.folds.jobs = folded
-	s.folds.jobsOK = true
-	return cloneFoldJobs(folded)
-}
-
+// generation and hand the caller its own deep copy.
 func (s *Store) noteFoldedWatchesLocked(folded map[string]*WatchRecord) map[string]*WatchRecord {
 	s.folds.gen = s.foldGen
 	s.folds.watches = cloneFoldWatches(folded)

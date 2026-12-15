@@ -29,7 +29,7 @@ func trailingZeroItemGroupCommunicateFixture() []fixtureLine {
 		// group with no items of its own (the communicate is deferred, no
 		// text). No result turn follows: the communicate is unpaired, so
 		// the transcript ends on it.
-		entryLine(assistant(call("call_trailing_zero", "communicate", `{"message":"delivered at the tail"}`))),
+		entryLine(assistant(call("call_trailing_zero", "communicate", `{"content":"delivered at the tail"}`))),
 	}
 }
 

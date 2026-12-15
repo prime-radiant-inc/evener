@@ -340,6 +340,10 @@ export interface ThreadDiagnostics {
   // object without plugins, means the daemon could not provide the inventory;
   // an empty array is an authoritative empty inventory.
   plugins?: Array<{ name: string }>;
+  // Snapshot-only tool inventory. An absent diagnostics object, or an object
+  // without tools, means the daemon could not provide the inventory; an empty
+  // array is an authoritative empty inventory.
+  tools?: Array<{ name: string; source: string }>;
 }
 
 /**

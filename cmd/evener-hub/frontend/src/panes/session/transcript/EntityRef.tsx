@@ -2,6 +2,7 @@ import {
   activityDelegateState,
   compactDuration,
   delegateModel,
+  delegateTiming,
   type EntityLinkTarget,
   type EntityView,
   entityKindOf,
@@ -285,16 +286,17 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
   let mandateSource: string | undefined;
   let agent: string | undefined;
   let model: string | undefined;
-  let durationMs: number | null | undefined;
   let runningForMs: number | null | undefined;
   let quietForMs: number | null | undefined;
+  const timingSource = view.row !== undefined ? view.row.delegate : view.stable;
+  const timing = delegateTiming(timingSource, Number.NaN);
+  const durationMs = timing.terminal ? timing.durationMs : timingSource.durationMs;
   if (view.row !== undefined) {
     const { delegate } = view.row;
     status = activityDelegateState(delegate).status;
     mandateSource = delegate.mandate ?? delegate.task ?? delegate.description;
     agent = delegate.agentType;
     model = delegateModel(delegate).model;
-    durationMs = delegate.durationMs;
     runningForMs = delegate.runningForMs;
     quietForMs = delegate.quietForMs;
   } else {
@@ -303,7 +305,6 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
     mandateSource = stable.task ?? stable.description;
     agent = stable.agentType;
     model = delegateModel(stable).model;
-    durationMs = stable.durationMs;
     runningForMs = stable.runningForMs;
     quietForMs = stable.quietForMs;
   }
@@ -312,8 +313,11 @@ function DelegateCard({ view, live }: { view: Extract<EntityView, { kind: "deleg
     live || statusKind === "done" || statusKind === "failed" || statusKind === "stopped" ? status : undefined;
   const mandate = mandateSource ? plainQuoteLine(mandateSource) : undefined;
   const duration = durationMs == null ? undefined : formatElapsed(durationMs);
-  const running = live && duration === undefined && runningForMs != null ? formatElapsed(runningForMs) : undefined;
-  const quiet = live && quietForMs != null ? compactDuration(quietForMs) : undefined;
+  const running =
+    live && !timing.terminal && duration === undefined && runningForMs != null
+      ? formatElapsed(runningForMs)
+      : undefined;
+  const quiet = live && !timing.terminal && quietForMs != null ? compactDuration(quietForMs) : undefined;
   return (
     <EntityCardShell
       view={view}
@@ -429,6 +433,17 @@ function jobOwnerRefFor(jobId: string, contextRef: string): string {
   return ownerSessionId === contextSessionId ? contextRef : `${source}:${ownerSessionId}`;
 }
 
+// A session:local:<id> link names a conversation on the host that wrote it.
+// When a remote host's transcript is read through a controller, its local
+// source is that host's source, not the controller's own local source.
+function qualifySessionLinkRef(ref: string, scopeRef: string): string {
+  if (!ref.startsWith("local:")) return ref;
+  const colon = scopeRef.indexOf(":");
+  if (colon <= 0) return ref;
+  const source = scopeRef.slice(0, colon);
+  return source === "local" ? ref : `${source}:${ref.slice("local:".length)}`;
+}
+
 function resolveEntityLink(
   entities: ReadonlyMap<string, EntityView> | undefined,
   target: EntityLinkTarget,
@@ -475,8 +490,9 @@ export function EntityLink({
     if (target.kind === "task") {
       activitySidebarStore.getState().revealTask(scopeRef, target.id, event.currentTarget, sourcePaneId);
     } else if (target.kind === "session") {
-      openTranscript(target.ref, scopeRef);
-      const url = paneToURL("session", { ref: target.ref });
+      const ref = qualifySessionLinkRef(target.ref, scopeRef);
+      openTranscript(ref, scopeRef);
+      const url = paneToURL("session", { ref });
       if (url && isMobileViewport()) publishFocusedPaneURL(url);
     } else if (target.kind === "watch" || (target.kind === "agent" && !openTarget)) {
       const category = target.kind === "watch" ? "watches" : "agents";

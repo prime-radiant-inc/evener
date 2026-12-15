@@ -30,6 +30,28 @@ func TestHubUpgradeRefusedWhileApplyHoldsTheLock(t *testing.T) {
 	}
 }
 
+func TestHubUpgradeRejectsNonChannelTargets(t *testing.T) {
+	setBuild(t, "3b1c5f8", "snapshot")
+	upgrades := stubHubSelfUpgrade(t, func(context.Context, selfupdate.Options) (selfupdate.Result, error) {
+		t.Fatal("non-channel target must not reach the upgrade seam")
+		return selfupdate.Result{}, nil
+	})
+	for _, requested := range []string{
+		"current",
+		"latest",
+		"v0.0.1",
+		"v1/../../../../example/repo/releases/download/v1",
+	} {
+		_, err := hubUpgrade(context.Background(), appwire.UpgradeParams{Requested: requested})
+		if !errors.Is(err, errUnknownUpdateChannel) {
+			t.Fatalf("hubUpgrade(%q) err = %v, want errUnknownUpdateChannel", requested, err)
+		}
+	}
+	if *upgrades != 0 {
+		t.Fatalf("upgrades = %d, want 0", *upgrades)
+	}
+}
+
 func TestHubUpgradeInstallsForLocalBuild(t *testing.T) {
 	setBuild(t, "abc1234", "")
 	setManagedRestartProbe(t, "echo 'evener abc1234 (2026-10-21T00:00:00Z)'")

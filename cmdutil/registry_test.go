@@ -46,6 +46,23 @@ func TestProvidersConfigPathTriState(t *testing.T) {
 	}
 }
 
+func TestProvidersConfigPathWithoutConfigRoot(t *testing.T) {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	if path, none := ProvidersConfigPath(); !none || path != "" {
+		t.Fatalf("no config root: %q %v, want empty path and no user layer", path, none)
+	}
+	if got := CredentialsPath(); got != filepath.Join(".config", "evener", "credentials.toml") {
+		t.Fatalf("credentials path = %q, want the existing fallback location", got)
+	}
+	t.Setenv("EVENER_PROVIDERS_CONFIG", "/x/providers.toml")
+	if path, none := ProvidersConfigPath(); none || path != "/x/providers.toml" {
+		t.Fatalf("explicit override without a config root: %q %v", path, none)
+	}
+}
+
 func TestCredentialsPathPrecedence(t *testing.T) {
 	configRoot, _ := isolateRoots(t)
 	if got := CredentialsPath(); got != filepath.Join(configRoot, "credentials.toml") {

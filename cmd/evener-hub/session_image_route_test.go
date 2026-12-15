@@ -84,6 +84,33 @@ func TestSessionImageRouteProxiesRemoteSessionImageThroughHostClient(t *testing.
 	}
 }
 
+// A host-qualified transcript image is proxied only after the host's media
+// type is validated against its bytes; the response carries the same
+// attachment and nosniff headers as the local route.
+func TestSessionImageRouteProxiedTranscriptImageIsAttachment(t *testing.T) {
+	png := sessionImageTestPNG
+	sha := imageSha(png)
+	srv, _ := newRemoteSessionImageServer(t, hubcore.WebConfig{}, appwire.SessionImageResponse{
+		MediaType: "image/png",
+		Size:      int64(len(png)),
+		SHA:       sha,
+		Data:      png,
+	})
+	defer srv.Close()
+
+	resp := getSessionImageRoute(t, srv, "/s/h1:t1/images/"+sha)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remote sha route = status %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Content-Disposition"); got != "attachment" {
+		t.Fatalf("Content-Disposition = %q, want attachment", got)
+	}
+	if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
 // The file-backed /doc/image form travels the same way: the session-relative
 // path is forwarded verbatim, and the response's own sha becomes the ETag.
 func TestSessionImageRouteProxiesRemoteDocImageThroughHostClient(t *testing.T) {
@@ -144,6 +171,65 @@ func TestSessionImageRouteKeepsLocalSessionsLocal(t *testing.T) {
 	}
 	if calls := seen(); len(calls) != 0 {
 		t.Fatalf("host calls = %+v, want none for a local session", calls)
+	}
+}
+
+// The local sha-addressed route must not replay the media type the transcript
+// stored: it serves only the raster image type the bytes themselves carry, as
+// an attachment the browser will not sniff into a document.
+func TestSessionImageRouteServesOnlyByteDerivedInlineImageTypes(t *testing.T) {
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>`)
+	for _, tt := range []struct {
+		name       string
+		image      []byte
+		storedType string
+		wantStatus int
+		wantType   string
+	}{
+		{
+			name:       "declared svg with png bytes serves the bytes' own type",
+			image:      sessionImageTestPNG,
+			storedType: "image/svg+xml",
+			wantStatus: http.StatusOK,
+			wantType:   "image/png",
+		},
+		{
+			name:       "svg bytes are refused",
+			image:      svg,
+			storedType: "image/svg+xml",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "non-image bytes are refused",
+			image:      []byte("ordinary session text"),
+			storedType: "image/svg+xml",
+			wantStatus: http.StatusNotFound,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			past := seedSessionImageSession(t, "", tt.image, tt.storedType)
+			srv, _ := newRemoteSessionImageServer(t, hubcore.WebConfig{Past: past},
+				appwire.WireError{Code: appwire.CodeInternalError, Message: "the host must not be called for a local session"})
+			defer srv.Close()
+
+			resp := getSessionImageRoute(t, srv, "/s/"+sessionImageTestSession+"/images/"+imageSha(tt.image))
+			defer resp.Body.Close()
+			if resp.StatusCode != tt.wantStatus {
+				t.Fatalf("local sha route = status %d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+			if tt.wantStatus != http.StatusOK {
+				return
+			}
+			if got := resp.Header.Get("Content-Type"); got != tt.wantType {
+				t.Fatalf("Content-Type = %q, want %q", got, tt.wantType)
+			}
+			if got := resp.Header.Get("Content-Disposition"); got != "attachment" {
+				t.Fatalf("Content-Disposition = %q, want attachment", got)
+			}
+			if got := resp.Header.Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+			}
+		})
 	}
 }
 

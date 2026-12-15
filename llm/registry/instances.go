@@ -43,6 +43,8 @@ type Instance struct {
 	Vars             map[string]string `json:"vars,omitempty"`
 	DefaultModel     string            `json:"default_model,omitempty"`
 	Implicit         bool              `json:"implicit"`
+	Disabled         bool              `json:"disabled,omitempty"`
+	BaseURLIsDefault bool              `json:"base_url_is_default,omitempty"`
 	Hidden           bool              `json:"hidden,omitempty"`
 	Default          bool              `json:"default,omitempty"`
 	CredentialSource string            `json:"credential_source"`
@@ -110,6 +112,16 @@ func (r *Registry) copilotAuthState(name string) copilotRecordState {
 // requires a record that can actually launch.
 func (r *Registry) authReadyToLaunch(name string, t Transport) bool {
 	return t.Auth != AuthOAuthGitHubCopilot || r.copilotAuthState(name) == copilotRecordReady
+}
+
+// implicitCredentialReady applies the same no-network credential gate to a
+// derived provider and its sparse availability shadow.
+func (r *Registry) implicitCredentialReady(rec *record, t Transport) bool {
+	if t.Auth == AuthNone || t.Auth == AuthOptionalBearer {
+		return true
+	}
+	cred, _ := r.credential(rec, t)
+	return cred.Source != "none"
 }
 
 func fileExists(path string) bool {
@@ -1196,7 +1208,11 @@ func (r *Registry) computeInstances() {
 			pos = custom
 		}
 		t := r.connectionTransport(rec)
-		r.instances[name] = &instance{name: name, rec: rec, rank: pos, autoSelectable: r.authReadyToLaunch(name, t)}
+		autoSelectable := r.authReadyToLaunch(name, t)
+		if rec.implicitShadow && t.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(rec, t) {
+			autoSelectable = false
+		}
+		r.instances[name] = &instance{name: name, rec: rec, implicit: rec.implicitShadow, rank: pos, autoSelectable: autoSelectable}
 	}
 	for id, rec := range r.curated {
 		if rec.head.Implicit == nil || !*rec.head.Implicit || rec.head.Hidden {
@@ -1222,7 +1238,7 @@ func (r *Registry) computeInstances() {
 				continue
 			}
 			autoSelectable = state == copilotRecordReady
-		} else if cred, _ := r.credential(rec, t); cred.Source == "none" && t.Auth != AuthNone && t.Auth != AuthOptionalBearer {
+		} else if !r.implicitCredentialReady(rec, t) {
 			continue
 		}
 		pos, ok := rank[id]
@@ -1306,22 +1322,33 @@ var errNoDefaultInstance = errors.New("no default instance: set `default` in pro
 func (r *Registry) DefaultInstance() (string, []string, error) {
 	var warnings []string
 	if r.userDefault != "" {
-		if _, ok := r.instances[r.userDefault]; ok {
-			return r.userDefault, nil, nil
-		}
-		rec := r.curated[r.userDefault]
-		switch {
-		case r.broken[r.userDefault] != nil:
-			warnings = append(warnings, fmt.Sprintf("default = %q: %v; falling through", r.userDefault, r.broken[r.userDefault]))
-		case rec == nil:
-			return "", nil, fmt.Errorf("default = %q is not an instance", r.userDefault)
-		case rec.head.Hidden:
-			warnings = append(warnings, fmt.Sprintf("default = %q: provider is hidden (base URL variable unset); falling through", r.userDefault))
-		default:
-			warnings = append(warnings, fmt.Sprintf("default = %q: no credential in this environment; falling through", r.userDefault))
+		if inst, ok := r.instances[r.userDefault]; ok {
+			t := r.connectionTransport(inst.rec)
+			switch {
+			case BoolValue(inst.rec.head.Disabled):
+				warnings = append(warnings, fmt.Sprintf("default = %q: instance is disabled; falling through", r.userDefault))
+			case inst.rec.implicitShadow && t.Auth != AuthOAuthGitHubCopilot && !r.implicitCredentialReady(inst.rec, t):
+				warnings = append(warnings, fmt.Sprintf("default = %q: no credential in this environment; falling through", r.userDefault))
+			default:
+				return r.userDefault, nil, nil
+			}
+		} else {
+			rec := r.curated[r.userDefault]
+			switch {
+			case r.broken[r.userDefault] != nil:
+				warnings = append(warnings, fmt.Sprintf("default = %q: %v; falling through", r.userDefault, r.broken[r.userDefault]))
+			case rec == nil:
+				return "", nil, fmt.Errorf("default = %q is not an instance", r.userDefault)
+			case rec.head.Hidden:
+				warnings = append(warnings, fmt.Sprintf("default = %q: provider is hidden (base URL variable unset); falling through", r.userDefault))
+			default:
+				warnings = append(warnings, fmt.Sprintf("default = %q: no credential in this environment; falling through", r.userDefault))
+			}
 		}
 	}
-	ranked := r.rankedInstances()
+	ranked := slices.DeleteFunc(r.rankedInstances(), func(inst *instance) bool {
+		return BoolValue(inst.rec.head.Disabled)
+	})
 	if len(ranked) == 0 {
 		return "", warnings, errNoDefaultInstance
 	}
@@ -1385,10 +1412,19 @@ func (r *Registry) instanceView(inst *instance, def string) Instance {
 	if !h.Hidden {
 		baseURL, _, _ = r.resolveBaseURL(inst.rec, t)
 	}
+	baseURLIsDefault := false
+	if curated := r.curated[inst.rec.providerID]; curated != nil && baseURL != "" {
+		defaultURL, _, _ := r.resolveBaseURLVia(
+			curated.head.Transport,
+			r.defaultVarLookup(curated, curated.head.Transport),
+			func(string) (string, bool) { return "", false },
+		)
+		baseURLIsDefault = sameEndpointURL(baseURL, defaultURL)
+	}
 	return Instance{
 		Name: inst.name, ProviderID: inst.rec.providerID, Base: base, Protocol: r.connectionProtocol(inst.rec), Surface: h.Surface,
 		Auth: t.Auth, BaseURL: baseURL, Vars: maps.Clone(inst.rec.userVars), DefaultModel: h.DefaultModel,
-		Implicit: inst.implicit, Hidden: h.Hidden, Default: inst.name == def,
+		Implicit: inst.implicit, Disabled: BoolValue(h.Disabled), BaseURLIsDefault: baseURLIsDefault, Hidden: h.Hidden, Default: inst.name == def,
 		CredentialSource: cred.Source, Warnings: warns,
 		ShadowedEnvVar: r.shadowedEnvVar(inst.rec, t, cred),
 	}
@@ -1402,6 +1438,18 @@ func (r *Registry) instanceView(inst *instance, def string) Instance {
 func (r *Registry) HasInstance(name string) bool {
 	_, ok := r.instances[strings.ToLower(strings.TrimSpace(name))]
 	return ok
+}
+
+// InstanceDisabled reads current availability without resolving credentials.
+func (r *Registry) InstanceDisabled(name string) (disabled bool, ok bool) {
+	if r == nil {
+		return false, false
+	}
+	inst, ok := r.instances[strings.ToLower(strings.TrimSpace(name))]
+	if !ok {
+		return false, false
+	}
+	return BoolValue(inst.rec.head.Disabled), true
 }
 
 // StateRoot is the state root the registry was loaded with: OAuth records

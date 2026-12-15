@@ -237,7 +237,7 @@ func TestDescendantFrontierRuntimeReplacement(t *testing.T) {
 				if !released {
 					t.Fatal("real reclamation retained A registration")
 				}
-				f.tool(t, "delegate_send", map[string]any{"to": first.DelegateID, "message": "replacement-input", "max_wait_ms": 10000})
+				f.tool(t, "delegate_send", map[string]any{"to": first.DelegateID, "content": "replacement-input", "max_wait_ms": 10000})
 				f.awaitIdle(t, first.ChildSessionID)
 				f.awaitRecorded(t, first.ChildSessionID, "")
 				f.srv.mu.RLock()
@@ -409,7 +409,7 @@ func TestDescendantFrontierSameRegistrationStaleInstall(t *testing.T) {
 			if !absent {
 				t.Fatal("A was not reclaimed")
 			}
-			f.tool(t, "delegate_send", map[string]any{"to": first.DelegateID, "message": "replacement-first-input", "max_wait_ms": 10000})
+			f.tool(t, "delegate_send", map[string]any{"to": first.DelegateID, "content": "replacement-first-input", "max_wait_ms": 10000})
 			f.awaitIdle(t, first.ChildSessionID)
 			f.awaitRecorded(t, first.ChildSessionID, "")
 			initial, err := f.srv.handleAppThreadRead(f.ctx, appwire.ThreadReadParams{ThreadID: first.ChildSessionID, IncludeTurns: true})
@@ -442,7 +442,7 @@ func TestDescendantFrontierSameRegistrationStaleInstall(t *testing.T) {
 			}
 			// The current runtime now records a second real execution and its
 			// typed event returns from the route before A's install resumes.
-			f.tool(t, "delegate_send", map[string]any{"to": first.DelegateID, "message": "replacement-second-input", "max_wait_ms": 10000})
+			f.tool(t, "delegate_send", map[string]any{"to": first.DelegateID, "content": "replacement-second-input", "max_wait_ms": 10000})
 			f.awaitIdle(t, first.ChildSessionID)
 			f.awaitRecorded(t, first.ChildSessionID, "")
 			current, err := f.srv.handleAppThreadRead(f.ctx, appwire.ThreadReadParams{ThreadID: first.ChildSessionID, IncludeTurns: true})

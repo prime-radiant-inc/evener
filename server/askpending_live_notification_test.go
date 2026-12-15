@@ -30,9 +30,8 @@ import (
 )
 
 // oneShotAskUserAdapter answers the first model round that offers ask_user as
-// a tool with a single ask_user call, and a bare final response (no tool
-// calls) on any other round — including a toolless round the harness makes
-// for reasons unrelated to the ask_user round itself (e.g. session naming).
+// a tool with a single ask_user call, then ends the answering turn. Toolless
+// rounds such as session naming get a bare final response.
 type oneShotAskUserAdapter struct {
 	name string
 
@@ -50,10 +49,13 @@ func (a *oneShotAskUserAdapter) Complete(ctx context.Context, req llm.Request) (
 			break
 		}
 	}
+	if !offersAskUser {
+		return llm.Response{Provider: a.name, Model: req.Model, Message: llm.Assistant("done")}, nil
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.used || !offersAskUser {
-		return llm.Response{Provider: a.name, Model: req.Model, Message: llm.Assistant("done")}, nil
+	if a.used {
+		return parityCommunicate("finished", "ack", true), nil
 	}
 	a.used = true
 	args, _ := json.Marshal(map[string]any{
@@ -117,10 +119,21 @@ func TestAskUserLiveStatusFrameCarriesAskPending(t *testing.T) {
 	srv := NewServer(ServerConfig{AppReplaySize: 100})
 	setAppIdentity(t, srv, "local", sess.ID())
 	srv.SetThreadEnvelopeSource(&sessionAskPendingEnvelopeSource{sess: sess})
+	sess.SetExecutionStartedFunc(srv.SetProcessingTurn)
 
 	drained := make(chan struct{})
+	asked := make(chan struct{})
+	var atAnswer int
+	var pendingAfterAnswer bool
 	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
 		BridgeEvent(srv, ev, nil)
+		if ev.Kind == events.EventSessionEnd && srv.envelopeAskPending() {
+			close(asked)
+		}
+		if ev.Kind == events.EventUserInput {
+			atAnswer = len(srv.AppNotificationsAfter(0, sess.ID()))
+			pendingAfterAnswer = srv.envelopeAskPending()
+		}
 	}, func() { close(drained) })
 
 	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
@@ -131,6 +144,17 @@ func TestAskUserLiveStatusFrameCarriesAskPending(t *testing.T) {
 	}
 	if got := sess.HasPendingAsk(); !got {
 		t.Fatalf("live HasPendingAsk() = %v, want true (test setup broken)", got)
+	}
+	select {
+	case <-asked:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	srv.SetProcessing(false)
+	beforeAnswer := len(srv.AppNotificationsAfter(0, sess.ID()))
+	srv.SetProcessing(true)
+	if _, err := sess.ProcessInput(ctx, "North", nil); err != nil {
+		t.Fatal(err)
 	}
 
 	// Close drains and closes the events channel once every in-flight emitter
@@ -159,5 +183,26 @@ func TestAskUserLiveStatusFrameCarriesAskPending(t *testing.T) {
 	}
 	if !*awaiting.AskPending {
 		t.Fatal("the live thread/status/changed(awaiting) frame says AskPending=false, want true")
+	}
+	if atAnswer <= beforeAnswer || pendingAfterAnswer || sess.HasPendingAsk() {
+		t.Fatalf("answer setup: before=%d after=%d pending=%t", beforeAnswer, atAnswer, pendingAfterAnswer)
+	}
+	var activeID string
+	var cleared bool
+	for _, n := range srv.AppNotificationsAfter(0, sess.ID())[beforeAnswer:atAnswer] {
+		if n.Notification.Method != appwire.NotifyThreadStatusChanged {
+			continue
+		}
+		var status appwire.ThreadStatusChangedParams
+		if err := json.Unmarshal(n.Notification.Params, &status); err != nil {
+			t.Fatal(err)
+		}
+		if activeID == "" {
+			activeID = status.ActiveTurnID
+		}
+		cleared = status.Status.Type == appwire.ThreadStatusActive && status.AskPending != nil && !*status.AskPending && activeID != "" && status.ActiveTurnID == activeID
+	}
+	if !cleared {
+		t.Fatal("no active status cleared the question by the accepted input")
 	}
 }

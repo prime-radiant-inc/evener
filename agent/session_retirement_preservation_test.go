@@ -795,7 +795,7 @@ func (a *nestedSendAdapter) Complete(_ context.Context, req llm.Request) (llm.Re
 		a.issued = true
 		a.mu.Unlock()
 		if first {
-			raw, err := json.Marshal(map[string]any{"to": a.targetDelegateID, "message": "read-nested-artifact", "max_wait_ms": 30000})
+			raw, err := json.Marshal(map[string]any{"to": a.targetDelegateID, "content": "read-nested-artifact", "max_wait_ms": 30000})
 			if err != nil {
 				return llm.Response{}, err
 			}

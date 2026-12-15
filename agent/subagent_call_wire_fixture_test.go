@@ -163,7 +163,7 @@ func TestSubagentCallWireFixtures(t *testing.T) {
 		steer := subagentWireCall{
 			id:   "call_send_1",
 			tool: "delegate_send",
-			args: map[string]any{"to": receipt.DelegateID, "message": "Also check drain ordering.", "intent": "Tell it to check drain ordering"},
+			args: map[string]any{"to": receipt.DelegateID, "content": "Also check drain ordering.", "intent": "Tell it to check drain ordering"},
 		}.run(t, s)
 		// Let the child answer, and send the question once the delegate is idle.
 		answer()
@@ -171,7 +171,7 @@ func TestSubagentCallWireFixtures(t *testing.T) {
 		waiting := subagentWireCall{
 			id:   "call_send_2",
 			tool: "delegate_send",
-			args: map[string]any{"to": receipt.DelegateID, "message": subagentWireQuestion, "max_wait_ms": 60000, "intent": "Ask whether drain ordering is safe"},
+			args: map[string]any{"to": receipt.DelegateID, "content": subagentWireQuestion, "max_wait_ms": 60000, "intent": "Ask whether drain ordering is safe"},
 		}.run(t, s)
 		calls := []subagentWireCall{
 			delegate,

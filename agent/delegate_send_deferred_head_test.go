@@ -76,7 +76,7 @@ func (a *deferredHeadAdapter) Complete(ctx context.Context, req llm.Request) (ll
 		a.mu.Lock()
 		a.delegateID = delegateID
 		a.mu.Unlock()
-		args, _ := json.Marshal(map[string]any{"to": delegateID, "message": "Do the second part.", "max_wait_ms": 60_000})
+		args, _ := json.Marshal(map[string]any{"to": delegateID, "content": "Do the second part.", "max_wait_ms": 60_000})
 		response = agenttest.ToolCallResponse(llm.ToolCallData{ID: "send", Name: "delegate_send", Arguments: args, Type: "function"})
 	default:
 		a.mu.Lock()

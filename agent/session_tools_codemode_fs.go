@@ -311,9 +311,6 @@ func (s *Session) runFSPreHook(ctx context.Context, callID, class, op, pathKey, 
 // tool-class admission, PreToolUse/PostToolUse hooks, and read-rail parity.
 func (h *sessionCodeBridgeHost) FSOp(ctx context.Context, req codemode.BridgeFSRequest) (any, error) {
 	ticket, _ := req.OrderTicket.(*nestedCallTicket)
-	if ticket != nil {
-		defer ticket.Release()
-	}
 	payload := req.Payload
 	s := h.session
 	if s == nil {

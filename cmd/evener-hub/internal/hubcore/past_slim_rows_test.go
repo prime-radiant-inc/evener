@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"database/sql"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -197,6 +198,42 @@ func TestSearchListSeparatedMixedTokenTerms(t *testing.T) {
 		if containsEntryID(results, bareCore) {
 			t.Fatalf("Search(%q) admitted a row carrying only the bare core", query)
 		}
+	}
+}
+
+func TestFTSDeltaStatusRescanDoesNotReadIndividualPrompts(t *testing.T) {
+	root := t.TempDir()
+	project := hubtest.ProjectDir(t, root, "status")
+	ids := []string{hubtest.SessionID(t), hubtest.SessionID(t), hubtest.SessionID(t)}
+	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
+
+	// Count real SQLite queries inside each writer transaction without injecting faults.
+	initErrorDriver()
+	resetErrorCounters()
+	t.Cleanup(resetErrorCounters)
+	idx.openDB = func(_, dsn string) (*sql.DB, error) { return sql.Open(errorDriverName, dsn) }
+
+	for _, endedAt := range []time.Time{{}, time.Unix(1_700_000_000, 0).UTC()} {
+		for _, id := range ids {
+			writeMeta(t, project, schema.SessionMeta{
+				ID: id, OriginalPrompt: promptPastTheTitleProjection(), LastTurnEndedAt: endedAt,
+			})
+		}
+		if _, err := idx.Rebuild(); err != nil {
+			t.Fatal(err)
+		}
+		hits, ok := idx.searchFTS(evictedPromptTail)
+		if !ok || len(hits) != len(ids) {
+			t.Fatalf("mirror available=%v, prompt tail matches=%d, want %d", ok, len(hits), len(ids))
+		}
+		for _, hit := range hits {
+			if !hit.Row().LastTurnEndedAt.Equal(endedAt) {
+				t.Fatalf("session %s last turn ended at %v, want %v", hit.Row().ID, hit.Row().LastTurnEndedAt, endedAt)
+			}
+		}
+	}
+	if got := errorQueryCount.Load(); got != 2 {
+		t.Errorf("status-only rescan issued %d queries, want only the row count and publication token", got)
 	}
 }
 

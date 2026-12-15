@@ -260,25 +260,44 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
   // Model toggles are self-contained like "make default": no confirm, and
   // a toast only on failure — plus a success toast naming the change, since
   // unlike a default flag the switch needs visible confirmation it landed.
-  async function handleToggleModel(name: string, model: string, disabled: boolean): Promise<void> {
-    const key = `${name}/${model}`;
-    // A second click on the same row while its write is in flight is a
-    // no-op: the switch is disabled meanwhile, and this guards the
-    // programmatic path too. The ref is what makes the guard synchronous —
-    // two clicks in one tick both run before React re-renders the switch
-    // disabled, so a state-only check would let both reach the wire.
-    if (pendingToggleKeys.current.has(key)) return;
+  // The ref guards synchronous repeats; the rendered set keeps each switch's
+  // own pending state. Instance and model writes share this ordering path.
+  async function runPendingToggle(key: string, mutation: () => Promise<void>): Promise<boolean> {
+    if (pendingToggleKeys.current.has(key)) return false;
     pendingToggleKeys.current.add(key);
     setPendingToggles((current) => new Set(current).add(key));
     try {
-      await credentialsStore.getState().setModelDisabled({ name, model, disabled });
+      await mutation();
+      return true;
+    } finally {
+      pendingToggleKeys.current.delete(key);
+      setPendingToggles((current) => withoutKey(current, key));
+    }
+  }
+
+  async function handleToggleModel(name: string, model: string, disabled: boolean): Promise<void> {
+    try {
+      if (
+        !(await runPendingToggle(`${name}/${model}`, () =>
+          credentialsStore.getState().setModelDisabled({ name, model, disabled }),
+        ))
+      ) {
+        return;
+      }
       toast.push("success", `${disabled ? "Disabled" : "Enabled"} ${model}`);
     } catch (err) {
       if (recoverStaleListing(err)) return;
       toast.push("error", `Model toggle failed: ${friendlyErrorMessage(err)}`);
-    } finally {
-      pendingToggleKeys.current.delete(key);
-      setPendingToggles((current) => withoutKey(current, key));
+    }
+  }
+
+  async function handleToggleInstance(name: string, disabled: boolean): Promise<void> {
+    try {
+      if (!(await runPendingToggle(name, () => credentialsStore.getState().setDisabled({ name, disabled })))) return;
+      toast.push("success", `${disabled ? "Disabled" : "Enabled"} ${name}`);
+    } catch (err) {
+      if (recoverStaleListing(err)) return;
+      toast.push("error", `Provider toggle failed: ${friendlyErrorMessage(err)}`);
     }
   }
 
@@ -544,6 +563,9 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
           instances={instances}
           availableProviders={availableProviders}
           onSelect={setSelectedInstance}
+          onDisabledChange={(name, disabled) => void handleToggleInstance(name, disabled)}
+          writesRefused={writesRefused}
+          pendingToggles={pendingToggles}
           authStatuses={authStatuses}
         />
       )}

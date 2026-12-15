@@ -45,6 +45,18 @@ func runRefusalRows(t *testing.T, cases []refusalRow, served string) {
 	}
 }
 
+// writeArtifactFile writes body with exactly mode: os.WriteFile applies the
+// process umask, so the mode is forced afterwards.
+func writeArtifactFile(t *testing.T, dest string, body []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(dest, body, mode); err != nil {
+		t.Fatalf("write %s: %v", dest, err)
+	}
+	if err := os.Chmod(dest, mode); err != nil {
+		t.Fatalf("chmod %s, %04o: %v", dest, mode, err)
+	}
+}
+
 // TestQuarantineIntentArmsRefuseTheBoot covers readQuarantineIntent's refusal
 // arms: an intent that is not the record the writing boot emits is incomplete
 // custody, and the boot refuses over it rather than guessing what it was doing.
@@ -65,9 +77,7 @@ func TestQuarantineIntentArmsRefuseTheBoot(t *testing.T) {
 		{
 			name: "an intent readable beyond its owner",
 			seed: func(t *testing.T, path string) {
-				if err := os.WriteFile(quarantineIntentPath(path), validIntentBody(t, path, stamp, nil), 0o644); err != nil {
-					t.Fatalf("write intent: %v", err)
-				}
+				writeArtifactFile(t, quarantineIntentPath(path), validIntentBody(t, path, stamp, nil), 0o644)
 			},
 			wantErr: ErrStoreReadableBeyondOwner,
 		},
@@ -215,9 +225,7 @@ func TestQuarantineEpochSidecarArmsRefuseTheBoot(t *testing.T) {
 		{
 			name: "a sidecar readable beyond its owner",
 			seed: func(t *testing.T, path string) {
-				if err := os.WriteFile(quarantineEpochPath(path), []byte(`{"quarantineEpoch":1}`), 0o644); err != nil {
-					t.Fatalf("write sidecar: %v", err)
-				}
+				writeArtifactFile(t, quarantineEpochPath(path), []byte(`{"quarantineEpoch":1}`), 0o644)
 			},
 			wantErr: ErrStoreReadableBeyondOwner,
 		},
@@ -279,9 +287,7 @@ func TestQuarantineCustodyArmsRefuseTheBoot(t *testing.T) {
 		{
 			name: "a custody file readable beyond its owner",
 			seed: func(t *testing.T, path string) {
-				if err := os.WriteFile(quarantineCustodyPath(path, stamp), validCustodyBody(t, path, nil), 0o644); err != nil {
-					t.Fatalf("write custody: %v", err)
-				}
+				writeArtifactFile(t, quarantineCustodyPath(path, stamp), validCustodyBody(t, path, nil), 0o644)
 			},
 			wantErr: ErrStoreReadableBeyondOwner,
 		},
@@ -569,9 +575,7 @@ func TestQuarantineAsideArmsRefuseTheBoot(t *testing.T) {
 		{
 			name: "an aside file readable beyond its owner",
 			seed: func(t *testing.T, path string) {
-				if err := os.WriteFile(quarantineAsidePath(path, stamp), []byte("bytes"), 0o644); err != nil {
-					t.Fatalf("write aside: %v", err)
-				}
+				writeArtifactFile(t, quarantineAsidePath(path, stamp), []byte("bytes"), 0o644)
 			},
 			wantErr: ErrStoreReadableBeyondOwner,
 		},

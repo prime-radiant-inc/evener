@@ -29,8 +29,16 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+func installedServeAuthHeader(token string) http.Header {
+	header := http.Header{}
+	if token = strings.TrimSpace(token); token != "" {
+		header.Set("Authorization", "Bearer "+token)
+	}
+	return header
+}
+
 func shutdownInstalledServe(ctx context.Context, entry rendezvous.Entry) error {
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := appwire.DialWebSocketWithHeaders(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient, installedServeAuthHeader(entry.HubToken))
 	if err != nil {
 		return err
 	}
@@ -1168,7 +1176,7 @@ api_key = "sk-install-test"
 	client := http.Client{Timeout: 2 * time.Second}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, entry.Endpoint, &client)
+	transport, err := appwire.DialWebSocketWithHeaders(ctx, entry.Endpoint, &client, installedServeAuthHeader(entry.HubToken))
 	if err != nil {
 		t.Fatalf("dial installed evener serve AppWire: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
 	}

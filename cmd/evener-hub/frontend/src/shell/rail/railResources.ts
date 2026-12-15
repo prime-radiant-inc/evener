@@ -1,7 +1,6 @@
 import type { NavigationCatalogs, NavigationProjectSummary, NavigationSessionSummary } from "@evener/appwire-client";
 import { errorText } from "@evener/appwire-client";
 import {
-  hubTime,
   keyID,
   type NormalizedResource,
   navigationOwnedContainerKey,
@@ -17,6 +16,7 @@ import { type ArchivedList, archivedListKey } from "../../stores/archivedList";
 import { selectPinSections, selectRailModel } from "../../stores/navigation/selectors";
 import type { navigationStore } from "../../stores/navigation/store";
 import type { ProjectSessionOrderPref } from "../../stores/prefs";
+import { compareSessionsByOrder } from "../sessionOrder";
 import type { RailProject, RailSession, TreeTier } from "./railNodes";
 import type { RailResources } from "./railPending";
 
@@ -117,23 +117,31 @@ const PROJECT_TIERS = ["current", "recent"] as const;
 function canonicalSortKey(sortKey: ProjectSortKey | "" | undefined): ProjectSortKey | "" {
   return sortKey === "lastActivity" ? "lastActivity" : "";
 }
-function projectPageStates(
-  pages: ReadonlyMap<string, ResourceState>,
-  projectKey: string,
-  sortKey: ProjectSortKey | "",
-): Array<GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> }> {
+type ProjectPage = GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> };
+type ProjectPages = ReadonlyMap<string, readonly ProjectPage[]>;
+function isProjectPage(state: ResourceState): state is ProjectPage {
+  return (
+    state.key.kind === "project_page" &&
+    state.data !== null &&
+    isGraphResource(state) &&
+    state.normalized.presence !== "gone"
+  );
+}
+function projectPagesByKey(resources: ReadonlyMap<string, ResourceState>): ProjectPages {
+  const pages = new Map<string, ProjectPage[]>();
+  for (const state of resources.values()) {
+    if (!isProjectPage(state)) continue;
+    const key = projectDisplayKey(state.key.projectKey, state.key.catalog);
+    const group = pages.get(key);
+    if (group) group.push(state);
+    else pages.set(key, [state]);
+  }
+  return pages;
+}
+function projectPageStates(pages: readonly ProjectPage[], order: ProjectSortKey | ""): ProjectPage[] {
   const tierOrder = { current: 0, recent: 1, archived: 2 } as const;
-  const order = canonicalSortKey(sortKey);
-  return [...pages.values()]
-    .filter(
-      (state): state is GraphResource & { key: Extract<ResourceKey, { kind: "project_page" }> } =>
-        state.key.kind === "project_page" &&
-        projectDisplayKey(state.key.projectKey, state.key.catalog) === projectKey &&
-        (state.key.sortKey ?? "") === order &&
-        state.data !== null &&
-        isGraphResource(state) &&
-        state.normalized.presence !== "gone",
-    )
+  return pages
+    .filter((state) => (state.key.sortKey ?? "") === order)
     .sort(
       (a, b) =>
         tierOrder[a.key.tier] - tierOrder[b.key.tier] ||
@@ -147,54 +155,6 @@ function projectPageDependencies(states: readonly GraphResource[]): ProjectPageD
     if (state.key.kind !== "project_page") return [];
     return [{ id: keyID(state.key), tier: state.key.tier, graph: state.normalized.graph as object }];
   });
-}
-
-function sessionOrderStamp(row: RailSession, mode: ProjectSessionOrderPref): number | undefined {
-  // Recent activity measures a row by when it was last worked on, and falls
-  // back to its creation time when the hub sent no update time; newest-created
-  // order is the mirror image. A hub that predates creation times keeps its
-  // rows ordered by whatever stamp it does send.
-  const stamp =
-    mode === "lastActivity"
-      ? (hubTime(row.updated_at) ?? hubTime(row.created_at))
-      : (hubTime(row.created_at) ?? hubTime(row.updated_at));
-  return stamp ?? undefined;
-}
-/** The created-at stamp the hub breaks equal activity ties with. */
-function createdOrderStamp(row: RailSession): number | undefined {
-  return hubTime(row.created_at) ?? hubTime(row.updated_at) ?? undefined;
-}
-/** Newest first, with rows that carry no readable stamp last. */
-function newestFirst(a: number | undefined, b: number | undefined): number {
-  if (a === b) return 0;
-  if (a === undefined) return 1;
-  if (b === undefined) return -1;
-  return b - a;
-}
-
-/** Orders a project's joined Current and Recent rows under the reader's
- * chosen order, matching the hub's project session comparator. */
-export function compareProjectSessions(
-  a: RailSession,
-  b: RailSession,
-  mode: ProjectSessionOrderPref = "createdAt",
-): number {
-  // The hub compares the chosen stamp, then newest creation, then the title,
-  // then the id (hubcore.ProjectSessionOrderLess). Rows that carry no readable
-  // stamp form one class at the end; two of them keep their input order, and
-  // treating a row with one timestamped neighbour as equal to both would make
-  // the comparator non-transitive.
-  const at = sessionOrderStamp(a, mode);
-  const bt = sessionOrderStamp(b, mode);
-  if (at === undefined && bt === undefined) return 0;
-  const stamp = newestFirst(at, bt);
-  if (stamp !== 0) return stamp;
-  const created = newestFirst(createdOrderStamp(a), createdOrderStamp(b));
-  if (created !== 0) return created;
-  const foldedTitle = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
-  if (foldedTitle !== 0) return foldedTitle;
-  if (a.title !== b.title) return a.title < b.title ? -1 : 1;
-  return a.row_id.localeCompare(b.row_id);
 }
 
 /** Holds each project's last rendered rows while a row's own dialog is open: a
@@ -335,13 +295,13 @@ function projectFromGraph(
   summary: NavigationProjectSummary,
   displayKey: string,
   resource: GraphResource,
-  pages: ReadonlyMap<string, ResourceState>,
+  pages: ProjectPages,
   order: ProjectSessionOrderPref,
 ): RailProject | null {
   const normalized = resource.normalized;
   if (normalized.presence === "gone") return null;
   const rootSortKey = resource.key.kind === "project" ? canonicalSortKey(resource.key.sortKey) : "";
-  const allPageStates = projectPageStates(pages, displayKey, rootSortKey);
+  const allPageStates = projectPageStates(pages.get(displayKey) ?? [], rootSortKey);
   const pageDependencies = projectPageDependencies(allPageStates);
   const cached = cachedProject(summary, normalized.graph as object, pageDependencies, order);
   if (cached) return cached;
@@ -383,7 +343,7 @@ function projectFromGraph(
     const metadataRemaining = metadata[`${tier}_remaining`];
     more[tier] = pageRemaining?.remaining ?? (typeof metadataRemaining === "number" ? metadataRemaining : 0);
   }
-  all.sort((a, b) => compareProjectSessions(a, b, order));
+  all.sort((a, b) => compareSessionsByOrder(a, b, order));
   return cacheProject(summary, normalized.graph as object, pageDependencies, order, {
     ...summary,
     key: displayKey,
@@ -490,10 +450,12 @@ export function projectContinuationOffset(
 function projectsFor(
   state: ReturnType<typeof navigationStore.getState>,
   catalog: CatalogKind,
+  pages: ProjectPages,
   order: ProjectSessionOrderPref,
   wireSortKey: ProjectSortKey | "",
 ): RailProject[] {
   const output: RailProject[] = [];
+  const seen = new Set<string>();
   const catalogResources = [...state.resources.values()]
     .filter(
       (resource): resource is GraphResource =>
@@ -517,15 +479,14 @@ function projectsFor(
     });
     for (const summary of summaries) {
       const key = projectDisplayKey(summary.key, catalog);
-      if (output.some((project) => project.key === key)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
       // A recent-activity order reads its own root resource. Until that read
       // answers, the default order's root (already on screen) still supplies
       // the rows, so switching the preference never blanks a project.
       const rootState = state.resources.get(projectRootKeyID(key, projectRootOrder(state, key, wireSortKey)));
       const graphProject =
-        rootState && isGraphResource(rootState)
-          ? projectFromGraph(summary, key, rootState, state.resources, order)
-          : null;
+        rootState && isGraphResource(rootState) ? projectFromGraph(summary, key, rootState, pages, order) : null;
       if (graphProject) {
         output.push(graphProject);
         continue;
@@ -623,13 +584,14 @@ export function railResources(
       };
     })
     .filter((section) => section.sessions.length > 0);
-  const projects = projectsFor(state, "projects", order, wireSortKey);
-  const archivedProjects = projectsFor(state, "archived_projects", order, wireSortKey).map(asArchivedProject);
+  const pages = projectPagesByKey(state.resources);
+  const projects = projectsFor(state, "projects", pages, order, wireSortKey);
+  const archivedProjects = projectsFor(state, "archived_projects", pages, order, wireSortKey).map(asArchivedProject);
   // An older hub can list active and archived projects together in the
   // test_runs catalog. Placement follows each summary's is_archived; the
   // project keeps test_runs as its catalog so its pages and archived list are
   // still read from the catalog that served it.
-  for (const project of projectsFor(state, "test_runs", order, wireSortKey)) {
+  for (const project of projectsFor(state, "test_runs", pages, order, wireSortKey)) {
     (project.is_archived === true ? archivedProjects : projects).push({
       ...project,
       catalog: "test_runs",

@@ -912,7 +912,14 @@ export function projectPendingMessages<A extends MutationAttachmentRef = Mutatio
       uneditedPromote && typeof displaySource?.sourceMutationId === "string"
         ? displaySource.sourceMutationId
         : undefined;
+    // While the entry this promote named is still carried as a consumed row,
+    // that row is the one neutral in-progress copy of the message. The stale
+    // refusal must not replace it with undelivered work before the handoff
+    // either lands in history or is retired as removed.
+    const handoffPending =
+      entryLink.length > 0 && entryLink.every((entryId) => carriedConsumed.some((entry) => entry.entryId === entryId));
     if (
+      handoffPending ||
       (entryLink.length > 0 && entryLink.every((entryId) => recordedEntryOwners.has(entryId))) ||
       (sourceMutationId !== undefined &&
         (isDelivered(sourceMutationId) || recordedLineage.has(`client:${sourceMutationId}`)))

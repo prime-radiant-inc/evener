@@ -90,7 +90,7 @@ func TestDelegateDisposalHint_DelegateSendReportsFinalWorktreeState(t *testing.T
 					sendRequested = true
 					args, err := json.Marshal(map[string]any{
 						"to":          created.DelegateID,
-						"message":     "Report completion and make no further filesystem changes.",
+						"content":     "Report completion and make no further filesystem changes.",
 						"max_wait_ms": 60_000,
 					})
 					if err != nil {

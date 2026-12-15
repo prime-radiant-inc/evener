@@ -247,10 +247,14 @@ launching any daemon:
 
 ## Security boundary and explicit scope limits
 
-- **Hub state root visibility:** `<hub_state_root>` is not masked inside
-  sandboxed sessions (by explicit product decision); sandboxed sessions'
-  ability to read files under `<hub_state_root>` is unchanged by scheduled
-  jobs.
+- **Hub state root visibility:** every sandboxed mode masks the
+  credential-bearing paths (`auth-token`, `auth/`, `run/`) under Evener's
+  resolved state root (`$XDG_STATE_HOME/evener`, or
+  `~/.local/state/evener`), which is the default `<hub_state_root>`. A
+  standalone session does not cover a `hub_state_root` elsewhere; a
+  hub-spawned session also masks the hub-selected root's credential paths.
+  `run_dir` is independent of both and can place rendezvous credentials
+  outside either mask; scheduled jobs do not change these boundaries.
 - **Explicit non-goals in v1:** no shell-command targets, no standalone CLI
   CRUD subcommand, no global dispatch concurrency cap, no per-run spend cap, no
   forced killing of an already-executing run outside `max_run`/delete

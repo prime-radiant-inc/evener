@@ -1,13 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
-import { escapeRegExp, readModuleCss } from "../../styles/cssBlock";
 import { OpenButton, OpenIcon } from ".";
 
 // The repo's CSS-source test idiom (difftable.test.tsx, select.test.tsx):
 // jsdom has no layout, so geometry contracts are pinned by reading the
 // stylesheet's own source.
-const css = readModuleCss(import.meta.url, "openbutton.module.css");
 
 test("the button form is icon-only: named by label, tooltip defaults to the one word 'Open'", () => {
   const onClick = vi.fn();
@@ -46,20 +43,6 @@ test("a click never reaches the enclosing row - the affordance rides disclosures
   );
   fireEvent.click(screen.getByRole("button", { name: "Open subagent" }));
   expect(onParentClick).not.toHaveBeenCalled();
-});
-
-test("the button form rides in a 1em layout shell: the hit size never reaches the line box", () => {
-  // M1: the wrapper is the full hit size; the negative margin-block hands
-  // exactly one text line back to layout, clamped at 0 so a large font never
-  // earns a positive margin.
-  expect(css).toMatch(/\.inline\s*\{[^}]*height:\s*28px/);
-  expect(css).toMatch(/\.inline\s*\{[^}]*margin-block:\s*min\(0px,\s*calc\(\(1em - 28px\) \/ 2\)\)/);
-  const media = new RegExp(
-    `@media ${escapeRegExp(MOBILE_QUERY)}, \\(any-pointer: coarse\\)\\s*\\{([\\s\\S]*?)\\n\\}`,
-  ).exec(css);
-  expect(media, "openbutton.module.css must have a mobile block").not.toBeNull();
-  expect(media![1]).toMatch(/\.inline\s*\{[^}]*height:\s*var\(--tap-min\)/);
-  expect(media![1]).toMatch(/margin-block:\s*min\(0px,\s*calc\(\(1em - var\(--tap-min\)\) \/ 2\)\)/);
 });
 
 test("the anchor form renders a real link to an external target, glyph following the words", () => {

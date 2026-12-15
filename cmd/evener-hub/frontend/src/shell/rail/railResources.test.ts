@@ -1,11 +1,22 @@
+import type { NavigationReadParams } from "@evener/appwire-client";
+import {
+  decodeNavigationResponse,
+  keyID,
+  navigationParamsToResourceKey,
+  type ResourceState,
+  snapshotResource,
+} from "@evener/appwire-client/state/navigation";
+import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { describe, expect, test } from "vitest";
+import { navigationStore } from "../../stores/navigation/store";
+import { compareSessionsByOrder } from "../sessionOrder";
 import type { RailProject, RailSession } from "./railNodes";
 import {
-  compareProjectSessions,
   holdProjectRows,
   projectRootKeyID,
   projectRootOrder,
   projectWireSortKey,
+  railResources,
 } from "./railResources";
 
 function row(overrides: Partial<RailSession>): RailSession {
@@ -24,6 +35,106 @@ function row(overrides: Partial<RailSession>): RailSession {
   };
 }
 
+function projectCatalog(count: number) {
+  const resources = new Map<string, ResourceState>();
+  function load(read: Omit<NavigationReadParams, "representationVersion">, data: unknown = {}) {
+    const params = { ...read, representationVersion: 3 };
+    const key = navigationParamsToResourceKey(params);
+    const decoded = decodeNavigationResponse(key, undefined, wireSnapshot(params, data));
+    if (decoded.status !== "snapshot") throw new Error(decoded.status);
+    resources.set(keyID(key), {
+      key,
+      data,
+      normalized: snapshotResource(key, decoded),
+      loadedRevision: decoded.version.revision,
+      targetRevision: null,
+      generationID: decoded.version.generationId,
+      etag: decoded.version.etag,
+      forceToken: 0,
+      loading: false,
+      stale: false,
+      error: null,
+    });
+  }
+  const projects = Array.from({ length: count }, (_, i) => ({ key: `p${i}`, name: `p${i}` }));
+  load({ resource: "catalog", catalog: "projects" }, { projects });
+  for (const { key: projectKey } of projects) {
+    load({ resource: "project", projectKey });
+    load({ resource: "project_page", projectKey, tier: "current", offset: 1 });
+  }
+  return { state: { ...navigationStore.getState(), resources }, load };
+}
+
+test("bounds page and catalog key reads on a warm projection", () => {
+  const n = 32;
+  const { state } = projectCatalog(n);
+  const first = railResources(state).projects;
+  let pageReads = 0;
+  for (const { key } of state.resources.values()) {
+    if (key.kind !== "project_page") continue;
+    const { projectKey } = key;
+    Object.defineProperty(key, "projectKey", {
+      get: () => {
+        pageReads++;
+        return projectKey;
+      },
+    });
+  }
+  let catalogReads = 0;
+  for (const project of first) {
+    const { key } = project;
+    Object.defineProperty(project, "key", {
+      get: () => {
+        catalogReads++;
+        return key;
+      },
+    });
+  }
+  const warm = railResources(state).projects;
+  expect(warm).toHaveLength(n);
+  warm.forEach((project, i) => {
+    expect(project).toBe(first[i]);
+    expect(project.nextOffsets?.current).toBe(1);
+  });
+  expect(pageReads).toBeLessThanOrEqual(8 * n);
+  expect(catalogReads).toBeLessThanOrEqual(8 * n);
+});
+
+test("keeps the first summary per catalog and scopes unresolved folders' pages", () => {
+  const { state, load } = projectCatalog(1);
+  const folder = { key: "no-project", name: "folder" };
+  const projects = [{ key: "p0", name: "p0", favorite: true }, folder];
+  load({ resource: "catalog", catalog: "projects", offset: 1 }, { projects });
+  load({ resource: "catalog", catalog: "archived_projects" }, { projects });
+  for (const catalog of [undefined, "archived_projects"]) {
+    const address = { projectKey: folder.key, catalog };
+    load({ resource: "project", ...address });
+    load({ resource: "project_page", ...address, tier: "current", offset: catalog ? 7 : 2 });
+  }
+  const rail = railResources(state);
+  expect(rail.projects.map((project) => project.key)).toEqual(["p0", "no-project"]);
+  expect(rail.projects[0]?.favorite).toBeUndefined();
+  expect(rail.projects[1]?.nextOffsets?.current).toBe(2);
+  expect(rail.archivedProjects.map((project) => project.key)).toEqual(["p0", "archived_projects:no-project"]);
+  expect(rail.archivedProjects[1]?.nextOffsets?.current).toBe(7);
+});
+
+test("continues each tier in the answering root's order and refreshes changed pages", () => {
+  const { state, load } = projectCatalog(1);
+  const page = { resource: "project_page", projectKey: "p0", tier: "current" };
+  load({ ...page, offset: 5 });
+  load({ ...page, offset: 3 });
+  load({ ...page, tier: "recent", offset: 2 });
+  const preferred = { ...page, sortKey: "lastActivity", offset: 8 };
+  load(preferred);
+  const project = () => railResources(state, { wireSortKey: "lastActivity" }).projects[0];
+  expect(project()?.nextOffsets).toEqual({ current: 5, recent: 2 });
+  load({ resource: "project", projectKey: "p0", sortKey: "lastActivity" });
+  expect(project()?.nextOffsets).toEqual({ current: 8, recent: 0 });
+  load(preferred, { remaining: 7 });
+  expect(project()?.more_current).toBe(7);
+});
+
 describe("project session order", () => {
   test("joins the current and recent tiers newest-created first", () => {
     const current = row({
@@ -40,7 +151,7 @@ describe("project session order", () => {
       created_at: "2026-06-01T00:00:00Z",
       updated_at: "2026-06-02T00:00:00Z",
     });
-    expect([current, recent].sort(compareProjectSessions)).toEqual([recent, current]);
+    expect([current, recent].sort(compareSessionsByOrder)).toEqual([recent, current]);
   });
 
   test("a later update does not move a row past a newer-created one", () => {
@@ -58,19 +169,19 @@ describe("project session order", () => {
       created_at: "2026-06-01T00:00:00Z",
       updated_at: "2026-06-01T00:00:00Z",
     });
-    expect([olderCreated, newerCreated].sort(compareProjectSessions)).toEqual([newerCreated, olderCreated]);
+    expect([olderCreated, newerCreated].sort(compareSessionsByOrder)).toEqual([newerCreated, olderCreated]);
   });
 
   test("falls back to updated_at for a hub without created_at", () => {
     const older = row({ row_id: "navigation:old", updated_at: "2026-01-01T00:00:00Z" });
     const newer = row({ row_id: "navigation:new", updated_at: "2026-06-01T00:00:00Z" });
-    expect([older, newer].sort(compareProjectSessions)).toEqual([newer, older]);
+    expect([older, newer].sort(compareSessionsByOrder)).toEqual([newer, older]);
   });
 
   test("places an untimestamped row after every timestamped row", () => {
     const timestamped = row({ row_id: "navigation:timestamped", created_at: "2026-01-01T00:00:00Z" });
     const untimestamped = row({ row_id: "navigation:untimestamped" });
-    expect([untimestamped, timestamped].sort(compareProjectSessions)).toEqual([timestamped, untimestamped]);
+    expect([untimestamped, timestamped].sort(compareSessionsByOrder)).toEqual([timestamped, untimestamped]);
   });
 
   test("recent activity orders by updated_at, not created_at", () => {
@@ -88,7 +199,7 @@ describe("project session order", () => {
       created_at: "2026-06-01T00:00:00Z",
       updated_at: "2026-06-01T00:00:00Z",
     });
-    const order = (a: RailSession, b: RailSession) => compareProjectSessions(a, b, "lastActivity");
+    const order = (a: RailSession, b: RailSession) => compareSessionsByOrder(a, b, "lastActivity");
     expect([newerCreated, olderCreated].sort(order)).toEqual([olderCreated, newerCreated]);
   });
 
@@ -96,7 +207,7 @@ describe("project session order", () => {
     const createdOnly = row({ row_id: "navigation:created", created_at: "2026-03-01T00:00:00Z" });
     const updated = row({ row_id: "navigation:updated", updated_at: "2026-06-01T00:00:00Z" });
     const untimestamped = row({ row_id: "navigation:none" });
-    const order = (a: RailSession, b: RailSession) => compareProjectSessions(a, b, "lastActivity");
+    const order = (a: RailSession, b: RailSession) => compareSessionsByOrder(a, b, "lastActivity");
     expect([untimestamped, createdOnly, updated].sort(order)).toEqual([updated, createdOnly, untimestamped]);
   });
 });

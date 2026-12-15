@@ -2,6 +2,7 @@ package registry
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -1127,5 +1128,134 @@ func TestMarshalConfig_RoundTripsDisabled(t *testing.T) {
 	}
 	if !BoolValue(back.Providers["work"].Models["m1"].Disabled) {
 		t.Fatalf("disabled lost in round trip:\n%s", data)
+	}
+}
+
+func TestMarshalConfig_RoundTripsProviderDisabledSparsely(t *testing.T) {
+	t.Parallel()
+	l := &Layer{Tag: LayerConfig, Providers: map[string]Provider{
+		"work":  {ID: "work", Base: "openai", Disabled: new(true)},
+		"other": {ID: "other", Base: "openai"},
+	}}
+	data, err := MarshalConfig(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseConfig(data)
+	if err != nil {
+		t.Fatalf("ParseConfig of marshaled output: %v\n%s", err, data)
+	}
+	if !BoolValue(back.Providers["work"].Disabled) {
+		t.Fatalf("provider disabled lost in round trip:\n%s", data)
+	}
+	if back.Providers["other"].Disabled != nil {
+		t.Fatalf("omitted provider disabled = %v, want nil", back.Providers["other"].Disabled)
+	}
+}
+
+func TestInstanceDisabledNilRegistryIsUnknown(t *testing.T) {
+	t.Parallel()
+	var r *Registry
+	if disabled, ok := r.InstanceDisabled("openai"); disabled || ok {
+		t.Fatalf("InstanceDisabled = %t, %t, want unknown on an unavailable registry", disabled, ok)
+	}
+}
+
+func TestProviderDisabledShadowKeepsImplicitInstance(t *testing.T) {
+	t.Parallel()
+	r := fixtureLoad(t, nil, "[providers.ollama]\ndisabled = true\n")
+	inst, ok := r.Instance("ollama")
+	if !ok || !inst.Implicit || !inst.Disabled {
+		t.Fatalf("availability shadow = %+v, ok=%v, want an implicit hub-off instance", inst, ok)
+	}
+}
+
+func TestProviderEnabledSparseShadowWithoutCredentialDoesNotWinDefault(t *testing.T) {
+	t.Parallel()
+	for _, namedDefault := range []bool{false, true} {
+		t.Run(fmt.Sprintf("named_default=%t", namedDefault), func(t *testing.T) {
+			t.Parallel()
+			config := "[providers.openai]\ndisabled = false\n[providers.ollama]\ndefault_model = \"llama3:8b\"\n"
+			if namedDefault {
+				config = "default = \"openai\"\n" + config
+			}
+			r := fixtureLoad(t, nil, config)
+			name, _, err := r.DefaultInstance()
+			if err != nil || name != "ollama" {
+				t.Fatalf("default = %q, %v, want the credentialed keyless sibling", name, err)
+			}
+			inst, ok := r.Instance("openai")
+			if !ok || !inst.Implicit || inst.Disabled {
+				t.Fatalf("openai shadow = %+v, ok=%v, want an enabled implicit instance", inst, ok)
+			}
+			if _, err := r.Resolve("openai/gpt-5.6"); err != nil {
+				t.Fatalf("explicit Resolve on the credential-less shadow: %v", err)
+			}
+		})
+	}
+}
+
+func TestProviderDisabled_SkipsDiscoveryButResolvesExplicitly(t *testing.T) {
+	t.Parallel()
+	r := fixtureLoad(t, nil, "default = \"work\"\n[providers.work]\nbase = \"openai\"\napi_key = \"work-key\"\ndefault_model = \"gpt-5.6\"\ndisabled = true\n[providers.other]\nbase = \"openai\"\napi_key = \"other-key\"\ndefault_model = \"gpt-5.6\"\n")
+	name, _, err := r.DefaultInstance()
+	if err != nil || name != "other" {
+		t.Fatalf("default = %q, %v, want the enabled sibling", name, err)
+	}
+	if got := r.FindModel("gpt-5.6"); !reflect.DeepEqual(got, []Ref{{Instance: "other", Model: "gpt-5.6"}}) {
+		t.Fatalf("FindModel = %v, want only the enabled sibling", got)
+	}
+	if _, err := r.Resolve("work/gpt-5.6"); err != nil {
+		t.Fatalf("explicit Resolve on a hub-off instance: %v", err)
+	}
+	if _, err := r.ResolveInstanceModelFacts("work", "gpt-5.6"); err != nil {
+		t.Fatalf("explicit facts resolution on a hub-off instance: %v", err)
+	}
+	work, ok := r.Instance("work")
+	if !ok || !work.Disabled {
+		t.Fatalf("work listing = %+v, ok=%v, want disabled", work, ok)
+	}
+	other, ok := r.Instance("other")
+	if !ok || other.Disabled {
+		t.Fatalf("other listing = %+v, ok=%v, want enabled", other, ok)
+	}
+}
+
+func TestInstance_BaseURLIsDefaultIgnoresHostRuleEnvironment(t *testing.T) {
+	t.Parallel()
+	r := fixtureLoad(t, map[string]string{"OLLAMA_BASE_URL": "http://127.0.0.1:9/v1"}, "")
+	inst, ok := r.Instance("ollama")
+	if !ok || inst.BaseURL != "http://127.0.0.1:9/v1" {
+		t.Fatalf("ollama listing = %+v, ok=%v, want the live custom endpoint", inst, ok)
+	}
+	if inst.BaseURLIsDefault {
+		t.Fatal("live OLLAMA_BASE_URL override must not classify as the canonical default")
+	}
+}
+
+func TestInstance_BaseURLIsDefault(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		env    map[string]string
+		config string
+		want   bool
+	}{
+		{name: "implicit default", env: map[string]string{"OPENAI_API_KEY": "k"}, want: true},
+		{name: "copied default with trailing slash", config: "[providers.openai]\napi_key = \"k\"\nbase_url = \"https://api.openai.com/v1/\"\n", want: true},
+		{name: "custom endpoint", config: "[providers.openai]\napi_key = \"k\"\nbase_url = \"http://127.0.0.1:9/v1\"\n"},
+		{name: "environment redirect", env: map[string]string{"OPENAI_API_KEY": "k", "OPENAI_BASE_URL": "http://127.0.0.1:9/v1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := fixtureLoad(t, tt.env, tt.config)
+			inst, ok := r.Instance("openai")
+			if !ok {
+				t.Fatal("openai instance missing")
+			}
+			if inst.BaseURLIsDefault != tt.want {
+				t.Fatalf("BaseURLIsDefault = %v, want %v; BaseURL = %q", inst.BaseURLIsDefault, tt.want, inst.BaseURL)
+			}
+		})
 	}
 }

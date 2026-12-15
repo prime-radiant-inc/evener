@@ -103,6 +103,14 @@ paths = [
   # Scoped to the built output path: tracked frontend sources, including
   # anything beside the dist, remain scanned.
   '''cmd/[^/]*/frontend/dist/''',
+  # iOS build products under ios/ are gitignored output (ios/.gitignore:
+  # build/, .build/, DerivedData/). A simulator build writes byte-identical
+  # copies of the vendored Mermaid bundle and the Go-generated pairing-vector
+  # fixture into xcodebuild's build/DerivedData and SwiftPM's .build/out,
+  # where the generic-api-key rule fires although the source paths are
+  # allowlisted. Scoped to the build output roots: tracked iOS sources,
+  # including the vendored assets and test fixtures, remain scanned.
+  '''^ios/(.*/)?(build|\.build|DerivedData)/''',
 ]
 
 [[rules]]

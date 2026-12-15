@@ -79,7 +79,7 @@ func TestNotesAgentSetTool(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
 	ctx := context.Background()
-	out := notesToolExec(ctx, t, s, "n1", "notes_agent_set", map[string]any{"note": "agent says hi"})
+	out := notesToolExec(ctx, t, s, "n1", "notes_agent_set", map[string]any{"content": "agent says hi"})
 	if out == "" {
 		t.Fatalf("output = %q, want non-empty", out)
 	}
@@ -103,7 +103,7 @@ func TestNotesAgentSetToolKeepsLineBreaks(t *testing.T) {
 	ctx := context.Background()
 	const note = "Fixing the importer.  Tests pass.\r\n\n\nNow: checking the exporter.\nNext: report back.\n"
 	const want = "Fixing the importer. Tests pass.\n\nNow: checking the exporter.\nNext: report back."
-	notesToolExec(ctx, t, s, "n1", "notes_agent_set", map[string]any{"note": note})
+	notesToolExec(ctx, t, s, "n1", "notes_agent_set", map[string]any{"content": note})
 	if got := s.agentNoteForTest(); got != want {
 		t.Fatalf("agent note = %q, want %q", got, want)
 	}

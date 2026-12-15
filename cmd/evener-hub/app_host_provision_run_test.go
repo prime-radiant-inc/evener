@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 type provisionRunFixture struct {
@@ -98,27 +99,25 @@ func provisionRunParams(operationID string) appwire.HostProvisionRunParams {
 
 func awaitProvisionSignal(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
 	select {
 	case <-ch:
-	case <-time.After(5 * time.Second):
+	case <-timer.C:
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
 func waitHostGateReleased(t *testing.T, gate hostops.Gate, host string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	testwait.UntilSeen(t, fmt.Sprintf("host gate %s to be released", host), func() (bool, string) {
 		release, err := gate.TryAcquire(host, hostops.Holder{Kind: hostops.HolderManager, Activity: "test"})
 		if err == nil {
 			release()
-			return
+			return true, ""
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("provisioning worker still holds host gate: %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return false, fmt.Sprintf("provisioning worker still holds host gate: %v", err)
+	})
 }
 
 func unexpectedMethodReply(method string) hostAdminReply {
@@ -213,20 +212,19 @@ func runProvisionSelections(
 
 func waitProvisionTerminal(t *testing.T, store *hostops.Store, id string) hostops.Record {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		record, ok := store.Record(id)
+	var record hostops.Record
+	testwait.UntilSeen(t, fmt.Sprintf("provision operation %s to settle", id), func() (bool, string) {
+		var ok bool
+		record, ok = store.Record(id)
 		if ok {
 			switch record.State {
 			case hostops.StateComplete, hostops.StateFailed, hostops.StateInterrupted:
-				return record
+				return true, ""
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("provision operation %s did not settle; last record = %+v", id, record)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return false, fmt.Sprintf("last record = %+v", record)
+	})
+	return record
 }
 
 func workerResult(id string, category appwire.ProvisionCategory, label string, action appwire.ProvisionResultAction) appwire.ProvisionItemResult {

@@ -390,7 +390,7 @@ func TestCloseBuildDropsTheCachedCutView(t *testing.T) {
 func TestReadAtCutFallsBackOnAReAnnouncedDeferredCall(t *testing.T) {
 	path, lines := writeHeaderOnly(t, fixture{lines: []fixtureLine{
 		entryLine(user("base")),
-		entryLine(assistant(callRaw("kA", "communicate", `{"message":"pending at cut"}`))),
+		entryLine(assistant(callRaw("kA", "communicate", `{"content":"pending at cut"}`))),
 		entryLine(user("after")),
 	}})
 	for _, line := range lines {
@@ -412,7 +412,7 @@ func TestReadAtCutFallsBackOnAReAnnouncedDeferredCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendBytes(t, path, encodeEntry(t, 4, assistant(callRaw("kA", "communicate", `{"message":"re-announced"}`))))
+	appendBytes(t, path, encodeEntry(t, 4, assistant(callRaw("kA", "communicate", `{"content":"re-announced"}`))))
 	appendBytes(t, path, encodeEntry(t, 5, results(result("kA", "communicate", "delivered"))))
 	other, err := Open(path, DirFor(path))
 	if err != nil {
@@ -451,7 +451,7 @@ func TestReadAtCutFallsBackOnAReAnnouncedDeferredCall(t *testing.T) {
 func TestReadAtCutIgnoresCompactionCopiesInTheTail(t *testing.T) {
 	path, lines := writeHeaderOnly(t, fixture{lines: []fixtureLine{
 		entryLine(user("base")),
-		entryLine(assistant(callRaw("kB", "communicate", `{"message":"pending at cut"}`))),
+		entryLine(assistant(callRaw("kB", "communicate", `{"content":"pending at cut"}`))),
 		entryLine(user("after")),
 	}})
 	for _, line := range lines {
@@ -473,7 +473,7 @@ func TestReadAtCutIgnoresCompactionCopiesInTheTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendBytes(t, path, encodeEntry(t, 4, foldCopy(assistant(callRaw("kB", "communicate", `{"message":"pending at cut"}`)), 2)))
+	appendBytes(t, path, encodeEntry(t, 4, foldCopy(assistant(callRaw("kB", "communicate", `{"content":"pending at cut"}`)), 2)))
 	appendBytes(t, path, encodeEntry(t, 5, results(result("kB", "communicate", "delivered"))))
 	other, err := Open(path, DirFor(path))
 	if err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ func TestServeDelegateStopReachesTheSessionsTree(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -50,7 +49,7 @@ func TestServeDelegateStopReachesTheSessionsTree(t *testing.T) {
 		t.Fatalf("stop of an unknown delegate = %v (%+v), want resourceNotFound", err, wire.Data)
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {

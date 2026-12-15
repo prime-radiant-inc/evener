@@ -207,7 +207,7 @@ func TestCovFavoriteSessionSourceQualitySourceUnknown(t *testing.T) {
 		"remote1:s1": {sourceID: "remote1", complete: true},
 	}
 	sources := map[string]hubcore.RemoteSourceSnapshot{}
-	if got := favoriteSessionSourceQuality("remote1:s1", ownership, sources, nil); got != hubcore.FavoriteAuthorityIncomplete {
+	if got := favoriteSessionSourceQuality("remote1:s1", ownership, favoriteRemoteMembers(sources), nil); got != hubcore.FavoriteAuthorityIncomplete {
 		t.Fatalf("expected incomplete for unknown source, got %v", got)
 	}
 }
@@ -221,7 +221,7 @@ func TestCovFavoriteSessionSourceQualitySourceIncomplete(t *testing.T) {
 	sources := map[string]hubcore.RemoteSourceSnapshot{
 		"remote1": {Complete: false},
 	}
-	if got := favoriteSessionSourceQuality("remote1:s1", ownership, sources, nil); got != hubcore.FavoriteAuthorityIncomplete {
+	if got := favoriteSessionSourceQuality("remote1:s1", ownership, favoriteRemoteMembers(sources), nil); got != hubcore.FavoriteAuthorityIncomplete {
 		t.Fatalf("expected incomplete for incomplete source, got %v", got)
 	}
 }
@@ -240,7 +240,7 @@ func TestCovFavoriteSessionSourceQualityMatchingThread(t *testing.T) {
 			},
 		},
 	}
-	if got := favoriteSessionSourceQuality("remote1:s1", ownership, sources, nil); got != hubcore.FavoriteAuthorityComplete {
+	if got := favoriteSessionSourceQuality("remote1:s1", ownership, favoriteRemoteMembers(sources), nil); got != hubcore.FavoriteAuthorityComplete {
 		t.Fatalf("expected complete for matching thread, got %v", got)
 	}
 }
@@ -259,7 +259,7 @@ func TestCovFavoriteSessionSourceQualityNoMatchingThread(t *testing.T) {
 			},
 		},
 	}
-	if got := favoriteSessionSourceQuality("remote1:s1", ownership, sources, nil); got != hubcore.FavoriteAuthorityIncomplete {
+	if got := favoriteSessionSourceQuality("remote1:s1", ownership, favoriteRemoteMembers(sources), nil); got != hubcore.FavoriteAuthorityIncomplete {
 		t.Fatalf("expected incomplete for no matching thread, got %v", got)
 	}
 }
@@ -278,7 +278,7 @@ func TestCovFavoriteSessionSourceQualityThreadWithDifferentSource(t *testing.T) 
 			},
 		},
 	}
-	if got := favoriteSessionSourceQuality("remote1:s1", ownership, sources, nil); got != hubcore.FavoriteAuthorityIncomplete {
+	if got := favoriteSessionSourceQuality("remote1:s1", ownership, favoriteRemoteMembers(sources), nil); got != hubcore.FavoriteAuthorityIncomplete {
 		t.Fatalf("mismatched thread source quality = %v, want incomplete", got)
 	}
 }

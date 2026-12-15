@@ -1258,7 +1258,7 @@ func (p *statusProber) Probe(rendezvous.Entry) ProbeResult {
 
 // TestRoster_OnStatusChangeFiresForTransitioningSession is the regression
 // test for the tree-freshness fix: a session's Status changing between two
-// consecutive Refresh snapshots must fire the per-session hook with that
+// consecutive Refresh snapshots must fire the status hook with that
 // session's id, so the hub can re-read just that session's on-disk meta
 // instead of waiting for the next full past-index rebuild.
 func fuzzScenarioRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T) {
@@ -1270,7 +1270,7 @@ func fuzzScenarioRoster_OnStatusChangeFiresForTransitioningSession(t *testing.T)
 	r.Refresh() // seed: no prior snapshot, so no transition to report
 
 	var got []string
-	r.SetOnStatusChange(func(sessionID string) { got = append(got, sessionID) })
+	r.SetOnStatusChange(func(ids ...string) { got = append(got, ids...) })
 
 	prober.status = "idle"
 	r.Refresh()
@@ -1293,7 +1293,7 @@ func fuzzScenarioRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) 
 	r.Refresh()
 
 	fired := false
-	r.SetOnStatusChange(func(sessionID string) { fired = true })
+	r.SetOnStatusChange(func(...string) { fired = true })
 
 	r.Refresh() // same status both times
 	if fired {
@@ -1301,13 +1301,8 @@ func fuzzScenarioRoster_OnStatusChangeNotFiredWhenStatusUnchanged(t *testing.T) 
 	}
 }
 
-// TestRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump exercises the
-// full tree-freshness fix end to end, mirroring how cmd/evener-hub/main.go
-// wires the pieces together: a session's status transition (as detected by
-// Roster.Refresh) drives PastIndex.RefreshOne, which re-reads the session's
-// on-disk meta and, on a root change, bumps the shared
-// InputsVersion counter the navigation memo keys on. Before this fix, that
-// bump only happened on PastIndex's own 60s Rebuild ticker.
+// A status transition drives PastIndex.RefreshStatus, which re-reads the
+// session's on-disk meta and bumps navigation's InputsVersion on a root change.
 func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *testing.T) {
 	stateRoot := t.TempDir()
 	proj := filepath.Join(stateRoot, "project-test-0123456789")
@@ -1331,7 +1326,7 @@ func fuzzScenarioRoster_StatusChangeDrivesPastIndexRefreshAndVersionBump(t *test
 	inputs := &InputsVersion{}
 	past.SetOnRootChange(inputs.Bump)
 	roster.SetOnChange(inputs.Bump)
-	roster.SetOnStatusChange(func(sessionID string) { past.RefreshOne(sessionID) })
+	roster.SetOnStatusChange(past.RefreshStatus)
 
 	roster.Refresh() // seed: membership change alone bumps the version once
 	seeded := inputs.Load()

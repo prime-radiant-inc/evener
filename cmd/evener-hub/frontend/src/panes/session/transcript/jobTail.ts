@@ -5,9 +5,8 @@
 // returns), so a reader of the tail also holds the status/settlement
 // facts in one call. The callers decide cadence: the hover card fetches
 // once on mount; the transcript's backgrounded shell row fetches on
-// expand and on the activity-tree refresh while live + expanded, freezing
-// at settlement (the caller stops re-fetching when the response's
-// job.terminal is true). Returns null on any read failure — the caller
+// expand, on a live tick, and once at settlement if the last read
+// was still live. Returns null on any read failure — the caller
 // falls back to the entity-view row / byte count.
 import {
   type ActivityJob,

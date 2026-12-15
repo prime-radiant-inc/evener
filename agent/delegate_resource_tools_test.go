@@ -29,8 +29,8 @@ func TestDelegateTools_CreateSendStopStatusUseDelegateID(t *testing.T) {
 		parameter string
 	}{
 		{name: "delegate_send", parameter: "to"},
-		{name: "job_stop", parameter: "target"},
-		{name: "job_status", parameter: "target"},
+		{name: "job_stop", parameter: "job_id"},
+		{name: "job_status", parameter: "job_id"},
 	} {
 		registered := s.reg.Get(tc.name)
 		if registered == nil {
@@ -43,9 +43,9 @@ func TestDelegateTools_CreateSendStopStatusUseDelegateID(t *testing.T) {
 		if _, ok := properties[tc.parameter]; !ok {
 			t.Errorf("registered %s omits stable identifier parameter %q: %#v", tc.name, tc.parameter, properties)
 		}
-		if tc.parameter == "target" {
-			if _, legacy := properties["job_id"]; legacy {
-				t.Errorf("registered %s still exposes activation-only job_id", tc.name)
+		if tc.parameter == "job_id" {
+			if _, legacy := properties["target"]; legacy {
+				t.Errorf("registered %s still exposes the old target name", tc.name)
 			}
 		}
 	}
@@ -124,7 +124,7 @@ func TestDelegatePublicMetadataUsesProviderWireToolNames(t *testing.T) {
 	statusCall := sess.reg.ExecuteCall(context.Background(), sess.currentEnv(), llm.ToolCallData{
 		ID:        "call-status",
 		Name:      "job_status",
-		Arguments: json.RawMessage(`{"target": "` + createRes.DelegateID + `"}`),
+		Arguments: json.RawMessage(`{"job_id": "` + createRes.DelegateID + `"}`),
 	})
 	if statusCall.IsError {
 		t.Fatalf("job_status call error: %s", statusCall.Output)
@@ -219,7 +219,7 @@ func TestDelegateTools_StatusReadsMetadataWithoutPacketOrAck(t *testing.T) {
 		t.Fatalf("pending deliveries before status = %d, want 1", len(beforeAggregate.PendingDeliveries))
 	}
 
-	value, err := jobStatusTool(s, map[string]any{"target": id}, 1<<20)
+	value, err := jobStatusTool(s, map[string]any{"job_id": id}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_status stable delegate: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestDelegateTools_StatusAndListProjectPublicLifecycle(t *testing.T) {
 		{id: settlingID, wantStatus: "running"},
 		{id: closedID, wantStatus: "idle"},
 	} {
-		value, err := jobStatusTool(s, map[string]any{"target": tc.id}, 1<<20)
+		value, err := jobStatusTool(s, map[string]any{"job_id": tc.id}, 1<<20)
 		if err != nil {
 			t.Fatalf("job_status(%s): %v", tc.id, err)
 		}
@@ -342,7 +342,7 @@ func TestDelegateTools_StatusRejectsActivationAlias(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := jobStatusTool(s, map[string]any{"target": "job_legacy_activation"}, 1<<20); err == nil || !strings.Contains(err.Error(), "legacy_delegate_activation") {
+	if _, err := jobStatusTool(s, map[string]any{"job_id": "job_legacy_activation"}, 1<<20); err == nil || !strings.Contains(err.Error(), "legacy_delegate_activation") {
 		t.Fatalf("job_status legacy activation error = %v, want typed fail-closed rejection", err)
 	}
 }
@@ -361,7 +361,7 @@ func TestDelegateTools_StopIgnoresIncludeChildrenAndRemainsRecursive(t *testing.
 	c.mu.Unlock()
 
 	value, err := jobStopTool(context.Background(), s, map[string]any{
-		"target":           "dlg_stop_parent",
+		"job_id":           "dlg_stop_parent",
 		"include_children": false,
 	}, 1<<20)
 	if err != nil {
@@ -421,7 +421,7 @@ func TestDelegateTools_LiveSteerRejectsIgnoredWait(t *testing.T) {
 		s.delegateController.mu.Unlock()
 	})
 
-	_, err := delegateSendTool(context.Background(), s, map[string]any{"to": "dlg_live_wait", "message": "steer now", "max_wait_ms": 1000}, 10_000)
+	_, err := delegateSendTool(context.Background(), s, map[string]any{"to": "dlg_live_wait", "content": "steer now", "max_wait_ms": 1000}, 10_000)
 	busy := busyErrorOf(t, err)
 	if busy.reason != delegateBusyConcurrentSend {
 		t.Fatalf("live steer with positive max_wait_ms reason = %q, want %q", busy.reason, delegateBusyConcurrentSend)

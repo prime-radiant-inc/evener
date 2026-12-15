@@ -321,7 +321,7 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 	if crossing.backstopFires != watchBackstopFires+1 {
 		t.Fatalf("delivery %d carried backstop count %d, want %d", watchBackstopFires+1, crossing.backstopFires, watchBackstopFires+1)
 	}
-	if block := formatJobNotificationBlock(crossing, notificationExcerpt{}, false); !strings.Contains(block, llm.SystemNotificationOpenTag) {
+	if block := formatJobNotificationBlock(crossing, notificationExcerpt{}, transcriptReaderAbsent); !strings.Contains(block, llm.SystemNotificationOpenTag) {
 		t.Fatal("the rendered delivery does not carry a system notification")
 	}
 	for i := range 20 {

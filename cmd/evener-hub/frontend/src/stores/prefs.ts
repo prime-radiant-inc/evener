@@ -98,9 +98,9 @@ export type NotificationsLoudScopePref = "asks" | "all";
 // control must unlock first.
 export type SidebarGroupingPref = "host-project" | "project-host";
 export type SessionListStylePref = "auto" | "flat" | "compact";
-// The order a project's session rows read in. "createdAt" (newest created
-// first) is the unchanged default; "lastActivity" orders by the most recent
-// activity, opt-in from Settings -> Appearance.
+// The order a project's or Live band's session rows read in. "createdAt"
+// (newest created first) is the default; "lastActivity" orders by the most
+// recent activity.
 export type ProjectSessionOrderPref = "createdAt" | "lastActivity";
 
 export function defaultSessionListStyle(layout: WebLayout): Exclude<SessionListStylePref, "auto"> {
@@ -116,6 +116,7 @@ export interface PrefsStoreState {
   sidebarGrouping: SidebarGroupingPref;
   sessionListStyle: Record<WebLayout, SessionListStylePref>;
   projectSessionOrder: ProjectSessionOrderPref;
+  liveSessionOrder: ProjectSessionOrderPref;
   fontSize: FontSizePref;
   transcriptMeasure: TranscriptMeasurePref;
   // Composer prefs (Display section, parity-m7-settings.md §5). Field names
@@ -152,6 +153,7 @@ export interface PrefsStoreState {
   setSidebarGrouping(value: SidebarGroupingPref): void;
   setSessionListStyle(layout: WebLayout, value: SessionListStylePref): void;
   setProjectSessionOrder(value: ProjectSessionOrderPref): void;
+  setLiveSessionOrder(value: ProjectSessionOrderPref): void;
   setFontSize(value: FontSizePref): void;
   setTranscriptMeasure(value: TranscriptMeasurePref): void;
   setEnterToSend(value: boolean): void;
@@ -565,6 +567,7 @@ function loadInitialState(): Omit<
   | "setSidebarGrouping"
   | "setSessionListStyle"
   | "setProjectSessionOrder"
+  | "setLiveSessionOrder"
   | "setFontSize"
   | "setTranscriptMeasure"
   | "setEnterToSend"
@@ -595,6 +598,7 @@ function loadInitialState(): Omit<
       desktop: readSessionListStyle("desktop"),
     },
     projectSessionOrder: readEnum("projectSessionOrder", PROJECT_SESSION_ORDER_VALUES, "createdAt"),
+    liveSessionOrder: readEnum("liveSessionOrder", PROJECT_SESSION_ORDER_VALUES, "createdAt"),
     fontSize,
     transcriptMeasure,
     enterToSend: readBool("enterToSend", false),
@@ -661,6 +665,11 @@ export const prefsStore = createStore<PrefsStoreState>((set) => ({
   setProjectSessionOrder(value) {
     writeRaw("projectSessionOrder", value);
     set({ projectSessionOrder: value });
+  },
+
+  setLiveSessionOrder(value) {
+    writeRaw("liveSessionOrder", value);
+    set({ liveSessionOrder: value });
   },
 
   setFontSize(value) {

@@ -192,6 +192,19 @@ func (d *gatedStopDriver) releaseAll() {
 	}
 }
 
+// waitEnteredContext closes entered when a caller first evaluates Done, which
+// StopChild's bounded wait does on entry to its select.
+type waitEnteredContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *waitEnteredContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Done()
+}
+
 func (d *gatedStopDriver) closesFor(childID string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -551,13 +564,21 @@ func TestStopChildJoinsTheQueuedPlanForTheSameTarget(t *testing.T) {
 	}
 	nextClose(t, d, child.ChildID)
 
-	released := make(chan struct{})
+	entered := make(chan struct{})
+	joinedCh := make(chan ChildStop, 1)
+	errCh := make(chan error, 1)
 	go func() {
-		d.release(child.ChildID)
-		close(released)
+		joined, err := c.StopChild(&waitEnteredContext{Context: context.Background(), entered: entered}, child.ChildID, 10*time.Second)
+		joinedCh <- joined
+		errCh <- err
 	}()
-	joined, err := c.StopChild(context.Background(), child.ChildID, 10*time.Second)
-	<-released
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("repeat StopChild never entered its wait")
+	}
+	d.release(child.ChildID)
+	joined, err := <-joinedCh, <-errCh
 	if err != nil {
 		t.Fatalf("repeat StopChild: %v", err)
 	}

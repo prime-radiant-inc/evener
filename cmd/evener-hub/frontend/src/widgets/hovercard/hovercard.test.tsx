@@ -633,6 +633,61 @@ test("hoverless keyboard focus still opens the card", () => {
   expect(screen.getByRole("tooltip")).toBeTruthy();
 });
 
+test("a hoverless card hidden by the media query leaves Escape to the page", () => {
+  vi.useFakeTimers();
+  installHoverlessMatchMedia();
+  const pageEscape = vi.fn();
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !event.defaultPrevented) pageEscape();
+  };
+  window.addEventListener("keydown", onKey);
+  try {
+    render(
+      <HoverCard label={<div>Project prime-radiant</div>}>
+        <button type="button">job_01HZX7P9</button>
+      </HoverCard>,
+    );
+    const trigger = screen.getByRole("button", { name: "job_01HZX7P9" });
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(pageEscape).toHaveBeenCalledOnce();
+  } finally {
+    window.removeEventListener("keydown", onKey);
+  }
+});
+
+test("a visible hoverless card still dismisses its preview with Escape", () => {
+  vi.useFakeTimers();
+  installHoverlessMatchMedia();
+  const pageEscape = vi.fn();
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !event.defaultPrevented) pageEscape();
+  };
+  window.addEventListener("keydown", onKey);
+  try {
+    render(
+      <HoverCard label={<div>Project prime-radiant</div>} longPressEnabled>
+        <button type="button">job_01HZX7P9</button>
+      </HoverCard>,
+    );
+    const trigger = screen.getByRole("button", { name: "job_01HZX7P9" });
+    act(() => trigger.focus());
+    act(() => vi.advanceTimersByTime(SHOW_DELAY_MS));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+
+    fireEvent.keyDown(trigger, { key: "Escape" });
+
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(pageEscape).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", onKey);
+  }
+});
+
 test("a cancelled long press does not leave the next click swallowed", () => {
   vi.useFakeTimers();
   installHoverlessMatchMedia();

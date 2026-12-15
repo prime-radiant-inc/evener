@@ -12,8 +12,8 @@ The current activity stays at the top, even when the title scrolls away.
 It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
-Pull the transcript left to see when you sent a message, when the agent
-replied, or when an action started. In Find, the time moves from the start
+Your messages sit in trailing chat bubbles. Pull the transcript left to see
+when you sent a message, when the agent replied, or when an action started. In Find, the time moves from the start
 of the reply to the selected passage, including an excerpt below a code
 block. Let go to hide the times. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
@@ -181,8 +181,16 @@ from the host’s catalog, a reasoning effort or default, or a Board pin section
 **Session actions** offers commands the session supports, including forking,
 compaction, clearing context and shutdown. Archive is available from an
 eligible stopped session’s own conversation. In the composer, `/model`,
-`/effort` and `/goal` open their editors or accept a value directly. Touch and hold a
-sent message to fork at that point and edit its original text in the child.
+`/effort` and `/goal` open their editors or accept a value directly. When the
+message field is focused or holds a draft, the draft takes the full capsule
+width and the bottom row shows Attach, the context fullness ring, the session’s
+model and reasoning effort as one quiet trailing-aligned cluster, and the
+trailing action: tap the model to open the catalog, or the effort value to
+choose a level.
+Offline or read-only sessions show the values without controls. Reasoning
+effort applies from the next model request; a model switch applies from the next turn and can resume a turn
+waiting on quota. Touch and hold a sent message to fork at that point and edit
+its original text in the child.
 
 The model picker groups the host’s catalog by provider instance. Search by name,
 model ID, or full `provider/model` identity. Recent entries use the current
@@ -191,10 +199,9 @@ and warnings the host reports. A provider notice leaves the rest of the catalog
 available. New session, Session info, the model command, and launch defaults
 use the same picker.
 
-Tap **+** at the left end of the conversation’s message field to attach a
-photo or file, paste from the clipboard, or browse commands and mentions.
-Both message fields complete `@file` references and offer the target’s skills
-and plugin commands under `/`. Selected skills and commands stay in the
+Tap **+** at the leading end of the composer’s bottom row to attach a photo or
+file or paste from the clipboard. Typing `@` completes `@file` references, and
+typing `/` offers the target’s skills and plugin commands. Selected skills and commands stay in the
 draft as removable items. In New session, attach photos or files to the
 first turn and use **Launch options** to choose a harness, enable plugins or
 start as Manager. Start waits for pending picks and sends them in selection order.
@@ -270,8 +277,8 @@ stand in a step from its count, so you can see where it ends, and they read
 a size under the agent's replies. A lone call stands
 without a count. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
-opens its recorded results. **Full** includes recorded thinking. Failed calls
-stay outside the group.
+opens its recorded results. **Full** includes recorded thinking. Failed
+ordinary calls stay in the group and show their failure row when it is open.
 Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
@@ -421,7 +428,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call beside an action group, a failed hook, notices in a run and a watch with a long note. |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run and a watch with a long note. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
@@ -512,6 +519,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
+| `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `conversation.status` | Current activity at the top of the conversation |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
@@ -533,6 +541,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `sheet.newSession.cancel`, `newSession.keepDraft`, `.deleteDraft`, `newSession.prompt`, `.host`, `.project`, `.model`, `.access`, `.start`, `.problem`, `.storageProblem`, `.starting` | New session |
 | `newSession.project.path`, `.use`, `.create`, `.createFailure`, `.suggestion`, `.recent`; `newSession.model.default`, `.option`, `.recent`, `.provider` (the Recent and provider group headers); `newSession.effort`, `.default`, `.option.<level>`; `newSession.access.default`, `.option`; `newSession.host.option` | New session's pickers |
 | `session.model.option`, `.recent`, `.provider`; `settings.launchField.chooseModel`, `settings.model.option`, `.recent`, `.provider` | Model choice in a conversation or launch default |
+| `session.effort.default`, `session.effort.option.<level>` | Reasoning-effort choices in the conversation picker |
 | `sheet.settings.done`, `settings.openAtUnread`, `settings.alertHaptics`, `settings.hubs`, `settings.leaveDemo` | Settings |
 | `settings.notifications`, `settings.needsYouAlerts`, `settings.failureAlerts`, `settings.stopAlerts`, `settings.holdAlerts`; `settings.notifications.allow`, `.denied`, `.openSystemSettings`; `settings.notifications.backgroundRefreshOff`, `.openRefreshSettings` | Settings → Notifications: the switches, where iOS's permission stands, and whether iOS runs Evener in the background |
 | `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |

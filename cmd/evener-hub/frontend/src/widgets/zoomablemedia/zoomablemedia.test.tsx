@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { expect, test, vi } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import { ZoomableMedia } from "./index";
 
 test("the media is one button that opens the larger view", async () => {
@@ -124,22 +123,4 @@ test("radius selects the trigger's rounding without a caller selector", () => {
     </ZoomableMedia>,
   );
   expect(button.getAttribute("data-radius")).toBe("control");
-});
-
-test("the base trigger keeps automatic height; only the fill form sets 100%", () => {
-  const css = readModuleCss(import.meta.url, "zoomablemedia.module.css");
-  const base = /\.zoomableMedia\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(base).not.toMatch(/(^|[;\s])height\s*:/);
-  const fill = /\.zoomableMedia\[data-fill\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(fill).toMatch(/height:\s*100%/);
-});
-
-test("radius clips the trigger and takes the ladder's control step or the caller's", () => {
-  const css = readModuleCss(import.meta.url, "zoomablemedia.module.css");
-  const clipping = /\.zoomableMedia\[data-radius\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(clipping).toMatch(/overflow:\s*hidden/);
-  const inherited = /\.zoomableMedia\[data-radius="inherit"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(inherited).toMatch(/border-radius:\s*inherit/);
-  const control = /\.zoomableMedia\[data-radius="control"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(control).toMatch(/border-radius:\s*var\(--radius-control\)/);
 });

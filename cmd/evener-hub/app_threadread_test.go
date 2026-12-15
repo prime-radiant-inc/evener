@@ -2128,7 +2128,7 @@ func TestPastEntryTurns_FlushesUnpairedCommunicate(t *testing.T) {
 			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{
 				ID:        "call_unpaired_past",
 				Name:      "communicate",
-				Arguments: json.RawMessage(`{"message":"hello there"}`),
+				Arguments: json.RawMessage(`{"content":"hello there"}`),
 			}},
 		}},
 	}, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
@@ -2445,7 +2445,7 @@ func TestPastEntryTurnsRendersACommunicateDeliveryLikeTheIndex(t *testing.T) {
 				identity("turn_6819", schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 					{Kind: llm.ContentText, Text: tc.assistantText},
 					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "cmd1", Name: "read_file", Arguments: json.RawMessage(`{}`)}},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"message": tc.message})}},
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"content": tc.message})}},
 				}}}),
 				identity("turn_6819", schema.Turn{Kind: schema.TurnToolResults, Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
 					{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "cmd1", Name: "read_file", Content: "ok"}},
@@ -2518,7 +2518,7 @@ func TestPastEntryTurnsKeepsARecordedCommunicateOutOfALaterSteeringTurn(t *testi
 	// on the recorded delivery is what the test must exercise.
 	call := identity("turn_6906", schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 		{Kind: llm.ContentText, Text: "working"},
-		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"message": "hi"})}},
+		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "com1", Name: "communicate", Arguments: mustJSON(map[string]string{"content": "hi"})}},
 	}}})
 	call.Authorship = &schema.TranscriptAuthorship{Inherited: true}
 	delivery := identity("turn_6906", schema.NewTurn(schema.TurnCommunicate, llm.User("")))

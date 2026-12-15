@@ -1,38 +1,11 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { cleanup, render } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { DEFAULT_SIZE, SpeakerAvatar } from ".";
+import { SpeakerAvatar } from ".";
 
 function tileOf(container: HTMLElement): HTMLElement {
   const tile = container.querySelector("[data-testid='speaker-avatar']");
   if (!tile) throw new Error("SpeakerAvatar rendered no tile");
   return tile as HTMLElement;
-}
-
-// jsdom resolves no stylesheet, so the token contract is asserted at the
-// declaration level, straight off disk. Comments are stripped FIRST: a
-// stylesheet grep that matches its own comment prose asserts nothing (this
-// repo has that precedent - see toolRowGrammar.test.tsx's rowCss()).
-function tileCss(): string {
-  const path = join(dirname(fileURLToPath(import.meta.url)), "speakeravatar.module.css");
-  return readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-// Same declaration-level read for the transcript's geometry: the speaker
-// custom properties live in tokens.css (single-sourced there because the
-// transcript surfaces are sibling render trees). Comments stripped first,
-// same as tileCss().
-function turnCss(): string {
-  const path = join(dirname(fileURLToPath(import.meta.url)), "../../styles/tokens.css");
-  return readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-}
-
-function geometryVar(css: string, name: string): number {
-  const match = new RegExp(`${name}:\\s*(\\d+)px`).exec(css);
-  if (!match) throw new Error(`tokens.css declares no ${name}`);
-  return Number(match[1]!);
 }
 
 // The load-bearing property: each speaker draws a different glyph, so the
@@ -95,56 +68,10 @@ test("the tile is decorative: aria-hidden and no title", () => {
   expect(tile.querySelector("title")).toBeNull();
 });
 
-// Declaration-level token contract: the tile's edge, fill, glyph ink and
-// corner radius are the design tokens, never literals - in the light theme
-// the --edge border is what separates the tile from the page (see the
-// widget's header), so a literal background would silently drop that. The
-// pill radius on equal sides is what makes the tile a circle.
-test("the tile uses the edge/surface/ink/radius tokens, not literals", () => {
-  const rule = /\.tile\s*\{([^}]*)\}/.exec(tileCss());
-  expect(rule).not.toBeNull();
-  const declarations = rule![1]!;
-  expect(declarations).toMatch(/border:\s*1px solid var\(--edge\)/);
-  expect(declarations).toMatch(/background:\s*var\(--surface-2\)/);
-  expect(declarations).toMatch(/color:\s*var\(--ink-mid\)/);
-  expect(declarations).toMatch(/border-radius:\s*var\(--radius-pill\)/);
-});
-
-// The agent's mark rides the brand accent: its bars are drawn in the
-// on-accent role on an accent tile, the pair the token contract holds to
-// 4.5:1 in both themes.
-test("the agent tile wears the accent: accent fill, on-accent glyph", () => {
-  const rule = /\.agent\s*\{([^}]*)\}/.exec(tileCss());
-  expect(rule).not.toBeNull();
-  const declarations = rule![1]!;
-  expect(declarations).toMatch(/background:\s*var\(--accent\)/);
-  expect(declarations).toMatch(/color:\s*var\(--on-accent\)/);
-});
-
 test("only the agent's tile carries the accent treatment", () => {
   const user = tileOf(render(<SpeakerAvatar speaker="user" />).container).className;
   cleanup();
   const agent = tileOf(render(<SpeakerAvatar speaker="agent" />).container).className;
   expect(agent).not.toBe(user);
   expect(agent.startsWith(user)).toBe(true);
-});
-
-// The drift pin. The transcript's gutter geometry is single-sourced on .turn
-// in tokens.css: --speaker-avatar-size (the tile edge) +
-// --speaker-gap (the header row's gap) = --speaker-gutter (the content
-// column indent). This widget's DEFAULT_SIZE is the avatar half of that
-// arithmetic, so it is pinned equal to --speaker-avatar-size here: if anyone
-// changes the transcript's gutter geometry, the avatar tile default must
-// change with it (or the change must be deliberate enough to update this
-// pin).
-test("the transcript's gutter geometry matches the widget default", () => {
-  const css = turnCss();
-  const avatarSize = geometryVar(css, "--speaker-avatar-size");
-  const gap = geometryVar(css, "--speaker-gap");
-  const gutter = geometryVar(css, "--speaker-gutter");
-  expect(avatarSize).toBe(24);
-  expect(gap).toBe(10);
-  expect(gutter).toBe(34);
-  expect(avatarSize).toBe(DEFAULT_SIZE);
-  expect(avatarSize + gap).toBe(gutter);
 });

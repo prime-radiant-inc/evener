@@ -572,7 +572,7 @@ func jobNotifications(notifs []deliverableJobNotification) []jobNotification {
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
 	for _, n := range jobNotifs {
-		block := formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.canInstructTool("read_transcript"))
+		block := formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.transcriptReader())
 		if len(n.notification.finalSilenceReminderJobs) > 0 {
 			block += "\n" + longRunningJobsFinalNotice(n.notification.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}

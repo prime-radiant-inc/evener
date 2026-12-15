@@ -17,8 +17,7 @@ import { EditDiffBody, HeadClippedOutputBody, TailFoldedOutputBody, WriteFileBod
 
 function MemoryWriteBody({ item, live }: ToolRenderProps) {
   const args = parseArgs(item.argumentsJSON);
-  // Only the current argument shape renders; a fallback for the older `content`
-  // argument is a compatibility decision that needs Jesse's approval.
+  // Older transcripts carry the page under `body`; display only.
   const page = memoryWritePage(args);
   // An empty page renders the confirmation, not an empty markdown block -
   // the same empty-body guard the native evidence applies.

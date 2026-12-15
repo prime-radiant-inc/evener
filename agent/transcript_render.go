@@ -2362,7 +2362,13 @@ func toolInputSummary(name string, args json.RawMessage) string {
 		summary = joinSummary(get("target"), quoteIfSet(truncRunes(get("message"), 80)))
 
 	case "delegate_send":
-		summary = joinSummary(get("to"), quoteIfSet(truncRunes(get("message"), 80)))
+		// Older transcripts carry the payload under the retired message key;
+		// display only, invocation validation stays prompt-only.
+		payload := get("content")
+		if payload == "" {
+			payload = get("message")
+		}
+		summary = joinSummary(get("to"), quoteIfSet(truncRunes(payload, 80)))
 
 	case "use_skill":
 		summary = joinSummary(get("skill_name"), get("doc"))

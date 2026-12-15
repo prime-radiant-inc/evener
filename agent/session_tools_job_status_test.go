@@ -18,7 +18,7 @@ func TestJobStatusConsistentKeysShell(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, rec.JobID) })
 
-	status, err := jobStatusTool(s, map[string]any{"target": rec.JobID}, 1<<20)
+	status, err := jobStatusTool(s, map[string]any{"job_id": rec.JobID}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_status: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestJobStatusConsistentKeysDelegate(t *testing.T) {
 	started := time.Unix(100, 0).UTC()
 	seedStableToolDelegate(t, s, id, "", started, started.Add(time.Second))
 
-	status, err := jobStatusTool(s, map[string]any{"target": id}, 1<<20)
+	status, err := jobStatusTool(s, map[string]any{"job_id": id}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_status: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestJobStatusDelegatePromptDeduplication(t *testing.T) {
 	}
 	id := receipt.DelegateID
 
-	status, err := jobStatusTool(s, map[string]any{"target": id}, 1<<20)
+	status, err := jobStatusTool(s, map[string]any{"job_id": id}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_status: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestJobStatusDelegatePromptDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status2, err := jobStatusTool(s, map[string]any{"target": id2}, 1<<20)
+	status2, err := jobStatusTool(s, map[string]any{"job_id": id2}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_status distinct: %v", err)
 	}

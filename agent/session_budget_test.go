@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
@@ -415,7 +416,7 @@ func TestSession_GoalRoundCapExitIsNotToolBudgetExhaustion(t *testing.T) {
 				return nonterminalBudgetResponse(fmt.Sprintf("goal-round-%d", calls), lastPartial)
 			}
 			sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
-			collect := drainEvents(sess)
+			collect := drainEventsLossless(sess)
 			store := sess.getOrCreateGoalStore()
 			store.Set("ship it", sess.sclock().Now())
 			before, ok := store.Snapshot()
@@ -465,6 +466,25 @@ func countTurnLimitEvents(evs []events.SessionEvent) int {
 	return n
 }
 
+// drainEventsLossless collects every event without the best-effort channel's
+// full-buffer drops, for tests asserting exact event counts.
+func drainEventsLossless(sess *Session) func() []events.SessionEvent {
+	var evs []events.SessionEvent
+	var mu sync.Mutex
+	done := make(chan struct{})
+	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		mu.Lock()
+		evs = append(evs, ev)
+		mu.Unlock()
+	}, func() { close(done) })
+	return func() []events.SessionEvent {
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		return evs
+	}
+}
+
 // countTurnLimitNotices reads the attached transcript for recorded
 // NoticeTurnLimit entries. It fails the test on a transcript read error.
 func countTurnLimitNotices(t *testing.T, path string) int {
@@ -495,7 +515,7 @@ func TestGoalRoundCapHonorsSmallerLimit(t *testing.T) {
 		return nonterminalBudgetResponse(fmt.Sprintf("small-cap-%d", calls), fmt.Sprintf("round %d", calls))
 	}
 	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
-	collect := drainEvents(sess)
+	collect := drainEventsLossless(sess)
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship it", sess.sclock().Now())
 
@@ -529,7 +549,7 @@ func TestGoalRoundCapWithoutActiveGoalStillReportsLimit(t *testing.T) {
 		return nonterminalBudgetResponse(fmt.Sprintf("no-goal-%d", calls), fmt.Sprintf("round %d", calls))
 	}
 	sess, adapter, _ := newBudgetSession(t, SessionConfig{MaxToolRoundsPerInput: configured, StateDir: t.TempDir()}, responder)
-	collect := drainEvents(sess)
+	collect := drainEventsLossless(sess)
 
 	out, _, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
 	if out == "" {

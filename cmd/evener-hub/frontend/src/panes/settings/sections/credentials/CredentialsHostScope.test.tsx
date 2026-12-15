@@ -29,8 +29,13 @@ import { instance } from "./credentialsTestUtils";
 // The surface's states, read from their markers rather than from the words it
 // shows for them.
 const hostUnconfigured = (): HTMLElement | null => document.querySelector('[data-reason="host-unconfigured"]');
-const credentialStateOf = (name: HTMLElement): string | null | undefined =>
-  name.closest("li")?.querySelector("[data-credential-state]")?.getAttribute("data-credential-state");
+const credentialStateOf = (name: HTMLElement): string | null | undefined => {
+  const row = name.closest("li");
+  return (
+    row?.getAttribute("data-credential-state") ??
+    row?.querySelector("[data-credential-state]")?.getAttribute("data-credential-state")
+  );
+};
 
 // The credentials settings surface's host scope (component 07b's read path made
 // visible): a "Host" picker over the local hub plus every configured remote

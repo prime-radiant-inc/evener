@@ -423,7 +423,7 @@ func (h *sessionCodeAgentHost) Send(cellCtx, outerTurnCtx context.Context, outer
 	}
 	rawArgs, err := json.Marshal(map[string]any{
 		"to":      target,
-		"message": message,
+		"content": message,
 		"intent":  intent,
 	})
 	if err != nil {

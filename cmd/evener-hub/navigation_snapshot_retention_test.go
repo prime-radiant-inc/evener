@@ -15,7 +15,9 @@ package hub
 // the wake, not allocation totals, because both shapes allocate the rows
 // during the wake; only what stays resident distinguishes them.
 //
-// Not parallel: it measures process-global heap statistics.
+// Not parallel: it measures process-global heap statistics in a fresh
+// re-executed test process, so other tests' goroutines and heap cannot land
+// between the two readings.
 
 import (
 	"fmt"
@@ -42,6 +44,10 @@ const (
 	// resolved map and collector noise while staying far below one row per
 	// session.
 	navigationWakeRetentionCeiling = 1 << 20
+	// navigationWakeRetentionChildEnv gates the re-executed measurement. Not
+	// EVENER_*: hubtestenv.Redirect clears product variables and would make the
+	// child re-exec itself forever.
+	navigationWakeRetentionChildEnv = "HUB_PROBE_WAKE_RETENTION_CHILD"
 )
 
 // settledHubHeapAlloc returns the process heap after a full collection, with
@@ -57,6 +63,13 @@ func settledHubHeapAlloc(t *testing.T) uint64 {
 }
 
 func TestSnapshotWakeGateRetainsOnlyProjectResolutionInputs(t *testing.T) {
+	if os.Getenv(navigationWakeRetentionChildEnv) == "" {
+		out, err := reexecSelf(t, "^TestSnapshotWakeGateRetainsOnlyProjectResolutionInputs$", navigationWakeRetentionChildEnv+"=1")
+		if err != nil {
+			t.Fatalf("isolated retention measurement failed: %v\n%s", err, out)
+		}
+		return
+	}
 	web := navigationScalingFixture(t, 0, navigationWakeRetentionSessions)
 	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "index.db")))
 	watcher := hubcore.NewAttentionWatcher(func(appwire.AttentionChangedPayload) {})

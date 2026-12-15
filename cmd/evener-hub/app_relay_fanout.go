@@ -13,6 +13,11 @@ func (r *hubRelay) startAcknowledgedFanout(
 	handle *hubRelayHandle,
 	deliveries <-chan appsource.RelayDelivery,
 ) {
+	// Read the departure channel before the goroutine can be scheduled. A
+	// subscriber that joins and leaves before the goroutine starts closes this
+	// channel; reading a fresh channel inside the goroutine would miss that
+	// close and wait for the backstop tick.
+	departed := r.server.SubscriberDeparted()
 	go func() {
 		ticker := time.NewTicker(r.idleInterval)
 		defer ticker.Stop()
@@ -23,7 +28,6 @@ func (r *hubRelay) startAcknowledgedFanout(
 		// count, so a close for another thread costs one check and no
 		// retirement, and a missed close costs the tick's delay rather than a
 		// leaked relay.
-		departed := r.server.SubscriberDeparted()
 		type relayTargetState struct {
 			handle       *hubRelayHandle
 			state        *relayKeyState
@@ -210,6 +214,7 @@ func (r *hubRelay) startAcknowledgedFanout(
 			if lockErr == nil {
 				if r.backgroundFenceError(target.ref, target.threadID) == nil {
 					r.server.Broadcast(target.relayKey, notification.Method, notification.Params)
+					r.wakeNavigation(handle, target.thread, nil, notification)
 				}
 				release()
 			} else {

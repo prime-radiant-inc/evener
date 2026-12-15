@@ -1344,3 +1344,66 @@ func TestValidateEvenerLaunchModelUsesCachedLaunchModels(t *testing.T) {
 		}
 	})
 }
+
+type availabilityModelSource struct {
+	*scriptedAppSource
+	response appwire.ModelListResponse
+}
+
+func (s *availabilityModelSource) ListModels(context.Context, appwire.ModelListParams) (appwire.ModelListResponse, error) {
+	return s.response, nil
+}
+
+func TestHubModelListDoesNotApplyControllerAvailabilityToForwardedSources(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "providers.toml")
+	if err := os.WriteFile(tomlPath, []byte("[providers.openai]\napi_key = \"sk\"\ndisabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder := newTestRegistry(t, t.TempDir(), tomlPath, nil, nil)
+	sources := appsource.NewRegistry()
+	sources.Add(&availabilityModelSource{
+		scriptedAppSource: &scriptedAppSource{id: "remote-a"},
+		response:          appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "openai", Model: "gpt-5.6"}}},
+	})
+	resp, err := hubModelList(t.Context(), hubcore.WebConfig{Registry: holder}, sources, appwire.ModelListParams{Harness: "remote-a"})
+	if err != nil || len(resp.Data) != 1 || resp.Data[0].InstanceDisabled {
+		t.Fatalf("forwarded listing = %+v, %v, want the selected host's enabled row", resp.Data, err)
+	}
+}
+
+func TestHubModelListUsesCurrentAvailabilityWithStaleCachedMarkers(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "providers.toml")
+	if err := os.WriteFile(tomlPath, []byte("[providers.work]\nbase = \"openai\"\napi_key = \"sk\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder := newTestRegistry(t, t.TempDir(), tomlPath, nil, nil)
+	cfg := hubcore.WebConfig{
+		Registry: holder,
+		Spawner: &fakeRPCSpawner{launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
+			return []appwire.ModelDescriptor{{Provider: "work", Model: "gpt-5.6"}}, nil
+		}},
+		LaunchModels: func(context.Context, string, bool) (appwire.ModelListResponse, error) {
+			return appwire.ModelListResponse{Data: []appwire.ModelDescriptor{{Provider: "work", Model: "gpt-5.6"}}}, nil
+		},
+	}
+	resp, err := hubModelList(t.Context(), cfg, appsource.NewRegistry(), appwire.ModelListParams{})
+	if err != nil || len(resp.Data) != 1 {
+		t.Fatalf("enabled listing = %+v, %v", resp.Data, err)
+	}
+	if err := os.WriteFile(tomlPath, []byte("[providers.work]\nbase = \"openai\"\napi_key = \"sk\"\ndisabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = hubModelList(t.Context(), cfg, appsource.NewRegistry(), appwire.ModelListParams{})
+	if err != nil || len(resp.Data) != 0 {
+		t.Fatalf("hub-off listing = %+v, %v, want the stale marker replaced and filtered", resp.Data, err)
+	}
+	resp, err = hubModelList(t.Context(), cfg, appsource.NewRegistry(), appwire.ModelListParams{IncludeDisabled: true})
+	if err != nil || len(resp.Data) != 1 || !resp.Data[0].InstanceDisabled {
+		t.Fatalf("complete listing = %+v, %v, want a current hub-off marker", resp.Data, err)
+	}
+}

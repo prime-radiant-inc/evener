@@ -18,7 +18,7 @@ import {
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { ClientProvider } from "../clientContext";
 import { installFocusedScope, summaryOf } from "../statusbar/scopeTestUtils";
-import { resetWorkspaceStoreForTests } from "../workspace";
+import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { ActivitySidebar } from "./ActivitySidebar";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
 
@@ -178,6 +178,42 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(client.calls.some((call) => call.method.endsWith("/list") && call.method !== "evener/command/list")).toBe(
     false,
   );
+});
+
+test.each([
+  { root: "artifacts", dir: "/state/projects/p/sessions/s/artifacts", path: "reports/audit.md" },
+  { root: "scratch", dir: "/tmp/evener-scratch-s/s", path: "notes/report.md" },
+] as const)("Links opens a file URL under the session's $root root", async ({ root, dir, path }) => {
+  const client = activityClient();
+  client.on("thread/read", ({ ref: readRef }) => {
+    const response = activityDetailsThread(readRef);
+    const evener = response.thread.evener;
+    if (evener) {
+      evener.artifactsDir = root === "artifacts" ? dir : undefined;
+      evener.scratchDir = root === "scratch" ? dir : undefined;
+      evener.sessionUrls = [{ id: "u-file", url: `file://${dir}/${path}`, label: "Local report", addedBy: "agent" }];
+    }
+    return response;
+  });
+  connectionStore.getState().connect(client);
+  installFocusedScope(ref, summaryOf({ ref, title: "Release" }));
+  activitySidebarStore.getState().openWith("about");
+  mountSidebar(client);
+  await screen.findByText("about-owner");
+  fireEvent.click(screen.getByRole("tab", { name: /^Links/ }));
+  const row = await screen.findByTestId("about-link-u-file");
+  fireEvent.click(within(row).getByRole("button"));
+
+  const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!document) throw new Error("open beside did not create a document pane");
+  expect(document.params).toMatchObject({
+    session: ref,
+    path,
+    root,
+    ...(root === "artifacts" ? { artifactTarget: `${dir}/${path}` } : { scratchTarget: `${dir}/${path}` }),
+    kind: "file",
+  });
+  expect(documentPaneState(document)?.reference).toMatchObject({ root, readTarget: `${dir}/${path}` });
 });
 
 test.each(["ended", "closed"] as const)("About preserves %s accounting without live context", async (status) => {

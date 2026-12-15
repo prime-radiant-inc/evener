@@ -30,7 +30,7 @@ import {
 } from "../../stores/navigation/selectors";
 import { buildShutdownConvergence } from "../../stores/navigation/shutdownConvergence";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
-import { syncOutlineCacheArchived, syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
+import { syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
 import {
   defaultSessionListStyle,
   type ProjectSessionOrderPref,
@@ -65,6 +65,7 @@ import { EvenerMark } from "../EvenerMark";
 import { iPhoneHost } from "../iPhoneHost";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
+import { SESSION_ORDER_OPTIONS } from "../sessionOrder";
 import { openSessionByRef } from "../sessionPlacement";
 import { useIsMobile, useWebLayout } from "../useIsMobile";
 import { currentSessionRef, useWorkspaceStore, workspaceStore } from "../workspace";
@@ -77,6 +78,7 @@ import {
   projectOwnership,
   setArchived,
   setFavorite,
+  setSessionArchived,
   unpinSession,
 } from "./actions";
 import { holdLiveBands, liveBandNodes, RAIL_BAND_ORDER, railLiveBands, railUnreadClassifier } from "./liveBands";
@@ -148,14 +150,14 @@ const CLASS = {
   parentScrollRailCompact: requireClass(styles.parentScrollRailCompact, "Rail.module.css", "parentScrollRailCompact"),
   parentScrollBody: requireClass(styles.parentScrollBody, "Rail.module.css", "parentScrollBody"),
   section: requireClass(styles.section, "Rail.module.css", "section"),
-  organizeRow: requireClass(styles.organizeRow, "Rail.module.css", "organizeRow"),
-  organizePanel: requireClass(styles.organizePanel, "Rail.module.css", "organizePanel"),
+  optionsPanel: requireClass(styles.optionsPanel, "Rail.module.css", "optionsPanel"),
   newSessionRow: requireClass(styles.newSessionRow, "Rail.module.css", "newSessionRow"),
   archiveOverflowObserver: requireClass(styles.archiveOverflowObserver, "Rail.module.css", "archiveOverflowObserver"),
 };
 
 interface RailSectionProps {
   title: string;
+  action?: ReactNode;
   nodes: RailNode[];
   open: boolean;
   onToggleOpen: () => void;
@@ -203,19 +205,20 @@ function RailSectionShell({
   );
 }
 
-// The rail's organize-by switcher: an icon-only quiet trigger opening the
-// RadioGroup popover. The Tooltip carries the name the icon drops, and the
-// popover's checked option plus the re-titled section below state the
-// current mode, so nothing else on the row needs to. Rendered hard right in
-// its own row between the Live section and the Hosts/Projects section it
-// controls, so it reads as a toolbar for the section below and never as a
-// Live affordance.
+// The rail's organize-by switcher: an icon-only quiet trigger in the
+// Projects/Hosts heading action slot, opening the RadioGroup popover. The
+// Tooltip carries the name the icon drops, and the popover states both the
+// grouping and the order sessions read in inside each project + host.
 function OrganizeByControl({
   mode,
   onChange,
+  sessionOrder,
+  onSessionOrderChange,
 }: {
   mode: SidebarGroupingPref;
   onChange: (mode: SidebarGroupingPref) => void;
+  sessionOrder: ProjectSessionOrderPref;
+  onSessionOrderChange: (order: ProjectSessionOrderPref) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -234,7 +237,7 @@ function OrganizeByControl({
         </Tooltip>
       }
     >
-      <div className={CLASS.organizePanel}>
+      <div className={CLASS.optionsPanel}>
         <RadioGroup
           label="Organize by"
           value={mode}
@@ -243,6 +246,51 @@ function OrganizeByControl({
             { value: "host-project", label: "Host, then project" },
             { value: "project-host", label: "Project, then host" },
           ]}
+        />
+        <RadioGroup
+          label="Session order"
+          value={sessionOrder}
+          onChange={(value) => onSessionOrderChange(value as ProjectSessionOrderPref)}
+          options={SESSION_ORDER_OPTIONS}
+        />
+      </div>
+    </Popover>
+  );
+}
+
+// The Live section's session-order control: same quiet heading-action shape,
+// ordering the sessions inside each attention band by creation time or recent
+// activity.
+function LiveSortControl({
+  order,
+  onChange,
+}: {
+  order: ProjectSessionOrderPref;
+  onChange: (order: ProjectSessionOrderPref) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover
+      open={open}
+      onClose={() => setOpen(false)}
+      trigger={
+        <Tooltip label="Sort Live sessions">
+          <IconButton
+            label="Sort Live sessions"
+            icon={<TuneIcon />}
+            variant="quiet"
+            size="sm"
+            onClick={() => setOpen((current) => !current)}
+          />
+        </Tooltip>
+      }
+    >
+      <div className={CLASS.optionsPanel}>
+        <RadioGroup
+          label="Live session order"
+          value={order}
+          onChange={(value) => onChange(value as ProjectSessionOrderPref)}
+          options={SESSION_ORDER_OPTIONS}
         />
       </div>
     </Popover>
@@ -422,9 +470,19 @@ function RailTree(props: Omit<TreeProps<RailNode>, "releaseModifierKeys">) {
   return <Tree {...props} appearance={flat ? "flat" : undefined} releaseModifierKeys={!isMobile} />;
 }
 
-function RailSection({ title, nodes, open, onToggleOpen, ...rest }: RailSectionProps) {
-  if (nodes.length === 0) return null;
-  return <RailSectionShell label={title} eyebrow nodes={nodes} open={open} onToggleOpen={onToggleOpen} {...rest} />;
+function RailSection({ title, nodes, open, onToggleOpen, action, ...rest }: RailSectionProps) {
+  if (nodes.length === 0 && action === undefined) return null;
+  return (
+    <RailSectionShell
+      label={title}
+      eyebrow
+      nodes={nodes}
+      open={open}
+      onToggleOpen={onToggleOpen}
+      action={action}
+      {...rest}
+    />
+  );
 }
 interface PinnedRailSectionProps extends Omit<RailSectionProps, "title" | "nodes"> {
   section: RailPinSection;
@@ -555,6 +613,9 @@ function NavigationRail({
   // read). A hub with no configured hosts keeps today's rail exactly.
   const grouping = usePrefsStore((state) => state.sidebarGrouping);
   const setGrouping = usePrefsStore((state) => state.setSidebarGrouping);
+  const setProjectSessionOrder = usePrefsStore((state) => state.setProjectSessionOrder);
+  const liveSessionOrder = usePrefsStore((state) => state.liveSessionOrder);
+  const setLiveSessionOrder = usePrefsStore((state) => state.setLiveSessionOrder);
   const { order: projectSessionOrder, wireSortKey: projectWireOrder } = useProjectSessionOrder();
   const displaySources = useNavigationStore(selectDisplaySources);
   const hostGrouping = displaySources.some((source) => source.id !== LOCAL_HOST);
@@ -660,8 +721,8 @@ function NavigationRail({
       sessionReadProgress.adoptEpoch([...resources.live, ...resources.needsYou]);
   }, [resources.live, resources.needsYou]);
   const currentLiveBands = useMemo(
-    () => railLiveBands(resources.live, resources.needsYou, seen.isSeen),
-    [resources.live, resources.needsYou, seen],
+    () => railLiveBands(resources.live, resources.needsYou, seen.isSeen, liveSessionOrder),
+    [resources.live, resources.needsYou, seen, liveSessionOrder],
   );
   // Every section reads unread through this one classifier, the same rule
   // Live's bands are stamped with, so a session bolds under a project or pin
@@ -981,11 +1042,10 @@ function NavigationRail({
           // spelling to that same key (app_archive.go runs the id through
           // hubcore.NormalizeDecisionSessionID), so this is the reader's own
           // identity being sent, not a workaround for an inert key.
-          () => setArchived("session", archiveSessionIdentity(session), archiving),
+          () => setSessionArchived(session.ref, archiving, toasts.push, archiveSessionIdentity(session)),
           "Couldn't update archive state",
           archiving ? { kind: "hideSession", ref: session.ref } : undefined,
           true,
-          () => void syncOutlineCacheArchived(session.ref, archiving),
         );
       },
       onDeleteSession: async (session) => {
@@ -1234,6 +1294,15 @@ function NavigationRail({
   // A row the bands are holding for its open dialog keeps the tree mounted
   // even when it was the last thing the sections supplied.
   const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
+  const organizeAction =
+    hostGrouping && !filtering ? (
+      <OrganizeByControl
+        mode={grouping}
+        onChange={setGrouping}
+        sessionOrder={projectSessionOrder}
+        onSessionOrderChange={setProjectSessionOrder}
+      />
+    ) : undefined;
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;
@@ -1330,6 +1399,20 @@ function NavigationRail({
           {!loading && !displayed && !loadError && manifest && (
             <EmptyState title="No sessions yet" hint="Start one with the button below." />
           )}
+          {!displayed && manifest && organizeAction !== undefined && (
+            <RailSection
+              title={projectsTier.title}
+              action={organizeAction}
+              nodes={[]}
+              open={sectionOpen(PROJECTS_SECTION_KEY, true)}
+              onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
+              onToggle={handleToggle}
+              onActivate={handleActivate}
+              actions={rowActions}
+              isRowSelected={isRowSelected}
+              projectRetryCallback={projectRetryCallback}
+            />
+          )}
           {displayed && !hasFilteredMatches && (
             <div role="status">
               <EmptyState
@@ -1349,6 +1432,11 @@ function NavigationRail({
             <>
               <RailSection
                 title="Live"
+                action={
+                  filtering || visibleLiveNodes.length === 0 ? undefined : (
+                    <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
+                  )
+                }
                 nodes={visibleLiveNodes}
                 open={sectionOpen(LIVE_SECTION_KEY, true)}
                 onToggleOpen={() => toggleSection(LIVE_SECTION_KEY, true)}
@@ -1375,13 +1463,9 @@ function NavigationRail({
                   projectRetryCallback={projectRetryCallback}
                 />
               ))}
-              {hostGrouping && !filtering && (
-                <div className={CLASS.organizeRow}>
-                  <OrganizeByControl mode={grouping} onChange={setGrouping} />
-                </div>
-              )}
               <RailSection
                 title={projectsTier.title}
+                action={organizeAction}
                 nodes={visibleProjectsNodes}
                 open={sectionOpen(PROJECTS_SECTION_KEY, true)}
                 onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}

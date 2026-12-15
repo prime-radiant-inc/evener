@@ -428,6 +428,9 @@ func (r *hubRuntime) openStores() (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("session tools hub identity: %w", err)
 	}
+	if err := hubcore.CleanupLegacySessionSearch(r.pastIndexDB); err != nil {
+		r.logf("legacy session search cleanup deferred: %v", err)
+	}
 
 	hubToken, err := r.deps.newToken()
 	if err != nil {
@@ -792,6 +795,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		HubID:                     r.sessionToolsHubID,
 		MessageSearch:             r.messageSearch,
 		Spawner:                   r.spawner,
+		AvailabilityProbe:         r.spawner.ProviderAvailabilitySupported,
 		APILogDefault:             cfg.APILog,
 		DeletionStore:             r.deletionStore,
 		ResumeLocks:               r.resumeLocks,
@@ -933,7 +937,10 @@ func (r *hubRuntime) wireNavigationInvalidation(web *WebServer) {
 		reconcileSessionTools(web.sources)
 		r.maintainLiveSessions()
 	})
-	r.archive.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
+	r.archive.SetOnChange(func(key hubcore.ArchiveKey) {
+		bump()
+		web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: key.Kind != "session" || !web.navigation.hasSessionProject(key.ID)})
+	})
 	r.favorite.SetOnChange(func() { bump(); web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
 	r.remoteCache.SetOnChange(func() {
 		bump()

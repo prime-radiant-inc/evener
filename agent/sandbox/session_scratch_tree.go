@@ -19,18 +19,23 @@ import (
 const sessionScratchTreePrefix = "evener-scratch-"
 
 // The cache directories the sandbox's env floor points into a session's
-// scratch under the session-private cache strategy.
+// scratch under the session-private cache strategy, plus the two lint build
+// cache directory names scripts/lib/lint-gocache.sh can select inside the
+// scratch: the sibling of gocache and the fallback used when that sibling is
+// not writable.
 const (
-	goCacheDirName    = "gocache"
-	goModCacheDirName = "gomodcache"
-	goPathDirName     = "gopath"
-	npmCacheDirName   = "npm"
-	cargoHomeDirName  = "cargo"
+	goCacheDirName     = "gocache"
+	goCacheLintDirName = "gocache-lint"
+	lintGoCacheDirName = "lint-gocache"
+	goModCacheDirName  = "gomodcache"
+	goPathDirName      = "gopath"
+	npmCacheDirName    = "npm"
+	cargoHomeDirName   = "cargo"
 )
 
 // SessionCacheDirNames are those cache directories. They are regenerable, so a
 // session end prunes them while the rest of the scratch stays.
-var SessionCacheDirNames = []string{goCacheDirName, goModCacheDirName, goPathDirName, npmCacheDirName, cargoHomeDirName}
+var SessionCacheDirNames = []string{goCacheDirName, goCacheLintDirName, lintGoCacheDirName, goModCacheDirName, goPathDirName, npmCacheDirName, cargoHomeDirName}
 
 // OpenSessionScratch creates, or reopens, sessionID's scratch in rootID's tree
 // in the first usable scratch base, and holds its lease until Retain or

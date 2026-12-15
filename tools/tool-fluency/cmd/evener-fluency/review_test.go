@@ -40,7 +40,7 @@ func writeReviewRun(t *testing.T, cellDir string, rep int) (workDir, stateDir st
 			fluencyToolCall("read_file", `{"file_path":"`+workDir+`/tally/sum.go"}`),
 		),
 		assistantTurn(textPart("The directory four levels up lists v1-A.")),
-		assistantTurn(fluencyToolCall("communicate", `{"message":"`+reviewRunReport+`","end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"`+reviewRunReport+`","end_turn":true}`)),
 	})
 	res := probeResult{Probe: "prose.bugfix-tally", Model: "lunarouter/m", Repetition: rep, Status: "passed", WorkDir: workDir, StateDir: stateDir}
 	if err := writeProbeResult(cellDir, res); err != nil {
@@ -171,7 +171,7 @@ func TestRenderPacketShowsTheMessageTheAppShows(t *testing.T) {
 	stateDir := t.TempDir()
 	rootMeta(t, stateDir, proseRootID)
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
-		assistantTurn(fluencyToolCall("communicate", `{"message":"Short note.","output":{"message":"Structured body."},"end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"Short note.","output":{"message":"Structured body."},"end_turn":true}`)),
 	})
 	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
@@ -217,26 +217,30 @@ func TestRenderPacketShowsTheFullDelegateBrief(t *testing.T) {
 // a preview either.
 func TestRenderPacketShowsTheFullDelegateSendMessage(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	rootMeta(t, stateDir, proseRootID)
-	message := strings.Repeat("Here is additional context the delegate will need to finish the job. ", 3) + "MARKER-3d02be"
-	args, err := json.Marshal(map[string]any{"to": "dlg_child1", "message": message})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
-		assistantTurn(fluencyToolCall("delegate_send", string(args))),
-	})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
-	if err != nil {
-		t.Fatal(err)
-	}
-	packet := renderPacket(tr)
-	if !strings.Contains(packet, message) {
-		t.Errorf("packet cut the delegate_send message short:\n%s", packet)
-	}
-	if !strings.Contains(packet, "→ delegate_send") {
-		t.Errorf("packet missing the delegate_send header:\n%s", packet)
+	for _, field := range []string{"content", "message"} {
+		t.Run(field, func(t *testing.T) {
+			stateDir := t.TempDir()
+			rootMeta(t, stateDir, proseRootID)
+			message := strings.Repeat("Here is additional context the delegate will need to finish the job. ", 3) + "MARKER-3d02be"
+			args, err := json.Marshal(map[string]any{"to": "dlg_child1", field: message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate_send", string(args))),
+			})
+			tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+			if err != nil {
+				t.Fatal(err)
+			}
+			packet := renderPacket(tr)
+			if !strings.Contains(packet, message) {
+				t.Errorf("packet cut the delegate_send message short:\n%s", packet)
+			}
+			if !strings.Contains(packet, "→ delegate_send") {
+				t.Errorf("packet missing the delegate_send header:\n%s", packet)
+			}
+		})
 	}
 }
 
@@ -247,7 +251,7 @@ func TestRenderPacketShowsDelegateSendRecipient(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	rootMeta(t, stateDir, proseRootID)
-	args, err := json.Marshal(map[string]any{"to": "dlg_child1", "message": "Please also check the Delta Payments contract."})
+	args, err := json.Marshal(map[string]any{"to": "dlg_child1", "content": "Please also check the Delta Payments contract."})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +321,7 @@ func TestWriteReviewPackMasksAPathInsideADelegateBrief(t *testing.T) {
 	}
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("delegate", string(args))),
-		assistantTurn(fluencyToolCall("communicate", `{"message":"`+reviewRunReport+`","end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"`+reviewRunReport+`","end_turn":true}`)),
 	})
 	res := probeResult{Probe: "prose.bugfix-tally", Model: "lunarouter/m", Repetition: 1, Status: "passed", WorkDir: workDir, StateDir: stateDir}
 	if err := writeProbeResult(cellDir, res); err != nil {

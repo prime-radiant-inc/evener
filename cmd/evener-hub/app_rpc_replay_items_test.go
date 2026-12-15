@@ -25,7 +25,7 @@ func TestAppItemsFromReplayTurnConvertsCommunicateToAgentMessage(t *testing.T) {
 			ToolCall: &llm.ToolCallData{
 				ID:        "call_1",
 				Name:      "communicate",
-				Arguments: []byte(`{"message":"done","end_turn":true}`),
+				Arguments: []byte(`{"content":"done","end_turn":true}`),
 			},
 		}}},
 	}, toolNames)

@@ -37,7 +37,7 @@ func TestRestoreRerunAfterStopBlockRestsIdle(t *testing.T) {
 			return llm.Response{Message: llm.Assistant("a name")}, nil
 		}
 		if calls.Add(1) == 1 {
-			return quietYieldResponse("blocked", `{"message":"which?"}`), nil
+			return quietYieldResponse("blocked", `{"content":"which?"}`), nil
 		}
 		close(inSecondRound)
 		<-ctx.Done()

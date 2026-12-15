@@ -37,7 +37,7 @@ func TestMemoryIndexWritesRefused(t *testing.T) {
 	s, scope := memoryWritesSession(t)
 	for _, name := range []string{"MEMORY.md", "./MEMORY.md", "memory.md"} {
 		for tool, args := range map[string]map[string]any{
-			"memory_write":  {"scope": "personal", "file_path": name, "when": "w", "body": "x"},
+			"memory_write":  {"scope": "personal", "file_path": name, "when": "w", "content": "x"},
 			"memory_edit":   {"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "x", "new_string": "y"}}},
 			"memory_delete": {"scope": "personal", "file_path": name},
 		} {
@@ -47,7 +47,7 @@ func TestMemoryIndexWritesRefused(t *testing.T) {
 			}
 		}
 	}
-	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "sub/MEMORY.md", "when": "w", "body": "# Nested\n"}); res.IsError {
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "sub/MEMORY.md", "when": "w", "content": "# Nested\n"}); res.IsError {
 		t.Fatalf("sub/MEMORY.md is a page: %+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(scope, "MEMORY.md")); !os.IsNotExist(err) {
@@ -77,7 +77,7 @@ func TestMemoryControlCharacterPathsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		for tool, args := range map[string]map[string]any{
-			"memory_write": {"scope": "personal", "file_path": name, "when": "w", "body": "y"},
+			"memory_write": {"scope": "personal", "file_path": name, "when": "w", "content": "y"},
 			"memory_edit":  {"scope": "personal", "file_path": name, "edits": []any{map[string]any{"old_string": "x", "new_string": "y"}}},
 		} {
 			res := memoryExec(t, s, tool, args)
@@ -100,7 +100,7 @@ func TestMemoryControlCharacterPathsRefused(t *testing.T) {
 			t.Fatalf("%q still present after delete: %v", name, err)
 		}
 	}
-	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "tab\there.md", "when": "w", "body": "# Tabbed\n"}); res.IsError {
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "tab\there.md", "when": "w", "content": "# Tabbed\n"}); res.IsError {
 		t.Fatalf("tab refused: %+v", res)
 	}
 }
@@ -110,7 +110,7 @@ func TestMemoryControlCharacterPathsRefused(t *testing.T) {
 func TestMemoryWriteStampsThePage(t *testing.T) {
 	t.Parallel()
 	s, scope := memoryWritesSession(t)
-	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When code handles money", "body": "# Cents\nbody\n"}); res.IsError {
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When code handles money", "content": "# Cents\nbody\n"}); res.IsError {
 		t.Fatal(res.Output)
 	}
 	raw, _ := os.ReadFile(filepath.Join(scope, "cents.md"))
@@ -125,13 +125,13 @@ func TestMemoryWriteStampsThePage(t *testing.T) {
 	if raw, _ := os.ReadFile(filepath.Join(scope, "cents.md")); string(raw) != before {
 		t.Fatalf("failed edit changed the page: %q", raw)
 	}
-	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "notes.txt", "when": "w", "body": "plain"}); res.IsError {
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "notes.txt", "when": "w", "content": "plain"}); res.IsError {
 		t.Fatal(res.Output)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(scope, "notes.txt")); string(raw) != "---\nwhen: w\n---\n\nplain" {
 		t.Fatalf("non-Markdown file stamped: %q", raw)
 	}
-	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": ".drafts/x.md", "when": "w", "body": "draft"}); res.IsError {
+	if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": ".drafts/x.md", "when": "w", "content": "draft"}); res.IsError {
 		t.Fatal(res.Output)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(scope, ".drafts", "x.md")); string(raw) != "---\nwhen: w\n---\n\ndraft" {

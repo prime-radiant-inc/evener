@@ -45,10 +45,13 @@ WebSocket/subresource (`token` query parameter) access logs.
 
 Daemons spawned by the hub authenticate to it with a separate per-hub bearer
 token recorded in their rendezvous file, and are forced to loopback. Direct
-`evener serve` also defaults to loopback, but `--addr` can override it. The hub
-serves a strict content security policy. When you expose it further, put it
-behind an SSH tunnel, VPN or private-network firewall, or an authenticated
-reverse proxy — the token is a bearer capability, not a per-user login system.
+`evener serve` also defaults to loopback. When `EVENER_HUB_TOKEN` is unset it
+mints a per-daemon token and records that in its rendezvous file; a
+non-loopback `--addr` requires an explicit token and refuses to start without
+one. The hub serves a strict content security policy. When you expose it
+further, put it behind an SSH tunnel, VPN or private-network firewall, or an
+authenticated reverse proxy — the token is a bearer capability, not a per-user
+login system.
 
 ### Rotate a leaked token or revoke a lost device
 

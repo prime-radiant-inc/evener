@@ -1,11 +1,14 @@
 package hubcore
 
 import (
+	"context"
 	"maps"
 	"reflect"
+	"slices"
 	"sync"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 )
 
 // RemoteSourceSnapshot is the source-owned portion of one remote navigation
@@ -60,6 +63,87 @@ type RemoteThreadCache struct {
 	// scan.
 	generations    map[string]uint64
 	nextGeneration uint64
+	// A later complete list supersedes targeted reads; an overlapping
+	// or retained list must not roll a subscribed row back.
+	walk         uint64
+	lastComplete map[string]uint64
+	statuses     map[string]*remoteStatus
+}
+
+type remoteStatus struct {
+	appwire.Thread
+	walk, generation uint64
+}
+
+func (c *RemoteThreadCache) BeginWalk() {
+	c.mu.Lock()
+	c.walk++
+	c.mu.Unlock()
+}
+
+// RefreshStatus only reads an existing row from its attached owner. This
+// metadata read carries neither subscription intent nor a transcript.
+func (c *RemoteThreadCache) RefreshStatus(ctx context.Context, registry *appsource.Registry, source appsource.Source, key, threadID string) {
+	id := source.ID()
+	c.mu.RLock()
+	generation, walk := c.generations[id], c.walk
+	rows := c.snapshot.Sources[id]
+	i := slices.IndexFunc(rows.Threads, func(t appwire.Thread) bool { return t.Evener.Ref == key && t.ID == threadID })
+	if rows.Tombstoned || i < 0 || generation == 0 {
+		c.mu.RUnlock()
+		return
+	}
+	instanceID := rows.Threads[i].Evener.InstanceID
+	c.mu.RUnlock()
+	owner, _ := registry.Source(id)
+	reader, ok := source.(appsource.ThreadMetadataReadSource)
+	if owner != source || !ok {
+		return
+	}
+	result, err := reader.ReadThreadMetadata(ctx, key)
+	row := result.Thread
+	if err != nil || row.Source != id || row.Evener.Ref != key || row.ID != threadID || row.Evener.InstanceID != instanceID {
+		return
+	}
+	c.mu.Lock()
+	if ctx.Err() == nil && generation == c.generations[id] && walk >= c.lastComplete[id] {
+		c.statuses[key] = &remoteStatus{row, c.walk, generation}
+		if c.snapshot.updateStatus(map[string]*remoteStatus{key: c.statuses[key]}) {
+			c.snapshot.Generation++
+			c.hook.FireOutside(c.mu.Unlock)
+			return
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (s RemoteThreadSnapshot) updateStatus(updates map[string]*remoteStatus) bool {
+	changed := false
+	apply := func(rows []appwire.Thread) {
+		for i := range rows {
+			t := updates[rows[i].Evener.Ref]
+			if t == nil || rows[i].ID != t.ID || rows[i].Source != t.Source || rows[i].Evener.InstanceID != t.Evener.InstanceID {
+				continue
+			}
+			row := rows[i]
+			row.Status = t.Status
+			e, fresh := &row.Evener, t.Evener
+			e.ActiveTurnID, e.ActiveTurnStartedAt = fresh.ActiveTurnID, fresh.ActiveTurnStartedAt
+			e.LastTurnEndedAt, e.LastMessage, e.Failure = fresh.LastTurnEndedAt, fresh.LastMessage, fresh.Failure
+			e.AskPending, e.PendingQuestion, e.PendingAsk = fresh.AskPending, fresh.PendingQuestion, fresh.PendingAsk
+			e.AwaitingAnswer, e.AwaitingAnswerTurnID = fresh.AwaitingAnswer, fresh.AwaitingAnswerTurnID
+			e.PendingEscalations, e.PendingACPPermissions = fresh.PendingEscalations, fresh.PendingACPPermissions
+			if !reflect.DeepEqual(rows[i], row) {
+				rows[i] = appwire.CloneThread(row)
+				changed = true
+			}
+		}
+	}
+	apply(s.Threads)
+	for _, source := range s.Sources {
+		apply(source.Threads)
+	}
+	return changed
 }
 
 // SetOnChange installs the post-commit content-change hook. The callback is
@@ -80,6 +164,20 @@ func (c *RemoteThreadCache) SetOnChange(fn func()) { c.mu.Lock(); c.hook.Set(fn)
 func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGenerations map[string]uint64) {
 	c.mu.Lock()
 	snapshot = c.withoutStaleSources(snapshot, sourceGenerations)
+	for id, source := range snapshot.Sources {
+		if source.Complete && !source.Tombstoned && c.generations[id] != 0 {
+			c.lastComplete[id] = c.walk
+		}
+	}
+	maps.DeleteFunc(c.statuses, func(_ string, update *remoteStatus) bool {
+		source, ok := snapshot.Sources[update.Source]
+		return !ok || source.Tombstoned || c.generations[update.Source] != update.generation || update.walk < c.lastComplete[update.Source]
+	})
+	owned := len(c.statuses) != 0
+	if owned {
+		snapshot = cloneRemoteThreadSnapshot(snapshot)
+		snapshot.updateStatus(c.statuses)
+	}
 	previous := c.snapshot
 	previous = normalizeRemoteThreadSnapshot(previous)
 	snapshot = normalizeRemoteThreadSnapshot(snapshot)
@@ -87,8 +185,11 @@ func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGeneratio
 		c.mu.Unlock()
 		return
 	}
+	if !owned {
+		snapshot = cloneRemoteThreadSnapshot(snapshot)
+	}
 	snapshot.Generation = c.snapshot.Generation + 1
-	c.snapshot = cloneRemoteThreadSnapshot(snapshot)
+	c.snapshot = snapshot
 	c.hook.FireOutside(c.mu.Unlock)
 }
 
@@ -117,6 +218,8 @@ func (c *RemoteThreadCache) RegisterSource(sourceID string) {
 	c.nextGeneration++
 	if c.generations == nil {
 		c.generations = make(map[string]uint64)
+		c.lastComplete = make(map[string]uint64)
+		c.statuses = make(map[string]*remoteStatus)
 	}
 	c.generations[sourceID] = c.nextGeneration
 	c.mu.Unlock()
@@ -162,6 +265,8 @@ func (c *RemoteThreadCache) RemoveSource(sourceID string) {
 	}
 	c.mu.Lock()
 	delete(c.generations, sourceID)
+	delete(c.lastComplete, sourceID)
+	maps.DeleteFunc(c.statuses, func(_ string, u *remoteStatus) bool { return u.Source == sourceID })
 	previous := normalizeRemoteThreadSnapshot(c.snapshot)
 	threads := make([]appwire.Thread, 0, len(previous.Threads))
 	for _, thread := range previous.Threads {

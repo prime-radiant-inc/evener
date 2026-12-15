@@ -122,12 +122,12 @@ func FuzzAgenttestAdaptersProgram(f *testing.F) {
 			wantNext = "send_and_continue"
 		}
 		call := CommunicateCallArgs("call-"+model, map[string]any{
-			"message": "  " + text + "  ",
+			"content": "  " + text + "  ",
 			"next":    wantNext,
 			"output":  map[string]any{"artifacts": []string{text}},
 		})
 		assertAgenttestCommunicateCall(t, call, strings.TrimSpace(text), wantNext)
-		fallbackCall := CommunicateCallArgs("fallback", map[string]any{"message": nil, "output": map[string]any{"message": text}})
+		fallbackCall := CommunicateCallArgs("fallback", map[string]any{"content": nil, "output": map[string]any{"message": text}})
 		assertAgenttestCommunicateCall(t, fallbackCall, text, "send_and_end_turn")
 		if got := CommunicateCall("simple", text); got.Name != "communicate" || got.ID != "simple" {
 			t.Fatalf("CommunicateCall = %#v", got)
@@ -169,7 +169,7 @@ func assertAgenttestCommunicateCall(t *testing.T, call llm.ToolCallData, wantMes
 		t.Fatalf("communicate call envelope = %#v", call)
 	}
 	var args struct {
-		Message string         `json:"message"`
+		Content string         `json:"content"`
 		Next    string         `json:"next"`
 		Output  map[string]any `json:"output"`
 	}
@@ -177,8 +177,8 @@ func assertAgenttestCommunicateCall(t *testing.T, call llm.ToolCallData, wantMes
 		t.Fatalf("communicate arguments: %v", err)
 	}
 	wantMessage = agenttestJSONRoundTripString(t, wantMessage)
-	if args.Message != wantMessage || args.Next != wantNext || args.Output == nil {
-		t.Fatalf("communicate args = %#v, want message=%q next=%q output", args, wantMessage, wantNext)
+	if args.Content != wantMessage || args.Next != wantNext || args.Output == nil {
+		t.Fatalf("communicate args = %#v, want content=%q next=%q output", args, wantMessage, wantNext)
 	}
 }
 

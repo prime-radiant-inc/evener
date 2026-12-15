@@ -97,7 +97,7 @@ func TestServeModelSwitch_ThreadReadReflectsNewModelWithNoInterveningTurn(t *tes
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestServeModelSwitch_ThreadReadReflectsNewModelWithNoInterveningTurn(t *tes
 			after.Thread.ModelProvider, "gpt-switched")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 
@@ -246,13 +246,13 @@ func TestServeModelSwitch_SubscribedClientLearnsSwitchAtRest(t *testing.T) {
 		select {
 		case <-done:
 		default:
-			_ = shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID)
+			_ = shutdownServeTestDaemon(context.Background(), entry)
 		}
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestServeModelSwitch_SubscribedClientLearnsSwitchAtRest(t *testing.T) {
 		t.Fatalf("thread/model/changed ModelProvider = %q, want %q", params.ModelProvider, "openai")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {
@@ -350,13 +350,13 @@ func TestServeModelSwitch_MidTurnSetQueuesUntilNextTurn(t *testing.T) {
 		select {
 		case <-done:
 		default:
-			_ = shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID)
+			_ = shutdownServeTestDaemon(context.Background(), entry)
 		}
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -470,7 +470,7 @@ func TestServeModelSwitch_MidTurnSetQueuesUntilNextTurn(t *testing.T) {
 		t.Fatalf("thread/read ModelProvider = %q, want %q", read.Thread.ModelProvider, "gpt-queued")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {
@@ -524,7 +524,7 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 		select {
 		case <-done:
 		default:
-			if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+			if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 				return
 			}
 		}
@@ -537,7 +537,7 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 	// loaded 2-core CI runner under -race has blown through 30s here.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -675,7 +675,7 @@ func TestServeModelSwitch_ProviderFailureRestoresCapability(t *testing.T) {
 			openaiRequests[0].Provider, openaiRequests[0].Model, "openai", "gpt-5.6-sol")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {
@@ -715,7 +715,7 @@ func serveSwitchSession(t *testing.T, launchModel string) (*appwire.Client, stri
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -731,7 +731,7 @@ func serveSwitchSession(t *testing.T, launchModel string) (*appwire.Client, stri
 	var shutdownOnce sync.Once
 	shutdown := func() {
 		shutdownOnce.Do(func() {
-			if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+			if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 				t.Errorf("thread/shutdown: %v", err)
 			}
 			select {
@@ -865,13 +865,13 @@ func TestServeModelSwitch_QueuedExplicitProviderLeavesOpenRouterForAnthropic(t *
 		select {
 		case <-done:
 		default:
-			_ = shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID)
+			_ = shutdownServeTestDaemon(context.Background(), entry)
 		}
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -976,7 +976,7 @@ func TestServeModelSwitch_QueuedExplicitProviderLeavesOpenRouterForAnthropic(t *
 		t.Fatalf("thread/read profile = %q, want %q", read.Thread.Evener.Profile, "anthropic")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {

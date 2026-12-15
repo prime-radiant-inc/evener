@@ -84,7 +84,7 @@ func TestDelegateSendRejectsTheCallerRoute(t *testing.T) {
 
 func executeCallerSend(ctx context.Context, t *testing.T, s *Session) toolpkg.ExecResult {
 	t.Helper()
-	args, err := json.Marshal(map[string]any{"to": runtimeMessageAliasCaller, "message": "need the schema"})
+	args, err := json.Marshal(map[string]any{"to": runtimeMessageAliasCaller, "content": "need the schema"})
 	if err != nil {
 		t.Fatal(err)
 	}

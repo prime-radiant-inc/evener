@@ -41,6 +41,25 @@ func hubModelList(ctx context.Context, cfg hubcore.WebConfig, sources *appsource
 	if err != nil {
 		return resp, err
 	}
+	if cfg.Registry != nil && !foreignHarness(params.Harness) {
+		// Cached model inventory may predate a registry generation. Availability
+		// is cheap current registry state, so stamp it at the response boundary.
+		resp.Data = slices.Clone(resp.Data)
+		for i := range resp.Data {
+			if disabled, ok := cfg.Registry.Get().InstanceDisabled(resp.Data[i].Provider); ok {
+				resp.Data[i].InstanceDisabled = disabled
+			}
+		}
+	}
+	if !params.IncludeDisabled {
+		data := make([]appwire.ModelDescriptor, 0, len(resp.Data))
+		for _, descriptor := range resp.Data {
+			if !descriptor.InstanceDisabled {
+				data = append(data, descriptor)
+			}
+		}
+		resp.Data = data
+	}
 	resp = enrichModelListResponse(resp)
 	return attachRecentModels(cfg, resp), nil
 }

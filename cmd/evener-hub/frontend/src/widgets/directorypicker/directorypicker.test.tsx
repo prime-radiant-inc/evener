@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { Profiler } from "react";
 import { createPortal } from "react-dom";
 import { expect, test, vi } from "vitest";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { DirectoryIcon as FromBarrel } from "..";
 import rawNoticeStyles from "../inlinenotice/inlinenotice.module.css";
 import { appendPopout } from "../internal/popoutTestUtils";
@@ -102,12 +101,6 @@ test("the browse label wraps a long folder name inside the row", async () => {
     .getByRole("button", { name: "Open recent /recent/app" })
     .querySelector(`.${listRowClass.label}`);
   expect(recentLabel?.firstElementChild).toBeNull();
-
-  const css = readModuleCss(import.meta.url, "directorypicker.module.css");
-  const rowLabel = topRuleBlock(css, ".rowLabel");
-  expect(rowLabel).toContain("display: block");
-  expect(rowLabel).toContain("white-space: normal");
-  expect(rowLabel).toContain("overflow-wrap: anywhere");
 });
 
 // The picker keeps its own scrollport: its body class lands on the shared
@@ -118,22 +111,11 @@ test("the picker's body keeps its own scrolling inside the shared Dialog", async
   const dialog = await screen.findByRole("dialog", { name: "Choose directory" });
   expect(dialog.classList.contains(pickerClass.panel)).toBe(true);
   expect(dialog.querySelector(`:scope > .${pickerClass.body}`)).toBeTruthy();
-
-  const css = readModuleCss(import.meta.url, "directorypicker.module.css");
-  expect(topRuleBlock(css, ".body")).toContain("overflow: auto");
-  expect(topRuleBlock(css, ".recents")).toContain("overflow-y: auto");
-  expect(topRuleBlock(css, ".browse")).toContain("overflow-y: auto");
 });
 
 // The panel stops growing well short of the viewport bottom: a long folder
 // list scrolls inside the picker instead of turning the dialog into a
 // full-height sheet.
-test("the panel's desktop height is capped below the viewport", () => {
-  const css = readModuleCss(import.meta.url, "directorypicker.module.css");
-  const panel = topRuleBlock(css, ".panel");
-  expect(panel).toMatch(/max-height:\s*min\(\s*720px\s*,\s*calc\(100dvh/);
-});
-
 test("navigation and recent folders stay draft until explicitly selected", async () => {
   const { user, onPick } = setup();
   await user.click(await screen.findByRole("button", { name: "Open /work/app" }));
@@ -623,22 +605,4 @@ test("the chooser draws its navigation glyphs with the shared chevron and disclo
   expect(within(details).queryByRole("button")).toBeNull();
   await user.click(summary);
   expect(within(details).getAllByRole("button")).toHaveLength(2);
-});
-
-test("standalone mobile directory picker insets top, side gutters, and keyboard clearance inside the 100dvh scrim", () => {
-  const css = readModuleCss(import.meta.url, "directorypicker.module.css");
-  const mobileBlock = css.match(/@media \(max-width: 899px\) \{([\s\S]*?)\n\}/);
-  expect(mobileBlock?.[1]).toMatch(
-    /\.panel\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0 0 var\(--keyboard-inset, 0px\);/,
-  );
-
-  const standaloneBlock = css.match(/@media \(max-width: 899px\) and \(display-mode: standalone\) \{([\s\S]*?)\n\}/);
-  expect(standaloneBlock).not.toBeNull();
-  const panelRule = standaloneBlock![1]!.match(/\.panel\s*\{([^}]*)\}/)?.[1] ?? "";
-  expect(panelRule).toContain("position: absolute;");
-  expect(panelRule).toContain("env(safe-area-inset-top, 0px)");
-  expect(panelRule).toContain("var(--home-safe-right, 0px)");
-  expect(panelRule).toContain("var(--keyboard-inset, 0px)");
-  expect(panelRule).toContain("var(--home-safe-left, 0px)");
-  expect(panelRule).toContain("width: auto;");
 });

@@ -138,7 +138,7 @@ export function UserMessageView({
   const meta = provisional !== undefined ? provisional : timestamp;
   let body: ReactNode = null;
   if (!markdown) body = <div className={CLASS.text}>{item.text}</div>;
-  else if (item.text) body = <AgentMarkdown source={item.text} />;
+  else if (item.text) body = <AgentMarkdown source={item.text} breaks />;
   return (
     <div
       className={provisional === undefined ? CLASS.message : `${CLASS.message} ${CLASS.provisional}`}

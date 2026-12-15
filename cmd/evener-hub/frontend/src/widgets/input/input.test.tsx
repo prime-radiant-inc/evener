@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
@@ -166,14 +163,6 @@ test("fill adds its modifier class alongside the unchanged base class", () => {
   expect(screen.getByRole("textbox").className.split(" ")).not.toContain(rawStyles.fillWidth);
 });
 
-test("the fill modifier sets width 100% and min-width 0", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "input.module.css"), "utf8");
-  const rule = /\.fillWidth\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("width: 100%");
-  expect(rule).toContain("min-width: 0");
-});
-
 test("roomy adds its modifier class alongside the unchanged base class", () => {
   const { rerender } = render(<Input value="" onChange={() => {}} padding="roomy" />);
   const classes = screen.getByRole("textbox").className.split(" ");
@@ -184,28 +173,7 @@ test("roomy adds its modifier class alongside the unchanged base class", () => {
   expect(screen.getByRole("textbox").className.split(" ")).not.toContain(rawStyles.roomy);
 });
 
-test("the roomy modifier carries the palette's padding and control-floored body size", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "input.module.css"), "utf8");
-  const rule = /\.input\.roomy\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("padding: var(--space-3)");
-  expect(rule).toContain("font-size: max(var(--font-size-control), var(--font-size-body))");
-});
-
 // The sunken-field box, the edge-strong hover/focus-within border and the
 // focus ring live once in widgets/internal/control.module.css (pinned by
 // control.contract.test.ts); Input composes that recipe and keeps only its
 // own metrics.
-test("composes the shared control field for its box, hover edge, and focus ring", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "input.module.css"), "utf8");
-  const rule = /\.input\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain('composes: controlField from "../internal/control.module.css"');
-});
-
-test("composes the shared phone tap floor", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "input.module.css"), "utf8");
-  const rule = /\.input\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-});

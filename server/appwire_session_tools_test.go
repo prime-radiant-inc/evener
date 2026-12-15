@@ -83,7 +83,7 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(session.Close)
-	srv := NewServer(ServerConfig{})
+	srv := NewServer(ServerConfig{HubToken: testServerHubToken})
 	setAppIdentity(t, srv, "local", session.ID())
 	srv.SetSessionTools(func() *agent.Session { return session })
 	httpServer := httptest.NewServer(srv)
@@ -95,7 +95,7 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 	secondOwner := &bindingProbeOwner{}
 	dial := func(binding appwire.SessionBinding, owner appwire.SessionHubClient) *appwire.Client {
 		t.Helper()
-		transport, err := appwire.DialWebSocket(t.Context(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client())
+		transport, err := appwire.DialWebSocketWithHeaders(t.Context(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client(), serverTestAuthHeader(testServerHubToken))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func (a *bindingProbeAdapter) Complete(_ context.Context, request llm.Request) (
 	}
 	name, args := "job_list", json.RawMessage(`{"hub":{"mode":"discovery"}}`)
 	if a.toolCalls.Add(1) > 1 {
-		name, args = "communicate", json.RawMessage(`{"message":"done","next":"send_and_end_turn"}`)
+		name, args = "communicate", json.RawMessage(`{"content":"done","next":"send_and_end_turn"}`)
 	}
 	call := llm.ToolCallData{ID: name, Name: name, Arguments: args, Type: "function"}
 	return llm.Response{Provider: a.Name(), Model: request.Model, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}, nil

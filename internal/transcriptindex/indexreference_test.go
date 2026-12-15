@@ -17,7 +17,7 @@ import (
 // These expectations come from the fixture, not referenceCandidates or another
 // invocation of the projector. Removing inherited reconstruction must lose them.
 func inheritedCommunicateFixture(name string) fixture {
-	source := inRound(inTurn("copied", assistant(call("call_child", "communicate", `{"message":"copied child update"}`))), "round_child")
+	source := inRound(inTurn("copied", assistant(call("call_child", "communicate", `{"content":"copied child update"}`))), "round_child")
 	source.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "child", OwnerSessionID: "parent", DelegateID: "dlg_child", DelegateName: "Child"}, Inherited: true}
 	settled := inRound(inTurn("copied", results(result("call_child", name, "ok"))), "round_child")
 	settled.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}, Inherited: true}
@@ -223,7 +223,7 @@ func TestInheritedCommunicateIndexedNeighbors(t *testing.T) {
 			result := fx.lines[2].turn.Message.Content[0].ToolResult
 			switch outcome {
 			case "echo", "echo-empty-tail", "unpaired-echo":
-				source.Message.Content[4] = call("call_child", "communicate", `{"message":"answer-sentinel"}`)
+				source.Message.Content[4] = call("call_child", "communicate", `{"content":"answer-sentinel"}`)
 				if outcome == "echo-empty-tail" {
 					source.Message.Content = append(source.Message.Content, text(""))
 				}
@@ -267,7 +267,7 @@ func TestInheritedCommunicateIndexedNeighbors(t *testing.T) {
 						t.Fatalf("call identity changed: %+v", item)
 					}
 					if outcome == "rejected" {
-						if item.Type != "commandExecution" || item.Status != appwire.TurnStatusFailed || !item.PrevalOnly || item.Error != "ok" || item.ArgumentsJSON != `{"message":"copied child update"}` || item.Authorship == nil || item.Authorship.Author.SessionRef != "local:child" || !item.Authorship.Inherited {
+						if item.Type != "commandExecution" || item.Status != appwire.TurnStatusFailed || !item.PrevalOnly || item.Error != "ok" || item.ArgumentsJSON != `{"content":"copied child update"}` || item.Authorship == nil || item.Authorship.Author.SessionRef != "local:child" || !item.Authorship.Inherited {
 							t.Fatalf("rejected result=%+v", item)
 						}
 					} else if item.Type != "agentMessage" || item.Text != "copied child update" {

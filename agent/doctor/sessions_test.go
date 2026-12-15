@@ -793,8 +793,8 @@ func TestFormatOutcome(t *testing.T) {
 	}
 	plain := formatOutcome(json.RawMessage(`{"end_turn":true}`))
 	decided := formatOutcome(json.RawMessage(`{"end_turn":true,"output":{"decision":"approve-sentinel"}}`))
-	nextFinal := formatOutcome(json.RawMessage(`{"message":"done","next":"send_and_end_turn","output":{"decision":"approve-sentinel"}}`))
-	nextContinue := formatOutcome(json.RawMessage(`{"message":"working","next":"send_and_continue"}`))
+	nextFinal := formatOutcome(json.RawMessage(`{"content":"done","next":"send_and_end_turn","output":{"decision":"approve-sentinel"}}`))
+	nextContinue := formatOutcome(json.RawMessage(`{"content":"working","next":"send_and_continue"}`))
 	if !strings.Contains(decided, "approve-sentinel") || !strings.HasPrefix(decided, plain) {
 		t.Errorf("formatOutcome(decision) = %q, want %q plus the decision", decided, plain)
 	}

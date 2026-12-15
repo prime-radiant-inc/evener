@@ -176,14 +176,14 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(shape(rows) == ["time:turn_2", "run:a", "time:turn_3", "run:b"])
     }
 
-    @Test func aFailureAtTheEndOfARunKeepsTheNextTurnsClock() {
+    @Test func aFailedCallAtTheEndOfARunStaysInTheActionStretch() {
         let rows = session(
             [
                 tool("a", "read_file", turnId: "turn_2"),
                 tool("b", "shell", turnId: "turn_2", status: "failed"),
                 tool("c", "grep", turnId: "turn_3"),
             ], turns: turns, verbosity: .chat)
-        #expect(shape(rows) == ["time:turn_2", "run:a,b", "time:turn_3", "run:c"])
+        #expect(shape(rows) == ["time:turn_2", "run:a,b", "run:c"])
     }
 
     @Test(arguments: [(at(23, 59), 1), (at(0, 5, day: 27), 20)])

@@ -18,6 +18,18 @@ func TestServerHubTokenRejectsMissingBearer(t *testing.T) {
 	}
 }
 
+func TestServerEmptyHubTokenRejectsRequest(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+
+	req := httptest.NewRequest(http.MethodGet, "/tasks", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
 func TestServerHubTokenAllowsMatchingBearer(t *testing.T) {
 	srv := NewServer(ServerConfig{HubToken: "secret"})
 
@@ -45,11 +57,12 @@ func TestServerSameOriginGuardRejectsBadHost(t *testing.T) {
 }
 
 func TestServerSameOriginGuardAllowsLocalhostAlias(t *testing.T) {
-	srv := NewServer(ServerConfig{AllowedHost: "127.0.0.1:9131"})
+	srv := NewServer(ServerConfig{HubToken: "secret", AllowedHost: "127.0.0.1:9131"})
 
 	req := httptest.NewRequest(http.MethodGet, "/unknown", nil)
 	req.Host = "localhost:9131"
 	req.Header.Set("Origin", "http://localhost:9131")
+	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 
@@ -59,11 +72,12 @@ func TestServerSameOriginGuardAllowsLocalhostAlias(t *testing.T) {
 }
 
 func TestServerSameOriginGuardRejectsBadOrigin(t *testing.T) {
-	srv := NewServer(ServerConfig{AllowedHost: "127.0.0.1:9131"})
+	srv := NewServer(ServerConfig{HubToken: "secret", AllowedHost: "127.0.0.1:9131"})
 
 	req := httptest.NewRequest(http.MethodGet, "/tasks", nil)
 	req.Host = "127.0.0.1:9131"
 	req.Header.Set("Origin", "http://evil.example.com")
+	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)
 

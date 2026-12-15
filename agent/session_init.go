@@ -2276,8 +2276,16 @@ func (s *Session) reconcileCodeWorkspaceFromTranscript(entries []transcript.Entr
 	}
 }
 
+// restoredPromptHasLegacyCommunicateGuidance reports whether a restored
+// frozen prompt still teaches a retired communicate or whiteboard field.
 func restoredPromptHasLegacyCommunicateGuidance(prompt, resultTool string) bool {
-	if prompt == "" || strings.Contains(prompt, schema.CommunicateNextLogQuietlyAndEndTurn) {
+	if prompt == "" {
+		return false
+	}
+	if strings.Contains(prompt, "notes_agent_set") && strings.Contains(prompt, "a single `note` string") {
+		return true
+	}
+	if strings.Contains(prompt, schema.CommunicateNextLogQuietlyAndEndTurn) {
 		return false
 	}
 	if resultTool == "" {
