@@ -93,11 +93,15 @@ enum ConversationState: Equatable {
     case failed, question, approval, awaitingAnswer, working, resumeHarness, restartNeeded, warning
 
     /// The state of a live thread when no attention state stands in front of
-    /// it. A saved installed harness asks for its own Resume; Restart belongs
-    /// only to a native session whose runtime must be restarted.
+    /// it. A wire restart requirement wins: an owner on an incompatible
+    /// protocol refuses Resume until it is restarted. Otherwise a saved
+    /// installed harness asks for its own Resume; Restart belongs only to a
+    /// native session whose runtime must be restarted.
     static func live(
-        resumeRequired: Bool, needsHarnessReconnect: Bool, working: Bool, warning: Bool
+        resumeRequired: Bool, needsHarnessReconnect: Bool, restartRequired: Bool,
+        working: Bool, warning: Bool
     ) -> Self? {
+        if restartRequired { return .restartNeeded }
         if needsHarnessReconnect { return .resumeHarness }
         if resumeRequired { return .restartNeeded }
         if working { return .working }
@@ -141,6 +145,7 @@ private struct ConversationFacts: Equatable {
                 state = ConversationState.live(
                     resumeRequired: model.resumeRequired,
                     needsHarnessReconnect: model.needsHarnessReconnect,
+                    restartRequired: model.status.type == ThreadStatusType.restartRequired,
                     working: model.runningTurnId != nil || (model.awaitingAnswer && model.status.type == ThreadStatusType.active),
                     warning: row?.state == .warning)
             } else {
