@@ -307,6 +307,37 @@ func checkAuthGuard_QueryTokenDocumentOnDataRouteServesDirect(t *testing.T) {
 	}
 }
 
+// A response served by a query-token credential must stay uncached even when
+// the handler sets its own cache policy. Bearer-authenticated responses keep
+// the handler's policy.
+func checkAuthGuard_QueryTokenDirectResponseIsNoStore(t *testing.T) {
+	h := AuthGuard("secret")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("image"))
+	}))
+	for _, path := range []string{
+		"/s/abc123/images/deadbeef?token=secret",
+		"/doc/file?token=secret",
+		"/manifest.webmanifest?token=secret",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Sec-Fetch-Dest", "document")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", path, cc)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/s/abc123/images/deadbeef", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=86400, immutable" {
+		t.Errorf("bearer response: Cache-Control = %q, want the handler policy", cc)
+	}
+}
+
 // The static SPA shell carries no user data, so it is public. Every data
 // route still requires the capability credential.
 func checkAuthGuard_PublicShellNeedsNoCredential(t *testing.T) {

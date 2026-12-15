@@ -23,8 +23,8 @@
 // exact same step() below, not a new grouping.
 
 import type { ItemImage } from "@evener/appwire-client";
-import { useCallback, useEffect, useState } from "react";
-import { withAuthToken } from "../../../../authToken";
+import { type ComponentProps, useCallback, useEffect, useState } from "react";
+import { useProtectedImage } from "../../../../authImage";
 import { Button, ImageThumbnail, MediaLightbox } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import styles from "./imagegallery.module.css";
@@ -64,6 +64,26 @@ function captionFor(image: ItemImage): string | undefined {
   return image.name ?? image.path ?? image.source;
 }
 
+type AuthedThumbnailProps = {
+  image: ItemImage;
+  onImageError: () => void;
+} & Omit<ComponentProps<typeof ImageThumbnail>, "src" | "onImageError">;
+function AuthedThumbnail({ image, onImageError, ...props }: AuthedThumbnailProps) {
+  const src = useProtectedImage(image.src);
+  useEffect(() => {
+    if (src === null) onImageError();
+  }, [src, onImageError]);
+  if (src == null) return null;
+  return <ImageThumbnail {...props} src={src} onImageError={onImageError} />;
+}
+
+type AuthedLightboxProps = { src: string } & Omit<ComponentProps<typeof MediaLightbox>, "src">;
+function AuthedLightbox({ src, ...props }: AuthedLightboxProps) {
+  const resolved = useProtectedImage(src);
+  if (resolved == null) return null;
+  return <MediaLightbox {...props} src={resolved} />;
+}
+
 export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
   // null = closed; a number is the open lightbox's current index.
   const [openIndex, setOpenIndex] = useState<number | null>(null);
@@ -81,9 +101,7 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
   const markUnloadable = useCallback((src: string) => {
     setUnloadable((current) => (current.has(src) ? current : new Set(current).add(src)));
   }, []);
-  const images = supplied
-    ?.map((image) => ({ ...image, src: withAuthToken(image.src) }))
-    .filter((image) => !unloadable.has(image.src));
+  const images = supplied?.filter((image) => !unloadable.has(image.src));
   // Computed before the `images` early return below, and hooks ordered
   // ahead of it too (Rules of Hooks: every hook here must run on every
   // render, regardless of whether this instance ends up rendering nothing).
@@ -134,10 +152,10 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
           // on its own; +i here is belt-and-suspenders against a literal
           // duplicate (two entries hashing the same, which would collide as
           // a bare-src key), not standing in for a missing real id.
-          <ImageThumbnail
+          <AuthedThumbnail
             // biome-ignore lint/suspicious/noArrayIndexKey: src is already content-stable, see above
             key={image.src + i}
-            src={image.src}
+            image={image}
             alt={altFor(i, total)}
             // No label: the thumbnail's alt text and caption name it.
             onOpen={() => setOpenIndex(i)}
@@ -165,7 +183,8 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
       })}
 
       {openIndex !== null && activeImage !== undefined && (
-        <MediaLightbox
+        <AuthedLightbox
+          key={activeImage.src}
           open
           onClose={() => setOpenIndex(null)}
           title={altFor(openIndex, total)}
@@ -185,7 +204,7 @@ export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {
               </Button>
             </div>
           )}
-        </MediaLightbox>
+        </AuthedLightbox>
       )}
     </div>
   );

@@ -225,6 +225,21 @@ func isAuthExempt(path string) bool {
 	return false
 }
 
+// noStoreResponseWriter forces no-store over a handler's cache policy.
+type noStoreResponseWriter struct{ http.ResponseWriter }
+
+func (w noStoreResponseWriter) WriteHeader(code int) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w noStoreResponseWriter) Write(p []byte) (int, error) {
+	w.Header().Set("Cache-Control", "no-store")
+	return w.ResponseWriter.Write(p)
+}
+
+func (w noStoreResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // An empty token disables the guard entirely. This is a testing-only
 // escape hatch — main.go always calls LoadOrCreateAuthToken before
 // constructing the WebConfig, so a live hub never sees an empty token.
@@ -251,15 +266,18 @@ func AuthGuard(token string) func(http.Handler) http.Handler {
 			// is excluded: its token lives in the path (see HandleAuth), and
 			// accepting ?token= there would resurrect the removed query form.
 			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/auth") && tokensEqual(r.URL.Query().Get("token"), token) {
-				// This redirect processes a capability URL. Never let a shared
-				// or browser cache retain either the redirect or its
-				// token-bearing request context.
+				// This redirect processes a capability URL; never cache it.
 				w.Header().Set("Cache-Control", "no-store")
 				if isDocumentNavigation(r) && isSPAPagePath(r.URL.Path) {
 					http.Redirect(w, r, authBootstrapURL(cleanRequestURI(r), token), http.StatusFound)
 					return
 				}
-				next.ServeHTTP(w, r)
+				if r.URL.Path == "/rpc" {
+					// WebSocket upgrades need the raw ResponseWriter for hijacking.
+					next.ServeHTTP(w, r)
+					return
+				}
+				next.ServeHTTP(noStoreResponseWriter{w}, r)
 				return
 			}
 			// The static SPA shell carries no user data, so it is public. Every

@@ -11,6 +11,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("withAuthToken", () => {
@@ -104,10 +105,13 @@ describe("consumeAuthFragment", () => {
     window.location.hash = "#evener_auth=candidate&next=%2Fsettings";
     expect(await consumeAuthFragment()).toBe("/settings");
     expect(readAuthToken()).toBe("existing");
-    expect(fetchImpl).toHaveBeenCalledWith("/api/debug/subscriptions", {
-      credentials: "same-origin",
-      headers: { Authorization: "Bearer candidate" },
-    });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "/api/debug/subscriptions",
+      expect.objectContaining({
+        credentials: "same-origin",
+        headers: { Authorization: "Bearer candidate" },
+      }),
+    );
   });
 
   test("replaces an existing session when the candidate validates", async () => {
@@ -121,5 +125,29 @@ describe("consumeAuthFragment", () => {
     window.location.hash = "#evener_auth=secret&next=%2F%2Fevil.example";
     expect(await consumeAuthFragment()).toBe("/");
     expect(readAuthToken()).toBe("secret");
+  });
+
+  test("mounts with the existing session when validation times out", async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(STORAGE_KEY, "existing");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+          }),
+      ),
+    );
+    window.location.hash = "#evener_auth=candidate&next=%2Fsettings";
+    let settled = false;
+    const result = consumeAuthFragment().then((value) => {
+      settled = true;
+      return value;
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(settled).toBe(true);
+    expect(await result).toBeNull();
+    expect(readAuthToken()).toBe("existing");
   });
 });

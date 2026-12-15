@@ -14,6 +14,7 @@ func FuzzHubEdgeBehaviorProgram(f *testing.F) {
 		checkHandleAuth_BrowserBootstrapUsesOriginScopedCredential,
 		checkAuthCookie_LegacyRawCookieReplacedOnSPASignIn,
 		checkAuthGuard_QueryTokenDocumentOnDataRouteServesDirect,
+		checkAuthGuard_QueryTokenDirectResponseIsNoStore,
 		checkAuthGuard_PublicShellNeedsNoCredential,
 		checkAuthGuard_RejectsLegacyRawTokenCookie,
 		checkAuthGuard_RejectsQueryFormOnAuthEndpoint,

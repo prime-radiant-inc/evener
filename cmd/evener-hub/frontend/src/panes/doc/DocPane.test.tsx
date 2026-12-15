@@ -460,6 +460,33 @@ async function loadImage() {
   await waitFor(() => expect(images.length).toBeGreaterThan(0));
   await act(async () => fireEvent.load(images.at(-1) as HTMLImageElement));
 }
+test("authenticated image loads use the bearer header and an object URL", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  const authHeaders: Array<string | null> = [];
+  const baseFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => {
+    authHeaders.push(new Headers(options?.headers).get("Authorization"));
+    return baseFetch(url, options);
+  });
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:fixture";
+      static revokeObjectURL = () => {};
+    },
+  );
+  try {
+    renderDoc("out/pic.png", "image");
+    await waitFor(() => expect(images[0]?.getAttribute("src")).toBe("blob:fixture"));
+    await act(async () => fireEvent.load(images[0] as HTMLImageElement));
+    await waitFor(() => expect(screen.getByTestId("doc-image").getAttribute("src")).toBe("blob:fixture"));
+    expect(authHeaders).toContain("Bearer secret");
+    expect(screen.getByTestId("doc-image").getAttribute("src")).not.toContain("token=");
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+  }
+});
+
 test("image authenticated generation request, filename, no raw read and zoom behavior", async () => {
   onTestFinished(installMobileViewport());
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");

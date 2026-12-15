@@ -39,7 +39,9 @@ sign-in also sets a derived `SameSite=Lax` session cookie as a human-presence
 signal; it does not authenticate a request. Because cookies are host-scoped,
 same-host ports can receive that signal, but it grants no access on its own.
 Non-browser clients authenticate with the bearer token. Treat the token as a
-credential: anyone holding it has full hub access.
+credential: anyone holding it has full hub access. Reverse proxies must
+redact the capability from both ordinary HTTP (`Authorization` header) and
+WebSocket/subresource (`token` query parameter) access logs.
 
 Daemons spawned by the hub authenticate to it with a separate per-hub bearer
 token recorded in their rendezvous file, and are forced to loopback. Direct

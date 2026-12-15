@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import dialogStyles from "../../../../widgets/dialog/dialog.module.css";
@@ -37,6 +37,105 @@ test("each thumbnail's <img> src is the resolved URL passed in, with distinguish
   expect(imgs[0]!.getAttribute("src")).toBe("/s/ref/images/aaa");
   expect(imgs[1]!.getAttribute("src")).toBe("/s/ref/images/bbb");
   expect(imgs[0]!.getAttribute("alt")).not.toBe(imgs[1]!.getAttribute("alt"));
+});
+
+test("loads a same-origin protected image with the bearer header and an object URL", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  let resolveLightbox: ((response: Response) => void) | undefined;
+  const fetchImpl = vi
+    .fn()
+    .mockImplementationOnce(() => Promise.resolve(new Response(new Blob(["image"]), { status: 200 })))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveLightbox = resolve;
+        }),
+    );
+  vi.stubGlobal("fetch", fetchImpl);
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:image";
+      static revokeObjectURL = () => {};
+    },
+  );
+  try {
+    render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }]} />);
+    await waitFor(() => {
+      const img = screen.getByTestId("image-gallery-thumb").querySelector("img");
+      expect(img?.getAttribute("src")).toBe("blob:image");
+    });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "/s/ref/images/aaa",
+      expect.objectContaining({ headers: { Authorization: "Bearer secret" } }),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("image-gallery-thumb"));
+    expect(screen.queryByTestId("image-gallery-lightbox-img")).toBeNull();
+    resolveLightbox?.(new Response(new Blob(["image"]), { status: 200 }));
+    await waitFor(() => {
+      expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("blob:image");
+    });
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("drops a protected image whose authenticated load fails", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockImplementation((url: string) =>
+        Promise.resolve(
+          url.includes("aaa")
+            ? new Response(null, { status: 403 })
+            : new Response(new Blob(["image"]), { status: 200 }),
+        ),
+      ),
+  );
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:image";
+      static revokeObjectURL = () => {};
+    },
+  );
+  try {
+    render(<ImageGallery images={[{ src: "/s/ref/images/aaa" }, { src: "/s/ref/images/bbb" }]} />);
+    await waitFor(() => {
+      const img = screen.getByTestId("image-gallery-thumb").querySelector("img");
+      expect(img?.getAttribute("src")).toBe("blob:image");
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getAllByTestId("image-gallery-thumb")).toHaveLength(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("image-gallery-thumb"));
+    expect(screen.queryByTestId("image-gallery-next")).toBeNull();
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("leaves external and inline image sources untouched", () => {
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  const fetchImpl = vi.fn();
+  vi.stubGlobal("fetch", fetchImpl);
+  try {
+    render(<ImageGallery images={[{ src: "https://example.com/x.png" }, { src: "data:image/png;base64,x" }]} />);
+    const imgs = screen.getAllByTestId("image-gallery-thumb").map((btn) => btn.querySelector("img")!);
+    expect(imgs[0]!.getAttribute("src")).toBe("https://example.com/x.png");
+    expect(imgs[1]!.getAttribute("src")).toBe("data:image/png;base64,x");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+    vi.unstubAllGlobals();
+  }
 });
 
 test("no lightbox is open before any thumbnail is clicked", () => {
