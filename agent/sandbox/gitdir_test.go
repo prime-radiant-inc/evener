@@ -364,6 +364,71 @@ func TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef(t *testing.T) {
 	mustContain(t, got.ProtectedPaths, filepath.Join(super, ".git", "modules", "sub", "config"), "ProtectedPaths (real submodule config)")
 }
 
+// TestClassifyLinkedWorktreeProtectsOwnSubmodule is a PR #8899 review
+// regression: a submodule initialized in a linked worktree stores its git dir
+// under that worktree's own worktrees/<id>/modules, which the common-dir scan
+// does not reach. Its config, hooks, and checkout pointer must be protected.
+func TestClassifyLinkedWorktreeProtectsOwnSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	lane := filepath.Join(base, "lane")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	gittest.Run(t, lane, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	lane = clean(lane)
+	main = clean(main)
+
+	got, err := ClassifyWorkspace(lane, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if got.Kind != LinkedWorktree {
+		t.Fatalf("Kind = %v, want LinkedWorktree", got.Kind)
+	}
+	moduleGitDir := filepath.Join(main, ".git", "worktrees", "lane", "modules", "sub")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (linked worktree submodule config)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (linked worktree submodule hooks)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(lane, "sub", ".git"), "ProtectedPaths (linked worktree submodule pointer)")
+	assertNoWritableProtected(t, got)
+}
+
+// TestClassifyRegisteredNamePrefixDoesNotPruneRealSubmodule is a PR #8899 review
+// regression: a registration for a name that was never cloned must not make the
+// walk prune a real submodule whose name extends that prefix through a
+// content-named component.
+func TestClassifyRegisteredNamePrefixDoesNotPruneRealSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	// Register a name whose git dir is never created, then add a real submodule
+	// whose name extends it through a content-named component.
+	gittest.Run(t, super, "config", "-f", ".git/config", "submodule.foo.url", upstream)
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "foo/objects/bar", upstream, "bar")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	moduleGitDir := filepath.Join(super, ".git", "modules", "foo", "objects", "bar")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (real submodule config under registered prefix)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (real submodule hooks under registered prefix)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "bar", ".git"), "ProtectedPaths (real submodule pointer under registered prefix)")
+	assertNoWritableProtected(t, got)
+}
+
 // TestClassifyMainCheckoutProtectsSubmoduleGitPointer is the X-9a0e8b5ee9
 // regression: each submodule's in-worktree .git pointer file redirects git to
 // its real git dir, so it must be write-protected exactly like the classified

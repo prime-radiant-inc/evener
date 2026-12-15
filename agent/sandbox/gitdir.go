@@ -299,12 +299,20 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	// A submodule's in-worktree .git pointer is protected only when it lives in the
 	// active worktree: a linked lane's common dir also names submodules initialized
 	// in the main checkout, and protecting those external pointers would mount a
-	// host file the lane's policy never granted.
-	for _, mp := range moduleConfigProtections(commonDir) {
-		if filepath.Base(mp) == ".git" && !isUnderAnyRoot(mp, []string{l.WorktreeRoot}) {
-			continue
+	// host file the lane's policy never granted. A linked worktree also has its own
+	// worktrees/<id>/modules, which its whole-git-dir writable grant covers, so scan
+	// that tree too.
+	moduleRoots := []string{commonDir}
+	if gitDir != commonDir {
+		moduleRoots = append(moduleRoots, gitDir)
+	}
+	for _, root := range moduleRoots {
+		for _, mp := range moduleConfigProtections(root) {
+			if filepath.Base(mp) == ".git" && !isUnderAnyRoot(mp, []string{l.WorktreeRoot}) {
+				continue
+			}
+			l.ProtectedPaths = appendUnique(l.ProtectedPaths, mp)
 		}
-		l.ProtectedPaths = appendUnique(l.ProtectedPaths, mp)
 	}
 
 	// A git dir outside the worktree (linked worktree / submodule) must be
@@ -369,27 +377,38 @@ func moduleConfigProtections(commonDir string) []string {
 		if d.IsDir() {
 			switch d.Name() {
 			case "objects", "refs", "logs", "worktrees":
-				// These names are also legal submodule path components, so
-				// prune only a registered git dir's own content subtree.
-				if registered[filepath.Dir(path)] {
+				parent := filepath.Dir(path)
+				// A registered name may be only a path prefix whose git dir
+				// was never created, so prune its storage dirs only when
+				// the parent really is a git dir.
+				if registered[parent] && isGitDir(parent) {
 					return fs.SkipDir
 				}
 			}
 			return nil
 		}
-		if d.Name() == "config" {
+		if d.Name() == "config" && isGitDir(filepath.Dir(path)) {
 			gitDir := filepath.Dir(path)
-			// A config file alone is not a git dir: a deinitialized submodule can
-			// retain a loose refs/heads/config, and treating its directory as a git
-			// dir would protect (and on Linux materialize) unrelated ref paths.
-			if info, err := os.Stat(filepath.Join(gitDir, "HEAD")); err == nil && !info.IsDir() {
-				out = append(out, gitDirProtectedSurfaces(gitDir)...)
-				out = append(out, submoduleWorktreeGitPointer(gitDir)...)
-			}
+			out = append(out, gitDirProtectedSurfaces(gitDir)...)
+			out = append(out, submoduleWorktreeGitPointer(gitDir)...)
 		}
 		return nil
 	})
 	return out
+}
+
+// isGitDir reports whether dir is an existing git dir: it holds regular config
+// and HEAD files. A registered name may be only a path prefix, and a
+// deinitialized submodule may leave a loose refs/heads/config; neither is a git
+// dir.
+func isGitDir(dir string) bool {
+	for _, name := range []string{"config", "HEAD"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // registeredModuleGitDirs returns submodule git dirs registered in protected
