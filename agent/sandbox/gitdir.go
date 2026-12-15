@@ -452,9 +452,9 @@ func registeredModuleGitDirs(commonDir string) map[string]bool {
 // registries are tiny; a larger file is corrupt or hostile.
 const gitMetadataMaxBytes = 1 << 20
 
-// readGitMetadataFile reads a workspace-controlled git metadata file without
-// following a leaf symlink, blocking on a special file, or reading a
-// pseudo-filesystem stream, and bounds the bytes.
+// readGitMetadataFile resolves path first, then reads only a regular file
+// without blocking on special files or pseudo-filesystem streams, and bounds the
+// bytes.
 func readGitMetadataFile(path string) ([]byte, error) {
 	target := path
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
