@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { consumeAuthFragment, readAuthToken, withAuthToken } from "./authToken";
 
 const STORAGE_KEY = "evener_hub_auth_token";
@@ -6,6 +6,11 @@ const STORAGE_KEY = "evener_hub_auth_token";
 beforeEach(() => {
   window.localStorage.clear();
   window.location.hash = "";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 200 })));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("withAuthToken", () => {
@@ -86,15 +91,35 @@ describe("withAuthToken", () => {
 });
 
 describe("consumeAuthFragment", () => {
-  test("stores the token and returns the local next path", () => {
+  test("stores the token and returns the local next path", async () => {
     window.location.hash = "#evener_auth=secret&next=%2Fsettings";
-    expect(consumeAuthFragment()).toBe("/settings");
+    expect(await consumeAuthFragment()).toBe("/settings");
     expect(readAuthToken()).toBe("secret");
   });
 
-  test("refuses a network-path next", () => {
+  test.each([401, 502, 503])("keeps an existing session when the candidate fails validation (%i)", async (status) => {
+    window.localStorage.setItem(STORAGE_KEY, "existing");
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status }));
+    vi.stubGlobal("fetch", fetchImpl);
+    window.location.hash = "#evener_auth=candidate&next=%2Fsettings";
+    expect(await consumeAuthFragment()).toBe("/settings");
+    expect(readAuthToken()).toBe("existing");
+    expect(fetchImpl).toHaveBeenCalledWith("/api/debug/subscriptions", {
+      credentials: "same-origin",
+      headers: { Authorization: "Bearer candidate" },
+    });
+  });
+
+  test("replaces an existing session when the candidate validates", async () => {
+    window.localStorage.setItem(STORAGE_KEY, "existing");
+    window.location.hash = "#evener_auth=candidate&next=%2Fsettings";
+    expect(await consumeAuthFragment()).toBe("/settings");
+    expect(readAuthToken()).toBe("candidate");
+  });
+
+  test("refuses a network-path next", async () => {
     window.location.hash = "#evener_auth=secret&next=%2F%2Fevil.example";
-    expect(consumeAuthFragment()).toBe("/");
+    expect(await consumeAuthFragment()).toBe("/");
     expect(readAuthToken()).toBe("secret");
   });
 });
