@@ -367,14 +367,16 @@ struct HubsStoreTests {
         #expect(try await device.credentials.hubs() == [hub])
     }
 
-    @Test func repairingAllowsTheStandardHTTPSPort() async throws {
-        let blocked = saved("Studio", "http://studio.example")
-        let device = try await Device.used(saving: [blocked])
-        let store = device.launch()
-        await store.load()
+    @Test func repairingAllowsTheHTTPSDefaultPortFromAnyHTTPPort() async throws {
+        for origin in ["http://studio.example", "http://studio.example:9180"] {
+            let blocked = saved("Studio", origin)
+            let device = try await Device.used(saving: [blocked])
+            let store = device.launch()
+            await store.load()
 
-        let repaired = try await store.repair(blocked.id, with: credential("https://studio.example"))
-        #expect(try #require(repaired).id == blocked.id)
+            let repaired = try await store.repair(blocked.id, with: credential("https://studio.example"))
+            #expect(try #require(repaired).id == blocked.id)
+        }
     }
 
     @Test func repairingADifferentAuthorityLeavesTheBlockedHubUntouched() async throws {

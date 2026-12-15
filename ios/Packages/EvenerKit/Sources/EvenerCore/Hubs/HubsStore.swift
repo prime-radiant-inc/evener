@@ -130,7 +130,7 @@ public final class HubsStore {
               existing.origin.host == credential.origin.host,
               credential.origin.permitsCleartext
         else { return nil }
-        let standardUpgrade = existing.origin.scheme == .http && existing.origin.port == 80
+        let standardUpgrade = existing.origin.scheme == .http
             && credential.origin.scheme == .https && credential.origin.port == 443
         guard existing.origin.port == credential.origin.port || standardUpgrade else { return nil }
         let hub = try SavedHub(id: existing.id, name: existing.name, credential: credential)

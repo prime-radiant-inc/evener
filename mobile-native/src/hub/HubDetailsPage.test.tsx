@@ -25,6 +25,7 @@ vi.mock("react-native-safe-area-context", () => ({
 
 const MAGIC: HubProfile = { id: "hub-1", name: "magic-kingdom", origin: "https://magic-kingdom:9180" };
 const PARADISE: HubProfile = { id: "hub-2", name: "paradise-park", origin: "http://100.113.28.18:9180" };
+const BLOCKED: HubProfile = { id: "hub-3", name: "blocked", origin: "http://hub.example:9180" };
 
 beforeEach(() => {
 	connection.profiles = [MAGIC, PARADISE];
@@ -120,6 +121,28 @@ it("edits the hub in a grouped form: its name, its address, and a token only whe
 	expect(testIDSuffixes(tree, "hub-token-")).toEqual(["replaced"]);
 	await press(tree, "Save");
 	expect(connection.updateHub).toHaveBeenCalledWith("hub-2", { name: "paradise-park", token: "s3cret" });
+});
+
+it("repairs a blocked hub's address and token from the existing editor", async () => {
+	connection.profiles = [...connection.profiles, BLOCKED];
+	connection.updateHub.mockResolvedValue(undefined);
+	const { tree } = mount("hub-3");
+	await press(tree, "Name, blocked");
+	const address = tree.root.find(
+		(node) => String(node.type) === "TextInput" && node.props.accessibilityLabel === "Hub address",
+	);
+	act(() => address.props.onChangeText("https://hub.example"));
+	act(() => tree.root.findByProps({ accessibilityLabel: "Replace saved token" }).props.onValueChange(true));
+	const token = tree.root.find(
+		(node) => String(node.type) === "TextInput" && node.props.accessibilityLabel === "New bearer token",
+	);
+	act(() => token.props.onChangeText("new"));
+	await press(tree, "Save");
+	expect(connection.updateHub).toHaveBeenCalledWith("hub-3", {
+		name: "blocked",
+		origin: "https://hub.example",
+		token: "new",
+	});
 });
 
 it("says Saving, busy, while the hub saves, and puts a failed save's reason at the top", async () => {

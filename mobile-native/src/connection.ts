@@ -1,6 +1,11 @@
 import { AppwireClient } from "@evener/appwire-client";
 import type { WebSocketLike } from "@evener/appwire-client";
-import { hubRPCURL, parseHubOrigin, requireSecureHubOrigin } from "@evener/appwire-client/hubOrigin";
+import {
+	hubRPCURL,
+	isLocalHubHostname,
+	parseHubOrigin,
+	requireSecureHubOrigin,
+} from "@evener/appwire-client/hubOrigin";
 
 export interface HubProfile {
 	id: string;
@@ -19,6 +24,7 @@ export interface HubInput {
 }
 export interface HubUpdate {
 	name: string;
+	origin?: string;
 	token?: string;
 }
 
@@ -167,6 +173,15 @@ export class HubProfiles {
 			if (!(await this.ids()).includes(id)) throw new Error("This hub is no longer saved.");
 			const current = await this.read(id, true);
 			if (!current) throw new Error("This hub is no longer saved.");
+			if (input.origin !== undefined && input.origin !== current.origin) {
+				const from = new URL(current.origin);
+				if (from.protocol === "https:" || isLocalHubHostname(from.hostname)) throw new Error("Address cannot change.");
+				if (input.token === undefined) throw new Error("Enter the hub's token to use a new address.");
+				const to = new URL(requireSecureHubOrigin(input.origin));
+				if (to.hostname !== from.hostname || (to.host !== from.host && to.host !== from.hostname))
+					throw new Error("The replacement must be this hub's HTTPS address.");
+				return this.saveProfile({ id, origin: to.origin, name: input.name, token: input.token });
+			}
 			if (input.token === undefined) {
 				return this.saveProfile({ id, origin: current.origin, name: input.name, token: current.token }, true);
 			}

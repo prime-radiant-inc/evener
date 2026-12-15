@@ -83,6 +83,42 @@ describe("hub connections", () => {
 		expect(await profiles.list()).toEqual([]);
 		expect(data.has("evener.hub.a")).toBe(false);
 	});
+	it("repairs a blocked profile to HTTPS under the same id and credential", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example:9180", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		await expect(
+			profiles.update("a", { name: "Repaired", origin: "https://hub.example", token: "new" }),
+		).resolves.toEqual({ id: "a", name: "Repaired", origin: "https://hub.example" });
+		expect(await profiles.token("a")).toBe("new");
+		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").id).toBe("a");
+	});
+	it("requires a replacement credential and the same authority for a repair", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example:9180", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		await expect(profiles.update("a", { name: "Repaired", origin: "https://hub.example" })).rejects.toThrow();
+		for (const origin of ["https://elsewhere.example", "https://hub.example:9443"]) {
+			await expect(profiles.update("a", { name: "Repaired", origin, token: "new" })).rejects.toThrow();
+		}
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example:9180" }]);
+		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
+	});
+	it("does not change the address of a healthy profile", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Secure", origin: "https://hub.example", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		await expect(
+			profiles.update("a", { name: "Secure", origin: "https://elsewhere.example", token: "new" }),
+		).rejects.toThrow();
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Secure", origin: "https://hub.example" }]);
+	});
 	it("never attaches a token to a public plain-HTTP socket", () => {
 		expect(() =>
 			createHubClient("http://hub.example", "secret", () => {
