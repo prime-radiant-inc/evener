@@ -157,11 +157,12 @@ public final class LaunchStore {
             || (knownForeignHarness && !stagedAttachments.isEmpty)
     }
     /// Whether a retained skill or command selection cannot ride a start as
-    /// the form stands: an installed harness takes text only, so the
-    /// selection stays visible and removable while Start waits (the rule
-    /// keys on the harness identity, as the attachment rule does).
+    /// the form stands, whether selected as a chip or inserted inline: an
+    /// installed harness takes text only, so the selection stays visible and
+    /// removable while Start waits (the rule keys on the harness identity, as
+    /// the attachment rule does).
     public var selectionsUnsupported: Bool {
-        knownForeignHarness && !selections.isEmpty
+        knownForeignHarness && !promptDraft.selections.isEmpty
     }
     /// A confinement the draft remembers that the chosen installed harness
     /// cannot honor: a real sandbox choice, not the no-sandbox "off". The

@@ -19,12 +19,14 @@ struct AcpStartTests {
 
     /// The form with an installed harness chosen: `fileInput` is true so the
     /// tests prove the rules key on the harness identity, not a capability.
-    private func acpStore(_ hub: LaunchHub, persistence: (any Persistence)? = nil) async throws -> LaunchStore {
+    private func acpStore(
+        _ hub: LaunchHub, persistence: (any Persistence)? = nil, selecting: Bool = true
+    ) async throws -> LaunchStore {
         let store = makeStore(hub, persistence: persistence ?? InMemoryPersistence())
         let load = Task { try await store.loadHarnesses() }
         await hub.answer("evener/harnesses/list", #"{"data":[{"id":"codex","kind":"acp","fileInput":true}]}"#)
         try await load.value
-        await store.selectHarness("codex")
+        if selecting { await store.selectHarness("codex") }
         return store
     }
 
@@ -127,12 +129,17 @@ struct AcpStartTests {
     @Test func anInstalledHarnessHoldsStartForARetainedSelectionUntilItIsRemoved() async throws {
         let hub = try LaunchHub(auto: ["model/list": "{}"])
         await hub.connect()
-        let store = try await acpStore(hub)
+        let store = try await acpStore(hub, selecting: false)
         await store.setCwd("/project", refresh: false)
-        // A retained skill stays visible and removable; it holds Start on an
-        // installed harness, which accepts only text.
-        store.toggleSelection(.skill("probe"))
-        #expect(store.selections == [.skill("probe")])
+        // Insert a completion inline on the native harness, then switch to an
+        // installed harness: the inline selection stays and holds Start.
+        store.setPrompt("hello /pro")
+        let completion = try #require(store.prompt.range(of: "/pro"))
+        store.insertSelection(.skill("probe"), replacing: completion, with: "/probe ")
+        #expect(store.selections.isEmpty)
+        #expect(store.promptMentions.map(\.name) == ["probe"])
+        await store.selectHarness("codex")
+        #expect(store.knownForeignHarness)
         #expect(store.selectionsUnsupported)
         #expect(store.startBlockReason == .waiting)
         #expect(await store.start() == .blocked)
@@ -140,13 +147,7 @@ struct AcpStartTests {
         #expect(hub.sentCount("thread/start") == 0)
 
         store.setPrompt("hello")
-        #expect(store.selections == [.skill("probe")])
-        #expect(await store.start() == .blocked)
-        try await hub.settle()
-        #expect(hub.sentCount("thread/start") == 0)
-
-        store.toggleSelection(.skill("probe"))
-        #expect(store.selections.isEmpty)
+        #expect(store.promptMentions.isEmpty)
         #expect(!store.selectionsUnsupported)
         let starting = Task { await store.start() }
         let start = await hub.request("thread/start")
