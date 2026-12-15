@@ -4,7 +4,7 @@ The default authenticated `GET /api/html-displays/{qualifiedSessionRef}/{display
 
 An open web transcript retries a failed preview read when the owning host reconnects or you reopen the snapshot disclosure. It retries only on that host and preserves the state of working previews.
 
-Clear closes the previous session’s expanded preview and releases its viewer. The conversation stays mounted and keeps its subscription. Preview reads use the replacement session’s ID on the same host, because the session owns the snapshot pins.
+Clear closes the previous session’s snapshot document tab and releases its viewer. The conversation stays mounted and keeps its subscription. Preview reads use the replacement session’s ID on the same host, because the session owns the snapshot pins.
 
 ## Interactive preview
 
@@ -14,7 +14,11 @@ The trusted viewer response embeds the source as base64. Its script decodes the 
 
 Before any snapshot markup enters a frame, the envelope mounts a temporary opaque child with the same sandbox and inherited policy and probes a no-ICE-server WebRTC offer. Only a `connection-allowlist` report carrying an enforcing denial from that child lets the snapshot render. The envelope then removes the temporary child and its message listener. A negative answer replaces the viewer body with the stated reason and the literal source as soon as it arrives, and silence falls back the same way, so the author document never runs. Qualification rests on the browser's own response rather than a platform, brand or build version. Direct top-level visits do not initialize the app.
 
-Expand shows the selected snapshot beside the conversation on desktop or full-screen on a phone. Returning restores transcript scroll and focus. [SnapshotWorkspace](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/SnapshotWorkspace.tsx) preserves the running app with an atomic DOM move where available. Browsers without `moveBefore` can keep the live frame in its mounted transcript row and use a manual popover to display it in the expanded desktop area; a phone moves the frame into its dialog instead, since a popover anchored in the transcript row would sit outside the active dialog. Moving the frame can restart the same snapshot.
+Inline, the authenticated app fits the reading width and takes its content’s height through load, interaction and reflow, up to two viewport heights; a longer app scrolls within the frame. After the boundary proof passes, the viewer accepts a finite bounded height from its own active child alone.
+
+The disclosure header’s standard Open button opens the exact published version in an ordinary document tab beside the conversation, with the document’s usual close on desktop and Back on a phone. While that tab exists the same button refocuses it rather than starting a second copy, and a newer revision cannot replace it. Closing or using Back returns the app inline at the reader’s place, including scroll moved while the tab was open, and returns focus to the opener where appropriate. Clear and deletion close the previous owner’s document tab and release its frame.
+
+[SnapshotWorkspace](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/SnapshotWorkspace.tsx) keeps one live frame across the transcript row and the tab where the browser can move it atomically. A phone unmounts chat when it shows a file, so the fallback without `moveBefore` can restart the app on return; on desktop that fallback floats the mounted frame over the tab slot instead of moving it. Moving the frame without atomic moves can restart the same snapshot.
 
 The Playwright check uses a benign counter to exercise the production visible envelope, its opaque origin, layout resizing and source fallback, plus a local receiver that proves denied author connections against a working benign control and the absent and report-only allowlist fallbacks. Engines that cannot emit the connection report show source; installed Chrome with withheld user-agent hints proves the enforced render. It is not an egress audit: WebRTC, DNS, navigation and other browser-managed channels have not been comprehensively qualified. Desktop WebKit is not evidence about iOS WKWebView. Use independent network isolation when necessary.
 
