@@ -196,8 +196,8 @@ test("the add dialog submits every entry field", async () => {
   render(<HostsSection sectionId="hosts" />);
   await user.click(await screen.findByRole("button", { name: "Add host" }));
   await user.type(screen.getByLabelText("Name"), "gamma");
-  await enterText(user, screen.getByLabelText("SSH address"), "g.example");
-  await enterText(user, screen.getByLabelText("User"), "operator");
+  await enterText(user, screen.getByLabelText("SSH address"), "operator@g.example");
+  expect(screen.queryByLabelText("User")).toBeNull();
   await user.type(screen.getByLabelText("Key path"), "/keys/g");
   await enterText(user, screen.getByLabelText("Evener path"), "/opt/evener");
   await enterText(user, screen.getByLabelText("Hub config path"), "/etc/evener/hub.toml");
@@ -211,8 +211,8 @@ test("the add dialog submits every entry field", async () => {
   expect(fake.calls.find((c) => c.method === "evener/host/add")?.params).toMatchObject({
     entry: {
       name: "gamma",
-      address: "g.example",
-      user: "operator",
+      address: "operator@g.example",
+      user: "",
       keyPath: "/keys/g",
       evenerPath: "/opt/evener",
       configPath: "/etc/evener/hub.toml",
@@ -242,8 +242,8 @@ test("a host row offers Edit, prefills the whole entry, and sends no name input"
 
   const dialog = await screen.findByRole("dialog", { name: "Edit beta" });
   // The prefilled entry, and no name input: the name is the dialog's title.
-  expect((within(dialog).getByLabelText("SSH address") as HTMLInputElement).value).toBe("b.example");
-  expect((within(dialog).getByLabelText("User") as HTMLInputElement).value).toBe("bob");
+  expect((within(dialog).getByLabelText("SSH address") as HTMLInputElement).value).toBe("bob@b.example");
+  expect(within(dialog).queryByLabelText("User")).toBeNull();
   expect((within(dialog).getByLabelText("Roots") as HTMLTextAreaElement).value).toBe("/srv/b");
   expect(within(dialog).queryByLabelText("Name")).toBeNull();
 
@@ -255,7 +255,7 @@ test("a host row offers Edit, prefills the whole entry, and sends no name input"
   });
   expect(fake.calls.find((c) => c.method === "evener/host/update")?.params).toMatchObject({
     name: "beta",
-    entry: { address: "b2.example" },
+    entry: { address: "b2.example", user: "" },
   });
 });
 

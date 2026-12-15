@@ -74,6 +74,19 @@ function stageFile(name = "notes.pdf"): void {
   });
 }
 
+function pasteClipboard(el: HTMLElement, text: string, files: File[]): void {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      items: files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file })),
+      files,
+      types: ["Files", "text/plain"],
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+    },
+  });
+  el.dispatchEvent(event);
+}
+
 // Files are opt-in: a controller that never advertised file input holds Start,
 // keeps the staged file, and says why - the chord included.
 test("a staged file holds Start when the controller does not advertise file input", async () => {
@@ -142,6 +155,77 @@ test("choosing an ACP harness keeps a staged image removable and starts with tex
       input: [{ type: "text", text: "review" }],
     }),
   );
+});
+
+test("a file drop still stages on the native Evener harness", async () => {
+  const fake = readyClient();
+  renderSpawn(fake);
+  await settled();
+  const file = new File([new Uint8Array([1, 2, 3])], "dropped.pdf", { type: "application/pdf" });
+  fireEvent.drop(promptField(), { dataTransfer: { files: [file] } });
+  await screen.findByTestId("spawn-attachments");
+  expect(screen.getByRole("button", { name: "Remove dropped.pdf" })).toBeTruthy();
+});
+
+test("a text-only ACP harness refuses new pasted and dropped files while a staged attachment stays removable", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener", fileInput: true }, acp],
+    })),
+  );
+  installCanvasStubs();
+  renderSpawn(fake);
+  await settled();
+
+  // A file staged before the harness switch stays in the draft and removable.
+  await act(async () => pastePngInto(promptField(), "staged.png"));
+  await screen.findByRole("button", { name: "View staged.png" });
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+
+  await act(async () => pastePngInto(promptField(), "pasted.png"));
+  expect(screen.queryByRole("button", { name: "View pasted.png" })).toBeNull();
+
+  const dropped = new File([new Uint8Array([1, 2, 3])], "dropped.pdf", { type: "application/pdf" });
+  fireEvent.drop(promptField(), { dataTransfer: { files: [dropped] } });
+  await settled();
+  expect(screen.queryByRole("button", { name: "Remove dropped.pdf" })).toBeNull();
+  expect(draft.attachments.getState().items.map((item) => item.name)).toEqual(["staged.png"]);
+
+  await user.click(screen.getByRole("button", { name: "Remove staged.png" }));
+  expect(screen.queryByRole("button", { name: "View staged.png" })).toBeNull();
+  expect(draft.attachments.getState().items).toEqual([]);
+});
+
+test("mixed text and file clipboard contents keep the pasted text under a text-only ACP harness", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const cwd = "/tmp/review";
+  const draft = selectSpawnDirectory(cwd);
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener", fileInput: true }, acp],
+    })),
+  );
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+
+  const file = new File([new Uint8Array([1])], "mixed.pdf", { type: "application/pdf" });
+  act(() => {
+    pasteClipboard(promptField(), "pasted prose", [file]);
+  });
+  await settled();
+  expect(promptField().textContent).toBe("pasted prose");
+  expect(draft.attachments.getState().items).toEqual([]);
+  expect(screen.queryByTestId("spawn-attachments")).toBeNull();
 });
 
 test("a remembered access restriction holds Start on an ACP harness until cleared", async () => {

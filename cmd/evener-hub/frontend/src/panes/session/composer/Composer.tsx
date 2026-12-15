@@ -38,6 +38,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -78,6 +79,7 @@ import {
   useToasts,
   VisuallyHidden,
 } from "../../../widgets";
+import { ownerWindowOf } from "../../../widgets/internal/documentRealm";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { SessionChrome, type SessionChromeProps } from "../chrome/SessionChrome";
 import { AttachmentTile } from "./AttachmentTile";
@@ -187,6 +189,31 @@ function isComposerOwned(root: HTMLElement, node: Node | null): boolean {
 export function Composer(props: ComposerProps) {
   if (props.submission !== undefined) return <ComposerWithSubmission {...props} submission={props.submission} />;
   return <ComposerWithOwnSubmission {...props} />;
+}
+
+/** Measures the composer's own inline width so compact resting chrome keys on
+ * the pane it sits in, not the viewport; an absent or zero measurement leaves
+ * the viewport query in charge. */
+function useComposerContainerWidth(ref: RefObject<HTMLDivElement | null>, active: boolean): number | null {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!active || node === null) {
+      setWidth(null);
+      return;
+    }
+    const measure = () => {
+      const next = node.getBoundingClientRect().width;
+      setWidth((current) => (current === next ? current : next));
+    };
+    measure();
+    const Observer = (ownerWindowOf(node) as Window & typeof globalThis).ResizeObserver;
+    if (typeof Observer !== "function") return;
+    const observer = new Observer(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ref, active]);
+  return width;
 }
 
 function ComposerWithOwnSubmission(props: ComposerProps) {
@@ -366,9 +393,10 @@ function ComposerWithSubmission({
   const duoCoverLayout = useDuoCoverLayout();
   const landscapePhoneLayout = useLandscapePhoneLayout();
   const phoneShellLayout = isMobile || landscapePhoneLayout;
-  const compactPhoneComposer = useCompactPhoneComposer();
-  const appleComposer = isAppleTouchDevice() || !!iPhoneHost();
   const composerRootRef = useRef<HTMLDivElement | null>(null);
+  const composerContainerWidth = useComposerContainerWidth(composerRootRef, model !== undefined);
+  const compactPhoneComposer = useCompactPhoneComposer(composerContainerWidth);
+  const appleComposer = isAppleTouchDevice() || !!iPhoneHost();
 
   // The editor's own focus is the phone keyboard's signal. It is a DOM
   // attribute rather than React state so focus does not re-render the
