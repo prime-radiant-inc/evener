@@ -539,6 +539,9 @@ But every git **config and hook** surface is read-only:
 - A submodule's `.git` pointer file inside the worktree is write-denied like the
   classified workspace's own pointer: rewriting it selects a git dir whose
   config and hooks Evener does not protect.
+- On Linux, removing a clean initialized submodule from inside a writable
+  sandbox fails at its protected `.git` pointer, which is bind-mounted
+  read-only; run `git rm` from a terminal outside the sandbox.
 - In a linked worktree, git's own writes land under
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
   (git must read common config even from a linked worktree) but never writable.

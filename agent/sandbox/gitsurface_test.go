@@ -160,6 +160,44 @@ func TestLinkedWorktreeProtectsSiblingSubmoduleMetadata(t *testing.T) {
 	}
 }
 
+// A worktree registry that is a symlink out of the authorized write root must
+// not let pinning or preparation create files at the link target.
+func TestGitSurfacesRefuseSymlinkedWorktreeRegistry(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(filepath.Join(outside, "lane"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(main, ".git", "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(main, ".git", "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	escaped := filepath.Join(main, ".git", "worktrees", "lane", "commondir")
+	args := buildBwrapArgv(rp, "", main)
+	if hasSeq(args, "--ro-bind", "/dev/null", escaped) {
+		t.Errorf("missing surface behind a symlinked registry must not be pinned: %v", args)
+	}
+	if err := prepareGitSurfaces(rp); err != nil {
+		t.Fatalf("prepareGitSurfaces: %v", err)
+	}
+	if pathExists(filepath.Join(outside, "lane", "commondir")) {
+		t.Errorf("preparation escaped the authorized write root through the symlinked registry")
+	}
+}
+
 // TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
 // git rm removes the submodule checkout but leaves its module git dir and
 // core.worktree. Protecting the missing .git path would make bwrap materialize an
