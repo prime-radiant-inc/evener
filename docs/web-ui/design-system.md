@@ -607,10 +607,11 @@ its separator. A session that has never run says so in the status line
 instead of showing an age. The flat `Tree` drops the left guides and selected-row lift,
 using a modest selection tint and a separate keyboard focus ring. On touch layouts
 the menu is always visible in Three lines, matching the phone drawer; on a
-hover-capable desktop rail, including Live rows in a compact desktop rail, it
-appears on row hover, treeitem focus, or while its menu is open, and its trailing
-slot floats over the row's right edge instead of reserving a column. The menu and
-disclosure remain separate controls.
+desktop rail, including Live rows, it appears on row hover, while its menu is
+open, or when the trigger itself has focus. Its trailing slot floats in a right
+gutter reserved by the status and metadata lines instead of narrowing the title
+column, so it never covers their text. The menu and disclosure remain separate
+controls.
 
 **Dock tabs, sashes and the status bar.** A dock tab is a pill seated in the tab strip
 with a hairline of strip around it and no divider between tabs. The focused group's

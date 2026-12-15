@@ -102,14 +102,16 @@
  * rail reads as dense and quiet (design bar: Linear/VS Code-quality sidebar)
  * instead of every row showing a permanently-loud bordered button. On touch
  * layouts a Three-lines session row keeps its menu visible at rest, matching
- * the phone drawer; on a hover-capable desktop rail it reveals on hover and
- * focus like every other row.
+ * the phone drawer; on a desktop rail it reveals on row hover, while its menu
+ * is open, or when its own control has focus.
  * `.railRow` is a child of the Tree widget's own role=treeitem element,
- * which is what actually receives roving-tabindex focus - so the row carries
- * that focus as data-row-focused (from Tree's row info) and the reveal keys
+ * which is what actually receives roving-tabindex focus - compact rows carry
+ * that focus as data-row-focused (from Tree's row info) and key their reveal
  * on it, rather than on :focus-within (a descendant-focus check would never
- * match the ANCESTOR treeitem being focused). `:has([data-open="true"])`
- * keys on the Menu trigger's public open-state hook (widgets/menu), keeping
+ * match the ANCESTOR treeitem being focused). Three-line rows reveal on row
+ * hover, while their menu is open, or when their trigger itself has focus.
+ * `:has([data-open="true"])` keys on the Menu trigger's public open-state
+ * hook (widgets/menu), keeping
  * a row revealed while ITS OWN menu is open (closing on blur/Escape already
  * reverts it via Menu's own isOpen state); the ancestor selector is scoped
  * to `.actions` so an open menu on one row never reveals another's.
@@ -129,7 +131,7 @@
     visibility 0s var(--motion-duration-hover);
 }
 
-.railRow[data-row-focused="true"] .actions,
+.railRow:not(.flatSession)[data-row-focused="true"] .actions,
 .actions:focus-within,
 .actions:has([data-open="true"]),
 .railRow:hover .actions {
@@ -139,14 +141,15 @@
 }
 
 /* Touch has no hover to reveal a three-line row's actions with; they stay
- * visible there, matching the phone drawer. This follows the repo's coarse
- * pointer convention rather than hover capability alone, since hybrid touch
- * laptops can report hover yet still take the tap-floor sizing below. On a
- * fine-pointer desktop rail they reveal on row hover or focus instead. */
-@media (hover: none), (any-pointer: coarse) {
+ * visible there, matching the phone drawer. Match the app's primary-touch
+ * query so fine-pointer desktops with a touch screen, and browsers that
+ * report no hover capability for a mouse, keep reveal-on-hover. */
+@media (pointer: coarse) and (hover: none) {
+  :global(:root):not(:has(:global([data-mobile]))) .railRow.flatSession .actions,
   .railRow.flatSession .actions {
     opacity: 1;
     visibility: visible;
+    pointer-events: auto;
     transition-delay: 0s;
   }
 }
@@ -514,8 +517,13 @@
   grid-template-columns: minmax(0, 1fr);
   row-gap: calc(var(--space-1) / 2);
   padding-block: var(--space-3);
+  font-size: calc(var(--font-size-ui) + 1px);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-ui);
+}
+
+.flatSession .sessionTitleButton .label {
+  font-size: inherit;
 }
 
 .flatSession .sessionTitleButton[data-unread="true"] {
@@ -611,27 +619,33 @@
 /* Desktop three-line rows are tighter and use the full row width: the status
  * dot has moved to the metadata line, so there is no leading gutter, and the
  * actions menu floats at the row's trailing edge on hover instead of
- * reserving a slot. The tight padding is fine-pointer desktop only; coarse
- * pointer layouts keep their tap-floor sizing and always-visible menu. */
-@media (hover: hover) and (min-width: 900px) and (not (any-pointer: coarse)) {
-  .flatSession {
+ * reserving a slot. The desktop layout is width- and route-based; coarse
+ * pointers keep their tap-floor sizing, and touch layouts keep the
+ * always-visible menu. */
+@media (min-width: 900px) {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession {
     position: relative;
     padding-left: var(--space-1);
   }
 
-  .flatSession .chevronButton {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .chevronButton {
     margin-block-start: var(--space-1);
   }
 
-  .flatSession .sessionTitleButton {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
     padding-block: var(--space-1);
   }
 
-  .flatSession .flatMeta {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatStatus,
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+    padding-right: var(--space-6);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
     margin-block-start: 0;
   }
 
-  .flatSession .rightSlot {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .rightSlot {
     position: absolute;
     right: 0;
     bottom: 0;
@@ -642,16 +656,15 @@
   /* Keep the floating trigger programmatically focusable at rest: a hidden
    * visibility box cannot take focus back from a dialog's focus return, so
    * hide it with opacity and let pointer events fall through to the row. */
-  .flatSession .actions {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions {
     visibility: visible;
     pointer-events: none;
     transition: opacity var(--motion-duration-hover) var(--motion-easing-standard);
   }
 
-  .railRow.flatSession[data-row-focused="true"] .actions,
-  .flatSession .actions:focus-within,
-  .flatSession .actions:has([data-open="true"]),
-  .railRow.flatSession:hover .actions {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions:focus-within,
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions:has([data-open="true"]),
+  :global(:root):not(:has(:global([data-mobile]))) .railRow.flatSession:hover .actions {
     pointer-events: auto;
   }
 }
