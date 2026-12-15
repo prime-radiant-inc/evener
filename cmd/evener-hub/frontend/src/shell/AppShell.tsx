@@ -818,14 +818,6 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   const routeDeferred = isRouteDeferred();
   const sharedDocumentHash = window.location.hash;
 
-  // Open a shared document URL through the existing doc pane only after
-  // async session placement, so the routed conversation cannot replace the
-  // document it just opened.
-  useEffect(() => {
-    if (routeDeferred) return;
-    openDocDeepLink(sharedDocumentHash);
-  }, [routeDeferred, sharedDocumentHash]);
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: workspacePanesVersion is a deliberate trigger-only dep for route-owned primary replacement ordering
   useEffect(() => {
     // StackHost publishes focused-pane navigation in its child effect, before
@@ -978,6 +970,13 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   useEffect(() => {
     if (routeDeferred !== isRouteDeferred()) publishRoutePlacement();
   });
+
+  // Open a shared document URL after route placement and focus settle, so the
+  // routed conversation cannot replace the document it just opened.
+  useEffect(() => {
+    if (routeDeferred) return;
+    openDocDeepLink(sharedDocumentHash);
+  }, [routeDeferred, sharedDocumentHash]);
 
   const [mobileOverlayHost, setMobileOverlayHost] = useState<HTMLDivElement | null>(null);
 

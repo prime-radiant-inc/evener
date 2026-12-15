@@ -65,3 +65,35 @@ test("same-session document fragments open after placement without duplicating p
   );
   await expect(page.getByTestId("doc-actions")).toHaveCount(2);
 });
+
+test("mobile same-session document fragments focus the requested document", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const info = await authenticate(page);
+  writeFixture(info.work_dir, "docs/a.md", "alpha body\n");
+  writeFixture(info.work_dir, "docs/b.md", "beta body\n");
+  const ref = await startSession(page, info, "ready");
+  const deepLink = (path: string) => `/s/${encodeURIComponent(ref)}#${documentHash(ref, info.work_dir, path)}`;
+
+  await page.goto(deepLink("docs/a.md"));
+  await expect(page.getByTestId("doc-actions")).toBeVisible();
+  await expect(page.getByText("alpha body")).toBeVisible();
+
+  await page.evaluate(
+    (hash) => {
+      window.location.hash = hash;
+    },
+    documentHash(ref, info.work_dir, "docs/b.md"),
+  );
+  await expect(page.getByText("beta body")).toBeVisible();
+  await expect(page.getByText("alpha body")).toHaveCount(0);
+  await expect(page.locator('[data-stacked-pane-type="doc"]')).toBeVisible();
+
+  await page.evaluate(
+    (hash) => {
+      window.location.hash = hash;
+    },
+    documentHash(ref, info.work_dir, "docs/a.md"),
+  );
+  await expect(page.getByText("alpha body")).toBeVisible();
+  await expect(page.getByText("beta body")).toHaveCount(0);
+});
