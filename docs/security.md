@@ -43,9 +43,11 @@ masks the credential-bearing paths under its state root
 records under `auth/`, and secrets in `run/`. They are unreadable by file tools
 and spawned processes, including through a symlink to the state root. The rest
 of the state root stays accessible, since managed delegate worktrees live under
-it. Two settings relocate credentials outside that mask: `hub_state_root` moves
-the hub token and OAuth records, and `run_dir` moves the rendezvous tokens;
-check the effective policy for those paths. Other files outside the masked
+it. `hub_state_root` moves the hub bearer token, and `run_dir` independently
+moves the rendezvous tokens; both can place credentials outside this mask.
+OAuth records do not follow `hub_state_root`: the registry keeps them under its
+own XDG-derived state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`).
+Check the effective policy for those paths. Other files outside the masked
 paths remain readable in these modes. `--sandbox-net off` does not stop
 file-tool reads or keep read content out of model context.
 
