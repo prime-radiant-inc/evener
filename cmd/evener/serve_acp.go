@@ -96,10 +96,15 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 }
 
 func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string) (result error) {
+	configuredHubToken := envvars.EVENERHubToken.Getenv()
+	bindAddr, err := checkServeTokenAddress(addr, configuredHubToken, deps.resolveTCPAddr)
+	if err != nil {
+		return err
+	}
 	if err := validateLaunchConfigRoot(); err != nil {
 		return err
 	}
-	cwd, err := filepath.Abs(cwd)
+	cwd, err = filepath.Abs(cwd)
 	if err != nil {
 		return err
 	}
@@ -336,12 +341,15 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// no child and never commits.
 		surfaces.markCommitted()
 	}
-	listener, err := deps.listen(ctx, "tcp", addr)
+	listener, err := deps.listen(ctx, "tcp", bindAddr)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }() // Serve closes the listener; setup errors must close it too.
-	token := envvars.EVENERHubToken.Getenv()
+	token, err := resolveServeHubToken(listener, configuredHubToken)
+	if err != nil {
+		return err
+	}
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
 	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" && profileID != "pi" {

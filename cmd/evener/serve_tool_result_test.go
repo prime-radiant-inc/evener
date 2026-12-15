@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func scriptedForegroundShellCall(id, command string) llm.ToolCallData {
@@ -136,9 +136,9 @@ func transcriptToolResult(data []byte, callID string) (*llm.ToolResultData, bool
 	return nil, false
 }
 
-func dialServeToolResultClient(ctx context.Context, t *testing.T, addr, name, ref string) (*appwire.Client, *serveShellNotificationSignals) {
+func dialServeToolResultClient(ctx context.Context, t *testing.T, entry rendezvous.Entry, name, ref string) (*appwire.Client, *serveShellNotificationSignals) {
 	t.Helper()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+addr+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -292,7 +292,7 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 	var client *appwire.Client
 	var signals *serveShellNotificationSignals
 	if mode != foregroundShellNoSubscriber {
-		client, signals = dialServeToolResultClient(ctx, t, entry.Address, string(mode), ref)
+		client, signals = dialServeToolResultClient(ctx, t, entry, string(mode), ref)
 		defer client.Close()
 		if _, err := client.TurnStart(ctx, appwire.TurnStartParams{
 			ClientMutationID:   "foreground-shell-turn",
@@ -303,7 +303,7 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 			t.Fatalf("TurnStart: %v", err)
 		}
 	} else {
-		client, _ = dialServeToolResultClient(ctx, t, entry.Address, string(mode), ref)
+		client, _ = dialServeToolResultClient(ctx, t, entry, string(mode), ref)
 		defer client.Close()
 		if _, err := client.TurnStart(ctx, appwire.TurnStartParams{
 			ClientMutationID:   "foreground-shell-no-subscriber-turn",
@@ -322,7 +322,7 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 			t.Fatalf("foreground shell never showed its running tool state: %v", ctx.Err())
 		}
 		client.Close()
-		client, signals = dialServeToolResultClient(ctx, t, entry.Address, "cold-reattach", ref)
+		client, signals = dialServeToolResultClient(ctx, t, entry, "cold-reattach", ref)
 		defer client.Close()
 	}
 	if _, ok := waitForFileContent(shellPIDPath, 10*time.Second); !ok {
@@ -347,7 +347,7 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 		// full tool boundary with zero subscribers. Attach only after that proof,
 		// while the response is still gated, so the terminal status event is an
 		// exact settle barrier instead of a wall-clock guess.
-		client, signals = dialServeToolResultClient(ctx, t, entry.Address, "settle-observer", ref)
+		client, signals = dialServeToolResultClient(ctx, t, entry, "settle-observer", ref)
 		defer client.Close()
 	}
 	releaseSecondResponse()
@@ -394,7 +394,7 @@ func runServeForegroundShellPersistenceCaseWithCheckpoint(t *testing.T, mode for
 		t.Fatalf("foreground shell turn never settled idle: %v", ctx.Err())
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	// The explicit call proves the registered cleanup is idempotent; t.Cleanup

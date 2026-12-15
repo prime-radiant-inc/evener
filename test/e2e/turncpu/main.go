@@ -38,6 +38,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -415,6 +416,11 @@ func run(o options) error {
 	}
 	cmd := exec.CommandContext(ctx, o.evener, args...)
 	cmd.Env = childEnv(os.Environ(), home, configDir, tmpBase)
+	serveToken := ""
+	if o.serve {
+		serveToken = rand.Text()
+		cmd.Env = append(cmd.Env, envvars.EVENERHubToken.Assignment(serveToken))
+	}
 	logPath := filepath.Join(o.outDir, "evener.log")
 	logFile, err := os.Create(logPath)
 	if err != nil {
@@ -457,13 +463,13 @@ func run(o options) error {
 		case err := <-exited:
 			return fmt.Errorf("evener serve exited before listening: %w (see %s)", err, logPath)
 		}
-		n, err := driveServe(ctx, addr, o.turns, exited)
+		n, err := driveServe(ctx, addr, serveToken, o.turns, exited)
 		if err != nil {
 			return fmt.Errorf("%w (see %s)", err, logPath)
 		}
 		notifications = n
 		if o.probes > 0 {
-			if err := probeIdle(ctx, addr, o.probes, cmd.Process.Pid); err != nil {
+			if err := probeIdle(ctx, addr, serveToken, o.probes, cmd.Process.Pid); err != nil {
 				return fmt.Errorf("%w (see %s)", err, logPath)
 			}
 		}
@@ -529,10 +535,18 @@ func teeStderr(r io.Reader, w io.Writer, addrCh chan<- string) {
 	}
 }
 
+// dialServe opens the harness's authenticated AppWire connection to the
+// daemon it started with serveToken.
+func dialServe(ctx context.Context, addr, token string) (*appwire.WSTransport, error) {
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	return appwire.DialWebSocketWithHeaders(ctx, "ws://"+addr+"/rpc", http.DefaultClient, header)
+}
+
 // driveServe subscribes to the daemon's thread over AppWire and runs turns
 // one after another, starting each once the previous one has completed.
-func driveServe(ctx context.Context, addr string, turns int, exited <-chan error) (int, error) {
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+addr+"/rpc", http.DefaultClient)
+func driveServe(ctx context.Context, addr, token string, turns int, exited <-chan error) (int, error) {
+	transport, err := dialServe(ctx, addr, token)
 	if err != nil {
 		return 0, fmt.Errorf("dial: %w", err)
 	}
@@ -594,11 +608,11 @@ func driveServe(ctx context.Context, addr string, turns int, exited <-chan error
 
 // probeIdle repeats the hub's status probe against the idle daemon and
 // reports the daemon CPU and response bytes each probe costs.
-func probeIdle(ctx context.Context, addr string, probes, pid int) error {
+func probeIdle(ctx context.Context, addr, token string, probes, pid int) error {
 	var bytes int
 	start := cpuTime(pid)
 	for range probes {
-		transport, err := appwire.DialWebSocket(ctx, "ws://"+addr+"/rpc", http.DefaultClient)
+		transport, err := dialServe(ctx, addr, token)
 		if err != nil {
 			return fmt.Errorf("probe dial: %w", err)
 		}

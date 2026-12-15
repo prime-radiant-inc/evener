@@ -34,7 +34,7 @@ func failTurnOnServeDaemon(t *testing.T, workDir, stateDir, runDir string) strin
 	go func() { done <- runServe(args) }()
 	entry := waitForServeTestRendezvous(t, runDir)
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -52,10 +52,10 @@ func failTurnOnServeDaemon(t *testing.T, workDir, stateDir, runDir string) strin
 	}); err != nil {
 		t.Fatalf("TurnStart: %v", err)
 	}
-	pollServeAskStatusUntil(t, entry.Address, appwire.ThreadStatusSystemError, 10*time.Second, 100*time.Millisecond)
+	pollServeAskStatusUntil(t, entry, appwire.ThreadStatusSystemError, 10*time.Second, 100*time.Millisecond)
 	client.Close()
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {
@@ -84,10 +84,10 @@ func TestServe_FailedTurnReportsSystemErrorAcrossRestart(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runServe(resumeServeArgs(sessionID, workDir, stateDir, runDir)) }()
 	entry := waitForServeTestRendezvous(t, runDir)
-	if first := waitForServeAskStatusUp(t, entry.Address, 10*time.Second); first.State != appwire.ThreadStatusSystemError {
+	if first := waitForServeAskStatusUp(t, entry, 10*time.Second); first.State != appwire.ThreadStatusSystemError {
 		t.Fatalf("first thread/read after restore = %q, want %q", first.State, appwire.ThreadStatusSystemError)
 	}
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown (resumed daemon): %v", err)
 	}
 	select {
