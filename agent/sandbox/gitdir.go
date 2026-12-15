@@ -304,7 +304,13 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	// worktrees/<id>/modules, which its whole-git-dir writable grant covers, so scan
 	// that tree too.
 	moduleRoots := []string{commonDir}
-	if gitDir != commonDir {
+	if kind == MainCheckout {
+		// The main checkout's .git is inside its writable worktree root, so every
+		// linked worktree's module store under .git/worktrees/<id> is writable too.
+		for _, wtDir := range worktreeGitDirs(commonDir) {
+			moduleRoots = append(moduleRoots, wtDir)
+		}
+	} else if gitDir != commonDir {
 		moduleRoots = append(moduleRoots, gitDir)
 	}
 	for _, root := range moduleRoots {
@@ -339,20 +345,29 @@ func gitDirProtectedSurfaces(gitDir string) []string {
 	for _, leaf := range gitProtectedLeaves {
 		out = append(out, filepath.Join(gitDir, leaf))
 	}
-	worktreesRoot := filepath.Join(gitDir, "worktrees")
-	entries, err := os.ReadDir(worktreesRoot)
-	if err != nil {
-		return out
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			wtDir := filepath.Join(worktreesRoot, e.Name())
-			for _, leaf := range gitProtectedLeaves {
-				out = append(out, filepath.Join(wtDir, leaf))
-			}
+	for _, wtDir := range worktreeGitDirs(gitDir) {
+		for _, leaf := range gitProtectedLeaves {
+			out = append(out, filepath.Join(wtDir, leaf))
 		}
 	}
 	return out
+}
+
+// worktreeGitDirs returns the per-worktree git dirs registered under
+// <gitDir>/worktrees, shared by config-surface protection and module scanning.
+func worktreeGitDirs(gitDir string) []string {
+	worktreesRoot := filepath.Join(gitDir, "worktrees")
+	entries, err := os.ReadDir(worktreesRoot)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, filepath.Join(worktreesRoot, e.Name()))
+		}
+	}
+	return dirs
 }
 
 // moduleConfigProtections walks <commonDir>/modules (if present) and returns the

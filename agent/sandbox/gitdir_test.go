@@ -426,6 +426,45 @@ func TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef(t *testing.T) {
 	mustContain(t, got.ProtectedPaths, filepath.Join(super, ".git", "modules", "sub", "config"), "ProtectedPaths (real submodule config)")
 }
 
+// A main checkout's .git is inside its writable worktree root, so submodule
+// metadata under a linked worktree's own worktrees/<id>/modules is writable too
+// and must be protected. The checkout .git pointer stays scoped to the lane
+// worktree, which is the active checkout only for that lane's own session.
+func TestMainCheckoutProtectsLinkedWorktreeSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	lane := filepath.Join(base, "lane")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	gittest.Run(t, lane, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	main = clean(main)
+	lane = clean(lane)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if rp.Git.Kind != MainCheckout {
+		t.Fatalf("Kind = %v, want MainCheckout", rp.Git.Kind)
+	}
+	moduleGitDir := filepath.Join(main, ".git", "worktrees", "lane", "modules", "sub")
+	if !isUnderAnyRoot(moduleGitDir, rp.Spawned.WriteRoots) {
+		t.Fatalf("fixture: lane module storage is not under the session write roots: %v", rp.Spawned.WriteRoots)
+	}
+	mustContain(t, rp.Git.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (linked worktree submodule config)")
+	mustContain(t, rp.Git.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (linked worktree submodule hooks)")
+	if slices.Contains(rp.Git.ProtectedPaths, filepath.Join(lane, "sub", ".git")) {
+		t.Errorf("main checkout protected a checkout pointer outside its active worktree: %q", filepath.Join(lane, "sub", ".git"))
+	}
+}
+
 // A submodule initialized in a linked worktree stores its git dir under that
 // worktree's own worktrees/<id>/modules. Its config, hooks, and checkout pointer
 // must be protected just like a main checkout's submodule.
