@@ -4380,6 +4380,13 @@ describe("host grouping (organize by)", () => {
     expect(within(sectionRoot("Live")).getByText("Only local")).toBeTruthy();
   });
 
+  test("keeps the organize control available when a remote source is listed but no sessions have loaded", () => {
+    installState([], remoteManifest());
+    render(<Rail />);
+    expect(screen.getByText(/no sessions yet/i)).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByRole("button", { name: "Organize by" })).toBeTruthy();
+  });
+
   test("pinned and archived sections keep their own rows under host-first grouping", () => {
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState(

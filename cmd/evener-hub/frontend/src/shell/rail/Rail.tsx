@@ -1294,6 +1294,15 @@ function NavigationRail({
   // A row the bands are holding for its open dialog keeps the tree mounted
   // even when it was the last thing the sections supplied.
   const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
+  const organizeAction =
+    hostGrouping && !filtering ? (
+      <OrganizeByControl
+        mode={grouping}
+        onChange={setGrouping}
+        sessionOrder={projectSessionOrder}
+        onSessionOrderChange={setProjectSessionOrder}
+      />
+    ) : undefined;
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
   const showBrand = dismissNavigationChrome === null;
@@ -1390,6 +1399,20 @@ function NavigationRail({
           {!loading && !displayed && !loadError && manifest && (
             <EmptyState title="No sessions yet" hint="Start one with the button below." />
           )}
+          {!displayed && manifest && organizeAction !== undefined && (
+            <RailSection
+              title={projectsTier.title}
+              action={organizeAction}
+              nodes={[]}
+              open={sectionOpen(PROJECTS_SECTION_KEY, true)}
+              onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
+              onToggle={handleToggle}
+              onActivate={handleActivate}
+              actions={rowActions}
+              isRowSelected={isRowSelected}
+              projectRetryCallback={projectRetryCallback}
+            />
+          )}
           {displayed && !hasFilteredMatches && (
             <div role="status">
               <EmptyState
@@ -1442,16 +1465,7 @@ function NavigationRail({
               ))}
               <RailSection
                 title={projectsTier.title}
-                action={
-                  hostGrouping && !filtering ? (
-                    <OrganizeByControl
-                      mode={grouping}
-                      onChange={setGrouping}
-                      sessionOrder={projectSessionOrder}
-                      onSessionOrderChange={setProjectSessionOrder}
-                    />
-                  ) : undefined
-                }
+                action={organizeAction}
                 nodes={visibleProjectsNodes}
                 open={sectionOpen(PROJECTS_SECTION_KEY, true)}
                 onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
