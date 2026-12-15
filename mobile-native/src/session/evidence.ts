@@ -218,7 +218,9 @@ function outputEvidence(label: string, detail: EvidenceSource["detail"]): Eviden
 			// and why a wait was ignored, as the web's
 			// DelegateSendBody shows the exchange. A call with no message and no
 			// reply (a malformed one) shows its JSON, as any other tool's does.
-			const message = str(parseArgs(detail.arguments), "message");
+			// Older transcripts carry the message under `message`; display only.
+			const args = parseArgs(detail.arguments);
+			const message = str(args, "content") ?? str(args, "message");
 			const earlier = detail.sendEarlierReplies ?? [];
 			if (!message && detail.sendReply === undefined && earlier.length === 0) return jsonEvidence(detail, text);
 			const evidence: Evidence[] = [];
@@ -330,8 +332,7 @@ function memoryEvidence(label: string, detail: ActivityDetail): Evidence[] {
 	switch (label) {
 		case "memory_write": {
 			const args = parseArgs(detail.arguments);
-			// Only the current argument shape renders; a fallback for the older
-			// `content` argument is a compatibility decision that needs Jesse's approval.
+			// Older transcripts carry the page under `body`; display only.
 			const page = memoryWritePage(args);
 			if (!page) return jsonEvidence(detail, text);
 			return [{ kind: "markdown", title: memoryFileTarget(args) ?? "Memory page", markdown: page }];

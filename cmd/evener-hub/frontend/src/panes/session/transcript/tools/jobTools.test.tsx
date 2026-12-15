@@ -948,7 +948,7 @@ test("delegate_send: openTranscriptRef is undefined for absent, malformed, or bl
 
 function renderDelegateSendBody({
   toolName = "delegate_send",
-  argumentsJSON = JSON.stringify({ to: "dlg_abc123", message: "Inspect the parser.\nReport exact findings." }),
+  argumentsJSON = JSON.stringify({ to: "dlg_abc123", content: "Inspect the parser.\nReport exact findings." }),
   output = "Found two call sites.\nBoth need coverage.\n[delegate_id dlg_abc123 · delivered · completed]",
   raw,
   startedAt,

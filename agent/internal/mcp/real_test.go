@@ -114,7 +114,7 @@ func TestRealMCP_Echo(t *testing.T) {
 	result := reg.ExecuteCall(context.Background(), env, llm.ToolCallData{
 		ID:        "call_echo",
 		Name:      "everything__echo",
-		Arguments: json.RawMessage(`{"content":"integration test"}`),
+		Arguments: json.RawMessage(`{"message":"integration test"}`),
 	})
 	if result.IsError {
 		t.Fatalf("tool call returned error: %s", result.Output)

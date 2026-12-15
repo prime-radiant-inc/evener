@@ -339,7 +339,7 @@ Several tools can wait, but they wait on different things. Pick by intent, and d
 | Re-observe progress on a long job | `job_watch(operation="create", source=<job_id>, progress_interval_ms=N)` (returns a non-error terminal catch-up if the concrete shell job already finished) |
 | Wake yourself later | `job_watch(operation="create", after_seconds=N)` or `repeat_seconds=N`, with a `note`; source defaults to `self` |
 | Resume an idle delegate and wait for its answer | `delegate_send(to=<delegate_id>, message=..., max_wait_ms=N)` |
-| Steer a running delegate | `delegate_send(to=<delegate_id>, message=...)` with `max_wait_ms` unset or `0` — returns on delivery; a positive `max_wait_ms` on a still-running delegate is refused as `target_busy`, while one that finishes before admission is started and the wait is honored |
+| Steer a running delegate | `delegate_send(to=<delegate_id>, content=...)` with `max_wait_ms` unset or `0` — returns on delivery; a positive `max_wait_ms` on a still-running delegate is refused as `target_busy`, while one that finishes before admission is started and the wait is honored |
 
 There is no "steer a running delegate and wait for its next reply" primitive: a
 live steer with `max_wait_ms` unset or `0` returns on delivery, and a positive
@@ -1581,7 +1581,7 @@ Replacement mapping:
 | --- | --- | --- |
 | `spawn_agent(blocking=false)` | `delegate` | starts a new delegate conversation and returns its stable `delegate_id` |
 | `spawn_agent(blocking=true)` | `delegate`, then await its automatic completion notification | creation has no inline-wait option |
-| `resume_agent` / `send_input` | `delegate_send(to=<delegate_id>, message=...)` | steers if running; starts or resumes the delegate's next job automatically when idle; model-facing footer elides status when equal to action (e.g. `[delegate_id <id> · completed]`) |
+| `resume_agent` / `send_input` | `delegate_send(to=<delegate_id>, content=...)` | steers if running; starts or resumes the delegate's next job automatically when idle; model-facing footer elides status when equal to action (e.g. `[delegate_id <id> · completed]`) |
 | `wait` / `wait_job` | no direct replacement; wait for the automatic terminal notification | no read blocks; `job_watch` is the only way to be told about a condition |
 | `cancel_agent` / `job_kill` | `job_stop(job_id=<delegate_id>)` | recursively stops current work while retaining the delegate resource |
 | `close_agent` | none | retention automatic; transcript remains accessible |
@@ -2137,8 +2137,8 @@ Decision table:
 | Delegate report, conversation, and tool history | `read_transcript(transcript_ref=<delegate transcript_ref>)` |
 | Trigger observer/sidecar review | Parent: `delegate(watch_parent:true)`; observer: `job_watch(operation="create", source="parent", ...)`; callback: `communicate` (`next="send_and_end_turn"`) |
 | Start a fresh delegate conversation | `delegate(...)` |
-| Follow up on an existing delegate conversation | `delegate_send(to=<delegate_id>, message=...)` |
-| Start an idle delegate's next turn | `delegate_send(to=<delegate_id>, message=...)` |
+| Follow up on an existing delegate conversation | `delegate_send(to=<delegate_id>, content=...)` |
+| Start an idle delegate's next turn | `delegate_send(to=<delegate_id>, content=...)` |
 
 Canonical model-facing delegate conversation field is `transcript_ref`.
 `child_session_id` is descriptive metadata, never a control identity, and there

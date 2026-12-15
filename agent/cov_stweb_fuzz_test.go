@@ -115,7 +115,7 @@ func stoolCommunicateRun(t *testing.T, data []byte) stoolCommunicateTrace {
 		t.Fatalf("nonterminal typed verdict = %#v", nonterminal)
 	}
 
-	if _, err := handler(context.Background(), nil, map[string]any{"message": token}); err != nil || !committed {
+	if _, err := handler(context.Background(), nil, map[string]any{"content": token}); err != nil || !committed {
 		t.Fatalf("omitted next did not commit the report: err=%v committed=%v", err, committed)
 	}
 
@@ -141,7 +141,7 @@ func stoolCommunicateRun(t *testing.T, data []byte) stoolCommunicateTrace {
 	}
 
 	args := map[string]any{
-		"message": " done " + token + " ",
+		"content": " done " + token + " ",
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output": map[string]any{
 			"message":   token,

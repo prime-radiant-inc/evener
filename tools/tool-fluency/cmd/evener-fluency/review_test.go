@@ -217,26 +217,30 @@ func TestRenderPacketShowsTheFullDelegateBrief(t *testing.T) {
 // a preview either.
 func TestRenderPacketShowsTheFullDelegateSendMessage(t *testing.T) {
 	t.Parallel()
-	stateDir := t.TempDir()
-	rootMeta(t, stateDir, proseRootID)
-	message := strings.Repeat("Here is additional context the delegate will need to finish the job. ", 3) + "MARKER-3d02be"
-	args, err := json.Marshal(map[string]any{"to": "dlg_child1", "message": message})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
-		assistantTurn(fluencyToolCall("delegate_send", string(args))),
-	})
-	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
-	if err != nil {
-		t.Fatal(err)
-	}
-	packet := renderPacket(tr)
-	if !strings.Contains(packet, message) {
-		t.Errorf("packet cut the delegate_send message short:\n%s", packet)
-	}
-	if !strings.Contains(packet, "→ delegate_send") {
-		t.Errorf("packet missing the delegate_send header:\n%s", packet)
+	for _, field := range []string{"content", "message"} {
+		t.Run(field, func(t *testing.T) {
+			stateDir := t.TempDir()
+			rootMeta(t, stateDir, proseRootID)
+			message := strings.Repeat("Here is additional context the delegate will need to finish the job. ", 3) + "MARKER-3d02be"
+			args, err := json.Marshal(map[string]any{"to": "dlg_child1", field: message})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
+				assistantTurn(fluencyToolCall("delegate_send", string(args))),
+			})
+			tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
+			if err != nil {
+				t.Fatal(err)
+			}
+			packet := renderPacket(tr)
+			if !strings.Contains(packet, message) {
+				t.Errorf("packet cut the delegate_send message short:\n%s", packet)
+			}
+			if !strings.Contains(packet, "→ delegate_send") {
+				t.Errorf("packet missing the delegate_send header:\n%s", packet)
+			}
+		})
 	}
 }
 
@@ -247,7 +251,7 @@ func TestRenderPacketShowsDelegateSendRecipient(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	rootMeta(t, stateDir, proseRootID)
-	args, err := json.Marshal(map[string]any{"to": "dlg_child1", "message": "Please also check the Delta Payments contract."})
+	args, err := json.Marshal(map[string]any{"to": "dlg_child1", "content": "Please also check the Delta Payments contract."})
 	if err != nil {
 		t.Fatal(err)
 	}

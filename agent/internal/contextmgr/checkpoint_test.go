@@ -176,6 +176,8 @@ func TestCheckpoint_CommunicateOnlyRecordsAcceptedReplies(t *testing.T) {
 		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c1", "communicate", "dispatch failed", true)},
 		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2", "communicate", `{"content":"accepted reply","end_turn":true}`)},
 		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2", "communicate", "delivered", false)},
+		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2l", "communicate", `{"message":"legacy reply","end_turn":true}`)},
+		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2l", "communicate", "delivered", false)},
 		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2b", "communicate", `{"content":"default end_turn reply"}`)},
 		{Kind: schema.TurnTool, Message: llm.ToolResultNamed("c2b", "communicate", "delivered", false)},
 		{Kind: schema.TurnAssistant, Message: assistantWithToolCall("c2p", "communicate", `{"content":"progress status","end_turn":false}`)},
@@ -202,9 +204,14 @@ func TestCheckpoint_CommunicateOnlyRecordsAcceptedReplies(t *testing.T) {
 			agents = append(agents, e.Text)
 		}
 	}
-	wantAgents := []string{"accepted reply", "default end_turn reply", "OK", "next accepted"}
-	if len(agents) != len(wantAgents) || agents[0] != wantAgents[0] || agents[1] != wantAgents[1] || agents[2] != wantAgents[2] || agents[3] != wantAgents[3] {
+	wantAgents := []string{"accepted reply", "legacy reply", "default end_turn reply", "OK", "next accepted"}
+	if len(agents) != len(wantAgents) {
 		t.Fatalf("agent conversation = %v, want %v", agents, wantAgents)
+	}
+	for i := range wantAgents {
+		if agents[i] != wantAgents[i] {
+			t.Fatalf("agent conversation = %v, want %v", agents, wantAgents)
+		}
 	}
 
 	var seenPrompt string
@@ -220,7 +227,7 @@ func TestCheckpoint_CommunicateOnlyRecordsAcceptedReplies(t *testing.T) {
 	if _, err := cm.summarizeFold(t.Context(), history, 1, "", nil); err != nil {
 		t.Fatalf("summarizeFold: %v", err)
 	}
-	for _, want := range []string{"Agent Message: default end_turn reply\n", "Agent Status: progress status\n", "Agent Message: OK\n"} {
+	for _, want := range []string{"Agent Message: legacy reply\n", "Agent Message: default end_turn reply\n", "Agent Status: progress status\n", "Agent Message: OK\n"} {
 		if !strings.Contains(seenPrompt, want) {
 			t.Errorf("summarizeFold prompt missing %q:\n%s", want, seenPrompt)
 		}

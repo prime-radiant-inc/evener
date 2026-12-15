@@ -100,6 +100,17 @@ func prepareToolCall(call llm.ToolCallData, t *tool.RegisteredTool, visibleNames
 		res.PrevalErr = errText
 		return res
 	}
+	if t.Definition.Name == resultToolName {
+		// The retired top-level message spelling must refuse here, before
+		// generic repair drops it: a call carrying both message and a different
+		// output.message would otherwise deliver the summary in place of the reply.
+		if _, ok := args["message"]; ok {
+			err := fmt.Errorf("invalid_request: %s uses content, not message", t.Definition.Name)
+			res.PrevalErr = err.Error()
+			res.Err = err
+			return res
+		}
+	}
 
 	if err := rejectUnavailableDelegateSandboxControls(t.Definition.Name, t.Definition.Parameters, args); err != nil {
 		res.PrevalErr = err.Error()

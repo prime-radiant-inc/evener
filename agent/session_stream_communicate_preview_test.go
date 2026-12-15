@@ -155,7 +155,7 @@ func TestCommunicatePreviewSurvivesArgumentReplacementAtToolCallEnd(t *testing.T
 	// The streamed prefix stops mid-message, and the final arguments do not
 	// extend it at all: they lead with another field, so the message body starts
 	// at a different offset in the final text than it did while streaming.
-	const streamed = `{"message":"hel`
+	const streamed = `{"content":"hel`
 	if strings.HasPrefix(string(finalCall.Arguments), streamed) {
 		t.Fatalf("test setup: final %q must not extend streamed %q", finalCall.Arguments, streamed)
 	}
@@ -190,10 +190,11 @@ func TestCommunicatePreviewSurvivesArgumentReplacementAtToolCallEnd(t *testing.T
 			deltas = append(deltas, ev.Data.(events.CommunicatePreviewDeltaData).Delta)
 		}
 	}
-	// The message the user sees must reach the final text: "hel" from the delta,
-	// then the rest once the end event's own arguments are decoded.
-	if got := strings.Join(deltas, ""); got != "hello world" {
-		t.Fatalf("preview message = %q, want %q; deltas=%q", got, "hello world", deltas)
+	// The message the user sees must reach the final text in two deltas: "hel"
+	// from the streamed prefix, then the remaining suffix once the end event's
+	// own arguments replace the accumulated text.
+	if len(deltas) != 2 || deltas[0] != "hel" || deltas[1] != "lo world" {
+		t.Fatalf("preview deltas = %q, want [\"hel\" \"lo world\"]", deltas)
 	}
 }
 
@@ -208,7 +209,7 @@ func BenchmarkCommunicatePreviewDelta(b *testing.B) {
 	args := string(call.Arguments)
 	for b.Loop() {
 		var d communicatePreviewDecoder
-		d.field = "message"
+		d.field = "content"
 		for i := range len(args) {
 			d.message(args[:i+1])
 		}

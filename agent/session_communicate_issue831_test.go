@@ -754,6 +754,28 @@ func TestSession_PreToolUseHookStillReceivesValidSchemaInvalidArgumentsIssue831(
 	}
 }
 
+func TestPrepareToolCall_RejectsLegacyCommunicateMessageBeforeRepairIssue831(t *testing.T) {
+	t.Parallel()
+	_, rt := registerCommunicateForIssue627(t)
+	raw := json.RawMessage(`{"next":"send_and_end_turn","message":"actual reply","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
+	res := prepareToolCall(llm.ToolCallData{ID: "issue831-legacy-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, "uses content, not message") {
+		t.Fatalf("PrevalErr = %q, want content-not-message rejection", res.PrevalErr)
+	}
+	if string(res.Call.Arguments) != string(raw) {
+		t.Fatalf("rejected call arguments changed: %s", res.Call.Arguments)
+	}
+	// Omitting both top-level spellings still lets output.message supply content.
+	raw = json.RawMessage(`{"next":"send_and_end_turn","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
+	res = prepareToolCall(llm.ToolCallData{ID: "issue831-output-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr != "" {
+		t.Fatalf("output.message fallback rejected: %q", res.PrevalErr)
+	}
+	if !strings.Contains(string(res.Call.Arguments), `"content":"structured summary"`) {
+		t.Fatalf("output.message fallback did not fill content: %s", res.Call.Arguments)
+	}
+}
+
 func boundedStringForIssue831(values []string) string {
 	if len(values) == 0 {
 		return ""
