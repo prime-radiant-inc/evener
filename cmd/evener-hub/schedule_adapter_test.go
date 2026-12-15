@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -570,10 +571,21 @@ func (f *scheduleRPCWebFixture) writeJob(t *testing.T, id, toml string) {
 	}
 }
 
+// schedulePollContext gives one wait poll its own testwait-bounded deadline.
+// A wait must not inherit a shorter per-test context deadline: the context
+// would expire before the wait ceiling, turning every later poll into a context
+// error that hides whether the target was ever idle.
+func schedulePollContext(ctx context.Context, t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithTimeout(context.WithoutCancel(ctx), testwait.Budget(t))
+}
+
 func (f *scheduleRPCWebFixture) waitTurnSucceeded(ctx context.Context, t *testing.T, ref, sessionID, turnID string) {
 	t.Helper()
 	testwait.Until(t, "turn "+turnID+" completes", func() bool {
-		rs, pollErr := f.adapter.PollTurn(ctx, ref, sessionID, turnID)
+		pollCtx, cancelPoll := schedulePollContext(ctx, t)
+		rs, pollErr := f.adapter.PollTurn(pollCtx, ref, sessionID, turnID)
+		cancelPoll()
 		return pollErr == nil && rs.Status == schedule.StatusSucceeded
 	})
 }
@@ -581,13 +593,17 @@ func (f *scheduleRPCWebFixture) waitTurnSucceeded(ctx context.Context, t *testin
 func (f *scheduleRPCWebFixture) waitIdle(ctx context.Context, t *testing.T, ref string) schedule.Target {
 	t.Helper()
 	var idle schedule.Target
-	testwait.Until(t, "target "+ref+" becomes idle", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, ref)
-		if readErr != nil || !tgt.Exists || tgt.Busy || tgt.ActiveTurnID != "" {
-			return false
+	testwait.UntilSeen(t, "target "+ref+" becomes idle", func() (bool, string) {
+		pollCtx, cancelPoll := schedulePollContext(ctx, t)
+		tgt, readErr := f.adapter.ReadTarget(pollCtx, ref)
+		callErr := pollCtx.Err()
+		cancelPoll()
+		if readErr == nil && tgt.Exists && !tgt.Busy && tgt.ActiveTurnID == "" {
+			idle = tgt
+			return true, ""
 		}
-		idle = tgt
-		return true
+		return false, fmt.Sprintf("ctxErr=%v callErr=%v readErr=%v exists=%v busy=%v activeTurn=%q pending=%v resumeRequired=%v target=%+v",
+			ctx.Err(), callErr, readErr, tgt.Exists, tgt.Busy, tgt.ActiveTurnID, tgt.PendingTurnIDs, tgt.ResumeRequired, tgt)
 	})
 	return idle
 }
