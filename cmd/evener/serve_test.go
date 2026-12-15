@@ -2379,3 +2379,50 @@ func TestServeOwnerEntryPublishesLoopbackForWildcardListener(t *testing.T) {
 		t.Fatalf("endpoint = %q, want loopback %q", entry.Endpoint, want)
 	}
 }
+
+func TestServeWildcardPublishedEndpointAppWireHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		acpHarness string
+	}{
+		{name: "native"},
+		{name: "ACP", acpHarness: "fixture"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp4", "0.0.0.0:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const token = "wildcard-host-test-token"
+			entry := serveOwnerEntry(ln, "id", "local:id", t.TempDir(), t.TempDir(), token)
+			srv := server.NewServer(server.ServerConfig{
+				ACPHarness:  tc.acpHarness,
+				HubToken:    token,
+				AllowedHost: ln.Addr().String(),
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- serveOwnerHTTP(ctx, cancel, defaultServeDeps(), srv, ln, func() {}) }()
+			t.Cleanup(func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Errorf("serve: %v", err)
+				}
+			})
+
+			header := http.Header{"Authorization": []string{"Bearer " + token}}
+			transport, err := appwire.DialWebSocketWithHeaders(ctx, entry.Endpoint, http.DefaultClient, header)
+			if err != nil {
+				t.Fatalf("dial published endpoint %s: %v", entry.Endpoint, err)
+			}
+			client := appwire.NewClient(transport)
+			client.Start(ctx)
+			defer client.Close()
+			if _, err := client.Initialize(ctx, appwire.InitializeParams{
+				ClientInfo: appwire.ClientInfo{Name: "wildcard-host-test", Version: "1"},
+			}); err != nil {
+				t.Fatalf("initialize published endpoint %s: %v", entry.Endpoint, err)
+			}
+		})
+	}
+}

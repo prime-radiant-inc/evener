@@ -38,6 +38,15 @@ func NewSameOriginPolicy(allowedHost string) SameOriginPolicy {
 			addHost(net.JoinHostPort("127.0.0.1", port))
 		case "::1":
 			addHost(net.JoinHostPort("localhost", port))
+		default:
+			if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+				loopback := "::1"
+				if ip.To4() != nil {
+					loopback = "127.0.0.1"
+				}
+				addHost(net.JoinHostPort(loopback, port))
+				addHost(net.JoinHostPort("localhost", port))
+			}
 		}
 	}
 	origins := make(map[string]struct{}, len(hosts))
