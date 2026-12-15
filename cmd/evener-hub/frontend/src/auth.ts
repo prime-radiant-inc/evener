@@ -15,7 +15,7 @@
 // upgrade surfaces to AppwireClient only as a generic error/close event
 // (protocol/client.ts's waitForOpen), indistinguishable from "hub
 // unreachable," a bad network, or any other failure.
-import { authHeaders } from "./authToken";
+import { AUTH_PROBE_PATH, authHeaders } from "./authToken";
 
 export type AuthCheckResult = "authenticated" | "unauthenticated" | "unknown";
 
@@ -31,7 +31,7 @@ export type AuthCheckResult = "authenticated" | "unauthenticated" | "unknown";
 export async function checkAuthStatus(fetchImpl: typeof fetch = fetch): Promise<AuthCheckResult> {
   let response: Response;
   try {
-    response = await fetchImpl("/api/debug/subscriptions", {
+    response = await fetchImpl(AUTH_PROBE_PATH, {
       credentials: "same-origin",
       headers: authHeaders(),
     });

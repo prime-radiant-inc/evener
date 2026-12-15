@@ -3,6 +3,7 @@
 // scheme/host/port, so only this hub's origin can read the token.
 const STORAGE_KEY = "evener_hub_auth_token";
 const FRAGMENT_KEY = "evener_auth";
+export const AUTH_PROBE_PATH = "/api/debug/subscriptions";
 
 export function readAuthToken(): string {
   try {
@@ -31,15 +32,21 @@ export function withAuthToken(url: string, hub: URL = new URL(window.location.hr
   return url.startsWith("/") && !path.startsWith("//") ? path : parsed.toString();
 }
 
-export function consumeAuthFragment(): string | null {
+export async function consumeAuthFragment(): Promise<string | null> {
   const params = new URLSearchParams(window.location.hash.slice(1));
   const token = params.get(FRAGMENT_KEY);
   if (!token) return null;
+  const next = params.get("next");
+  const target = next?.startsWith("/") && !next.startsWith("//") ? next : "/";
   try {
+    const response = await fetch(AUTH_PROBE_PATH, {
+      credentials: "same-origin",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) return target;
     window.localStorage.setItem(STORAGE_KEY, token);
   } catch {
     return null;
   }
-  const next = params.get("next");
-  return next?.startsWith("/") && !next.startsWith("//") ? next : "/";
+  return target;
 }
