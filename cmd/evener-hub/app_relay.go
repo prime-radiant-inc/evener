@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"sync"
@@ -67,6 +68,49 @@ func (r *hubRelay) registerSubscription(ctx context.Context, relayKey string, re
 
 func (r *hubRelay) backgroundFenceError(ref, threadID string) error {
 	return r.targetState.fenceError(r.cfg, ref, threadID, ref, "")
+}
+
+// Only the relay's delivery loop calls wakeNavigation. A status is a wake,
+// never evidence that a question was answered. Keep at most one follow-up
+// while the authoritative read runs, without holding up acknowledgments.
+func (r *hubRelay) wakeNavigation(h *hubRelayHandle, thread appwire.Thread, source appsource.Source, n appwire.Notification) {
+	if n.Method != appwire.NotifyThreadStatusChanged || thread.Evener.Kind == "subagent" {
+		return
+	}
+	ref, err := appwire.ParseRef(thread.Evener.Ref)
+	var status appwire.ThreadStatusChangedParams
+	if err != nil || json.Unmarshal(n.Params, &status) != nil || status.ThreadID != thread.ID || status.Ref != thread.Evener.Ref {
+		return
+	}
+	local := ref.SourceID == appwire.LocalSourceID
+	if (local && r.cfg.Roster == nil) || (!local && (r.cfg.RemoteThreadCache == nil || source == nil || source.ID() != ref.SourceID)) {
+		return
+	}
+	if h.navigationWake == nil {
+		h.navigationWake = make(chan struct{}, 1)
+		go func() {
+			for {
+				select {
+				case <-h.ctx.Done():
+					return
+				case <-h.navigationWake:
+				}
+				ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
+				if local {
+					if row, ok := r.cfg.Roster.Find(thread.SessionID); ok && !row.Crashed && row.ThreadID == thread.ID {
+						_ = r.cfg.Roster.RefreshEntry(ctx, row.Entry)
+					}
+				} else {
+					r.cfg.RemoteThreadCache.RefreshStatus(ctx, r.sources, source, thread)
+				}
+				cancel()
+			}
+		}()
+	}
+	select {
+	case h.navigationWake <- struct{}{}:
+	default:
+	}
 }
 
 func (r *hubRelay) startTurn(ctx context.Context, source appsource.Source, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {

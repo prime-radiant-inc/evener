@@ -16,6 +16,8 @@ import (
 )
 
 type hubRelayHandle struct {
+	navigationWake chan struct{}
+
 	ready         chan struct{}
 	err           error
 	ctx           context.Context
