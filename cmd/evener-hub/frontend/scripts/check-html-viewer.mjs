@@ -284,10 +284,23 @@ for (const engine of engines) {
         { timeout: 5000 },
       );
 
+      // A rule-only height change resizes the root without a mutation, load, or
+      // width change, so only the root observer can report the taller block.
+      const rule = await openApp("app-insert-rule");
+      const beforeRule = await height();
+      const ruleFrame = rule.frameLocator("iframe");
+      const block = ruleFrame.locator("#block");
+      await ruleFrame.locator("#grow").dispatchEvent("click");
+      assert.ok(
+        Math.abs((await block.evaluate((el) => el.getBoundingClientRect().height)) - 300) <= 1,
+        `${engine.name} insert-rule block did not grow to 300px`,
+      );
+      await heightSettles(beforeRule + 200);
+
       // Viewport-dependent content must settle instead of alternating as each
       // applied hint changes the viewport that produced it; height media queries
       // and a height-dependent block are the same feedback.
-      for (const path of ["app-loop", "app-media"]) {
+      for (const path of ["app-loop", "app-media", "app-resize-loop"]) {
         await openApp(path);
         const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
           const seen = [];

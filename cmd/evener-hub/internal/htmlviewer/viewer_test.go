@@ -78,6 +78,18 @@ const collapseApp = `<style>html,body{margin:0;overflow:hidden}button{display:bl
 	counter + `<div id="box"></div>` +
 	`<script>addEventListener("resize", () => { if (innerHeight === 500 && !window.__collapsed) { window.__collapsed = 1; document.getElementById("box").style.height = "400px"; } })</script>`
 
+// The author resizes an in-flow block from its own resize handler, so each
+// applied hint also mutates the document.
+const resizeLoopApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#flex{margin:0}</style>` +
+	counter + `<div id="flex"></div>` +
+	`<script>const flex = document.getElementById("flex"); const fit = () => { flex.style.height = (600 - innerHeight) + "px" }; fit(); addEventListener("resize", fit)</script>`
+
+// The inserted rule changes the block height through CSSOM alone: no DOM
+// mutation, resource load, or width change reaches the tracker.
+const insertRuleApp = `<style id="sheet">html,body{margin:0}button{display:block;height:30px;margin:0}#block{margin:0;height:100px}</style>` +
+	counter + `<div id="block"></div>` +
+	`<button id="grow" onclick="const s = document.getElementById('sheet').sheet; s.insertRule('#block{height:300px}', s.cssRules.length)">grow</button>`
+
 func dataImage(height int) string {
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="%d"><rect width="10" height="%d"/></svg>`, height, height)
 	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
@@ -161,6 +173,8 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-image", []byte(imageApp)},
 		{"/app-media", []byte(mediaApp)},
 		{"/app-collapse", []byte(collapseApp)},
+		{"/app-resize-loop", []byte(resizeLoopApp)},
+		{"/app-insert-rule", []byte(insertRuleApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}
