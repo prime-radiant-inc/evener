@@ -1962,7 +1962,7 @@ func (s *LocalDaemonSource) dialDaemon(ctx context.Context, entry rendezvous.Ent
 
 func (s *LocalDaemonSource) verifyDaemonPeer(entry rendezvous.Entry) error {
 	if !loopbackDaemonEndpoint(entry.Endpoint) {
-		return DaemonInitializeError{Err: appwire.RetryableSessionUnavailable("local daemon endpoint is not loopback")}
+		return DaemonInitializeError{Err: appwire.RetryableSessionUnavailable("local daemon endpoint is not loopback; restart evener serve with a loopback --addr")}
 	}
 	identify := s.identifyEntry
 	if identify == nil {
