@@ -769,8 +769,8 @@ Route changes and late action settlement stay with their captured root ref.
 owns summary and collection demand, request coalescing, cursor recovery,
 reconnects and stale-result rejection. Opening a collection observes it; closing
 it releases that demand. Paging follows visible demand. Unknown summary counts
-alone do not demand collection reads. Useful reconstruction progress refreshes
-an observed summary so its counts can become known. A summary with
+alone do not demand collection reads. The first page that makes progress schedules
+a refresh of observed unknown counts. Later pages share that deadline. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 

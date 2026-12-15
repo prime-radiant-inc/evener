@@ -1467,6 +1467,32 @@ test("observed unknown counts refresh after bounded collection progress without 
   expect(callsTo(client, "evener/thread/activity/read")).toBe(3);
 });
 
+test("rapid delegate pages keep the first warm count deadline", async () => {
+  const client = activityClient();
+  const store = owner(client);
+  store.start();
+  await activityState(store, () => store.getSnapshot().summary !== null);
+  client.on("evener/thread/activity/read", () => ({
+    ...summaryFixture(),
+    delegates: { known: true, total: 3, active: 0, failed: 0, completed: 3 },
+    activeDelegatePrefix: 0,
+  }));
+  client.on("evener/thread/delegates/list", ({ cursor }) => ({
+    context: activityContext(),
+    scope: "session",
+    delegates: [delegateFixture(cursor ?? "first")],
+    page: { complete: false, nextCursor: cursor ? "third" : "second", issues: [] },
+  }));
+  await store.load("delegates");
+  await vi.advanceTimersByTimeAsync(20);
+  await store.loadMore("delegates");
+  expect(store.getSnapshot().delegates.rows).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(80);
+  expect(store.getSnapshot().summary?.activeDelegatePrefix).toBe(0);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
+});
+
 test("summary-only warm recovery polls typed demand without collection scans and stops on release", async () => {
   const client = activityClient();
   let recovering = true;
