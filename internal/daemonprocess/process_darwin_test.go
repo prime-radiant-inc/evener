@@ -12,10 +12,10 @@ import (
 
 func fixtureRendezvousTime(*testing.T, Target) time.Time { return time.Now() }
 
-func TestIdentifyDialLivelockProofSeesSharedAndReleasedLocks(t *testing.T) {
-	held, _ := startOwnerChild(t, "shared", schema.SessionLivelockPath, "serve")
-	if got := IdentifyDial(dialEntry(held)); got != IdentityOwner {
-		t.Fatalf("shared lock owner = %v, want IdentityOwner", got)
+func TestIdentifyDialLivelockProofRefusesNonExclusiveLocks(t *testing.T) {
+	shared, _ := startOwnerChild(t, "shared", schema.SessionLivelockPath, "serve")
+	if got := IdentifyDial(dialEntry(shared)); got != IdentityUnknown {
+		t.Fatalf("shared lock owner = %v, want IdentityUnknown", got)
 	}
 	released, _ := startOwnerChild(t, "released", schema.SessionLivelockPath, "serve")
 	if got := IdentifyDial(dialEntry(released)); got != IdentityUnknown {

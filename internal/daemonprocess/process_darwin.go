@@ -222,13 +222,14 @@ func darwinOwnsLog(pid int, t Target) (bool, error) {
 		}
 		// FWASLOCKED is historical, not proof of current ownership. Query the
 		// current lock state without taking even a temporary shared flock, so the
-		// probe cannot make a concurrent exclusive mint fail. The descriptor and
-		// inode checks above keep this bound to the inspected process's file.
+		// probe cannot make a concurrent exclusive mint fail. Only a write lock
+		// proves the exclusive owner; a shared lock is not evener's livelock.
+		// The descriptor and inode checks above bind this to the inspected file.
 		lock := unix.Flock_t{Type: unix.F_WRLCK}
 		if err := unix.FcntlFlock(uintptr(fd), unix.F_GETLK, &lock); err != nil {
 			return false, err
 		}
-		return lock.Type != unix.F_UNLCK, nil
+		return lock.Type == unix.F_WRLCK, nil
 	}
 	return false, nil
 }

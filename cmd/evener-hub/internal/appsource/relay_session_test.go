@@ -36,14 +36,18 @@ func newRelayTestSource(t *testing.T, entries []rendezvous.Entry) (*LocalDaemonS
 
 // newRelayTestSourceListing is newRelayTestSource over a live entry list, for
 // tests where a daemon leaves the roster mid-test.
-func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry) (*LocalDaemonSource, *relayTestDaemon) {
+func newRelayTestSourceListing(t *testing.T, list func() []rendezvous.Entry, publish ...func(rendezvous.Entry) rendezvous.Entry) (*LocalDaemonSource, *relayTestDaemon) {
 	t.Helper()
+	identity := withTestPeerIdentity
+	if len(publish) > 0 {
+		identity = publish[0]
+	}
 	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		entries := list()
 		out := make([]LocalDaemonEntry, 0, len(entries))
 		for _, entry := range entries {
-			out = append(out, LocalDaemonEntry{Entry: withTestPeerIdentity(entry)})
+			out = append(out, LocalDaemonEntry{Entry: identity(entry)})
 		}
 		return out
 	}, nil)

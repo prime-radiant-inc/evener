@@ -128,15 +128,8 @@ func TestRecoveryAllowsReadOnlyRelayReplacementWithoutAdmittingDaemonActions(t *
 	entries := []rendezvous.Entry{entry}
 	// This external transport accepts only initialization and subscribed reads;
 	// any attempted mutation makes connection recovery fail instead of succeeding.
-	daemon := &relayTestDaemon{reads: make(chan relayReadCall, 16), unsubscribes: make(chan appwire.Request, 16)}
-	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
-		out := make([]LocalDaemonEntry, 0, len(entries))
-		for _, entry := range entries {
-			out = append(out, LocalDaemonEntry{Entry: entry})
-		}
-		return out
-	}, nil)
-	source.dial = relayTestDial(daemon)
+	preserve := func(entry rendezvous.Entry) rendezvous.Entry { return entry }
+	source, daemon := newRelayTestSourceListing(t, func() []rendezvous.Entry { return entries }, preserve)
 	params := appwire.ThreadReadParams{Ref: "local:thread", Subscribe: true}
 	lease, err := source.acquireRelaySession(params)
 	if err != nil {
