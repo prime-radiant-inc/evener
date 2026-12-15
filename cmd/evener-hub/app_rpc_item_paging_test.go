@@ -1509,8 +1509,8 @@ func realDaemonBehindHub(t *testing.T, sessionID string, n int) (*appwire.Client
 	t.Cleanup(daemonHTTP.Close)
 
 	runDir := t.TempDir()
-	writeRendezvous(t, runDir, rendezvous.Entry{
-		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
+	writeSyntheticRendezvous(t, runDir, rendezvous.Entry{
+		Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], SourceID: "local",
 		ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: ref, InstanceID: "instance-1", HubToken: "paging-token",
 	})
 	roster := hubcore.NewRoster(runDir, &hubcore.StatusProber{})
