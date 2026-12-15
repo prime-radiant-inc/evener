@@ -316,8 +316,9 @@ export async function setSessionArchived(
   const location = selectLocation(ref);
   let expired = false;
   let unsubscribe: (() => void) | undefined;
+  const convergence = new AbortController();
   const confirm = async () => {
-    await state.applyNavigationMutation(navigation);
+    await state.applyNavigationMutation(navigation, { signal: convergence.signal });
     // A deferred receipt predates the rebuild, so even a settled location may be old.
     if (expired || !current() || navigation.deferred) return false;
     const existing = location(navigationStore.getState());
@@ -348,7 +349,12 @@ export async function setSessionArchived(
     });
   };
   try {
-    if (await withDeadline(confirm(), NAVIGATION_INVALIDATION_TIMEOUT_MS)) {
+    if (
+      await withDeadline(confirm(), NAVIGATION_INVALIDATION_TIMEOUT_MS, () => {
+        expired = true;
+        convergence.abort();
+      })
+    ) {
       const settled = location(navigationStore.getState());
       const placement = settled?.data as NavigationSessionLocation | undefined;
       const known = placement?.session || (placement?.top_level && placement.tier !== undefined);
@@ -361,6 +367,7 @@ export async function setSessionArchived(
     // The archive decision is already durable. Never replay it to repair a read.
   } finally {
     expired = true;
+    convergence.abort();
     unsubscribe?.();
     release();
   }
