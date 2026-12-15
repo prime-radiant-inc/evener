@@ -388,6 +388,7 @@ export function TranscriptBody({
     entities,
     ownerRef: entityOwnerRef,
     requestMoreDelegates,
+    observeJobStatus,
   } = useEntityView(sessionRef ?? model.ref, hydratedModel);
   const projection = useMemo(
     () => (preparedHydrated ? preparedView.projection : projectThread(hydratedModel, config)),
@@ -862,6 +863,7 @@ export function TranscriptBody({
       entities={entities}
       entityOwnerRef={entityOwnerRef}
       requestMoreDelegates={requestMoreDelegates}
+      observeJobStatus={observeJobStatus}
     >
       <BodyHydrationProvider hydrator={hydrator}>{content}</BodyHydrationProvider>
     </TranscriptRenderProvider>
