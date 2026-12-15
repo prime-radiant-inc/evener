@@ -35,6 +35,15 @@ var floorPrefixDrops = []string{
 	"VAULT_",
 }
 
+// launcherLoaderEnvDrops are the dynamic-loader variables omitted from the
+// confined backend launcher's environment: its loader reads the environment
+// before the sandbox exists.
+var launcherLoaderEnvDrops = []string{
+	"LD_PRELOAD",
+	"LD_AUDIT",
+	"DYLD_INSERT_LIBRARIES",
+}
+
 // ApplyEnvFloor raises the sandbox environment floor on top of an already-scrubbed
 // env slice (the output of evener's EnvPolicy filtering). It:
 //   - drops the ssh-agent handle and cloud credential vars (floorExactDrops /
@@ -113,6 +122,16 @@ func ApplyEnvFloor(env []string, policy ResolvedPolicy, sessionScratch, workingD
 		}
 	}
 	return out
+}
+
+// ApplyLauncherEnvFloor returns a copy of env without launcherLoaderEnvDrops.
+// Apply it only to the launcher's environment; a confined child's environment
+// is built separately where the spawn site has one.
+func ApplyLauncherEnvFloor(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, ok := strings.Cut(kv, "=")
+		return ok && slices.Contains(launcherLoaderEnvDrops, name)
+	})
 }
 
 // redirectedCacheVars names the cache variables the floor points into the

@@ -91,6 +91,54 @@ func TestHookCommandConfined(t *testing.T) {
 	}
 }
 
+// TestHookLauncherEnvOmitsLoaderVars mirrors the shell spawn contract for hook
+// processes: the launcher env omits dynamic-loader names while unrelated and
+// library-path names remain. The hook child inherits this same env.
+func TestHookLauncherEnvOmitsLoaderVars(t *testing.T) {
+	home := t.TempDir()
+	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
+	sessionTmp := t.TempDir()
+	facts := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeWorkspaceWrite}, facts, worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	w, err := sandbox.NewWrapper(rp, facts.BwrapPath, sessionTmp)
+	if err != nil {
+		t.Fatalf("NewWrapper: %v", err)
+	}
+	var got []string
+	runtime := systemCommandHookRuntime{run: func(_ context.Context, _ commandHookInvocation, cmd *exec.Cmd) error {
+		got = append([]string(nil), cmd.Env...)
+		return nil
+	}}
+	if _, err := runtime.Run(context.Background(), commandHookInvocation{
+		Program: "scripted-hook", Timeout: time.Second,
+		Env: []string{
+			"HOME=" + home,
+			"ORDINARY=kept",
+			"LD_PRELOAD=/tmp/synthetic-preload.so",
+			"LD_AUDIT=/tmp/synthetic-audit.so",
+			"DYLD_INSERT_LIBRARIES=/tmp/synthetic-insert.dylib",
+			"LD_LIBRARY_PATH=/tmp/synthetic-ld-lib",
+			"DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib",
+		},
+		SandboxWrapper: w,
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"} {
+		if slices.ContainsFunc(got, func(kv string) bool { return kv == name || strings.HasPrefix(kv, name+"=") }) {
+			t.Errorf("hook launcher env still carries %s: %v", name, got)
+		}
+	}
+	for _, want := range []string{"ORDINARY=kept", "LD_LIBRARY_PATH=/tmp/synthetic-ld-lib", "DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("hook launcher env lost %q: %v", want, got)
+		}
+	}
+}
+
 // A session started in a nested package runs its hooks at the Git worktree
 // root, so the env floor must judge npm's project config there. A root .npmrc
 // naming an unserved external cache has to fall back to the session scratch

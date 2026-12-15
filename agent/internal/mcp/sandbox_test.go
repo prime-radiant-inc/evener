@@ -274,6 +274,71 @@ func stdioCfg() mcpconfig.ServerConfig {
 	}
 }
 
+// TestMCPStdioLauncherOmitsLoaderVarsChildKeepsThem pins the launcher/child
+// split: the launcher omits the dynamic-loader names while the confined child
+// keeps the floor's environment over the private child-env channel.
+func TestMCPStdioLauncherOmitsLoaderVarsChildKeepsThem(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cfgEnv map[string]string
+	}{
+		{name: "ambient"},
+		{name: "configured", cfgEnv: map[string]string{"LD_PRELOAD": "/tmp/configured-preload.so", "MY_SERVER_FLAG": "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := stdioCfg()
+			cfg.Env = tc.cfgEnv
+			home := t.TempDir()
+			cmd := exec.Command("my-mcp-server", "--flag")
+			environ := func() []string {
+				return []string{
+					"HOME=" + home,
+					"PATH=/usr/bin",
+					"ORDINARY=kept",
+					"LD_PRELOAD=/tmp/ambient-preload.so",
+					"LD_AUDIT=/tmp/ambient-audit.so",
+					"DYLD_INSERT_LIBRARIES=/tmp/ambient-insert.dylib",
+					"LD_LIBRARY_PATH=/tmp/synthetic-ld-lib",
+					"DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib",
+				}
+			}
+			if err := confineCommandUnderSandbox(cmd, cfg, testWrapper(t), environ); err != nil {
+				t.Fatalf("confineCommandUnderSandbox: %v", err)
+			}
+			t.Cleanup(func() {
+				for _, f := range cmd.ExtraFiles {
+					_ = f.Close()
+				}
+			})
+			for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "MY_SERVER_FLAG"} {
+				if slices.ContainsFunc(cmd.Env, func(kv string) bool { return kv == name || strings.HasPrefix(kv, name+"=") }) {
+					t.Errorf("launcher env carries %s: %v", name, cmd.Env)
+				}
+			}
+			for _, want := range []string{"ORDINARY=kept", "LD_LIBRARY_PATH=/tmp/synthetic-ld-lib", "DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib"} {
+				if !slices.Contains(cmd.Env, want) {
+					t.Errorf("launcher env lost %q: %v", want, cmd.Env)
+				}
+			}
+			set, _ := childEnvChannel(t, cmd)
+			wantChild := map[string]string{
+				"LD_PRELOAD":            "/tmp/ambient-preload.so",
+				"LD_AUDIT":              "/tmp/ambient-audit.so",
+				"DYLD_INSERT_LIBRARIES": "/tmp/ambient-insert.dylib",
+			}
+			if tc.cfgEnv != nil {
+				wantChild["LD_PRELOAD"] = "/tmp/configured-preload.so"
+				wantChild["MY_SERVER_FLAG"] = "1"
+			}
+			for name, want := range wantChild {
+				if got := set[name]; got != want {
+					t.Errorf("child env %s = %q, want %q (set=%v)", name, got, want, set)
+				}
+			}
+		})
+	}
+}
+
 func TestMCPStdioServerConfined(t *testing.T) {
 	dial := productionDial(stdioCfg(), testWrapper(t))
 	tr, err := dial(context.Background())

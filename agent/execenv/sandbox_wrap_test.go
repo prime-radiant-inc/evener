@@ -136,6 +136,47 @@ func TestExecWrappedConfinesSecret(t *testing.T) {
 	}
 }
 
+// TestWrapForSandboxLauncherEnvOmitsLoaderVars pins that a sandboxed shell
+// command's launcher env omits the dynamic-loader names while library-path
+// names and unrelated variables survive. The child inherits this same env.
+func TestWrapForSandboxLauncherEnvOmitsLoaderVars(t *testing.T) {
+	home := t.TempDir()
+	env := kernelWrappedEnv(t, "/usr/bin/bwrap", home, home, t.TempDir(), sandbox.ModeWorkspaceWrite, false)
+	launcherEnv := []string{
+		"HOME=" + home,
+		"PATH=/usr/bin",
+		"ORDINARY=kept",
+		"LD_PRELOAD=/tmp/synthetic-preload.so",
+		"LD_AUDIT=/tmp/synthetic-audit.so",
+		"DYLD_INSERT_LIBRARIES=/tmp/synthetic-insert.dylib",
+		"LD_LIBRARY_PATH=/tmp/synthetic-ld-lib",
+		"DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib",
+	}
+	cmd := exec.Command("/bin/sh", "-c", "true")
+	cmd.Env = slices.Clone(launcherEnv)
+	env.wrapForSandbox(cmd, home)
+	for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"} {
+		if slices.ContainsFunc(cmd.Env, func(kv string) bool { return kv == name || strings.HasPrefix(kv, name+"=") }) {
+			t.Errorf("launcher env still carries %s: %v", name, cmd.Env)
+		}
+	}
+	for _, want := range []string{"ORDINARY=kept", "LD_LIBRARY_PATH=/tmp/synthetic-ld-lib", "DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib"} {
+		if !slices.Contains(cmd.Env, want) {
+			t.Errorf("launcher env lost %q: %v", want, cmd.Env)
+		}
+	}
+
+	// Sandbox-off is untouched: a nil wrapper must leave the caller's env
+	// byte-identical, loader names included.
+	off := NewLocalExecutionEnvironment(home)
+	offCmd := exec.Command("/bin/sh", "-c", "true")
+	offCmd.Env = slices.Clone(launcherEnv)
+	off.wrapForSandbox(offCmd, home)
+	if !slices.Equal(offCmd.Env, launcherEnv) {
+		t.Fatalf("sandbox-off env changed:\n got %v\nwant %v", offCmd.Env, launcherEnv)
+	}
+}
+
 func TestStreamWrappedConfinesSecret(t *testing.T) {
 	bwrapPath := realBwrapPath(t)
 	home := t.TempDir()

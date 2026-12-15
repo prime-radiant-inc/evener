@@ -653,6 +653,13 @@ spawned process:
   masked), `GNUPGHOME`, and `DOCKER_HOST`.
 - Drops the cloud credential-agent variable families `AWS_*`, `GOOGLE_*`,
   `GCLOUD_*`, and `VAULT_*`.
+- Drops `LD_PRELOAD`, `LD_AUDIT`, and `DYLD_INSERT_LIBRARIES` from the confined
+  backend launcher's own environment, where a dynamic loader can read them
+  before the sandbox exists. Shell-command and hook
+  children inherit that launcher environment, so the names are absent there
+  too. A sandboxed MCP server's child environment is built separately and
+  delivered after confinement, so it is unchanged. Unsandboxed spawns keep the
+  caller's environment as-is.
 - Drops a `KUBECONFIG` that points outside every granted root (an external cluster
   config the session should not reach).
 - Points `TMPDIR` at the per-session temp and redirects the language cache

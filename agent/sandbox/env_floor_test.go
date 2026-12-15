@@ -19,6 +19,42 @@ func envValue(env []string, name string) (string, bool) {
 	return "", false
 }
 
+// TestLauncherEnvFloorDropsOnlyDynamicLoaderNames pins that the launcher-only
+// filter removes exactly the three loader names and preserves every other
+// entry byte-for-byte without mutating its input.
+func TestLauncherEnvFloorDropsOnlyDynamicLoaderNames(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"LD_PRELOAD=/tmp/preload.so",
+		"LD_PRELOAD=",
+		"LD_AUDIT=/tmp/audit.so",
+		"DYLD_INSERT_LIBRARIES=/tmp/insert.dylib",
+		"LD_LIBRARY_PATH=/tmp/ld-lib",
+		"DYLD_LIBRARY_PATH=/tmp/dyld-lib",
+		"LD_PRELOAD_EXTRA=kept",
+		"MY_LD_AUDIT=kept",
+		"ORDINARY=kept",
+		"MALFORMED",
+	}
+	before := slices.Clone(in)
+	out := ApplyLauncherEnvFloor(in)
+	want := []string{
+		"PATH=/usr/bin",
+		"LD_LIBRARY_PATH=/tmp/ld-lib",
+		"DYLD_LIBRARY_PATH=/tmp/dyld-lib",
+		"LD_PRELOAD_EXTRA=kept",
+		"MY_LD_AUDIT=kept",
+		"ORDINARY=kept",
+		"MALFORMED",
+	}
+	if !slices.Equal(out, want) {
+		t.Fatalf("ApplyLauncherEnvFloor:\n got %v\nwant %v", out, want)
+	}
+	if !slices.Equal(in, before) {
+		t.Fatalf("ApplyLauncherEnvFloor mutated its input:\n got %v\nwant %v", in, before)
+	}
+}
+
 func TestEnvFloorDropsAgentAndCloudVars(t *testing.T) {
 	in := []string{
 		"PATH=/usr/bin",

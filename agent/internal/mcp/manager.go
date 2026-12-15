@@ -408,9 +408,11 @@ func confineCommandUnderSandbox(cmd *exec.Cmd, cfg mcpconfig.ServerConfig, w *sa
 	// is confined to, not the session's launch dir.
 	workingDir := w.Policy().Git.WorktreeRoot
 	scrubbed := sandbox.ScrubSecretEnv(environ())
+	flooredBase := sandbox.ApplyEnvFloor(scrubbed, w.Policy(), w.SessionTmp(), workingDir)
 	// The launcher's environment holds only the scrubbed parent environment and
-	// the floor. cfg.Env never joins it (see the doc comment above).
-	launcherEnv := sandbox.ApplyEnvFloor(scrubbed, w.Policy(), w.SessionTmp(), workingDir)
+	// the floor, minus the dynamic-loader names the launcher must not honor.
+	// cfg.Env never joins it (see the doc comment above).
+	launcherEnv := sandbox.ApplyLauncherEnvFloor(flooredBase)
 	cmd.Env = launcherEnv
 	// The child's environment is cfg.Env as the FLOOR leaves it behind the
 	// confinement, so applying it there changes nothing the server observes: a
@@ -420,11 +422,15 @@ func confineCommandUnderSandbox(cmd *exec.Cmd, cfg mcpconfig.ServerConfig, w *sa
 	// are not related by one: the floor derives assignments from the environment
 	// it judges, so a configured npm_config_userconfig can move npm_config_cache
 	// to a different scratch path, and it removes names a config supplied.
-	var childEnv sandbox.ChildEnvDelta
+	// The child keeps the floor's environment, so a loader name removed from
+	// the launcher is delivered over the private channel. With no configured
+	// env the floored base is reused rather than re-evaluated.
+	flooredChild := flooredBase
 	if len(cfg.Env) > 0 {
-		childEnv = floorChildEnv(launcherEnv, sandbox.ApplyEnvFloor(
-			mergeEnvInto(scrubbed, cfg.Env), w.Policy(), w.SessionTmp(), workingDir))
+		flooredChild = sandbox.ApplyEnvFloor(
+			mergeEnvInto(scrubbed, cfg.Env), w.Policy(), w.SessionTmp(), workingDir)
 	}
+	childEnv := floorChildEnv(launcherEnv, flooredChild)
 	// fd hygiene first: a sandboxed MCP server inherits no evener fds beyond
 	// stdio. The only extra fd it gains is the private child-env channel below,
 	// which the launcher reads and this spawn site releases once it has started.
