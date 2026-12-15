@@ -367,14 +367,9 @@ public final class PairingFlow {
         }
         step = .saving(credential.origin)
         do {
-            if let target = repairTarget {
-                repairTarget = nil
-                if let hub = try await hubs.repair(target.id, with: credential) {
-                    step = .paired(hub, alreadySaved: true)
-                    return
-                }
-            }
-            let added = try await hubs.add(credential)
+            let target = repairTarget
+            repairTarget = nil
+            let added = try await hubs.add(credential, repairing: target?.id)
             if Task.isCancelled { return }
             step = .paired(added.hub, alreadySaved: added.alreadySaved)
         } catch {

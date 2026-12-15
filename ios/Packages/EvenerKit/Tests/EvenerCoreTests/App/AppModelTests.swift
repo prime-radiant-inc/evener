@@ -52,13 +52,14 @@ struct AppModelTests {
         let app = AppModel(dependencies: dependencies)
         await app.start()
 
-        try await settled("the blocked hub is offered for management") { app.transportBlockedHub?.id == saved.id }
-        #expect(app.hub == nil)
-        #expect(app.hubs.activeHub?.id == saved.id)
+        try await settled("the blocked hub stays active") {
+            app.hubs.activeHub?.id == saved.id && app.hub == nil
+        }
+        #expect(app.hubs.activeHub?.origin.permitsCleartext == false)
         #expect(app.hubs.hubs.map(\.id) == [saved.id])
 
         try await app.hubs.remove(saved.id)
-        #expect(app.transportBlockedHub == nil)
+        #expect(app.hubs.activeHub == nil)
         #expect(app.hubs.hubs.isEmpty)
     }
 

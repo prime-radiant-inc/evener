@@ -99,11 +99,13 @@ public final class HubsStore {
     /// already saved at the same origin is switched to instead, and takes the
     /// credential's token if that differs.
     @discardableResult
-    public func add(_ credential: HubCredential) async throws(HubCredentialStoreError) -> Added {
+    public func add(
+        _ credential: HubCredential, repairing repairID: UUID? = nil
+    ) async throws(HubCredentialStoreError) -> Added {
         await beginTurn()
         defer { endTurn() }
         try await readIfNeeded()
-        let existing = hubs.first { $0.origin == credential.origin }
+        let existing = repairCandidate(repairID, for: credential) ?? hubs.first { $0.origin == credential.origin }
         let hub = try SavedHub(
             id: existing?.id ?? UUID(), name: existing?.name ?? credential.origin.host, credential: credential)
         if hub != existing {
@@ -117,15 +119,11 @@ public final class HubsStore {
         return Added(hub: hub, alreadySaved: existing != nil)
     }
 
-    /// Replaces a blocked hub's credential in place when `credential` is the
-    /// same hub reached over HTTPS. Returns nil, changing nothing, when the
-    /// id is unknown or the address names a different authority, so a re-pair
-    /// cannot move the hub's drafts and outbox to an unrelated service.
-    public func repair(_ id: UUID, with credential: HubCredential) async throws(HubCredentialStoreError) -> SavedHub? {
-        await beginTurn()
-        defer { endTurn() }
-        try await readIfNeeded()
-        guard let existing = hubs.first(where: { $0.id == id }),
+    /// The blocked hub a re-pair names: the same host over HTTPS, on the same
+    /// port or the standard HTTP-to-HTTPS one, with its drafts and outbox still
+    /// attached to it.
+    private func repairCandidate(_ id: UUID?, for credential: HubCredential) -> SavedHub? {
+        guard let id, let existing = hubs.first(where: { $0.id == id }),
               !existing.origin.permitsCleartext,
               existing.origin.host == credential.origin.host,
               credential.origin.permitsCleartext
@@ -133,12 +131,7 @@ public final class HubsStore {
         let standardUpgrade = existing.origin.scheme == .http
             && credential.origin.scheme == .https && credential.origin.port == 443
         guard existing.origin.port == credential.origin.port || standardUpgrade else { return nil }
-        let hub = try SavedHub(id: existing.id, name: existing.name, credential: credential)
-        try await credentials.save(hub)
-        if existing.token != hub.token { await purgeSavedHistory?(existing.id) }
-        try await reread()
-        activate(hub.id)
-        return hub
+        return existing
     }
 
     /// Renames a hub. The name is trimmed and must not be empty.

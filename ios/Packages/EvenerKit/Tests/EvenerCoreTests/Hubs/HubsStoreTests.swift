@@ -357,9 +357,11 @@ struct HubsStoreTests {
         let original = Data([1, 2, 3])
         try persistence.save(original, forKey: key)
 
-        let repaired = try await store.repair(blocked.id, with: credential("https://studio.example:9180", token: "new"))
-        let hub = try #require(repaired)
+        let added = try await store.add(
+            credential("https://studio.example:9180", token: "new"), repairing: blocked.id)
+        let hub = added.hub
         #expect(hub.id == blocked.id)
+        #expect(added.alreadySaved)
         #expect(hub.origin == (try HubOrigin("https://studio.example:9180")))
         #expect(hub.token == "new")
         #expect(store.activeHub?.id == blocked.id)
@@ -374,8 +376,9 @@ struct HubsStoreTests {
             let store = device.launch()
             await store.load()
 
-            let repaired = try await store.repair(blocked.id, with: credential("https://studio.example"))
-            #expect(try #require(repaired).id == blocked.id)
+        let added = try await store.add(credential("https://studio.example"), repairing: blocked.id)
+        #expect(added.hub.id == blocked.id)
+        #expect(added.alreadySaved)
         }
     }
 
@@ -390,11 +393,13 @@ struct HubsStoreTests {
         try persistence.save(original, forKey: key)
 
         for origin in ["https://elsewhere.example:9180", "https://studio.example:9443"] {
-            let repaired = try await store.repair(blocked.id, with: credential(origin))
-            #expect(repaired == nil)
+            let added = try await store.add(credential(origin), repairing: blocked.id)
+            #expect(added.hub.id != blocked.id)
+            #expect(!added.alreadySaved)
         }
-        #expect(try await device.credentials.hubs() == [blocked])
-        #expect(store.hubs == [blocked])
+        #expect(try await device.credentials.hubs().contains(blocked))
+        #expect(store.hubs.contains(blocked))
+        #expect(store.hubs.count == 3)
         #expect(try persistence.load(Data.self, forKey: key) == original)
     }
 

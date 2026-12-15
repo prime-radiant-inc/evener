@@ -53,15 +53,23 @@ struct AppShell: View {
                 PairingView(
                     flow: app.pairing,
                     exploreWithoutHub: { app.exploreDemo() },
-                    blockedHub: app.transportBlockedHub,
+                    blockedHub: app.hubs.activeHub.flatMap { $0.origin.permitsCleartext ? nil : $0 },
                     manageBlockedHub: { showsBlockedHubs = true }
                 )
                 .sheet(isPresented: $showsBlockedHubs) {
                     NavigationStack {
-                        HubsList(hubs: app.hubs, flow: app.pairing, repairID: app.transportBlockedHub?.id)
+                        HubsList(hubs: app.hubs, flow: app.pairing)
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
-                                    Button("Done") { showsBlockedHubs = false }
+                                    Button {
+                                        showsBlockedHubs = false
+                                    } label: {
+                                        Label {
+                                            Text("Done", comment: "Button that closes the saved hub list.")
+                                        } icon: {
+                                            Image(systemName: "xmark")
+                                        }
+                                    }
                                 }
                             }
                     }
