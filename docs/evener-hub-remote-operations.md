@@ -292,7 +292,9 @@ operator to deploy the latest build before provisioning.
 To update the controller itself, open **Settings → Hub → Updates** on the web
 or **Settings → Manage hub → Hub updates** on iPhone. **Restart to apply**
 runs the installed build, identified by its on-disk revision. A release tag
-on the channel offer describes the download, even when it shares that revision.
+on the channel offer identifies the build seen at the last check, even when it
+shares that revision. Installing fetches the channel’s latest build, which can
+change between checking and installing.
 Review the other offer only to replace the staged build. Expand **Build details**
 to compare builds. If the restart cannot be confirmed, check again before
 deciding whether to retry.

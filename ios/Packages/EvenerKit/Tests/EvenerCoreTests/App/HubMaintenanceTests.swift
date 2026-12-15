@@ -70,6 +70,36 @@ struct HubMaintenanceTests {
         await server.shutDown()
     }
 
+    @Test(arguments: [OperationState.running, .complete])
+    func selectingAHostShowsRunningWorkOrReviewsJustThatHost(_ state: OperationState) async throws {
+        let name = state == .running ? "birch" : "elm"
+        let host = HostRow(name: name, generation: 2, incarnationId: "one")
+        let record = OperationRecord(id: "existing", host: name, generation: 2, incarnationId: "one", kind: "deploy", state: state)
+        let page = HostOperationsResponse(operations: [record], generation: 2, incarnationId: "one")
+        let server = try LaunchHub(auto: [
+            "evener/host/operations": String(decoding: try JSONEncoder().encode(page), as: UTF8.self),
+            "evener/host/plan": #"{"outcome":"planned","plan":{"host":"\#(name)","generation":2},"token":"review"}"#,
+            "evener/host/deploy": #"{"id":"unexpected","state":"pending"}"#
+        ])
+        await server.connect()
+        let review = HostUpdateReview(session: server.session)
+        review.operations = try await server.session.hostOperations(for: host, tracking: nil)
+        try await review.select(host)
+        let frames = try #require(server.newestSocket).sentFrames.compactMap(SentFrame.init)
+        let planned = try frames.filter { $0.method == "evener/host/plan" }.map { try $0.params(as: HostPlanParams.self).name }
+        if state == .running {
+            #expect(review.activeOperation == record)
+            #expect(review.plan == nil)
+            #expect(planned.isEmpty)
+        } else {
+            #expect(review.activeOperation == nil)
+            #expect(review.plan?.host == name)
+            #expect(planned == [name])
+        }
+        #expect(!frames.contains { $0.method == "evener/host/deploy" })
+        await server.shutDown()
+    }
+
     @Test func onlyTheSelectedHostCanConsumeItsReviewedPlan() async throws {
         let server = try LaunchHub()
         await server.connect()
@@ -155,15 +185,17 @@ struct HubMaintenanceTests {
         await server.connect()
         let updates = HubUpdates(session: server.session)
         let read = Task { await updates.refresh(channel: "release") }
-        await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":true,"installAvailable":true}"#)
+        await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":true,"installAvailable":true,"latestTag":"v1.0.0","latestCommit":"abc1234"}"#)
         await read.value
+        #expect(updates.check?.latestCommit == "abc1234")
         let install = Task { await updates.install(restart: true) }
         let sent = try await server.request("evener/upgrade").params(as: UpgradeParams.self)
         #expect(sent.requested == "release")
         try await server.reconnect()
-        await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true}"#)
+        await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true,"latestTag":"v1.0.1","onDiskCommit":"def5678"}"#)
         await install.value
         try await settled("installed build is reconciled") { updates.check?.restartPending == true }
+        #expect(updates.check?.onDiskCommit == "def5678")
         #expect(server.sentCount("evener/upgrade") == 1)
         #expect(server.sentCount("evener/hub/restart") == 0)
         await server.shutDown()

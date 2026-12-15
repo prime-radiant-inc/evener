@@ -90,7 +90,7 @@ struct HubUpdatesView: View {
             }.accessibilityIdentifier("hubUpdates.confirmRestart")
         } message: { action in
             if action == .installAndRestart, let check = updates.check {
-                Text("Install \(offer(check)) and restart. Running sessions continue and your phone reconnects automatically.")
+                Text("Install the latest \(check.channel) build and restart. The last check found \(offer(check)). Running sessions continue and your phone reconnects automatically.")
             } else {
                 Text("Restart with the installed build. Running sessions continue and your phone reconnects automatically.")
             }

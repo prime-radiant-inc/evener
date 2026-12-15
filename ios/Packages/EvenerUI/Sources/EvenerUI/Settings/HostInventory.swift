@@ -117,7 +117,6 @@ private struct HostEditor: View {
     @State private var operation = SettingsOperation()
     @State private var review: HostUpdateReview
     @State private var reviewOnOpen: Bool
-    @State private var operations: [OperationRecord] = []
     @State private var trackedOperation: String?
     @State private var confirm: Action?
     @State private var confirmRow: HostRow?
@@ -199,9 +198,9 @@ private struct HostEditor: View {
                         } label: { Label("Provision configuration", systemImage: "shippingbox") }
                     }
                 }
-                if !operations.isEmpty {
-                    DisclosureGroup("Host operations (\(operations.count))") {
-                        ForEach(operations, id: \.id) { record in
+                if !review.operations.isEmpty {
+                    DisclosureGroup("Host operations (\(review.operations.count))") {
+                        ForEach(review.operations, id: \.id) { record in
                             DisclosureGroup(record.summary) {
                                 if let report = record.provision { ProvisionReportView(report: report) }
                                 ForEach(Array(record.progress.enumerated()), id: \.offset) { _, step in Text(verbatim: step.message) }
@@ -278,8 +277,7 @@ private struct HostEditor: View {
                 if row != nil || repairID != nil { await readCurrent(name: row?.name ?? entry.name) }
                 if reviewOnOpen && !Task.isCancelled {
                     reviewOnOpen = false
-                    if let row, row.canReviewUpdate, reviewRow == nil, !registrationMissing,
-                       readError == nil, !operations.contains(where: \.inProgress) {
+                    if let row, row.canReviewUpdate, reviewRow == nil, !registrationMissing, readError == nil {
                         await operation.perform { try await review.select(row) }
                     }
                 }
@@ -318,7 +316,7 @@ private struct HostEditor: View {
 
     @ViewBuilder private func maintenance(_ host: HostRow) -> some View {
         Section("Hub maintenance") {
-            if let record = operations.first(where: { $0.inProgress || $0.id == trackedOperation }) ?? operations.first {
+            if let record = review.activeOperation ?? review.operations.first(where: { $0.id == trackedOperation }) ?? review.operations.first {
                 Text(verbatim: record.summary).textStyle(.supporting)
                 if let result = record.result, !result.ok, !result.message.isEmpty { Text(verbatim: result.message) }
             }
@@ -339,14 +337,14 @@ private struct HostEditor: View {
                     LabeledContent("Install path", value: plan.targetPath)
                 }
                 Button("Deploy to \(host.name)") { ask(.deploy, for: host) }
-                    .disabled(operations.contains(where: \.inProgress))
+                    .disabled(review.activeOperation != nil)
                     .accessibilityIdentifier("hosts.deploy")
                 Button("Cancel review") { review.cancel() }
             } else {
                 Button("Review update", systemImage: "arrow.down.circle") { perform { try await review.select(host) } }
-                    .disabled(operations.contains(where: \.inProgress))
+                    .disabled(review.activeOperation != nil)
                 Button("Restart hub", systemImage: "arrow.clockwise") { ask(.restart, for: host) }
-                    .disabled(operations.contains(where: \.inProgress))
+                    .disabled(review.activeOperation != nil)
             }
         }
     }
@@ -445,7 +443,7 @@ private struct HostEditor: View {
             guard ticket == readTicket, !Task.isCancelled else { return }
             guard let fresh = inventory.first(where: { $0.name == name }) else {
                 registrationMissing = true
-                operations = []
+                review.operations = []
                 pushed = nil
                 review.cancel()
                 confirm = nil
@@ -460,7 +458,7 @@ private struct HostEditor: View {
             if let old = row, old.generation != fresh.generation || old.incarnationId != fresh.incarnationId {
                 review.cancel()
                 pushed = nil
-                operations = []
+                review.operations = []
                 trackedOperation = nil
                 confirm = nil
                 removeID = UUID().uuidString
@@ -473,8 +471,8 @@ private struct HostEditor: View {
             }
             let records = try await session.hostOperations(for: fresh, tracking: trackedOperation)
             guard ticket == readTicket, !Task.isCancelled else { return }
-            operations = records
-            if let record = records.first(where: { $0.id == trackedOperation }) ?? records.first(where: \.inProgress) {
+            review.operations = records
+            if let record = records.first(where: { $0.id == trackedOperation }) ?? review.activeOperation {
                 report(record)
             }
             readError = nil

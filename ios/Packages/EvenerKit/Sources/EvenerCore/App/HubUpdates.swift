@@ -217,6 +217,8 @@ public final class HostUpdateReview {
 
     public init(session: HubSession) { self.session = session }
     public var plan: HostPlan? { offer?.plan }
+    public var operations: [OperationRecord] = []
+    public var activeOperation: OperationRecord? { operations.first(where: \.inProgress) }
 
     public func cancel() {
         selection = nil
@@ -226,6 +228,7 @@ public final class HostUpdateReview {
     public func select(_ host: HostRow) async throws {
         cancel()
         guard host.canReviewUpdate else { throw HostSettingsError.changed }
+        guard activeOperation == nil else { return }
         let id = UUID().uuidString
         selection = (id, host.incarnationId, session.generation)
         let result = try await session.call(.evenerHostPlan, HostPlanParams(name: host.name))
