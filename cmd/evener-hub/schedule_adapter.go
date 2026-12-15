@@ -103,9 +103,11 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 			pending = append(pending, id)
 		}
 	}
+	busy, awaitingHuman, activeTurn := scheduleThreadSignals(resp.Thread)
 	return schedule.Target{
-		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: isScheduleThreadBusy(resp.Thread), Exists: true,
+		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: busy, Exists: true,
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
+		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
 	}
 }
 
@@ -274,15 +276,34 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != "" || ev.Queue.Depth > 0 {
 		return true
 	}
-	for _, pending := range ev.PendingMutations {
-		switch pending.Method {
+	if hasPendingScheduleMutation(ev.PendingMutations) {
+		return true
+	}
+	return len(ev.PendingEscalations) > 0 || len(ev.PendingACPPermissions) > 0
+}
+
+func scheduleThreadSignals(thread appwire.Thread) (busy, awaitingHuman, activeTurn bool) {
+	busy = isScheduleThreadBusy(thread)
+	ev := thread.Evener
+	awaitingHuman = thread.Status.Type == appwire.ThreadStatusAwaiting ||
+		ev.AskPending || ev.PendingQuestion != nil ||
+		(ev.PendingAsk != nil && (ev.PendingAsk.CompositeTotal > 0 || len(ev.PendingAsk.Calls) > 0)) ||
+		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != ""
+	activeTurn = strings.TrimSpace(ev.ActiveTurnID) != "" ||
+		(thread.Status.Type == appwire.ThreadStatusActive && !awaitingHuman && ev.Queue.Depth == 0 && !hasPendingScheduleMutation(ev.PendingMutations))
+	return busy, awaitingHuman, activeTurn
+}
+
+func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
+	for _, mutation := range pending {
+		switch mutation.Method {
 		case appwire.MethodTurnStart, appwire.MethodTurnQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
-			if pending.ExecutionState != "incorporated" {
+			if mutation.ExecutionState != "incorporated" {
 				return true
 			}
 		}
 	}
-	return len(ev.PendingEscalations) > 0 || len(ev.PendingACPPermissions) > 0
+	return false
 }
 
 func isScheduleTargetMissingError(err error) bool {

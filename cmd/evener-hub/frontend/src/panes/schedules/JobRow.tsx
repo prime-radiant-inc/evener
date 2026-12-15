@@ -89,7 +89,12 @@ export function JobRow({ job, now, isReady = true, onLoadRuns, onRunNow, onSetEn
   const lastRunEndedMs = parseTimestampMs(job.lastRun?.endedAt);
   const failStreak = job.failStreak ?? 0;
 
-  const hasChips = job.activeRun !== undefined || job.lastRun !== undefined || failStreak > 0 || Boolean(job.pausedBy);
+  const hasChips =
+    job.activeRun !== undefined ||
+    job.lastRun !== undefined ||
+    job.pending !== undefined ||
+    failStreak > 0 ||
+    Boolean(job.pausedBy);
 
   async function handleToggle(nextEnabled: boolean) {
     if (actionInFlightRef.current) return;
@@ -173,6 +178,11 @@ export function JobRow({ job, now, isReady = true, onLoadRuns, onRunNow, onSetEn
               {job.lastRun !== undefined && (
                 <Chip tone={runStatusTone(job.lastRun.status)} kind="last-run">
                   {job.lastRun.status}
+                </Chip>
+              )}
+              {job.pending !== undefined && (
+                <Chip tone="neutral" kind="pending">
+                  {job.pending.reason || "pending"}
                 </Chip>
               )}
               {failStreak > 0 && (
@@ -267,6 +277,19 @@ export function JobRow({ job, now, isReady = true, onLoadRuns, onRunNow, onSetEn
         <div className={styles.rowNotice}>
           <InlineNotice tone="danger" data-refusal-cause={rowNotice.cause ?? undefined}>
             {rowNotice.message}
+          </InlineNotice>
+        </div>
+      )}
+
+      {job.lastNotice !== undefined && (
+        <div
+          className={styles.rowNotice}
+          data-notice-kind={job.lastNotice.kind}
+          data-notice-reason={job.lastNotice.reason || undefined}
+        >
+          <InlineNotice tone={job.lastNotice.kind === "blocked" ? "danger" : "neutral"}>
+            {[job.lastNotice.kind, job.lastNotice.reason].filter(Boolean).join(" · ")}
+            {job.lastNotice.error ? `: ${job.lastNotice.error}` : ""}
           </InlineNotice>
         </div>
       )}

@@ -40,12 +40,40 @@ type State struct { // top-level versioned schedule runtime state
 
 // JobState is the persisted runtime state for one scheduled job.
 type JobState struct {
-	LastSlot      time.Time `json:"last_slot,omitzero"`
-	FailStreak    int       `json:"fail_streak,omitempty"`
-	PausedBy      string    `json:"paused_by,omitempty"`
-	TargetSession string    `json:"target_session,omitempty"`
-	ActiveRun     *Run      `json:"active_run,omitempty"`
-	Runs          []Run     `json:"runs,omitempty"`
+	LastSlot      time.Time       `json:"last_slot,omitzero"`
+	FailStreak    int             `json:"fail_streak,omitempty"`
+	PausedBy      string          `json:"paused_by,omitempty"`
+	TargetSession string          `json:"target_session,omitempty"`
+	ActiveRun     *Run            `json:"active_run,omitempty"`
+	Pending       *PendingAttempt `json:"pending,omitempty"`
+	Runs          []Run           `json:"runs,omitempty"`
+	Notices       []Notice        `json:"notices,omitempty"`
+}
+
+// PendingAttempt is a due scheduled slot waiting inside grace for a transient
+// target condition (a pending ask, an interrupt fence, or an unavailable
+// target) before it is either delivered or finally blocked.
+type PendingAttempt struct {
+	RunID             string    `json:"run_id"`
+	Slot              time.Time `json:"slot,omitzero"`
+	Reason            string    `json:"reason,omitempty"`
+	StartedAt         time.Time `json:"started_at,omitzero"`
+	InterruptedTurnID string    `json:"interrupted_turn_id,omitempty"`
+	Error             string    `json:"error,omitempty"`
+}
+
+// Notice records one always-on outcome notification for a scheduled fire.
+// Notices are bounded like Runs and shown through the existing Schedules
+// outcome surface; they are not roster attention.
+type Notice struct {
+	Kind   string    `json:"kind"`
+	Slot   time.Time `json:"slot,omitzero"`
+	At     time.Time `json:"at,omitzero"`
+	Reason string    `json:"reason,omitempty"`
+	RunID  string    `json:"run_id,omitempty"`
+	Ref    string    `json:"ref,omitempty"`
+	TurnID string    `json:"turn_id,omitempty"`
+	Error  string    `json:"error,omitempty"`
 }
 
 // Run records one scheduled or manual execution attempt.

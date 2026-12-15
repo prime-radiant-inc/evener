@@ -376,8 +376,8 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatalf("state after remote fire 1 = %+v, want settled StatusSucceeded", st.Jobs[jobID])
 	}
 
-	// 2. Peer session parks on ask_user: the controller must skip the slot with
-	//    target_busy and never answer the pending question.
+	// 2. Peer session parks on ask_user: the controller queues the scheduled
+	//    prompt behind the pending ask without answering or clearing it.
 	if _, err := peer.web.schedules.operations.Start(ctx, appwire.TurnStartParams{
 		Ref:                peerDaemon.ref,
 		ExpectedInstanceID: peerSessID,
@@ -387,7 +387,11 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatalf("start ask turn on peer: %v", err)
 	}
 	testwait.Until(t, "peer daemon parks on ask_user", func() bool {
-		return peerDaemon.currentSession().HasPendingAsk()
+		if !peerDaemon.currentSession().HasPendingAsk() {
+			return false
+		}
+		tgt, readErr := ctrl.adapter.ReadTarget(ctx, remoteRef)
+		return readErr == nil && tgt.AwaitingHuman
 	})
 	cancel()
 	ctx, cancel = scheduleBoundedContext(t)
@@ -404,9 +408,40 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatalf("peer provider calls = %d, want 2", got)
 	}
 	st, _ := ctrl.web.schedules.store.Load()
-	if js := st.Jobs[jobID]; js == nil || js.ActiveRun != nil || len(js.Runs) != 2 ||
-		js.Runs[0].Status != schedule.StatusSkipped || js.Runs[0].Reason != schedule.ReasonTargetBusy {
-		t.Fatalf("state while peer rests on ask_user = %+v, want skipped/%s newest", js, schedule.ReasonTargetBusy)
+	if js := st.Jobs[jobID]; js == nil || js.ActiveRun != nil || js.Pending == nil ||
+		js.Pending.Reason != schedule.ReasonQueuedBehindAsk || len(js.Runs) != 1 ||
+		!hasNotice(js.Notices, schedule.NoticeKindQueuedBehindAsk) {
+		t.Fatalf("state while peer rests on ask_user = %+v, want pending/%s newest notice", js, schedule.ReasonQueuedBehindAsk)
+	}
+
+	// 2b. The human answers the pending ask; the queued fire delivers after it.
+	if _, err := peer.web.schedules.operations.Start(ctx, appwire.TurnStartParams{
+		Ref:                peerDaemon.ref,
+		ExpectedInstanceID: peerSessID,
+		ClientMutationID:   "mut-answer-remote-ask",
+		Input:              []appwire.InputItem{{Type: "text", Text: "Approve remote deploy? Yes"}},
+	}); err != nil {
+		t.Fatalf("human answer ask on peer: %v", err)
+	}
+	testwait.Until(t, "peer returns idle after answering ask", func() bool {
+		tgt, readErr := ctrl.adapter.ReadTarget(ctx, remoteRef)
+		return readErr == nil && tgt.Exists && !tgt.Busy && !tgt.ActiveTurn && !tgt.AwaitingHuman
+	})
+	clock.Set(t0.Add(2*time.Minute + 5*time.Second))
+	if err := ctrl.web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(remote deliver after ask answer): %v", err)
+	}
+	st, _ = ctrl.web.schedules.store.Load()
+	if js := st.Jobs[jobID]; js == nil || js.Pending != nil || js.ActiveRun == nil ||
+		js.ActiveRun.TurnID == "" || !hasNotice(js.Notices, schedule.NoticeKindDelivered) ||
+		!hasNotice(js.Notices, schedule.NoticeKindQueuedBehindAsk) {
+		t.Fatalf("state after human answered ask = %+v, want delivered notice and active run", js)
+	}
+	testwait.Until(t, "scheduled prompt reaches provider after ask answer", func() bool {
+		return peerProv.callCount() == 4
+	})
+	if got := peerProv.callCount(); got != 4 {
+		t.Fatalf("peer provider calls after queued delivery = %d, want 4 (answer + scheduled fire)", got)
 	}
 
 	// 3. Stop peer daemon cleanly (cold archived remote session, no fence yet):
@@ -437,6 +472,100 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	if !peerLocks.RecoveryState(peerSessID).ResumeRequired {
 		t.Fatal("peer Force-Stop ResumeRequired fence was cleared by controller StartTurn")
 	}
+}
+
+func hasNotice(notices []schedule.Notice, kind string) bool {
+	for _, notice := range notices {
+		if notice.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func TestScheduleIntegration_InterruptsActiveTurnAndDelivers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	t0 := time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
+	turn2Entered := make(chan struct{}, 1)
+	prov := &scheduleScriptedProvider{
+		handler: func(callCtx context.Context, callIndex int, _ llm.Request) (llm.Response, error) {
+			if callIndex == 1 {
+				select {
+				case turn2Entered <- struct{}{}:
+				default:
+				}
+				<-callCtx.Done()
+				return llm.Response{}, callCtx.Err()
+			}
+			return activityRelayTool("communicate", map[string]any{"content": "ok", "next": "send_and_end_turn"}), nil
+		},
+	}
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
+
+	created, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
+		JobID: "setup", Model: "openai/gpt-5.2", CWD: f.workDir,
+		Input: "setup turn", NonInteractive: true,
+		ClientMutationID: schedule.ClientMutationID("setup", t0, "setup turn"),
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	testwait.Until(t, "setup session turn completes", func() bool {
+		rs, pollErr := f.adapter.PollTurn(ctx, created.Ref, created.SessionID, created.TurnID)
+		return pollErr == nil && rs.Status == schedule.StatusSucceeded
+	})
+	testwait.Until(t, "setup session is idle", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		return readErr == nil && tgt.Exists && !tgt.Busy
+	})
+
+	idle, err := f.adapter.ReadTarget(ctx, created.Ref)
+	if err != nil {
+		t.Fatalf("ReadTarget(idle): %v", err)
+	}
+	active, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
+		Ref: created.Ref, ExpectedInstanceID: idle.InstanceID,
+		ClientMutationID: "long-active-turn", Input: "LONG-ACTIVE-TURN",
+	})
+	if err != nil {
+		t.Fatalf("StartTurn(active): %v", err)
+	}
+	select {
+	case <-turn2Entered:
+	case <-ctx.Done():
+		t.Fatal("active turn did not reach provider")
+	}
+	testwait.Until(t, "ReadTarget sees active turn", func() bool {
+		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		return readErr == nil && tgt.ActiveTurn && tgt.ActiveTurnID == active.TurnID
+	})
+
+	job, err := f.service.Create(ctx, schedule.JobInput{
+		Name: "Interrupt Job", Cron: "* * * * *", Timezone: "UTC", Session: created.Ref,
+		CWD: f.workDir, Prompt: "SCHEDULED-AFTER-INTERRUPT", CreatedBy: "user",
+	})
+	if err != nil {
+		t.Fatalf("Create schedule: %v", err)
+	}
+	clock.Set(t0.Add(time.Minute))
+	if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("Tick(interrupt active): %v", err)
+	}
+	st, err := f.web.schedules.store.Load()
+	if err != nil {
+		t.Fatalf("store.Load: %v", err)
+	}
+	js := st.Jobs[job.Definition.ID]
+	if js == nil || js.ActiveRun == nil || js.Pending != nil || js.ActiveRun.TurnID == active.TurnID ||
+		!hasNotice(js.Notices, schedule.NoticeKindInterruptedActiveTurn) ||
+		!hasNotice(js.Notices, schedule.NoticeKindDelivered) {
+		t.Fatalf("state after interrupt-deliver = %+v, want delivered active run with interrupt notice", js)
+	}
+	testwait.Until(t, "scheduled prompt reaches provider after interrupt", func() bool {
+		return prov.callCount() == 3
+	})
 }
 
 func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.T) {

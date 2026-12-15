@@ -4233,6 +4233,8 @@ Underlying Go kind: `string` (no struct fields).
 | `pausedBy` | string | yes |  |
 | `activeRun` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
 | `lastRun` | \*[appwire.ScheduleRun](#schedulerun) | yes |  |
+| `pending` | \*[appwire.SchedulePending](#schedulepending) | yes |  |
+| `lastNotice` | \*[appwire.ScheduleNotice](#schedulenotice) | yes |  |
 
 
 ### `ScheduleListResponse`
@@ -4242,6 +4244,31 @@ Underlying Go kind: `string` (no struct fields).
 | `jobs` | [][appwire.ScheduleJobView](#schedulejobview) |  |  |
 | `warnings` | []string | yes |  |
 | `schedulesDir` | string | yes |  |
+
+
+### `ScheduleNotice`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `kind` | string |  |  |
+| `slot` | string | yes |  |
+| `at` | string | yes |  |
+| `reason` | string | yes |  |
+| `runId` | string | yes |  |
+| `ref` | string | yes |  |
+| `turnId` | string | yes |  |
+| `error` | string | yes |  |
+
+
+### `SchedulePending`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `runId` | string |  |  |
+| `slot` | string | yes |  |
+| `reason` | string | yes |  |
+| `startedAt` | string | yes |  |
+| `error` | string | yes |  |
 
 
 ### `ScheduleRequest`

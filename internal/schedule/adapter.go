@@ -19,11 +19,25 @@ const (
 )
 
 const (
-	ReasonOverlapSkip   = "overlap_skip"
-	ReasonActiveRun     = "active_run"
-	ReasonTargetBusy    = "target_busy"
-	ReasonTargetMissing = "target_missing"
-	ReasonGraceExpired  = "grace_expired"
+	ReasonOverlapSkip       = "overlap_skip"
+	ReasonActiveRun         = "active_run"
+	ReasonTargetBusy        = "target_busy"
+	ReasonTargetMissing     = "target_missing"
+	ReasonTargetUnavailable = "target_unavailable"
+	ReasonQueuedBehindAsk   = "queued_behind_ask"
+	ReasonInterruptPending  = "interrupt_pending"
+	ReasonResumeRequired    = "resume_required"
+	ReasonGraceExpired      = "grace_expired"
+)
+
+// Notice kinds are the always-on outcome notifications a scheduled fire emits
+// through the Schedules outcome surface. Every due slot that is evaluated
+// produces at least one of these; none are roster attention transitions.
+const (
+	NoticeKindDelivered             = "delivered"
+	NoticeKindQueuedBehindAsk       = "queued_behind_ask"
+	NoticeKindInterruptedActiveTurn = "interrupted_active_turn"
+	NoticeKindBlocked               = "blocked"
 )
 
 const PausedByFailStreak = "fail_streak"
@@ -47,6 +61,13 @@ type Target struct {
 	ActiveTurnID   string
 	PendingTurnIDs []string
 	ResumeRequired bool
+	// AwaitingHuman is true while the target holds an unanswered ask_user
+	// question or rests on send_and_await_answer. Scheduled delivery queues
+	// behind it without clearing or answering the pending ask.
+	AwaitingHuman bool
+	// ActiveTurn is true when the target is running a turn that an interrupt
+	// can end before the scheduled prompt starts.
+	ActiveTurn bool
 }
 
 type LaunchInput struct {
@@ -109,6 +130,13 @@ type Adapter interface {
 func ClientMutationID(jobID string, slot time.Time, prompt string) string {
 	sum := sha256.Sum256([]byte(jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + prompt))
 	return "sched:" + hex.EncodeToString(sum[:12])
+}
+
+// InterruptMutationID derives the deterministic idempotency key for
+// interrupting the active turn of a scheduled fire's target.
+func InterruptMutationID(jobID string, slot time.Time, turnID string) string {
+	sum := sha256.Sum256([]byte("interrupt|" + jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + turnID))
+	return "sched-int:" + hex.EncodeToString(sum[:12])
 }
 
 // manualMutationID derives the idempotency key for a manual run.

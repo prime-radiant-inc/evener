@@ -4271,12 +4271,33 @@ export interface ScheduleJobView {
   pausedBy?: string;
   activeRun?: ScheduleRun;
   lastRun?: ScheduleRun;
+  pending?: SchedulePending;
+  lastNotice?: ScheduleNotice;
 }
 
 export interface ScheduleListResponse {
   jobs: ScheduleJobView[];
   warnings?: string[];
   schedulesDir?: string;
+}
+
+export interface ScheduleNotice {
+  kind: string;
+  slot?: string;
+  at?: string;
+  reason?: string;
+  runId?: string;
+  ref?: string;
+  turnId?: string;
+  error?: string;
+}
+
+export interface SchedulePending {
+  runId: string;
+  slot?: string;
+  reason?: string;
+  startedAt?: string;
+  error?: string;
 }
 
 export interface ScheduleRequest {

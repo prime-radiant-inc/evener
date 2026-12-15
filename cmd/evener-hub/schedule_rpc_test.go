@@ -658,3 +658,25 @@ func TestScheduleManagerSandboxBoundary(t *testing.T) {
 		t.Fatalf("unsandboxed after metadata update = %+v", got.Definition)
 	}
 }
+
+func TestWireScheduleJobViewIncludesPendingAndLatestNotice(t *testing.T) {
+	slot := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	view := schedule.JobView{
+		Definition: schedule.Definition{ID: "job", Name: "Job", Session: schedule.SessionFresh},
+		Pending: &schedule.PendingAttempt{
+			RunID: "run_pending", Slot: slot, Reason: schedule.ReasonQueuedBehindAsk, StartedAt: slot,
+		},
+		LastNotice: &schedule.Notice{
+			Kind: schedule.NoticeKindQueuedBehindAsk, Slot: slot, At: slot, Reason: schedule.ReasonQueuedBehindAsk, RunID: "run_pending",
+		},
+	}
+	got := wireScheduleJobView(view)
+	if got.Pending == nil || got.Pending.RunID != "run_pending" || got.Pending.Reason != schedule.ReasonQueuedBehindAsk ||
+		got.Pending.Slot != schedule.FormatUTCTime(slot) {
+		t.Fatalf("wire pending = %+v, want queued pending attempt", got.Pending)
+	}
+	if got.LastNotice == nil || got.LastNotice.Kind != schedule.NoticeKindQueuedBehindAsk ||
+		got.LastNotice.Reason != schedule.ReasonQueuedBehindAsk || got.LastNotice.At != schedule.FormatUTCTime(slot) {
+		t.Fatalf("wire lastNotice = %+v, want queued notice", got.LastNotice)
+	}
+}

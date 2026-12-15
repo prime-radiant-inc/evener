@@ -151,7 +151,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 	now := l.adapter.Now().UTC().Truncate(time.Second)
 	for _, jobID := range sortedKeys(st.Jobs) {
 		js := st.Jobs[jobID]
-		if js == nil || js.ActiveRun == nil {
+		if js == nil || (js.ActiveRun == nil && js.Pending == nil) {
 			continue
 		}
 		if _, exists := jobs[jobID]; exists {
@@ -201,6 +201,17 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if js.Pending != nil {
+		if js.ActiveRun != nil {
+			return nil
+		}
+		pending := *js.Pending
+		if now.Sub(pending.Slot) > job.def.Grace {
+			return l.finalizeScheduled(job.def, &pending, pending.RunID, pending.Slot, StatusMissed, ReasonGraceExpired, "", now)
+		}
+		_, err = l.dispatchJob(ctx, job.def, js, pending.Slot, false, now)
+		return err
+	}
 	slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
 	switch {
 	case slot.IsZero():
@@ -232,6 +243,9 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	if js.ActiveRun != nil {
 		return Run{}, fmt.Errorf("%w: %w", ErrActiveRun, ErrTargetBusy)
 	}
+	if js.Pending != nil {
+		return Run{}, ErrTargetBusy
+	}
 	now := l.adapter.Now().UTC().Truncate(time.Second)
 	return l.dispatchJob(ctx, job, js, now, true, now)
 }
@@ -250,8 +264,21 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 		return roErr
 	}
 	js := st.Jobs[jobID]
-	if js == nil || js.ActiveRun == nil {
+	if js == nil {
 		return nil
+	}
+	if js.ActiveRun == nil {
+		if js.Pending == nil {
+			return nil
+		}
+		_, err := l.mutateJob(jobID, 0, func(cur *JobState) bool {
+			if cur.Pending == nil {
+				return false
+			}
+			cur.Pending = nil
+			return true
+		})
+		return err
 	}
 	def, loadErr := LoadDefinition(filepath.Join(l.dir, jobID+".toml"))
 	if loadErr != nil {
@@ -338,8 +365,20 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 			}
 		}
 	}
-	_, err := l.finishRun(def, run.RunID, finalStatus, "", finalErr, l.adapter.Now().UTC().Truncate(time.Second))
-	return err
+	if _, err := l.finishRun(def, run.RunID, finalStatus, "", finalErr, l.adapter.Now().UTC().Truncate(time.Second)); err != nil {
+		return err
+	}
+	if js.Pending != nil {
+		_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
+			if cur.Pending == nil {
+				return false
+			}
+			cur.Pending = nil
+			return true
+		})
+		return err
+	}
+	return nil
 }
 
 func (l *Loop) refreshDefinitions() map[string]loadedJob {
@@ -402,6 +441,10 @@ func mutateStoreJob(store *Store, jobID string, keepRuns int, fn func(js *JobSta
 		js.Runs = js.Runs[:keepRuns]
 		changed = true
 	}
+	if keepRuns > 0 && len(js.Notices) > keepRuns {
+		js.Notices = js.Notices[:keepRuns]
+		changed = true
+	}
 	if !changed {
 		return js, false, nil
 	}
@@ -447,10 +490,15 @@ func nextFireTime(def Definition, js *JobState, now time.Time) time.Time {
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 func applyEnabledTransition(wasEnabled, enabled, explicitEnable bool, now time.Time) func(*JobState) bool {
 	return func(cur *JobState) bool {
+		changed := false
+		if !enabled && cur.Pending != nil {
+			cur.Pending = nil
+			changed = true
+		}
 		if enabled && (!wasEnabled || (explicitEnable && cur.PausedBy != "")) {
-			cur.PausedBy, cur.FailStreak, cur.LastSlot = "", 0, now
+			cur.PausedBy, cur.FailStreak, cur.LastSlot, cur.Pending = "", 0, now, nil
 			return true
 		}
-		return false
+		return changed
 	}
 }

@@ -1110,6 +1110,72 @@ func TestIsScheduleThreadBusyIncludesPendingStartAndQueue(t *testing.T) {
 	}
 }
 
+func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) {
+	cases := []struct {
+		name           string
+		thread         appwire.Thread
+		wantBusy       bool
+		wantAwaiting   bool
+		wantActiveTurn bool
+	}{
+		{
+			name: "ask_user pending",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+				Evener: appwire.EvenerThread{AskPending: true, PendingQuestion: &appwire.PendingQuestion{Question: "which?"}},
+			},
+			wantBusy: true, wantAwaiting: true,
+		},
+		{
+			name: "awaiting answer",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{AwaitingAnswer: true, AwaitingAnswerTurnID: "turn-a"},
+			},
+			wantBusy: true, wantAwaiting: true,
+		},
+		{
+			name: "running active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{ActiveTurnID: "turn-live"},
+			},
+			wantBusy: true, wantActiveTurn: true,
+		},
+		{
+			name: "queued input waits without interrupt",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{Queue: appwire.QueueState{Depth: 1}},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "pending permission waits without interrupt",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{PendingACPPermissions: []appwire.ACPPermission{{RequestID: "r1"}}},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "idle target",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			busy, awaiting, active := scheduleThreadSignals(tc.thread)
+			if busy != tc.wantBusy || awaiting != tc.wantAwaiting || active != tc.wantActiveTurn {
+				t.Fatalf("signals = (busy=%v awaiting=%v active=%v), want (busy=%v awaiting=%v active=%v)",
+					busy, awaiting, active, tc.wantBusy, tc.wantAwaiting, tc.wantActiveTurn)
+			}
+		})
+	}
+}
+
 func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

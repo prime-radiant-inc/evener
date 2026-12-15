@@ -267,6 +267,32 @@ func TestGetAndRuns(t *testing.T) {
 	}
 }
 
+func TestGetExposesPendingAttemptAndLatestNotice(t *testing.T) {
+	js := &JobState{
+		Pending: &PendingAttempt{RunID: "run_p", Slot: baseNow, Reason: ReasonQueuedBehindAsk, StartedAt: baseNow.Add(-time.Minute)},
+		Notices: []Notice{
+			{Kind: NoticeKindQueuedBehindAsk, Slot: baseNow, At: baseNow, Reason: ReasonQueuedBehindAsk, RunID: "run_p"},
+			{Kind: NoticeKindDelivered, Slot: baseNow.Add(-time.Hour), At: baseNow.Add(-time.Hour)},
+		},
+	}
+	svc, _ := newService(t, new(testDef("job")), js)
+	view, err := svc.Get(context.Background(), "job")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if view.Pending == nil || view.Pending.RunID != "run_p" || view.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending = %+v, want queued pending attempt", view.Pending)
+	}
+	if view.LastNotice == nil || view.LastNotice.Kind != NoticeKindQueuedBehindAsk || view.LastNotice.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("last notice = %+v, want queued notice", view.LastNotice)
+	}
+	view.Pending.Reason = "mutated"
+	view.LastNotice.Kind = "mutated"
+	if js.Pending.Reason != ReasonQueuedBehindAsk || js.Notices[0].Kind != NoticeKindQueuedBehindAsk {
+		t.Fatal("view shares pending/notice storage with state")
+	}
+}
+
 func TestRunNowThroughService(t *testing.T) {
 	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
