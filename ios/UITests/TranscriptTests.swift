@@ -175,16 +175,17 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testSentMessageAndTimestampStartAtTheToolRowsReadingEdge() {
+    func testSentMessageSitsAtTheTrailingReadingEdgeWhileTimestampLeads() {
         // The tax-rounding session fits a sent message, a short reply, and a tool call on one page.
         launch("-demo", "-session", "local:b22fa69c10793c91ac3f60")
         let call = waitFor("transcript.step")
         let sent = waitFor("transcript.row.user")
         let time = waitFor("transcript.row.time")
         // Selectable text extends its accessibility frame just outside a bubble's visible fill.
-        XCTAssertEqual(sent.frame.minX, call.frame.minX, accuracy: 3)
+        XCTAssertEqual(sent.frame.maxX, call.frame.maxX, accuracy: 3)
+        XCTAssertGreaterThan(sent.frame.minX, call.frame.minX + 10)
         XCTAssertEqual(time.frame.minX, call.frame.minX, accuracy: 1)
-        shot("leading-transcript", wholeScreen: true)
+        shot("trailing-user-bubble", wholeScreen: true)
     }
 
     /// Resolve deep targets before starting the timer. The window follows

@@ -12,8 +12,8 @@ The current activity stays at the top, even when the title scrolls away.
 It uses the Board's description unless the conversation has moved on to
 a new step or retry. Tap a wait on agents to see who's running.
 
-Pull the transcript left to see when you sent a message, when the agent
-replied, or when an action started. In Find, the time moves from the start
+Your messages sit in trailing chat bubbles. Pull the transcript left to see
+when you sent a message, when the agent replied, or when an action started. In Find, the time moves from the start
 of the reply to the selected passage, including an excerpt below a code
 block. Let go to hide the times. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
@@ -182,12 +182,13 @@ from the host’s catalog, a reasoning effort or default, or a Board pin section
 compaction, clearing context and shutdown. Archive is available from an
 eligible stopped session’s own conversation. In the composer, `/model`,
 `/effort` and `/goal` open their editors or accept a value directly. When the
-message field is focused or holds a draft, the capsule also shows the context
-fullness ring and the session’s model and reasoning effort as one quiet,
-trailing-aligned cluster centered vertically with the composer buttons: tap the
-model to open the catalog, or the effort value to choose a level. Offline or
-read-only sessions show the values without controls. Reasoning effort applies from the next model
-request; a model switch applies from the next turn and can resume a turn
+message field is focused or holds a draft, the draft takes the full capsule
+width and the bottom row shows Attach, the context fullness ring, the session’s
+model and reasoning effort as one quiet trailing-aligned cluster, and the
+trailing action: tap the model to open the catalog, or the effort value to
+choose a level.
+Offline or read-only sessions show the values without controls. Reasoning
+effort applies from the next model request; a model switch applies from the next turn and can resume a turn
 waiting on quota. Touch and hold a sent message to fork at that point and edit
 its original text in the child.
 
@@ -198,10 +199,9 @@ and warnings the host reports. A provider notice leaves the rest of the catalog
 available. New session, Session info, the model command, and launch defaults
 use the same picker.
 
-Tap **+** at the left end of the conversation’s message field to attach a
-photo or file, paste from the clipboard, or browse commands and mentions.
-Both message fields complete `@file` references and offer the target’s skills
-and plugin commands under `/`. Selected skills and commands stay in the
+Tap **+** at the leading end of the composer’s bottom row to attach a photo or
+file or paste from the clipboard. Typing `@` completes `@file` references, and
+typing `/` offers the target’s skills and plugin commands. Selected skills and commands stay in the
 draft as removable items. In New session, attach photos or files to the
 first turn and use **Launch options** to choose a harness, enable plugins or
 start as Manager. Start waits for pending picks and sends them in selection order.
@@ -277,8 +277,8 @@ stand in a step from its count, so you can see where it ends, and they read
 a size under the agent's replies. A lone call stands
 without a count. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
-opens its recorded results. **Full** includes recorded thinking. Failed calls
-stay outside the group.
+opens its recorded results. **Full** includes recorded thinking. Failed
+ordinary calls stay in the group and show their failure row when it is open.
 Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps

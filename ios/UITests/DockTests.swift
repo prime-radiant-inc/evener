@@ -331,6 +331,8 @@ final class DockTests: EvenerUITestCase {
         waitForKeyboard()
         let add = waitFor("dock.add")
         let send = waitFor("dock.send")
+        XCTAssertLessThan(field.frame.minX, add.frame.maxX, "The active draft spans the capsule width")
+        XCTAssertGreaterThan(field.frame.maxX, send.frame.minX, "The active draft spans the capsule width")
         let indicators = ["dock.context", "dock.model", "dock.effort"].map { waitFor($0) }
         for indicator in indicators {
             XCTAssertEqual(
@@ -343,6 +345,42 @@ final class DockTests: EvenerUITestCase {
             effort.frame.maxX, send.frame.minX, accuracy: 1,
             "Effort \(effort.frame) should end at the trailing button \(send.frame)")
         shot("composer-indicators-centered")
+    }
+
+    func testComposerDraftSitsAboveStackedControlsAtAccessibilitySize() {
+        launch(
+            "-demo", "-session", "long",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM")
+        let field = waitFor("dock.field")
+        field.tap()
+        field.typeText("Accessible draft")
+        waitForKeyboard()
+        let model = waitFor("dock.model")
+        let effort = waitFor("dock.effort")
+        XCTAssertGreaterThanOrEqual(effort.frame.minY, model.frame.maxY - 1, "controls should stack")
+        XCTAssertLessThanOrEqual(
+            field.frame.maxY, model.frame.minY - 1,
+            "draft \(field.frame) should end above stacked controls \(model.frame)")
+        shot("composer-accessibility-stacked")
+    }
+
+    func testRestingComposerStaysClearOfTheSteerAction() {
+        launch("-demo", "approval-testing", "-session", "working")
+        waitFor("dock.stop")
+        type(message, into: "dock.field")
+        waitFor("dock.steer")
+        tap("dock.send")
+        waitForField(message, gone: true)
+        waitFor(element("dock.waiting.row", holding: message))
+        tap("dock.stop")
+        waitUntilGone(element("dock.stop"))
+        dismissTranscriptKeyboard()
+        let steer = waitFor("dock.steer")
+        let field = waitFor("dock.field")
+        XCTAssertLessThanOrEqual(
+            field.frame.maxX, steer.frame.minX + 1,
+            "resting draft \(field.frame) overlaps Steer \(steer.frame)")
+        shot("composer-resting-steer")
     }
 
     func testAMessageQueuedBehindAWorkingTurnCanBeSteeredEditedAndRemoved() {

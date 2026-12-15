@@ -114,8 +114,9 @@ moves these controls into its vertical bar.
 
 **Transcript.** Agent prose is set in New York (the system serif) at a
 reading size with generous leading, full width, no bubble. The person's
-messages are accent-filled bubbles at the leading edge of the reading column.
-Time markers, notes, notices, and tool and agent rows share that edge.
+delivered and pending messages are accent-filled or outlined bubbles at the
+trailing edge of the reading column. Time markers, notes, notices, and tool
+and agent rows keep the leading edge.
 
 - Thinking folds to "Thought · 12s".
 - A run of tool calls folds to one line per call: glyph, the agent's stated
@@ -154,9 +155,12 @@ Reading with Find or in located history keeps Stop too, and so does a fold
 across the conversation: the dock owns the half below it, so Stop costs the
 transcript nothing there.
 
-**Composer.** A glass capsule that grows with the text. Inside its leading
-edge, the "+" menu offers attachments, Paste, slash commands, and mentions.
-The trailing action depends on the draft and session:
+**Composer.** A glass capsule that grows with the text. At rest the draft sits
+between Attach and the trailing action; when active, the draft takes the full
+capsule width and Attach, the context/model/effort indicators, and the trailing
+action share the bottom row. The "+" menu offers attachments and Paste;
+typing `/` or `@` in the draft opens command or file completions. The trailing
+action depends on the draft and session:
 
 - Idle: Send.
 - Working, empty draft: Stop, armed 500 ms after it appears.

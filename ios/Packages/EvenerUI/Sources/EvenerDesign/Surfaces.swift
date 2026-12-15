@@ -3,43 +3,70 @@ import SwiftUI
 /// The composer's Liquid Glass capsule: Add, a field that grows with its
 /// text, and the action at its trailing edge.
 ///
-/// At one line it is a capsule 44 points tall. As the field grows, with more
-/// text or with larger type, the corners keep their radius and the action
-/// stays in the bottom trailing corner, where an `InkIconButton` is
-/// concentric with it.
-public struct ComposerCapsule<Add: View, Field: View, Action: View>: View {
-    private let fieldBottomPadding: CGFloat
+/// At rest it is one capsule 44 points tall. Once the field is active it
+/// opens upward: the field takes the full capsule width, and Add, any footer
+/// indicators, and the action share the bottom row, where an `InkIconButton`
+/// stays concentric with the capsule corner.
+public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View>: View {
+    private let stacksField: Bool
+    @State private var footerHeight: CGFloat = Metrics.minimumTarget
+    @State private var actionWidth: CGFloat = Metrics.minimumTarget
     private let add: Add
     private let field: Field
     private let action: Action
+    private let footer: Footer
 
     public init(
-        fieldBottomPadding: CGFloat = 11,
-        @ViewBuilder add: () -> Add, @ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action
+        stacksField: Bool,
+        @ViewBuilder add: () -> Add, @ViewBuilder field: () -> Field,
+        @ViewBuilder action: () -> Action, @ViewBuilder footer: () -> Footer
     ) {
-        self.fieldBottomPadding = fieldBottomPadding
+        self.stacksField = stacksField
         self.add = add()
         self.field = field()
         self.action = action()
+        self.footer = footer()
     }
 
     public var body: some View {
-        HStack(alignment: .bottom, spacing: 0) {
-            add
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.ink)
-                .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+        ZStack(alignment: .bottom) {
             field
                 .textStyle(.message)
                 .foregroundStyle(Theme.ink)
                 .padding(.top, 11)
-                .padding(.bottom, fieldBottomPadding)
+                .padding(.bottom, stacksField ? footerHeight + 2 : 11)
+                .padding(.leading, stacksField ? 16 : Metrics.minimumTarget)
+                .padding(.trailing, stacksField ? 16 : max(Metrics.minimumTarget, actionWidth))
                 .frame(maxWidth: .infinity, alignment: .leading)
-            action
+            HStack(alignment: .center, spacing: 0) {
+                addControl
+                HStack(alignment: .center, spacing: 0) {
+                    footer
+                    action
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionWidth = $0 }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: Metrics.minimumTarget)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(minHeight: Metrics.minimumTarget)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: Metrics.minimumTarget / 2, style: .continuous))
+    }
+
+    private var addControl: some View {
+        add
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.ink)
+            .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+    }
+}
+
+extension ComposerCapsule where Footer == EmptyView {
+    public init(@ViewBuilder add: () -> Add, @ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action) {
+        self.init(stacksField: false, add: add, field: field, action: action) { EmptyView() }
     }
 }
 
