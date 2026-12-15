@@ -12,7 +12,7 @@
 
 ## Global constraints
 
-- At most 200 new handwritten production lines against `96db7e0e94`, excluding tests and docs. Allow 40 for sizing and 160 for tabs; share unused lines. Report measured overage before proceeding.
+- At most 300 new handwritten production lines against `96db7e0e94`, excluding tests, docs and exact moves. Allow 46 for sizing and 254 for tabs; share unused lines. Reuse the existing live frame, retry logic and non-atomic fallback. Report measured overage before proceeding.
 - Keep the sandbox, eligibility check, inert fallback and authenticated reads. No reporting, native, inspector, dependency, widget API or setting changes.
 - Paths below start at `cmd/evener-hub/`; `src` means `frontend/src`, `tools` means `src/panes/session/transcript/tools`. Run Make and Go at the repository root and frontend commands in `frontend`.
 - Set `PLAYWRIGHT_BROWSERS_PATH` to the pinned browser directory for browser and docs checks. In the planning session it is `$EVENER_SCRATCH_DIR/engines`; pass the resolved path to each worker.
@@ -41,7 +41,7 @@
 
 ### Task 2: Hand the same app to the normal file tab
 
-**Files:** `src/panes/doc/{index.tsx,openDoc.ts,DocPane.tsx}`, `src/shell/{workspace.ts,AppShell.tsx}`, `src/panes/session/ConversationBody.tsx`, `tools/{SnapshotWorkspace.tsx,displayHtml.tsx,displayHtml.module.css}`. Update [viewer policy](../../product/html-viewer.md) and [ownership](../../product/subsystems.md). Extend `tools/displayHtml.test.tsx`, `src/panes/session/Session.states.test.tsx`, `src/panes/doc/{openDoc.test.ts,DocPane.test.tsx}` and `src/shell/AppShell.routing.test.tsx`.
+**Files:** `src/panes/doc/{index.tsx,openDoc.ts,DocPane.tsx}`, `src/shell/{workspace.ts,AppShell.tsx,mobile/StackHost.tsx}`, `src/panes/session/ConversationBody.tsx`, `tools/{SnapshotWorkspace.tsx,displayHtml.tsx,displayHtml.module.css}`. Update [viewer policy](../../product/html-viewer.md) and [ownership](../../product/subsystems.md). Extend `tools/displayHtml.test.tsx`, `src/panes/session/Session.states.test.tsx`, `src/panes/doc/{openDoc.test.ts,DocPane.test.tsx}` and `src/shell/AppShell.routing.test.tsx`.
 
 **Interfaces:** `SnapshotParams = { kind: "snapshot"; session: string; owner: string; displayID: string; path: string }`. `openSnapshotBeside(params: SnapshotParams, sourcePaneId: string): void` shares origin, promotion, deduplication and Back with `openDocBeside`. `SnapshotPane({ params }: { params: SnapshotParams })` supplies the tab slot. `SnapshotWorkspace({ children }: { children: ReactNode })` holds live surfaces across host changes.
 
