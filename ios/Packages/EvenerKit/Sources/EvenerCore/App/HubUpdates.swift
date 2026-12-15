@@ -207,6 +207,35 @@ public final class HubUpdates {
     }
 }
 
+@MainActor @Observable
+public final class HostInventoryState {
+    public private(set) var rows: [HostRow] = []
+    public private(set) var loaded = false
+    private var receipts: [String: OperationRecord] = [:]
+
+    public init() {}
+
+    public func record(_ operation: OperationRecord) {
+        receipts[operation.host] = operation
+    }
+
+    public func receipt(for host: HostRow) -> OperationRecord? {
+        guard let record = receipts[host.name], record.generation == host.generation,
+              record.incarnationId == host.incarnationId else { return nil }
+        return record
+    }
+
+    public func load(from session: HubSession) async throws {
+        rows = try await session.call(.evenerHostList, NoParams()).hosts
+        loaded = true
+        for host in rows {
+            guard let record = receipt(for: host), record.inProgress else { continue }
+            let records = try await session.hostOperations(for: host, tracking: record.id)
+            if let current = records.first(where: { $0.id == record.id }) { receipts[host.name] = current }
+        }
+    }
+}
+
 /// Opening a plan replaces the previous review for that host. Only explicit
 /// selection requests one, and only confirmation submits its operation ID.
 @MainActor @Observable
@@ -245,13 +274,17 @@ public final class HostUpdateReview {
         }
     }
 
-    public func deploy(to host: HostRow) async throws -> String {
+    public func deploy(to host: HostRow, inventory: HostInventoryState) async throws -> String {
         guard let selection, let offer, host.canReviewUpdate, host.name == offer.plan.host,
               host.generation == offer.plan.generation, host.incarnationId == selection.incarnation,
               session.generation == selection.generation else { throw HostSettingsError.changed }
         do {
             let receipt = try await session.call(.evenerHostDeploy, HostDeployParams(name: host.name,
                 token: offer.token, operationId: selection.id))
+            // The operator can return to the list before the editor reads operation history.
+            inventory.record(OperationRecord(id: receipt.id, clientOperationId: receipt.clientOperationId,
+                host: host.name, generation: host.generation, incarnationId: host.incarnationId,
+                kind: "deploy", state: receipt.state))
             if self.selection?.id == selection.id { cancel() }
             return receipt.id
         } catch let error as WireCallError {

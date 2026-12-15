@@ -7,12 +7,10 @@ struct HostInventory: View {
     let hub: HubScope
     private var session: HubSession { hub.session }
     private var demo: Bool { hub.isDemo }
-    @State private var rows: [HostRow] = []
-    @State private var loaded = false
+    @State private var inventory = HostInventoryState()
     @State private var operation = SettingsOperation()
     @State private var adding = false
     @State private var updating = false
-    @State private var receipts: [String: OperationRecord] = [:]
 
     var body: some View {
         PaperList {
@@ -24,14 +22,14 @@ struct HostInventory: View {
                 .modifier(SettingsPickerStyle())
                 .accessibilityIdentifier("hosts.mode")
             } footer: {
-                if updating && !rows.isEmpty {
+                if updating && !inventory.rows.isEmpty {
                     Text("Choose one host to review its update. A new review replaces the previous plan for that host.")
                 }
             }
-            ForEach(rows, id: \.name) { row in
-                let receipt = receipt(for: row)
+            ForEach(inventory.rows, id: \.name) { row in
+                let receipt = inventory.receipt(for: row)
                 NavigationLink {
-                    HostEditor(hub: hub, row: row, updating: updating, report: { receipts[$0.host] = $0 }) { await load() }
+                    HostEditor(hub: hub, row: row, inventory: inventory, updating: updating) { await load() }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: row.name).textStyle(.rowTitle)
@@ -44,17 +42,17 @@ struct HostInventory: View {
                     }
                 }.accessibilityIdentifier("hosts.row." + row.name)
             }
-            if loaded && rows.isEmpty {
+            if inventory.loaded && inventory.rows.isEmpty {
                 ContentUnavailableView(updating ? "No remote hubs to update" : "No remote hosts", systemImage: "network",
                                        description: demo ? Text("The demo runs on one machine.") : Text("Add a host to work with sessions on another machine."))
                     .accessibilityIdentifier(updating ? "hosts.emptyUpdates" : "hosts.empty")
             }
-            if !loaded || operation.error != nil { SettingsStatus(operation: operation) }
+            if !inventory.loaded || operation.error != nil { SettingsStatus(operation: operation) }
         }
         .navigationTitle("Hosts")
         .toolbarTitleDisplayMode(.inline)
-        .toolbar { if !demo && (!updating || rows.isEmpty) { Button("Add host", systemImage: "plus") { adding = true } } }
-        .navigationDestination(isPresented: $adding) { HostEditor(hub: hub, row: nil) { await load() } }
+        .toolbar { if !demo && (!updating || inventory.rows.isEmpty) { Button("Add host", systemImage: "plus") { adding = true } } }
+        .navigationDestination(isPresented: $adding) { HostEditor(hub: hub, row: nil, inventory: inventory) { await load() } }
         .task(id: session.generation) {
             while !Task.isCancelled {
                 await load()
@@ -64,22 +62,8 @@ struct HostInventory: View {
         }
     }
 
-    private func receipt(for host: HostRow) -> OperationRecord? {
-        guard let record = receipts[host.name], record.generation == host.generation,
-              record.incarnationId == host.incarnationId else { return nil }
-        return record
-    }
-
     private func load() async {
-        await operation.perform {
-            rows = try await session.call(.evenerHostList, NoParams()).hosts
-            loaded = true
-            for host in rows {
-                guard let record = receipt(for: host), record.inProgress else { continue }
-                let records = try await session.hostOperations(for: host, tracking: record.id)
-                if let current = records.first(where: { $0.id == record.id }) { receipts[host.name] = current }
-            }
-        }
+        await operation.perform { try await inventory.load(from: session) }
     }
 }
 
@@ -107,7 +91,7 @@ private extension HostRow {
 private struct HostEditor: View {
     let hub: HubScope
     let updating: Bool
-    let report: (OperationRecord) -> Void
+    let inventory: HostInventoryState
     private var session: HubSession { hub.session }
     @State private var row: HostRow?
     @State private var editBase: HostRow?
@@ -143,11 +127,11 @@ private struct HostEditor: View {
         }
     }
 
-    init(hub: HubScope, row: HostRow?, updating: Bool = false, report: @escaping (OperationRecord) -> Void = { _ in },
+    init(hub: HubScope, row: HostRow?, inventory: HostInventoryState, updating: Bool = false,
          refresh: @escaping () async -> Void) {
         self.hub = hub
         self.updating = updating && row?.canReviewUpdate == true
-        self.report = report
+        self.inventory = inventory
         _reviewOnOpen = State(initialValue: self.updating)
         _review = State(initialValue: HostUpdateReview(session: hub.session))
         _row = State(initialValue: row)
@@ -295,7 +279,7 @@ private struct HostEditor: View {
             } else if action == .deploy, let plan = review.plan {
                 Text(plan.restartFollows ? "Deploy to \(plan.host) and restart its hub?" : "Deploy to \(plan.host) without restarting its hub?")
             } else if action == .restart {
-                Text("Restart the hub on \(confirmRow?.name ?? "") without installing an update?")
+                Text("Restart the hub on \(confirmRow?.name ?? "")? Reconnecting may install a compatible hub build.")
             }
         }
     }
@@ -401,7 +385,7 @@ private struct HostEditor: View {
         case .deploy:
             guard let row, row.generation == host.generation, row.incarnationId == host.incarnationId,
                   !registrationMissing, repairID == nil else { throw HostSettingsError.changed }
-            trackedOperation = try await review.deploy(to: row)
+            trackedOperation = try await review.deploy(to: row, inventory: inventory)
             await readCurrent()
         case .credentials:
             guard session.generation == confirmGeneration else { throw HostSettingsError.changed }
@@ -439,9 +423,9 @@ private struct HostEditor: View {
         do {
             // Status only serves live registrations. The registry list also
             // owns removed entries whose teardown is still outstanding.
-            let inventory = try await session.call(.evenerHostList, NoParams()).hosts
+            let rows = try await session.call(.evenerHostList, NoParams()).hosts
             guard ticket == readTicket, !Task.isCancelled else { return }
-            guard let fresh = inventory.first(where: { $0.name == name }) else {
+            guard let fresh = rows.first(where: { $0.name == name }) else {
                 registrationMissing = true
                 review.operations = []
                 pushed = nil
@@ -473,7 +457,7 @@ private struct HostEditor: View {
             guard ticket == readTicket, !Task.isCancelled else { return }
             review.operations = records
             if let record = records.first(where: { $0.id == trackedOperation }) ?? review.activeOperation {
-                report(record)
+                inventory.record(record)
             }
             readError = nil
         } catch {

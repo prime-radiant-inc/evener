@@ -95,9 +95,13 @@ A managed host needs SSH connectivity, the required tools, and repository/config
    previous plan for that host.
 3. Check the target build and whether deployment restarts the remote hub.
    Confirm **Deploy** for that host or cancel without deploying.
-4. Follow the operation on the host. Choose another host to update it
-   independently. If a reply is lost, check the operation record before
-   starting another deployment.
+4. Follow the operation in host details. On iPhone, you can also return to the
+   host list as soon as the hub accepts the deployment. The row tracks it
+   through completion. If a reply is lost, check the operation record before
+   starting another deployment. You can update other hosts independently.
+
+**Restart hub** reconnects to the remote host if needed. Reconnecting can
+install a compatible hub build if the remote protocol is too old.
 
 ### Remote Manager and input support
 

@@ -101,12 +101,16 @@ struct HubMaintenanceTests {
     }
 
     @Test func onlyTheSelectedHostCanConsumeItsReviewedPlan() async throws {
-        let server = try LaunchHub()
+        let server = try LaunchHub(auto: [
+            "evener/host/list": #"{"hosts":[{"name":"birch","generation":2,"incarnationId":"one"},{"name":"elm","generation":2,"incarnationId":"two"}]}"#,
+            "evener/host/operations": #"{"generation":2,"incarnationId":"one","operations":[{"id":"receipt","host":"birch","generation":2,"incarnationId":"one","kind":"deploy","state":"complete"}]}"#
+        ])
         await server.connect()
+        let inventory = HostInventoryState()
+        try await inventory.load(from: server.session)
         let review = HostUpdateReview(session: server.session)
-        let host = HostRow(name: "birch", generation: 2, incarnationId: "one")
-        var other = host
-        other.name = "elm"
+        let host = try #require(inventory.rows.first { $0.name == "birch" })
+        let other = try #require(inventory.rows.first { $0.name == "elm" })
         #expect(server.sentCount("evener/host/plan") == 0)
         let start = Task { try await review.select(other) }
         let first = await server.request("evener/host/plan")
@@ -115,7 +119,7 @@ struct HubMaintenanceTests {
         try await start.value
         review.cancel()
         #expect(review.plan == nil)
-        await #expect(throws: HostSettingsError.self) { try await review.deploy(to: other) }
+        await #expect(throws: HostSettingsError.self) { try await review.deploy(to: other, inventory: inventory) }
 
         let next = Task { try await review.select(host) }
         let second = await server.request("evener/host/plan")
@@ -125,15 +129,28 @@ struct HubMaintenanceTests {
         #expect(review.plan?.restartFollows == true)
         var replacement = host
         replacement.incarnationId = "two"
-        await #expect(throws: HostSettingsError.self) { try await review.deploy(to: replacement) }
+        await #expect(throws: HostSettingsError.self) { try await review.deploy(to: replacement, inventory: inventory) }
         #expect(server.sentCount("evener/host/deploy") == 0)
-        let deploy = Task { try await review.deploy(to: host) }
+        let deploy = Task { try await review.deploy(to: host, inventory: inventory) }
         let request = await server.request("evener/host/deploy")
         let sent = try request.params(as: HostDeployParams.self)
         #expect(sent.name == host.name && sent.token == "second" && !sent.operationId.isEmpty)
-        server.reply(request, #"{"id":"receipt","state":"pending"}"#)
+        server.reply(request, #"{"id":"receipt","clientOperationId":"\#(sent.operationId)","state":"pending"}"#)
         #expect(try await deploy.value == "receipt")
         #expect(review.plan == nil)
+        let pending = try #require(inventory.receipt(for: host))
+        #expect(pending.id == "receipt" && pending.clientOperationId == sent.operationId && pending.state == .pending)
+        #expect(inventory.receipt(for: other) == nil)
+        #expect(inventory.receipt(for: replacement) == nil)
+
+        try await inventory.load(from: server.session)
+        let completed = try #require(inventory.receipt(for: host))
+        #expect(completed.id == pending.id && completed.state == .complete)
+        try await inventory.load(from: server.session)
+        let frames = try #require(server.newestSocket).sentFrames.compactMap(SentFrame.init)
+        let reads = try frames.filter { $0.method == "evener/host/operations" }.map { try $0.params(as: HostOperationsParams.self) }
+        #expect(reads.map(\.name) == [host.name, host.name])
+        #expect(reads.map(\.latest) == [false, true])
         #expect(server.sentCount("evener/host/deploy") == 1)
         await server.shutDown()
     }
@@ -146,9 +163,11 @@ struct HubMaintenanceTests {
         let select = Task { try await review.select(host) }
         await server.answer("evener/host/plan", #"{"outcome":"planned","plan":{"host":"elm","generation":1},"token":"one"}"#)
         try await select.value
-        let deploy = Task { try await review.deploy(to: host) }
+        let inventory = HostInventoryState()
+        let deploy = Task { try await review.deploy(to: host, inventory: inventory) }
         server.fail(await server.request("evener/host/deploy"), code: -32013, data: #"{"evenerErrorInfo":"token-expired"}"#)
         await #expect(throws: (any Error).self) { try await deploy.value }
+        #expect(inventory.receipt(for: host) == nil)
         #expect(review.plan == nil)
         #expect(server.sentCount("evener/host/plan") == 1)
         #expect(server.sentCount("evener/host/deploy") == 1)
