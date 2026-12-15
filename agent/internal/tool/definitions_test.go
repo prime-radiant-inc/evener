@@ -1793,7 +1793,7 @@ func TestPatternDescriptionsNameTheirRegexDialect(t *testing.T) {
 	}
 	grep := patternDescription(DefGrep())
 	if !strings.Contains(grep, "Regex") || !strings.Contains(grep, "plain words match literally") ||
-		!strings.Contains(grep, "ripgrep") || !strings.Contains(grep, "Go RE2") {
+		!strings.Contains(grep, "Sandboxed searches use Go RE2") || !strings.Contains(grep, "unconfined searches use ripgrep") {
 		t.Errorf("grep pattern description = %q, want regex, literal-match guidance, and backend-qualified dialect", grep)
 	}
 	memory := patternDescription(MemoryDefinition(DefGrep(), "memory_search"))
