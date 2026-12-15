@@ -2714,6 +2714,11 @@ test.each(["tools", "intent"] as const)(
       expect(port.querySelector('[data-view-anchor-id="run:a"]')?.getBoundingClientRect().top).toBe(-900);
       const outside = screen.getByRole("button", { name: "Outside reader" });
       outside.focus();
+      // A browser delivers earlier scroll steps before the mode switch changes
+      // the row set. Flush them while the full rows are still mounted so the
+      // scroll listener captures the run:a reading point instead of falling
+      // back among the collapsed alias rows at the old width.
+      await act(async () => external.notify(() => false));
       mounted.rerender(body(level));
       if (level === "intent") {
         const summary = port.querySelector('details[data-testid="intent-group"] > summary');
@@ -2725,10 +2730,6 @@ test.each(["tools", "intent"] as const)(
       // attach in a microtask, which a browser finishes before it delivers the
       // next observation. Flush that before the reflow arrives.
       await act(async () => {});
-      // A browser delivers earlier scroll steps before it delivers the reflow
-      // observation. Flush them at the old width so they cannot be read as the
-      // reader moving after the reflow already changed the viewport width.
-      await act(async () => external.notify(() => false));
       // The width reflow arrives after the mode switch, as a browser's
       // observer delivers it, so the new row set is measured at the new width.
       geometry.width = 352;
