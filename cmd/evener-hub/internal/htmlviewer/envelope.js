@@ -85,48 +85,51 @@
     });
   // The author frame is opaque, so it posts its own extent; viewport echoes would loop.
   const trackSize = () => {
-    let width = innerWidth, height = innerHeight, extent = 0, pending, fresh, grew;
+    let previous = { width: innerWidth, height: innerHeight, extent: 0, grew: false, changed: false };
+    let pending = 0;
     const measure = () => {
+      pending = 0;
       const rect = document.body.getBoundingClientRect();
       // Document coordinates keep the extent stable while a capped app scrolls.
       const next = Math.max(
         rect.bottom + scrollY + parseFloat(getComputedStyle(document.body).marginBottom),
         rect.top + scrollY + document.body.scrollHeight,
       );
-      const resized = innerWidth === width && innerHeight !== height;
+      const resized = innerWidth === previous.width && innerHeight !== previous.height;
       // A height-only resize is feedback when it shrinks the extent or repeats the viewport delta; a mutation counts only after a growth the viewer applied.
-      const echo = resized && (!fresh || grew) && (next < extent || Math.abs(next - extent - innerHeight + height) < 1);
+      const echo = resized && (!previous.changed || previous.grew) &&
+        (next < previous.extent || Math.abs(next - previous.extent - innerHeight + previous.height) < 1);
       // No in-flow content means no measurable flow; keep the initial size.
-      const posted = Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - extent) >= 1;
+      const posted =
+        Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - previous.extent) >= 1;
       if (posted) parent.postMessage({ type: "snapshot-size", height: next }, "*");
-      grew = posted ? resized && next > extent && innerHeight === extent : grew && innerWidth === width;
-      width = innerWidth, height = innerHeight, extent = next, fresh = false;
+      const grew = posted
+        ? resized && next > previous.extent && innerHeight === previous.extent
+        : previous.grew && innerWidth === previous.width;
+      previous = { width: innerWidth, height: innerHeight, extent: next, grew, changed: false };
     };
-    const schedule = () => (pending ||= requestAnimationFrame(() => { pending = 0; measure(); }));
-    const content = () => { fresh = true; schedule(); };
+    const schedule = () => { pending ||= requestAnimationFrame(measure); };
+    const content = () => {
+      previous.changed = true;
+      schedule();
+    };
     new ResizeObserver(schedule).observe(document.documentElement);
     addEventListener("resize", schedule);
-    new MutationObserver(content).observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-    });
+    const mutationOptions = { childList: true, subtree: true, characterData: true, attributes: true };
+    new MutationObserver(content).observe(document.documentElement, mutationOptions);
     // Late resource loads change overflow without a mutation or root resize.
     document.addEventListener("load", content, true);
     schedule();
   };
-  const adoptSize = (child) => {
+  sentinelProvesBoundary().then((proven) => {
+    if (!proven)
+      return showInert("This browser could not verify the document's connection restrictions, so the snapshot is shown as source.");
+    const child = mount(source + "<script>(" + trackSize + ")()<" + "/script>");
     addEventListener("message", (event) => {
       if (event.source !== child.contentWindow || !event.data || event.data.type !== "snapshot-size") return;
       const height = event.data.height;
       if (!Number.isFinite(height) || height <= 0 || height > 1e6) return;
       frameElement?.style.setProperty("--snapshot-height", `${height}px`);
     });
-  };
-  sentinelProvesBoundary().then((proven) => {
-    if (!proven)
-      return showInert("This browser could not verify the document's connection restrictions, so the snapshot is shown as source.");
-    adoptSize(mount(source + "<script>(" + trackSize + ")()<" + "/script>"));
   });
 })();

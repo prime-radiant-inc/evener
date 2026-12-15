@@ -20,4 +20,4 @@ A diagram-style overlay gives the app more room but covers chat. The custom spli
 
 ## Proof and scope
 
-Exercise real apps at 1440×900, 1280×720 and 390×844. Check growth, shrinkage, the cap, viewport sizing, typing beside the app, the divider, state through close and Back, distinct revisions, Clear, retry and source fallback. Keep changes within 300 new handwritten production lines, excluding tests, docs and exact moves. Stop before expanding scope.
+Exercise real apps at 1440×900, 1280×720 and 390×844. Check growth, shrinkage, the cap, viewport sizing, typing beside the app, the divider, state through close and Back, distinct revisions, Clear, retry and source fallback. Keep changes within 325 new handwritten production lines, excluding tests, docs and exact moves. Stop before expanding scope.

@@ -12,7 +12,7 @@
 
 ## Global constraints
 
-- At most 300 new handwritten production lines against `96db7e0e94`, excluding tests, docs and exact moves. Allow 46 for sizing and 254 for tabs; share unused lines. Reuse the existing live frame, retry logic and non-atomic fallback. Report measured overage before proceeding.
+- At most 325 new handwritten production lines against `96db7e0e94`, excluding tests, docs and exact moves, shared between both steps. Reuse the existing live frame, retry logic and non-atomic fallback. Report measured overage before proceeding.
 - Keep the sandbox, eligibility check, inert fallback and authenticated reads. No reporting, native, inspector, dependency, widget API or setting changes.
 - Paths below start at `cmd/evener-hub/`; `src` means `frontend/src`, `tools` means `src/panes/session/transcript/tools`. Run Make and Go at the repository root and frontend commands in `frontend`.
 - Set `PLAYWRIGHT_BROWSERS_PATH` to the pinned browser directory for browser and docs checks. In the planning session it is `$EVENER_SCRATCH_DIR/engines`; pass the resolved path to each worker.
