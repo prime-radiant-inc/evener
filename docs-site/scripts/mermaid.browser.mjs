@@ -78,3 +78,38 @@ test("A fence mermaid cannot parse stays raw, leaks no error diagram, and does n
   ).toBe(0);
   expect(errors).toEqual([]);
 });
+
+test("A mermaid label cannot inject forbidden markup into the rendered diagram", async ({
+  page,
+}) => {
+  const errors = [];
+  const dialogs = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.message());
+    await dialog.dismiss();
+  });
+  await page.goto("http://127.0.0.1:4174/evener/injection");
+  await waitForDiagrams(page);
+  const diagram = page.locator(".vp-doc .mermaid-diagram");
+  await expect(diagram.locator("svg")).toBeVisible();
+  await expect(diagram.locator("svg .node")).toHaveCount(2);
+  await expect(
+    diagram.locator(
+      "a, img, image, video, audio, iframe, object, embed, source, track, form, input",
+    ),
+  ).toHaveCount(0);
+  await expect(diagram.locator("[onerror], [onclick], [onload]")).toHaveCount(0);
+  expect(
+    await diagram.locator("svg").evaluate((svg) =>
+      [...svg.querySelectorAll("*")].some((element) =>
+        [...element.attributes].some((attribute) =>
+          /^\s*javascript:/i.test(attribute.value),
+        ),
+      ),
+    ),
+  ).toBe(false);
+  await expect(diagram.locator("svg")).toContainText("visible");
+  expect(dialogs).toEqual([]);
+  expect(errors).toEqual([]);
+});
