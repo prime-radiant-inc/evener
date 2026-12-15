@@ -43,7 +43,7 @@ struct ComposerBar: View {
             } else {
                 ComposerNotice(scope: scope, problem: problem)
             }
-            ComposerCapsule {
+            ComposerCapsule(fieldBottomPadding: showsModelEffort ? 0 : 11) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
                         acceptsAttachments: scope.thread.model?.hasForeignHarness != true,
                         preparing: preparing, stage: stage, pasteText: appendPastedText) { prefix in
@@ -90,7 +90,8 @@ struct ComposerBar: View {
     }
 
     private var showsModelEffort: Bool {
-        focused || !scope.composer.draft.isEmpty || invoked != nil
+        (focused || !scope.composer.draft.isEmpty || invoked != nil)
+            && ComposerModelEffort.hasIndicator(scope: scope)
     }
 
     private func openPicker(_ command: SessionCommand) {

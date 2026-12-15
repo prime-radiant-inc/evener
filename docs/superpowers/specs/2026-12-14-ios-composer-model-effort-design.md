@@ -6,8 +6,8 @@ The native iPhone client's focused composer shows Attach, the draft, and Send in
 
 ## Goals
 
-- When the composer is focused, or holds a draft, show one quiet `Model · Effort` cluster inside the same glass capsule under the draft.
-- Keep model and effort as two independent controls. The model opens the existing model catalog picker; effort opens the reasoning-effort levels.
+- When the composer is focused, or holds a draft, show one quiet cluster inside the same glass capsule under the draft: a context fullness ring followed by `Model · Effort`.
+- Keep model and effort as two independent controls. The model opens the existing model catalog picker; effort opens the reasoning-effort levels. The context ring is a non-interactive status indicator.
 - Keep the resting, empty, unfocused composer one line.
 - Keep the full model and effort values readable above the keyboard, in light and dark appearance, and at large text sizes.
 - Reuse the existing session command pickers and mutation paths. No AppWire changes.
@@ -21,7 +21,7 @@ The native iPhone client's focused composer shows Attach, the draft, and Send in
 
 ## Constraints
 
-- Model and effort read as one visual cluster (`Meridian Large 2 · High`) with tight spacing and no extra boxes.
+- The context ring, model, and effort read as one left-aligned visual cluster with tight spacing and no extra boxes. Their vertical centers align with the centers of the capsule's Add and Send/Stop/Steer buttons, not horizontally centered.
 - In the compact row, the model label truncates first and effort stays visible. At accessibility text sizes the cluster stacks vertically and each value wraps so the full name stays readable.
 - Controls meet 44 pt tap targets and keep separate VoiceOver labels.
 - If model or effort cannot be changed (read-only, offline, an unavailable owning host, or unsupported), show the plain value without a chevron.
@@ -47,14 +47,15 @@ At empty, unfocused rest the capsule remains the current single row.
 
 - **Model:** the cached model catalog's display name for the session's `catalogModelID` when available, else the live Thread model's model id/provider, else the Board row's `modelName` while the Thread has no model identity. A successful `modelCatalog()` read stores the catalog on `SessionScope` so a model picked from the composer updates the label immediately without waiting for navigation refresh.
 - **Effort:** the overridden reasoning effort when set, else the resolved default tier when reported, else “Model default”. Hidden when the model does not support reasoning and has no effort value.
+- **Context:** a small ring shown when `ContextGauge` has a positive ceiling: the session's compaction threshold when set, else its context window. Pressure comes from used tokens against that ceiling (or `contextPressure` when no threshold is set). The fill uses the accent tone below 80% pressure, the needs-you amber tone from 80%, and the failed red tone from 95%; a track uses the hairline tone. The ring carries a VoiceOver label and identifier `dock.context` and is hidden when the ceiling is zero.
 - The cluster uses the session picker's `reasoningEffortName` capitalization and `.supporting` text style with secondary ink and tertiary chevrons.
 
 ### Controls
 
 - Model portion: button labeled “Model, <name>” with identifier `dock.model`; opens `SessionCommandSheet(command: .model, scope:)` when `scope.supports(.model)`, otherwise plain text.
 - Effort portion: button labeled “Effort, <level>” with identifier `dock.effort`; opens `SessionCommandSheet(command: .effort, scope:)` when `scope.supports(.effort)`, otherwise plain text.
-- In the compact row, the model label has `.lineLimit(1)` and tail truncation while the effort control keeps its intrinsic width; at accessibility dynamic type sizes the two controls stack vertically and both allow wrapping.
-- Each button has a 44 pt minimum target.
+- In the compact row, the context ring, model label, and effort control sit on one line, left-aligned; the model label has `.lineLimit(1)` and tail truncation while the effort control keeps its intrinsic width. At accessibility dynamic type sizes the two controls stack vertically and both allow wrapping.
+- Each button has a 44 pt minimum target. The model/effort/context row sits flush with the capsule's bottom edge so its controls share the Add and Send/Stop/Steer button centerline; the draft keeps its own top inset.
 - The effort sheet rows gain identifiers `session.effort.default` and `session.effort.option.<level>` and an `.isSelected` trait for the current level. The model sheet says the change applies from the next turn and can resume a quota wait; the effort sheet says it applies from the next model request.
 
 ### Mockups
@@ -63,6 +64,6 @@ Design review mockups: https://artifacts.trout-rigel.ts.net/p/ios-composer-model
 
 ## Verification
 
-- UI test: controls are absent at rest, appear when the composer is focused or has a draft, and open their pickers. Changing the model with an unfocused draft keeps the draft, keeps the keyboard dismissed, and remembers the selection. Changing effort updates the selected level. The existing working-turn queue UI test keeps a queued message card reachable above the expanded composer, and a queued action remains tappable above a multiline draft while the keyboard and model controls remain visible.
-- EvenerCore test: a successful model catalog read is retained on the session scope for display-name lookup.
+- UI test: controls are absent at rest, appear when the composer is focused or has a draft, and open their pickers. The context ring is present and the context, model, effort, Add, and Send controls share one vertical center line. Changing the model with an unfocused draft keeps the draft, keeps the keyboard dismissed, and remembers the selection. Changing effort updates the selected level. The existing working-turn queue UI test keeps a queued message card reachable above the expanded composer, and a queued action remains tappable above a multiline draft while the keyboard and model controls remain visible.
+- EvenerCore tests: model label precedence and context gauge ceilings, pressure, and tone thresholds; a successful model catalog read is retained on the session scope for display-name lookup.
 - Simulator screenshots on iPhone Duo cover and Pro in light/dark, plus `make test-kit` / `ios/scripts/test-kit.sh` and build.

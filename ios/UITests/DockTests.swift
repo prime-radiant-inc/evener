@@ -323,6 +323,24 @@ final class DockTests: EvenerUITestCase {
 
     // MARK: While the agent works
 
+    func testComposerIndicatorsShareTheButtonCenterLine() {
+        launch("-demo", "-session", "long")
+        let field = waitFor("dock.field")
+        field.tap()
+        field.typeText("Center line")
+        waitForKeyboard()
+        let add = waitFor("dock.add")
+        let send = waitFor("dock.send")
+        let indicators = ["dock.context", "dock.model", "dock.effort"].map { waitFor($0) }
+        for indicator in indicators {
+            XCTAssertEqual(
+                indicator.frame.midY, add.frame.midY, accuracy: 1,
+                "\(indicator.identifier) \(indicator.frame) vs Add \(add.frame)")
+        }
+        XCTAssertEqual(send.frame.midY, add.frame.midY, accuracy: 1, "Send \(send.frame) vs Add \(add.frame)")
+        shot("composer-indicators-centered")
+    }
+
     func testAMessageQueuedBehindAWorkingTurnCanBeSteeredEditedAndRemoved() {
         launch("-demo", "approval-testing", "-session", "working")
         // The agent is working: with nothing typed the action is Stop.

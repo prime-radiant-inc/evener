@@ -182,10 +182,11 @@ from the host’s catalog, a reasoning effort or default, or a Board pin section
 compaction, clearing context and shutdown. Archive is available from an
 eligible stopped session’s own conversation. In the composer, `/model`,
 `/effort` and `/goal` open their editors or accept a value directly. When the
-message field is focused or holds a draft, the capsule also shows the session’s
-model and reasoning effort as one quiet cluster: tap the model to open the
-catalog, or the effort value to choose a level. Offline or read-only sessions
-show the values without controls. Reasoning effort applies from the next model
+message field is focused or holds a draft, the capsule also shows the context
+fullness ring and the session’s model and reasoning effort as one quiet,
+left-aligned cluster centered vertically with the composer buttons: tap the
+model to open the catalog, or the effort value to choose a level. Offline or
+read-only sessions show the values without controls. Reasoning effort applies from the next model
 request; a model switch applies from the next turn and can resume a turn
 waiting on quota. Touch and hold a sent message to fork at that point and edit
 its original text in the child.
@@ -518,7 +519,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `find.field`, `find.count`, `find.previous`, `find.next`, `find.done` | Find's bar |
 | `conversation.dock.bar`, `conversation.dock.belowFold` | The dock's region: in its bar, or below a Duo's fold |
 | `dock.field`, `dock.send`, `dock.stop`, `dock.steer`, `dock.notice` | The composer, its actions, and the line above it |
-| `dock.model`, `dock.effort` | The composer’s model and reasoning-effort controls while it is focused or holds a draft |
+| `dock.context`, `dock.model`, `dock.effort` | The composer’s context indicator and model and reasoning-effort controls while it is focused or holds a draft |
 | `dock.add`, `dock.add.photos`, `.camera`, `.files`, `.paste`; `dock.attachments`, `dock.attachment`, `dock.attachment.remove` | The "+" menu; the draft's attachment chips |
 | `conversation.status` | Current activity at the top of the conversation |
 | `dock.waiting`, `dock.waiting.row`, `dock.waiting.steerNow`, `.sendNow`, `.edit`, `.remove`, `.discard`, `.more` | Messages waiting to reach the agent, and their actions |
