@@ -1,12 +1,41 @@
 import { htmlDisplayID } from "@evener/appwire-client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useThreadsStore } from "../../../../stores/threads";
-import { Button, DisclosureHeading } from "../../../../widgets";
+import { Button, DisclosureHeading, EmptyState, PaneScaffold } from "../../../../widgets";
+import { filenameOf } from "../../../doc/docFile";
+import type { SnapshotParams } from "../../../doc/openDoc";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import styles from "./displayHtml.module.css";
 import { useSnapshotWorkspace } from "./SnapshotWorkspace";
 
 type SnapshotOwner = { url: string; threadRef: string };
+
+export const snapshotDisplayURL = (owner: string, displayID: string): string =>
+  `/api/html-displays/${encodeURIComponent(owner)}/${displayID}`;
+
+function usableSnapshotKey(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value !== "." && value !== "..";
+}
+
+export function SnapshotPane({ params }: { params: SnapshotParams }) {
+  const { session, owner, displayID } = params;
+  const valid =
+    usableSnapshotKey(session) &&
+    usableSnapshotKey(owner) &&
+    typeof displayID === "string" &&
+    /^[\da-f]{64}$/.test(displayID);
+  return (
+    <PaneScaffold title={typeof params.path === "string" ? filenameOf(params.path) : undefined}>
+      {valid ? (
+        <div className={styles.expandedSource}>
+          <SnapshotSource url={snapshotDisplayURL(owner, displayID)} threadRef={session} reopen={0} />
+        </div>
+      ) : (
+        <EmptyState title="Snapshot unavailable" reason="unavailable" />
+      )}
+    </PaneScaffold>
+  );
+}
 
 function SnapshotSource({ url, threadRef, reopen }: SnapshotOwner & { reopen: number }) {
   const hydration = useThreadsStore((state) => state.hydrations.get(threadRef));
@@ -56,7 +85,7 @@ export function DisplayBody({ item, sessionRef: ref }: ToolRenderProps) {
   const sessionRef = useSnapshotWorkspace()?.resolved ?? ref;
   const id = htmlDisplayID(item);
   if (!sessionRef || !id || sessionRef === "." || sessionRef === "..") return null;
-  const url = `/api/html-displays/${encodeURIComponent(sessionRef)}/${id}`;
+  const url = snapshotDisplayURL(sessionRef, id);
   const name =
     item.raw && typeof item.raw === "object" && "path" in item.raw && typeof item.raw.path === "string"
       ? item.raw.path

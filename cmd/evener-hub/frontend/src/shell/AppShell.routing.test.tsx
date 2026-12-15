@@ -10,7 +10,7 @@ import { flushSync } from "react-dom";
 
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
-import { openDocBeside } from "../panes/doc/openDoc";
+import { openDocBeside, openSnapshotBeside } from "../panes/doc/openDoc";
 import { askDockStore } from "../panes/session/composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "../panes/session/composer/askDock/askDockTestUtils";
 import { pendingAskTurns } from "../panes/session/composer/composerTestUtils";
@@ -164,6 +164,38 @@ async function saveRealSessionLayout(): Promise<void> {
   expect(localStorage.getItem(LAYOUT_KEY)).not.toBeNull();
   resetWorkspaceStoreForTests();
 }
+
+const snapshotDisplayID = "c".repeat(64);
+const snapshotParams = {
+  kind: "snapshot",
+  session: "local:session-a",
+  owner: "remote:owner",
+  displayID: snapshotDisplayID,
+  path: "report.html",
+} as const;
+
+test("a snapshot opened beside its source keeps the focused companion route and reads its display", async () => {
+  await settledDocumentRoute("local:session-a");
+  const source = workspaceStore.getState().mainPane();
+  if (!source) throw new Error("routed source missing");
+  const fetch = vi.fn(async () => new Response("<p>restored</p>", { headers: { "Content-Type": "text/plain" } }));
+  vi.stubGlobal("fetch", fetch);
+  act(() => openSnapshotBeside(snapshotParams, source.id));
+  const doc = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!doc) throw new Error("snapshot document missing");
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(doc.id));
+  expect(doc.params).toEqual(snapshotParams);
+  expect(documentPaneState(doc)?.origin).toBe(source);
+  expect(documentPaneState(doc)?.reference).toBeUndefined();
+  expect(workspaceStore.getState().mainPane()).toBe(source);
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/html-displays/${encodeURIComponent("remote:owner")}/${snapshotDisplayID}`,
+      expect.objectContaining({ credentials: "same-origin" }),
+    ),
+  );
+  expect(window.location.pathname).toBe("/s/local:session-a");
+});
 
 async function saveRealSessionPanelLayout(): Promise<void> {
   window.history.pushState({}, "", "/s/local:session-a");

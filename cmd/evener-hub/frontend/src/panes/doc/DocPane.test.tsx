@@ -32,7 +32,7 @@ import { readModuleCss } from "../../styles/cssBlock";
 import { installMobileViewport } from "../session/testing/mobileViewport";
 import DocPane from "./DocPane";
 import docpaneStyles from "./docpane.module.css";
-import { type DocParams, openDocBeside } from "./openDoc";
+import { type DocPaneParams, type DocParams, openDocBeside } from "./openDoc";
 import "./index";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 
@@ -657,6 +657,29 @@ test("a restored artifacts document reads the same retained file again", async (
   await screen.findByText("retained report body");
   const read = requests.map((url) => url.searchParams.get("path"));
   expect(read).toEqual([`${artifactsDir}/${relativePath}`]);
+});
+
+test("a restored snapshot document reads its display instead of the file renderer", async () => {
+  respond("snapshot body");
+  const displayID = "c".repeat(64);
+  workspaceStore.getState().openPane("doc", {
+    session: ref,
+    kind: "snapshot",
+    owner: "remote:owner",
+    displayID,
+    path: "report.html",
+  });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocPaneParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(await screen.findByText("snapshot body")).toBeTruthy();
+  expect(requests.map((url) => url.pathname)).toEqual([
+    `/api/html-displays/${encodeURIComponent("remote:owner")}/${displayID}`,
+  ]);
 });
 
 // A saved artifacts pane records the concrete file it opened. A stable ref can

@@ -1,12 +1,14 @@
 import { hydrateThread, type ItemModel, type TurnModel } from "@evener/appwire-client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import type { SnapshotParams } from "../../../doc/openDoc";
 import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
 import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
 import { useIsMobile } from "../../../../shell/useIsMobile";
 import { activityDetailsThread } from "../../../../stores/sessionActivityTestUtils";
+import { SnapshotPane } from "./displayHtml";
 import { SnapshotWorkspace } from "./SnapshotWorkspace";
 
 vi.mock("../../../../shell/useIsMobile", async (actual) => ({
@@ -41,6 +43,44 @@ const ownerTree = (serving: string | undefined, row?: ItemModel) => (
 const workspaceTree = (serving?: string) => ownerTree(serving, item);
 const inertSource = (resolved: string) => new Response(`source:${resolved}`);
 const displayUrl = (resolved: string) => `/api/html-displays/${encodeURIComponent(resolved)}/${id}`;
+const restored = {
+  kind: "snapshot",
+  session: "remote:stable",
+  owner: "remote:owner",
+  displayID: id,
+  path: "should-not-be-read.txt",
+  url: "/api/doc?session=remote:stable&path=should-not-be-read.txt",
+} as SnapshotParams;
+
+test("a restored snapshot reads its encoded owner and display, never its path or a file address", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response("<p>restored</p>"));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(<SnapshotPane params={restored} />);
+  expect((await screen.findByText("<p>restored</p>")).tagName).toBe("PRE");
+  expect(fetch).toHaveBeenCalledWith(
+    `/api/html-displays/${encodeURIComponent("remote:owner")}/${id}`,
+    expect.objectContaining({ credentials: "same-origin", redirect: "error" }),
+  );
+  view.rerender(<SnapshotPane params={{ ...restored, path: undefined } as unknown as SnapshotParams} />);
+  expect(await screen.findByText("<p>restored</p>")).toBeTruthy();
+});
+
+test.each([
+  { field: "dot owner", params: { ...restored, owner: ".." } },
+  { field: "dot-segment owner", params: { ...restored, owner: "." } },
+  { field: "empty owner", params: { ...restored, owner: "" } },
+  { field: "non-string owner", params: { ...restored, owner: 7 } },
+  { field: "empty session", params: { ...restored, session: "" } },
+  { field: "dot session", params: { ...restored, session: "." } },
+  { field: "traversal display id", params: { ...restored, displayID: "../other" } },
+  { field: "short display id", params: { ...restored, displayID: "a".repeat(63) } },
+])("a restored snapshot with $field is unavailable and never requests a display", async ({ params }) => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(<SnapshotPane params={params as unknown as SnapshotParams} />);
+  await waitFor(() => expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("unavailable"));
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 test.each([
   { serving: hydratedServing("remote:s3"), resolved: "remote:s3" },

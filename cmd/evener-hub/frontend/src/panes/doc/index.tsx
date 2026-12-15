@@ -11,10 +11,10 @@
 import { lazy } from "react";
 import { registerPane } from "../../shell/paneRegistry";
 import { filenameOf } from "./docFile";
-import type { DocParams } from "./openDoc";
+import type { DocPaneParams } from "./openDoc";
 
-registerPane<DocParams>({
+registerPane<DocPaneParams>({
   id: "doc",
-  title: (params) => filenameOf(params.path),
+  title: (params) => filenameOf(typeof params.path === "string" ? params.path : "snapshot"),
   component: lazy(() => import("./DocPane")),
 });

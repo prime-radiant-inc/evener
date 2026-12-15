@@ -36,10 +36,11 @@ import {
 } from "../../widgets";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { SnapshotPane } from "../session/transcript/tools/displayHtml";
 import { browserDocPort } from "./browserDocPort";
 import { filenameOf, formatDocBytes, isMarkdownPath } from "./docFile";
 import styles from "./docpane.module.css";
-import type { DocParams } from "./openDoc";
+import type { DocPaneParams, DocParams } from "./openDoc";
 import { useDocumentRead } from "./useDocumentRead";
 
 const CLASS = {
@@ -267,7 +268,7 @@ function BoundDocument({
   );
 }
 
-export default function DocPane({ params, paneId, focused }: PaneProps<DocParams>) {
+function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
   const visible = usePaneVisible();
   useLayoutEffect(() => {
     if (!visible || !focused || !iPhoneHost()) return;
@@ -376,4 +377,9 @@ export default function DocPane({ params, paneId, focused }: PaneProps<DocParams
       visible={visible}
     />
   );
+}
+
+export default function DocPane(props: PaneProps<DocPaneParams>) {
+  if (props.params.kind === "snapshot") return <SnapshotPane params={props.params} />;
+  return <FileDocPane params={props.params} paneId={props.paneId} focused={props.focused} />;
 }
