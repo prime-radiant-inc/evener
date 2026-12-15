@@ -1881,7 +1881,7 @@ func resolveGoToolchainRoot(workDir string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goBin, "env", "GOROOT")
 	cmd.Dir = dir
-	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GOENV=off", "GO111MODULE=on", "GOWORK=off", "GOPROXY=off")
+	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GO111MODULE=on", "GOWORK=off", "GOPROXY=off")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go env GOROOT: %w", err)

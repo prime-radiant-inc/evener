@@ -175,6 +175,26 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 	}
 }
 
+// copyToolchain copies the host's real go binary and the sibling pkg/tool
+// directory cmd/go requires into root, so a test can point GOROOT at a real
+// local installation.
+func copyToolchain(t *testing.T, goroot, root string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "pkg", "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(goroot, "bin", "go"))
+	if err != nil {
+		t.Fatalf("read host go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "go"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestCheckRunnerGrantsGoToolchain: a restricted check that runs the
 // operator's real Go binary from a toolchain outside the system roots needs
 // that root readable. The copy carries bin/go and the sibling pkg/tool
@@ -182,23 +202,12 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
 	requireEnforcingSandboxHost(t)
 	goroot := hostGoRoot(t)
+	t.Setenv("GOROOT", "")
 	base := t.TempDir()
 	toolchain := filepath.Join(base, "toolchain with spaces")
-	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(toolchain, "pkg", "tool"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	copyToolchain(t, goroot, toolchain)
 	mustWrite(t, filepath.Join(toolchain, "pkg", "tool", "marker"), "toolchain\n")
 	goBin := filepath.Join(toolchain, "bin", "go")
-	data, err := os.ReadFile(filepath.Join(goroot, "bin", "go"))
-	if err != nil {
-		t.Fatalf("read host go: %v", err)
-	}
-	if err := os.WriteFile(goBin, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	work := filepath.Join(base, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
@@ -269,6 +278,31 @@ func TestResolveGoToolchainRootHonorsFixtureRequirement(t *testing.T) {
 	}
 }
 
+// TestResolveGoToolchainRootHonorsOperatorGoEnv: the resolver must use the
+// operator's Go env file, which is where a toolchain's module cache and GOROOT
+// may be configured, instead of forcing GOENV=off.
+func TestResolveGoToolchainRootHonorsOperatorGoEnv(t *testing.T) {
+	goroot := hostGoRoot(t)
+	base := t.TempDir()
+	toolchain := filepath.Join(base, "toolchain")
+	copyToolchain(t, goroot, toolchain)
+	goEnv := filepath.Join(base, "goenv")
+	mustWrite(t, goEnv, "GOROOT="+toolchain+"\n")
+	t.Setenv("GOENV", goEnv)
+	t.Setenv("GOROOT", "")
+	work := filepath.Join(base, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveGoToolchainRoot(work)
+	if err != nil {
+		t.Fatalf("resolveGoToolchainRoot: %v", err)
+	}
+	if sandbox.CanonicalPath(got) != sandbox.CanonicalPath(toolchain) {
+		t.Fatalf("resolved GOROOT = %q, want %q", got, toolchain)
+	}
+}
+
 // TestCheckRunnerRefusesAToolchainTheSandboxMasks: a real Go installation under
 // a masked credential directory resolves outside the sandbox but cannot run
 // inside it, so the runner must fail before grading.
@@ -277,20 +311,9 @@ func TestCheckRunnerRefusesAToolchainTheSandboxMasks(t *testing.T) {
 	t.Setenv("HOME", home)
 	requireEnforcingSandboxHost(t)
 	goroot := hostGoRoot(t)
+	t.Setenv("GOROOT", "")
 	toolchain := filepath.Join(home, ".ssh", "toolchain")
-	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(toolchain, "pkg", "tool"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(goroot, "bin", "go"))
-	if err != nil {
-		t.Fatalf("read host go: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), data, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	copyToolchain(t, goroot, toolchain)
 	bashPath, err := exec.LookPath("bash")
 	if err != nil {
 		t.Fatal(err)
