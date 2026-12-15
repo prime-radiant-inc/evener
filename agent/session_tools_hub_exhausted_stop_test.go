@@ -160,18 +160,25 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 	t.Logf("PREREQUISITES: delegate=%s child=%s generation=%d open=%v stopSeq=%d outcome=%s budget=%s limit=%d providerCalls=2 job=%s status=running PID=%d PGID=%d completion=open", row.id, child.ID(), row.generation, row.currentRunOpen, row.pendingStopSeq, outcome.Status, outcome.ExhaustionBudget, outcome.ExhaustionLimit, jobID, pid, pgid)
 
 	manager, managerErr := root.StopOwnedDelegateForManager(t.Context(), appwire.SessionOwnedDelegateStopParams{DelegateID: row.id, MaxWaitMS: 5000})
-	managerLeftRunning := false
+	completionOpen := false
 	select {
 	case <-done:
 	default:
-		managerLeftRunning = true
+		completionOpen = true
 	}
-	if managerLeftRunning {
-		if err := syscall.Kill(pid, 0); err != nil {
-			t.Fatalf("SETUP: Manager comparison lost live process before human control: %v", err)
+	managerLeftRunning := false
+	if completionOpen {
+		switch err := syscall.Kill(pid, 0); {
+		case err == nil:
+			managerLeftRunning = true
+		case err == syscall.ESRCH:
+			// The manager's stop killed the process; its completion is still
+			// closing the channel.
+		default:
+			t.Fatalf("SETUP: Manager comparison liveness probe PID=%d: %v", pid, err)
 		}
 	}
-	t.Logf("MANAGER: result=%+v err=%v shellCompletionOpen=%v", manager, managerErr, managerLeftRunning)
+	t.Logf("MANAGER: result=%+v err=%v shellCompletionOpen=%v", manager, managerErr, completionOpen)
 
 	// On RED this cancels the exact work Manager left alive. On GREEN it
 	// verifies that the independent human route leaves the cancelled shell so.

@@ -403,9 +403,6 @@ func finalizeNestedShellRuntime(rawArgs json.RawMessage) (effectiveMS int, dispa
 // serialized sandbox escalation paused against cell timers, conservative
 // terminal job extraction, media capture, and live nested activity reporting.
 func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCallID, cellID string, pauseTimer func(bool), req NestedToolRequest) nestedToolOutcome {
-	if req.Ticket != nil {
-		defer req.Ticket.Release()
-	}
 	if outerTurnCtx == nil {
 		outerTurnCtx = context.Background()
 	}

@@ -1179,6 +1179,15 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 		sendHostReply(hostReply{reqID: reqID, toolName: toolName, artifactRef: artifactRef, payload: payload})
 	}
 
+	// Hold a call's FIFO order ticket until its reply is queued, not merely
+	// until the host call returns: otherwise the next ordered call can execute
+	// and enqueue its reply ahead of this one.
+	releaseOrderTicket := func(ticket any) {
+		if releaser, ok := ticket.(interface{ Release() }); ok {
+			releaser.Release()
+		}
+	}
+
 	writeHostResponse := func(rep hostReply) error {
 		if !req.Lease.HasCPUPermit() {
 			if err := req.Lease.AcquireCPUPermit(reacquireCtx); err != nil {
@@ -1444,6 +1453,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "tool:"+canonical)
 				defer untrack()
+				defer releaseOrderTicket(orderTicket)
 				out := req.Host.ExecTool(cellCtx, BridgeToolRequest{
 					CallID:        frame.ReqID,
 					Name:          canonical,
@@ -1552,6 +1562,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "artifact:"+raw.Op)
 				defer untrack()
+				defer releaseOrderTicket(orderTicket)
 				artStart := clk.Now()
 				var offsetBytes int64
 				if raw.OffsetBytes != nil {
@@ -1894,6 +1905,7 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 			hostCallWG.Go(func() {
 				untrack := trackInFlight(frame.ReqID, "fs:"+fsReq.Op)
 				defer untrack()
+				defer releaseOrderTicket(orderTicket)
 				val, err := req.Host.FSOp(cellCtx, BridgeFSRequest{
 					CallID:      frame.ReqID,
 					Payload:     fsReq,
