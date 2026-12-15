@@ -2,6 +2,79 @@
 
 Each snippet below is a complete async body for `run_code`.
 
+## Basic A: chain the core tools in one cell
+
+One cell can discover tools, inspect files, make a surgical edit, run a check, read an artifact, and retain its summary for the next turn. Follow the same shape for every bridge: `await tools.<name>({ ..., intent })` -> inspect the structured result in JS -> pass it to the next call.
+
+```js
+phase("find-edit-test");
+const matches = await tools.search("edit file", { limit: 3 }); // MCP/registry discovery
+const listing = await tools.glob({ pattern: "lib/**/*.js", intent: "Find source files" });
+const target = listing.paths.find((p) => p.includes("reporter")) ?? listing.paths[0];
+if (!target) return { ok: false, reason: "no matching files", tools: matches };
+const source = await tools.read_file({ file_path: target, intent: "Read the target source" });
+const edit = await tools.edit_file({
+  file_path: target,
+  edits: [{ old_string: "bail: false", new_string: "bail: true" }],
+  intent: "Enable bail in the target config",
+});
+const test = await tools.shell({ command: "npm test", intent: "Run the package tests" });
+const failures = test.exit_code === 0
+  ? []
+  : test.artifactRef
+    ? (await artifacts.search(test.artifactRef, "FAIL|Error", { limit: 20, contextLines: 2 })).matches
+    : lines(test.stdout).slice(-20);
+const summary = { target, source_chars: source.content.length, edited: edit.text, exit_code: test.exit_code, failures };
+store("last_code_run", summary); // survives the next turn and compaction
+return summary;
+```
+
+## Basic B: carry state across turns, then dispatch subagents and resume one
+
+Turn 1 leaves structured values in the persistent workspace. Turn 2 reads them back (the top-level binding would also survive; `store`/`load` survives compaction and worker restarts), asks a zero-tool sub-LM to choose targets, then fans out inline delegates in the same cell.
+
+```js
+// Turn 1: collect and persist a compact worklist
+phase("gather-state");
+const hits = await tools.grep({ pattern: "TODO", path: "src", intent: "Find TODO markers" });
+const todoFiles = [...new Set(hits.matches.map((m) => m.path))];
+store("todo_files", todoFiles);
+return { todo_files: todoFiles.length, first: todoFiles.slice(0, 5) };
+```
+
+```js
+// Turn 2: reuse persisted state, call llm.query, and dispatch subagents through Code Mode
+phase("select-and-dispatch");
+const targets = (load("todo_files") || []).slice(0, 4);
+const pickSchema = { type: "object", properties: { files: { type: "array", items: { type: "string" } } }, required: ["files"], additionalProperties: false };
+const pick = await llm.query(
+  `Choose the highest-risk files to audit from: ${JSON.stringify(targets)}`,
+  { schema: pickSchema, intent: "Choose audit targets" }
+);
+const handles = await Promise.all(
+  pick.files.map((file) =>
+    agents.spawn({
+      agent_type: "explorer",
+      prompt: `Audit ${file} and return concrete findings plus one suggested test.`,
+      tools: ["read_file", "grep", "glob"],
+      intent: `Audit ${file}`,
+    })
+  )
+);
+const settled = await Promise.allSettled(handles.map((h) => h.wait())); // wait in the same cell
+const results = pick.files.map((file, i) => {
+  const r = settled[i];
+  return r.status === "fulfilled"
+    ? { file, status: r.value.status, findings: r.value.text }
+    : { file, status: "failed", error: String(r.reason) };
+});
+
+// A blocking child is one await; after it settles, agents.send resumes that child later.
+const verifier = await agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Verify the audit findings.", intent: "Verify audit findings" });
+const followUp = await agents.send(verifier.delegate_id, "Run the suggested test and report the result.", { intent: "Run suggested verification" });
+return { results, verifier: verifier.status, follow_up: followUp.status };
+```
+
 ## 1. Large MCP / multi-file fan-out and filtering
 
 Discover tools dynamically, read many files with bounded concurrency, and return only the compact summary to conversation history.

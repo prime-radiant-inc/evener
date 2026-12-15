@@ -63,7 +63,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
   - `artifacts.search(ref, pattern, { offsetBytes?, limit?, ignoreCase?, contextLines? })` -> `{ matches, truncated }`
   - `artifacts.list({ limit? })` / `artifacts.last(tool?)` -> retained outer-call lookups.
 - `llm.query(prompt, { model?, reasoning_effort?, schema?, system?, max_tokens?, repair?, intent?, phase? })` -> validated object (with `schema`) or string; `llm.map(items, fn, { model?, schema?, concurrency?, on_error?, ... })` -> array (`{ ok, value | error }` when `on_error: "collect"`).
-- `agents.run({ prompt, agent_type?, model?, reasoning_effort?, delegation_allowance?, isolation?, tools?, sandbox?, schema?, timeout_ms?, intent?, phase? })` -> `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }`; `agents.spawn(opts)` -> `{ id, transcript_ref, wait(), stop() }` (await `wait()` in the same cell); `agents.send(delegate_id, message, { timeout_ms?, intent?, phase? })` resumes a settled child.
+- `agents.run({ prompt, agent_type?, model?, reasoning_effort?, delegation_allowance?, isolation?, tools?, sandbox?, schema?, timeout_ms?, intent?, phase? })` -> `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }`; `const h = await agents.spawn(opts)` -> `{ id, transcript_ref, wait(), stop() }` (await `h.wait()` in the same cell; unawaited spawns are torn down at cell exit); `agents.send(delegate_id, message, { timeout_ms?, intent?, phase? })` resumes a settled child.
 
 ## Walkthrough: persistent workspace + surgical edit + separate verification
 
