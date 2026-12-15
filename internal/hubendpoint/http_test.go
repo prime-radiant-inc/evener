@@ -2,7 +2,6 @@ package hubendpoint
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -45,7 +44,7 @@ func TestHubBearerOriginIsolation(t *testing.T) {
 			if r.Header.Get("Authorization") != "" {
 				t.Error("health probe disclosed credential")
 			}
-			_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+			writeVerifiedHealth(t, w, r, token, VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
 		case "/redirect-other":
 			targetAuth.Store(r.Header.Get("Authorization"))
 			http.Redirect(w, r, other.URL, http.StatusFound)
@@ -162,7 +161,7 @@ func TestHubBearerVerifiesEveryConnectionAndRejectsPortReplacement(t *testing.T)
 	var authenticated atomic.Int32
 	original := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
-			_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+			writeVerifiedHealth(t, w, r, token, VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
 			return
 		}
 		if r.Header.Get("Authorization") == "Bearer "+token {
@@ -202,7 +201,7 @@ func TestHubBearerVerifiesEveryConnectionAndRejectsPortReplacement(t *testing.T)
 			seenAuth.Add(1)
 		}
 		if r.URL.Path == "/api/health" {
-			_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: "wrong-instance", HubAddr: address, StartedAt: time.Now()})
+			writeVerifiedHealth(t, w, r, token, VerifiedHealth{BootID: "wrong-instance", HubAddr: address, StartedAt: time.Now()})
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

@@ -51,7 +51,7 @@ func HTTPClientWithBearer(base *http.Client, token string, origin Origin, local 
 			if err != nil {
 				return nil, err
 			}
-			if err := VerifyLocalConn(ctx, conn, origin, *local); err != nil {
+			if err := VerifyLocalConn(ctx, conn, origin, *local, token); err != nil {
 				_ = conn.Close()
 				return nil, err
 			}

@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/internal/endpointidentity"
 )
 
 func writeAPIJSON(w http.ResponseWriter, status int, v any) {
@@ -70,6 +71,14 @@ func clientMutationIDFromData(data any) string {
 	return decoded.ClientMutationID
 }
 
+// healthResponseWithProof adds the token-possession proof without changing
+// the shared client HealthResponse contract: only a caller that offered a
+// nonce receives it.
+type healthResponseWithProof struct {
+	hubapi.HealthResponse
+	IdentityProof string `json:"identity_proof,omitempty"`
+}
+
 func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeAPIError(w, http.StatusMethodNotAllowed, "GET required")
@@ -78,7 +87,8 @@ func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 	// The hub self-update poll watches this endpoint for the version the new
 	// binary reports, so a cached answer would hide the restart.
 	w.Header().Set("Cache-Control", "no-store")
-	writeAPIJSON(w, http.StatusOK, hubapi.HealthResponse{
+	nonce := r.URL.Query().Get(endpointidentity.NonceParam)
+	writeAPIJSON(w, http.StatusOK, healthResponseWithProof{
 		Version:          buildinfo.Version(),
 		BootID:           s.cfg.HubBootID,
 		MobileAPIVersion: hubapi.MobileAPIVersion,
@@ -93,6 +103,7 @@ func (s *WebServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 			TranscriptFollow: true,
 			Fork:             true,
 		},
+		IdentityProof: endpointidentity.Proof(s.cfg.AuthToken, endpointidentity.HubHealthDomain, nonce),
 	})
 }
 

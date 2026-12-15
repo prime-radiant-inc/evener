@@ -60,7 +60,12 @@ func TestEndpointOverlappingStarterChild(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if err := hubendpoint.VerifyLocalConn(ctx, conn, origin, record); err != nil {
+			token, err := readAuthToken(state)
+			if err != nil {
+				_ = conn.Close()
+				return err
+			}
+			if err := hubendpoint.VerifyLocalConn(ctx, conn, origin, record, token); err != nil {
 				_ = conn.Close()
 				return err
 			}

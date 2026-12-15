@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/endpointidentity"
 )
 
 func TestEndpointLocalTargetLiteralAddresses(t *testing.T) {
@@ -44,7 +46,16 @@ func TestEndpointLocalTargetLiteralAddresses(t *testing.T) {
 	}
 }
 
+func writeVerifiedHealth(t *testing.T, w http.ResponseWriter, r *http.Request, token string, health VerifiedHealth) {
+	t.Helper()
+	if nonce := r.URL.Query().Get(endpointidentity.NonceParam); nonce != "" {
+		health.IdentityProof = endpointidentity.Proof(token, endpointidentity.HubHealthDomain, nonce)
+	}
+	_ = json.NewEncoder(w).Encode(health)
+}
+
 func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
+	const token = "verify-token"
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +71,7 @@ func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
 			if r.Header.Get("Authorization") != "" {
 				t.Error("probe sent credential")
 			}
-			_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+			writeVerifiedHealth(t, w, r, token, VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
 		case "/api/next":
 			auth <- r.Header.Get("Authorization")
 			w.WriteHeader(http.StatusNoContent)
@@ -80,7 +91,7 @@ func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyLocalConn(context.Background(), conn, origin, record); err != nil {
+	if err := VerifyLocalConn(context.Background(), conn, origin, record, token); err != nil {
 		t.Fatalf("same connection verification: %v", err)
 	}
 	req, err := http.NewRequest(http.MethodGet, origin.String()+"/api/next", nil)
@@ -109,7 +120,108 @@ func TestEndpointVerifyLocalConnReusableForAuthenticatedRequest(t *testing.T) {
 	}
 }
 
+func TestEndpointVerifyRejectsReplayedHealthIdentity(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := testRecord(t.TempDir())
+	record.BoundAddr = ln.Addr().String()
+	record.LocalURL = "http://" + record.BoundAddr
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("probe sent credential")
+		}
+		_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ln) }()
+	defer func() { _ = server.Close(); <-done }()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	origin, err := ParseOrigin(record.LocalURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLocalConn(context.Background(), conn, origin, record, "fixture-token"); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("replayed health identity error = %v, want identity mismatch", err)
+	}
+}
+
+func TestEndpointVerifyRejectsProofForDifferentNonce(t *testing.T) {
+	const token = "verify-token"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := testRecord(t.TempDir())
+	record.BoundAddr = ln.Addr().String()
+	record.LocalURL = "http://" + record.BoundAddr
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		health := VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt}
+		health.IdentityProof = endpointidentity.Proof(token, endpointidentity.HubHealthDomain, "captured-nonce")
+		_ = json.NewEncoder(w).Encode(health)
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ln) }()
+	defer func() { _ = server.Close(); <-done }()
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	origin, err := ParseOrigin(record.LocalURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyLocalConn(context.Background(), conn, origin, record, token); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("replayed proof error = %v, want identity mismatch", err)
+	}
+}
+
+func TestEndpointVerifyUsesFreshNoncePerConnection(t *testing.T) {
+	const token = "verify-token"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := testRecord(t.TempDir())
+	record.BoundAddr = ln.Addr().String()
+	record.LocalURL = "http://" + record.BoundAddr
+	nonces := make(chan string, 2)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nonces <- r.URL.Query().Get(endpointidentity.NonceParam)
+		writeVerifiedHealth(t, w, r, token, VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ln) }()
+	defer func() { _ = server.Close(); <-done }()
+	origin, err := ParseOrigin(record.LocalURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyLocalConn(context.Background(), conn, origin, record, token); err != nil {
+			_ = conn.Close()
+			t.Fatalf("verification with fresh proof: %v", err)
+		}
+		_ = conn.Close()
+	}
+	first, second := <-nonces, <-nonces
+	if first == "" || first == second {
+		t.Fatalf("verification nonces = %q, %q; want distinct non-empty values", first, second)
+	}
+}
+
 func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
+	const token = "verify-token"
 	for _, name := range []string{"redirect", "oversize-header", "oversize-body", "started_at", "hub_addr"} {
 		t.Run(name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -128,7 +240,7 @@ func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
 					w.WriteHeader(http.StatusFound)
 				case "oversize-header":
 					w.Header().Set("X-Large", strings.Repeat("x", maxEndpointBytes+1))
-					_ = json.NewEncoder(w).Encode(VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
+					writeVerifiedHealth(t, w, r, token, VerifiedHealth{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt})
 				case "oversize-body":
 					w.WriteHeader(http.StatusOK)
 					_, _ = w.Write([]byte(strings.Repeat("x", maxEndpointBytes+1)))
@@ -139,7 +251,7 @@ func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
 					} else {
 						health.HubAddr = "127.0.0.1:1"
 					}
-					_ = json.NewEncoder(w).Encode(health)
+					writeVerifiedHealth(t, w, r, token, health)
 				}
 			})}
 			done := make(chan error, 1)
@@ -154,7 +266,7 @@ func TestEndpointVerifyRejectsRedirectAndOversizeHealth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := VerifyLocalConn(context.Background(), conn, origin, record); err == nil {
+			if err := VerifyLocalConn(context.Background(), conn, origin, record, token); err == nil {
 				t.Fatal("untrusted health accepted")
 			} else if (name == "started_at" || name == "hub_addr") && !errors.Is(err, ErrIdentityMismatch) {
 				t.Fatalf("identity mismatch returned %T: %v", err, err)
@@ -212,7 +324,7 @@ func TestEndpointVerifyCancellationDuringRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- VerifyLocalConn(ctx, observed, origin, record) }()
+	go func() { result <- VerifyLocalConn(ctx, observed, origin, record, "fixture-token") }()
 	select {
 	case headers := <-requested:
 		if headers.Get("Authorization") != "" {

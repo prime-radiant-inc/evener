@@ -48,6 +48,15 @@ func runLoginURL(args []string, stdout, stderr io.Writer, deps mainDeps) error {
 		log.Info("cannot read running hub token")
 		return ErrLoginURLToken
 	}
+	origin, err := hubendpoint.ParseOrigin(report.Running.LocalURL)
+	if err != nil {
+		log.Info("running hub has no valid local origin")
+		return ErrLoginURLUnavailable
+	}
+	if _, err := verifiedLocalHealth(context.Background(), origin, *report.Running, token); err != nil {
+		log.Info("running hub did not prove endpoint identity")
+		return ErrLoginURLUnavailable
+	}
 	link, err := browserLoginURL(*report.Running, hubHostname, token)
 	if err != nil {
 		log.Info("running hub has no valid advertised origin")

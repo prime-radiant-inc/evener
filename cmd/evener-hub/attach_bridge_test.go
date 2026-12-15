@@ -21,7 +21,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
-	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/internal/endpointidentity"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -51,7 +51,7 @@ func TestAttachRejectsRedirect(t *testing.T) {
 	}))
 	defer destination.Close()
 	var record hubendpoint.Record
-	source := httptest.NewServer(attachTestHealth(&record, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	source := httptest.NewServer(attachTestHealth(&record, "attach-sentinel", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, destination.URL+"/rpc", http.StatusTemporaryRedirect)
 	})))
 	record = attachTestRecord(t, source.URL)
@@ -94,7 +94,7 @@ func TestAttachBridgeRoundTripsInitializeAndThreadList(t *testing.T) {
 		server.ServeWebSocket(w, r)
 	})
 	var record hubendpoint.Record
-	httpSrv := httptest.NewServer(attachTestHealth(&record, hubedge.AuthGuard("test-token")(mux)))
+	httpSrv := httptest.NewServer(attachTestHealth(&record, "test-token", hubedge.AuthGuard("test-token")(mux)))
 	record = attachTestRecord(t, httpSrv.URL)
 	defer httpSrv.Close()
 	addr := httpSrv.URL
@@ -160,7 +160,7 @@ func TestAttachBridgeWrongTokenIsRefused(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rpc", server.ServeWebSocket)
 	var record hubendpoint.Record
-	httpSrv := httptest.NewServer(attachTestHealth(&record, hubedge.AuthGuard("right-token")(mux)))
+	httpSrv := httptest.NewServer(attachTestHealth(&record, "right-token", hubedge.AuthGuard("right-token")(mux)))
 	record = attachTestRecord(t, httpSrv.URL)
 	defer httpSrv.Close()
 	addr := httpSrv.URL
@@ -366,10 +366,16 @@ func TestAttachOrigin(t *testing.T) {
 	}
 }
 
-func attachTestHealth(record *hubendpoint.Record, next http.Handler) http.Handler {
+func attachTestHealth(record *hubendpoint.Record, token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/health" {
-			_ = json.NewEncoder(w).Encode(hubapi.HealthResponse{BootID: record.BootID, HubAddr: record.BoundAddr, StartedAt: record.StartedAt, Version: "test"})
+			_ = json.NewEncoder(w).Encode(healthResponseWithProof{
+				BootID:        record.BootID,
+				HubAddr:       record.BoundAddr,
+				StartedAt:     record.StartedAt,
+				Version:       "test",
+				IdentityProof: endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam)),
+			})
 			return
 		}
 		next.ServeHTTP(w, r)

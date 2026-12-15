@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"time"
+
+	"primeradiant.com/evener/internal/endpointidentity"
 )
 
 var ErrIdentityMismatch = errors.New("local health identity mismatch")
@@ -21,20 +23,24 @@ type VerifiedHealth struct {
 	StartedAt     time.Time `json:"started_at"`
 	Version       string    `json:"version"`
 	BackendGitSha string    `json:"backend_git_sha"`
+	IdentityProof string    `json:"identity_proof,omitempty"`
 }
 
-// VerifyLocalConn verifies the published instance identity without a token on the
-// supplied connection. It is not proof that the answering process holds the token.
-// A successful verification drains health and leaves the exact connection reusable.
-// The caller must close a connection after any failure.
-func VerifyLocalConn(ctx context.Context, conn net.Conn, origin Origin, expected Record) error {
-	_, err := VerifiedLocalHealth(ctx, conn, origin, expected)
+// VerifyLocalConn verifies the published instance identity on the supplied
+// connection. When token is non-empty it also requires a fresh nonce proof that
+// the answering process holds that token. A successful verification drains
+// health and leaves the exact connection reusable. The caller must close a
+// connection after any failure.
+func VerifyLocalConn(ctx context.Context, conn net.Conn, origin Origin, expected Record, token string) error {
+	_, err := VerifiedLocalHealth(ctx, conn, origin, expected, token)
 	return err
 }
 
 // VerifiedLocalHealth verifies the published instance identity on the supplied
-// connection and returns its reported version. It is not proof of token possession.
-func VerifiedLocalHealth(ctx context.Context, conn net.Conn, origin Origin, expected Record) (VerifiedHealth, error) {
+// connection and returns its reported version. A non-empty token requires the
+// responder to prove possession of it against a fresh nonce; an empty token
+// leaves the report credential-free.
+func VerifiedLocalHealth(ctx context.Context, conn net.Conn, origin Origin, expected Record, token string) (VerifiedHealth, error) {
 	if ctx.Err() != nil {
 		return VerifiedHealth{}, ctx.Err()
 	}
@@ -71,7 +77,18 @@ func VerifiedLocalHealth(ctx context.Context, conn net.Conn, origin Origin, expe
 		stopped = true
 	}
 	defer finishCancellation()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String()+"/api/health", nil)
+	nonce := ""
+	if token != "" {
+		nonce, err = endpointidentity.NewNonce()
+		if err != nil {
+			return VerifiedHealth{}, err
+		}
+	}
+	target := origin.String() + "/api/health"
+	if nonce != "" {
+		target += "?" + endpointidentity.NonceParam + "=" + nonce
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return VerifiedHealth{}, err
 	}
@@ -104,6 +121,9 @@ func VerifiedLocalHealth(ctx context.Context, conn net.Conn, origin Origin, expe
 		return VerifiedHealth{}, err
 	}
 	if health.BootID == "" || health.BootID != expected.BootID || health.HubAddr != expected.BoundAddr || !health.StartedAt.Equal(expected.StartedAt) {
+		return VerifiedHealth{}, ErrIdentityMismatch
+	}
+	if token != "" && !endpointidentity.Valid(token, endpointidentity.HubHealthDomain, nonce, health.IdentityProof) {
 		return VerifiedHealth{}, ErrIdentityMismatch
 	}
 	finishCancellation()

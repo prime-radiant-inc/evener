@@ -2,15 +2,21 @@ package hub
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostlock"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubedge"
+	"primeradiant.com/evener/internal/endpointidentity"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -66,6 +72,47 @@ func TestLoginURLCommandUsesRunningPublicURL(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(edited, after) {
 		t.Fatalf("retrieval modified selected config: %v", err)
+	}
+}
+
+func TestLoginURLRefusesReplayedEndpointIdentity(t *testing.T) {
+	root, state := endpointTestRoot(t)
+	path := endpointTestConfig(t, root, state, "127.0.0.1:0")
+	release, err := hostlock.AcquireLock(filepath.Join(state, "hub.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	started := time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC)
+	const token = "fixture-token"
+	var requests atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		health := healthResponseWithProof{BootID: "boot-1", HubAddr: ln.Addr().String(), StartedAt: started}
+		if requests.Add(1) == 1 {
+			health.IdentityProof = endpointidentity.Proof(token, endpointidentity.HubHealthDomain, r.URL.Query().Get(endpointidentity.NonceParam))
+		}
+		_ = json.NewEncoder(w).Encode(health)
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ln) }()
+	defer func() { _ = server.Close(); <-done }()
+	record := hubendpoint.Record{SchemaVersion: 1, BootID: "boot-1", PID: os.Getpid(), StartedAt: started, ConfigPath: path, HubStateRoot: state, RequestedListenAddr: "127.0.0.1:0", ListenSource: "config", BoundAddr: ln.Addr().String(), LocalURL: "http://" + ln.Addr().String()}
+	remove, err := hubendpoint.Publish(state, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remove() }()
+	if err := os.WriteFile(filepath.Join(state, hubedge.TokenFileName), []byte(token+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, stderr bytes.Buffer
+	if err := runLoginURL([]string{"--config", path}, &out, &stderr, defaultMainDeps()); !errors.Is(err, ErrLoginURLUnavailable) || out.Len() != 0 {
+		t.Fatalf("replayed endpoint: err=%v output=%q", err, out.String())
 	}
 }
 

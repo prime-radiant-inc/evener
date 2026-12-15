@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +161,52 @@ func fuzzScenarioStatusProber_BadJSON(t *testing.T) {
 	}
 }
 
+func TestProbeDoesNotDialUnverifiedEndpointWithToken(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	prober := &StatusProber{Timeout: 100 * time.Millisecond, client: srv.Client()}
+	drainProberPoolAtCleanup(t, prober)
+	entry := rendezvous.Entry{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http") + "/rpc", HubToken: "fixture-token", PID: 1}
+	if prober.Probe(entry).OK {
+		t.Fatal("probe succeeded against unverified endpoint")
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("unverified endpoint received %d requests", requests.Load())
+	}
+}
+
+func TestProbeDoesNotDialForUnverifiedProcessIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		identity ProcessIdentity
+	}{
+		{"not-owner", ProcessNotOwner},
+		{"unknown", ProcessIdentityUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer srv.Close()
+			prober := &StatusProber{Timeout: 100 * time.Millisecond, client: srv.Client(), identity: func(rendezvous.Entry) ProcessIdentity { return tc.identity }}
+			drainProberPoolAtCleanup(t, prober)
+			entry := rendezvous.Entry{Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http") + "/rpc", HubToken: "fixture-token"}
+			if prober.Probe(entry).OK {
+				t.Fatal("probe succeeded without verified process identity")
+			}
+			if requests.Load() != 0 {
+				t.Fatalf("unverified endpoint received %d requests", requests.Load())
+			}
+		})
+	}
+}
+
 func fuzzScenarioStatusProberSendsHubTokenBearer(t *testing.T) {
 	const token = "secret-token"
 	srv := server.NewServer(server.ServerConfig{HubToken: token})
@@ -171,7 +218,7 @@ func fuzzScenarioStatusProberSendsHubTokenBearer(t *testing.T) {
 		srv.ServeHTTP(w, r)
 	}))
 	defer httpSrv.Close()
-	p := &StatusProber{Timeout: 500 * time.Millisecond, client: httpSrv.Client()}
+	p := &StatusProber{Timeout: 500 * time.Millisecond, client: httpSrv.Client(), identity: func(rendezvous.Entry) ProcessIdentity { return ProcessOwnsEntry }}
 	drainProberPoolAtCleanup(t, p)
 	entry := rendezvous.Entry{Endpoint: "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/rpc", HubToken: token}
 	if !p.Probe(entry).OK {
