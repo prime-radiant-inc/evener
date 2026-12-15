@@ -106,7 +106,7 @@ export function useSessionActivity(
 ): {
   snapshot: SessionActivitySnapshot | null;
   loadMore(resource: SessionActivityCollection): Promise<void>;
-  refresh(resource: SessionActivityCollection): void;
+  sampleJobs(ids: ReadonlySet<string>): void;
 } {
   const client = useConnectionStore((state) => state.client);
   const subscribe = useCallback(
@@ -144,19 +144,13 @@ export function useSessionActivity(
     },
     [client, ref, scope],
   );
-  const refresh = useCallback(
-    (resource: SessionActivityCollection) => {
-      if (!ref || client?.state !== "ready") return;
-      const store = ownedStore(client, ref, scope);
-      if (!store) return;
-      const state = store.getSnapshot()[resource];
-      // Pending can mean an unread next page, even after a successful read.
-      if (state.loading || state.error || state.permanent || state.issues.length) return;
-      if (state.complete || state.hasMore) void store.refresh(resource);
+  const sampleJobs = useCallback(
+    (ids: ReadonlySet<string>) => {
+      if (client && ref) void ownedStore(client, ref, scope)?.sampleJobs(ids);
     },
     [client, ref, scope],
   );
-  return { snapshot, loadMore, refresh };
+  return { snapshot, loadMore, sampleJobs };
 }
 
 /** A session's subagents at every depth: how many runs are open and how many

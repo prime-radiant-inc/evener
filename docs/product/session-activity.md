@@ -1011,9 +1011,13 @@ Collapsed [background shell rows](../../cmd/evener-hub/frontend/src/panes/sessio
 read status from `evener/thread/jobs/list` for the viewed session. The transcript
 and Jobs panel share the list. A mounted receipt for that session can request
 the next page until the row appears. Start and finish events invalidate the
-list. Output alone can change quiet time, so the visible transcript refreshes
-the list every 30 seconds while a mounted strip shows a running job. An expanded
-row reads `evener/jobs/output` for its tail and uses the same reply for status.
+list. Output alone can change quiet time. Every 30 seconds the visible
+transcript samples each page holding a mounted running job once. The store
+reuses the page's input cursor and updates only those jobs, preserving older
+rows and the next page cursor. A membership read supersedes a pending sample.
+A stale cursor or a job that moved off its page calls for a fresh list walk.
+An expanded row reads `evener/jobs/output` for its tail and uses the same reply
+for status.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and

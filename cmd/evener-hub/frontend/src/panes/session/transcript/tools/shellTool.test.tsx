@@ -740,6 +740,54 @@ test("66 collapsed jobs share the Jobs tab's pages and stop at the last requeste
   expect(view.container.querySelectorAll("[data-shell-status]")).toHaveLength(ids.length);
 });
 
+test("sampling a live job leaves loaded history and its cursor alone", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = jobListClient();
+    const id = (i: number) => `job_${BG_OWNER}_${String(i).padStart(12, "0")}`;
+    const jobs = Array.from({ length: 551 }, (_, i) =>
+      activityJob({
+        jobId: id(i),
+        ownerSessionId: BG_OWNER,
+        ownerRef,
+        status: i === 0 || i === 50 ? "running" : "completed",
+        terminal: i !== 0 && i !== 50,
+      }),
+    );
+    const offsets: number[] = [];
+    client.on("evener/thread/jobs/list", ({ cursor, scope = "session" }) => {
+      const start = Number(cursor ?? 0);
+      offsets.push(start);
+      const end = start + 50;
+      const complete = end >= jobs.length;
+      return {
+        context,
+        scope,
+        jobs: jobs.slice(start, end),
+        page: { complete, nextCursor: complete ? undefined : String(end), issues: [] },
+      };
+    });
+    const view = render(<CollapsedJobs ids={[id(0), id(500)]} />);
+    await act(async () => {});
+    expect(view.container.querySelectorAll("[data-shell-status]")).toHaveLength(2);
+    expect(offsets).toHaveLength(11);
+    view.rerender(<CollapsedJobs ids={[id(0)]} />);
+    offsets.length = 0;
+    await act(async () => vi.advanceTimersByTimeAsync(32_000));
+    expect(offsets).toEqual([0]);
+    view.rerender(<CollapsedJobs ids={[id(50), id(500)]} />);
+    expect(view.container.querySelectorAll("[data-shell-status]")).toHaveLength(2);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(offsets).toEqual([0, 50]);
+    view.rerender(<CollapsedJobs ids={[id(550)]} />);
+    await act(async () => {});
+    expect(offsets).toEqual([0, 50, 550]);
+    expect(view.container.querySelectorAll("[data-shell-status]")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test.each([true, false])("live jobs share one refresh and stop on settlement (complete: %s)", async (complete) => {
   vi.useFakeTimers();
   try {

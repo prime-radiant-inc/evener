@@ -1,6 +1,6 @@
 import type { SessionActivitySnapshot, ThreadModel } from "@evener/appwire-client";
 import { jobOwnerSessionId, watchFoldKey } from "@evener/appwire-client";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { useVisibleInterval } from "../../../shell/useVisibleInterval";
 import { useSessionActivity } from "../../../stores/sessionActivity";
@@ -69,7 +69,8 @@ export function useEntityView(sessionRef: string, model: ThreadModel) {
 
   const requestMoreDelegates = useNextPage(snapshot, "delegates", delegatesActivity.loadMore);
   const requestMoreJobs = useNextPage(snapshot, "jobs", jobsActivity.loadMore);
-  const [liveStrips, setLiveStrips] = useState(0);
+  const liveStrips = useRef(new Map<symbol, string>());
+  const [sampling, setSampling] = useState(false);
   const sessionId = snapshot?.context?.sessionId;
   const observeJobStatus = useCallback<ObserveJobStatus>(
     (id, state) => {
@@ -77,13 +78,23 @@ export function useEntityView(sessionRef: string, model: ThreadModel) {
         if (sessionId && jobOwnerSessionId(id) === sessionId) requestMoreJobs?.();
         return;
       }
-      setLiveStrips((n) => n + 1);
-      return () => setLiveStrips((n) => n - 1);
+      const strip = Symbol();
+      liveStrips.current.set(strip, id);
+      setSampling(true);
+      return () => {
+        liveStrips.current.delete(strip);
+        if (!liveStrips.current.size) setSampling(false);
+      };
     },
     [sessionId, requestMoreJobs],
   );
   // Start and finish invalidate the list. Output alone changes quiet time
   // without an invalidation, so only mounted live strips need a sample.
-  useVisibleInterval(() => jobsActivity.refresh("jobs"), 30_000, liveStrips > 0, usePaneDocument());
+  useVisibleInterval(
+    () => jobsActivity.sampleJobs(new Set(liveStrips.current.values())),
+    30_000,
+    sampling,
+    usePaneDocument(),
+  );
   return { entities, ownerRef, requestMoreDelegates, observeJobStatus };
 }
