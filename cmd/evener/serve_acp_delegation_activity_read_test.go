@@ -499,7 +499,7 @@ func waitDelegationSettledWithin(t *testing.T, session *mcpSession, id int, run 
 	seen := ""
 	for {
 		next++
-		read := readDelegationRun(t, session, next, run, "")
+		read := readDelegationRun(t, session, next, run, "", 5000)
 		if read.Outcome != "" {
 			return read
 		}
