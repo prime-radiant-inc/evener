@@ -520,7 +520,7 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current sources need no repeated probe; invalidated
+an established empty source. Current job sources need no repeated probe; invalidated
 unchanged sources revalidate their file evidence without replaying records.
 Cold sources are never created or scanned merely for a badge. Source replacement
 or shrinkage retires establishment rather than rebuilding replacement history.
@@ -535,7 +535,9 @@ is pending; collection views show their own loading progress.
 The summary's `activeDelegatePrefix` counts rows in the requested scope, newest
 first, through the oldest active run. Zero means every run has settled. The field
 is absent when the counts are unknown or an active ACP roster supplies live
-counts without a current list order. The summary counts in the list's creation order;
+counts without a current list order. A saved delegate count is known only while
+the journal's file metadata still matches the complete index. The next collection
+read folds any appended records. The summary counts in the list's creation order;
 each list page checks membership by following the visited delegates' immutable
 parent links.
 

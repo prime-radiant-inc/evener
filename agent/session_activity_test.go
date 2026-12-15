@@ -699,6 +699,48 @@ func TestSessionActivityActiveDelegatePrefix(t *testing.T) {
 	check(s.ID(), appwire.SessionActivityScopeSubtree, 0)
 }
 
+func TestSessionActivityRetainedDelegateResumeBeforeList(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1}))
+	at := time.Unix(100, 0).UTC()
+	for _, id := range []string{"dlg_a", "dlg_b"} {
+		seedStableToolDelegate(t, s, id, "", at, at.Add(time.Second))
+	}
+	ref := encodeRef("", s.ID())
+	firstPage := func() {
+		t.Helper()
+		page, err := LoadSessionActivityDelegates(t.Context(), s.stateDir, s.ID(), appwire.SessionActivityListParams{Ref: ref, Limit: 1})
+		if err != nil || len(page.Delegates) != 1 || page.Delegates[0].DelegateID != "dlg_b" || !page.Delegates[0].Terminal || page.Page.NextCursor == "" {
+			t.Fatalf("first page: %+v, %v", page, err)
+		}
+	}
+	summary := func() appwire.SessionActivitySummary {
+		t.Helper()
+		result, err := LoadSessionActivitySummary(t.Context(), s.stateDir, s.ID(), appwire.SessionActivityReadParams{Ref: ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	firstPage()
+	if got := summary(); got.ActiveDelegatePrefix == nil || *got.ActiveDelegatePrefix != 0 {
+		t.Fatalf("settled: %+v", got)
+	}
+	s.delegateController.mu.Lock()
+	_, err := s.delegateController.appendLocked(delegateControllerRunStartedEvent("dlg_a", 2, delegatestore.TriggerOwnerInput, at.Add(2*time.Second)))
+	s.delegateController.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summary(); got.Delegates.Known || got.ActiveDelegatePrefix != nil {
+		t.Errorf("claimed coverage before folding resume: %+v", got)
+	}
+	firstPage()
+	if got := summary(); got.Delegates.Active != 1 || got.ActiveDelegatePrefix == nil || *got.ActiveDelegatePrefix != 2 {
+		t.Fatalf("resumed: %+v", got)
+	}
+}
+
 // Not parallel: AllocsPerRun counts allocations across the process.
 func TestSessionActivityDelegatePageWork(t *testing.T) {
 	state := make(delegatestore.State)

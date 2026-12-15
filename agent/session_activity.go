@@ -306,6 +306,21 @@ func activityContextFromDelegates(result *appwire.SessionActivityContext, rootID
 func (read *sessionActivityRead) delegatePath() string {
 	return schema.SessionDelegateJournalPath(read.stateDir, read.rootID)
 }
+
+// A daemon can resume a delegate without touching the hub's retained index.
+// Only a collection read should fold the new records.
+func (read *sessionActivityRead) retainedDelegatesCurrent() bool {
+	if !read.index.delegateComplete {
+		return false
+	}
+	source := &read.index.delegateSource
+	info, err := os.Stat(read.delegatePath())
+	if source.Info == nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return err == nil && journalUnchangedAtEOF(source.Info, info, source.Offset)
+}
+
 func (read *sessionActivityRead) advanceDelegates(ctx context.Context) (bool, error) {
 	if read.index.controller != nil {
 		return true, nil
@@ -482,7 +497,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		return result, nil
 	}
 	owners := read.owners()
-	if controller != nil || read.index.delegateComplete {
+	if controller != nil || read.retainedDelegatesCurrent() {
 		result.Delegates.Known = true
 		keys := read.index.delegateKeys
 		if controller != nil {
