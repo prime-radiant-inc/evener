@@ -2,12 +2,31 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
 )
+
+// requireEnforcingSandboxHost points the runner's sandbox resolution at this
+// host's real backend, skipping only when the host has none. Cache roots are
+// cleared so the wrapper anchors them at its own session scratch.
+func requireEnforcingSandboxHost(t *testing.T) {
+	t.Helper()
+	host := sandbox.RealProber{}.Probe()
+	linuxBwrap := host.OS == "linux" && host.BwrapCapable && host.BwrapPath != ""
+	darwinSeatbelt := host.OS == "darwin" && host.SeatbeltAvailable()
+	if !linuxBwrap && !darwinSeatbelt {
+		t.Skip("no enforcing sandbox backend on this host")
+	}
+	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
+	origHost := runnerProbeSandboxHost
+	runnerProbeSandboxHost = func() sandbox.HostFacts { return host }
+	t.Cleanup(func() { runnerProbeSandboxHost = origHost })
+}
 
 // TestRunCheckScrubsOperatorCredentials: a check executes agent-authored code,
 // so credential-named variables from the operator's environment must not reach
@@ -31,18 +50,7 @@ printf '%s' "$EVENER_FLUENCY_TEST_BENIGN"`,
 // must be confined exactly like the probe was. A restricted probe's check can
 // read its own fixture but not a host file beside the work dir.
 func TestCheckRunsUnderProbeSandbox(t *testing.T) {
-	host := sandbox.RealProber{}.Probe()
-	linuxBwrap := host.OS == "linux" && host.BwrapCapable && host.BwrapPath != ""
-	darwinSeatbelt := host.OS == "darwin" && host.SeatbeltAvailable()
-	if !linuxBwrap && !darwinSeatbelt {
-		t.Skip("no enforcing sandbox backend on this host")
-	}
-	// Keep the wrapper's caches anchored at the fixture rather than the
-	// runner's own Go settings, as the other sandbox live tests do.
-	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
-	origHost := runnerProbeSandboxHost
-	runnerProbeSandboxHost = func() sandbox.HostFacts { return host }
-	t.Cleanup(func() { runnerProbeSandboxHost = origHost })
+	requireEnforcingSandboxHost(t)
 
 	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
 	base, err := os.MkdirTemp("/var/tmp", "fluency-check-sandbox-")
@@ -118,16 +126,7 @@ func TestCheckRunnerOnlyProbesWithChecksNeedTheSandbox(t *testing.T) {
 // TestSolvedPromptEvalChecksRunConfined: the original-test checks must create
 // their temp dirs under the sandbox's TMPDIR, not the host /tmp.
 func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
-	host := sandbox.RealProber{}.Probe()
-	linuxBwrap := host.OS == "linux" && host.BwrapCapable && host.BwrapPath != ""
-	darwinSeatbelt := host.OS == "darwin" && host.SeatbeltAvailable()
-	if !linuxBwrap && !darwinSeatbelt {
-		t.Skip("no enforcing sandbox backend on this host")
-	}
-	host.GoPath, host.GoModCache, host.GoCache, host.XDGCacheHome = "", "", "", ""
-	origHost := runnerProbeSandboxHost
-	runnerProbeSandboxHost = func() sandbox.HostFacts { return host }
-	t.Cleanup(func() { runnerProbeSandboxHost = origHost })
+	requireEnforcingSandboxHost(t)
 
 	// All five original-test checks were verified confined; the default suite
 	// keeps the two shapes (Go plus a git diff check, and Go only) so the
@@ -154,5 +153,90 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCheckRunnerGrantsGoToolchain: a restricted check that runs the
+// operator's real Go binary from a toolchain outside the system roots needs
+// that root readable. The copy carries bin/go and the sibling pkg/tool
+// directory cmd/go requires to recognize its own GOROOT.
+func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		t.Skip("no compiled-in GOROOT")
+	}
+	base := t.TempDir()
+	toolchain := filepath.Join(base, "toolchain")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(toolchain, "pkg", "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(toolchain, "pkg", "tool", "marker"), "toolchain\n")
+	goBin := filepath.Join(toolchain, "bin", "go")
+	data, err := os.ReadFile(filepath.Join(goroot, "bin", "go"))
+	if err != nil {
+		t.Fatalf("read host go: %v", err)
+	}
+	if err := os.WriteFile(goBin, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(base, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(goBin, "version")
+	cmd.Dir = base
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("copied go does not run unconfined: %v: %s", err, out)
+	}
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bashPath, filepath.Join(toolchain, "bin", "bash")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(toolchain, "bin"))
+
+	check := checkSpec{Name: "go", Run: "go env GOROOT >/dev/null && IFS= read -r _ < " + filepath.Join(toolchain, "pkg", "tool", "marker")}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	runner, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work)
+	if err != nil {
+		t.Fatalf("newCheckRunner: %v", err)
+	}
+	t.Cleanup(runner.Close)
+	if ok, detail := runCheck(runner, work, check, time.Minute); !ok {
+		t.Fatalf("confined go check failed: %s", detail)
+	}
+}
+
+// TestCheckRunnerDoesNotRequireGoForNonGoChecks: a check that never invokes go
+// must not resolve or require a Go toolchain, even with no go on PATH.
+func TestCheckRunnerDoesNotRequireGoForNonGoChecks(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	work := t.TempDir()
+	t.Setenv("PATH", "")
+	check := checkSpec{Name: "shell", Run: "echo ok"}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	runner, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work)
+	if err != nil {
+		t.Fatalf("newCheckRunner: %v", err)
+	}
+	t.Cleanup(runner.Close)
+}
+
+// TestCheckRunnerRefusesAnUnusableGoToolchain: a check that needs go must fail
+// before grading when PATH has no toolchain.
+func TestCheckRunnerRefusesAnUnusableGoToolchain(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	work := t.TempDir()
+	t.Setenv("PATH", "")
+	check := checkSpec{Name: "go", Run: "go test ./..."}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	if _, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work); err == nil {
+		t.Fatal("expected an infrastructure error")
 	}
 }

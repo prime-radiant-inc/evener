@@ -1832,8 +1832,57 @@ const checkTimeout = 2 * time.Minute
 // operator's. A nil wrapper means the operator chose --sandbox off; the
 // environment scrub still applies.
 type checkRunner struct {
-	wrapper *sandbox.Wrapper
-	tmp     *sandbox.SessionTmp
+	wrapper  *sandbox.Wrapper
+	tmp      *sandbox.SessionTmp
+	goBinDir string
+}
+
+// goSubcommands are the go commands a check may invoke. The list keeps a
+// non-Go check that merely mentions "go" from requiring a toolchain.
+const goSubcommands = " build clean doc env fix fmt generate get install list mod run test tool version vet work "
+
+// checksNeedGo reports whether any check invokes the go command, so a
+// checkless or non-Go probe never has to resolve a toolchain.
+func checksNeedGo(checks []checkSpec) bool {
+	for _, check := range checks {
+		fields := strings.Fields(check.Run)
+		for i := 0; i+1 < len(fields); i++ {
+			if fields[i] == "go" && strings.Contains(goSubcommands, " "+fields[i+1]+" ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveGoToolchainRoot returns the GOROOT of the go on the operator's PATH,
+// the toolchain a check's go command will use. Toolchain switching and network
+// are off so the grant names the local installation.
+func resolveGoToolchainRoot(workDir string) (string, error) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		return "", fmt.Errorf("go is not on PATH: %w", err)
+	}
+	if rel, err := filepath.Rel(workDir, goBin); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("go on PATH resolves inside the probe work dir: %q", goBin)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, goBin, "env", "GOROOT")
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GOENV=off", "GO111MODULE=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOROOT: %w", err)
+	}
+	root := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("go env GOROOT returned %q", root)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bin", "go")); err != nil {
+		return "", fmt.Errorf("go toolchain %s is unusable: %w", root, err)
+	}
+	return root, nil
 }
 
 // newCheckRunner resolves the same sandbox mode and network the probe runs
@@ -1847,7 +1896,21 @@ func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunne
 	if mode == sandbox.ModeOff {
 		return &checkRunner{}, nil
 	}
-	rp, err := sandbox.ResolveNamed(mode.String(), &net, liveProbeSandboxHost(workDir), workDir, nil)
+	host := liveProbeSandboxHost(workDir)
+	var infra []string
+	goBinDir := ""
+	if mode == sandbox.ModeRestricted && checksNeedGo(probe.Expect.Checks) {
+		root, err := resolveGoToolchainRoot(workDir)
+		if err != nil {
+			return nil, fmt.Errorf("check sandbox needs the Go toolchain: %w", err)
+		}
+		if sandbox.NewRootGuard(host.Home, workDir).Permit(root) == "" {
+			return nil, fmt.Errorf("check sandbox Go toolchain root %q is not a safe read grant", root)
+		}
+		infra = append(infra, root)
+		goBinDir = filepath.Join(root, "bin")
+	}
+	rp, err := sandbox.ResolveNamed(mode.String(), &net, host, workDir, infra)
 	if err != nil {
 		return nil, err
 	}
@@ -1870,7 +1933,19 @@ func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunne
 		_ = tmp.Remove()
 		return nil, err
 	}
-	return &checkRunner{wrapper: wrapper, tmp: tmp}, nil
+	return &checkRunner{wrapper: wrapper, tmp: tmp, goBinDir: goBinDir}, nil
+}
+
+// prependPath puts dir first in env's PATH so a check runs the resolved
+// toolchain even when the operator's PATH reaches go through a shim.
+func prependPath(env []string, dir string) []string {
+	for i, kv := range env {
+		if name, val, ok := strings.Cut(kv, "="); ok && name == envvars.Path.Name {
+			env[i] = envvars.Path.Assignment(dir + string(os.PathListSeparator) + val)
+			return env
+		}
+	}
+	return append(env, envvars.Path.Assignment(dir))
 }
 
 // Close releases the per-run scratch the check sandbox used.
@@ -1891,6 +1966,9 @@ func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time
 	cmd := exec.CommandContext(ctx, "bash", "-c", check.Run)
 	cmd.Dir = workDir
 	cmd.Env = sandbox.ScrubSecretEnv(fixtureEnv(workDir))
+	if checks != nil && checks.goBinDir != "" {
+		cmd.Env = prependPath(cmd.Env, checks.goBinDir)
+	}
 	// The check runs in its own process group, so the kill at the deadline
 	// reaches everything it started, such as a go test binary stuck in a loop.
 	// The cost: a Ctrl-C of the runner no longer reaches a running check.
