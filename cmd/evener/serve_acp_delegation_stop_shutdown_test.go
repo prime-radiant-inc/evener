@@ -1115,7 +1115,7 @@ func TestServeACPDelegationInterruptCancelsTurnChildren(t *testing.T) {
 		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q, %q, %q]\n", alphaHarness, betaHarness, gammaHarness))
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
-	_ = f.startHeldTurn(client, entry)
+	firstHeld := f.startHeldTurn(client, entry)
 
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
@@ -1169,6 +1169,7 @@ func TestServeACPDelegationInterruptCancelsTurnChildren(t *testing.T) {
 
 	// The interrupt must not wedge the surface: the next held turn admits a
 	// fresh child through the same delegate_start mutator.
+	f.waitTurnSettled(client, entry, firstHeld.Turn)
 	next := f.startHeldTurnAs(client, entry, "mcp-hold-after-interrupt")
 	defer f.cancelHeldTurnAs(client, entry, next.Turn, "mcp-hold-after-interrupt")
 	gamma := startDelegation(t, session, 40, map[string]any{
@@ -1295,7 +1296,7 @@ func TestServeACPDelegationInterruptReplayTargetsItsOwnTurn(t *testing.T) {
 	defer closeOwner()
 	// The first turn is interrupted explicitly below, so it needs no cleanup
 	// interrupt of its own.
-	f.startHeldTurn(client, entry)
+	firstHeld := f.startHeldTurn(client, entry)
 
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
@@ -1321,6 +1322,9 @@ func TestServeACPDelegationInterruptReplayTargetsItsOwnTurn(t *testing.T) {
 	if settled := waitDelegationSettled(t, session, 20, alpha.Run); settled.Outcome != "cancelled" || settled.Reason != "parent_interrupt" {
 		t.Fatalf("first interrupted child = %q/%q, want cancelled/parent_interrupt", settled.Outcome, settled.Reason)
 	}
+	// The interrupt signals the parent before draining its children, so the
+	// second turn may only start once the first parent has settled.
+	f.waitTurnSettled(client, entry, firstHeld.Turn)
 
 	// A second turn runs with its own children under a different parent turn.
 	second := f.startHeldTurnAs(client, entry, "mcp-hold-second")
