@@ -327,6 +327,34 @@ func TestModuleConfigProtectionsSkipsDeinitializedObjectStores(t *testing.T) {
 	}
 }
 
+// A config larger than the bounded read cap still contributes its includes;
+// include scanning streams from the validated descriptor.
+func TestClassifyLargeConfigStillFollowsIncludes(t *testing.T) {
+	t.Parallel()
+	root := clean(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	included := filepath.Join(root, ".git", "included.cfg")
+	if err := os.WriteFile(included, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var config strings.Builder
+	for config.Len() <= gitMetadataMaxBytes {
+		config.WriteString("# padding padding padding padding padding\n")
+	}
+	config.WriteString("[include]\n\tpath = included.cfg\n")
+	if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte(config.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	mustContain(t, got.ProtectedPaths, included, "ProtectedPaths (include in large config)")
+}
+
 // TestClassifyMainCheckoutProtectsContentNamedSubmodule is the
 // F-8699387093 regression: a submodule registered at a path whose first
 // component is objects, refs, logs, or worktrees has its git dir under

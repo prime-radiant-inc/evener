@@ -389,11 +389,9 @@ func maskReadOnly(a *[]string, path string, writeRoots []string) {
 	if !isUnderAnyRoot(path, writeRoots) {
 		return
 	}
-	dir, err := openDirBeneath(writeRoots, filepath.Dir(path))
-	if err != nil {
+	if !existingDirBeneath(writeRoots, filepath.Dir(path)) {
 		return
 	}
-	_ = dir.Close()
 	if filepath.Base(path) == "hooks" {
 		*a = append(*a, "--tmpfs", path, "--remount-ro", path)
 		return

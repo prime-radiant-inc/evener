@@ -275,6 +275,47 @@ func TestBwrapRedirectMountsHaveStableAncestors(t *testing.T) {
 	}
 }
 
+// A missing include target is still pinned when its existing ancestor is
+// beneath an authorized write root. A directory that escapes the root through
+// a symlink is not a missing directory and must not be pinned.
+func TestBwrapPinsMissingIncludeTargetWithAbsentParent(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "main")
+	target := filepath.Join(main, "missing", "dir", "included.cfg")
+	appendFile(t, filepath.Join(main, ".git", "config"), "\n[include]\n\tpath = ../missing/dir/included.cfg\n")
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", main)
+	if !hasSeq(args, "--ro-bind", "/dev/null", target) {
+		t.Errorf("missing include target under an existing ancestor must stay pinned: %v", args)
+	}
+
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(main, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	escapeTarget := filepath.Join(main, "escape", "included.cfg")
+	appendFile(t, filepath.Join(main, ".git", "config"), "\n[include]\n\tpath = ../escape/included.cfg\n")
+	rp, err = Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve with symlink escape: %v", err)
+	}
+	args = buildBwrapArgv(rp, "", main)
+	if hasSeq(args, "--ro-bind", "/dev/null", escapeTarget) {
+		t.Errorf("include target behind a symlink escape must not be pinned: %v", args)
+	}
+}
+
 // TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
 // git rm removes the submodule checkout but leaves its module git dir and
 // core.worktree. Protecting the missing .git path would make bwrap materialize an

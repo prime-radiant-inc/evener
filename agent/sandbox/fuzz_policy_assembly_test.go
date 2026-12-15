@@ -358,7 +358,7 @@ func fuzzGitMetadataHelpers(t *testing.T, fixture structuralFixture) {
 		t.Fatal("ClassifyWorkspace accepted an unrecognized relative pointer shape")
 	}
 
-	paths := parseIncludePaths(strings.Join([]string{
+	paths := fuzzParseIncludePaths(t, strings.Join([]string{
 		"# ignored",
 		"[include] path = one.conf",
 		"[includeIf \"gitdir:fixture\"]",
@@ -412,7 +412,7 @@ func fuzzGitMetadataHelpers(t *testing.T, fixture structuralFixture) {
 	writeStructuralFile(t, globConfig, "[include]\npath = \""+writableGlob+"\"\n")
 	if data, err := os.ReadFile(globConfig); err != nil {
 		t.Fatalf("read writable glob config: %v", err)
-	} else if parsed := parseIncludePaths(string(data)); !slices.Contains(parsed, writableGlob) {
+	} else if parsed := fuzzParseIncludePaths(t, string(data)); !slices.Contains(parsed, writableGlob) {
 		t.Fatalf("parseIncludePaths(%q) = %v", data, parsed)
 	}
 	if _, err := scanConfigIncludes(globConfig, writable, map[string]bool{}, 0); err == nil {
@@ -445,6 +445,15 @@ func fuzzGitMetadataHelpers(t *testing.T, fixture structuralFixture) {
 	if got := moduleConfigProtections(prunedCommon); got != nil {
 		t.Fatalf("moduleConfigProtections pruned-only tree = %v", got)
 	}
+}
+
+func fuzzParseIncludePaths(t *testing.T, text string) []string {
+	t.Helper()
+	paths, err := parseIncludePathsStream(strings.NewReader(text))
+	if err != nil {
+		t.Fatalf("parse include paths: %v", err)
+	}
+	return paths
 }
 
 func fuzzReRootAndWrapperBoundaries(t *testing.T, fixture structuralFixture, home string) {

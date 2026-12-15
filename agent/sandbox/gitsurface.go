@@ -112,6 +112,29 @@ func openDirBeneath(roots []string, dir string) (*os.Root, error) {
 	return nil, fmt.Errorf("sandbox: directory %q is not beneath an authorized write root", dir)
 }
 
+// existingDirBeneath reports whether dir or its nearest existing ancestor is
+// beneath an authorized write root. A missing directory is not a symlink
+// escape; an existing path that resolves outside the root is.
+func existingDirBeneath(roots []string, dir string) bool {
+	for {
+		if _, err := os.Stat(dir); err == nil {
+			d, err := openDirBeneath(roots, dir)
+			if err != nil {
+				return false
+			}
+			_ = d.Close()
+			return true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 // createFileIfAbsent creates path holding content and does NOTHING when path
 // already exists — it never truncates, appends to, or rewrites an existing file.
 //

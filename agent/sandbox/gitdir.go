@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"io/fs"
@@ -452,10 +453,9 @@ func registeredModuleGitDirs(commonDir string) map[string]bool {
 // registries are tiny; a larger file is corrupt or hostile.
 const gitMetadataMaxBytes = 1 << 20
 
-// readGitMetadataFile resolves path first, then reads only a regular file
-// without blocking on special files or pseudo-filesystem streams, and bounds the
-// bytes.
-func readGitMetadataFile(path string) ([]byte, error) {
+// openGitMetadataFile resolves path and opens it as a regular file without
+// blocking on a special file or reading a pseudo-filesystem stream.
+func openGitMetadataFile(path string) (*os.File, error) {
 	target := path
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		target = resolved
@@ -470,12 +470,20 @@ func readGitMetadataFile(path string) ([]byte, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("open %q: %w", path, identifier.ErrNotRegularFile)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, gitMetadataMaxBytes+1))
+	return f, nil
+}
+
+// readGitMetadataFile resolves path first, then reads only a regular file
+// without blocking on special files or pseudo-filesystem streams, and bounds the
+// bytes.
+func readGitMetadataFile(path string) ([]byte, error) {
+	f, err := openGitMetadataFile(path)
 	if err != nil {
-		_ = f.Close()
 		return nil, err
 	}
-	if err := f.Close(); err != nil {
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, gitMetadataMaxBytes+1))
+	if err != nil {
 		return nil, err
 	}
 	if len(data) > gitMetadataMaxBytes {
@@ -614,14 +622,19 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	}
 	seen[configFile] = true
 
-	data, err := readGitMetadataFile(configFile)
+	f, err := openGitMetadataFile(configFile)
 	if err != nil {
 		return nil, nil //nolint:nilerr // a not-yet-created/unreadable config has no includes to follow
+	}
+	defer func() { _ = f.Close() }()
+	paths, err := parseIncludePathsStream(f)
+	if err != nil {
+		return nil, err
 	}
 	configDir := filepath.Dir(configFile)
 
 	var out []string
-	for _, v := range parseIncludePaths(string(data)) {
+	for _, v := range paths {
 		if strings.HasPrefix(v, "~") {
 			continue // home-relative; a home directory is never a writable root
 		}
@@ -648,17 +661,15 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	return out, nil
 }
 
-// parseIncludePaths extracts the `path` values of [include] and [includeIf "..."]
-// sections from git config text. It ignores the includeIf CONDITION — we treat
-// every include as active (fail closed) rather than trying to evaluate it — and
-// returns only the raw, quote-trimmed path values. It is a deliberately small
-// git-config reader: enough to find include directives, handling both the
-// canonical multi-line form and a same-line "[include] path = x".
-func parseIncludePaths(text string) []string {
-	var out []string
+// parseIncludePathsStream reads include directives from r with bounded memory,
+// so a config larger than gitMetadataMaxBytes still contributes its includes.
+func parseIncludePathsStream(r io.Reader) ([]string, error) {
+	var paths []string
 	inInclude := false
-	for raw := range strings.SplitSeq(text, "\n") {
-		line := strings.TrimSpace(raw)
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), gitMetadataMaxBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
@@ -671,7 +682,7 @@ func parseIncludePaths(text string) []string {
 			inInclude = isIncludeSectionHeader(line[:end+1])
 			if rest := strings.TrimSpace(line[end+1:]); inInclude && rest != "" {
 				if p := includePathValue(rest); p != "" {
-					out = append(out, p)
+					paths = append(paths, p)
 				}
 			}
 			continue
@@ -680,10 +691,13 @@ func parseIncludePaths(text string) []string {
 			continue
 		}
 		if p := includePathValue(line); p != "" {
-			out = append(out, p)
+			paths = append(paths, p)
 		}
 	}
-	return out
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return paths, nil
 }
 
 // isIncludeSectionHeader reports whether a "[section ...]" header names the
