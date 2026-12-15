@@ -85,7 +85,7 @@
     });
   // The author frame is opaque, so it posts its own extent; viewport echoes would loop.
   const trackSize = () => {
-    let prior, pending;
+    let width = innerWidth, report, pending;
     const measure = () => {
       const rect = document.body.getBoundingClientRect();
       // Document coordinates keep the extent stable while a capped app scrolls.
@@ -93,26 +93,24 @@
         rect.bottom + scrollY + parseFloat(getComputedStyle(document.body).marginBottom),
         rect.top + scrollY + document.body.scrollHeight,
       );
-      // A height-only change that moves the extent as far as the viewport is an echo.
-      const drift = prior ? Math.abs(extent - prior.extent) - Math.abs(innerHeight - prior.height) : 0;
-      const echo = prior && innerWidth === prior.width && Math.abs(drift) < 1;
-      prior = { width: innerWidth, height: innerHeight, extent };
+      width = innerWidth;
       // No in-flow content means no measurable flow; keep the initial size.
-      if (Math.max(rect.height, document.body.scrollHeight) > 0 && !echo)
+      if (report && Math.max(rect.height, document.body.scrollHeight) > 0)
         parent.postMessage({ type: "snapshot-size", height: extent }, "*");
+      report = false;
     };
-    const schedule = () => (pending ||= requestAnimationFrame(() => { pending = 0; measure(); }));
-    new ResizeObserver(schedule).observe(document.documentElement);
-    new MutationObserver(schedule).observe(document.documentElement, {
+    const schedule = (content) => { report ||= content; pending ||= requestAnimationFrame(() => { pending = 0; measure(); }); };
+    // A height-only viewport change is our own applied hint echoing back.
+    addEventListener("resize", () => schedule(innerWidth !== width));
+    new MutationObserver(() => schedule(true)).observe(document.documentElement, {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
     });
-    addEventListener("resize", schedule);
     // Late resource loads change overflow without a mutation or root resize.
-    document.addEventListener("load", schedule, true);
-    schedule();
+    document.addEventListener("load", () => schedule(true), true);
+    schedule(true);
   };
   // Only a positive finite hint from the mounted author frame applies.
   const adoptSize = (child) => {

@@ -34,12 +34,12 @@ func TestViewerAllowlistHeader(t *testing.T) {
 
 // The seat nests the frame one div deep and scrolls inside a bounded row,
 // matching how the workspace portals the live frame into its slot.
-const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:min(var(--snapshot-height,100px),200dvh);border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><div style="overflow-y:auto;block-size:100vh"><div id="seat"><div><iframe title="Viewer" src="%s"></iframe></div></div></div></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>%s`
+const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:min(var(--snapshot-height,100px),200dvh);border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><div style="overflow-y:auto;block-size:100vh"><div id="seat"><div><iframe title="Viewer" src="%s"></iframe></div></div></div></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>%s<script>var frame = new URLSearchParams(location.search).get("frame"); if (frame) document.querySelector("#seat iframe").style.height = frame + "px";</script>`
 
 // The chat page's width control narrows the seat, and the foreign control posts
 // a valid bounded hint into the viewer from the chat window instead of the
 // mounted author frame.
-const chatControls = `<button id="width" onclick="var s=document.getElementById('seat');s.style.width=s.style.width?'':'240px'">Width</button><button id="foreign" onclick="document.querySelector('#seat iframe').contentWindow.postMessage({type:'snapshot-size',height:500},'*')">Foreign</button>`
+const chatControls = `<button id="width" onclick="var s=document.getElementById('seat');s.style.width=s.style.width?'':'240px'">Width</button><button id="foreign" onclick="document.querySelector('#seat iframe').contentWindow.postMessage({type:'snapshot-size',height:500},'*')">Foreign</button><button id="frame500" onclick="document.querySelector('#seat iframe').style.height='500px'">Frame 500</button>`
 
 // The sizing apps give the live frame a deterministic extent, so the browser
 // check can assert the frame follows author content instead of its caps.
@@ -66,6 +66,17 @@ const loopApp = `<style>html,body{margin:0}button{display:block;height:30px;marg
 // author content.
 const reflowApp = `<style>html,body{margin:0}button{display:block;height:30px;margin:0}#square{width:100%;aspect-ratio:1}</style>` +
 	counter + `<div id="square"></div>`
+
+// Height media queries make the author content a function of the frame height
+// at a constant width, so following each applied hint would alternate sizes.
+const mediaApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#m{margin:0}@media (max-height:249px){#m{height:500px}}@media (min-height:250px) and (max-height:499px){#m{height:200px}}@media (min-height:500px){#m{height:300px}}</style>` +
+	counter + `<div id="m"></div>`
+
+// The author collapses its own content when the frame reaches 500px, so a real
+// mutation coincides with the height change.
+const collapseApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{height:500px;margin:0}</style>` +
+	counter + `<div id="box"></div>` +
+	`<script>addEventListener("resize", () => { if (innerHeight === 500 && !window.__collapsed) { window.__collapsed = 1; document.getElementById("box").style.height = "400px"; } })</script>`
 
 func dataImage(height int) string {
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="%d"><rect width="10" height="%d"/></svg>`, height, height)
@@ -148,6 +159,8 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-loop", []byte(loopApp)},
 		{"/app-reflow", []byte(reflowApp)},
 		{"/app-image", []byte(imageApp)},
+		{"/app-media", []byte(mediaApp)},
+		{"/app-collapse", []byte(collapseApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}

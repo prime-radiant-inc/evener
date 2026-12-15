@@ -263,18 +263,42 @@ for (const engine of engines) {
       );
       await page.emulateMedia({ colorScheme: "light" });
 
+      // A real author mutation during a height change is a distinct signal, even
+      // when the two deltas cancel. The seat starts at 400px, so the author's
+      // first measurement already sits at that height when the collapse lands.
+      await page.goto(`${origin}/chat?viewer=/app-collapse?viewer=1&frame=400`);
+      const collapse = page.frameLocator("#seat iframe");
+      await settle(collapse, true);
+      await page.waitForFunction(
+        () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
+        null,
+        { timeout: 5000 },
+      );
+      await page.locator("#frame500").dispatchEvent("click");
+      await page.waitForFunction(
+        () =>
+          Math.abs(
+            Number.parseFloat(document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height")) - 430,
+          ) <= 3,
+        null,
+        { timeout: 5000 },
+      );
+
       // Viewport-dependent content must settle instead of alternating as each
-      // applied hint changes the viewport that produced it.
-      await openApp("app-loop");
-      const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
-        const seen = [];
-        for (let i = 0; i < 40; i++) {
-          seen.push(el.getBoundingClientRect().height);
-          await new Promise((next) => requestAnimationFrame(next));
-        }
-        return [Math.min(...seen), Math.max(...seen)];
-      });
-      assert.ok(cycles[1] - cycles[0] <= 1, `${engine.name} viewport-dependent size alternated: ${cycles}`);
+      // applied hint changes the viewport that produced it; height media queries
+      // and a height-dependent block are the same feedback.
+      for (const path of ["app-loop", "app-media"]) {
+        await openApp(path);
+        const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
+          const seen = [];
+          for (let i = 0; i < 40; i++) {
+            seen.push(el.getBoundingClientRect().height);
+            await new Promise((next) => requestAnimationFrame(next));
+          }
+          return [Math.min(...seen), Math.max(...seen)];
+        });
+        assert.ok(cycles[1] - cycles[0] <= 1, `${engine.name} ${path} viewport-dependent size alternated: ${cycles}`);
+      }
 
       // A width change is reflow even when the author content height follows it.
       await openApp("app-reflow");
