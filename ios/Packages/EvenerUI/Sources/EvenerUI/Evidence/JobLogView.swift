@@ -30,15 +30,15 @@ struct JobLogView: View {
             // `onChange` below fires only when the job changes.
             .onAppear {
                 observation = scope.activity.observe(.jobs)
-                if let job { output.update(job, inFront: true) }
+                output.update(job, inFront: true)
             }
             .onDisappear {
                 observation?.release()
                 observation = nil
-                if let job { output.update(job, inFront: false) }
+                output.update(job, inFront: false)
             }
             .onChange(of: job, initial: true) {
-                if let job { output.update(job, inFront: true) }
+                output.update(job, inFront: true)
             }
     }
 
