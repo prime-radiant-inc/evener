@@ -27,7 +27,7 @@
 
 ---
 
-### 1. Fit the inline frame
+### Task 1: Fit the inline frame
 
 **Files:** `internal/htmlviewer/envelope.js`, `tools/displayHtml.module.css`; tests in `frontend/scripts/check-html-viewer.mjs` and `internal/htmlviewer/viewer_test.go`.
 
@@ -39,7 +39,7 @@
 - [ ] Rerun the same four-engine check. Expect Chrome to run the app and the three pinned engines to show source. In the built hub, narrow and widen the chat to check reflow without scaling text. Verify `assert.ok(tall.height <= 2 * viewport.height)` with a longer document and stable height for viewport-based content.
 - [ ] Review the staged diff, count additions and commit sizing alone.
 
-### 2. Hand the same app to the normal file tab
+### Task 2: Hand the same app to the normal file tab
 
 **Files:** `src/panes/doc/{index.tsx,openDoc.ts,DocPane.tsx}`, `src/shell/{workspace.ts,AppShell.tsx}`, `src/panes/session/ConversationBody.tsx`, `tools/{SnapshotWorkspace.tsx,displayHtml.tsx,displayHtml.module.css}`. Update [viewer policy](../../product/html-viewer.md) and [ownership](../../product/subsystems.md). Extend `tools/displayHtml.test.tsx`, `src/panes/session/Session.states.test.tsx`, `src/panes/doc/{openDoc.test.ts,DocPane.test.tsx}` and `src/shell/AppShell.routing.test.tsx`.
 
