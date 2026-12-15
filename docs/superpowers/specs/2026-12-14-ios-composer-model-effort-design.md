@@ -21,7 +21,7 @@ The native iPhone client's focused composer shows Attach, the draft, and Send in
 
 ## Constraints
 
-- The context ring, model, and effort read as one left-aligned visual cluster with tight spacing and no extra boxes. Their vertical centers align with the centers of the capsule's Add and Send/Stop/Steer buttons, not horizontally centered.
+- The context ring, model, and effort read as one trailing-aligned visual cluster with tight spacing and no extra boxes, pushed right beside the capsule's trailing action. Their vertical centers align with the centers of the Add and Send/Stop/Steer buttons, not horizontally centered.
 - In the compact row, the model label truncates first and effort stays visible. At accessibility text sizes the cluster stacks vertically and each value wraps so the full name stays readable.
 - Controls meet 44 pt tap targets and keep separate VoiceOver labels.
 - If model or effort cannot be changed (read-only, offline, an unavailable owning host, or unsupported), show the plain value without a chevron.
@@ -54,7 +54,7 @@ At empty, unfocused rest the capsule remains the current single row.
 
 - Model portion: button labeled “Model, <name>” with identifier `dock.model`; opens `SessionCommandSheet(command: .model, scope:)` when `scope.supports(.model)`, otherwise plain text.
 - Effort portion: button labeled “Effort, <level>” with identifier `dock.effort`; opens `SessionCommandSheet(command: .effort, scope:)` when `scope.supports(.effort)`, otherwise plain text.
-- In the compact row, the context ring, model label, and effort control sit on one line, left-aligned; the model label has `.lineLimit(1)` and tail truncation while the effort control keeps its intrinsic width. At accessibility dynamic type sizes the two controls stack vertically and both allow wrapping.
+- In the compact row, the context ring, model label, and effort control sit on one line against the trailing edge; the model label has `.lineLimit(1)` and tail truncation while the context ring and effort control keep their widths. At accessibility dynamic type sizes the two controls stack vertically and both allow wrapping.
 - Each button has a 44 pt minimum target. The model/effort/context row sits flush with the capsule's bottom edge so its controls share the Add and Send/Stop/Steer button centerline; the draft keeps its own top inset.
 - The effort sheet rows gain identifiers `session.effort.default` and `session.effort.option.<level>` and an `.isSelected` trait for the current level. The model sheet says the change applies from the next turn and can resume a quota wait; the effort sheet says it applies from the next model request.
 

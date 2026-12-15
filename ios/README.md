@@ -184,7 +184,7 @@ eligible stopped session’s own conversation. In the composer, `/model`,
 `/effort` and `/goal` open their editors or accept a value directly. When the
 message field is focused or holds a draft, the capsule also shows the context
 fullness ring and the session’s model and reasoning effort as one quiet,
-left-aligned cluster centered vertically with the composer buttons: tap the
+trailing-aligned cluster centered vertically with the composer buttons: tap the
 model to open the catalog, or the effort value to choose a level. Offline or
 read-only sessions show the values without controls. Reasoning effort applies from the next model
 request; a model switch applies from the next turn and can resume a turn

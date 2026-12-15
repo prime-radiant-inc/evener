@@ -15,54 +15,57 @@ struct ComposerModelEffort: View {
     var body: some View {
         let stacked = typeSize.isAccessibilitySize
         let boardName = Self.boardModelName(scope)
-        if let model = scope.thread.model {
-            let name = model.displayModelName(catalog: scope.knownModelCatalog, boardName: boardName)
-            let effort = Self.effort(model)
-            let gauge = ContextGauge(model: model)
-            let changeable = scope.unavailableModelHost == nil
-            let layout =
-                stacked
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                : AnyLayout(HStackLayout(alignment: .center, spacing: 0))
-            layout {
-                HStack(alignment: .center, spacing: 4) {
-                    if gauge.ceiling > 0 {
-                        ContextIndicator(gauge: gauge, model: model)
+        Group {
+            if let model = scope.thread.model {
+                let name = model.displayModelName(catalog: scope.knownModelCatalog, boardName: boardName)
+                let effort = Self.effort(model)
+                let gauge = ContextGauge(model: model)
+                let changeable = scope.unavailableModelHost == nil
+                let layout =
+                    stacked
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    : AnyLayout(HStackLayout(alignment: .center, spacing: 0))
+                layout {
+                    HStack(alignment: .center, spacing: 4) {
+                        if gauge.ceiling > 0 {
+                            ContextIndicator(gauge: gauge, model: model)
+                        }
+                        if let name {
+                            entry(
+                                Text(verbatim: name),
+                                accessibility: Text(
+                                    "Model, \(name)",
+                                    comment: "VoiceOver label of the composer's model control. The placeholder is the model's name."),
+                                identifier: "dock.model", stacked: stacked, keepsWidth: false,
+                                action: changeable && scope.supports(.model) ? { open(.model) } : nil)
+                        }
                     }
-                    if let name {
+                    if let effort {
+                        if !stacked, name != nil {
+                            Text(verbatim: "·")
+                                .textStyle(.supporting)
+                                .foregroundStyle(Theme.inkTertiary)
+                                .padding(.horizontal, 1)
+                                .accessibilityHidden(true)
+                        }
                         entry(
-                            Text(verbatim: name),
+                            effort.text,
                             accessibility: Text(
-                                "Model, \(name)",
-                                comment: "VoiceOver label of the composer's model control. The placeholder is the model's name."),
-                            identifier: "dock.model", stacked: stacked, keepsWidth: false,
-                            action: changeable && scope.supports(.model) ? { open(.model) } : nil)
+                                "Effort, \(effort.name)",
+                                comment: "VoiceOver label of the composer's effort control. The placeholder is the current effort level."),
+                            identifier: "dock.effort", stacked: stacked, keepsWidth: true,
+                            action: changeable && scope.supports(.effort) ? { open(.effort) } : nil)
                     }
                 }
-                if let effort {
-                    if !stacked, name != nil {
-                        Text(verbatim: "·")
-                            .textStyle(.supporting)
-                            .foregroundStyle(Theme.inkTertiary)
-                            .padding(.horizontal, 1)
-                            .accessibilityHidden(true)
-                    }
-                    entry(
-                        effort.text,
-                        accessibility: Text(
-                            "Effort, \(effort.name)",
-                            comment: "VoiceOver label of the composer's effort control. The placeholder is the current effort level."),
-                        identifier: "dock.effort", stacked: stacked, keepsWidth: true,
-                        action: changeable && scope.supports(.effort) ? { open(.effort) } : nil)
-                }
+            } else if let name = boardName {
+                entry(
+                    Text(verbatim: name),
+                    accessibility: Text(
+                        "Model, \(name)", comment: "VoiceOver label of the composer's model value."),
+                    identifier: "dock.model", stacked: stacked, keepsWidth: false, action: nil)
             }
-        } else if let name = boardName {
-            entry(
-                Text(verbatim: name),
-                accessibility: Text(
-                    "Model, \(name)", comment: "VoiceOver label of the composer's model value."),
-                identifier: "dock.model", stacked: stacked, keepsWidth: false, action: nil)
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     static func hasIndicator(scope: SessionScope) -> Bool {

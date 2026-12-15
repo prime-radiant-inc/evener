@@ -338,6 +338,10 @@ final class DockTests: EvenerUITestCase {
                 "\(indicator.identifier) \(indicator.frame) vs Add \(add.frame)")
         }
         XCTAssertEqual(send.frame.midY, add.frame.midY, accuracy: 1, "Send \(send.frame) vs Add \(add.frame)")
+        let effort = indicators[2]
+        XCTAssertEqual(
+            effort.frame.maxX, send.frame.minX, accuracy: 1,
+            "Effort \(effort.frame) should end at the trailing button \(send.frame)")
         shot("composer-indicators-centered")
     }
 
