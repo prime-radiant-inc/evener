@@ -891,6 +891,12 @@ func (w *acpWorker) installActivityHooks(srv *server.Server) {
 			if id == w.id {
 				summary.Delegates = controller.SummaryCounts()
 			}
+			// Live counts can be ahead of the retained list. Only an empty
+			// active set proves a prefix without the current creation order.
+			summary.ActiveDelegatePrefix = nil
+			if summary.Delegates.Active == 0 {
+				summary.ActiveDelegatePrefix = new(int)
+			}
 		}
 		return summary, nil
 	})

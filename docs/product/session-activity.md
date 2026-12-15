@@ -533,8 +533,9 @@ explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
 
 The summary's `activeDelegatePrefix` counts rows in the requested scope, newest
-first, through the oldest active run. Zero means every run has settled. Unknown
-delegate counts omit the field. The summary counts in the list's creation order;
+first, through the oldest active run. Zero means every run has settled. The field
+is absent when the counts are unknown or an active ACP roster supplies live
+counts without a current list order. The summary counts in the list's creation order;
 each list page checks membership by following the visited delegates' immutable
 parent links.
 
