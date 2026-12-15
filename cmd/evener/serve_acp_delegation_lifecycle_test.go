@@ -1517,7 +1517,7 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 
 			proc := startDelegationServe(t, f)
 			client, entry := dialDelegationServe(f.ctx, t, proc)
-			_ = f.startHeldTurn(client, entry)
+			held := f.startHeldTurn(client, entry)
 
 			stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 			session := launchMCPHelperAfterBinding(t, stdio)
@@ -1605,6 +1605,7 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 			resumedProc := startDelegationServe(t, f, "--resume", entry.SessionID)
 			client, entry = dialDelegationServe(f.ctx, t, resumedProc)
 			defer client.Close()
+			f.waitTurnSettled(client, entry, held.Turn)
 			_ = f.startHeldTurnAs(client, entry, "mcp-hold-restart-"+harnessID)
 			stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
 			session = launchMCPHelperAfterBinding(t, stdio)
@@ -1662,7 +1663,7 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 
 		proc := startDelegationServe(t, f)
 		client, entry := dialDelegationServe(f.ctx, t, proc)
-		_ = f.startHeldTurn(client, entry)
+		held := f.startHeldTurn(client, entry)
 		stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 		session := launchMCPHelperAfterBinding(t, stdio)
 		initializeMCPHelper(t, session)
@@ -1689,6 +1690,7 @@ func TestServeACPDelegationSupportsResumeBranches(t *testing.T) {
 		resumedProc := startDelegationServe(t, f, "--resume", entry.SessionID)
 		client, entry = dialDelegationServe(f.ctx, t, resumedProc)
 		defer client.Close()
+		f.waitTurnSettled(client, entry, held.Turn)
 		_ = f.startHeldTurnAs(client, entry, "mcp-hold-branch-resumable")
 		stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
 		session = launchMCPHelperAfterBinding(t, stdio)

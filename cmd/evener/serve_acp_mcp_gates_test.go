@@ -107,6 +107,12 @@ func (f *acpMCPFixture) cancelHeldTurnAs(client *appwire.Client, entry rendezvou
 	}, &response); err != nil {
 		f.t.Fatalf("interrupt the held turn: %v", err)
 	}
+	f.waitTurnSettled(client, entry, turn)
+}
+
+// waitTurnSettled waits until turn leaves the in-progress state.
+func (f *acpMCPFixture) waitTurnSettled(client *appwire.Client, entry rendezvous.Entry, turn appwire.Turn) {
+	f.t.Helper()
 	testwait.Until(f.t, "the held turn to settle", func() bool {
 		page, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{
 			Ref:          entry.WorkspaceRef,

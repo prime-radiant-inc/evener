@@ -535,7 +535,7 @@ func TestServeACPDelegationSIGTERMKeepsResumableChildReenterable(t *testing.T) {
 
 	first := startDelegationServe(t, f)
 	client, entry := dialDelegationServe(f.ctx, t, first)
-	_ = f.startHeldTurn(client, entry)
+	held := f.startHeldTurn(client, entry)
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
 	initializeMCPHelper(t, session)
@@ -565,6 +565,7 @@ func TestServeACPDelegationSIGTERMKeepsResumableChildReenterable(t *testing.T) {
 	second := startDelegationServe(t, f, "--resume", entry.SessionID)
 	client, entry = dialDelegationServe(f.ctx, t, second)
 	defer client.Close()
+	f.waitTurnSettled(client, entry, held.Turn)
 	_ = f.startHeldTurnAs(client, entry, "mcp-hold-restart")
 	stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
 	session = launchMCPHelperAfterBinding(t, stdio)
