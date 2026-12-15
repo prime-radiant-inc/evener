@@ -3,6 +3,7 @@ package launchconfig
 import (
 	"maps"
 	"path/filepath"
+	"strings"
 
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -14,7 +15,11 @@ type EnvInputs struct {
 	ParentEnv []string // typically os.Environ()
 	RunDir    string
 	StateDir  string
-	HubToken  string
+	// HubStateRoot is the hub's resolved state root, passed as
+	// EVENER_HUB_STATE_ROOT so the child's sandbox can mask it. It is
+	// independent of StateDir, the child's own project state directory.
+	HubStateRoot string
+	HubToken     string
 	// ProvidersConfigPath is passed as EVENER_PROVIDERS_CONFIG so the child
 	// reads the same user layer the hub does. NoUserLayer overrides it.
 	ProvidersConfigPath string
@@ -92,7 +97,27 @@ func ToEnv(in EnvInputs) []string {
 
 	// 1. Per-launch env: applied last so it wins, in sorted key order
 	//    for determinism.
-	return envvars.ApplyOverlay(out, endpointEnvWithoutProjectChoices(in.Resolved, in.ProjectEnvExclusions))
+	out = envvars.ApplyOverlay(out, endpointEnvWithoutProjectChoices(in.Resolved, in.ProjectEnvExclusions))
+	// The hub state root is hub-owned: a launch or parent entry must not
+	// redirect the child's mask. Replace every entry, keeping the rest of
+	// the launch environment intact.
+	if in.HubStateRoot != "" {
+		out = setEnvEverywhere(out, envvars.EVENERHubStateRoot.Name, in.HubStateRoot)
+	}
+	return out
+}
+
+// setEnvEverywhere removes every entry for key and appends the one
+// selected value, so a duplicate cannot survive to the child.
+func setEnvEverywhere(env []string, key, value string) []string {
+	prefix := key + "="
+	out := env[:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, prefix) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, prefix+value)
 }
 
 // endpointEnvWithoutProjectChoices returns the effective env with the project

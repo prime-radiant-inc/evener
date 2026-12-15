@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
@@ -620,6 +621,43 @@ func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) (
 	return out, nil
 }
 
+// enforceHostSandboxFloor refuses a native thread/start whose per-launch
+// sandbox is weaker than the host's global launch layer. thread/start carries
+// no caller identity, so the global layer is the only host-wide floor a
+// sandboxed session cannot waive with launchOverrides.
+func enforceHostSandboxFloor(resolved launchconfig.Resolved) error {
+	hostName := strings.TrimSpace(resolved.Layers[launchconfig.LayerGlobal].Sandbox)
+	launchRaw := resolved.Layers[launchconfig.LayerLaunch].Sandbox
+	if launchRaw == "" || launchconfig.SandboxIsOff(hostName) {
+		return nil
+	}
+	launchName := strings.TrimSpace(launchRaw)
+	host, hostOK := parseHostSandboxFloorMode(hostName)
+	if !hostOK {
+		// The host's own launch-config diagnostic reports a bad global mode.
+		return nil
+	}
+	launch, err := agentsandbox.ParseMode(launchName)
+	if err != nil {
+		return appwire.InvalidParams("launchOverrides.sandbox is not a known sandbox mode")
+	}
+	if launch.AtLeastAsConfining(host) {
+		return nil
+	}
+	return appwire.InvalidParams("launchOverrides.sandbox may not weaken the host sandbox")
+}
+
+// parseHostSandboxFloorMode parses the host operand. The boolean is false
+// for a mode the floor cannot compare; host misconfiguration has its own
+// launch-config diagnostic, so the caller deliberately skips the floor.
+func parseHostSandboxFloorMode(name string) (agentsandbox.Mode, bool) {
+	mode, err := agentsandbox.ParseMode(name)
+	if err != nil {
+		return agentsandbox.ModeOff, false
+	}
+	return mode, true
+}
+
 // hubModelInstanceDisabled reports only a known hub-off provider. Invalid or
 // unqualified refs remain for the launch config's existing validation paths.
 func hubModelInstanceDisabled(cfg hubcore.WebConfig, raw string) bool {
@@ -710,6 +748,9 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	spawnResolved, resolveErr := hubResolveLaunch(hubLaunchConfigRoot(cfg), workingDir, overrides)
 	if resolveErr != nil {
 		return localSpawnPlan{}, resolveErr
+	}
+	if err := enforceHostSandboxFloor(spawnResolved); err != nil {
+		return localSpawnPlan{}, err
 	}
 	// The env floor (EVENER_MODEL etc.) applies to the spawn decision too,
 	// matching the agent's own flag > env fallback: a session started now

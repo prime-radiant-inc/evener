@@ -232,8 +232,8 @@ func TestE2E_ManagerNoBrowserSandboxApproval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	client := stack.dialRPC(ctx, t)
-	// The Manager overrides this global policy to off in startManagerThread;
-	// its independently created worker inherits the real restricted backend.
+	// The Manager runs under the host's restricted policy, and its
+	// independently created worker inherits the same real restricted backend.
 	if _, err := clientRequest[appwire.LaunchConfigResolved](ctx, client, appwire.MethodEvenerLaunchSetLayer, appwire.LaunchConfigSetLayerParams{
 		CWD: stack.workDir, Layer: "global", Config: appwire.LaunchConfigLayer{Sandbox: "restricted"},
 	}); err != nil {
@@ -247,7 +247,7 @@ func TestE2E_ManagerNoBrowserSandboxApproval(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("before approval\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	managerRef := startManagerThread(ctx, t, client, stack, managerOpening)
+	managerRef := startManagerThreadWithSandbox(ctx, t, client, stack, managerOpening, "restricted")
 	opening, err := provider.Next(ctx.Done())
 	if err != nil || !opening.Contains(managerOpening) {
 		t.Fatalf("manager opening request: call=%v err=%v", opening, err)
@@ -694,9 +694,14 @@ func TestManagerToolResultRejectsLatestRefusal(t *testing.T) {
 // Starting with input and toggling afterward races tool-schema construction.
 func startManagerThread(ctx context.Context, t *testing.T, client *appwire.Client, stack hubStack, opening string) string {
 	t.Helper()
+	return startManagerThreadWithSandbox(ctx, t, client, stack, opening, "off")
+}
+
+func startManagerThreadWithSandbox(ctx context.Context, t *testing.T, client *appwire.Client, stack hubStack, opening, sandbox string) string {
+	t.Helper()
 	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
 		Harness: "evener", CWD: stack.workDir, Model: stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
+		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: sandbox},
 		Manager:         true,
 	})
 	if err != nil {
