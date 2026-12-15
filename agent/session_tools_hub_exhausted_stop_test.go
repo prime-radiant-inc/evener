@@ -168,10 +168,10 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 	}
 	managerLeftRunning := false
 	if completionOpen {
-		switch err := syscall.Kill(pid, 0); {
-		case err == nil:
+		switch err := syscall.Kill(pid, 0); err {
+		case nil:
 			managerLeftRunning = true
-		case err == syscall.ESRCH:
+		case syscall.ESRCH:
 			// The manager's stop killed the process; its completion is still
 			// closing the channel.
 		default:
