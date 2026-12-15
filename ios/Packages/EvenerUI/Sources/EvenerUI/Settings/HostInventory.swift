@@ -11,28 +11,49 @@ struct HostInventory: View {
     @State private var loaded = false
     @State private var operation = SettingsOperation()
     @State private var adding = false
+    @State private var updating = false
+    @State private var receipts: [String: OperationRecord] = [:]
 
     var body: some View {
         PaperList {
+            Section {
+                Picker("Host view", selection: $updating) {
+                    Text("Manage").tag(false)
+                    Text("Update hubs").tag(true)
+                }
+                .modifier(SettingsPickerStyle())
+                .accessibilityIdentifier("hosts.mode")
+            } footer: {
+                if updating && !rows.isEmpty {
+                    Text("Choose one host to review its update. A new review replaces the previous plan for that host.")
+                }
+            }
             ForEach(rows, id: \.name) { row in
+                let receipt = receipt(for: row)
                 NavigationLink {
-                    HostEditor(hub: hub, row: row) { await load() }
+                    HostEditor(hub: hub, row: row, updating: updating, report: { receipts[$0.host] = $0 }) { await load() }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: row.name).textStyle(.rowTitle)
+                        if updating && !row.hubVersion.isEmpty {
+                            Text(row.attached ? "Running \(row.hubVersion)" : "Last seen \(row.hubVersion)").textStyle(.supporting)
+                        }
                         Text(verbatim: [row.address, row.connectionLabel].filter { !$0.isEmpty }.joined(separator: " · "))
                             .textStyle(.caption).foregroundStyle(Theme.inkSecondary)
+                        if let receipt { Text(verbatim: receipt.summary).textStyle(.caption) }
                     }
-                }
+                }.accessibilityIdentifier("hosts.row." + row.name)
             }
             if loaded && rows.isEmpty {
-                ContentUnavailableView("No remote hosts", systemImage: "network",
+                ContentUnavailableView(updating ? "No remote hubs to update" : "No remote hosts", systemImage: "network",
                                        description: demo ? Text("The demo runs on one machine.") : Text("Add a host to work with sessions on another machine."))
+                    .accessibilityIdentifier(updating ? "hosts.emptyUpdates" : "hosts.empty")
             }
             if !loaded || operation.error != nil { SettingsStatus(operation: operation) }
         }
         .navigationTitle("Hosts")
-        .toolbar { if !demo { Button("Add host", systemImage: "plus") { adding = true } } }
+        .toolbarTitleDisplayMode(.inline)
+        .toolbar { if !demo && (!updating || rows.isEmpty) { Button("Add host", systemImage: "plus") { adding = true } } }
         .navigationDestination(isPresented: $adding) { HostEditor(hub: hub, row: nil) { await load() } }
         .task(id: session.generation) {
             while !Task.isCancelled {
@@ -43,11 +64,29 @@ struct HostInventory: View {
         }
     }
 
+    private func receipt(for host: HostRow) -> OperationRecord? {
+        guard let record = receipts[host.name], record.generation == host.generation,
+              record.incarnationId == host.incarnationId else { return nil }
+        return record
+    }
+
     private func load() async {
         await operation.perform {
             rows = try await session.call(.evenerHostList, NoParams()).hosts
             loaded = true
+            for host in rows {
+                guard let record = receipt(for: host), record.inProgress else { continue }
+                let records = try await session.hostOperations(for: host, tracking: record.id)
+                if let current = records.first(where: { $0.id == record.id }) { receipts[host.name] = current }
+            }
         }
+    }
+}
+
+private extension OperationRecord {
+    var summary: String {
+        let status = state == .orphanUnverified ? String(localized: "Outcome unconfirmed") : state.rawValue
+        return kind.capitalized + " · " + status
     }
 }
 
@@ -67,6 +106,8 @@ private extension HostRow {
 
 private struct HostEditor: View {
     let hub: HubScope
+    let updating: Bool
+    let report: (OperationRecord) -> Void
     private var session: HubSession { hub.session }
     @State private var row: HostRow?
     @State private var editBase: HostRow?
@@ -74,7 +115,8 @@ private struct HostEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var entry: HostEntry
     @State private var operation = SettingsOperation()
-    @State private var planned: HostPlanPlanned?
+    @State private var review: HostUpdateReview
+    @State private var reviewOnOpen: Bool
     @State private var operations: [OperationRecord] = []
     @State private var trackedOperation: String?
     @State private var confirm: Action?
@@ -88,7 +130,6 @@ private struct HostEditor: View {
     @State private var mutationID = UUID().uuidString
     @State private var removeID = UUID().uuidString
     @State private var restartID = UUID().uuidString
-    @State private var deployID = UUID().uuidString
 
     private enum Action: String, Identifiable {
         case remove, restart, deploy, credentials
@@ -96,15 +137,20 @@ private struct HostEditor: View {
         var title: LocalizedStringKey {
             switch self {
             case .remove: "Remove host"
-            case .restart: "Restart host"
+            case .restart: "Restart hub"
             case .deploy: "Deploy"
             case .credentials: "Push provider credentials"
             }
         }
     }
 
-    init(hub: HubScope, row: HostRow?, refresh: @escaping () async -> Void) {
+    init(hub: HubScope, row: HostRow?, updating: Bool = false, report: @escaping (OperationRecord) -> Void = { _ in },
+         refresh: @escaping () async -> Void) {
         self.hub = hub
+        self.updating = updating && row?.canReviewUpdate == true
+        self.report = report
+        _reviewOnOpen = State(initialValue: self.updating)
+        _review = State(initialValue: HostUpdateReview(session: hub.session))
         _row = State(initialValue: row)
         _editBase = State(initialValue: row)
         self.refresh = refresh
@@ -113,49 +159,31 @@ private struct HostEditor: View {
 
     var body: some View {
         PaperForm {
-            Section("Connection") {
-                TextField("Name", text: $entry.name).disabled(row != nil)
-                TextField("SSH address", text: $entry.address)
-                TextField("SSH user", text: $entry.user)
-                TextField("Private key path on hub", text: $entry.keyPath)
-                DisclosureGroup("Paths and listener") {
-                    TextField("Evener executable", text: $entry.evenerPath)
-                    TextField("Configuration path", text: $entry.configPath)
-                    TextField("Listen address", text: $entry.addr)
-                    TextField("Project roots, one per line", text: Binding(get: { entry.roots.joined(separator: "\n") },
-                              set: { entry.roots = $0.components(separatedBy: "\n") }), axis: .vertical)
-                }
-            }.disabled(row?.removed == true || registrationMissing)
-            .autocorrectionDisabled().textInputAutocapitalization(.never)
+            SettingsStatus(operation: operation)
+            if let readError { Text(verbatim: readError).font(.caption).foregroundStyle(Theme.inkSecondary) }
             if let row {
-                Section("Status") {
+                if !registrationMissing && repairID == nil && row.canReviewUpdate { maintenance(row) }
+                Section("Host") {
                     LabeledContent("Connection", value: row.connectionLabel)
-                    if !row.serverVersion.isEmpty { LabeledContent("Version", value: row.serverVersion) }
-                    if !row.hubVersion.isEmpty { LabeledContent("Hub build", value: row.hubVersion) }
-                    let platform = [row.os, row.arch].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !platform.isEmpty { LabeledContent("Platform", value: platform) }
+                    if !row.hubVersion.isEmpty {
+                        LabeledContent(row.attached ? "Hub build" : "Last seen build", value: row.hubVersion)
+                    }
+                    DisclosureGroup("Host details") {
+                        LabeledContent("Address", value: row.address)
+                        if !row.serverVersion.isEmpty { LabeledContent("Version", value: row.serverVersion) }
+                        let platform = [row.os, row.arch].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !platform.isEmpty { LabeledContent("Platform", value: platform) }
+                    }
                     if let diagnostic = row.lastAttachDiagnostic {
                         DisclosureGroup(diagnostic.summary) { Text(verbatim: diagnostic.detail).textSelection(.enabled) }
                     } else if !row.lastAttachError.isEmpty { Text(verbatim: row.lastAttachError) }
                     if let retained = row.retainedRows { LabeledContent("Retained rows", value: retained.formatted()) }
-                    if !registrationMissing && row.openRemnantId.isEmpty && !row.removed && repairID == nil {
+                    if !registrationMissing && row.openRemnantId.isEmpty && !row.removed && repairID == nil && !row.attached {
                         Button("Connect") { perform {
                             let result = try await session.call(.evenerHostAttach, HostAttachParams(host: row.name))
                             await readCurrent()
                             if !result.attached { operation.error = String(localized: "The host did not attach.") }
-                        } }.disabled(row.attached || row.midAttach)
-                        Button("Review deployment") { perform {
-                            switch try await session.call(.evenerHostPlan, HostPlanParams(name: row.name)) {
-                            case .hostPlanPlanned(let plan):
-                                planned = plan
-                                deployID = UUID().uuidString
-                            case .hostPlanNoToken(let refusal):
-                                planned = nil
-                                operation.error = refusal.diagnostic?.summary ?? refusal.staleFacts.message
-                            case .unknown: operation.error = String(localized: "The hub returned an unfamiliar deployment plan.")
-                            }
-                        } }
-                        Button("Restart host") { ask(.restart, for: row) }
+                        } }.disabled(row.midAttach)
                     }
                 }
                 if !registrationMissing, let id = repairID {
@@ -163,22 +191,7 @@ private struct HostEditor: View {
                         await settle(result, dismissOnCompletion: false)
                     }.id(id)
                 }
-                if let planned, !registrationMissing && row.openRemnantId.isEmpty && !row.removed {
-                    Section("Deployment plan") {
-                        if !planned.plan.runningVersion.isEmpty {
-                            LabeledContent("Running revision", value: planned.plan.runningVersion)
-                            LabeledContent("Running health", value: planned.plan.runningHealthy ? String(localized: "Healthy") : String(localized: "Unhealthy"))
-                        }
-                        if !planned.plan.runningProcessStartTime.isEmpty {
-                            LabeledContent("Process started", value: planned.plan.runningProcessStartTime)
-                        }
-                        LabeledContent("Strategy", value: planned.plan.strategy)
-                        LabeledContent("Target", value: planned.plan.targetRevision)
-                        LabeledContent("Install path", value: planned.plan.targetPath)
-                        Button("Deploy") { ask(.deploy, for: row) }
-                    }
-                }
-                if session.features.hostProvisionV1, !registrationMissing, !row.removed, repairID == nil {
+                if !updating, session.features.hostProvisionV1, !registrationMissing, !row.removed, repairID == nil {
                     Section {
                         NavigationLink {
                             HostProvisionView(hub: hub, host: row)
@@ -187,9 +200,9 @@ private struct HostEditor: View {
                     }
                 }
                 if !operations.isEmpty {
-                    Section("Host operations") {
+                    DisclosureGroup("Host operations (\(operations.count))") {
                         ForEach(operations, id: \.id) { record in
-                            DisclosureGroup(record.kind + " · " + record.state.rawValue) {
+                            DisclosureGroup(record.summary) {
                                 if let report = record.provision { ProvisionReportView(report: report) }
                                 ForEach(Array(record.progress.enumerated()), id: \.offset) { _, step in Text(verbatim: step.message) }
                                 if let result = record.result {
@@ -202,7 +215,7 @@ private struct HostEditor: View {
                         }
                     }
                 }
-                if !registrationMissing && row.attached && !row.removed && repairID == nil {
+                if !updating && !registrationMissing && row.attached && !row.removed && repairID == nil {
                     Section("Provider credentials") {
                         Button("Push provider credentials", systemImage: "key") { ask(.credentials, for: row) }
                             .disabled(!session.isConnectionReady)
@@ -215,9 +228,6 @@ private struct HostEditor: View {
                         }
                     }
                 }
-                if !registrationMissing && !row.removed && repairID == nil {
-                    Button("Remove host", role: .destructive) { ask(.remove, for: row) }
-                }
             }
             if let current = reviewRow {
                 Section("Current registration") {
@@ -226,46 +236,117 @@ private struct HostEditor: View {
                     Button("Use current host configuration") { adopt(current) }
                 }
             }
-            if let readError { Text(verbatim: readError).font(.caption).foregroundStyle(Theme.inkSecondary) }
-            SettingsStatus(operation: operation)
+            if !updating {
+                Section("Connection") {
+                    if row == nil { TextField("Name", text: $entry.name) }
+                    TextField("SSH address", text: $entry.address)
+                    DisclosureGroup("Connection options and roots") {
+                        TextField("SSH user", text: $entry.user)
+                        TextField("Private key path on hub", text: $entry.keyPath)
+                        TextField("Evener executable", text: $entry.evenerPath)
+                        TextField("Configuration path", text: $entry.configPath)
+                        TextField("Listen address", text: $entry.addr)
+                        TextField("Project roots, one per line", text: Binding(get: { entry.roots.joined(separator: "\n") },
+                                  set: { entry.roots = $0.components(separatedBy: "\n") }), axis: .vertical)
+                    }
+                }.disabled(row?.removed == true || registrationMissing)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+                if let row, !registrationMissing && !row.removed && repairID == nil {
+                    Button("Remove host", role: .destructive) { ask(.remove, for: row) }
+                }
+            }
         }
         .disabled(operation.busy)
         .navigationTitle(row?.name ?? String(localized: "Add host"))
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
-            Button("Save", systemImage: "checkmark") { perform {
-                var edited = entry
-                edited.roots.removeAll(where: \.isEmpty)
-                if let row = editBase {
-                    let result = try await session.call(.evenerHostUpdate, HostUpdateParams(
-                        name: row.name, entry: edited, mutationId: mutationID, expectedGeneration: row.generation,
-                        expectedIncarnationId: row.incarnationId))
-                    await settle(HostRegistryReceipt(result))
-                } else {
-                    let result = try await session.call(.evenerHostAdd, HostAddParams(entry: edited, mutationId: mutationID))
-                    await settle(HostRegistryReceipt(result))
-                }
-            } }.disabled(operation.busy || entry.name.isEmpty || entry.address.isEmpty || row?.removed == true
-                          || registrationMissing || repairID != nil || reviewRow != nil)
+            if !updating && entry != editBase?.entry {
+                Button("Save", systemImage: "checkmark") { perform { try await save() } }
+                    .disabled(operation.busy || entry.name.isEmpty || entry.address.isEmpty || row?.removed == true
+                              || registrationMissing || repairID != nil || reviewRow != nil)
+            }
         }
         .onChange(of: entry) { mutationID = UUID().uuidString }
         .task(id: session.generation) {
+            review.cancel()
+            confirm = nil
             if pushed != nil {
                 pushed = nil
                 operation.error = String(localized: "The connection changed. The previous credential report belongs to the earlier connection.")
             }
             while !Task.isCancelled {
                 if row != nil || repairID != nil { await readCurrent(name: row?.name ?? entry.name) }
+                if reviewOnOpen && !Task.isCancelled {
+                    reviewOnOpen = false
+                    if let row, row.canReviewUpdate, reviewRow == nil, !registrationMissing,
+                       readError == nil, !operations.contains(where: \.inProgress) {
+                        await operation.perform { try await review.select(row) }
+                    }
+                }
                 do { try await Task.sleep(for: .seconds(6)) } catch { return }
             }
         }
         .confirmationDialog(row?.name ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
-                            presenting: confirm) { action in
-            Button(action.title, role: .destructive) {
+                            titleVisibility: .visible, presenting: confirm) { action in
+            Button(action.title, role: action == .deploy ? nil : .destructive) {
                 if let expected = confirmRow { perform { try await apply(action, to: expected) } }
             }
         } message: { action in
             if action == .credentials {
                 Text("Send this hub’s stored provider API keys to matching provider instances on \(confirmRow?.name ?? "").")
+            } else if action == .deploy, let plan = review.plan {
+                Text(plan.restartFollows ? "Deploy to \(plan.host) and restart its hub?" : "Deploy to \(plan.host) without restarting its hub?")
+            } else if action == .restart {
+                Text("Restart the hub on \(confirmRow?.name ?? "") without installing an update?")
+            }
+        }
+    }
+
+    private func save() async throws {
+        var edited = entry
+        edited.roots.removeAll(where: \.isEmpty)
+        if let row = editBase {
+            let result = try await session.call(.evenerHostUpdate, HostUpdateParams(
+                name: row.name, entry: edited, mutationId: mutationID, expectedGeneration: row.generation,
+                expectedIncarnationId: row.incarnationId))
+            await settle(HostRegistryReceipt(result))
+        } else {
+            let result = try await session.call(.evenerHostAdd, HostAddParams(entry: edited, mutationId: mutationID))
+            await settle(HostRegistryReceipt(result))
+        }
+    }
+
+    @ViewBuilder private func maintenance(_ host: HostRow) -> some View {
+        Section("Hub maintenance") {
+            if let record = operations.first(where: { $0.inProgress || $0.id == trackedOperation }) ?? operations.first {
+                Text(verbatim: record.summary).textStyle(.supporting)
+                if let result = record.result, !result.ok, !result.message.isEmpty { Text(verbatim: result.message) }
+            }
+            if let plan = review.plan {
+                if !plan.runningVersion.isEmpty { LabeledContent("Running", value: plan.runningVersion) }
+                LabeledContent("Target", value: plan.targetRevision.isEmpty ? plan.controllerRevision : plan.targetRevision)
+                if !plan.channel.isEmpty { LabeledContent("Channel", value: plan.channel) }
+                if plan.strategy == "remote-installer" && plan.channel == "snapshot" {
+                    Text("The snapshot may advance before installation.")
+                }
+                Text(plan.restartFollows ? "The hub restarts after deployment." : "The hub won't restart after deployment.")
+                DisclosureGroup("Deployment details") {
+                    if !plan.runningVersion.isEmpty {
+                        LabeledContent("Running health", value: plan.runningHealthy ? String(localized: "Healthy") : String(localized: "Unhealthy"))
+                    }
+                    if !plan.runningProcessStartTime.isEmpty { LabeledContent("Process started", value: plan.runningProcessStartTime) }
+                    if !plan.strategy.isEmpty { LabeledContent("Strategy", value: plan.strategy) }
+                    LabeledContent("Install path", value: plan.targetPath)
+                }
+                Button("Deploy to \(host.name)") { ask(.deploy, for: host) }
+                    .disabled(operations.contains(where: \.inProgress))
+                    .accessibilityIdentifier("hosts.deploy")
+                Button("Cancel review") { review.cancel() }
+            } else {
+                Button("Review update", systemImage: "arrow.down.circle") { perform { try await review.select(host) } }
+                    .disabled(operations.contains(where: \.inProgress))
+                Button("Restart hub", systemImage: "arrow.clockwise") { ask(.restart, for: host) }
+                    .disabled(operations.contains(where: \.inProgress))
             }
         }
     }
@@ -320,10 +401,9 @@ private struct HostEditor: View {
             restartID = UUID().uuidString
             await readCurrent()
         case .deploy:
-            guard let planned, planned.plan.host == host.name, planned.plan.generation == host.generation
-            else { throw HostSettingsError.changed }
-            trackedOperation = try await session.call(.evenerHostDeploy, HostDeployParams(name: host.name, token: planned.token, operationId: deployID)).id
-            self.planned = nil
+            guard let row, row.generation == host.generation, row.incarnationId == host.incarnationId,
+                  !registrationMissing, repairID == nil else { throw HostSettingsError.changed }
+            trackedOperation = try await review.deploy(to: row)
             await readCurrent()
         case .credentials:
             guard session.generation == confirmGeneration else { throw HostSettingsError.changed }
@@ -367,13 +447,18 @@ private struct HostEditor: View {
                 registrationMissing = true
                 operations = []
                 pushed = nil
-                planned = nil
+                review.cancel()
+                confirm = nil
                 readError = String(localized: "This host is no longer registered.")
                 return
             }
             registrationMissing = false
+            if !fresh.canReviewUpdate {
+                review.cancel()
+                confirm = nil
+            }
             if let old = row, old.generation != fresh.generation || old.incarnationId != fresh.incarnationId {
-                planned = nil
+                review.cancel()
                 pushed = nil
                 operations = []
                 trackedOperation = nil
@@ -389,6 +474,9 @@ private struct HostEditor: View {
             let records = try await session.hostOperations(for: fresh, tracking: trackedOperation)
             guard ticket == readTicket, !Task.isCancelled else { return }
             operations = records
+            if let record = records.first(where: { $0.id == trackedOperation }) ?? records.first(where: \.inProgress) {
+                report(record)
+            }
             readError = nil
         } catch {
             if ticket == readTicket, !Task.isCancelled { readError = error.localizedDescription }

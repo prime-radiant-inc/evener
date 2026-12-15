@@ -11,20 +11,143 @@ struct HubMaintenanceTests {
         await updates.refresh(channel: "snapshot")
         let initial = try #require(updates.check)
         #expect(initial.installAvailable)
+        #expect(updates.nextAction == .installAndRestart)
         await updates.install(restart: false)
         let installed = try #require(updates.check)
         #expect(installed.currentVersion == initial.currentVersion)
         #expect(installed.restartPending)
+        #expect(updates.nextAction == .restart)
         #expect(!updates.canInstall)
         await updates.restart()
         let running = try #require(updates.check)
         #expect(running.startedAt != initial.startedAt)
         #expect(running.currentCommit == initial.latestCommit)
         #expect(!running.restartPending)
+        #expect(updates.nextAction == .check)
         await updates.restart()
         #expect(updates.check?.currentCommit == running.currentCommit)
         #expect(updates.check?.startedAt != running.startedAt)
         #expect(updates.phase == .ready)
+    }
+
+    @Test func aPendingBuildTakesPriorityOverADifferentOfferUntilTheProcessChanges() async throws {
+        let server = try LaunchHub()
+        await server.connect()
+        let updates = HubUpdates(session: server.session)
+        let offer = #"{"channel":"release","applicable":true,"restartSupported":true,"restartPending":true,"installAvailable":true,"onDiskCommit":"abc1234","latestCommit":"def5678","startedAt":"first"}"#
+        let read = Task { await updates.refresh() }
+        await server.answer("evener/update/check", offer)
+        await read.value
+        #expect(updates.nextAction == .restart)
+        #expect(updates.canInstall)
+        let restart = Task { await updates.restart() }
+        await server.answer("evener/hub/restart", #"{"restarting":true,"incarnation":"first"}"#)
+        try await settled("waiting for the next health check") { server.clock.hasSleeper(until: .seconds(1)) }
+        server.clock.advance(by: .seconds(31))
+        await restart.value
+        #expect(updates.phase == .restartUnconfirmed)
+        #expect(updates.nextAction == .check)
+        #expect(!updates.canRestart && !updates.canInstall)
+
+        let uncertain = Task { await updates.refresh() }
+        await server.answer("evener/update/check", #"{"channel":"release","restartSupported":true,"restartPending":true}"#)
+        await uncertain.value
+        #expect(updates.phase == .restartUnconfirmed)
+        #expect(updates.nextAction == .check)
+
+        let same = Task { await updates.refresh() }
+        await server.answer("evener/update/check", offer)
+        await same.value
+        #expect(updates.phase == .restartUnconfirmed)
+        #expect(updates.nextAction == .restart)
+        #expect(updates.canRestart)
+        let new = Task { await updates.refresh() }
+        await server.answer("evener/update/check", #"{"channel":"release","applicable":true,"restartSupported":false,"installAvailable":true,"startedAt":"second"}"#)
+        await new.value
+        #expect(updates.nextAction == .install)
+        #expect(server.sentCount("evener/upgrade") == 0)
+        #expect(server.sentCount("evener/hub/restart") == 1)
+        await server.shutDown()
+    }
+
+    @Test func onlyTheSelectedHostCanConsumeItsReviewedPlan() async throws {
+        let server = try LaunchHub()
+        await server.connect()
+        let review = HostUpdateReview(session: server.session)
+        let host = HostRow(name: "birch", generation: 2, incarnationId: "one")
+        var other = host
+        other.name = "elm"
+        #expect(server.sentCount("evener/host/plan") == 0)
+        let start = Task { try await review.select(other) }
+        let first = await server.request("evener/host/plan")
+        #expect(try first.params(as: HostPlanParams.self).name == other.name)
+        server.reply(first, #"{"outcome":"planned","plan":{"host":"elm","generation":2},"token":"first"}"#)
+        try await start.value
+        review.cancel()
+        #expect(review.plan == nil)
+        await #expect(throws: HostSettingsError.self) { try await review.deploy(to: other) }
+
+        let next = Task { try await review.select(host) }
+        let second = await server.request("evener/host/plan")
+        #expect(try second.params(as: HostPlanParams.self).name == host.name)
+        server.reply(second, #"{"outcome":"planned","plan":{"host":"birch","generation":2,"restartFollows":true},"token":"second"}"#)
+        try await next.value
+        #expect(review.plan?.restartFollows == true)
+        var replacement = host
+        replacement.incarnationId = "two"
+        await #expect(throws: HostSettingsError.self) { try await review.deploy(to: replacement) }
+        #expect(server.sentCount("evener/host/deploy") == 0)
+        let deploy = Task { try await review.deploy(to: host) }
+        let request = await server.request("evener/host/deploy")
+        let sent = try request.params(as: HostDeployParams.self)
+        #expect(sent.name == host.name && sent.token == "second" && !sent.operationId.isEmpty)
+        server.reply(request, #"{"id":"receipt","state":"pending"}"#)
+        #expect(try await deploy.value == "receipt")
+        #expect(review.plan == nil)
+        #expect(server.sentCount("evener/host/deploy") == 1)
+        await server.shutDown()
+    }
+
+    @Test func anExpiredReviewRequiresANewSelection() async throws {
+        let server = try LaunchHub()
+        await server.connect()
+        let review = HostUpdateReview(session: server.session)
+        let host = HostRow(name: "elm", generation: 1, incarnationId: "one")
+        let select = Task { try await review.select(host) }
+        await server.answer("evener/host/plan", #"{"outcome":"planned","plan":{"host":"elm","generation":1},"token":"one"}"#)
+        try await select.value
+        let deploy = Task { try await review.deploy(to: host) }
+        server.fail(await server.request("evener/host/deploy"), code: -32013, data: #"{"evenerErrorInfo":"token-expired"}"#)
+        await #expect(throws: (any Error).self) { try await deploy.value }
+        #expect(review.plan == nil)
+        #expect(server.sentCount("evener/host/plan") == 1)
+        #expect(server.sentCount("evener/host/deploy") == 1)
+        await server.shutDown()
+    }
+
+    @Test func onlyLiveOperationsHoldUpANewHostReview() {
+        #expect(OperationRecord(state: .pending).inProgress)
+        #expect(OperationRecord(state: .running).inProgress)
+        #expect(!OperationRecord(state: .orphanUnverified).inProgress)
+        #expect(!OperationRecord(state: .interrupted).inProgress)
+        #expect(!OperationRecord(state: .failed).inProgress)
+        #expect(!OperationRecord(state: .complete).inProgress)
+    }
+
+    @Test func aRefusalOrRepairCannotLeaveADeployablePlan() async throws {
+        let server = try LaunchHub()
+        await server.connect()
+        let review = HostUpdateReview(session: server.session)
+        var host = HostRow(name: "elm", generation: 1, incarnationId: "one")
+        let select = Task { try await review.select(host) }
+        await server.answer("evener/host/plan", #"{"outcome":"no-token","diagnostic":{"summary":"blocked"}}"#)
+        await #expect(throws: (any Error).self) { try await select.value }
+        #expect(review.plan == nil)
+        host.openRemnantId = "repair"
+        await #expect(throws: HostSettingsError.self) { try await review.select(host) }
+        #expect(server.sentCount("evener/host/plan") == 1)
+        #expect(server.sentCount("evener/host/deploy") == 0)
+        await server.shutDown()
     }
 
     @Test func lostInstallationReceiptRechecksTheChannelWithoutSendingAnotherMutation() async throws {
@@ -55,6 +178,7 @@ struct HubMaintenanceTests {
         await read.value
         #expect(updates.canRestart)
         #expect(!updates.canInstall)
+        #expect(updates.nextAction == .check)
         await updates.install(restart: true)
         #expect(server.sentCount("evener/upgrade") == 0)
         await server.shutDown()
@@ -69,6 +193,7 @@ struct HubMaintenanceTests {
         await read.value
         try #require(updates.canInstall)
         #expect(!updates.canRestart)
+        #expect(updates.nextAction == .installAndRestart)
         await updates.install(restart: false)
         let update = Task { await updates.install(restart: true) }
         let request = await server.request("evener/update/apply")
