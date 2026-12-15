@@ -1694,7 +1694,7 @@ final class TranscriptTests: EvenerUITestCase {
         type(draft, into: "dock.field")
         let agent = waitFor(first("transcript.go.agent.", in: revealRecordedCall("delegate")))
         let identifier = agent.identifier
-        agent.tap()
+        visibleTranscriptAction(identifier).tap()
         waitUntil("the child transcript has replaced the parent") {
             let field = self.element("dock.field")
             return self.element("transcript").exists && !self.element(identifier).exists
