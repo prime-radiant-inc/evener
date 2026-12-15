@@ -82,6 +82,43 @@ func TestRestrictedBwrapOmitsMainCheckoutSubmodulePointer(t *testing.T) {
 	}
 }
 
+// TestBwrapSkipsMissingSubmodulePointer is a review regression: a session's
+// resolved policy is static, so a submodule removed after resolution must not be
+// pinned as an empty .git file on the next sandboxed command. Missing
+// config/hook surfaces keep their existing pinning behavior.
+func TestBwrapSkipsMissingSubmodulePointer(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	super = clean(super)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), super)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	pointer := filepath.Join(super, "sub", ".git")
+	mustContain(t, rp.Git.ProtectedPaths, pointer, "ProtectedPaths (submodule pointer at resolve)")
+	if err := os.Remove(pointer); err != nil {
+		t.Fatalf("remove submodule pointer: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", super)
+	if hasSeq(args, "--ro-bind", "/dev/null", pointer) {
+		t.Errorf("missing submodule pointer must not be pinned: %v", args)
+	}
+	missingConfig := filepath.Join(super, ".git", "config.worktree")
+	mustContain(t, rp.Git.ProtectedPaths, missingConfig, "ProtectedPaths (missing config.worktree)")
+	if !hasSeq(args, "--ro-bind", "/dev/null", missingConfig) {
+		t.Errorf("missing config surfaces must keep their existing pinning: %v", args)
+	}
+}
+
 // TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
 // git rm removes the submodule checkout but leaves its module git dir and
 // core.worktree. Protecting the missing .git path would make bwrap materialize an

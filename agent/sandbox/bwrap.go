@@ -345,6 +345,11 @@ func maskReadOnly(a *[]string, path string, writeRoots []string) {
 		*a = append(*a, "--ro-bind", path, path)
 		return
 	}
+	// A submodule removed after resolution must not leave an empty .git pointer.
+	// Missing config/hook surfaces keep their existing pinning.
+	if filepath.Base(path) == ".git" {
+		return
+	}
 	if !isUnderAnyRoot(path, writeRoots) {
 		return
 	}

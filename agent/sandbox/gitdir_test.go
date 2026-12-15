@@ -333,6 +333,38 @@ func TestClassifyMainCheckoutProtectsContentNamedSubmodule(t *testing.T) {
 	}
 }
 
+// An initialized submodule can keep core.worktree in config.worktree when
+// extensions.worktreeConfig is enabled. Pointer discovery must honor that
+// Git-supported location.
+func TestClassifySubmoduleWorktreeConfigPointer(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	moduleDir := filepath.Join(super, ".git", "modules", "sub")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "extensions.worktreeConfig", "true")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "--unset", "core.worktree")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config.worktree"), "core.worktree", "../../../sub")
+	subWT := clean(filepath.Join(super, "sub"))
+	// The fixture is only meaningful if Git itself resolves the worktree from
+	// config.worktree.
+	gittest.Run(t, subWT, "status", "--short")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "sub", ".git"), "ProtectedPaths (config.worktree submodule pointer)")
+	assertNoWritableProtected(t, got)
+}
+
 // TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef is a PR #8899 review
 // regression: a deinitialized submodule keeps its module git dir, including a
 // loose branch named "config". The walk must require a HEAD marker before treating

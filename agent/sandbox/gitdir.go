@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/identifier"
@@ -478,6 +479,13 @@ func submoduleWorktreeGitPointer(gitDir string) []string {
 		return nil //nolint:nilerr // an unreadable config has no worktree to protect
 	}
 	worktree := parseCoreWorktree(string(data))
+	if parseWorktreeConfigEnabled(string(data)) {
+		if extra, err := os.ReadFile(filepath.Join(gitDir, "config.worktree")); err == nil {
+			if wt := parseCoreWorktree(string(extra)); wt != "" {
+				worktree = wt
+			}
+		}
+	}
 	if worktree == "" {
 		return nil
 	}
@@ -643,6 +651,43 @@ func configSectionName(header string) string {
 		h = h[:i]
 	}
 	return h
+}
+
+// parseWorktreeConfigEnabled reports whether Git reads config.worktree.
+func parseWorktreeConfigEnabled(text string) bool {
+	inExtensions := false
+	for raw := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			end := strings.Index(line, "]")
+			inExtensions = end >= 0 && strings.EqualFold(configSectionName(line[:end+1]), "extensions")
+			continue
+		}
+		if !inExtensions {
+			continue
+		}
+		if v := configValueForKey(line, "worktreeConfig"); v != "" {
+			return parseGitConfigBool(v)
+		}
+	}
+	return false
+}
+
+func parseGitConfigBool(v string) bool {
+	if b, err := strconv.ParseBool(v); err == nil {
+		return b
+	}
+	switch strings.ToLower(v) {
+	case "yes", "on":
+		return true
+	case "no", "off":
+		return false
+	}
+	n, err := strconv.Atoi(v)
+	return err == nil && n != 0
 }
 
 // parseCoreWorktree extracts core.worktree from a protected submodule config.

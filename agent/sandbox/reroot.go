@@ -1,6 +1,9 @@
 package sandbox
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"slices"
+)
 
 // ReRoot re-resolves this policy against a different working directory, returning
 // a fresh *ResolvedPolicy whose grants are anchored at cwd — the single
@@ -90,6 +93,11 @@ func (rp *ResolvedPolicy) ControlPolicy(mainRepoRoot string) (*ResolvedPolicy, e
 	registry := filepath.Join(out.Git.CommonDir, "worktrees")
 	out.FileTool.WriteRoots = dedupeRoots(append(append([]string{}, out.FileTool.WriteRoots...), registry))
 	out.Spawned.WriteRoots = dedupeRoots(append(append([]string{}, out.Spawned.WriteRoots...), registry))
+	// A trusted control path must be able to remove lane registry dirs, so drop
+	// their protected paths here; ordinary session policies keep them denied.
+	out.Git.ProtectedPaths = slices.DeleteFunc(out.Git.ProtectedPaths, func(p string) bool {
+		return p != registry && isUnderAnyRoot(p, []string{registry})
+	})
 	// Uphold the fail-closed invariant: never grant a masked path.
 	out.FileTool.WriteRoots = filterMasked(out.FileTool.WriteRoots, out)
 	out.Spawned.WriteRoots = filterMasked(out.Spawned.WriteRoots, out)
