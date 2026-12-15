@@ -186,7 +186,7 @@ func excludeLocalProjectFields(l Layer) (Layer, []Diagnostic) {
 		diags = append(diags, Diagnostic{
 			Layer:   LayerProject,
 			Field:   field,
-			Message: fmt.Sprintf("%s is not honored from the project-local launch layer; set it in global, trusted repository, or per-launch settings", field),
+			Message: field + " is not honored from the project-local launch layer; set it in global, trusted repository, or per-launch settings",
 		})
 	}
 	return l, diags
