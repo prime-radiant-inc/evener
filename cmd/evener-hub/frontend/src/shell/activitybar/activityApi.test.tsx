@@ -350,6 +350,119 @@ it("inactive subagents disclosure publishes its expansion state and controlled l
   expect(disclosure?.open).toBe(true);
 });
 
+it("pages through the active branch's settled parent but defers older history until expansion", async () => {
+  const client = activityClient();
+  ActivityBoundaryObserver.reset();
+  vi.stubGlobal("IntersectionObserver", ActivityBoundaryObserver);
+  const settled = (id: string) =>
+    activityDelegate({
+      delegateId: id,
+      childRef: `remote:${id}`,
+      terminal: true,
+      status: "completed",
+      lifecycle: "idle",
+    });
+  const child = activityDelegate({ ownerRef: "remote:parent", parentDelegateId: "parent" });
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    delegates: { known: true, total: 4, active: 1, completed: 3, failed: 0 },
+    activeDelegatePrefix: 1,
+  }));
+  const requests: (string | undefined)[] = [];
+  client.on("evener/thread/delegates/list", ({ ref, scope, cursor }) => {
+    requests.push(cursor);
+    let nextCursor: string | undefined;
+    if (cursor !== "older") nextCursor = cursor ? "older" : "parent";
+    return {
+      context: activityContext(ref),
+      scope: scope ?? "session",
+      delegates: cursor ? [settled(cursor)] : [child, settled("sibling")],
+      page: { complete: nextCursor === undefined, nextCursor, issues: [] },
+    };
+  });
+  try {
+    connectionStore.getState().connect(client);
+    await act(async () => {
+      render(<AgentsTab now={NOW} scope={scope()} />);
+    });
+    await act(async () => ActivityBoundaryObserver.intersect());
+    expect(requests).toEqual([undefined, "parent"]);
+    await act(async () => ActivityBoundaryObserver.latest().emit(true));
+    expect(requests).toEqual([undefined, "parent"]);
+    fireEvent.click(inactiveFold(document.body, 3).querySelector("summary")!);
+    await act(async () => ActivityBoundaryObserver.intersect());
+    expect(requests).toEqual([undefined, "parent", "older"]);
+    expect(document.querySelector('[data-activity-anchor*="remote:older"]')).not.toBeNull();
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+    ActivityBoundaryObserver.reset();
+  }
+});
+
+it.each([
+  { active: 0, stale: false },
+  { active: 1, stale: false },
+  { active: 0, stale: true },
+])(
+  "only pauses covered history and follows an older resume (active=$active, stale=$stale)",
+  async ({ active, stale }) => {
+    const client = activityClient();
+    ActivityBoundaryObserver.reset();
+    vi.stubGlobal("IntersectionObserver", ActivityBoundaryObserver);
+    let resumed = false;
+    client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+      ...activitySummary(ref, scope),
+      context: { ...pushContext(), epoch: stale ? "other" : pushContext().epoch },
+      delegates: {
+        known: true,
+        total: 2,
+        active: resumed ? 1 : active,
+        completed: resumed ? 1 : 2 - active,
+        failed: 0,
+      },
+      activeDelegatePrefix: resumed ? 2 : active,
+    }));
+    client.on("evener/thread/delegates/list", ({ scope, cursor }) => ({
+      context: pushContext(),
+      scope: scope ?? "session",
+      delegates: [
+        cursor
+          ? activityDelegate({ delegateId: "older", childRef: "remote:older", runGeneration: 2 })
+          : activityDelegate({ terminal: !active }),
+      ],
+      page: cursor ? { complete: true, issues: [] } : { complete: false, nextCursor: "next", issues: [] },
+    }));
+    try {
+      connectionStore.getState().connect(client);
+      await act(async () => {
+        render(<AgentsTab now={NOW} scope={scope()} />);
+      });
+      await act(async () => {
+        for (const observer of ActivityBoundaryObserver.observers) observer.emit(true);
+      });
+      expect(delegateReads(client)).toBe(stale ? 2 : 1);
+      if (!stale) {
+        expect(inactiveFold(document.body, 2 - active).open).toBe(false);
+        resumed = true;
+        await act(async () => {
+          client.emitNotification(
+            activityChangedNotification({ ref: activityRef, threadId: "owner" }, ["summary", "delegates"]),
+          );
+          await settleSessionActivityForTests(client, activityRef, "subtree", "summary");
+        });
+        await act(async () => ActivityBoundaryObserver.intersect());
+        expect(delegateReads(client)).toBe(2);
+      }
+      expect(document.querySelector('[data-activity-anchor*="remote:older"]')).not.toBeNull();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      ActivityBoundaryObserver.reset();
+    }
+  },
+);
+
 it("closed inactive history still observes the page boundary without admitting offscreen pages", async () => {
   const client = activityClient();
   let observations = 0,

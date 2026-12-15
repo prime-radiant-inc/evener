@@ -903,7 +903,8 @@ export class SessionActivityStore {
    * belongs to no current session. */
   private refreshWarmedCount(resource: SessionActivityResource, generation: number): void {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
-    if (this.state.summary && !this.state.summary[resource].known) this.schedule("summary", 100);
+    if (this.reads.summary.timer === null && this.state.summary && !this.state.summary[resource].known)
+      this.schedule("summary", 100);
   }
   private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();

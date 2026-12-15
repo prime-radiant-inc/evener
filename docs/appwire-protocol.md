@@ -4546,6 +4546,7 @@ Underlying Go kind: `string` (no struct fields).
 | `delegates` | [appwire.SessionActivityCounts](#sessionactivitycounts) |  |  |
 | `jobs` | [appwire.SessionActivityCounts](#sessionactivitycounts) |  |  |
 | `watches` | [appwire.SessionActivityCounts](#sessionactivitycounts) |  |  |
+| `activeDelegatePrefix` | \*int | yes |  |
 
 
 ### `SessionActor`

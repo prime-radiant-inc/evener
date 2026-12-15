@@ -520,7 +520,7 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current sources need no repeated probe; invalidated
+an established empty source. Current job sources need no repeated probe; invalidated
 unchanged sources revalidate their file evidence without replaying records.
 Cold sources are never created or scanned merely for a badge. Source replacement
 or shrinkage retires establishment rather than rebuilding replacement history.
@@ -531,6 +531,15 @@ counts and retained registrations with unproved armed state do not set it.
 Footer and sidebar badges show a dash for unknown counts and name that state
 explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
+
+The summary's `activeDelegatePrefix` counts rows in the requested scope, newest
+first, through the oldest active run. Zero means every run has settled. The field
+is absent when the counts are unknown or an active ACP roster supplies live
+counts without a current list order. A saved delegate count is known only while
+the journal's file metadata still matches the complete index. The next collection
+read folds any appended records. The summary counts in the list's creation order;
+each list page checks membership by following the visited delegates' immutable
+parent links.
 
 Native Board, project/location and pinned session rows use a native-only
 running-delegate chip gate over navigation tallies. Settled delegate failures
@@ -762,16 +771,21 @@ Route changes and late action settlement stay with their captured root ref.
 owns summary and collection demand, request coalescing, cursor recovery,
 reconnects and stale-result rejection. Opening a collection observes it; closing
 it releases that demand. Paging follows visible demand. Unknown summary counts
-alone do not demand collection reads. Useful reconstruction progress refreshes
-an observed summary so its counts can become known. A summary with
+alone do not demand collection reads. The first page that makes progress schedules
+a refresh of observed unknown counts. Later pages share that deadline. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
 The web Overview's Agents, Jobs and Watches lists request their next bounded
-page when the existing page boundary approaches the visible viewport. Closed
-inactive-agent or completed-job history does not suppress that demand. The
-boundary presents a static Skeleton while rows remain to be read; it offers no
-manual Load more action. Agents observes the `subtree` scope (sharing the
+page when the page boundary approaches the visible viewport. Closed completed-job
+history keeps that boundary. Agents pauses its own boundary while inactive history
+is closed if the loaded rows cover the same session and epoch's `activeDelegatePrefix`,
+match its active count and connect every active branch to the selected session.
+Opening history or losing that evidence restores the boundary. Other readers and
+refreshes retain the shared cursor and loaded depth. The boundary presents a
+static Skeleton and offers no manual Load more action.
+
+Agents observes the `subtree` scope (sharing the
 `SessionActivityStore` with `useSubagentCounts`), renders active descendants
 nested beneath their parent (expanded by default, collapsible, with visual
 indentation capped at depth 3; an expanded parent held open solely by visible
