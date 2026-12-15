@@ -1,6 +1,7 @@
 package hubtest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,11 +36,11 @@ type peerReply struct {
 }
 
 type peerChild struct {
-	cmd   *exec.Cmd
 	stdin io.WriteCloser
 	enc   *json.Encoder
 	dec   *json.Decoder
 	done  chan struct{}
+	stop  context.CancelFunc
 }
 
 type peerSlot struct {
@@ -91,9 +92,7 @@ func stopPeerSlotLocked(slot *peerSlot) {
 	}
 	child := slot.child
 	_ = child.stdin.Close()
-	if child.alive() {
-		_ = child.cmd.Process.Kill()
-	}
+	child.stop()
 	<-child.done
 	slot.child = nil
 	slot.replies = nil
@@ -170,32 +169,37 @@ func startPeerChildLocked(slot *peerSlot) {
 		return
 	}
 	// A new child is a new owner, so replies cached for a previous child
-	// no longer describe the slot.
+	// no longer describe the slot. The context lives for the child, not the
+	// test that first uses a slot: the default child is package-long.
 	slot.replies = nil
-	cmd := exec.Command(os.Args[0])
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, os.Args[0])
 	cmd.Env = append(os.Environ(), peerHelperEnv+"=1")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		cancel()
 		panic(err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		cancel()
 		panic(err)
 	}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
+		cancel()
 		panic(err)
 	}
 	child := &peerChild{
-		cmd:   cmd,
 		stdin: stdin,
 		enc:   json.NewEncoder(stdin),
 		dec:   json.NewDecoder(stdout),
 		done:  make(chan struct{}),
+		stop:  cancel,
 	}
 	slot.child = child
 	go func() {
-		_, _ = cmd.Process.Wait()
+		_ = cmd.Wait()
 		close(child.done)
 	}()
 }
