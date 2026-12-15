@@ -261,6 +261,30 @@ import Testing
         #expect(await next.list(b).map(\.ref) == ["local:b"])
     }
 
+    @Test func aReadRacingAReplacementKeepsTheNewerSavedCopy() async throws {
+        let storage = InMemoryPersistence()
+        let owner = try hub()
+        let writer = ConversationCache(persistence: storage)
+        let writing = writer.bind(owner)
+        var first = ConversationFixtures.checkpoint("local:a", turns: 2)
+        first.title = "first"
+        #expect(await writer.save(first, for: writing))
+
+        let gate = GatedManifestReads(storage)
+        let reader = ConversationCache(persistence: gate)
+        let reading = reader.bind(owner)
+        let read = Task { await reader.read(first.ref, for: reading) }
+        while gate.entered == 0 { try await Task.sleep(for: .milliseconds(5)) }
+
+        var second = first
+        second.title = "second"
+        second.turns[0].items[0].text = "a newer reply"
+        #expect(await writer.save(second, for: writing))
+        gate.release()
+        #expect(await read.value == second)
+        #expect(await reader.read(first.ref, for: reading) == second)
+    }
+
     /// Writes are synchronous, so a slow disk holds the thread that writes.
     /// One stalled write per processor must still leave the threads the
     /// process shares for async work free; this test runs on them.
@@ -321,6 +345,46 @@ private final class StalledWrites: Persistence {
         guard let stalled else { return false }
         for _ in 0..<stalled { gate.signal() }
         return true
+    }
+}
+
+/// Storage that holds one reader at a manifest load until the test lets it
+/// continue, so a replacement can land while that read is under way.
+private final class GatedManifestReads: Persistence {
+    private let records: any Persistence
+    private let gate = DispatchSemaphore(value: 0)
+    private let state = Mutex((entered: 0, released: false))
+    var entered: Int { state.withLock { $0.entered } }
+
+    init(_ records: any Persistence) { self.records = records }
+
+    func save<T: Encodable>(_ value: T, forKey key: String) throws {
+        try records.save(value, forKey: key)
+    }
+
+    func load<T: Decodable>(_ type: T.Type, forKey key: String) throws -> T? {
+        if key.contains(".manifest.") {
+            let waits = state.withLock { state -> Bool in
+                guard !state.released else { return false }
+                state.entered += 1
+                return true
+            }
+            if waits { gate.wait() }
+        }
+        return try records.load(type, forKey: key)
+    }
+
+    func remove(forKey key: String) throws {
+        try records.remove(forKey: key)
+    }
+
+    func release() {
+        let signals = state.withLock { state -> Bool in
+            guard !state.released else { return false }
+            state.released = true
+            return true
+        }
+        if signals { gate.signal() }
     }
 }
 

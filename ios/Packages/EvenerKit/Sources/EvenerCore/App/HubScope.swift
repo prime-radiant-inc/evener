@@ -408,6 +408,7 @@ public final class HubScope {
         await refresher.suspend()
         for entry in Array(scopes.values) { await entry.scope.finishSavingConversation() }
         guard paused, !closed else { return }
+        for entry in Array(scopes.values) { entry.scope.suspendSaving() }
         await session.suspend()
     }
 
@@ -415,6 +416,7 @@ public final class HubScope {
     func resume() async {
         guard paused, !closed else { return }
         paused = false
+        for entry in Array(scopes.values) { entry.scope.resumeSaving() }
         // A background refresh still running hands the connection over.
         if let run = backgroundRefresh {
             run.cancel()
