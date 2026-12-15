@@ -1143,17 +1143,16 @@ async function startRecoveredCreate(user: ReturnType<typeof userEvent.setup>) {
 /** Drives a discovery-only endpoint save until its create is unconfirmed:
  * the create's own answer was superseded and every confirming read failed. */
 async function unconfirmedEndpointCreate(
-  user: ReturnType<typeof userEvent.setup>,
   client: FakeClient,
   endpoint: string,
   createdBaseUrl = endpoint,
   fingerprint = "fp-proxy",
 ): Promise<{ created: InstanceEntry; listing: InstanceListResponse }> {
-  await choose(user);
-  await user.click(screen.getByRole("button", { name: "Edit" }));
-  const field = screen.getByLabelText("Endpoint URL");
-  await user.clear(field);
-  await enterText(user, field, endpoint);
+  const reveal = await revealAllProviders();
+  if (screen.queryByLabelText("Search providers") === null) await act(async () => fireEvent.click(reveal));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Anthropic" })));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Edit" })));
+  await act(async () => fireEvent.change(screen.getByLabelText("Endpoint URL"), { target: { value: endpoint } }));
   const created: InstanceEntry = {
     ...catalogue[0]!.setup!,
     name: "anthropic",
@@ -1165,7 +1164,7 @@ async function unconfirmedEndpointCreate(
   await unconfirmedCreate(
     client,
     async () => {
-      await user.click(screen.getByRole("button", { name: "Save" }));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
     },
     listing,
   );
@@ -2921,8 +2920,8 @@ test("a confirming listing with another Codex client version is not accepted as 
 // While the confirmation is owed, no mutation control is offered: the only
 // action is a read-only reload.
 test("an unconfirmed editor create keeps the draft and reports the failure", async () => {
-  const { user, client } = setup();
-  await unconfirmedEndpointCreate(user, client, "https://proxy.example/v1");
+  const { client } = setup();
+  await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
 
   expect(screen.getByLabelText("Endpoint URL")).toHaveProperty("value", "https://proxy.example/v1");
   expect(screen.getByRole("button", { name: "Reload connection" })).toBeTruthy();
@@ -2937,7 +2936,7 @@ test("an unconfirmed editor create keeps the draft and reports the failure", asy
 // write authored.
 test("an unconfirmed create offers only Reload connection, never a second create", async () => {
   const { user, client } = setup();
-  const { listing } = await unconfirmedEndpointCreate(user, client, "https://proxy.example/v1");
+  const { listing } = await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
   expect(createCalls(client)).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
   expect(screen.queryByRole("button", { name: "Save and test" })).toBeNull();
@@ -3035,7 +3034,7 @@ test("a changed settings field is saved after the reload confirms the row", asyn
 // read (the store's own refresh) already installed that row.
 test("a reload settles an unconfirmed create whose listing already landed", async () => {
   const { user, client } = setup();
-  const { listing } = await unconfirmedEndpointCreate(user, client, "https://proxy.example/v1");
+  const { listing } = await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
 
   scriptListing(client, listing);
   await act(async () => {
@@ -3106,7 +3105,7 @@ test("a reload reviews a moved destination, then the changed settings save again
 // row back to the seed.
 test("a reload reviews the moved endpoint, then the seed edits the confirmed row", async () => {
   const { user, client } = setup();
-  const { listing } = await unconfirmedEndpointCreate(user, client, "https://proxy.example/v1");
+  const { listing } = await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
 
   const field = screen.getByLabelText("Endpoint URL");
   await user.clear(field);
@@ -3146,7 +3145,6 @@ test("a reload reviews the moved endpoint, then the seed edits the confirmed row
 test("a sanitized endpoint draft settles on the confirmed display after a lost write", async () => {
   const { user, client } = setup();
   const { listing } = await unconfirmedEndpointCreate(
-    user,
     client,
     "https://host.example/v1?tenant=a",
     "https://host.example/v1",
@@ -3168,28 +3166,28 @@ test("a sanitized endpoint draft settles on the confirmed display after a lost w
 // the retry edits that row instead of reading it as an external move and
 // discarding the newer draft.
 test("a failed follow-up after a reload keeps the confirmed claim", async () => {
-  const { user, client } = setup();
-  const { listing } = await unconfirmedEndpointCreate(user, client, "https://proxy.example/v1");
+  const { client } = setup();
+  const { listing } = await unconfirmedEndpointCreate(client, "https://proxy.example/v1");
 
   const field = screen.getByLabelText("Endpoint URL");
-  await user.clear(field);
-  await enterText(user, field, "https://second.example/v1");
+  await act(async () => fireEvent.change(field, { target: { value: "https://second.example/v1" } }));
   scriptListing(client, listing);
-  await user.click(screen.getByRole("button", { name: "Reload connection" }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Reload connection" })));
   await waitFor(() => expect(reasonShown("endpoint-changed")).toBe(true));
   await waitFor(() => expect(screen.queryByLabelText("Endpoint URL")).toBeNull());
 
-  await user.click(screen.getByRole("button", { name: "Edit" }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Edit" })));
   const reopened = screen.getByLabelText("Endpoint URL");
-  await user.clear(reopened);
-  await enterText(user, reopened, "https://second.example/v1");
+  await act(async () => fireEvent.change(reopened, { target: { value: "https://second.example/v1" } }));
   const refusedEditArrived = deferred<void>();
   client.on("evener/instance/edit", () => {
     refusedEditArrived.resolve();
     throw new Error("write refused");
   });
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await refusedEditArrived.promise;
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await refusedEditArrived.promise;
+  });
   expect(editCalls(client)).toHaveLength(1);
   expect(await alertReason()).toBe("save-failed");
 
@@ -3205,9 +3203,10 @@ test("a failed follow-up after a reload keeps the confirmed claim", async () => 
     secondEditArrived.resolve();
     return structuredClone(secondListing);
   });
-  await user.click(screen.getByRole("button", { name: "Save" }));
-
-  await secondEditArrived.promise;
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await secondEditArrived.promise;
+  });
   expect(editCalls(client)).toHaveLength(2);
   expect(editCalls(client)[1]!.params).toMatchObject({
     name: "anthropic",
@@ -3215,7 +3214,7 @@ test("a failed follow-up after a reload keeps the confirmed claim", async () => 
     expectedEndpointFingerprint: "fp-proxy",
   });
   expect(createCalls(client)).toHaveLength(1);
-}, 20_000);
+});
 
 // A settings edit whose confirming read failed is re-anchored on the confirmed
 // row by the reload; the next save clears the field the write set.
