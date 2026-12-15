@@ -341,7 +341,7 @@ for (const engine of engines) {
       // applied hint changes the viewport that produced it; height media queries
       // and a height-dependent block are the same feedback. A capped applied
       // height is not the requested size, so the ceiling is one more cycle.
-      for (const path of ["app-loop", "app-media", "app-resize-loop", "app-ceiling-loop"]) {
+      for (const path of ["app-loop", "app-media", "app-resize-loop", "app-ceiling-loop", "app-bands"]) {
         await openApp(path);
         const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
           const seen = [];

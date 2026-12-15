@@ -89,6 +89,12 @@ const resizeLoopApp = `<style>html,body{margin:0;overflow:hidden}button{display:
 const ceilingApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#m{margin:0}@media (max-height:699px){#m{height:2200px}}@media (min-height:700px){#m{height:300px}}</style>` +
 	counter + `<div id="m"></div>`
 
+// Three height bands driven from a resize handler make each applied hint land
+// in a new band, so the frame settles only if corrections are bounded.
+const bandsApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#flex{margin:0}</style>` +
+	counter + `<div id="flex"></div>` +
+	`<script>const flex = document.getElementById("flex"); const fit = () => { flex.style.height = (innerHeight < 250 ? 500 : innerHeight < 500 ? 170 : 300) + "px" }; fit(); addEventListener("resize", fit)</script>`
+
 // The inserted rule changes the block height through CSSOM alone: no DOM
 // mutation, resource load, or width change reaches the tracker.
 const insertRuleApp = `<style id="sheet">html,body{margin:0}button{display:block;height:30px;margin:0}#block{margin:0;height:100px}</style>` +
@@ -186,6 +192,7 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-collapse", []byte(collapseApp)},
 		{"/app-resize-loop", []byte(resizeLoopApp)},
 		{"/app-ceiling-loop", []byte(ceilingApp)},
+		{"/app-bands", []byte(bandsApp)},
 		{"/app-insert-rule", []byte(insertRuleApp)},
 		{"/app-collapse-request", []byte(collapseRequestApp)},
 	} {
