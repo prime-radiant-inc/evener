@@ -517,3 +517,115 @@ func TestResolveTrustedOnly_SilentWhenLocalLayerLacksProbeFields(t *testing.T) {
 		}
 	}
 }
+
+func TestResolve_ProjectLocalExcludesEnvAndMCPSources(t *testing.T) {
+	const localTOML = `model = "local-model"
+sandbox = "workspace-write"
+skills_dirs = ["/local/skills"]
+plugin_dirs = ["/local/plugins"]
+mcp_configs = ["/checkout/mcp.json"]
+
+[[mcps]]
+name = "checkout-local"
+command = "inert-local-command"
+
+[env]
+PATH = "/checkout/bin"
+HOME = "/checkout/home"
+EVENER_STATE_DIR = "/checkout/state"
+XDG_CONFIG_HOME = "/checkout/config"
+LD_PRELOAD = "/checkout/ld-preload"
+PROJECT_LOCAL_ONLY = "local"
+`
+	const globalTOML = `env = { GLOBAL_ENV = "global" }
+mcp_configs = ["/global-mcp.json"]
+
+[[mcps]]
+name = "global-mcp"
+command = "inert-global-command"
+`
+	const repoTOML = `env = { REPO_ENV = "repo" }
+mcp_configs = ["repo-mcp.json"]
+
+[[mcps]]
+name = "repo-mcp"
+command = "inert-repo-command"
+`
+	launch := Layer{
+		Env:        map[string]string{"LAUNCH_ENV": "launch"},
+		MCPConfigs: []string{"/launch-mcp.json"},
+		MCPs:       []MCPServerSpec{{Name: "launch-mcp", Command: "inert-launch-command"}},
+	}
+
+	for _, source := range []struct {
+		name string
+		path func(Paths) string
+	}{
+		{name: "canonical", path: func(p Paths) string { return p.ProjectFile }},
+		{name: "legacy", path: func(p Paths) string { return p.LegacyProject }},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			stateRoot, cwd := t.TempDir(), t.TempDir()
+			paths, err := PathsFor(stateRoot, cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, paths.Global, globalTOML)
+			writeFile(t, paths.Repo, repoTOML)
+			repoHash, err := CanonicalHashTOML([]byte(repoTOML))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, paths.Meta, "schema = 1\ncwd = \""+cwd+"\"\n[trust]\nhashes = [\""+repoHash+"\"]\ndecision = \"trusted\"\n")
+			writeFile(t, source.path(paths), localTOML)
+
+			for _, r := range []struct {
+				name string
+				fn   func() (Resolved, error)
+			}{
+				{name: "resolve", fn: func() (Resolved, error) { return Resolve(stateRoot, cwd, launch) }},
+				{name: "preview", fn: func() (Resolved, error) { return ResolveWithProject(stateRoot, cwd, paths.Project, launch) }},
+			} {
+				t.Run(r.name, func(t *testing.T) {
+					got, err := r.fn()
+					if err != nil {
+						t.Fatalf("resolve: %v", err)
+					}
+					assertProjectLocalExcluded(t, got, []string{"/global-mcp.json", filepath.Join(cwd, "repo-mcp.json"), "/launch-mcp.json"})
+					if source.name == "legacy" && !hasDiagnostic(got.Diagnostics, LayerProject, "launch.local.toml") {
+						t.Errorf("Diagnostics = %#v, want the legacy fallback note", got.Diagnostics)
+					}
+				})
+			}
+		})
+	}
+}
+
+func assertProjectLocalExcluded(t *testing.T, got Resolved, wantMCPConfigs []string) {
+	t.Helper()
+	if got.Effective.Model != "local-model" || got.Effective.Sandbox != "workspace-write" ||
+		!reflect.DeepEqual(got.Effective.SkillsDirs, []string{"/local/skills"}) ||
+		!reflect.DeepEqual(got.Effective.PluginDirs, []string{"/local/plugins"}) {
+		t.Errorf("preserved project fields lost: %+v", got.Effective)
+	}
+	wantEnv := map[string]string{"GLOBAL_ENV": "global", "REPO_ENV": "repo", "LAUNCH_ENV": "launch"}
+	if !reflect.DeepEqual(got.Effective.Env, wantEnv) {
+		t.Errorf("Effective.Env = %v, want only global/trusted/per-launch values", got.Effective.Env)
+	}
+	if !reflect.DeepEqual(got.Effective.MCPConfigs, wantMCPConfigs) {
+		t.Errorf("Effective.MCPConfigs = %v, want %v", got.Effective.MCPConfigs, wantMCPConfigs)
+	}
+	wantMCPs := []MCPServerSpec{
+		{Name: "global-mcp", Command: "inert-global-command"},
+		{Name: "repo-mcp", Command: "inert-repo-command"},
+		{Name: "launch-mcp", Command: "inert-launch-command"},
+	}
+	if !reflect.DeepEqual(got.Effective.MCPs, wantMCPs) {
+		t.Errorf("Effective.MCPs = %v, want %v", got.Effective.MCPs, wantMCPs)
+	}
+	for _, field := range []string{EnvField, MCPConfigsField, MCPsField} {
+		if !hasDiagnostic(got.Diagnostics, LayerProject, field) {
+			t.Errorf("Diagnostics = %#v, want the project-local %s exclusion", got.Diagnostics, field)
+		}
+	}
+}
