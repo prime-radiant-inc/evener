@@ -111,6 +111,8 @@ public final class ThreadStore {
     /// The identity of the saved checkpoint shown for this session before
     /// any read landed.
     @ObservationIgnored var restoredTarget: MutationTarget?
+    /// The mutation runtime following this store's latest-window reads.
+    @ObservationIgnored var readFailureObserver: (@MainActor (any Error) -> Void)?
 
     var conversationCheckpoint: ConversationCheckpoint? {
         guard let model, let history = model.history, history.isLive, history.failed == nil else { return nil }
@@ -169,6 +171,7 @@ public final class ThreadStore {
 
     func close() {
         closed = true
+        readFailureObserver = nil
         bodyFetch?.cancel()
         retryTask?.cancel()
         retryTask = nil
@@ -587,11 +590,13 @@ public final class ThreadStore {
             // the next event to read again.
             mutate { $0.applyHistoryReadFailure(HistoryFailure(errorInfo: info), requestGeneration: generation) }
             readFailure = ThreadReadFailure(errorInfo: info, permanent: false)
+            if let wireError { readFailureObserver?(wireError) }
             return
         }
         let deleted = wireError?.mutationOutcome == .targetDeleted
         let permanent = info == ErrorInfo.upgradeRequired.rawValue || deleted
         readFailure = ThreadReadFailure(errorInfo: info, permanent: permanent, targetDeleted: deleted)
+        if let wireError { readFailureObserver?(wireError) }
         // A connection that is not ready rereads when the next one is.
         guard !permanent, wire.isConnectionReady else { return }
         readFailures += 1
