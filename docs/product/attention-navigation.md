@@ -141,7 +141,8 @@ at the end of Idle rather than dropping it
 Live is grouped by attention in every Organize-by mode; hosts group the
 Hosts/Projects section below it. Live rows use the three-line reading target
 on every layout: the title, the line saying why the row is in its band, then
-quiet metadata with the age once, the actual project name, and any host cue.
+quiet metadata led by the row's status indicator, the age once, the actual
+project name, and any host cue.
 A Live row names its host only when Live spans hosts and the row is away
 from this hub, or its host is offline.
 

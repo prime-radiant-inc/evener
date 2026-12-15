@@ -84,8 +84,9 @@ reconnects and resyncs and continues paging after the collection refreshes.
 The primary navigation rail reduces each navigation summary to a
 compact title row. Every Live row on every layout, and every session row in
 the flat layout, uses the three-line reading target: the title, its status
-second line, then quiet metadata with the age once, the actual project name,
-and any host cue. The title HoverCard exposes the summary's project,
+second line, then quiet metadata led by the row's status indicator when it
+has one, the age once, the actual project name, and any host cue. The title
+HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
 and age context. An opted-in ACP root advertises the same shared-notes and task

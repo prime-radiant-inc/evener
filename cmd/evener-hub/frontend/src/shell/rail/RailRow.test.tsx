@@ -447,6 +447,16 @@ describe("signal gutter", () => {
     render(<RailRow node={projectRailNode(apiProject())} info={info()} actions={actions()} />);
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
   });
+
+  test("a three-line row keeps its signal when it has no age, project, or host metadata", () => {
+    const node = sessionRailNode(apiNode({ state: "active", project: "", updated_at: undefined }), {
+      live: "working",
+    });
+    render(<RailRow node={node} info={info()} actions={actions()} />);
+    const signal = screen.getByTestId("rail-row-signal");
+    expect(signal.parentElement?.classList.contains(railStyles.flatMeta as string)).toBe(true);
+    expect(signal.querySelector('[data-state="working"]')).toBeTruthy();
+  });
 });
 
 describe("compact session status", () => {
@@ -3261,8 +3271,7 @@ describe("shared right slot (RailRow.module.css)", () => {
   // can only pin the STYLESHEET CONTRACT (same discipline as
   // token-contract.test.ts); the actual non-overlap geometry and per-state
   // hit-testing, at real sidebar widths with a real truncating title, is
-  // what layoutguard's rail-row-chevron-actions-overlap case proves against
-  // a real browser.
+  // verified in a real browser when this layout changes.
   test("a session row carries the treeitem's focus only while Tree reports it", () => {
     const { container, rerender } = render(
       <RailRow node={sessionRailNode(apiNode())} info={info({ focused: false })} actions={actions()} />,
@@ -3608,6 +3617,7 @@ describe("band row counts", () => {
     const title = screen.getByTestId("rail-row-title");
     const why = screen.getByTestId("rail-row-why");
     const age = screen.getByTestId("rail-row-time");
+    const signal = screen.getByTestId("rail-row-signal");
     // A Live row reads like the flat/mobile three-line row: the title button
     // holds all three lines, so there is no separate below-row.
     expect(row?.classList.contains(railStyles.flatSession as string)).toBe(true);
@@ -3618,7 +3628,14 @@ describe("band row counts", () => {
     expect(within(title).getByTestId("rail-row-time").textContent).toBe("1m");
     expect(within(title).getByText("prime-radiant")).toBeTruthy();
     expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
-    expect(accessibleName(title)).toBe("Fix flaky test, Question, 1m · prime-radiant, Build box");
+    // The status indicator leads the metadata line, inline before the age.
+    expect(signal.closest(`.${railStyles.flatMeta}`)).toBe(age.closest(`.${railStyles.flatMeta}`));
+    expect(Boolean(signal.compareDocumentPosition(age) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(title.contains(signal)).toBe(true);
+    const signalLabel = within(signal).getByRole("img").getAttribute("aria-label");
+    expect(accessibleName(title)).toBe(
+      `Fix flaky test, ${why.textContent}, ${signalLabel}, ${age.textContent} · prime-radiant, Build box`,
+    );
     // The age moved out of the right slot; the actions menu keeps it.
     expect(age.closest(`.${railStyles.rightSlot}`)).toBeNull();
     expect(row?.querySelector(`.${railStyles.rightSlot}`)?.contains(age)).toBe(false);

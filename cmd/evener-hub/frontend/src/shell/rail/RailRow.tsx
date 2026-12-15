@@ -6,8 +6,8 @@
 // slot. Session context that used to make rows taller lives in the title's
 // HoverCard; a row in one of Live's bands always takes the three-line
 // reading target - title, the reason it is there (RailWhy), then quiet
-// metadata with its age, project, and host - even where other session rows
-// stay compact.
+// metadata led by the status indicator when there is one, then its age,
+// project, and host - even where other session rows stay compact.
 // Pure presentation: every
 // mutation goes back out through the `actions` prop, which Rail.tsx
 // implements against actions.ts + the tree store's refresh().
@@ -26,19 +26,20 @@
 // project row's "+") quiet: transparent and borderless by default, and
 // revealed by row hover or focus so the rail reads as the dense, quiet
 // Linear/VS Code-quality sidebar the design bar asks for instead of every
-// row showing a permanently-loud bordered button. A three-line session row
-// - every Live row, plus every session row in the flat layout - is the
-// exception: its menu stays visible at rest, matching the phone drawer,
-// while staying quiet. The action lives in the shared
-// .rightSlot grid cell with the row's right-slot occupant (timestamp /
-// "Not started", where the row has one), so revealing it covers the
-// occupant instead of narrowing the title column with a reserved slot of
-// its own - and the trailing disclosure chevron, which lives in .textCol
-// left of the slot, stays layout-disjoint from the menu at every width. See
-// RailRow.module.css's own comment on .rightSlot for the exact selectors
-// (row hover, treeitem focus, open-menu, the flat-row exception, and the
-// <900px touch fallback that keeps the actions visible beside the
-// occupant - in flow, not stacked - with no hover to reveal them).
+// row showing a permanently-loud bordered button. On touch layouts a
+// three-line session row keeps its menu visible at rest, matching the phone
+// drawer; on a hover-capable desktop rail the menu reveals on row hover,
+// treeitem focus, or while the menu is open, like every other row. The
+// action lives in the shared .rightSlot grid cell with the row's right-slot
+// occupant (timestamp / "Not started", where the row has one), so revealing
+// it covers the occupant instead of narrowing the title column with a
+// reserved slot of its own - and on a desktop three-line row, which has no
+// right-slot occupant, the slot floats at the row's trailing edge on reveal
+// so the reading target keeps the full row width. The trailing disclosure
+// chevron, which lives in .textCol left of the slot, stays layout-disjoint
+// from the menu at every width. See RailRow.module.css's own comment on
+// .rightSlot for the exact selectors (row hover, treeitem focus, open-menu,
+// the touch fallback, and the desktop three-line overlay).
 
 import {
   type AppwireClientLike,
@@ -169,6 +170,7 @@ const CLASS = {
   quotaWait: requireClass(styles.quotaWait, "RailRow.module.css", "quotaWait"),
   why: requireClass(styles.why, "RailRow.module.css", "why"),
   whyReason: requireClass(styles.whyReason, "RailRow.module.css", "whyReason"),
+  bandRow: requireClass(styles.bandRow, "RailRow.module.css", "bandRow"),
   bandLabel: requireClass(styles.bandLabel, "RailRow.module.css", "bandLabel"),
   railCount: requireClass(styles.railCount, "RailRow.module.css", "railCount"),
   countNum: requireClass(styles.countNum, "RailRow.module.css", "countNum"),
@@ -198,13 +200,14 @@ function RowGutter({ className, testId, children }: { className: string; testId:
   );
 }
 
-// The title line's leading signal dot, shared by session and project rows.
-// Renders ONLY for a signal state - working / needs-you / failed - and holds
-// no space otherwise. It sits INSIDE the title line as its first item,
-// outdented by .signal's negative margin (Rail.module.css has the
-// arithmetic): the dot hangs in the row's leading padding, left of the text,
-// so a dotted row's title and a quiet row's title start at exactly the same
-// x instead of state moving the title's position.
+// The status dot, shared by session and project rows. Renders ONLY for a
+// signal state - working / needs-you / failed - and holds no space otherwise.
+// Compact rows seat it first in the title line, outdented by .signal's
+// negative margin into the row's leading padding, so a dotted row's title and
+// a quiet row's title start at the same x. Three-line rows seat it at the
+// head of the metadata line instead (.flatMeta .signal cancels the outdent),
+// inline just before the age, so the title and status text keep the full row
+// width.
 function Signal({ state }: { state: CadenceState }) {
   if (!SIGNAL_STATES.has(state)) return null;
   return (
@@ -843,6 +846,14 @@ function SessionContextCard({
   );
 }
 
+function MetadataSeparator(): ReactNode {
+  return (
+    <>
+      <VisuallyHidden>{","}</VisuallyHidden>{" "}
+    </>
+  );
+}
+
 function SessionTitle({
   session,
   effectiveState,
@@ -1031,23 +1042,20 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const hasAge = !notStarted && relativeAge(session.updated_at, Date.now()) !== undefined;
   const hasPrimaryMetadata = hasAge || Boolean(project);
   const hasMetadata = hasPrimaryMetadata || host !== undefined;
+  const signalInMeta = threeLine && hasSignal;
   const metadata =
-    threeLine && hasMetadata ? (
+    threeLine && (hasMetadata || hasSignal) ? (
       <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
-        <VisuallyHidden>{","}</VisuallyHidden>{" "}
-        <span className={CLASS.metaText}>
-          <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={project} />
-        </span>
-        {host && (
-          <>
-            {hasPrimaryMetadata && (
-              <>
-                <VisuallyHidden>{","}</VisuallyHidden>{" "}
-              </>
-            )}
-            <RailHostCue {...host} />
-          </>
+        <MetadataSeparator />
+        {signalInMeta && <Signal state={signalState} />}
+        {signalInMeta && hasMetadata && <MetadataSeparator />}
+        {hasMetadata && (
+          <span className={CLASS.metaText}>
+            <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={project} />
+          </span>
         )}
+        {host && hasPrimaryMetadata && <MetadataSeparator />}
+        {host && <RailHostCue {...host} />}
       </span>
     ) : null;
   return (
@@ -1065,7 +1073,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
         "data-row-focused": info.focused ? "true" : undefined,
       }}
       activateOnTextCol
-      leading={<Signal state={signalState} />}
+      leading={threeLine ? undefined : <Signal state={signalState} />}
       label={
         <SessionTitle
           session={session}
@@ -1077,7 +1085,7 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
           detail={
             threeLine ? (
               <span data-testid="rail-row-status" className={CLASS.flatStatus}>
-                <VisuallyHidden>{","}</VisuallyHidden>{" "}
+                <MetadataSeparator />
                 <span className={CLASS.statusLine}>
                   <span className={CLASS.statusContent}>{dormant ?? detail}</span>
                   {managerBadge && <> {managerBadge}</>}
@@ -1102,8 +1110,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
         )
       }
       // The timestamp shares its slot with the actions menu; a three-line
-      // row renders its age in the metadata line instead and keeps the
-      // menu visible.
+      // row renders its age in the metadata line instead, keeps the menu
+      // visible on touch, and reveals it over the trailing edge on desktop.
       right={
         <span className={CLASS.rightSlot}>
           {!threeLine && <span className={CLASS.meta}>{dormant ?? <RailAge updatedAt={session.updated_at} />}</span>}
@@ -1281,6 +1289,7 @@ function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
   return (
     <RailRowShell
       info={info}
+      rowClassName={CLASS.bandRow}
       rowProps={{ "data-testid": "rail-row-band", "data-band": node.band }}
       activateOnTextCol
       label={<span className={`${CLASS.label} ${CLASS.bandLabel}`}>{bandLabel(node.band)}</span>}
