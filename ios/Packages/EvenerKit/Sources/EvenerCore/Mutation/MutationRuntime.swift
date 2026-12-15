@@ -317,10 +317,10 @@ public final class MutationRuntime {
             // reports failed for good, can bind a provisional message; it
             // waits with the refused ones instead of sending forever.
             if let refusal = error as? WireCallError {
-                if refusal.mutationOutcome == .targetDeleted {
-                    try? store.refuseProvisional(targetRef, kind: .orphaned)
-                } else if refusal.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
-                    try? store.refuseProvisional(targetRef, kind: .rejected, reason: refusal.message)
+                if let kind = terminalReadRecovery(refusal) {
+                    let reason = kind == .orphaned ? nil : refusal.message
+                    try? store.refuseProvisional(targetRef, kind: kind, reason: reason)
+                    try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
                 }
             }
             return
@@ -401,6 +401,17 @@ public final class MutationRuntime {
         openTargets[targetRef] = generation
         settles[targetRef] = nil
         await dispatcher.dispatch([targetRef])
+    }
+
+    /// The recovery kind for a read failure that will never serve the
+    /// session again, or nil when later reads can.
+    private func terminalReadRecovery(_ error: WireCallError) -> MutationRecoveryKind? {
+        if error.mutationOutcome == .targetDeleted { return .orphaned }
+        let info = error.evenerErrorInfo
+        if info == ErrorInfo.transcriptHistoryFailed.rawValue || info == ErrorInfo.upgradeRequired.rawValue {
+            return .rejected
+        }
+        return nil
     }
 
     /// Binds `targetRef`'s provisional messages to the session as `wire`

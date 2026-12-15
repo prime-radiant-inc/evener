@@ -594,18 +594,25 @@ struct MutationRuntimeTests {
         #expect(sent.expectedInstanceId == "instance-1")
     }
 
-    enum TerminalRead: CaseIterable { case deleted, historyFailed }
+    enum TerminalRead: CaseIterable { case deleted, historyFailed, upgradeRequired }
+
+    private func terminalReadError(_ failure: TerminalRead) throws -> WireCallError {
+        switch failure {
+        case .deleted: mutationError(nil, outcome: .targetDeleted)
+        case .historyFailed:
+            WireCallError(code: -32000, message: "history failed",
+                          data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .transcriptHistoryFailed)))
+        case .upgradeRequired:
+            WireCallError(code: -32000, message: "update required",
+                          data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .upgradeRequired)))
+        }
+    }
 
     @Test(arguments: TerminalRead.allCases)
     func aMessageRecordedForASessionNoReadCanServeWaitsWithTheRefusedOnes(_ failure: TerminalRead) async throws {
         let runtime = try makeRuntime()
         connection.handlers["evener/thread/history/read"] = { _ in
-            switch failure {
-            case .deleted: throw mutationError(nil, outcome: .targetDeleted)
-            case .historyFailed:
-                throw WireCallError(code: -32000, message: "history failed",
-                                    data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .transcriptHistoryFailed)))
-            }
+            throw try self.terminalReadError(failure)
         }
         let record = try submitBeforeRead(runtime, "hello")
         #expect(await settled { runtime.refused(for: testTarget.ref).map(\.clientMutationId) == [record.clientMutationId] })
@@ -613,6 +620,28 @@ struct MutationRuntimeTests {
         #expect(runtime.refused(for: testTarget.ref).first?.deliveryUncertain == false)
         #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
         #expect(connection.calls(to: .turnStart).isEmpty)
+    }
+
+    @Test(arguments: TerminalRead.allCases)
+    func anAcceptedMessageWhoseConfirmationReadCannotServeEndsActionable(_ failure: TerminalRead) async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(
+            .send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        connection.handlers["evener/thread/history/read"] = { _ in
+            throw try self.terminalReadError(failure)
+        }
+        clock.advance(by: .seconds(1))
+        await runtime.settle([testTarget.ref])
+
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+        let refused = try #require(runtime.refused(for: testTarget.ref).first)
+        #expect(refused.clientMutationId == record.clientMutationId)
+        #expect(refused.recoveryKind == (failure == .deleted ? .orphaned : .rejected))
+        #expect(refused.deliveryUncertain)
     }
 
     @Test func aSavedHistoryFallbackSendsAMessageRecordedBeforeTheReadUnderTheFenceItWasWrittenAgainst() async throws {
