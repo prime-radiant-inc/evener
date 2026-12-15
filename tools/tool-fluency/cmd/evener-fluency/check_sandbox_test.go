@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/execsupport/shellquote"
 )
 
 // requireEnforcingSandboxHost points the runner's sandbox resolution at this
@@ -167,7 +168,7 @@ func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
 		t.Skip("no compiled-in GOROOT")
 	}
 	base := t.TempDir()
-	toolchain := filepath.Join(base, "toolchain")
+	toolchain := filepath.Join(base, "toolchain with spaces")
 	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +188,7 @@ func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(goBin, "version")
+	cmd := exec.CommandContext(t.Context(), goBin, "version")
 	cmd.Dir = base
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("copied go does not run unconfined: %v: %s", err, out)
@@ -201,7 +202,7 @@ func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
 	}
 	t.Setenv("PATH", filepath.Join(toolchain, "bin"))
 
-	check := checkSpec{Name: "go", Run: "go env GOROOT >/dev/null && IFS= read -r _ < " + filepath.Join(toolchain, "pkg", "tool", "marker")}
+	check := checkSpec{Name: "go", Run: "go env GOROOT >/dev/null && IFS= read -r _ < " + shellquote.RemoteWord(filepath.Join(toolchain, "pkg", "tool", "marker"))}
 	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
 	runner, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work)
 	if err != nil {
@@ -235,6 +236,47 @@ func TestCheckRunnerRefusesAnUnusableGoToolchain(t *testing.T) {
 	work := t.TempDir()
 	t.Setenv("PATH", "")
 	check := checkSpec{Name: "go", Run: "go test ./..."}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	if _, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work); err == nil {
+		t.Fatal("expected an infrastructure error")
+	}
+}
+
+// TestCheckRunnerRefusesAToolchainTheSandboxMasks: a real Go installation under
+// a masked credential directory resolves outside the sandbox but cannot run
+// inside it, so the runner must fail before grading.
+func TestCheckRunnerRefusesAToolchainTheSandboxMasks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	requireEnforcingSandboxHost(t)
+	goroot := runtime.GOROOT()
+	if goroot == "" {
+		t.Skip("no compiled-in GOROOT")
+	}
+	toolchain := filepath.Join(home, ".ssh", "toolchain")
+	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(toolchain, "pkg", "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(goroot, "bin", "go"))
+	if err != nil {
+		t.Fatalf("read host go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(toolchain, "bin", "go"), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bashPath, filepath.Join(toolchain, "bin", "bash")); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	t.Setenv("PATH", filepath.Join(toolchain, "bin"))
+	check := checkSpec{Name: "go", Run: "go version"}
 	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
 	if _, err := newCheckRunner(runConfig{sandbox: defaultSandboxMode, sandboxNet: "off"}, probe, work); err == nil {
 		t.Fatal("expected an infrastructure error")
