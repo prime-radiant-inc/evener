@@ -46,7 +46,7 @@ func TestRemoteStatusRefreshObeysListAndOwnerOrder(t *testing.T) {
 		}}, nil)
 	}
 	store(true)
-	refresh := func() { cache.RefreshStatus(t.Context(), sources, source, thread) }
+	refresh := func() { cache.RefreshStatus(t.Context(), sources, source, thread.Evener.Ref, thread.ID) }
 	source.current.Name = ""
 	source.current.Evener.AskPending = false
 	source.current.Status = appwire.ThreadStatus{Type: appwire.ThreadStatusActive, ActiveFlags: []string{appwire.ThreadActiveFlagWaitingOnApproval}}
@@ -138,8 +138,12 @@ func TestRelayedStatusRefreshOnlyWakesForItsOwnRoot(t *testing.T) {
 		source := &navigationRelaySource{relayBroadcastSource: &relayBroadcastSource{id: thread.Source}, current: thread}
 		cache := &hubcore.RemoteThreadCache{}
 		cache.RegisterSource(thread.Source)
-		rows := []appwire.Thread{thread}
-		cache.Store(hubcore.RemoteThreadSnapshot{Threads: rows, Sources: map[string]hubcore.RemoteSourceSnapshot{thread.Source: {Threads: rows}}}, nil)
+		list := func(row appwire.Thread) {
+			rows := []appwire.Thread{row}
+			cache.BeginWalk()
+			cache.Store(hubcore.RemoteThreadSnapshot{Threads: rows, Sources: map[string]hubcore.RemoteSourceSnapshot{thread.Source: {Threads: rows, Complete: true}}}, nil)
+		}
+		list(thread)
 		r := &hubRelay{cfg: hubcore.WebConfig{RemoteThreadCache: cache}, sources: appsource.NewRegistry()}
 		r.sources.Add(source)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -168,6 +172,22 @@ func TestRelayedStatusRefreshOnlyWakesForItsOwnRoot(t *testing.T) {
 		synctest.Wait()
 		if reads != 2 || !cache.Get()[0].Evener.AskPending {
 			t.Fatalf("reads=%d, pending=%t", reads, cache.Get()[0].Evener.AskPending)
+		}
+
+		// Clear keeps the workspace subscription. A queued wake for the old
+		// session must not crowd out the replacement's answer.
+		release = make(chan struct{})
+		wake(appwire.NotifyThreadStatusChanged, thread.ID, thread.Evener.Ref)
+		synctest.Wait()
+		wake(appwire.NotifyThreadStatusChanged, thread.ID, thread.Evener.Ref)
+		source.current.ID, source.current.Evener.InstanceID = "next", "second"
+		list(source.current)
+		source.current.Evener.AskPending = false
+		wake(appwire.NotifyThreadStatusChanged, source.current.ID, thread.Evener.Ref)
+		close(release)
+		synctest.Wait()
+		if row := cache.Get()[0]; row.ID != "next" || row.Evener.AskPending {
+			t.Fatalf("after Clear: thread=%s pending=%t", row.ID, row.Evener.AskPending)
 		}
 	})
 }
@@ -224,6 +244,11 @@ func TestRelayedStatusRefreshesNavigation(t *testing.T) {
 					cache := &hubcore.RemoteThreadCache{}
 					cache.RegisterSource(host)
 					rows := []appwire.Thread{thread}
+					if tc.next == appwire.ThreadStatusIdle {
+						rows[0].Evener.LastTurnEndedAt = 1000
+						rows[0].Evener.Failure = &appwire.ThreadFailure{ResumesAt: 1500}
+						current.Evener.LastTurnEndedAt = 2000
+					}
 					cache.Store(hubcore.RemoteThreadSnapshot{Threads: rows, Complete: true, Sources: map[string]hubcore.RemoteSourceSnapshot{
 						host: {Threads: rows, Complete: true},
 					}}, nil)
@@ -239,6 +264,9 @@ func TestRelayedStatusRefreshesNavigation(t *testing.T) {
 					}
 					read = func() (string, bool) {
 						row := cache.Get()[0]
+						if tc.next == appwire.ThreadStatusIdle && (row.Evener.LastTurnEndedAt != 2000 || row.Evener.Failure != nil) {
+							t.Errorf("idle row: ended=%d failure=%+v", row.Evener.LastTurnEndedAt, row.Evener.Failure)
+						}
 						return row.Status.Type, row.Evener.AskPending
 					}
 					cache.SetOnChange(onChange)

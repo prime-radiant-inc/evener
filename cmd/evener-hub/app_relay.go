@@ -79,38 +79,42 @@ func (r *hubRelay) wakeNavigation(h *hubRelayHandle, thread appwire.Thread, sour
 	}
 	ref, err := appwire.ParseRef(thread.Evener.Ref)
 	var status appwire.ThreadStatusChangedParams
-	if err != nil || json.Unmarshal(n.Params, &status) != nil || status.ThreadID != thread.ID || status.Ref != thread.Evener.Ref {
+	if err != nil || json.Unmarshal(n.Params, &status) != nil || status.ThreadID == "" || status.Ref != thread.Evener.Ref {
 		return
 	}
 	local := ref.SourceID == appwire.LocalSourceID
-	if (local && r.cfg.Roster == nil) || (!local && (r.cfg.RemoteThreadCache == nil || source == nil || source.ID() != ref.SourceID)) {
+	if local {
+		if r.cfg.Roster == nil || status.ThreadID != thread.ID {
+			return
+		}
+	} else if r.cfg.RemoteThreadCache == nil || source == nil || source.ID() != ref.SourceID {
 		return
 	}
 	if h.navigationWake == nil {
-		h.navigationWake = make(chan struct{}, 1)
-		root := appwire.Thread{
-			ID: thread.ID, SessionID: thread.SessionID,
-			Evener: appwire.EvenerThread{Ref: thread.Evener.Ref, InstanceID: thread.Evener.InstanceID},
-		}
-		go r.followNavigation(h, root, source, local)
+		h.navigationWake = make(chan relayNavigationTarget, 1)
+		go r.followNavigation(h, source, local)
 	}
+	// Clear can replace the session at a stable workspace ref. The sole
+	// sender can always replace a pending wake with the latest identity.
 	select {
-	case h.navigationWake <- struct{}{}:
+	case <-h.navigationWake:
 	default:
 	}
+	h.navigationWake <- relayNavigationTarget{ref: status.Ref, threadID: status.ThreadID, sessionID: thread.SessionID}
 }
 
-func (r *hubRelay) followNavigation(h *hubRelayHandle, root appwire.Thread, source appsource.Source, local bool) {
+func (r *hubRelay) followNavigation(h *hubRelayHandle, source appsource.Source, local bool) {
 	for {
+		var target relayNavigationTarget
 		select {
 		case <-h.ctx.Done():
 			return
-		case <-h.navigationWake:
+		case target = <-h.navigationWake:
 		}
 		ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
 		if !local {
-			r.cfg.RemoteThreadCache.RefreshStatus(ctx, r.sources, source, root)
-		} else if row, ok := r.cfg.Roster.Find(root.SessionID); ok && !row.Crashed && row.ThreadID == root.ID {
+			r.cfg.RemoteThreadCache.RefreshStatus(ctx, r.sources, source, target.ref, target.threadID)
+		} else if row, ok := r.cfg.Roster.Find(target.sessionID); ok && !row.Crashed && row.ThreadID == target.threadID {
 			_ = r.cfg.Roster.RefreshEntry(ctx, row.Entry)
 		}
 		cancel()

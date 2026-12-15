@@ -83,21 +83,26 @@ func (c *RemoteThreadCache) BeginWalk() {
 
 // RefreshStatus only reads an existing row from its attached owner. This
 // metadata read carries neither subscription intent nor a transcript.
-func (c *RemoteThreadCache) RefreshStatus(ctx context.Context, registry *appsource.Registry, source appsource.Source, root appwire.Thread) {
-	id, key := source.ID(), root.Evener.Ref
+func (c *RemoteThreadCache) RefreshStatus(ctx context.Context, registry *appsource.Registry, source appsource.Source, key, threadID string) {
+	id := source.ID()
 	c.mu.RLock()
 	generation, walk := c.generations[id], c.walk
 	rows := c.snapshot.Sources[id]
-	known := !rows.Tombstoned && slices.ContainsFunc(rows.Threads, func(t appwire.Thread) bool { return t.Evener.Ref == key && t.ID == root.ID })
+	i := slices.IndexFunc(rows.Threads, func(t appwire.Thread) bool { return t.Evener.Ref == key && t.ID == threadID })
+	if rows.Tombstoned || i < 0 || generation == 0 {
+		c.mu.RUnlock()
+		return
+	}
+	instanceID := rows.Threads[i].Evener.InstanceID
 	c.mu.RUnlock()
 	owner, _ := registry.Source(id)
 	reader, ok := source.(appsource.ThreadMetadataReadSource)
-	if !known || generation == 0 || owner != source || !ok {
+	if owner != source || !ok {
 		return
 	}
 	result, err := reader.ReadThreadMetadata(ctx, key)
 	row := result.Thread
-	if err != nil || row.Source != id || row.Evener.Ref != key || row.ID != root.ID || row.Evener.InstanceID != root.Evener.InstanceID {
+	if err != nil || row.Source != id || row.Evener.Ref != key || row.ID != threadID || row.Evener.InstanceID != instanceID {
 		return
 	}
 	c.mu.Lock()
@@ -124,6 +129,7 @@ func (s RemoteThreadSnapshot) updateStatus(updates map[string]*remoteStatus) boo
 			row.Status = t.Status
 			e, fresh := &row.Evener, t.Evener
 			e.ActiveTurnID, e.ActiveTurnStartedAt = fresh.ActiveTurnID, fresh.ActiveTurnStartedAt
+			e.LastTurnEndedAt, e.Failure = fresh.LastTurnEndedAt, fresh.Failure
 			e.AskPending, e.PendingQuestion, e.PendingAsk = fresh.AskPending, fresh.PendingQuestion, fresh.PendingAsk
 			e.AwaitingAnswer, e.AwaitingAnswerTurnID = fresh.AwaitingAnswer, fresh.AwaitingAnswerTurnID
 			e.PendingEscalations, e.PendingACPPermissions = fresh.PendingEscalations, fresh.PendingACPPermissions

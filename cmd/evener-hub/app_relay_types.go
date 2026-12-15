@@ -15,8 +15,12 @@ import (
 	"primeradiant.com/evener/internal/apptranscript"
 )
 
+type relayNavigationTarget struct {
+	ref, threadID, sessionID string
+}
+
 type hubRelayHandle struct {
-	navigationWake chan struct{}
+	navigationWake chan relayNavigationTarget
 
 	ready         chan struct{}
 	err           error
