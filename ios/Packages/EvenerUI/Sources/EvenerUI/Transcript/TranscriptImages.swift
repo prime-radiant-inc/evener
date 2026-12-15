@@ -97,14 +97,14 @@ struct ImageStrip: View {
     var body: some View {
         let height = images.count == 1 ? single : several
         if fromSender {
-            ViewThatFits(in: .horizontal) {
-                strip(height: height)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            GeometryReader { proxy in
                 ScrollView(.horizontal) {
                     strip(height: height)
+                        .frame(minWidth: proxy.size.width, alignment: .trailing)
                 }
                 .modifier(SidewaysPan())
             }
+            .frame(height: height)
         } else {
             let size: GridItem.Size = images.count == 1 ? .flexible() : .adaptive(minimum: min(height, 140))
             LazyVGrid(columns: [GridItem(size, alignment: .leading)], alignment: .leading, spacing: 8) {
