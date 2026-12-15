@@ -24,6 +24,7 @@ import {
   type CapturedTranscriptView,
   captureTranscriptView,
   resetTranscriptViewRegistryForTests,
+  transitionTranscriptViews,
 } from "./flow/transcriptViewRegistry";
 import { positionForAnchor, readingPointOffset } from "./flow/viewAnchor";
 import {
@@ -2719,13 +2720,20 @@ test.each(["tools", "intent"] as const)(
       // scroll listener captures the run:a reading point instead of falling
       // back among the collapsed alias rows at the old width.
       await act(async () => external.notify(() => false));
-      mounted.rerender(body(level));
-      if (level === "intent") {
-        const summary = port.querySelector('details[data-testid="intent-group"] > summary');
-        if (!summary) throw new Error("Intent alias has no real summary");
-        fireEvent.click(summary);
-        expect(summary.parentElement?.hasAttribute("open")).toBe(false);
-      }
+      // Switching display levels publishes through the real view transition,
+      // which holds the pre-switch reading point while the closed alias rows
+      // measure at the old width, then resolves it on the width reflow.
+      let intentOpenAfterClick: boolean | undefined;
+      transitionTranscriptViews(() => {
+        mounted?.rerender(body(level));
+        if (level === "intent") {
+          const summary = port.querySelector('details[data-testid="intent-group"] > summary');
+          if (!summary) throw new Error("Intent alias has no real summary");
+          fireEvent.click(summary);
+          intentOpenAfterClick = summary.parentElement?.hasAttribute("open");
+        }
+      }, `Transcript display ${level}`);
+      if (level === "intent") expect(intentOpenAfterClick).toBe(false);
       // The mode switch mounts its new rows first: their observer registrations
       // attach in a microtask, which a browser finishes before it delivers the
       // next observation. Flush that before the reflow arrives.
