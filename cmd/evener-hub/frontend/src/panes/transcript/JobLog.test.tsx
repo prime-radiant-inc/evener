@@ -102,14 +102,16 @@ const HELLO = {
 
 describe("JobLog", () => {
   test("shows the job's full command above its output", async () => {
+    // Keep the running job's one-second poll from racing the DOM assertions.
+    vi.useFakeTimers();
     mountJob();
     await respond(
       { offsetBytes: 0, bytesReturned: 3, totalBytes: 3, retainedStartBytes: 0, encoding: "utf8", data: "ok\n" },
       jobOutputMetadata({ command: "go test ./... -run Foo -count=1" }),
     );
-    expect(jobLogCommandText(await screen.findByTestId("joblog-command"))).toBe("go test ./... -run Foo -count=1");
+    expect(jobLogCommandText(screen.getByTestId("joblog-command"))).toBe("go test ./... -run Foo -count=1");
     expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
-    expect((await screen.findByTestId("joblog-content")).textContent).toContain("ok");
+    expect(screen.getByTestId("joblog-content").textContent).toContain("ok");
     expect(peer.requests("evener/jobs/output").map((request) => request.params)).toEqual([
       { ref: "ref_root", jobId: "job_x", maxBytes: 65536 },
     ]);

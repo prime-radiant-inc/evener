@@ -1,4 +1,4 @@
-import type { AnyNotification, Thread, TurnStartResponse } from "@evener/appwire-client";
+import type { AnyNotification, Thread } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1830,8 +1830,19 @@ test("a refused-recovery row's Edit focuses the composer's editor", async () => 
 // Retry can never act until the hub's answer changes).
 test("a busy retry keeps its keyboard focus through the in-flight window", async () => {
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("ref_a", {
+  // Hold the retry's own reconciliation read open, so the busy window is
+  // observable: the deferred is never resolved - the test observes the
+  // in-flight state, not its outcome. The row's send is dispatched after the
+  // retry's reconciliation, so the later turn/start RPC does not bound this
+  // press's busy state.
+  const retryReadHeld = deferred<void>();
+  let holdNextRead = false;
+  fake.on("thread/read", async () => {
+    if (holdNextRead) {
+      holdNextRead = false;
+      await retryReadHeld.promise;
+    }
+    return readResponse("ref_a", {
       ...liveSurfaceThread(),
       status: { type: "active" },
       evener: {
@@ -1840,13 +1851,8 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
         capabilities: CAPABILITIES,
         queue: { revision: 0 },
       },
-    }),
-  );
-  // Hold the retry's RPC answer open, so the busy window is observable: the
-  // deferred is never resolved - the test observes the in-flight state, not
-  // its outcome.
-  const retryAnswered = deferred<void>();
-  fake.on("turn/start", () => retryAnswered.promise as unknown as TurnStartResponse);
+    });
+  });
 
   render(
     <ClientProvider client={fake}>
@@ -1870,6 +1876,7 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
     await refreshPendingTurnsProjection("ref_a");
   });
   await flushPendingTurnsProjectionForTests();
+  holdNextRead = true;
 
   const retry = await waitFor(() => screen.getByRole("button", { name: "Retry" }));
   retry.focus();
