@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -673,10 +674,8 @@ func TestSessionActivityActiveDelegatePrefix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var wire struct {
-			ActiveDelegatePrefix *int `json:"activeDelegatePrefix"`
-		}
-		if err := json.Unmarshal(data, &wire); err != nil || wire.ActiveDelegatePrefix == nil || *wire.ActiveDelegatePrefix != want {
+		var wire map[string]json.RawMessage
+		if err := json.Unmarshal(data, &wire); err != nil || string(wire["activeDelegatePrefix"]) != strconv.Itoa(want) {
 			t.Fatalf("want prefix %d, got %s (%v)", want, data, err)
 		}
 	}

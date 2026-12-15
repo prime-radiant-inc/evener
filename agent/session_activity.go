@@ -510,8 +510,8 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		}
 		state := read.state()
 		prefix := 0
-		for i := len(keys) - 1; i >= 0; i-- {
-			row := state[keys[i].ID]
+		for _, key := range slices.Backward(keys) {
+			row := state[key.ID]
 			if row != nil && owners[sessionActivityDelegateOwner(state, row)] {
 				result.Delegates.Total++
 				if !delegateRunTerminal(row.LatestOutcome, row.CurrentRunOpen) {
