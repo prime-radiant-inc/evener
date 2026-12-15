@@ -669,6 +669,15 @@
   }
 }
 
+/* A coarse pointer's menu trigger grows to the tap floor even at desktop
+ * width, so the metadata lines reserve that much trailing room too. */
+@media (min-width: 900px) and (any-pointer: coarse) {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatStatus,
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+    padding-right: var(--tap-min);
+  }
+}
+
 /* Phone drawer and tablet board: the name leads even in an unselected row.
  * Tree supplies the selected surface; its weight must not lift the age or
  * the explanation to the same level as the name. */

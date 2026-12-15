@@ -353,9 +353,10 @@ controls inside the page.
 S02's Rail owns the sidebar boundary and session-row geometry for navigation
 context cards, and it lists projects by name and each project's sessions
 newest-created first by default so activity does not move rows. The
-Projects/Hosts heading's view-options control (and Settings -> Appearance)
-offers a project session order: Newest created keeps that default, and Recent
-activity orders each project's sessions by most recent activity, asking the
+Projects/Hosts heading's view-options control (where host grouping is
+available) and Settings -> Appearance offer a project session order: Newest
+created keeps that default, and Recent activity orders each project's sessions
+by most recent activity, asking the
 hub for the same order through the navigation read's `sortKey` when it
 advertises `navigationProjectSort` and ordering the rows it already has
 otherwise. Its Live section is the
