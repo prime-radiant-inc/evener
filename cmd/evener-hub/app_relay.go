@@ -88,28 +88,32 @@ func (r *hubRelay) wakeNavigation(h *hubRelayHandle, thread appwire.Thread, sour
 	}
 	if h.navigationWake == nil {
 		h.navigationWake = make(chan struct{}, 1)
-		go func() {
-			for {
-				select {
-				case <-h.ctx.Done():
-					return
-				case <-h.navigationWake:
-				}
-				ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
-				if local {
-					if row, ok := r.cfg.Roster.Find(thread.SessionID); ok && !row.Crashed && row.ThreadID == thread.ID {
-						_ = r.cfg.Roster.RefreshEntry(ctx, row.Entry)
-					}
-				} else {
-					r.cfg.RemoteThreadCache.RefreshStatus(ctx, r.sources, source, thread)
-				}
-				cancel()
-			}
-		}()
+		root := appwire.Thread{
+			ID: thread.ID, SessionID: thread.SessionID,
+			Evener: appwire.EvenerThread{Ref: thread.Evener.Ref, InstanceID: thread.Evener.InstanceID},
+		}
+		go r.followNavigation(h, root, source, local)
 	}
 	select {
 	case h.navigationWake <- struct{}{}:
 	default:
+	}
+}
+
+func (r *hubRelay) followNavigation(h *hubRelayHandle, root appwire.Thread, source appsource.Source, local bool) {
+	for {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-h.navigationWake:
+		}
+		ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
+		if !local {
+			r.cfg.RemoteThreadCache.RefreshStatus(ctx, r.sources, source, root)
+		} else if row, ok := r.cfg.Roster.Find(root.SessionID); ok && !row.Crashed && row.ThreadID == root.ID {
+			_ = r.cfg.Roster.RefreshEntry(ctx, row.Entry)
+		}
+		cancel()
 	}
 }
 

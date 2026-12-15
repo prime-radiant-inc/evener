@@ -122,6 +122,16 @@ func TestRemoteStatusRefreshObeysListAndOwnerOrder(t *testing.T) {
 	}
 }
 
+func TestRelayedStatusRefreshSkipsStreamingAllocations(t *testing.T) {
+	r := &hubRelay{}
+	handle := &hubRelayHandle{ctx: t.Context()}
+	thread := appwire.Thread{ID: "root", Evener: appwire.EvenerThread{Ref: "local:root"}}
+	delta := appwire.Notification{Method: appwire.NotifyOverlayDelta}
+	if n := testing.AllocsPerRun(100, func() { r.wakeNavigation(handle, thread, nil, delta) }); n != 0 {
+		t.Fatalf("navigation allocated %v times per streaming delta", n)
+	}
+}
+
 func TestRelayedStatusRefreshOnlyWakesForItsOwnRoot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		thread := appwire.Thread{ID: "root", Source: "west", Evener: appwire.EvenerThread{Ref: "west:root", AskPending: true}}

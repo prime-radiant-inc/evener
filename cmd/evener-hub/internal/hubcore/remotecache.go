@@ -167,7 +167,8 @@ func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGeneratio
 		source, ok := snapshot.Sources[update.Source]
 		return !ok || source.Tombstoned || c.generations[update.Source] != update.generation || update.walk < c.lastComplete[update.Source]
 	})
-	if len(c.statuses) != 0 {
+	owned := len(c.statuses) != 0
+	if owned {
 		snapshot = cloneRemoteThreadSnapshot(snapshot)
 		snapshot.updateStatus(c.statuses)
 	}
@@ -178,8 +179,11 @@ func (c *RemoteThreadCache) Store(snapshot RemoteThreadSnapshot, sourceGeneratio
 		c.mu.Unlock()
 		return
 	}
+	if !owned {
+		snapshot = cloneRemoteThreadSnapshot(snapshot)
+	}
 	snapshot.Generation = c.snapshot.Generation + 1
-	c.snapshot = cloneRemoteThreadSnapshot(snapshot)
+	c.snapshot = snapshot
 	c.hook.FireOutside(c.mu.Unlock)
 }
 

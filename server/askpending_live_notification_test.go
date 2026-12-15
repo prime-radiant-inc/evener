@@ -49,13 +49,13 @@ func (a *oneShotAskUserAdapter) Complete(ctx context.Context, req llm.Request) (
 			break
 		}
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.used && offersAskUser {
-		return parityCommunicate("finished", "ack", true), nil
-	}
 	if !offersAskUser {
 		return llm.Response{Provider: a.name, Model: req.Model, Message: llm.Assistant("done")}, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.used {
+		return parityCommunicate("finished", "ack", true), nil
 	}
 	a.used = true
 	args, _ := json.Marshal(map[string]any{
