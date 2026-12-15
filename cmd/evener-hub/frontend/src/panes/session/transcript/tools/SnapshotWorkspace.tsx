@@ -23,7 +23,6 @@ export const useSnapshotWorkspace = () => useContext(Workspace);
 const Session = createContext<string | undefined>(undefined);
 export const useSnapshotSession = () => useContext(Session);
 
-const reserved = requireClass(styles.reserved, "displayHtml.module.css", "reserved");
 const floating = requireClass(styles.floating, "displayHtml.module.css", "floating");
 
 // Without atomic moves, reparenting an iframe reloads its document. A manual
@@ -39,7 +38,6 @@ function expandInPlace(container: HTMLElement, target: HTMLElement) {
       height: `${height}px`,
     });
   };
-  target.classList.add(reserved);
   container.classList.add(floating);
   container.popover = "manual";
   place();
@@ -55,7 +53,6 @@ function expandInPlace(container: HTMLElement, target: HTMLElement) {
     container.removeAttribute("popover");
     container.classList.remove(floating);
     container.removeAttribute("style");
-    target.classList.remove(reserved);
   };
 }
 

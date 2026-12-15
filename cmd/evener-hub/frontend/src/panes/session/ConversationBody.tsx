@@ -714,25 +714,14 @@ function LiveConversationBody({
 
   const showColdStartSkeleton = useColdStartSkeleton(ref, model);
 
-  // A deleted ref never hydrates a fresh model and its cached snapshot is
-  // stale: the seat's deleted face outranks anything this body could render,
-  // workspace included, so an expanded app cannot outlive its session.
-  if (deletedRef)
+  // A deleted ref outranks this body and retires its documents; loading has no
+  // owner yet. One keyed provider keeps the seat's identity through the swap.
+  if (deletedRef || !model)
     return (
-      <SnapshotSession key={ref} sessionRef={ref} retire>
-        {render({ state: "deleted", content: null, footer: null, cadence: null })}
+      <SnapshotSession key={ref} sessionRef={deletedRef ? ref : undefined} retire={Boolean(deletedRef)}>
+        {render({ state: deletedRef ? "deleted" : "loading", content: null, footer: null, cadence: null })}
       </SnapshotSession>
     );
-  // The session provider wraps the loading face too so loading→live keeps its
-  // identity: a live-only wrapper remounts the seat's footer and breaks its
-  // hydration.
-  if (!model) {
-    return (
-      <SnapshotSession key={ref}>
-        {render({ state: "loading", content: null, footer: null, cadence: null })}
-      </SnapshotSession>
-    );
-  }
 
   // A pending row is mounted content even on a turnless transcript: the
   // dormant empty surface yields to the transcript subtree so the pending
