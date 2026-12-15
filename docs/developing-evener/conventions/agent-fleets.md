@@ -162,10 +162,11 @@ deletes its subdirectories out from under any `go` or `golangci-lint` process
 reading export data, which surfaces as spurious `could not import ... (open
 ...-d: no such file or directory)` failures in unrelated lanes. Go-backed
 lint runs are insulated by the sibling `LINT_GOCACHE` cache
-(`scripts/lib/lint-gocache.sh`), but tests and fuzz runs still use the
-ambient cache: wait until the lanes are idle, or rerun the affected gate
-after the clean. Go's own cache trim already reclaims entries unused for
-days, so a manual wipe is only for a damaged cache.
+(`scripts/lib/lint-gocache.sh`, falling back to the session scratch when the
+sibling is not writable), but tests and fuzz runs still use the ambient cache:
+wait until the lanes are idle, or rerun the affected gate after the clean.
+Go's own cache trim already reclaims entries unused for days, so a manual
+wipe is only for a damaged cache.
 
 Disk exhaustion never announces itself otherwise. It surfaces as
 `link: mapping output file failed`, `t.TempDir()` failures, and jobstore

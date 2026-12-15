@@ -27,8 +27,9 @@ GOLANGCI_LINT_CACHE ?= $(shell scripts/lib/golangci-lint-cache.sh)
 # export data, producing spurious `could not import ... (open ...-d: no such
 # file or directory)` failures. Keep the lint cache beside the configured
 # GOCACHE, on the same volume but outside the directory `go clean -cache`
-# empties. `?=` deliberately preserves an operator's explicit LINT_GOCACHE
-# override.
+# empties, or fall back to a writable cache under ${TMPDIR:-/tmp} when that
+# sibling is not writable or creatable. `?=` deliberately preserves an
+# operator's explicit LINT_GOCACHE override.
 LINT_GOCACHE ?= $(shell scripts/lib/lint-gocache.sh)
 
 define run_quiet_lint
