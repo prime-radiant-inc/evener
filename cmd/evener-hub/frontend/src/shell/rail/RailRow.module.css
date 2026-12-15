@@ -631,6 +631,23 @@
     right: 0;
     bottom: 0;
     margin-left: 0;
+    pointer-events: none;
+  }
+
+  /* Keep the floating trigger programmatically focusable at rest: a hidden
+   * visibility box cannot take focus back from a dialog's focus return, so
+   * hide it with opacity and let pointer events fall through to the row. */
+  .flatSession .actions {
+    visibility: visible;
+    pointer-events: none;
+    transition: opacity var(--motion-duration-hover) var(--motion-easing-standard);
+  }
+
+  .railRow.flatSession[data-row-focused="true"] .actions,
+  .flatSession .actions:focus-within,
+  .flatSession .actions:has([data-open="true"]),
+  .railRow.flatSession:hover .actions {
+    pointer-events: auto;
   }
 }
 
