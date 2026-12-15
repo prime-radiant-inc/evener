@@ -45,6 +45,7 @@ import "./tools/editTools"; // registers the real "write_file" (openBesidePath)
 import "./tools/jobTools"; // registers the real "delegate_send" (openTranscriptRef/openTranscriptInline)
 import "./tools/jobWatch"; // registers the real "job_watch" (hasBody predicate)
 import "./tools/compactContext"; // registers the real "compact_context" (hasBody predicate)
+import "./tools/linkTools"; // registers the real "urls_add" (file link open-beside)
 import "./tools/memoryTools"; // registers the real memory summaries
 import "./tools/useSkillTool"; // registers the real "use_skill" summary
 import type { ItemModel, ThreadModel, TurnModel } from "@evener/appwire-client";
@@ -1712,6 +1713,45 @@ test("a read_file card with no session ref shows no Open beside control", () => 
     </TranscriptRenderProvider>,
   );
   expect(screen.queryByRole("button", { name: /open beside/i })).toBe(null);
+});
+
+test("a urls_add file link inside the session's artifacts opens beside", () => {
+  resetThreadsStoreForTests();
+  const artifactsDir = "/state/p/sessions/s1/artifacts";
+  const source = seedSourceThread("ref_a", "/home/proj", { artifactsDir });
+  renderAtLevel(
+    makeTranscriptDisplayConfig({ kind: "preset", level: "full" }),
+    "test:urls-add-artifacts",
+    <ToolCallItem
+      item={item({
+        toolName: "urls_add",
+        argumentsJSON: JSON.stringify({ url: `file://${artifactsDir}/reports/audit.md` }),
+        status: "completed",
+      })}
+      turn={turn}
+      live={false}
+      sessionRef="ref_a"
+    />,
+    source,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  expectOpenedDocument(
+    source.sourcePaneId,
+    {
+      session: "ref_a",
+      path: "reports/audit.md",
+      root: "artifacts",
+      artifactTarget: `${artifactsDir}/reports/audit.md`,
+      kind: "file",
+    },
+    {
+      path: "reports/audit.md",
+      cwd: artifactsDir,
+      readTarget: `${artifactsDir}/reports/audit.md`,
+      provenance: "absolute",
+      root: "artifacts",
+    },
+  );
 });
 
 test("a read_file card with no owning source pane shows no Open beside control", () => {

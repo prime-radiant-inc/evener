@@ -45,6 +45,7 @@ import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } f
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { chordLabel, Dialog, Toast } from "../../widgets";
 import chipStyles from "../../widgets/chip/chip.module.css";
+import { noteMermaidRender, resetMermaidRenderStateForTests } from "../../widgets/mermaid/renderState";
 import { getToasts, resetToastStoreForTests } from "../../widgets/toast/store";
 import { currentAttentionEntryToken } from "../attentionHistory";
 import { NeedsYouProvider } from "../NeedsYouProvider";
@@ -151,6 +152,7 @@ beforeEach(() => {
   resetQuoteInsertStoreForTests();
   resetComposerFocusStoreForTests();
   resetTranscriptDisplayStoreForTests();
+  resetMermaidRenderStateForTests();
   resetFindRequestsForTests();
   localStorage.clear();
   window.history.pushState({}, "", "/");
@@ -162,6 +164,7 @@ afterEach(() => {
   cleanup();
   resetTranscriptPagingForTests();
   resetTranscriptDisplayStoreForTests();
+  resetMermaidRenderStateForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -1422,6 +1425,53 @@ test("in-session search scans the focused ThreadModel's turns", async () => {
   expect(rows).toHaveLength(1);
   // The match sits in the second turn; the fixture text carries no digits.
   expect(rows[0]?.textContent).toContain("2");
+});
+
+test("In session rows react to a display config change mid-query", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  transcriptDisplayStore.getState().setLocal("desktop", makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }));
+  focusSession("ref_a", {
+    turns: [turn([reasoningItem("think1", "hidden frobnitz plan")])],
+  });
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "frobnitz");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+
+  act(() =>
+    transcriptDisplayStore
+      .getState()
+      .setLocal("desktop", makeTranscriptDisplayConfig({ kind: "preset", level: "intent" })),
+  );
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+});
+
+test("In session rows react to a mermaid render change mid-query", async () => {
+  const user = userEvent.setup();
+  scriptSearch({ live: [], past: [] });
+  const source = "flowchart TD\n  A --> hiddenDiagram";
+  const reply = `The flow:\n\n\`\`\`mermaid\n${source}\n\`\`\`\n\nDone.`;
+  focusSession("ref_a", {
+    turns: [turn([item("drawn", reply)])],
+  });
+
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette());
+  await user.type(screen.getByRole("combobox"), "hiddenDiagram");
+  expect(paletteRowsOfKind("insession")).toHaveLength(0);
+
+  act(() => noteMermaidRender(source, "error"));
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
 });
 
 test("choosing a thought or action row in In session hands Find the words and the item", async () => {

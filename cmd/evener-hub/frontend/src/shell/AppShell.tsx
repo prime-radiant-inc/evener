@@ -933,6 +933,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       ) {
         pendingSessionRef.current = null;
         placedPathnameRef.current = pathname;
+        openedForPathnameRef.current = pathname;
         settlePlacementFocus();
         return;
       }
