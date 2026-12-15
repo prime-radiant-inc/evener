@@ -743,12 +743,13 @@ func (m *hubHostManager) interruptLeftoverOperations() int {
 // state, the restart's reattach included (§6 seam (d): the reattach is
 // operation-owned and runs under the same held gate).
 func (m *hubHostManager) runOperationWorker(ctx context.Context, work opWork) {
-	defer work.release()
-
 	run := &opRun{m: m, ctx: ctx, work: work, id: work.record.ID}
-	defer func() { run.handOff("as the operation ended") }()
+	defer func() {
+		run.handOff("as the operation ended")
+		run.releaseGate()
+	}()
 
-	if m.interruptIfShuttingDown(ctx, run.id) {
+	if run.interruptIfShuttingDown() {
 		return
 	}
 	if _, err := m.opsStore().TransitionToState(run.id, hostops.StateRunning, nil, fmt.Sprintf(
@@ -760,7 +761,7 @@ func (m *hubHostManager) runOperationWorker(ctx context.Context, work opWork) {
 	beforeMutation := m.operationEntryValidator(work.entry, plan.fingerprint)
 	run.beforeMutation = beforeMutation
 
-	if m.interruptIfShuttingDown(ctx, run.id) {
+	if run.interruptIfShuttingDown() {
 		return
 	}
 	// The irreversible steps, each behind a fresh fingerprint check.
@@ -774,7 +775,7 @@ func (m *hubHostManager) runOperationWorker(ctx context.Context, work opWork) {
 		run.fail(err)
 		return
 	}
-	if m.interruptIfShuttingDown(ctx, run.id) {
+	if run.interruptIfShuttingDown() {
 		return
 	}
 	run.verify(plan)
@@ -796,6 +797,7 @@ type opRun struct {
 	// without a supervisor.
 	handoff        func() bool
 	handedOff      bool
+	released       bool
 	beforeMutation func() error
 }
 
@@ -870,6 +872,35 @@ func (r *opRun) handOff(when string) bool {
 	return false
 }
 
+// releaseGate releases the host's gate once. Terminal paths call it after the
+// supervisor handoff and before writing the terminal record; the deferred
+// finish in runOperationWorker is the backstop for any other exit.
+func (r *opRun) releaseGate() {
+	if r.released {
+		return
+	}
+	r.released = true
+	if r.work.release != nil {
+		r.work.release()
+	}
+}
+
+// interruptIfShuttingDown reports whether the controller-lifetime context has
+// ended, and — when it has — hands off any attached channel under the held
+// gate, releases the gate, and only then moves the record to `interrupted`
+// with the shutdown note. Every worker wait point runs it, so a shutdown can
+// never leave a record pending/running and a client that observes the terminal
+// state cannot be refused busy by this worker's teardown.
+func (r *opRun) interruptIfShuttingDown() bool {
+	if r.ctx.Err() == nil {
+		return false
+	}
+	r.handOff("as the operation ended")
+	r.releaseGate()
+	r.m.recordTerminal(r.id, hostops.StateInterrupted, false, operationsShutdownNote)
+	return true
+}
+
 // fail records a terminal failure, first handing the channel a completed
 // attach left to its supervisor under the still-held gate. A handoff that
 // cannot start the supervisor is joined into the recorded failure instead
@@ -880,6 +911,10 @@ func (r *opRun) fail(err error) {
 	if !r.handOff("as the operation failed") {
 		err = errors.Join(err, errors.New("the host's supervisor could not be started, so the host may be attached without automatic reconnect"))
 	}
+	// The gate is released before the terminal write: a client that observes
+	// the failure can immediately admit the next operation without a spurious
+	// busy from this finishing worker.
+	r.releaseGate()
 	r.m.failOperation(r.ctx, r.id, r.work.entry.Name, err)
 }
 
@@ -1410,7 +1445,7 @@ func (r *opRun) verify(plan opPlan) {
 	if !r.handOff("after the restart verification") {
 		handoffErr = errors.New("the host's supervisor could not be started after the restart, so the host is attached without automatic reconnect")
 	}
-	if m.interruptIfShuttingDown(r.ctx, id) {
+	if r.interruptIfShuttingDown() {
 		return
 	}
 	if refreshErr != nil || handoffErr != nil {
@@ -1425,6 +1460,10 @@ func (r *opRun) verify(plan opPlan) {
 	if plan.inPlaceDispatched {
 		m.clearPendingRestart(r.work.entry, id)
 	}
+	// The supervisor handoff above ran under the held gate; release it before
+	// publishing the terminal record so a poller can admit the next operation
+	// without hitting this worker's teardown.
+	r.releaseGate()
 	m.recordTerminal(id, hostops.StateComplete, true, "operation complete")
 }
 
@@ -1667,19 +1706,6 @@ func (m *hubHostManager) reattachOperationChannel(ctx context.Context, id string
 	}
 }
 
-// interruptIfShuttingDown reports whether the controller-lifetime context has
-// ended, and — when it has — moves the record to `interrupted` with the
-// shutdown note first. Every worker wait point runs it, so a shutdown can never
-// leave a record pending/running: the operation's outcome is unknown, and the
-// note names why.
-func (m *hubHostManager) interruptIfShuttingDown(ctx context.Context, id string) bool {
-	if ctx.Err() == nil {
-		return false
-	}
-	m.recordTerminal(id, hostops.StateInterrupted, false, operationsShutdownNote)
-	return true
-}
-
 // recordTerminal writes one terminal outcome — its state, result and progress
 // line — in one atomic store write, logging a failure to record it. Every
 // terminal path (worker success, worker failure, shutdown, Ensure) goes through
@@ -1814,12 +1840,13 @@ func (m *hubHostManager) EnsureRestart(host hostreg.Host) (func(error), error) {
 // point, so the gate's holder goes back to the manager's attach class: a
 // contender must not be told a finished operation is still running.
 func (m *hubHostManager) finishEnsureOperation(id, name string, kind hostops.Kind, err error) {
-	defer func() {
-		restored := hostops.Holder{Kind: hostops.HolderManager, Activity: "attach"}
-		if herr := m.cfg.gate.HoldAs(name, restored); herr != nil {
-			m.logf("host %q: the gate's holder could not be restored after the Ensure %s %s: %v", name, kind, id, herr)
-		}
-	}()
+	// Restore the manager holder before writing the terminal record: a
+	// contender that sees the finished operation must not still be told it is
+	// the gate's holder.
+	restored := hostops.Holder{Kind: hostops.HolderManager, Activity: "attach"}
+	if herr := m.cfg.gate.HoldAs(name, restored); herr != nil {
+		m.logf("host %q: the gate's holder could not be restored after the Ensure %s %s: %v", name, kind, id, herr)
+	}
 	if m.opsStore() == nil {
 		return
 	}
