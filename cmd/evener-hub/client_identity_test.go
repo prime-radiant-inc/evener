@@ -13,6 +13,12 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// withHumanClient synthesizes a human actor for tests that exercise the
+// human-only gates directly. Production admission never defaults to human.
+func withHumanClient(ctx context.Context) context.Context {
+	return withClientActor(ctx, clientActor{Kind: clientActorHuman})
+}
+
 func TestClientActorRequiresPositiveAdmission(t *testing.T) {
 	if isHumanClient(context.Background()) {
 		t.Fatal("a request with no admitted actor was treated as human")
@@ -41,9 +47,22 @@ func TestClientActorRequiresPositiveAdmission(t *testing.T) {
 }
 
 func TestAdmitSessionConnectionClassifiesHumanOnce(t *testing.T) {
-	ctx := admitSessionConnection(context.Background(), hubcore.WebConfig{})
-	if !isHumanClient(ctx) {
-		t.Fatal("a positively admitted non-session connection was not human")
+	if ctx := admitSessionConnection(context.Background(), hubcore.WebConfig{}); isHumanClient(ctx) {
+		t.Fatal("a connection with no admitted actor became human")
+	}
+	noToken := (&WebServer{cfg: hubcore.WebConfig{}}).admitRPCRequest(httptest.NewRequest("GET", "/rpc", nil))
+	if isHumanClient(noToken) {
+		t.Fatal("a no-token request with no cookie was treated as human")
+	}
+	if actor, ok := clientActorFrom(noToken); !ok || actor.Kind != clientActorBearer {
+		t.Fatalf("no-token actor = %+v, %v; want bearer", actor, ok)
+	}
+	if err := requireHumanClient(noToken); err == nil {
+		t.Fatal("a no-token request with no cookie passed the human gate")
+	}
+	human := admittedHumanContext(t, hubcore.WebConfig{}, "fixture-hub-token")
+	if !isHumanClient(human) {
+		t.Fatal("a connection admitted by a genuine issued cookie was not human")
 	}
 	session := withClientActor(context.Background(), clientActor{Kind: clientActorSession, SessionRef: "local:sess-1"})
 	admitted := admitSessionConnection(session, hubcore.WebConfig{})

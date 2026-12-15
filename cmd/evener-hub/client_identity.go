@@ -28,9 +28,6 @@ type clientActorKey struct{}
 func withClientActor(ctx context.Context, actor clientActor) context.Context {
 	return context.WithValue(ctx, clientActorKey{}, actor)
 }
-func withHumanClient(ctx context.Context) context.Context {
-	return withClientActor(ctx, clientActor{Kind: clientActorHuman})
-}
 func clientActorFrom(ctx context.Context) (clientActor, bool) {
 	actor, ok := ctx.Value(clientActorKey{}).(clientActor)
 	return actor, ok
@@ -84,10 +81,6 @@ func (s *WebServer) admitRPCRequest(r *http.Request) context.Context {
 	ctx := r.Context()
 	if _, admitted := clientActorFrom(ctx); admitted {
 		return ctx
-	}
-	if s.cfg.AuthToken == "" {
-		// The hub edge's documented test-only escape hatch admits the caller.
-		return withHumanClient(ctx)
 	}
 	kind := clientActorBearer
 	if s.hasValidCookie(r) {
