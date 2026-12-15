@@ -373,9 +373,16 @@ func settleParentTurnThroughPermission(t *testing.T, client *appwire.Client, ent
 	if allow.OptionID == "" {
 		t.Fatalf("the parent permission offers no allow_once option: %+v", card.Options)
 	}
-	if err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{
-		Ref: entry.WorkspaceRef, RequestID: card.RequestID, OptionID: allow.OptionID,
-	}, &appwire.EmptyResponse{}); err != nil {
+	params := appwire.ACPPermissionResolveParams{Ref: entry.WorkspaceRef, RequestID: card.RequestID, OptionID: allow.OptionID}
+	if err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{}); err == nil {
+		t.Fatal("parent permission resolved without human proof")
+	}
+	pendingPage, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
+	if err != nil || len(pendingPage.Thread.Evener.PendingACPPermissions) != 1 || pendingPage.Thread.Evener.PendingACPPermissions[0].RequestID != card.RequestID {
+		t.Fatalf("no-proof decision did not leave the same parent permission pending: %+v, %v", pendingPage.Thread.Evener.PendingACPPermissions, err)
+	}
+	params.ActorProof = bindVerifiedHuman(t, t.Context(), client, entry)
+	if err := client.Request(t.Context(), appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{}); err != nil {
 		t.Fatalf("resolve the parent permission: %v", err)
 	}
 	testwait.Until(t, "the parent turn to finish", func() bool {

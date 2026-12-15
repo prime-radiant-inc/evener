@@ -304,6 +304,18 @@ func serveTestDeps(life context.Context, stop context.CancelFunc) (serveDeps, *b
 	return deps, &diagnostic
 }
 
+// bindVerifiedHuman establishes a real runtime binding through the daemon's
+// session-tools handshake; it never installs a resolver or bypasses admission.
+func bindVerifiedHuman(t *testing.T, ctx context.Context, client *appwire.Client, entry rendezvous.Entry) *appwire.SessionActorProof {
+	t.Helper()
+	binding := appwire.SessionBinding{Ref: entry.WorkspaceRef, InstanceID: entry.SessionID, HubID: "human-test", BindingID: "human-binding"}
+	var bound appwire.SessionBinding
+	if err := client.Request(ctx, appwire.MethodRuntimeSessionBind, binding, &bound); err != nil {
+		t.Fatalf("bind runtime for human decision: %v", err)
+	}
+	return &appwire.SessionActorProof{CallerRef: entry.WorkspaceRef, BindingID: bound.BindingID, Actor: appwire.SessionActor{Kind: "human"}}
+}
+
 func TestServeACPWireConversation(t *testing.T) {
 	t.Run("peer exit", func(t *testing.T) { testServeACPWireConversation(t, wirePeerExit) })
 	t.Run("final write failure", func(t *testing.T) { testServeACPWireConversation(t, wireFinalWriteFailure) })
@@ -533,11 +545,25 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		card = p[0]
 		return true
 	})
-	resolve := func(key string) error {
-		return client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{Ref: ref, RequestID: card.RequestID, OptionID: key}, &appwire.EmptyResponse{})
+	var proof *appwire.SessionActorProof
+	resolve := func(key string, verified bool) error {
+		params := appwire.ACPPermissionResolveParams{Ref: ref, RequestID: card.RequestID, OptionID: key}
+		if verified {
+			if proof == nil {
+				proof = bindVerifiedHuman(t, ctx, client, entry)
+			}
+			params.ActorProof = proof
+		}
+		return client.Request(ctx, appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{})
 	}
-	if len(card.Options) != 2 || resolve("fabricated") == nil {
+	if len(card.Options) != 2 || resolve("fabricated", true) == nil {
 		t.Fatal(card)
+	}
+	if err := resolve("only-once-72", false); err == nil {
+		t.Fatal("permission resolved without human proof")
+	}
+	if pending := read().Evener.PendingACPPermissions; len(pending) != 1 || pending[0].RequestID != card.RequestID {
+		t.Fatalf("no-proof decision did not leave the same permission pending: %+v", pending)
 	}
 	if _, err := os.Stat(filepath.Join(wd, "tool-marker")); !os.IsNotExist(err) {
 		t.Fatal("tool ran before permission")
@@ -589,7 +615,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 			if err := os.WriteFile(filepath.Join(wd, "resume-reads"), nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := resolve("only-once-72"); err != nil {
+			if err := resolve("only-once-72", true); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -623,10 +649,10 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		}
 		return
 	}
-	if err := resolve("only-once-72"); err != nil {
+	if err := resolve("only-once-72", true); err != nil {
 		t.Fatal(err)
 	}
-	if resolve("only-once-72") == nil {
+	if resolve("only-once-72", true) == nil {
 		t.Fatal("permission applied twice")
 	}
 	testwait.Until(t, "approved vendor tool completed", func() bool {
@@ -930,11 +956,16 @@ func TestServeACPMCPApprovalAllowsThroughRootResolve(t *testing.T) {
 		t.Fatalf("the MCP approval offers no allow_once option: %+v", card.Options)
 	}
 
-	if err := client.Request(f.ctx, appwire.MethodEvenerACPPermissionResolve, appwire.ACPPermissionResolveParams{
-		Ref:       entry.WorkspaceRef,
-		RequestID: card.RequestID,
-		OptionID:  allow.OptionID,
-	}, &appwire.EmptyResponse{}); err != nil {
+	params := appwire.ACPPermissionResolveParams{Ref: entry.WorkspaceRef, RequestID: card.RequestID, OptionID: allow.OptionID}
+	if err := client.Request(f.ctx, appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{}); err == nil {
+		t.Fatal("MCP approval resolved without human proof")
+	}
+	pendingPage, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{Ref: entry.WorkspaceRef})
+	if err != nil || len(pendingPage.Thread.Evener.PendingACPPermissions) != 1 || pendingPage.Thread.Evener.PendingACPPermissions[0].RequestID != card.RequestID {
+		t.Fatalf("no-proof decision did not leave the same MCP approval pending: %+v, %v", pendingPage.Thread.Evener.PendingACPPermissions, err)
+	}
+	params.ActorProof = bindVerifiedHuman(t, f.ctx, client, entry)
+	if err := client.Request(f.ctx, appwire.MethodEvenerACPPermissionResolve, params, &appwire.EmptyResponse{}); err != nil {
 		t.Fatalf("resolve the MCP approval to allow: %v", err)
 	}
 
