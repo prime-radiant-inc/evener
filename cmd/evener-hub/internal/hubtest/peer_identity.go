@@ -15,11 +15,12 @@ import (
 )
 
 // The peer helper gives synthetic roster entries a real process identity
-// without a daemon. One long-lived child per test binary takes each requested
-// session livelock on demand, keeps every lock until the test binary's
-// TestMain stops it, and answers with its own PID and start time. Repeated
-// (stateDir, sessionID) keys reuse the cached reply, so a fixture never needs
-// its own process.
+// without a daemon. One long-lived child per slot per test binary takes each
+// requested session livelock on demand, keeps every lock until the test
+// binary's TestMain stops it, and answers with its own PID and start time.
+// Repeated (stateDir, sessionID) keys within a slot reuse the cached reply, so
+// a fixture never needs its own process. Fixtures that must distinguish two
+// owners give them different slots.
 const peerHelperEnv = "EVENER_HUBTEST_PEER_HELPER"
 
 type peerRequest struct {
@@ -40,16 +41,20 @@ type peerChild struct {
 	dec   *json.Decoder
 }
 
-var peerState struct {
-	sync.Mutex
-	root    string
+type peerSlot struct {
 	child   *peerChild
 	replies map[string]peerReply
 }
 
-// init runs in the test binary's single helper child, re-executed from the
-// test binary itself. It acquires each requested session livelock, keeps
-// every lock until the parent closes stdin, and answers with its identity.
+var peerState struct {
+	sync.Mutex
+	root  string
+	slots map[int]*peerSlot
+}
+
+// init runs in the test binary's helper child, re-executed from the test
+// binary itself. It acquires each requested session livelock, keeps every
+// lock until the parent closes stdin, and answers with its identity.
 func init() {
 	if os.Getenv(peerHelperEnv) != "1" {
 		return
@@ -79,22 +84,44 @@ func init() {
 	os.Exit(0)
 }
 
-// StopPeerChild ends the test binary's helper child and waits for it. TestMain
+func stopPeerSlotLocked(slot *peerSlot) {
+	if slot == nil || slot.child == nil {
+		return
+	}
+	_ = slot.child.stdin.Close()
+	_ = slot.child.cmd.Process.Kill()
+	_, _ = slot.child.cmd.Process.Wait()
+	slot.child = nil
+}
+
+// StopPeerChild ends every slot's helper child and waits for each. TestMain
 // calls it after m.Run on every normal pass or failure exit.
 func StopPeerChild() {
 	peerState.Lock()
 	defer peerState.Unlock()
-	if child := peerState.child; child != nil {
-		_ = child.stdin.Close()
-		_ = child.cmd.Process.Kill()
-		_, _ = child.cmd.Process.Wait()
-		peerState.child = nil
+	for _, slot := range peerState.slots {
+		stopPeerSlotLocked(slot)
 	}
-	peerState.replies = nil
+	peerState.slots = nil
 	if peerState.root != "" {
 		_ = os.RemoveAll(peerState.root)
 		peerState.root = ""
 	}
+}
+
+// ReleasePeerIdentitySlot ends a dedicated slot's helper child, waits for it,
+// and clears its cached replies, so the OS releases every livelock it held and
+// the next identity request on that slot lazily starts a fresh child. Other
+// slots keep their long-lived children.
+func ReleasePeerIdentitySlot(slotID int) {
+	peerState.Lock()
+	defer peerState.Unlock()
+	slot := peerState.slots[slotID]
+	if slot == nil {
+		return
+	}
+	stopPeerSlotLocked(slot)
+	delete(peerState.slots, slotID)
 }
 
 func peerStateRootLocked() string {
@@ -108,8 +135,20 @@ func peerStateRootLocked() string {
 	return peerState.root
 }
 
-func startPeerChildLocked() {
-	if peerState.child != nil {
+func peerSlotLocked(slot int) *peerSlot {
+	if peerState.slots == nil {
+		peerState.slots = map[int]*peerSlot{}
+	}
+	state := peerState.slots[slot]
+	if state == nil {
+		state = &peerSlot{}
+		peerState.slots[slot] = state
+	}
+	return state
+}
+
+func startPeerChildLocked(slot *peerSlot) {
+	if slot.child != nil {
 		return
 	}
 	cmd := exec.Command(os.Args[0])
@@ -126,7 +165,7 @@ func startPeerChildLocked() {
 	if err := cmd.Start(); err != nil {
 		panic(err)
 	}
-	peerState.child = &peerChild{
+	slot.child = &peerChild{
 		cmd:   cmd,
 		stdin: stdin,
 		enc:   json.NewEncoder(stdin),
@@ -134,16 +173,17 @@ func startPeerChildLocked() {
 	}
 }
 
-// peerIdentityLocked returns the child's identity for one (stateDir,
-// sessionID), asking the child to take that session's livelock on first use.
-// The same key always returns the cached reply.
-func peerIdentityLocked(dir, id string) peerReply {
+// peerIdentityLocked returns the slot child's identity for one (stateDir,
+// sessionID), asking that child to take the session's livelock on first use.
+// The same key within a slot always returns the cached reply.
+func peerIdentityLocked(dir, id string, slotID int) peerReply {
+	slot := peerSlotLocked(slotID)
 	key := dir + "\x00" + id
-	if reply, ok := peerState.replies[key]; ok {
+	if reply, ok := slot.replies[key]; ok {
 		return reply
 	}
-	startPeerChildLocked()
-	child := peerState.child
+	startPeerChildLocked(slot)
+	child := slot.child
 	if err := child.enc.Encode(peerRequest{StateDir: dir, SessionID: id}); err != nil {
 		panic(err)
 	}
@@ -154,27 +194,40 @@ func peerIdentityLocked(dir, id string) peerReply {
 	if reply.Error != "" {
 		panic(reply.Error)
 	}
-	if peerState.replies == nil {
-		peerState.replies = map[string]peerReply{}
+	if slot.replies == nil {
+		slot.replies = map[string]peerReply{}
 	}
-	peerState.replies[key] = reply
+	slot.replies[key] = reply
 	return reply
 }
 
-// PeerIdentity returns the helper child's PID and start time for one
+// PeerIdentity returns slot 0's helper child PID and start time for one
 // (stateDir, sessionID), acquiring that session's livelock on first use.
 func PeerIdentity(stateDir, sessionID string) (int, time.Time) {
+	return PeerIdentitySlot(stateDir, sessionID, 0)
+}
+
+// PeerIdentitySlot returns the given slot's helper child PID and start time
+// for one (stateDir, sessionID), acquiring that session's livelock on first
+// use. Distinct slots are distinct owners.
+func PeerIdentitySlot(stateDir, sessionID string, slot int) (int, time.Time) {
 	peerState.Lock()
 	defer peerState.Unlock()
-	reply := peerIdentityLocked(stateDir, sessionID)
+	reply := peerIdentityLocked(stateDir, sessionID, slot)
 	return reply.PID, reply.Started
 }
 
-// WithPeerIdentity gives a synthetic roster entry the helper child's real
-// process identity, so the production dial verifier runs unchanged. The
-// livelock key is the entry's owner instance when it has one, else its
-// session, else its thread.
+// WithPeerIdentity gives a synthetic roster entry slot 0's real process
+// identity, so the production dial verifier runs unchanged. The livelock key
+// is the entry's owner instance when it has one, else its session, else its
+// thread.
 func WithPeerIdentity(entry rendezvous.Entry) rendezvous.Entry {
+	return WithPeerIdentitySlot(entry, 0)
+}
+
+// WithPeerIdentitySlot is WithPeerIdentity for a fixture that must present a
+// specific owner slot. Distinct slots are distinct owners.
+func WithPeerIdentitySlot(entry rendezvous.Entry, slot int) rendezvous.Entry {
 	id := entry.InstanceID
 	if id == "" {
 		id = entry.SessionID
@@ -191,7 +244,7 @@ func WithPeerIdentity(entry rendezvous.Entry) rendezvous.Entry {
 	if strings.TrimSpace(entry.StateDir) == "" {
 		entry.StateDir = peerStateRootLocked()
 	}
-	reply := peerIdentityLocked(entry.StateDir, id)
+	reply := peerIdentityLocked(entry.StateDir, id, slot)
 	entry.PID = reply.PID
 	entry.StartedAt = reply.Started
 	return entry

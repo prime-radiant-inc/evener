@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -386,6 +387,18 @@ func TestHubForceStopUnconfirmedRootReadAndExplicitResume(t *testing.T) {
 		})
 	})
 	sessionID = sid
+	resumedPID := 106
+	spawner := cfg.Spawner.(*fakeRPCSpawner)
+	resume := spawner.resume
+	spawner.resume = func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		entry, err := resume(ctx, req)
+		if err != nil {
+			return entry, err
+		}
+		entry = withSyntheticIdentityReplacing(t, cfg.RunDir, entry, 0)
+		resumedPID = entry.PID
+		return entry, nil
+	}
 	// cat owns only this test's pipe and exits when the fake controller closes
 	// it. Real process liveness drives the roster's unconfirmed/crash states.
 	command := exec.CommandContext(t.Context(), "cat")
@@ -415,7 +428,7 @@ func TestHubForceStopUnconfirmedRootReadAndExplicitResume(t *testing.T) {
 	opens := 0
 	cfg.DaemonProcesses = forceStopControllerFunc(func(target daemonprocess.Target) (daemonprocess.Process, error) {
 		opens++
-		if target.PID == 106 {
+		if target.PID == resumedPID {
 			return &forceStopProcess{events: new([]string)}, nil
 		}
 		if target.PID == command.Process.Pid && command.ProcessState != nil {
@@ -604,6 +617,7 @@ func TestHubForceStopInterruptsStalledRPCOnSameConnection(t *testing.T) {
 				})
 			})
 			sessionID = sid
+			withResumeIdentity(t, &cfg, 0)
 			cfg.ResumeLocks = hubcore.NewResumeLocks()
 			var events []string
 			cfg.DaemonProcesses = forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
@@ -709,9 +723,8 @@ func TestHubForceStopInterruptsStalledSpawnedResumeRead(t *testing.T) {
 	spawn := spawner.resume
 	spawner.resume = func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 		entry, err := spawn(ctx, req)
-		entry.StartedAt = time.Now()
 		entry.StateDir = req.StateDir
-		writeRendezvous(t, cfg.RunDir, entry)
+		entry = withSyntheticIdentityReplacing(t, cfg.RunDir, entry, 0)
 		return entry, err
 	}
 	cfg.Roster = hubcore.NewRoster(cfg.RunDir, forceStopProberFunc(func(rendezvous.Entry) hubcore.ProbeResult { return hubcore.ProbeResult{} }))
@@ -801,8 +814,8 @@ func TestHubForceStopCancelsStartupWithoutReplayingInput(t *testing.T) {
 			spawner.spawn = func(ctx context.Context, _ hubcore.SpawnRequest) (rendezvous.Entry, error) {
 				req := hubcore.ResumeRequest{SessionID: sessionID, StateDir: past.StateDir, WorkingDir: past.Row().WorkingDir}
 				entry, err := spawn(ctx, req)
-				entry.StartedAt = time.Now()
 				entry.StateDir = req.StateDir
+				entry = withSyntheticIdentity(entry)
 				writeRendezvous(t, cfg.RunDir, entry)
 				return entry, err
 			}
@@ -874,20 +887,23 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 			sessionID = sid
 			spawner := cfg.Spawner.(*fakeRPCSpawner)
 			spawn := spawner.resume
+			const resumeSlot = 100
+			var resumedPIDs []int
+			var resumedEntry rendezvous.Entry
 			spawner.resume = func(ctx context.Context, req hubcore.ResumeRequest) (rendezvous.Entry, error) {
 				stopped.Store(false)
 				entry, err := spawn(ctx, req)
-				process := exec.CommandContext(ctx, "true")
-				if err := process.Run(); err != nil {
-					return rendezvous.Entry{}, err
+				if err != nil {
+					return entry, err
 				}
 				if err := os.Remove(filepath.Join(cfg.RunDir, strconv.Itoa(entry.PID)+".json")); err != nil {
 					return rendezvous.Entry{}, err
 				}
-				entry.PID = process.Process.Pid
-				entry.StartedAt = time.Now()
+				entry = withSyntheticIdentitySlot(entry, resumeSlot)
+				resumedPIDs = append(resumedPIDs, entry.PID)
+				resumedEntry = entry
 				writeRendezvous(t, cfg.RunDir, entry)
-				return entry, err
+				return entry, nil
 			}
 			cfg.Roster = hubcore.NewRoster(cfg.RunDir, forceStopProberFunc(func(rendezvous.Entry) hubcore.ProbeResult {
 				if stopped.Load() {
@@ -935,6 +951,10 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 			}()
 			<-started
 			stopped.Store(true)
+			hubtest.ReleasePeerIdentitySlot(resumeSlot)
+			if held, exists, err := schema.SessionLivelockHeld(resumedEntry.StateDir, resumedEntry.SessionID); err != nil || held || !exists {
+				t.Fatalf("first identity livelock after release: held=%v exists=%v err=%v", held, exists, err)
+			}
 			close(exit)
 			if err := <-stop; err != nil {
 				t.Fatal(err)
@@ -960,6 +980,9 @@ func TestHubForceStopRejectsWaitingMutationUntilExplicitResume(t *testing.T) {
 			}
 			if _, err := cfg.Spawner.Resume(t.Context(), req); err != nil {
 				t.Fatal(err)
+			}
+			if len(resumedPIDs) < 2 || resumedPIDs[1] == resumedPIDs[0] {
+				t.Fatalf("outside resume did not start a fresh owner: pids=%v", resumedPIDs)
 			}
 			if err := cfg.Roster.RefreshAndWait(t.Context()); err != nil {
 				t.Fatal(err)

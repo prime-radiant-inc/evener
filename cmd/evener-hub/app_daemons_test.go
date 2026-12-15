@@ -251,7 +251,7 @@ func TestListDaemonsStaleProbeOffersNoRetireAfterFailure(t *testing.T) {
 // and still runs the verified force-stop path with explicit ResumeRequired.
 func TestDaemonActionRefusesStaleRenderedIdentity(t *testing.T) {
 	runDir := t.TempDir()
-	entryA := residentEntryForTest(t, 4101)
+	entryA := withSyntheticIdentitySlot(residentEntryForTest(t, 4101), 0)
 	writeRendezvous(t, runDir, entryA)
 	prober := forceStopProberFunc(func(e rendezvous.Entry) hubcore.ProbeResult {
 		return hubcore.ProbeResult{OK: true, SessionID: e.SessionID, Status: "idle", Lifecycle: residentLifecycleForTest(), LifecycleFresh: true}
@@ -303,9 +303,9 @@ func TestDaemonActionRefusesStaleRenderedIdentity(t *testing.T) {
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemonB.ServeWebSocket))
 	t.Cleanup(daemonHTTP.Close)
 	entryB := entryA
-	entryB.PID = 4102
-	entryB.StartedAt = entryA.StartedAt.Add(time.Second)
+	entryB.StateDir = t.TempDir()
 	entryB.Endpoint = "ws" + daemonHTTP.URL[len("http"):]
+	entryB = withSyntheticIdentitySlot(entryB, 1)
 	writeRendezvous(t, runDir, entryB)
 	roster.Refresh()
 
@@ -771,7 +771,7 @@ func TestDaemonResidentEntriesCloneIsolation(t *testing.T) {
 // refusal: blockers come back verbatim.
 func TestDaemonActionRetireReturnsFreshBlockers(t *testing.T) {
 	runDir := t.TempDir()
-	entry := residentEntryForTest(t, 4201)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4201))
 	retireCalls := 0
 	var gotIdentity appwire.DaemonIdentity
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
@@ -828,6 +828,7 @@ func TestDaemonRetireInFlightHoldsNoSessionLock(t *testing.T) {
 	// A resumed session has a session id of its own, so the retire locks
 	// more than one alias.
 	entry.SessionID = hubtest.SessionID(t)
+	entry = withSyntheticIdentity(entry)
 	entered, answer := make(chan struct{}), make(chan struct{})
 	answerRetire := sync.OnceFunc(func() { close(answer) })
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
@@ -906,7 +907,7 @@ func TestDaemonRetireInFlightHoldsNoSessionLock(t *testing.T) {
 // unchanged: it still reaches the daemon and answers accepted.
 func TestDaemonRetireDoesNotHoldALaterRequestOnItsConnection(t *testing.T) {
 	runDir := t.TempDir()
-	entry := residentEntryForTest(t, 4203)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4203))
 	entered, answer := make(chan struct{}), make(chan struct{})
 	answerRetire := sync.OnceFunc(func() { close(answer) })
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
@@ -1022,7 +1023,7 @@ func TestForwardedDaemonControlAdmitsOnlyDaemonRetire(t *testing.T) {
 // connections wins the session's alias lock — so it is pinned here instead.
 func TestDaemonRetireCheckedBeforeAnOverlappingArchive(t *testing.T) {
 	runDir := t.TempDir()
-	entry := residentEntryForTest(t, 4204)
+	entry := withSyntheticIdentity(residentEntryForTest(t, 4204))
 	entered, answer := make(chan struct{}), make(chan struct{})
 	answerRetire := sync.OnceFunc(func() { close(answer) })
 	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "daemon", SourceID: "local"})
@@ -1253,12 +1254,11 @@ func TestDaemonActionRetireResolvesExactIdentityAmongSameRefResidents(t *testing
 	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
 	defer daemonHTTP.Close()
 
-	addressed := rendezvous.Entry{PID: 4411, SessionID: shared, ThreadID: shared, WorkspaceRef: "local:" + shared, StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], StartedAt: time.Now()}
+	addressed := withSyntheticIdentitySlot(rendezvous.Entry{PID: 4411, SessionID: shared, ThreadID: shared, WorkspaceRef: "local:" + shared, StateDir: t.TempDir(), Protocol: appwire.ProtocolVersion, Endpoint: "ws" + daemonHTTP.URL[len("http"):], StartedAt: time.Now()}, 0)
 	other := addressed
-	other.PID = 4412
-	other.StartedAt = addressed.StartedAt.Add(time.Second)
 	other.Endpoint = "ws://127.0.0.1:1/rpc"
 	other.StateDir = t.TempDir()
+	other = withSyntheticIdentitySlot(other, 1)
 	writeRendezvous(t, runDir, addressed)
 	writeRendezvous(t, runDir, other)
 

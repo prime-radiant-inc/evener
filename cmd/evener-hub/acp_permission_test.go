@@ -28,7 +28,7 @@ func TestHubACPPermissionReachesOwningWorker(t *testing.T) {
 	defer upstream.Close()
 	registry := appsource.NewRegistry()
 	registry.Add(appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
-		return []appsource.LocalDaemonEntry{{Entry: rendezvous.Entry{SourceID: "local", ThreadID: "instance", SessionID: "instance", WorkspaceRef: ref, Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion}}}
+		return []appsource.LocalDaemonEntry{{Entry: withSyntheticIdentity(rendezvous.Entry{SourceID: "local", ThreadID: "instance", SessionID: "instance", WorkspaceRef: ref, Endpoint: upstream.URL, Protocol: appwire.ProtocolVersion})}}
 	}, http.DefaultClient))
 	client := dialHubClientForConfig(t, hubcore.WebConfig{}, registry)
 	p := appwire.ACPPermissionResolveParams{Ref: ref, RequestID: card.RequestID, OptionID: card.Options[0].OptionID}
