@@ -94,12 +94,12 @@
         rect.top + scrollY + document.body.scrollHeight,
       );
       const resized = innerWidth === width && innerHeight !== height;
-      // A height-only resize is feedback when it follows the applied size or repeats a CSS shrink, and a mutated shrink is feedback after a posted growth.
-      const echo = resized && (!fresh ? next < extent || Math.abs(next - extent - innerHeight + height) < 1 : grew && next < extent);
+      // A height-only resize is feedback when it shrinks the extent or repeats the viewport delta; a mutation counts only after a growth the viewer applied.
+      const echo = resized && (!fresh || grew) && (next < extent || Math.abs(next - extent - innerHeight + height) < 1);
       // No in-flow content means no measurable flow; keep the initial size.
       const posted = Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - extent) >= 1;
       if (posted) parent.postMessage({ type: "snapshot-size", height: next }, "*");
-      grew = posted ? resized && next > extent : grew && innerWidth === width;
+      grew = posted ? resized && next > extent && innerHeight === extent : grew && innerWidth === width;
       width = innerWidth, height = innerHeight, extent = next, fresh = false;
     };
     const schedule = () => (pending ||= requestAnimationFrame(() => { pending = 0; measure(); }));

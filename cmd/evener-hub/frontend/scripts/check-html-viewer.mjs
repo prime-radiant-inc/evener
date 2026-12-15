@@ -389,6 +389,26 @@ for (const engine of engines) {
       await resizeSeat(700);
       await hintSettles(450);
 
+      // The author grows as the seat height changes at a size the viewer never
+      // applied, so a later genuine shrink must still report.
+      await page.goto(`${origin}/chat?viewer=/app-stale-growth?viewer=1&frame=1440`);
+      const stale = page.frameLocator("#seat iframe");
+      await settle(stale, true);
+      await hintSettles(2000);
+      await resizeSeat(1400);
+      await hintSettles(2100);
+      await resizeSeat(1500);
+      await hintSettles(1200);
+
+      // A handler that sets a block to the frame height adds the toolbar to
+      // each measurement; repeated matching deltas must not ratchet to the cap.
+      await openApp("app-ratchet");
+      const ratchet = await height();
+      assert.ok(
+        ratchet < 2 * (await page.viewportSize()).height,
+        `${engine.name} height-following handler ratcheted to the ceiling: ${ratchet}`,
+      );
+
       // A width change is reflow even when the author content height follows it.
       await openApp("app-reflow");
       const wide = await height();
