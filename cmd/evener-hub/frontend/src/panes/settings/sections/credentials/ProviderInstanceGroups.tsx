@@ -10,7 +10,6 @@ import { requireClass } from "../../../../widgets/internal/requireClass";
 import { InstanceRow } from "./InstanceRow";
 import { supportsHostDeviceSignIn } from "./oauthFlow";
 import styles from "./ProviderInstanceGroups.module.css";
-import { formatProviderLabel } from "./providerLabel";
 
 const CLASS = {
   groups: requireClass(styles.groups, "ProviderInstanceGroups.module.css", "groups"),
@@ -43,6 +42,9 @@ export type ProviderInstanceGroupsProps = {
   | {
       readOnly?: false;
       onSelect: (name: string) => void;
+      onDisabledChange?: (name: string, disabled: boolean) => void;
+      writesRefused?: boolean;
+      pendingToggles?: ReadonlySet<string>;
       onHostSignIn?: never;
       /** The hub's credential statuses by instance name, for the rows'
        * errors (#3539); this hub's own listing only. */
@@ -60,6 +62,9 @@ export function ProviderInstanceGroups(props: ProviderInstanceGroupsProps) {
   // from passing one at all (see ProviderInstanceGroupsProps).
   const onHostSignIn = props.readOnly === true ? props.onHostSignIn : undefined;
   const authStatuses = props.readOnly === true ? null : props.authStatuses;
+  const onDisabledChange = props.readOnly === true ? null : props.onDisabledChange;
+  const pendingToggles = props.readOnly === true ? undefined : props.pendingToggles;
+  const writesRefused = props.readOnly === true ? undefined : props.writesRefused;
   return (
     <div className={CLASS.groups}>
       {groups.map((group) => (
@@ -67,10 +72,7 @@ export function ProviderInstanceGroups(props: ProviderInstanceGroupsProps) {
           {/* Shared label with InstanceSheet's base selector so both surfaces
               name each provider identically and keep distinct registry ids visible. */}
           <div className={CLASS.groupHeader}>
-            {formatProviderLabel(
-              group.providerId,
-              availableProviders.find((provider) => provider.id === group.providerId)?.name,
-            )}
+            {availableProviders.find((provider) => provider.id === group.providerId)?.name ?? group.providerId}
           </div>
           <ul className={CLASS.list}>
             {group.instances.map((instance) =>
@@ -89,6 +91,9 @@ export function ProviderInstanceGroups(props: ProviderInstanceGroupsProps) {
                   instance={instance}
                   authError={authStatuses?.get(instance.name)?.error}
                   onSelect={() => onSelect(instance.name)}
+                  onDisabledChange={(disabled) => onDisabledChange?.(instance.name, disabled)}
+                  pending={pendingToggles?.has(instance.name)}
+                  writesRefused={writesRefused}
                 />
               ),
             )}

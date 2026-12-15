@@ -618,8 +618,8 @@ func TestHubRPCThreadMetadataReadRemotePeerSkipsRelay(t *testing.T) {
 	if resp.Thread.ID != id {
 		t.Fatalf("thread ID = %q, want %q", resp.Thread.ID, id)
 	}
-	if resp.Thread.Evener.Ref != controllerRef {
-		t.Fatalf("translated ref = %q, want %q", resp.Thread.Evener.Ref, controllerRef)
+	if resp.Thread.Evener.Ref != controllerRef || resp.Thread.Source != remoteSource.ID() || resp.Thread.Evener.InstanceID != id {
+		t.Fatalf("translated identity = %q/%q/%q, want %q/%q/%q", resp.Thread.Evener.Ref, resp.Thread.Source, resp.Thread.Evener.InstanceID, controllerRef, remoteSource.ID(), id)
 	}
 	checkMetadataSessionGit(t, resp.Thread)
 	if len(resp.Thread.Turns) != 0 || len(resp.Overlay) != 0 || resp.Thread.Evener.Diagnostics != nil {

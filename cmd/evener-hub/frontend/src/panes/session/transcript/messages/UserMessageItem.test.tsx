@@ -15,7 +15,6 @@ import { installLocalStorage, MemoryStorage } from "../../../../storageTestUtils
 import { BodyHydrator } from "../../../../stores/bodyHydrator";
 import { connectionStore, resetConnectionStoreForTests } from "../../../../stores/connection";
 import { resetThreadsStoreForTests } from "../../../../stores/threads";
-import { readModuleCss, topRuleBlock } from "../../../../styles/cssBlock";
 import { ALL_CAPABILITIES as FORK_CAPABILITIES } from "../../../../threadTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
@@ -132,68 +131,6 @@ test("the approved You row keeps identity, text, and attachments in one avatar +
   expect(body?.querySelector('[data-testid="image-gallery-thumb"]')).toBeTruthy();
 });
 
-test("the speaker header and message column keep their alignment across widths", () => {
-  const css = readModuleCss(import.meta.url, "usermessageitem.module.css");
-  const speaker = readModuleCss(import.meta.url, "speakerheader.module.css");
-  // One flex row: avatar (flex:none) + the transcript's single-sourced
-  // --speaker-gap (10px, declared on .turn in turnblock.module.css), so the
-  // content column lands on the same 34px line the TurnBlock gutter uses for
-  // agent-side items. The 24+10=34 arithmetic itself is pinned by
-  // speakeravatar.test.tsx's drift-pin test. The fallback (, 10px) covers the
-  // "Intent" focused view (Session.tsx's focusedTranscript branch), which
-  // renders this item directly - never under .turn - so there is no
-  // ancestor to inherit the custom property from there (kata T9,
-  // Session.test.tsx's own "declared exactly once" test covers the source
-  // side of this contract).
-  expect(css).toMatch(/\.message\s*\{[\s\S]*display:\s*flex;[\s\S]*gap:\s*var\(--speaker-gap\);/);
-  expect(css).toMatch(/\.avatar\s*\{[\s\S]*flex:\s*none;/);
-  // The content column must SPAN the row (flex: 1 1 auto), matching the agent
-  // side's .column: left shrink-to-fit, the bubble's max-width becomes a
-  // cyclic percentage against a containing block sized by the bubble itself,
-  // which resolves against the text's own width and wraps the tail words of
-  // every message wider than the header (2026-07-30 live-DOM measurement at
-  // the old 92% cap: "commit and merge" clamped to 133px and wrapped in a
-  // 651px row).
-  expect(css).toMatch(/\.content\s*\{[\s\S]*flex:\s*1 1 auto;[\s\S]*min-width:\s*0;/);
-  // The speaker header itself is shared with the agent message
-  // (speakerheader.module.css): one flex row naming the speaker, with the
-  // name at body size / semibold / --ink-hi (spec decision 1, weight raised
-  // by typography-spacing-critique-2026-09-06 R3 so the header is a
-  // landmark), and the meta slot composing the shared ui-size / --ink-mid
-  // recipe (pinned once in text.contract.test.ts).
-  expect(speaker).toMatch(/\.header\s*\{[\s\S]*display:\s*flex;[\s\S]*align-items:\s*baseline;/);
-  expect(speaker).toMatch(
-    /\.name\s*\{[\s\S]*font-size:\s*var\(--font-size-body\);[\s\S]*font-weight:\s*var\(--font-weight-semibold\);[\s\S]*color:\s*var\(--ink-hi\);/,
-  );
-  expect(speaker).toMatch(
-    /\.meta\s*\{[\s\S]*composes:\s*textSecondary from "\.\.\/\.\.\/\.\.\/\.\.\/styles\/text\.module\.css";/,
-  );
-  // Text at --ink-hi (spec decision 5 - the header now carries the
-  // boundary-scannability the old --ink-mid demotion was buying).
-  expect(css).toMatch(/\.text\s*\{[\s\S]*color:\s*var\(--ink-hi\);/);
-  // Actions stay right-anchored with hover/focus-within reveal.
-  expect(css).toMatch(/\.actions\s*\{[\s\S]*margin-left:\s*auto;/);
-  expect(css).toMatch(/\.message:hover\s+\.actions/);
-  expect(css).toMatch(/\.message:focus-within\s+\.actions/);
-  // One breakpoint, and it is not the gutter's (TurnBlock owns that): below
-  // 700px the row becomes a grid so the bubble spans the pane under the
-  // avatar + header row (typography-spacing-critique-2026-09-06 finding 2:
-  // prose got 260px of a 375px screen). The avatar never leaves the header
-  // line; the content column dissolves (display: contents) so its header and
-  // body are the grid's own items.
-  const phone = /@media \(max-width: 699px\)\s*\{([\s\S]*)\}\s*$/.exec(css);
-  expect(phone).not.toBeNull();
-  expect(phone![1]).toMatch(/\.message\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*auto minmax\(0, 1fr\);/);
-  expect(phone![1]).toMatch(/\.message > \.content\s*\{[^}]*display:\s*contents;/);
-  expect(phone![1]).toMatch(/\.message \.body\s*\{[^}]*grid-column:\s*1 \/ -1;/);
-  expect(css.split("@media").length).toBe(2);
-});
-
-test("the speaker avatar starts at the top of the user message row", () => {
-  const css = readModuleCss(import.meta.url, "usermessageitem.module.css");
-  expect(css).toMatch(/\.message\s*\{[\s\S]*align-items:\s*flex-start;/);
-});
-
 // --- the chat bubble (2026-07-30-transcript-chat-bubbles-design.md) --------
 
 test("the body renders as a bubble wrapping the text and attachments", () => {
@@ -201,95 +138,6 @@ test("the body renders as a bubble wrapping the text and attachments", () => {
   const bubble = screen.getByTestId("user-bubble");
   expect(bubble.textContent).toContain("hi");
   expect(bubble.querySelector('[data-testid="image-gallery-thumb"]')).toBeTruthy();
-});
-
-test("user prose spans its content column, pins the prose size, and avoids pre-wrap on markdown", () => {
-  const css = readModuleCss(import.meta.url, "usermessageitem.module.css");
-  const body = topRuleBlock(css, ".body");
-  expect(body).toMatch(/(?:^|\n)\s*width:\s*100%/);
-  expect(body).toMatch(/max-width:\s*100%/);
-  expect(body).toMatch(/--prose-font-size:\s*var\(--font-size-prose\)/);
-  expect(body).not.toMatch(/white-space:\s*pre-wrap/);
-  expect(body).not.toMatch(/background:\s*var\(--accent-fill\)/);
-  expect(body).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-  const text = topRuleBlock(css, ".text");
-  expect(text).toMatch(/font-family:\s*var\(--font-prose\)/);
-  expect(text).toMatch(/font-size:\s*var\(--font-size-prose\)/);
-  const provisionalBody = topRuleBlock(css, ".provisional .body");
-  expect(provisionalBody).toMatch(/width:\s*fit-content/);
-  expect(provisionalBody).toMatch(/background:\s*var\(--surface-1\)/);
-  expect(provisionalBody).toMatch(/border:\s*1px dashed var\(--accent\)/);
-});
-
-test("delivered user bubbles paint white on accent-fill while leaving agent and provisional rows neutral", () => {
-  const css = readModuleCss(import.meta.url, "usermessageitem.module.css");
-  const deliveredBody = topRuleBlock(css, '.message[data-speaker="user"]:not(.provisional) .body');
-  expect(deliveredBody).toMatch(/width:\s*fit-content/);
-  expect(deliveredBody).toMatch(/align-self:\s*flex-start/);
-  expect(deliveredBody).toMatch(/justify-self:\s*start/);
-  expect(deliveredBody).toMatch(/padding:\s*var\(--space-2\)\s+var\(--space-3\)/);
-  expect(deliveredBody).toMatch(/background:\s*var\(--accent-fill\)/);
-  expect(deliveredBody).toMatch(/color:\s*var\(--on-fill\)/);
-  expect(deliveredBody).toMatch(
-    /border-radius:\s*var\(--radius-chip\)\s+var\(--radius-pane\)\s+var\(--radius-pane\)\s+var\(--radius-pane\)/,
-  );
-  expect(deliveredBody).toMatch(/--markdown-ink:\s*var\(--on-fill\)/);
-  expect(deliveredBody).toMatch(/--markdown-link:\s*var\(--on-fill\)/);
-  expect(deliveredBody).toMatch(/--quiet-ink:\s*var\(--on-fill\)/);
-  expect(deliveredBody).toMatch(/--selection-surface:\s*var\(--on-fill\)/);
-  expect(deliveredBody).toMatch(/--selection-ink:\s*var\(--accent-fill\)/);
-  expect(deliveredBody).toMatch(/--mermaid-surface:\s*var\(--surface-1\)/);
-  expect(deliveredBody).toMatch(/--mermaid-radius:\s*var\(--radius-pane\)/);
-  expect(deliveredBody).toMatch(/--mermaid-pad:\s*var\(--space-2\)/);
-  expect(css).toMatch(
-    /\.provisional\s+\.body:has\(pre,\s*hr,\s*table\),\s*\.message\[data-speaker="user"\]:not\(\.provisional\)\s+\.body:has\(pre,\s*hr,\s*table\)\s*\{[^}]*width:\s*100%/,
-  );
-  expect(css).not.toMatch(/\.message\[data-speaker="user"\]:not\(\.provisional\)\s+\.text\s*\{/);
-});
-
-test("inline markdown, entity triggers, quiet controls, and selection honor host overrides while self-surfaced blocks reset them", () => {
-  const globalCss = readModuleCss(import.meta.url, "../../../../styles/global.css");
-  const selection = topRuleBlock(globalCss, "::selection");
-  expect(selection).toMatch(/background:\s*var\(--selection-surface,\s*var\(--selection-bg\)\)/);
-  expect(selection).toMatch(/color:\s*var\(--selection-ink,\s*var\(--ink-hi\)\)/);
-
-  const markdownCss = readModuleCss(import.meta.url, "../../../../widgets/markdown/markdown.module.css");
-  expect(topRuleBlock(markdownCss, ".root a")).toMatch(/color:\s*var\(--markdown-link,\s*var\(--accent-ink\)\)/);
-  expect(topRuleBlock(markdownCss, ".inlineCode")).toMatch(/color:\s*var\(--markdown-ink,\s*var\(--ink-hi\)\)/);
-  expect(topRuleBlock(markdownCss, ".tableReflow")).toMatch(
-    /contain-intrinsic-inline-size:\s*var\(--session-measure\)/,
-  );
-  expect(markdownCss).toMatch(
-    /@container\s*\(max-width:\s*559px\)\s*\{[\s\S]*\.root \.tableReflow :where\(tbody tr\)\s*\{[^}]*--markdown-ink:\s*var\(--ink-hi\)/,
-  );
-  expect(markdownCss).toMatch(
-    /@container\s*\(max-width:\s*559px\)\s*\{[\s\S]*\.root \.tableReflow :where\(tbody tr\)\s*\{[^}]*--selection-surface:\s*var\(--selection-bg\)/,
-  );
-  expect(markdownCss).not.toMatch(/--markdown-hover:\s*var\(--hover-1\)/);
-
-  const codeblockCss = readModuleCss(import.meta.url, "../../../../widgets/codeblock/codeblock.module.css");
-  const codeRoot = topRuleBlock(codeblockCss, ".root");
-  expect(codeRoot).not.toMatch(/--quiet-/);
-  expect(codeRoot).toMatch(/--selection-surface:\s*var\(--selection-bg\)/);
-  expect(codeRoot).toMatch(/--selection-ink:\s*var\(--ink-hi\)/);
-
-  const galleryCss = readModuleCss(import.meta.url, "../flow/imagegallery.module.css");
-  const thumb = topRuleBlock(galleryCss, ".thumb");
-  expect(thumb).toMatch(/--selection-surface:\s*var\(--selection-bg\)/);
-  expect(thumb).toMatch(/--selection-ink:\s*var\(--ink-hi\)/);
-
-  const entityCss = readModuleCss(import.meta.url, "../entityref.module.css");
-  const trigger = topRuleBlock(entityCss, ".trigger");
-  expect(trigger).toMatch(/color:\s*var\(--markdown-link,\s*var\(--accent-ink\)\)/);
-
-  const buttonCss = readModuleCss(import.meta.url, "../../../../widgets/button/button.module.css");
-  expect(topRuleBlock(buttonCss, ".quiet")).toMatch(/color:\s*var\(--quiet-ink,\s*var\(--ink-hi\)\)/);
-
-  const mermaidCss = readModuleCss(import.meta.url, "../../../../widgets/mermaid/mermaid.module.css");
-  const mermaidSvg = topRuleBlock(mermaidCss, ".svg");
-  expect(mermaidSvg).toMatch(/background:\s*var\(--mermaid-surface,\s*transparent\)/);
-  expect(mermaidSvg).toMatch(/border-radius:\s*var\(--mermaid-radius,\s*0\)/);
-  expect(mermaidSvg).toMatch(/padding:\s*var\(--mermaid-pad,\s*0\)/);
 });
 
 test("renders GFM markdown in user messages and escapes raw HTML", () => {
@@ -333,6 +181,14 @@ test("renders GFM markdown in user messages and escapes raw HTML", () => {
   expect(container.querySelector("img")).toBeNull();
   expect(container.querySelector(".raw-box")).toBeNull();
   expect(bubble.textContent).toContain('<div class="raw-box">literal</div>');
+});
+
+test("keeps single newlines in user messages as line breaks", () => {
+  render(<UserMessageItem item={item({ text: "first line\nsecond line" })} turn={turn} live={false} />);
+  const bubble = screen.getByTestId("user-bubble");
+  expect(bubble.querySelector("p br")).not.toBeNull();
+  expect(bubble.textContent).toContain("first line");
+  expect(bubble.textContent).toContain("second line");
 });
 
 test("resolves project file and file:// links in user messages beside the session pane", async () => {

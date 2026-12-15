@@ -913,10 +913,18 @@ interface HostEntryDialogProps {
   onSubmit: (entry: HostEntry, provision: boolean) => Promise<void>;
 }
 
+// The address is the form's only SSH-user surface: a hand-edited row that
+// still names its login user separately is shown as ssh's own user@host form
+// and saved back that way.
+function hostEntryAddress(row?: HostRow): string {
+  const address = row?.address ?? "";
+  const user = row?.user ?? "";
+  return user !== "" && !address.includes("@") ? `${user}@${address}` : address;
+}
+
 function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps) {
   const [name, setName] = useState("");
-  const [address, setAddress] = useState(row?.address ?? "");
-  const [user, setUser] = useState(row?.user ?? "");
+  const [address, setAddress] = useState(hostEntryAddress(row));
   const [keyPath, setKeyPath] = useState(row?.keyPath ?? "");
   const [evenerPath, setEvenerPath] = useState(row?.evenerPath ?? "");
   const [configPath, setConfigPath] = useState(row?.configPath ?? "");
@@ -928,12 +936,12 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   const [error, setError] = useState<{ field: string | null; message: string; reason?: "stale-entry" } | null>(null);
 
   // A backend refusal may name an input this mode deliberately omits (notably
-  // immutable name in Edit). Only rendered fields get an inline slot; every
+  // immutable name in Edit, and the retired separate User field). Only
+  // rendered fields get an inline slot; every
   // other blamed field falls back to the form-level alert instead of vanishing.
   const renderedFields = new Set<string>([
     ...(mode === "add" ? ["name"] : []),
     "address",
-    "user",
     "keyPath",
     "evenerPath",
     "configPath",
@@ -955,7 +963,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
         {
           ...(mode === "add" ? { name: name.trim() } : {}),
           address: address.trim(),
-          user: user.trim(),
+          user: "",
           keyPath: keyPath.trim(),
           evenerPath: evenerPath.trim(),
           configPath: configPath.trim(),
@@ -1029,14 +1037,6 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
             onChange={(e) => setAddress(e.target.value)}
             autoComplete="off"
           />
-        </FormRow>
-        <FormRow
-          label={HOST_ENTRY_FIELD_TEXT.user.label}
-          htmlFor={`${prefix}-user`}
-          help={HOST_ENTRY_FIELD_TEXT.user.help}
-          error={fieldError("user")}
-        >
-          <Input id={`${prefix}-user`} value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
         </FormRow>
         <FormRow
           label={HOST_ENTRY_FIELD_TEXT.keyPath.label}

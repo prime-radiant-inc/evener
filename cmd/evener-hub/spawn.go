@@ -121,6 +121,22 @@ type HubSpawner struct {
 	NoLaunchConfigUserLayer bool
 }
 
+// ProviderAvailabilitySupported reads the selected runtime's capability without
+// loading providers.toml, enumerating models, or contacting a provider.
+func (h *HubSpawner) ProviderAvailabilitySupported(ctx context.Context) (bool, error) {
+	stdout, err := runEvenerLaunchCheck(ctx, h.EvenerBinary, os.Environ())
+	if err != nil {
+		return false, fmt.Errorf("selected runtime launch-check: %w", err)
+	}
+	var response struct {
+		LaunchFlags []string `json:"launch_flags"`
+	}
+	if err := json.Unmarshal(stdout, &response); err != nil {
+		return false, fmt.Errorf("selected runtime launch-check response: %w", err)
+	}
+	return slices.Contains(response.LaunchFlags, appwire.ProviderAvailabilityLaunchFlag), nil
+}
+
 type EvenerLaunchModelLister interface {
 	ListLaunchModels(context.Context) ([]appwire.ModelDescriptor, error)
 }
@@ -156,6 +172,7 @@ func (h *HubSpawner) ListLaunchModelContract(ctx context.Context) (appwire.Model
 		Resolved:                launchconfig.Resolved{},
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
+		HubStateRoot:            h.Cfg.HubStateRoot,
 		HubToken:                h.HubToken,
 		ParentEnv:               parentEnv,
 		ProvidersConfigPath:     childConfig.path,
@@ -197,6 +214,7 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 		Resolved:                launchconfig.Resolved{},
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
+		HubStateRoot:            h.Cfg.HubStateRoot,
 		HubToken:                h.HubToken,
 		ParentEnv:               parentEnv,
 		ProvidersConfigPath:     childConfig.path,
@@ -334,6 +352,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		ParentEnv:               parentEnv,
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
+		HubStateRoot:            h.Cfg.HubStateRoot,
 		HubToken:                h.HubToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
@@ -366,6 +385,7 @@ func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []
 		ParentEnv:               acpprofile.OwnerEnvironment(os.Environ(), profile, children),
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
+		HubStateRoot:            h.Cfg.HubStateRoot,
 		HubToken:                h.HubToken,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
@@ -478,6 +498,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		ParentEnv:               parentEnv,
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
+		HubStateRoot:            h.Cfg.HubStateRoot,
 		HubToken:                h.HubToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,

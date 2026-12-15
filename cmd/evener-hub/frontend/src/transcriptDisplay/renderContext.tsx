@@ -13,7 +13,7 @@ import {
 } from "@evener/appwire-client";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { beginDisclosureBaseline } from "../widgets/disclosure/disclosureStore";
-import { EntityViewsProvider } from "./entityViews";
+import { EntityViewsProvider, type ObserveJobStatus } from "./entityViews";
 
 export type TranscriptSurface = "live" | "readOnly" | "preview";
 
@@ -156,6 +156,7 @@ export interface TranscriptRenderProviderProps extends Partial<Omit<TranscriptRe
   entities?: ReadonlyMap<string, EntityView>;
   entityOwnerRef?: string;
   requestMoreDelegates?: () => void;
+  observeJobStatus?: ObserveJobStatus;
 }
 
 function isFullConfig(config: TranscriptDisplayConfigV1): boolean {
@@ -186,6 +187,7 @@ export function TranscriptRenderProvider({
   entities,
   entityOwnerRef,
   requestMoreDelegates,
+  observeJobStatus,
 }: TranscriptRenderProviderProps) {
   const semanticConfig = normalizeConfig(config ?? DEFAULT_CONFIG);
   const semanticMetadata = metadataFor(semanticConfig, metadata ?? projectedMetadata ?? projection?.metadata);
@@ -295,6 +297,7 @@ export function TranscriptRenderProvider({
         ownerRef={entityOwnerRef ?? sessionRef}
         routingRef={sessionRef ?? thread?.ref}
         requestMoreDelegates={requestMoreDelegates}
+        observeJobStatus={observeJobStatus}
       >
         {children}
       </EntityViewsProvider>

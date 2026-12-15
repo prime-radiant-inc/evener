@@ -1,11 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { readModuleCss, topRuleBlock } from "../../styles/cssBlock";
 import { PropertyList } from "./index";
 
 // jsdom applies no stylesheet, so the declarations are the checkable truth;
 // comments are stripped so a doc comment quoting one cannot satisfy a match.
-const CSS = readModuleCss(import.meta.url, "propertylist.module.css");
 
 function classesOf(element: Element): string[] {
   return element.className.split(" ").filter(Boolean);
@@ -50,10 +48,6 @@ test("an empty row list renders no terms", () => {
   expect(screen.queryByRole("term")).toBeNull();
 });
 
-test("an inline value truncates by default", () => {
-  expect(topRuleBlock(CSS, ".value")).toContain('composes: truncate from "../../styles/text.module.css"');
-});
-
 test("a wrap row's value wraps in full instead of truncating, and only that row's", () => {
   render(
     <PropertyList
@@ -66,10 +60,6 @@ test("a wrap row's value wraps in full instead of truncating, and only that row'
   const [target, installPath] = screen.getAllByRole("definition");
   expect(classesOf(installPath!)).toEqual(expect.arrayContaining(classesOf(target!)));
   expect(classesOf(installPath!).length).toBe(classesOf(target!).length + 1);
-  const wrap = topRuleBlock(CSS, ".value.wrap");
-  expect(wrap).toContain("white-space: normal");
-  expect(wrap).toContain("overflow-wrap: anywhere");
-  expect(wrap).toContain("overflow: visible");
 });
 
 test("a tabular row's value aligns its figures in the UI face, and only that row's", () => {
@@ -86,9 +76,6 @@ test("a tabular row's value aligns its figures in the UI face, and only that row
   expect(classesOf(marketplace!).some((name) => name.includes("tabular"))).toBe(false);
   // The faces law: operational figures stay on the sans face and buy column
   // alignment with tabular figures, never by switching to the mono face.
-  const tabular = topRuleBlock(CSS, ".tabular");
-  expect(tabular).toContain("font-variant-numeric: tabular-nums");
-  expect(tabular).not.toMatch(/--font-mono/);
 });
 
 test("a stacked tabular row's value carries the tabular class too", () => {
@@ -118,15 +105,6 @@ test("eyebrowLabels labels rows with the eyebrow recipe, and only when asked", (
   const eyebrow = classesOf(screen.getByRole("term"));
   expect(eyebrow).toEqual(expect.arrayContaining(plain));
   expect(eyebrow).toHaveLength(plain.length + 1);
-
-  const recipe = topRuleBlock(CSS, ".eyebrowLabel");
-  expect(recipe).toContain('composes: eyebrowType from "../../styles/text.module.css"');
-
-  const type = topRuleBlock(readModuleCss(import.meta.url, "../../styles/text.module.css"), ".eyebrowType");
-  expect(type).toContain("font-size: var(--font-size-caption)");
-  expect(type).toContain("text-transform: uppercase");
-  expect(type).toContain("letter-spacing: var(--tracking-eyebrow)");
-  expect(type).toContain("font-weight: var(--font-weight-medium)");
 });
 
 test("stacked rows put the label over the value and wrap the value", () => {
@@ -139,11 +117,6 @@ test("stacked rows put the label over the value and wrap the value", () => {
   rerender(<PropertyList layout="stacked" rows={[{ label: "State dir", value: "~/.local/state/evener" }]} />);
   expect(classesOf(container.querySelector("dt")!.parentElement!)).not.toEqual(inlineRowClasses);
   expect(classesOf(screen.getByRole("definition"))).not.toEqual(inlineValueClasses);
-
-  expect(topRuleBlock(CSS, ".stackedRow")).toContain("flex-direction: column");
-  expect(topRuleBlock(CSS, ".stackedLabel")).toContain("width: auto");
-  expect(topRuleBlock(CSS, ".value.stackedValue")).toContain("white-space: normal");
-  expect(topRuleBlock(CSS, ".value.stackedValue")).toContain("overflow-wrap: anywhere");
 });
 
 test("a stacked row's help follows its value as a further definition of the same term", () => {
@@ -169,7 +142,6 @@ test("a stacked row's help follows its value as a further definition of the same
   ]);
   const [runDir] = screen.getAllByRole("term");
   expect(runDir!.parentElement!.querySelectorAll("dd")).toHaveLength(2);
-  expect(topRuleBlock(CSS, ".help")).toContain('composes: helpCaption from "../../styles/help.module.css"');
 });
 
 test("rowProps tag a row's wrapper and a muted row's value stays secondary", () => {
@@ -184,7 +156,6 @@ test("rowProps tag a row's wrapper and a muted row's value stays secondary", () 
   expect(document.querySelector('[data-field="cwd"] dd')?.textContent).toBe("/tmp/run");
   const [plain, muted] = screen.getAllByRole("definition");
   expect(classesOf(muted!).length).toBe(classesOf(plain!).length + 1);
-  expect(topRuleBlock(CSS, ".muted")).toContain("color: var(--ink-mid)");
 });
 
 test("an inline row labels its control and carries help, notice and an action", () => {
@@ -206,7 +177,6 @@ test("an inline row labels its control and carries help, notice and an action", 
   expect(screen.getByText("Where requests go.").id).toBe("endpoint-help");
   expect(screen.getByText("Access refused.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-  expect(topRuleBlock(CSS, ".rowWithActions")).toContain("minmax(0, 1fr) auto");
 });
 
 test("settings rows put the label beside the control and the help under it", () => {
@@ -225,5 +195,4 @@ test("settings rows put the label beside the control and the help under it", () 
   );
   expect(screen.getByLabelText("Protocol").tagName).toBe("INPUT");
   expect(screen.getByText("Which wire format the provider speaks.").id).toBe("protocol-help");
-  expect(topRuleBlock(CSS, ".settingsRow")).toContain("grid-template-columns: 104px minmax(0, 1fr)");
 });

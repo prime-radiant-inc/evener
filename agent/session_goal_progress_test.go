@@ -396,6 +396,7 @@ func TestGoalNoProgressBreakerIgnoresShellWaitFailures(t *testing.T) {
 func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing.T) {
 	t.Parallel()
 	var calls int
+	var stubCalls int
 	responder := func(llm.Request) llm.Response {
 		calls++
 		if calls%2 == 1 {
@@ -403,7 +404,7 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 				Model: "gpt-5.2",
 				Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
 					Kind:     llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "delegate_send", Arguments: []byte(`{"to":"dlg_stub","message":"continue"}`)},
+					ToolCall: &llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "delegate_send", Arguments: []byte(`{"to":"dlg_stub","content":"continue"}`)},
 				}}},
 				Finish: llm.FinishReason{Reason: "tool_use"},
 			}
@@ -419,12 +420,16 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 				"type": "object",
 				"properties": map[string]any{
 					"to":      map[string]any{"type": "string"},
-					"message": map[string]any{"type": "string"},
+					"content": map[string]any{"type": "string"},
 				},
-				"required": []any{"to", "message"},
+				"required": []any{"to", "content"},
 			},
 		},
-		Exec: func(context.Context, execenv.ExecutionEnvironment, map[string]any) (any, error) {
+		Exec: func(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			stubCalls++
+			if got, _ := args["content"].(string); got != "continue" {
+				return nil, fmt.Errorf("delegate_send stub got content %q, want %q", got, "continue")
+			}
 			return marshalDelegateSendResult(sendMessageResult{
 				Target:     "dlg_stub",
 				DelegateID: "dlg_stub",
@@ -457,6 +462,9 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 		if turn > goal.ProgressCheckNonMutatingTurns+2 {
 			t.Fatal("goal did not reach the stall block")
 		}
+	}
+	if stubCalls == 0 {
+		t.Fatal("delegate_send stub never executed; the test never received a structured construction failure")
 	}
 	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked {
 		t.Fatalf("goal after failed delegate restores = %+v, want blocked by the no-progress breaker", snap)

@@ -171,14 +171,13 @@ func TestAskResponderCommandDeliversAMultilineBriefAsOneArgument(t *testing.T) {
 	}
 }
 
-// TestPersonProbesDefaultToRestrictedSandbox: workspace-write reads anywhere
-// outside the denylist, and a person-backed probe's answer key is the task
-// manifest it was loaded from, which sits in the operator's checkout. The
-// person's brief is inside that file, so a probe that finds it answers without
-// ever asking (#8001). Person-backed probes therefore default to restricted —
-// reads confined to the probe's own work tree — while a mode the operator named
-// still wins.
-func TestPersonProbesDefaultToRestrictedSandbox(t *testing.T) {
+// TestProbesDefaultToRestrictedSandbox: workspace-write reads anywhere outside
+// the denylist, so a probe can reach the harness's own run directory beside
+// work/ — another repetition's asks.jsonl and result.json, or across probes —
+// as well as a person-backed probe's answer key in the task manifest (#8001,
+// #8207). Probes therefore default to restricted, confining reads to the
+// probe's own work tree, while a mode the operator named still wins.
+func TestProbesDefaultToRestrictedSandbox(t *testing.T) {
 	stubFluencyExecutable(t)
 	person := probeFile{Prompt: "p", Person: &personSpec{Brief: "b"}}
 	plain := probeFile{Prompt: "p"}
@@ -191,7 +190,8 @@ func TestPersonProbesDefaultToRestrictedSandbox(t *testing.T) {
 		{"person default", runConfig{model: "openai/m"}, person, "restricted"},
 		{"person explicit", runConfig{model: "openai/m", sandbox: "workspace-write", sandboxExplicit: true}, person, "workspace-write"},
 		{"person explicit off", runConfig{model: "openai/m", sandbox: "off", sandboxExplicit: true}, person, "off"},
-		{"plain run default", runConfig{model: "openai/m", sandbox: "workspace-write"}, plain, "workspace-write"},
+		{"plain run default", runConfig{model: "openai/m", sandbox: "workspace-write"}, plain, "restricted"},
+		{"plain explicit", runConfig{model: "openai/m", sandbox: "workspace-write", sandboxExplicit: true}, plain, "workspace-write"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := probeSandbox(tc.cfg, tc.probe); got != tc.want {

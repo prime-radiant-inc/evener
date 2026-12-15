@@ -2,6 +2,7 @@ import type { AnyNotification, MethodTypes, ThreadReadResponse } from "@evener/a
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { wireThread } from "@evener/appwire-client/testing/notifications";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -66,6 +67,10 @@ function client() {
   return value;
 }
 
+async function flushUntil(done: () => boolean, maxTurns = 50): Promise<void> {
+  for (let i = 0; i < maxTurns && !done(); i += 1) await nextMacrotask();
+}
+
 async function afterCut(frame: AnyNotification) {
   const value = client();
   const reached = deferred<MethodTypes["thread/read"]["params"]>();
@@ -121,12 +126,21 @@ test("ordinary current-wire after-cut recorded update survives the first publish
 
 test("control, the identical current-wire goal delivered after publication is accepted", async () => {
   const value = client();
-  value.on("thread/read", emptyCurrentRead);
+  let visibleGoal: typeof pushedGoal | null = null;
+  value.on("thread/read", (params) => {
+    const response = emptyCurrentRead(params);
+    return visibleGoal === null
+      ? response
+      : { ...response, thread: { ...response.thread, evener: { ...response.thread.evener, goal: visibleGoal } } };
+  });
   await threadsStore.getState().ensureThread(ref);
   expect(threadsStore.getState().threads.get(ref)?.goal).toBeNull();
+  visibleGoal = pushedGoal;
   value.emitNotification(goalFrame);
   expect(threadsStore.getState().threads.get(ref)?.goal).toEqual(pushedGoal);
-  expect(value.calls.filter((call) => call.method === "thread/read")).toHaveLength(1);
+  await flushUntil(() => value.calls.filter((call) => call.method === "thread/read").length === 2);
+  expect(value.calls.filter((call) => call.method === "thread/read")).toHaveLength(2);
+  expect(threadsStore.getState().threads.get(ref)?.goal).toEqual(pushedGoal);
 });
 
 test("a later repository publication keeps the recorded post-cut tail", async () => {

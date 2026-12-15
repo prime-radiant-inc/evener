@@ -113,16 +113,10 @@ func archiveSet(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.R
 		cfg.ScratchReconcile()
 	}
 
-	// An archive decision can move a session in or out of tier eligibility;
-	// nudge the attention watcher so the badge/notification state does not lag
-	// behind the sidebar until the next tick, and push the sidebar to refetch.
-	// Project scoping is derived from the navigation source's fingerprint delta
-	// (the rebuilt tree reflects the decision); navigationChangeHint.Projects is
-	// not consumed by commitTargetsLocked, so the handler does not fabricate a
-	// per-project hint that no read path honors. The archive store's change
-	// hook has already armed the rebuild, so a refresh deadline defers only the
-	// receipt while a permanent failure still surfaces.
-	hint := navigationChangeHint{AllLoadedProjects: params.Kind == appwire.ArchiveTargetSession}
+	// The store hook already armed the rebuild. The receipt may join that
+	// build or publish first, so both use the same session placement rule.
+	hint := navigationChangeHint{SessionArchive: params.Kind == appwire.ArchiveTargetSession}
+	hint.AllLoadedProjects = hint.SessionArchive && !navigation.hasSessionProject(decisionID)
 	navigationMutation, err := commitNavigationChange(ctx, cfg, navigation, true, hint)
 	if err != nil {
 		return appwire.ArchiveResponse{}, err

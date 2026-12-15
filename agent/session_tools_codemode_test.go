@@ -2325,7 +2325,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 					Content: []llm.ContentPart{{
 						Kind: llm.ContentToolCall,
 						ToolCall: &llm.ToolCallData{
-							ID: "comm_1", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"message":"done"}`),
+							ID: "comm_1", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"content":"done"}`),
 						},
 					}},
 				},
@@ -2709,7 +2709,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 								ID:        fmt.Sprintf("dlg_comm_%d", n),
 								Name:      "communicate",
 								Type:      "function",
-								Arguments: json.RawMessage(`{"message":"delegate done"}`),
+								Arguments: json.RawMessage(`{"content":"delegate done"}`),
 							},
 						}},
 					},

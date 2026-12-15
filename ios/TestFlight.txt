@@ -1,6 +1,16 @@
 Pull a conversation to the left and hold to see times for your messages, replies, and actions. Let go to hide the times.
 
-Adjacent actions now fold into one group. Thoughts and intent lines follow the same text size. Current activity appears once at the top, including when the session is waiting on other agents.
+Adjacent actions now fold into one group, and failed tool calls stay inside their group so you can open it to see the failure. Thoughts and intent lines follow the same text size. Current activity appears once at the top, including when the session is waiting on other agents.
+
+Your messages now appear as trailing chat bubbles, with attachments aligned to the right.
+
+The composer now shows the session's context fullness ring, model, and reasoning effort on the trailing edge of its bottom row, with the draft taking the full width above them. Tap the model to switch catalog models or the effort to choose a reasoning level, and watch the context gauge as a conversation fills. The + menu offers attachments and Paste; typing / or @ still opens command and file completions. A queued message's action stays reachable while a multiline draft grows the composer.
+
+Long pending questions keep their answer field and Send inside the scrolling question card, so both stay reachable. Your composer draft returns when the question is answered.
+
+Archived folders stay separate on the Board, and deleted projects clear from Projects. Test runs no longer appears as its own section or in the project picker; older hubs' test-run sessions appear under Projects or Archived.
+
+The stalled retry warning wraps to keep its duration visible on narrow screens.
 
 On iPhone Duo, Send lines up with the next-session arrow beside it, even with a multiline draft.
 

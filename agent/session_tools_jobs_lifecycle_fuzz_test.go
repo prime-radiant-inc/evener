@@ -53,7 +53,7 @@ func FuzzJobtoolsLifecycleProgram(f *testing.F) {
 
 		shell := jtlpSeedTerminalShell(t, root, r)
 
-		statusCall := jtlpExecute(t, root, "job_status", map[string]any{"target": shell.JobID})
+		statusCall := jtlpExecute(t, root, "job_status", map[string]any{"job_id": shell.JobID})
 		if statusCall.IsError {
 			t.Fatalf("job_status(%q) failed: %s", shell.JobID, statusCall.Output)
 		}

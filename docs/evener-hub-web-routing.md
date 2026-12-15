@@ -152,9 +152,16 @@ never launch or stop a daemon.
 
 ### Stalled reads
 
-If a connection waits 30 seconds for a slow-read slot, the [dispatcher](../internal/appserver/dispatch.go)
-reports the occupied slots once for that wait. It counts reads by method and
-current phase, plus queued outbound frames (`outbound`). `oldest_ms` measures
+The [dispatcher](../internal/appserver/dispatch.go) takes a snapshot on each
+connection's first slot wait, first high-water refusal and first full-queue
+refusal. `refused` names the incoming method. `worker` names the serial request
+or shows `idle`. `worker_phase` distinguishes handling (`handler`), waiting for
+a read slot (`slot`) and queuing a response (`reply`). `worker_ms` measures the
+whole request so far. A refusal can occur with `reads=0`.
+
+Each slot wait that reaches 30 seconds gets one more snapshot with its wait
+time (`stall_ms`). Snapshots count active reads by method and current phase,
+plus queued outbound frames (`outbound`). `oldest_ms` measures
 the oldest slot from admission. Each `<phase>_max_ms` measures the longest
 uninterrupted stay in that phase among reads still there. The counts exclude
 the request waiting for a slot. The snapshot omits completed phases.

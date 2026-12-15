@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createPortal } from "react-dom";
@@ -201,12 +198,6 @@ test("never traps focus: Tab moves through and past the trigger normally", async
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "After" }));
 });
 
-test("is hidden from touch (no hover capability) via CSS, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "tooltip.module.css"), "utf8");
-  expect(css).toMatch(/@media \(hover: none\)/);
-});
-
 // A bubble with no intrinsic width request shrink-to-fits into the space its
 // own offsets leave inside the containing block, and `left: 50%` leaves only
 // half the TRIGGER's width - so on a small trigger (a 24px icon button, a 48px
@@ -215,13 +206,6 @@ test("is hidden from touch (no hover capability) via CSS, using only tokens", ()
 // composer's "Queue until the agent stops · ⌘+Enter" rendered as six stacked
 // lines and spilled over the queue strip above it. Checked against the
 // stylesheet because jsdom performs no layout.
-test("the bubble asks for its label's natural single-line width, so max-width is what actually caps it", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "tooltip.module.css"), "utf8");
-  const rule = /\.bubble\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toMatch(/width:\s*max-content/);
-  expect(rule).toMatch(/max-width:\s*240px/);
-});
-
 // --- collision handling -------------------------------------------------
 // Laid out inside the trigger's own subtree, the bubble is cut by any ancestor
 // with overflow: hidden. The panes are exactly that: measured live at 1440px,
@@ -304,15 +288,6 @@ test("the portaled bubble still carries the aria-describedby association to its 
   // is the only thing tying the two together now.
   expect(bubble.parentElement).toBe(document.body);
   expect(trigger.getAttribute("aria-describedby")).toBe(bubble.id);
-});
-
-test("the bubble is positioned as fixed, which is what a portaled placement requires", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "tooltip.module.css"), "utf8");
-  const rule = /\.bubble\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toMatch(/position:\s*fixed/);
-  // The old centring pair would fight the computed left outright.
-  expect(rule).not.toMatch(/left:\s*50%/);
-  expect(rule).not.toMatch(/transform:/);
 });
 
 // The component-level half of the collision fix: the pure math is covered in

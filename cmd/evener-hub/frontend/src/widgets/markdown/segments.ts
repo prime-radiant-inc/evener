@@ -14,7 +14,7 @@
 // not suffix-match the source (verified).
 import { fenceTokenTerminated, isMermaidCodeToken, MERMAID_FENCE, mermaidText } from "@evener/appwire-client";
 import type { Token } from "marked";
-import { markdownLexer } from "./lexer";
+import { markdownBreaksLexer, markdownLexer } from "./lexer";
 import { closeOpenMarkdown } from "./streaming";
 
 // A markdown segment is a token slice. `closedWindow`, when set, is the part of
@@ -361,8 +361,12 @@ export function splitLiveWindow(source: string, gateCache: { current: HeadGateVe
   return { head: split.head, tail: split.tail, closedTail: closeOpenMarkdown(split.tail) };
 }
 
-export function splitMarkdownSegments(closedSource: string, realSource: string | null): MarkdownSegment[] {
-  const tokens = markdownLexer.lexer(closedSource);
+export function splitMarkdownSegments(
+  closedSource: string,
+  realSource: string | null,
+  breaks = false,
+): MarkdownSegment[] {
+  const tokens = (breaks ? markdownBreaksLexer : markdownLexer).lexer(closedSource);
   const segments: MarkdownSegment[] = [];
   let markdownRun: Token[] = [];
   const flush = () => {

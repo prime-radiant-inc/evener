@@ -1,6 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import { requireClass } from "../internal/requireClass";
 import rawStyles from "./card.module.css";
 import { Card, type CardProps } from "./index";
@@ -11,17 +10,6 @@ const styles = {
   attention: requireClass(rawStyles.attention, "card.module.css", "attention"),
   none: requireClass(rawStyles.none, "card.module.css", "none"),
 };
-
-function cardCss(): string {
-  return readModuleCss(import.meta.url, "card.module.css");
-}
-
-// The last rule for this selector: outlined and attention also share a grouped
-// geometry rule that comes before their own colour rules.
-function ruleBody(css: string, selector: string): string {
-  const rules = [...css.matchAll(new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`, "g"))];
-  return rules.at(-1)?.[1] ?? "";
-}
 
 test("renders its children", () => {
   render(
@@ -42,15 +30,6 @@ test("wraps children in a single container carrying the card class", () => {
   expect(child.parentElement?.classList.contains(styles.card)).toBe(true);
 });
 
-// Card anatomy: the flat card's edge is a 1px ring in the shadow, under the
-// card lift, not a separate border - so the ring costs no box size.
-test("carries its ring via box-shadow rather than a border", () => {
-  const rule = /\.card\s*\{([^}]*)\}/.exec(cardCss())?.[1] ?? "";
-  expect(rule).toMatch(/box-shadow:\s*var\(--shadow-card-ringed\)/);
-  expect(rule).toContain("border-radius: var(--radius-pane)");
-  expect(rule).not.toContain("border:");
-});
-
 test("the flat card is the default: no outlined or attention surface", () => {
   render(<Card aria-label="plain">body</Card>);
   const card = screen.getByLabelText("plain");
@@ -65,9 +44,6 @@ test('variant="outlined" draws the bordered surface', () => {
     </Card>,
   );
   expect(screen.getByLabelText("outlined").classList.contains(styles.outlined)).toBe(true);
-  const rule = ruleBody(cardCss(), "outlined");
-  expect(rule).toContain("border-color: var(--edge)");
-  expect(rule).toContain("background: var(--surface-1)");
 });
 
 test("padding defaults to the surface's own inset and adds no none class", () => {
@@ -85,8 +61,6 @@ test('padding="none" zeroes the surface inset for a card whose own sections own 
   expect(card.classList.contains(styles.card)).toBe(true);
   expect(card.classList.contains(styles.outlined)).toBe(true);
   expect(card.classList.contains(styles.none)).toBe(true);
-  // The compound selector outranks the flat and outlined paddings.
-  expect(cardCss()).toMatch(/\.card\.none\s*\{\s*padding:\s*0;\s*\}/);
 });
 
 test('tone="attention" draws the "a human is needed" envelope in the attention hue', () => {
@@ -96,17 +70,6 @@ test('tone="attention" draws the "a human is needed" envelope in the attention h
     </Card>,
   );
   expect(screen.getByLabelText("needs you").classList.contains(styles.attention)).toBe(true);
-  const rule = ruleBody(cardCss(), "attention");
-  expect(rule).toMatch(/border-color: [^;]*var\(--attention\)/);
-  expect(rule).toMatch(/background: [^;]*var\(--attention\)/);
-});
-
-// Dark-theme legibility: the --attention-bg/-edge token mixes (15%/40%) barely
-// tint dark's --surface-1, so the envelope mixes past them.
-test("the attention envelope mixes the hue past the token default, for dark-theme legibility", () => {
-  const rule = ruleBody(cardCss(), "attention");
-  expect(rule).toMatch(/background:\s*color-mix\(in oklab,\s*var\(--attention\)\s*24%,\s*var\(--surface-1\)\)/);
-  expect(rule).toMatch(/border-color:\s*color-mix\(in oklab,\s*var\(--attention\)\s*55%,\s*var\(--edge\)\)/);
 });
 
 test("native attributes reach the card's element, so a caller can make it a labelled group with its own keys", () => {

@@ -116,6 +116,9 @@ func (s *WebServer) serveRemoteSessionImage(w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", resp.MediaType)
 	if params.SHA != "" {
+		// Sha-addressed transcript content carries the same attachment and
+		// nosniff headers as the local route.
+		setTranscriptImageHeaders(w)
 		// Sha-addressed content: safe to cache aggressively, exactly as the
 		// local route answers.
 		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")

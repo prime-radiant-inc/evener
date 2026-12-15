@@ -293,7 +293,7 @@ func TestDelegateResourceRuntime_RegisteredIdleRestoreFailureReturnsStableResult
 	call := root.reg.ExecuteCall(context.Background(), root.env, llm.ToolCallData{
 		ID:        "registered-cold-restore-failure",
 		Name:      "delegate_send",
-		Arguments: json.RawMessage(fmt.Sprintf(`{"to":%q,"message":"resume through registered tool"}`, fixture.delegateID)),
+		Arguments: json.RawMessage(fmt.Sprintf(`{"to":%q,"content":"resume through registered tool"}`, fixture.delegateID)),
 	})
 	if !call.IsError {
 		t.Fatalf("registered post-commit restore failure was not marked as an error: %s", call.Output)
@@ -361,7 +361,7 @@ func TestDelegateResourceRuntime_RegisteredIdleSendClampsInlineWaitOnSuccessAndF
 				}
 				arguments, err := json.Marshal(map[string]any{
 					"to":          fixture.delegateID,
-					"message":     "exercise registered wait clamp",
+					"content":     "exercise registered wait clamp",
 					"max_wait_ms": tc.requested,
 				})
 				if err != nil {
@@ -1226,7 +1226,7 @@ func TestDelegateResourceRuntime_PositiveStopWaitKeepsReconciliationDriverAlive(
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		value, err := jobStopTool(waitCtx, harness.root, map[string]any{
-			"target":      harness.fixture.delegateID,
+			"job_id":      harness.fixture.delegateID,
 			"max_wait_ms": 60_000,
 		}, jobToolResultDefaultMaxChar)
 		result <- stableJobStopInvocation{value: value, err: err}
@@ -1283,7 +1283,7 @@ func TestDelegateResourceRuntime_StableStopActiveCompletionReportsCancelledByReq
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		value, err := jobStopTool(waitCtx, harness.root, map[string]any{
-			"target":      harness.fixture.delegateID,
+			"job_id":      harness.fixture.delegateID,
 			"max_wait_ms": 60_000,
 		}, jobToolResultDefaultMaxChar)
 		result <- stableJobStopInvocation{value: value, err: err}
@@ -1336,7 +1336,7 @@ func TestDelegateResourceRuntime_StableStopReportsActorAndResumability(t *testin
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		value, err := jobStopTool(waitCtx, harness.root, map[string]any{
-			"target":      harness.fixture.delegateID,
+			"job_id":      harness.fixture.delegateID,
 			"max_wait_ms": 60_000,
 		}, jobToolResultDefaultMaxChar)
 		result <- stableJobStopInvocation{value: value, err: err}
@@ -1377,7 +1377,7 @@ func TestDelegateResourceRuntime_StableStopIdleCompletionReportsAlreadyIdle(t *t
 	fixture := newColdDelegateFixture(t, "")
 	root := restoreSupervisionRoot(t, fixture, nil)
 	value, err := jobStopTool(context.Background(), root, map[string]any{
-		"target":      fixture.delegateID,
+		"job_id":      fixture.delegateID,
 		"max_wait_ms": 60_000,
 	}, jobToolResultDefaultMaxChar)
 	invocation := stableJobStopInvocation{value: value, err: err}
@@ -1392,7 +1392,7 @@ func TestDelegateResourceRuntime_StableStopTimeoutReportsStopRequested(t *testin
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		value, err := jobStopTool(waitCtx, harness.root, map[string]any{
-			"target":      harness.fixture.delegateID,
+			"job_id":      harness.fixture.delegateID,
 			"max_wait_ms": minJobBlockTimeoutMS,
 		}, jobToolResultDefaultMaxChar)
 		result <- stableJobStopInvocation{value: value, err: err}
@@ -1441,7 +1441,7 @@ func TestDelegateResourceRuntime_StableStopRetryPreservesAdmissionClassification
 	})
 
 	first, err := jobStopTool(context.Background(), harness.root, map[string]any{
-		"target": harness.fixture.delegateID,
+		"job_id": harness.fixture.delegateID,
 	}, jobToolResultDefaultMaxChar)
 	assertStableStopPending(t, stableJobStopInvocation{value: first, err: err}, harness.fixture.delegateID)
 	stop := currentDelegateStop(t, controller)
@@ -1452,7 +1452,7 @@ func TestDelegateResourceRuntime_StableStopRetryPreservesAdmissionClassification
 	}
 
 	second, err := jobStopTool(context.Background(), harness.root, map[string]any{
-		"target": harness.fixture.delegateID,
+		"job_id": harness.fixture.delegateID,
 	}, jobToolResultDefaultMaxChar)
 	assertStableStopPending(t, stableJobStopInvocation{value: second, err: err}, harness.fixture.delegateID)
 	if err := controller.AbortShellWork(work); err != nil {
@@ -1484,7 +1484,7 @@ func TestDelegateResourceRuntime_TransientDriverFailureCanBeRetried(t *testing.T
 	t.Cleanup(restoreTranscript)
 
 	first, err := jobStopTool(context.Background(), harness.root, map[string]any{
-		"target": harness.fixture.delegateID,
+		"job_id": harness.fixture.delegateID,
 	}, jobToolResultDefaultMaxChar)
 	if err != nil {
 		restoreTranscript()
@@ -1508,7 +1508,7 @@ func TestDelegateResourceRuntime_TransientDriverFailureCanBeRetried(t *testing.T
 	restoreTranscript()
 
 	second, err := jobStopTool(context.Background(), harness.root, map[string]any{
-		"target": harness.fixture.delegateID,
+		"job_id": harness.fixture.delegateID,
 	}, jobToolResultDefaultMaxChar)
 	if err != nil {
 		harness.release()
@@ -1561,7 +1561,7 @@ func TestDelegateResourceRuntime_RootStoreCloseJoinsReconciliationDriver(t *test
 func TestDelegateResourceRuntime_ZeroWaitReturnsAfterRequestFsync(t *testing.T) {
 	harness := newStableStopRuntimeHarness(t)
 	value, err := jobStopTool(context.Background(), harness.root, map[string]any{
-		"target":      harness.fixture.delegateID,
+		"job_id":      harness.fixture.delegateID,
 		"max_wait_ms": 0,
 	}, jobToolResultDefaultMaxChar)
 	if err != nil {
@@ -1872,7 +1872,7 @@ func TestDelegateResourceRuntime_StructuredResultExplicitNullIsPresent(t *testin
 	}
 	_ = registerCommunicateTool(reg, deps)
 	if _, err := reg.Get("communicate").Exec(context.Background(), nil, map[string]any{
-		"message": "explicit null", "next": "send_and_end_turn", "output": nil,
+		"content": "explicit null", "next": "send_and_end_turn", "output": nil,
 	}); err != nil {
 		t.Fatalf("communicate explicit null: %v", err)
 	}

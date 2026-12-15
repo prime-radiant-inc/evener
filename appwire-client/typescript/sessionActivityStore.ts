@@ -204,6 +204,8 @@ export class SessionActivityStore {
   private lease: ThreadSubscriptionLease | null = null;
   private disposed = false;
   private generation = 0;
+  private readonly jobPages = new WeakMap<JobActivityJob, string>();
+  private samplingJobs = false;
   private runtimeThreadId: string | null = null;
   private statusRevision = 0;
   private statusUpdate: {
@@ -404,6 +406,53 @@ export class SessionActivityStore {
         .map((name) => this.request(name, "root", true)),
     ).then(() => {});
   };
+
+  /** A cursor freezes membership, not output times. Sample only the pages
+   * holding requested live jobs, leaving the list and its next cursor intact.
+   * Ordinary reads take priority: even starting one replaces the jobs state. */
+  async sampleJobs(ids: ReadonlySet<string>): Promise<void> {
+    const { jobs } = this.state;
+    const read = this.reads.jobs;
+    if (this.scope !== "session" || this.disposed || this.client.state !== "ready" || !read.observers) return;
+    if (this.samplingJobs || read.inFlight || read.timer !== null || !jobs.context || jobs.error || jobs.issues.length)
+      return;
+    const wanted = jobs.rows.filter((job) => !job.terminal && ids.has(job.jobId));
+    if (!wanted.length) return;
+    const generation = this.generation;
+    const stale = () => this.disposed || this.generation !== generation || this.state.jobs !== jobs;
+    const updates = new Map<string, JobActivityJob>();
+    this.samplingJobs = true;
+    try {
+      for (const cursor of new Set(wanted.map((job) => this.jobPages.get(job)))) {
+        const page = (await this.fetch("jobs", cursor)) as ActivityPage;
+        if (stale()) return;
+        if (
+          page.scope !== this.scope ||
+          page.context.sessionId !== jobs.context.sessionId ||
+          page.context.epoch !== jobs.context.epoch ||
+          page.page.issues.length
+        ) {
+          return this.request("jobs", "root");
+        }
+        for (const job of page.rows as readonly JobActivityJob[]) {
+          if (ids.has(job.jobId)) updates.set(job.jobId, job);
+        }
+      }
+    } catch (error) {
+      // Transient failures can wait for the next tick. Leave recovery and
+      // permanent failures to the ordinary collection read.
+      const expired = error instanceof WireError && error.evenerErrorInfo === "sessionActivityCursorStale";
+      if (!stale() && (expired || permanentError(error))) return this.request("jobs", "root");
+      return;
+    } finally {
+      this.samplingJobs = false;
+    }
+    // A new job can push a requested row off its page. Only a fresh walk
+    // can establish where it went or whether it is gone.
+    if (wanted.some((job) => updates.get(job.jobId)?.ownerRef !== job.ownerRef)) return this.request("jobs", "root");
+    const rows = jobs.rows.map((job) => (job.terminal ? job : (updates.get(job.jobId) ?? job)));
+    this.publish({ jobs: { ...jobs, rows } });
+  }
 
   /** Joins the resource's registered read span — the read in flight now and
    * any follow-up read its completion queues — without adding demand. A paced
@@ -854,7 +903,8 @@ export class SessionActivityStore {
    * belongs to no current session. */
   private refreshWarmedCount(resource: SessionActivityResource, generation: number): void {
     if (resource === "summary" || this.disposed || generation !== this.generation) return;
-    if (this.state.summary && !this.state.summary[resource].known) this.schedule("summary", 100);
+    if (this.reads.summary.timer === null && this.state.summary && !this.state.summary[resource].known)
+      this.schedule("summary", 100);
   }
   private runtimeFor(context: SessionActivityContext, statusRevision: number): SessionActivityRuntime | null {
     const metadata = this.lease?.metadata();
@@ -1639,6 +1689,9 @@ export class SessionActivityStore {
       }
       case "jobs": {
         const response = await this.client.request("evener/thread/jobs/list", params);
+        if (cursor) {
+          for (const job of response.jobs) if (!job.terminal) this.jobPages.set(job, cursor);
+        }
         return { ...response, rows: response.jobs };
       }
       case "watches": {

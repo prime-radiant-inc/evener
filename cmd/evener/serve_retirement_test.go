@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -851,7 +850,7 @@ func TestServeManualRetirementResponseSurvivesServeCancel(t *testing.T) {
 
 	ctx, cancelCtx := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelCtx()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("dial rendezvous endpoint: %v", err)
 	}
@@ -1450,7 +1449,7 @@ func TestServeManualRetirementResponsePrecedesExitCancellation(t *testing.T) {
 
 	ctx, cancelCtx := context.WithTimeout(context.Background(), serveRetireResponseDeadline)
 	defer cancelCtx()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("dial rendezvous endpoint: %v", err)
 	}

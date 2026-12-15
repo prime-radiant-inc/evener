@@ -299,7 +299,7 @@ func stpCommunicateArgs(message string, endTurn bool) map[string]any {
 		next = tool.CommunicateNextSendAndContinue
 	}
 	return map[string]any{
-		"message": message,
+		"content": message,
 		"next":    next,
 		"output": map[string]any{
 			"message":   "structured " + message,

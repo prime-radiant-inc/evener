@@ -168,7 +168,7 @@ func (s wireProbeEnvelopeSource) SessionMeta() schema.SessionMeta { return s.met
 // not inferred only from delegate descendants; the legacy delegate job row
 // proves descendants remain the sole agent projection and are not duplicated.
 func TestStatusProberReadsAppWireStatusIncludingNonAgentJobs(t *testing.T) {
-	srv := server.NewServer(server.ServerConfig{})
+	srv := server.NewServer(server.ServerConfig{HubToken: probeDaemonTestToken})
 	setAppIdentity(t, srv, "local", "th_wire_1")
 	srv.SetState("active")
 	srv.SetThreadEnvelopeSource(wireProbeEnvelopeSource{
@@ -225,6 +225,7 @@ func TestStatusProberReadsAppWireStatusIncludingNonAgentJobs(t *testing.T) {
 		Address:  strings.TrimPrefix(httpSrv.URL, "http://"),
 		Protocol: appwire.ProtocolVersion,
 		Endpoint: "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/rpc",
+		HubToken: probeDaemonTestToken,
 	})
 
 	if !got.OK {

@@ -445,7 +445,7 @@ func TestHubWatchRefusesInapplicableOrdinaryArgumentsSeparately(t *testing.T) {
 		{"source", "source", map[string]any{"source": "self"}},
 		{"watch_id", "watch_id", map[string]any{"watch_id": "watch_abc"}},
 		{"target", "target", map[string]any{"target": "job_1"}},
-		{"send", "send", map[string]any{"send": map[string]any{"to": "main", "message": "hi"}}},
+		{"send", "send", map[string]any{"send": map[string]any{"to": "main", "content": "hi"}}},
 		{"receiver_session_id", "receiver_session_id", map[string]any{"receiver_session_id": "local:other"}},
 		{"receiver_delegate_id", "receiver_delegate_id", map[string]any{"receiver_delegate_id": "dlg_abc"}},
 		{"unknown argument", "deadline", map[string]any{"deadline": float64(600)}},

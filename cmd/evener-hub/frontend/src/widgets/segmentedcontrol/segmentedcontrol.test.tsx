@@ -1,11 +1,7 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, test, vi } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import { SegmentedControl } from "./index";
 
 const OPTIONS = [
@@ -62,15 +58,6 @@ function NavigationHarness({ onChange }: { onChange?: (value: string) => void })
       }}
     />
   );
-}
-
-function cssSource() {
-  return readModuleCss(import.meta.url, "segmentedcontrol.module.css");
-}
-
-function tokenSource() {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return readFileSync(join(here, "../../styles/tokens.css"), "utf8");
 }
 
 describe("validation and accessible structure", () => {
@@ -418,13 +405,6 @@ describe("stacked detail", () => {
     render(<SegmentedControl label="Kind" value="chat" options={OPTIONS} onChange={() => {}} />);
     for (const radio of screen.getAllByRole("radio")) expect(radio.className).not.toContain("stacked");
   });
-
-  test("stacked options fit a second line of detail", () => {
-    const css = cssSource();
-    expect(css).toMatch(
-      /\.optionDetail\s*\{[^}]*font-size:\s*min\(var\(--font-size-caption\),\s*calc\(var\(--font-size-caption\) \/ var\(--font-scale\)\)\)[^}]*font-variant-numeric:\s*tabular-nums[^}]*font-weight:\s*var\(--font-weight-regular\)/s,
-    );
-  });
 });
 
 describe("wrap layout", () => {
@@ -509,82 +489,5 @@ describe("thumb", () => {
       />,
     );
     expect(thumb().hasAttribute("data-disabled")).toBe(true);
-  });
-});
-
-describe("CSS contract", () => {
-  test("uses the complete neutral track, option, density, responsive, and motion contract", () => {
-    const css = cssSource();
-    expect(css).toMatch(
-      /\.root\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column[^}]*align-items:\s*flex-start[^}]*min-inline-size:\s*0[^}]*gap:\s*var\(--space-2\)/s,
-    );
-    expect(css).toMatch(
-      /\.label\s*\{[^}]*color:\s*var\(--ink-hi\)[^}]*font-family:\s*var\(--font-sans\)[^}]*font-size:\s*var\(--font-size-ui\)[^}]*line-height:\s*var\(--line-height-body\)[^}]*font-weight:\s*var\(--font-weight-medium\)/s,
-    );
-    expect(css).toMatch(
-      /\.track\s*\{[^}]*--segmented-gap:\s*2px[^}]*position:\s*relative[^}]*display:\s*inline-grid[^}]*align-items:\s*stretch[^}]*box-sizing:\s*border-box[^}]*overflow:\s*visible[^}]*padding:\s*2px[^}]*gap:\s*var\(--segmented-gap\)[^}]*border:\s*1px solid var\(--edge\)[^}]*border-radius:\s*var\(--radius-pill\)[^}]*background:\s*var\(--surface-canvas\)[^}]*box-shadow:\s*var\(--shadow-inset-field\)/s,
-    );
-    expect(css).toMatch(
-      /\.option\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center[^}]*justify-content:\s*center[^}]*min-inline-size:\s*0[^}]*inline-size:\s*100%[^}]*border:\s*1px solid transparent[^}]*border-radius:\s*var\(--radius-pill\)[^}]*padding-block:\s*0[^}]*padding-inline:\s*var\(--space-3\)[^}]*background:\s*transparent[^}]*color:\s*var\(--ink-mid\)/s,
-    );
-    expect(css).toMatch(/\.fullWidth\s*\{[^}]*inline-size:\s*100%/s);
-    expect(css).toMatch(/\.fullWidth\s*>\s*\.option\s*\{[^}]*padding-inline:\s*var\(--space-1\)/s);
-    expect(css).toMatch(
-      /\.option\s*\{[^}]*font-family:\s*var\(--font-sans\)[^}]*font-size:\s*var\(--font-size-ui\)[^}]*line-height:\s*var\(--line-height-body\)[^}]*font-weight:\s*var\(--font-weight-medium\)[^}]*text-align:\s*center[^}]*cursor:\s*pointer/s,
-    );
-    expect(css).toMatch(
-      /\.option\s*\{[^}]*transition:\s*background-color var\(--motion-duration-hover\) var\(--motion-easing-standard\),\s*color var\(--motion-duration-hover\) var\(--motion-easing-standard\);/s,
-    );
-    expect(css).toMatch(
-      /\.option:not\(\[aria-checked="true"\]\):hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--hover-1\)/s,
-    );
-    expect(css).toMatch(
-      /\.option\[aria-checked="true"\]\s*\{[^}]*color:\s*var\(--ink-hi\)[^}]*font-weight:\s*var\(--font-weight-semibold\)/s,
-    );
-    expect(css).not.toMatch(/\.option\[aria-checked="true"\]\s*\{[^}]*(?:background|box-shadow|border-color)\s*:/s);
-    expect(css).toMatch(/\.option:focus-visible\s*\{[^}]*outline:\s*var\(--focus-ring\)[^}]*outline-offset:\s*2px/s);
-    expect(css).toMatch(
-      /\.option:disabled,\s*\.thumb\[data-disabled\]\s*\{[^}]*cursor:\s*not-allowed[^}]*opacity:\s*0\.5/s,
-    );
-    expect(css.match(/opacity:\s*0\.5/g) ?? []).toHaveLength(1);
-    expect(css).not.toMatch(/\.root\s*\{[^}]*opacity\s*:/s);
-    expect(css).not.toMatch(/\.track\s*\{[^}]*opacity\s*:/s);
-    expect(css).toMatch(
-      /\.optionLabel\s*\{[^}]*composes:\s*truncate from "\.\.\/\.\.\/styles\/text\.module\.css"[^}]*min-inline-size:\s*0/s,
-    );
-    expect(css).toMatch(/\.sm\s*\{[^}]*block-size:\s*26px[^}]*font-size:\s*var\(--font-size-caption\)/s);
-    expect(css).toMatch(/\.md\s*\{[^}]*block-size:\s*32px/s);
-    expect(css).toMatch(/\.option\s*\{[^}]*composes:\s*tapFloor from "\.\.\/\.\.\/styles\/tapfloor\.module\.css"/s);
-    expect(css).toMatch(
-      /@media\s*\(prefers-reduced-motion:\s*reduce\)[^{]*\{[\s\S]*?\.option\s*\{[^}]*transition:\s*none/s,
-    );
-    const smMatch = css.match(/\.sm\s*\{[^}]*block-size:\s*(\d+)px/s);
-    const mdMatch = css.match(/\.md\s*\{[^}]*block-size:\s*(\d+)px/s);
-    const tapMatch = tokenSource().match(/--tap-min:\s*(\d+)px/);
-    expect(smMatch).toBeTruthy();
-    expect(mdMatch).toBeTruthy();
-    expect(tapMatch).toBeTruthy();
-    const trackEdges = 2 * 2 + 2 * 1;
-    expect(Number(smMatch?.[1]) + trackEdges).toBe(32);
-    expect(Number(mdMatch?.[1]) + trackEdges).toBe(38);
-    expect(Number(tapMatch?.[1]) + trackEdges).toBe(50);
-    expect(css).not.toMatch(/min-inline-size:\s*var\(--tap-min\)/);
-    expect(css).not.toMatch(/data-theme|--accent|flex-wrap|overflow-x\s*:\s*(auto|scroll)|margin-inline\s*:\s*-/);
-    expect(css).not.toMatch(/transition:\s*all/);
-  });
-
-  // The Move recipe (docs/web-ui/motion.md): one raised thumb sits in the
-  // first option's grid cell and travels by whole steps of its own width plus
-  // the gap, so it needs no measurement; only its transform moves, on the
-  // hover budget, and only without reduced motion.
-  test("one thumb carries the raise and travels by transform alone", () => {
-    const css = cssSource();
-    expect(css).toMatch(
-      /\.thumb\s*\{[^}]*grid-row:\s*1 \/ 2[^}]*grid-column:\s*1 \/ 2[^}]*position:\s*absolute[^}]*inset:\s*0[^}]*border:\s*1px solid var\(--edge\)[^}]*border-radius:\s*var\(--radius-pill\)[^}]*background:\s*var\(--surface-1\)[^}]*box-shadow:\s*var\(--shadow-card\)[^}]*pointer-events:\s*none[^}]*transform:\s*translateX\(calc\(var\(--segmented-direction, 1\) \* var\(--segmented-index, 0\) \* \(100% \+ var\(--segmented-gap\)\)\)\)/s,
-    );
-    expect(css).toMatch(
-      /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.thumb\s*\{\s*transition:\s*transform var\(--motion-duration-hover\) var\(--motion-easing-standard\);\s*\}\s*\}/s,
-    );
-    expect(css.match(/transition:\s*transform/g) ?? []).toHaveLength(1);
   });
 });

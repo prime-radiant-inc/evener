@@ -46,9 +46,15 @@ func drainProberPoolAtCleanup(t testing.TB, prober *StatusProber) {
 	})
 }
 
+const probeDaemonTestToken = "probe-daemon-test-token"
+
 func startProbeDaemon(t testing.TB, cfg probeDaemonConfig) (*StatusProber, rendezvous.Entry) {
 	t.Helper()
-	srv := server.NewServer(server.ServerConfig{HubToken: cfg.hubToken})
+	token := cfg.hubToken
+	if token == "" {
+		token = probeDaemonTestToken
+	}
+	srv := server.NewServer(server.ServerConfig{HubToken: token})
 	setAppIdentity(t, srv, "local", cfg.sessionID)
 	srv.SetState(cfg.state)
 	srv.SetThreadEnvelopeSource(cfg.source)
@@ -87,7 +93,7 @@ func startProbeDaemon(t testing.TB, cfg probeDaemonConfig) (*StatusProber, rende
 	drainProberPoolAtCleanup(t, prober)
 	return prober, rendezvous.Entry{
 		Endpoint: "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/rpc",
-		HubToken: cfg.hubToken,
+		HubToken: token,
 	}
 }
 

@@ -340,7 +340,7 @@ func TestManagerObservationStartupWindowDoesNotCancelBinding(t *testing.T) {
 			{Format: schema.TurnFormatIdentity, TurnID: fmt.Sprintf("startup-turn-%d", i), TurnKind: schema.TurnSpanExecution, Kind: schema.TurnAssistant,
 				Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 					{Kind: llm.ContentText, Text: "startup-sentinel"},
-					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: callID, Name: "communicate", Arguments: []byte(`{"message":"startup-sentinel"}`)}},
+					{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: callID, Name: "communicate", Arguments: []byte(`{"content":"startup-sentinel"}`)}},
 				}}},
 			{Format: schema.TurnFormatIdentity, TurnID: fmt.Sprintf("startup-turn-%d", i), Kind: schema.TurnCommunicate, CausalKnown: true,
 				Communicate: &schema.CommunicateInfo{CallID: callID, Message: "startup-sentinel", EndTurn: true, EndReason: "done"}},
@@ -486,7 +486,7 @@ func managerEchoObservationItem(t *testing.T, callID, reason string, accepted bo
 		{Format: schema.TurnFormatIdentity, TurnID: "echo-turn", TurnKind: schema.TurnSpanExecution, Kind: schema.TurnAssistant,
 			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
 				{Kind: llm.ContentText, Text: "echo-sentinel"},
-				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: callID, Name: "communicate", Arguments: []byte(`{"message":"echo-sentinel"}`)}},
+				{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: callID, Name: "communicate", Arguments: []byte(`{"content":"echo-sentinel"}`)}},
 			}}},
 		{Format: schema.TurnFormatIdentity, TurnID: "echo-turn", Kind: schema.TurnCommunicate, CausalKnown: true,
 			Communicate: &schema.CommunicateInfo{CallID: callID, Message: "echo-sentinel", EndTurn: true, EndReason: reason}},

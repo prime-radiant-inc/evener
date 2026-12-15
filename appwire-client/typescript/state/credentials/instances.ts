@@ -47,6 +47,7 @@ import type {
   InstanceModelEditResponse,
   InstanceModelEntry,
   InstanceModelGetParams,
+  InstanceSetDisabledParams,
   InstanceSetModelDisabledParams,
   ProviderDescriptor,
 } from "../../types.gen";
@@ -164,6 +165,7 @@ export interface CredentialInstancesState {
   edit(params: InstanceEditParams, reconcile?: EditSupersededReconcile): Promise<boolean>;
   remove(name: string, expectedEndpointFingerprint?: string): Promise<boolean>;
   setDefault(name: string): Promise<boolean>;
+  setDisabled(params: InstanceSetDisabledParams): Promise<void>;
   // setModelDisabled flips one model row's disabled flag and applies the
   // returned list, like setDefault: the sheet steers on the store's list.
   setModelDisabled(params: InstanceSetModelDisabledParams): Promise<void>;
@@ -1126,6 +1128,15 @@ export function createCredentialInstancesStore(deps: CredentialInstancesDeps): C
         { instance: name },
       );
       return settleMutation(applied);
+    },
+
+    async setDisabled(params) {
+      const client = requireWritableClient();
+      const { applied } = await applyMutation(
+        (origin) => client.request("evener/instance/setDisabled", { ...params, ...origin }),
+        { instance: params.name },
+      );
+      settleMutation(applied);
     },
 
     async setModelDisabled(params) {

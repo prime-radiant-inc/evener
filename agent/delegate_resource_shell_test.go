@@ -202,7 +202,7 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 		t.Fatalf("append shell output: %v", err)
 	}
 
-	status, err := jobStatusTool(tree.root, map[string]any{"target": rec.JobID}, 1<<20)
+	status, err := jobStatusTool(tree.root, map[string]any{"job_id": rec.JobID}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_status(%s): %v", rec.JobID, err)
 	}
@@ -235,7 +235,7 @@ func TestDelegateShell_OutputStatusWatchAndStopRemainJobAddressed(t *testing.T) 
 		t.Fatalf("job watch state = %s, want job source %q", handlerJSON(t, watch), rec.JobID)
 	}
 
-	stopped, err := jobStopTool(context.Background(), tree.root, map[string]any{"target": rec.JobID}, 1<<20)
+	stopped, err := jobStopTool(context.Background(), tree.root, map[string]any{"job_id": rec.JobID}, 1<<20)
 	if err != nil {
 		t.Fatalf("job_stop(%s): %v", rec.JobID, err)
 	}

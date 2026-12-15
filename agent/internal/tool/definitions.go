@@ -33,6 +33,11 @@ func MemoryDefinition(base llm.ToolDefinition, name string) llm.ToolDefinition {
 	if name == "memory_read" && !strings.Contains(base.Description, "Reading MEMORY.md") {
 		base.Description += " Reading MEMORY.md at the scope root returns the whole generated index."
 	}
+	if name == "memory_search" {
+		if param, ok := props["pattern"].(map[string]any); ok {
+			param["description"] = "RE2 regex; plain words match literally."
+		}
+	}
 	base.Description = "Memory wiki (`personal`/`project` relative path). " + base.Description
 	return base
 }
@@ -63,9 +68,9 @@ func DefMemoryWrite() llm.ToolDefinition {
 			"properties": map[string]any{
 				"file_path": map[string]any{"type": "string"},
 				"when":      map[string]any{"type": "string", "description": "When a future session needs this fact."},
-				"body":      map[string]any{"type": "string", "description": "Heading, single fact, **Why:**, and **How to apply:** (no frontmatter)."},
+				"content":   map[string]any{"type": "string", "description": "Heading, single fact, **Why:**, and **How to apply:** (no frontmatter)."},
 			},
-			"required": []string{"file_path", "when", "body"},
+			"required": []string{"file_path", "when", "content"},
 		},
 	}, "memory_write")
 }
@@ -238,7 +243,7 @@ func DefMemoryEdit() llm.ToolDefinition {
 // DefShell is the fully capable seed form, equivalent to
 // DefShellWithDetach(true). Sessions narrow it for their live environment.
 func DefShell() llm.ToolDefinition {
-	return DefShellWithDetach(true)
+	return DefShellWithDetach(true, true)
 }
 
 // ShellModeProperty returns the shell schema's mode property for an
@@ -263,15 +268,40 @@ func ShellModeProperty(detachAvailable bool) map[string]any {
 }
 
 // DefShellWithDetach returns the shell definition for an environment whose
-// execenv.DetachSupportReporter reports detachAvailable.
-func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
+// execenv.DetachSupportReporter reports detachAvailable, worded for whether
+// the session serves read_transcript.
+func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinition {
+	// The retained-output recipe names a tool, and the steering-tool-gate
+	// ruling forbids prescribing one the session cannot call: a session
+	// without read_transcript gets the retention fact without the recipe.
+	retention := "retaining the output on disk"
+	if canReadTranscript {
+		retention = "retaining the output on disk for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=...)`"
+	}
+	return defShell(detachAvailable, retention)
+}
+
+// DefShellNestedReader is the shell description the run_code catalog serves:
+// the registry seed's recipe names the direct read_transcript call a cell
+// cannot make, so the catalog words the bridge route instead.
+// readerInCatalog=false keeps the bare retention fact for a session with no
+// reader at all.
+func DefShellNestedReader(detachAvailable, readerInCatalog bool) llm.ToolDefinition {
+	retention := "retaining the output on disk"
+	if readerInCatalog {
+		retention = "retaining the output on disk for `tools.read_transcript({transcript_ref, output_match})`"
+	}
+	return defShell(detachAvailable, retention)
+}
+
+func defShell(detachAvailable bool, retention string) llm.ToolDefinition {
 	modeHint := "`background`"
 	if detachAvailable {
 		modeHint = "`background`/`detached`"
 	}
 	return llm.ToolDefinition{
 		Name:        "shell",
-		Description: "Run Bash (pipefail). Large/background runs return a digest + `job_id` and notify on exit; use " + modeHint + ", not `&`.",
+		Description: "Run Bash (pipefail). Large/background runs return a bounded digest + `job_id` (" + retention + ") and notify on exit; run commands bare—piping through `head`/`tail` destroys the retained transcript without saving context. Use " + modeHint + ", not `&`.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -497,10 +527,10 @@ func DefDelegateSendNamed(resultTool string) llm.ToolDefinition {
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"to":          map[string]any{"type": "string", "description": "Child by `dlg_...` ID."},
-				"message":     map[string]any{"type": "string", "description": "Message."},
+				"content":     map[string]any{"type": "string", "description": "Content."},
 				"max_wait_ms": map[string]any{"type": "integer", "description": "0 (default) sends/steers now; >0 waits if idle (`earlier_results`), fails `target_busy` if running."},
 			},
-			"required": []string{"to", "message"},
+			"required": []string{"to", "content"},
 		},
 	}
 }
@@ -611,9 +641,9 @@ func DefJobStatusNamed(resultTool string) llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"target": map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
+				"job_id": map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
 			},
-			"required": []string{"target"},
+			"required": []string{"job_id"},
 		},
 	}
 }
@@ -673,11 +703,11 @@ func DefJobStop() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"target":           map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
+				"job_id":           map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
 				"max_wait_ms":      map[string]any{"type": "integer", "description": "0 (default) returns now; >0 waits ms for settlement."},
 				"include_children": map[string]any{"type": "boolean", "default": false, "description": "Also stop nested child shell jobs."},
 			},
-			"required": []string{"target"},
+			"required": []string{"job_id"},
 		},
 	}
 }
@@ -690,7 +720,7 @@ func DefGrep() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"pattern":          map[string]any{"type": "string", "description": "Regex."},
+				"pattern":          map[string]any{"type": "string", "description": "Regex; plain words match literally. Sandboxed searches use Go RE2; eligible unconfined searches use ripgrep's regex syntax when ripgrep is available."},
 				"path":             map[string]any{"type": "string", "description": "File or dir."},
 				"glob_filter":      map[string]any{"type": "string", "description": "File glob (e.g. `*.go`)."},
 				"case_insensitive": map[string]any{"type": "boolean", "description": "Ignore case."},
@@ -814,7 +844,7 @@ func DefCommunicateNamed(name string) llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"message": map[string]any{
+				"content": map[string]any{
 					"type":        "string",
 					"description": "Reply, update, or wait note.",
 				},
@@ -844,7 +874,7 @@ func DefCommunicateNamed(name string) llm.ToolDefinition {
 					},
 				},
 			},
-			"required": []string{"message"},
+			"required": []string{"content"},
 		},
 	}
 }
@@ -864,7 +894,7 @@ func ObserverReporting(resultTool string) string {
 func WithCommunicateDelegateUpdates(def llm.ToolDefinition) llm.ToolDefinition {
 	params := CloneSchemaMap(def.Parameters)
 	props, _ := params["properties"].(map[string]any)
-	if message, ok := props["message"].(map[string]any); ok {
+	if message, ok := props["content"].(map[string]any); ok {
 		message["description"] = "Report, update, or wait note."
 	}
 	if nextProp, ok := props["next"].(map[string]any); ok {
@@ -1367,18 +1397,18 @@ func DefNotesAgentSet() llm.ToolDefinition {
 	return llm.ToolDefinition{
 		Name: "notes_agent_set",
 		Description: `Replace your session whiteboard (under 600 characters, plain words with no paths, IDs, or jargon). ` +
-			`The whole whiteboard is a single ` + "`note`" + ` string containing three parts on separate lines: a short mission/progress summary, a "Now:" line, and one or two "Next:" lines. ` +
+			`The whole whiteboard is a single ` + "`content`" + ` string containing three parts on separate lines: a short mission/progress summary, a "Now:" line, and one or two "Next:" lines. ` +
 			`Update when a phase finishes, the plan changes, you are blocked, and before your final report.`,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"note": map[string]any{
+				"content": map[string]any{
 					"type":        "string",
 					"description": "The whole whiteboard in one string: the mission/progress line, a \"Now:\" line, and \"Next:\" lines (empty clears it).",
 				},
 			},
-			"required": []string{"note"},
+			"required": []string{"content"},
 		},
 	}
 }

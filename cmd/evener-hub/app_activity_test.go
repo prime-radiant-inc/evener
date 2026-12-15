@@ -119,6 +119,31 @@ func TestActivityReadFiltersToTheRefsAsked(t *testing.T) {
 	}
 }
 
+func TestScopedReadsLeaveTheRosterPublicationUntouched(t *testing.T) {
+	root := liveActivityEntry(1, "01CURRENT", appwire.ThreadStatusActive, silentFor(time.Minute))
+	root.SourceID, root.WorkspaceRef, root.ThreadID = "local", "local:01WORKSPACE", "01WORKSPACE"
+	root.RunningSubagentStates = map[string]string{"child": appwire.ThreadStatusAwaiting}
+	roster := hubcore.NewRosterWithEntries(root)
+	if _, ok := liveDaemonForSession(roster, root.ThreadID); ok {
+		t.Fatal("workspace alias incorrectly matched the current owner")
+	}
+	owner, ok := liveDaemonForSession(roster, root.SessionID)
+	if !ok || owner.RunningSubagentStates["child"] != appwire.ThreadStatusAwaiting {
+		t.Fatal("missing current owner or child state")
+	}
+	delete(owner.RunningSubagentStates, "child")
+	params := appwire.ActivityReadParams{Refs: []string{root.WorkspaceRef}}
+	got, err := hubActivityRead(t.Context(), hubcore.WebConfig{Roster: roster}, nil, params, activityReadNow)
+	if err != nil || len(got.Sessions) != 1 || len(got.Sessions[0].Minutes) == 0 {
+		t.Fatalf("activity=%+v err=%v", got.Sessions, err)
+	}
+	got.Sessions[0].Minutes[0]++
+	entry := roster.Listing()[0]
+	if entry.RunningSubagentStates["child"] != appwire.ThreadStatusAwaiting || entry.Activity.Minutes[0] != activityReadMinutes[0] {
+		t.Fatal("scoped reads returned mutable data from the shared roster")
+	}
+}
+
 // No roster means no local sessions, and the response still carries an empty
 // list, never null.
 func TestActivityReadWithoutARosterIsAnEmptyList(t *testing.T) {

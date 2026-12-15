@@ -33,7 +33,7 @@ before you finish, such as a question only it can answer, send an update with
 wake it, so never send one as narration.
 
 When work you started will wake you and you have nothing left to do, call
-`communicate` with `next="log_quietly_and_end_turn"` and a brief one-line wait note in `message` to end your turn quietly. Send a `next="send_and_continue"`
+`communicate` with `next="log_quietly_and_end_turn"` and a brief one-line wait note in `content` to end your turn quietly. Send a `next="send_and_continue"`
 update first only if your parent needs it. The work's completion or a delegate
 update wakes you; save your report for when you have results.
 

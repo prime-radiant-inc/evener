@@ -79,11 +79,12 @@ func (p SameOriginPolicy) Rejection(r *http.Request) string {
 }
 
 // HubTokenAuthorized reports whether the Authorization header carries a bearer
-// token matching expected. An empty expected token authorizes every request.
-// The comparison is constant-time to avoid leaking the token via timing.
+// token matching expected. An empty or blank expected token authorizes no
+// request, so a missing token cannot silently disable authentication. The
+// comparison is constant-time to avoid leaking the token via timing.
 func HubTokenAuthorized(expected, authorization string) bool {
-	if expected == "" {
-		return true
+	if strings.TrimSpace(expected) == "" {
+		return false
 	}
 	const prefix = "Bearer "
 	if !strings.HasPrefix(authorization, prefix) {

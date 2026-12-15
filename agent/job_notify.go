@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,22 @@ const (
 	terminalShellHeadBytes      = 2048
 	terminalShellTailBytes      = 4096
 )
+
+// failureMarkerRe matches the line shapes gate and test runners print when a
+// run fails: go test's "--- FAIL:" blocks, unindented compiler and lint
+// findings ("file.go:42:"), pytest/cargo error lines, and the shell-level
+// diagnostics a failed command leaves in the log. A location line is a
+// marker only at the start of an unindented line: go test indents a passing
+// test's t.Log locations ("    file_test.go:42:"), and that progress noise
+// must not crowd out the real failure in a search hit list. The broad
+// alternatives ("error", "FAILED", "fatal") match whole words only, so a
+// passing test whose name carries one of them (TestApplyError,
+// TestFailedRetry) is routine progress and cannot crowd out the real failure
+// either. It is recall-biased: a stray line like "0 errors" costs one
+// search hit, while a missed true failure costs the diagnosis the search
+// exists to deliver. The failed-job instruction interpolates this same
+// pattern, so the search it teaches recognizes these same diagnostics.
+var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
 
 // recordNotificationProvenance is the causal provenance a record's notification
 // carries: the explicit NotificationProvenance set at finish time, falling back
@@ -142,7 +159,7 @@ func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExc
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.canInstructTool("read_transcript"))
+		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), s.transcriptReader())
 	}
 	excerpt, _, truncated, err := jm.readOutputFromHead(n.JobID, terminalExcerptBytes)
 	if err != nil || excerpt == "" {
@@ -159,7 +176,7 @@ func formatTruncatedHeadExcerpt(excerpt string, truncated bool) notificationExce
 	return notificationExcerpt{text: rendered, complete: !truncated}
 }
 
-func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef string, canReadTranscript bool) notificationExcerpt {
+func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef string, reader transcriptReaderMode) notificationExcerpt {
 	if parts.head == "" && parts.tail == "" {
 		return notificationExcerpt{}
 	}
@@ -178,7 +195,7 @@ func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef s
 	}
 	omitStart := parts.retainedStart + int64(len(parts.head))
 	omitEnd := max(parts.totalBytes-int64(len(parts.tail)), omitStart)
-	hint := shellNotificationElisionHint(omitEnd-omitStart, parts.retainedStart, omitStart, transcriptRef, canReadTranscript)
+	hint := shellNotificationElisionHint(omitEnd-omitStart, parts.retainedStart, omitStart, transcriptRef, reader)
 	headText := strings.ToValidUTF8(parts.head, "\uFFFD")
 	tailText := strings.ToValidUTF8(parts.tail, "\uFFFD")
 	var b strings.Builder
@@ -192,14 +209,20 @@ func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef s
 	return notificationExcerpt{text: limitWatchText(b.String(), terminalExcerptMaxChars), complete: false}
 }
 
-func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64, transcriptRef string, canReadTranscript bool) string {
+func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64, transcriptRef string, reader transcriptReaderMode) string {
 	var retention string
 	if retainedStart > 0 {
 		retention = fmt.Sprintf(" (%d bytes dropped past retention cap)", retainedStart)
 	}
-	if canReadTranscript && transcriptRef != "" {
+	if reader == transcriptReaderDirect && transcriptRef != "" {
 		return fmt.Sprintf(
 			"[... %d bytes elided%s; inspect with read_transcript(transcript_ref=%q, offset_bytes=%d) or output_match=... ...]",
+			elidedBytes, retention, transcriptRef, offsetBytes,
+		)
+	}
+	if reader == transcriptReaderNested && transcriptRef != "" {
+		return fmt.Sprintf(
+			"[... %d bytes elided%s; inspect with run_code's tools.read_transcript({transcript_ref: %q, offset_bytes: %d}) or an output_match search ...]",
 			elidedBytes, retention, transcriptRef, offsetBytes,
 		)
 	}
@@ -276,11 +299,13 @@ func notificationAttr(key, value string) string {
 // appended only to the terminal job_finished branch; it is ignored for watch
 // frames and no-job watch events.
 //
-// canReadTranscript is the receiving session's answer to "do I serve
-// read_transcript": false drops the output pointer rather than pointing at a
-// tool the receiver cannot call.
-func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, canReadTranscript bool) string {
-	block := formatJobNotificationBody(n, excerpt, canReadTranscript)
+// reader is the receiving session's answer to "how can I read a retained
+// transcript": absent drops the output pointer rather than pointing at a
+// tool the receiver cannot call, and nested routes the pointer through
+// run_code's tools.read_transcript because the code_mode_only surface
+// rejects a plain call.
+func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
+	block := formatJobNotificationBody(n, excerpt, reader)
 	if n.ownMessageHops > 0 {
 		block += "\n" + ownMessageNotice(n.ownMessageHops)
 	}
@@ -291,7 +316,7 @@ func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, 
 }
 
 // formatJobNotificationBody renders the <job-notification> block itself.
-func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, canReadTranscript bool) string {
+func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
 	if n.WatchSend != nil {
 		attrs := []string{
 			notificationAttr("job_id", n.JobID),
@@ -379,10 +404,37 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, c
 			n.ExhaustionLimit,
 		)
 	} else {
-		if canReadTranscript {
+		switch reader {
+		case transcriptReaderDirect:
 			instruction = "Output is available through read_transcript if needed."
 			if ref := notificationTranscriptRef(n); ref != "" {
 				instruction = fmt.Sprintf("Output is available through read_transcript(transcript_ref=%q) if needed.", ref)
+				// Only a command that ran to a failed exit has findings to search
+				// for; a killed job keeps the neutral availability line, since
+				// whatever it printed before the signal is not "failures".
+				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
+					// A failed job's retained output is searchable; point the model at
+					// its failure lines rather than paging the whole log into context.
+					// %q renders the pattern in its JSON argument form, so a verbatim
+					// copy into the call's arguments decodes to the same regex; raw
+					// backslashes inside displayed quotes would make that copy an
+					// invalid JSON string (\. is not a JSON escape).
+					instruction = fmt.Sprintf("The retained output is searchable; search failures with read_transcript(transcript_ref=%q, output_match=%q, context_lines=5) instead of paging the whole log.", ref, failureMarkerRe.String())
+				}
+			}
+		case transcriptReaderNested:
+			// The code_mode_only surface rejects a plain read_transcript call;
+			// its reader is served inside run_code as tools.read_transcript.
+			// The pattern rides in a JavaScript string literal, where an
+			// unescaped \b is a backspace, so it is quoted for the bridge and
+			// the reader receives the same regex.
+			instruction = "Output is available through run_code's tools.read_transcript if needed."
+			if ref := notificationTranscriptRef(n); ref != "" {
+				instruction = fmt.Sprintf("Output is available through run_code's tools.read_transcript({transcript_ref: %q}) if needed.", ref)
+				if n.Status == string(jobstore.StatusCommandExitedNonzero) && n.OutputBytes > 0 {
+					instruction = fmt.Sprintf("The retained output is searchable; search failures with run_code's tools.read_transcript({transcript_ref: %q, ", ref) +
+						`output_match: ` + strconv.Quote(failureMarkerRe.String()) + `, context_lines: 5}) instead of paging the whole log.`
+				}
 			}
 		}
 		if excerpt.text != "" && excerpt.complete {

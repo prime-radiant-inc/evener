@@ -247,7 +247,7 @@ func TestManagerReadContract(t *testing.T) {
 		fails      bool
 	}{
 		{"job_list", `{}`, true, false},
-		{"job_status", `{"target":"job_missing"}`, true, true},
+		{"job_status", `{"job_id":"job_missing"}`, true, true},
 		{"read_transcript", `{"transcript_ref":"job:job_missing"}`, false, true},
 		{"model_list", `{}`, false, true},
 	} {

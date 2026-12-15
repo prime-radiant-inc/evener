@@ -72,7 +72,7 @@ func TestArchiveSetDefersNavigationReceiptWhenRefreshTimesOut(t *testing.T) {
 	navigation := newChurningNavigationService(t)
 	// Production wires this hook in hub_startup: the durable decision arms the
 	// rebuild that publishes the deferred receipt.
-	store.SetOnChange(func() { navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
+	store.SetOnChange(func(hubcore.ArchiveKey) { navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true}) })
 
 	response, err := archiveSet(context.Background(), cfg, nil, navigation, appwire.ArchiveParams{
 		Kind:     appwire.ArchiveTargetSession,

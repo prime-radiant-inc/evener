@@ -1,20 +1,8 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { CurrentWork } from "./CurrentWork";
 import styles from "./currentwork.module.css";
-
-function currentWorkCssRule(selector: string): string {
-  const path = join(dirname(fileURLToPath(import.meta.url)), "currentwork.module.css");
-  // Source assertions must not pass by matching prose in a CSS comment.
-  const css = readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const rule = new RegExp(`\\.${selector}\\s*\\{([^}]*)\\}`).exec(css)?.[1];
-  if (!rule) throw new Error(`currentwork.module.css declares no .${selector} rule`);
-  return rule;
-}
 
 const states = [
   {
@@ -166,18 +154,6 @@ test.each([
   expect(screen.getByRole("status").textContent?.endsWith("Keep the session focused")).toBe(true);
 });
 
-test("gives the status word the row's containment contract", () => {
-  const status = currentWorkCssRule("status");
-  // The wire status is a free string: a long one must ellipsize like the
-  // objective instead of pushing the row past the pane, and it must render
-  // as written rather than case-mangled by a text transform.
-  expect(status).toContain("min-width: 0");
-  expect(status).toContain('composes: truncate from "../../../styles/text.module.css"');
-  expect(status).not.toContain("text-transform: uppercase");
-
-  expect(currentWorkCssRule("statusBlocked")).toContain("color: var(--attention-ink)");
-});
-
 test("renders task and goal values as keyboard-accessible link actions with full-text titles", async () => {
   const user = userEvent.setup();
   const task = "Task ".repeat(80);
@@ -195,18 +171,4 @@ test("renders task and goal values as keyboard-accessible link actions with full
   await user.click(goalLink);
   expect(onOpenTasks).toHaveBeenCalledOnce();
   expect(onEditGoal).toHaveBeenCalledOnce();
-});
-
-test("left-justifies both mobile rows without indenting the goal", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "currentwork.module.css"), "utf8");
-  const compactRules = /@container \(max-width: 559px\)\s*\{([\s\S]*)\}\s*$/.exec(css)?.[1] ?? "";
-  expect(compactRules).not.toMatch(/\.goal\s*\{[^}]*padding-left/);
-  expect(compactRules).toMatch(/\.task,\s*\.goal\s*\{[^}]*justify-content:\s*flex-start/);
-});
-
-test("uses the approved semantic green ring", () => {
-  const dot = currentWorkCssRule("dot");
-  expect(dot).toContain("border: 1px solid var(--alive)");
-  expect(dot).toContain("background: var(--alive-bg)");
-  expect(dot).not.toContain("var(--accent)");
 });

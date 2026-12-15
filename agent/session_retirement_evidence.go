@@ -283,7 +283,7 @@ func (jm *jobManager) retirementNonBlockingJournalPending(sessionID string) bool
 		return false
 	}
 	after, err := os.Stat(path)
-	if err != nil || !retirementJournalCoherent(before, after, offset) {
+	if err != nil || !journalUnchangedAtEOF(before, after, offset) {
 		return false
 	}
 	for _, record := range jobstore.Fold(events) {
@@ -294,11 +294,9 @@ func (jm *jobManager) retirementNonBlockingJournalPending(sessionID string) bool
 	return false
 }
 
-// retirementJournalCoherent reports whether one journal scan observed a single
-// unchanged file from start to finish: the same identity, size and modification
-// time, and a scan that reached the file end. Both journal readers require it,
-// so a partial prefix can never be read as a complete journal.
-func retirementJournalCoherent(before, after os.FileInfo, offset int64) bool {
+// journalUnchangedAtEOF requires the same file, size and modification time
+// and a scan that reached the end of that file.
+func journalUnchangedAtEOF(before, after os.FileInfo, offset int64) bool {
 	return os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && offset == after.Size()
 }
 
@@ -326,7 +324,7 @@ func retirementJobJournal(path string) ([]jobstore.Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("retirement job evidence: %w", err)
 	}
-	if !retirementJournalCoherent(before, after, offset) {
+	if !journalUnchangedAtEOF(before, after, offset) {
 		return nil, errors.New("retirement job evidence is incomplete or changed during collection")
 	}
 	return events, nil

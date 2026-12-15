@@ -309,21 +309,20 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 
 	methodCount := fmt.Sprintf("%s=%d", appwire.MethodThreadRead, slowReadDispatchCap)
 	testwait.Until(t, "the stall advisory to reach Logf", func() bool {
-		return strings.Contains(logged(), methodCount)
+		return strings.Contains(logged(), "stall_ms=")
 	})
-	stall := logged()
-	for _, field := range []string{"daemon=1 ", "handler=1 ", "publish=1 ", fmt.Sprintf("relay=%d;", slowReadDispatchCap-3), "owners=2 "} {
-		if !strings.Contains(stall, field) {
-			t.Errorf("missing %s in %s", field, stall)
-		}
+	immediate, stall, _ := strings.Cut(logged(), "\n")
+	for _, line := range []string{immediate, stall} {
+		checkDispatchFields(t, line, methodCount, "daemon=1 ", "handler=1 ", "publish=1 ",
+			fmt.Sprintf("relay=%d;", slowReadDispatchCap-3), "owners=2 ", "outbound=", "oldest_ms=")
 	}
 	_, fields, _ := strings.Cut(stall, "outbound=")
 	var depth, millis int64
 	if _, err := fmt.Sscanf(fields, "%d oldest_ms=%d", &depth, &millis); err != nil || depth < 0 || depth > 1 || millis < server.slowReadStallThreshold.Milliseconds() {
 		t.Errorf("unexpected queue depth or in-flight age: %s", stall)
 	}
-	if strings.Contains(stall, "private-") || strings.Contains(stall, "read-beyond-cap") || strings.Contains(stall, "876540") {
-		t.Errorf("logged request or owner identifiers: %s", stall)
+	if logs := logged(); strings.Contains(logs, "private-") || strings.Contains(logs, "read-beyond-cap") || strings.Contains(logs, "876540") {
+		t.Errorf("logged request or owner identifiers: %s", logs)
 	}
 	select {
 	case <-serialStarted:
@@ -335,7 +334,53 @@ func TestServeWebSocketSlowReadCapStallAdvisoryNamesWedgedLane(t *testing.T) {
 	}
 	waitFor(t, "parked read to start", started)
 	testwait.Until(t, "all slots and observations released", func() bool {
-		return len(conn.slowReadSlots) == 0 && !strings.Contains(conn.inflightSlowReads(), appwire.MethodThreadRead)
+		return len(conn.slowReadSlots) == 0 && !strings.Contains(conn.dispatchSnapshot(), appwire.MethodThreadRead)
+	})
+}
+
+func checkDispatchFields(t *testing.T, line string, fields ...string) {
+	t.Helper()
+	for _, field := range fields {
+		if !strings.Contains(line, field) {
+			t.Errorf("missing %s in %s", field, line)
+		}
+	}
+}
+
+func TestQueueRefusalWorkerSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, logged := captureLogfServer()
+		server.requestQueueCapacity = 1
+		conn := server.NewConnection("test")
+		conn.setInitialized()
+		conn.send = make(chan appwire.Message, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		conn.setCancel(cancel)
+		release := make(chan struct{})
+		HandleTyped(server.Router(), appwire.MethodThreadList, func(context.Context, appwire.ThreadListParams) (appwire.ThreadListResponse, error) {
+			<-release
+			return appwire.ThreadListResponse{}, nil
+		})
+		go conn.runWorker(ctx)
+		conn.enqueueRequest(ctx, rawRequest(t, 1, appwire.MethodThreadList, appwire.ThreadListParams{}))
+		synctest.Wait()
+		conn.enqueueRequest(ctx, rawRequest(t, 2, appwire.MethodThreadList, appwire.ThreadListParams{}))
+		time.Sleep(time.Second)
+		conn.enqueueRequest(ctx, rawRequest(t, 3, appwire.MethodTurnStart, appwire.TurnStartParams{ClientMutationID: "private-id"}))
+		// The mutation refusal fills the output buffer, blocking the worker's reply.
+		close(release)
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		conn.enqueueRequest(ctx, rawRequest(t, 4, "private-method", nil))
+		high, full, _ := strings.Cut(logged(), "\n")
+		checkDispatchFields(t, high, "refused="+appwire.MethodTurnStart, "worker="+appwire.MethodThreadList,
+			"worker_phase=handler", "worker_ms=1000", "reads=0", "outbound=0")
+		checkDispatchFields(t, full, "refused=unknown", "worker="+appwire.MethodThreadList,
+			"worker_phase=reply", "worker_ms=3000", "reads=0", "outbound=1")
+		if strings.Contains(logged(), "private-") {
+			t.Errorf("logged client data: %s", logged())
+		}
 	})
 }
 
@@ -357,7 +402,7 @@ func TestSlowReadPhaseAge(t *testing.T) {
 		}
 		first, second := <-started, <-started
 		time.Sleep(5 * time.Second)
-		if got := conn.inflightSlowReads(); !strings.Contains(got, "handler_max_ms=5000;") {
+		if got := conn.dispatchSnapshot(); !strings.Contains(got, "handler_max_ms=5000;") {
 			t.Errorf("unexpected initial phase age: %s", got)
 		}
 		MarkSlowRead(first, "relay", appwire.Ref{})
@@ -365,7 +410,7 @@ func TestSlowReadPhaseAge(t *testing.T) {
 		MarkSlowRead(first, "relay", appwire.Ref{})
 		MarkSlowRead(second, "relay", appwire.Ref{})
 		time.Sleep(time.Second)
-		fields := strings.Fields(strings.ReplaceAll(conn.inflightSlowReads(), ";", ""))
+		fields := strings.Fields(strings.ReplaceAll(conn.dispatchSnapshot(), ";", ""))
 		for _, want := range []string{"oldest_ms=7000", "relay=2", "relay_max_ms=2000", "targets=0"} {
 			if !slices.Contains(fields, want) {
 				t.Errorf("missing %s in %v", want, fields)
@@ -398,16 +443,16 @@ func TestSlowReadPhasesWhileReplyQueueIsFull(t *testing.T) {
 		conn.executeOrdered(ctx, rawRequest(t, int64(1000000+i), appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: id}))
 	}
 	testwait.Until(t, "two relays and one queued reply", func() bool {
-		s := conn.inflightSlowReads()
+		s := conn.dispatchSnapshot()
 		return strings.Contains(s, "relay=2") && strings.Contains(s, "reply=1")
 	})
-	s := conn.inflightSlowReads()
+	s := conn.dispatchSnapshot()
 	if !strings.Contains(s, "targets=3") || !strings.Contains(s, "owners=2") || !strings.Contains(s, "outbound=1") || strings.Contains(s, "private-") || strings.Contains(s, "100000") {
 		t.Fatalf("unexpected slow read summary: %s", s)
 	}
 	cancel()
 	testwait.Until(t, "cancelled reads to release", func() bool { return len(conn.slowReadSlots) == 0 })
-	if s := conn.inflightSlowReads(); !strings.Contains(s, "targets=0 ") || !strings.Contains(s, "owners=0 ") {
+	if s := conn.dispatchSnapshot(); !strings.Contains(s, "targets=0 ") || !strings.Contains(s, "owners=0 ") {
 		t.Errorf("cancelled reads still counted: %s", s)
 	}
 }
@@ -464,8 +509,16 @@ func TestServeWebSocketSlowReadCapComposedSaturationRecoversOnRelease(t *testing
 		serialRuns.Add(1)
 		return appwire.ThreadListResponse{}, nil
 	})
-	transport, _ := rawParkedCapConnection(t, server, started)
+	transport, conn := rawParkedCapConnection(t, server, started)
 	frames := collectFrames(transport)
+	// rawParkedCapConnection signals at dequeue, before executeOrdered records
+	// the worker's slot-wait phase. Wait for the worker to park in the full
+	// cap's acquire so the refusal snapshot below observes it there.
+	testwait.Until(t, "the worker to park in the slow-read slot acquire", func() bool {
+		conn.slowReadMu.Lock()
+		defer conn.slowReadMu.Unlock()
+		return conn.workerMethod == appwire.MethodThreadRead && conn.workerPhase == "slot"
+	})
 
 	// Below queue saturation, ping answers even though the worker is parked.
 	sendRaw(t, transport, rawRequest(t, 100, appwire.MethodPing, appwire.EmptyParams{}))
@@ -480,9 +533,9 @@ func TestServeWebSocketSlowReadCapComposedSaturationRecoversOnRelease(t *testing
 		sendRaw(t, transport, rawRequest(t, i, appwire.MethodThreadList, appwire.ThreadListParams{}))
 	}
 	requireQueueRefusal(t, "composed hard-cap refusal", waitForFrameID(t, frames, base+2), base+2, "", appwire.RetryDispositionNone)
-	if !strings.Contains(logged(), "request queue is full") {
-		t.Fatalf("queue-saturation advisory did not fire:\n%s", logged())
-	}
+	_, refusal, _ := strings.Cut(logged(), "refused="+appwire.MethodThreadList)
+	checkDispatchFields(t, refusal, "worker="+appwire.MethodThreadRead, "worker_phase=slot",
+		fmt.Sprintf("%s=%d", appwire.MethodThreadRead, slowReadDispatchCap), "relay_max_ms=")
 
 	// The reader keeps receiving at capacity: ping still answers in band.
 	sendRaw(t, transport, rawRequest(t, 101, appwire.MethodPing, appwire.EmptyParams{}))

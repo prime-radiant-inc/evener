@@ -16,7 +16,7 @@ func TestPrepareToolCall_MissingOuterBrace(t *testing.T) {
 	if err := reg.Register(regTool(tool.DefCommunicate())); err != nil {
 		t.Fatal(err)
 	}
-	raw := `{"next":"send_and_end_turn","message":"OK","output":{"artifacts":[],"data":{},"message":""}`
+	raw := `{"next":"send_and_end_turn","content":"OK","output":{"artifacts":[],"data":{},"message":""}`
 	for _, tc := range []struct {
 		name, args, finish string
 		repaired, rejected bool

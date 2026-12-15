@@ -115,16 +115,21 @@ struct TranscriptBlockView: View, Equatable {
     private func rowContent(_ row: TranscriptRow, isOpen: Bool) -> some View {
         switch row.content {
         case .user(let message):
-            ForEach(Array(message.files.enumerated()), id: \.offset) { _, attachment in
-                let label = Label(attachment.name, systemImage: "paperclip")
-                if let model = scope.thread.model,
-                   let file = WorkingFile(attachment: attachment, inherited: message.inherited, model: model) {
-                    Button { app.router.push(.document(file)) } label: { label }
-                        .frame(minHeight: Metrics.minimumTarget)
-                        .accessibilityIdentifier("transcript.openFile")
-                } else {
-                    label.foregroundStyle(Theme.inkSecondary)
+            if !message.files.isEmpty {
+                VStack(alignment: .trailing, spacing: 0) {
+                    ForEach(Array(message.files.enumerated()), id: \.offset) { _, attachment in
+                        let label = Label(attachment.name, systemImage: "paperclip")
+                        if let model = scope.thread.model,
+                           let file = WorkingFile(attachment: attachment, inherited: message.inherited, model: model) {
+                            Button { app.router.push(.document(file)) } label: { label }
+                                .frame(minHeight: Metrics.minimumTarget)
+                                .accessibilityIdentifier("transcript.openFile")
+                        } else {
+                            label.foregroundStyle(Theme.inkSecondary)
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             PersonBubble(message: message, findWords: findWords, findMatch: matchedMessage, scope: scope, sourceItemKey: row.transcriptKey)
                 .equatable()

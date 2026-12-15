@@ -410,7 +410,10 @@ func TestSessionActivityArchivedNestedHierarchy(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, ref := range f.refs {
-			if _, err := appwiretest.ArchiveSet(f.ctx, f.activity, appwire.ArchiveParams{Kind: appwire.ArchiveTargetSession, ID: ref, Archived: true}); err != nil {
+			callCtx, cancelCall := f.requestContext(t)
+			_, err := appwiretest.ArchiveSet(callCtx, f.activity, appwire.ArchiveParams{Kind: appwire.ArchiveTargetSession, ID: ref, Archived: true})
+			cancelCall()
+			if err != nil {
 				t.Fatalf("archive %s: %v", ref, err)
 			}
 		}
@@ -437,7 +440,9 @@ func TestSessionActivityArchivedNestedHierarchy(t *testing.T) {
 func assertRealNestedActivity(ctx context.Context, t *testing.T, client *appwire.Client, refs []string, availability string) {
 	t.Helper()
 	for index, ref := range refs {
-		page, err := client.ThreadDelegatesList(ctx, appwire.SessionActivityListParams{Ref: ref, Scope: appwire.SessionActivityScopeSession, Limit: 200})
+		callCtx, cancelCall := activityRelayRequestContext(ctx, t)
+		page, err := client.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: ref, Scope: appwire.SessionActivityScopeSession, Limit: 200})
+		cancelCall()
 		if err != nil {
 			t.Fatalf("direct %s: %v", ref, err)
 		}
@@ -512,7 +517,9 @@ func TestSessionActivityPublicInitiallyEmptyIncompletePageProgresses(t *testing.
 		close(f.adapter.grandSend)
 		grandID := strings.TrimPrefix(f.refs[2], "local:")
 		awaitActivityRelayNotice(f.ctx, t, f.grand, grandID, grandID, appwire.SessionActivityResourceJobs)
-		produced, err := f.activity.ThreadJobsList(f.ctx, appwire.SessionActivityListParams{Ref: f.refs[2]})
+		callCtx, cancelCall := f.requestContext(t)
+		produced, err := f.activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: f.refs[2]})
+		cancelCall()
 		if err != nil || len(produced.Jobs) != 1 {
 			t.Fatalf("actual producer readiness: %+v, %v", produced, err)
 		}

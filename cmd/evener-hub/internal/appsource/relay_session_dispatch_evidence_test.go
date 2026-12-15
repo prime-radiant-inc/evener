@@ -59,7 +59,7 @@ func TestRelaySessionSlowReadPhaseBracketsTransfer(t *testing.T) {
 		source, daemon := newRelayTestSource(t, []rendezvous.Entry{first, second})
 		stall := make(chan string, 1)
 		server := appserver.NewServer(appserver.ServerConfig{Logf: func(format string, args ...any) {
-			if line := fmt.Sprintf(format, args...); strings.Contains(line, "oldest_ms=") {
+			if line := fmt.Sprintf(format, args...); strings.Contains(line, "stall_ms=") {
 				stall <- line
 			}
 		}})

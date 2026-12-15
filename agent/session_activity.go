@@ -196,20 +196,25 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	return read.withBoundedContext()
 }
 
+func sessionActivityDelegateOwner(state delegatestore.State, row *delegatestore.Aggregate) string {
+	owner, _ := sessionActivityDelegateParent(state, row)
+	return owner
+}
+
 // ParentDelegateID identifies logical ownership; OwnerSessionID can name the
 // physical root that admitted a nested delegate's runtime.
-func sessionActivityDelegateOwner(state delegatestore.State, row *delegatestore.Aggregate) string {
+func sessionActivityDelegateParent(state delegatestore.State, row *delegatestore.Aggregate) (string, *delegatestore.Aggregate) {
 	if row == nil {
-		return ""
+		return "", nil
 	}
 	parentID := row.Descriptor.ParentDelegateID
 	if parentID == "" {
-		return row.Descriptor.OwnerSessionID
+		return row.Descriptor.OwnerSessionID, nil
 	}
 	if parent := state[parentID]; parent != nil {
-		return parent.Descriptor.ChildSessionID
+		return parent.Descriptor.ChildSessionID, parent
 	}
-	return ""
+	return "", nil
 }
 
 // sessionSubtreeDelegateIDs lists, in id order, the delegates in sessionID's
@@ -306,6 +311,21 @@ func activityContextFromDelegates(result *appwire.SessionActivityContext, rootID
 func (read *sessionActivityRead) delegatePath() string {
 	return schema.SessionDelegateJournalPath(read.stateDir, read.rootID)
 }
+
+// A daemon can resume a delegate without touching the hub's retained index.
+// Only a collection read should fold the new records.
+func (read *sessionActivityRead) retainedDelegatesCurrent() bool {
+	if !read.index.delegateComplete {
+		return false
+	}
+	source := &read.index.delegateSource
+	info, err := os.Stat(read.delegatePath())
+	if source.Info == nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return err == nil && journalUnchangedAtEOF(source.Info, info, source.Offset)
+}
+
 func (read *sessionActivityRead) advanceDelegates(ctx context.Context) (bool, error) {
 	if read.index.controller != nil {
 		return true, nil
@@ -482,13 +502,21 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		return result, nil
 	}
 	owners := read.owners()
-	if controller != nil || read.index.delegateComplete {
+	if controller != nil || read.retainedDelegatesCurrent() {
 		result.Delegates.Known = true
-		for _, row := range read.state() {
-			if row != nil && owners[sessionActivityDelegateOwner(read.state(), row)] {
+		keys := read.index.delegateKeys
+		if controller != nil {
+			keys = controller.activityKeys
+		}
+		state := read.state()
+		prefix := 0
+		for _, key := range slices.Backward(keys) {
+			row := state[key.ID]
+			if row != nil && owners[sessionActivityDelegateOwner(state, row)] {
 				result.Delegates.Total++
 				if !delegateRunTerminal(row.LatestOutcome, row.CurrentRunOpen) {
 					result.Delegates.Active++
+					prefix = result.Delegates.Total
 				} else if activityDelegateOutcome(string(row.LatestOutcome.Status)) == "failure" {
 					result.Delegates.Failed++
 				} else {
@@ -496,6 +524,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 				}
 			}
 		}
+		result.ActiveDelegatePrefix = &prefix
 	}
 	if controller != nil {
 		controller.mu.Unlock()
@@ -534,6 +563,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	result.Context.Epoch = read.index.epoch
 	if controller == nil && !read.index.delegateComplete {
 		result.Delegates = appwire.SessionActivityCounts{}
+		result.ActiveDelegatePrefix = nil
 	}
 	// Cold sources have no complete authority to catch up from.
 	result.Jobs.Known = true

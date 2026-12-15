@@ -172,6 +172,8 @@ func resolvePluginAgentRef(r *registry.Registry, base *provider.Profile, request
 		if _, known := r.Instance(inst); known {
 			return requested, ""
 		}
+	} else if r.ServesModel(base.ID(), requested) {
+		return requested, ""
 	}
 	refs := r.FindModel(requested)
 	for _, candidate := range refs {

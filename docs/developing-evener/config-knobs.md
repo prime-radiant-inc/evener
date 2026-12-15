@@ -33,6 +33,7 @@ packages and test files do not count.
 | `EVENER_HOST_TEMP_BASES` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/sandbox` |
 | `EVENER_HUB_LISTEN_ADDR` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `scripts/ops/deploy-hub-endpoint-test.sh` |
 | `EVENER_HUB_SPAWNED` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
+| `EVENER_HUB_STATE_ROOT` | internal | [sandboxing.md](../sandboxing.md) | `agent/sandbox` |
 | `EVENER_HUB_TOKEN` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `EVENER_HUB_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmd/evener-hub/frontend/vite.config.ts` |
 | `EVENER_LAUNCH_CONFIG_ROOT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub` |
@@ -113,7 +114,7 @@ packages and test files do not count.
 | `OPENAI_COMPATIBLE_BASE_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
 | `XDG_CACHE_HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/execenv`, `agent/sandbox` and 5 more |
 | `XDG_CONFIG_HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/internal/liveeval`, `agent/mcpconfig` and 10 more |
-| `XDG_STATE_HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/doctor`, `auth/openai` and 6 more |
+| `XDG_STATE_HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/doctor`, `agent/sandbox` and 7 more |
 | `CARGO_HOME` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox` |
 | `DISPLAY` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `GOCACHE` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv`, `agent/sandbox`, `make/fuzzing.mk` and 2 more |
@@ -131,7 +132,7 @@ packages and test files do not count.
 | `SSH_CONNECTION` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `SSH_TTY` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `TERM` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
-| `TMPDIR` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `Makefile`, `agent`, `agent/execenv` and 21 more |
+| `TMPDIR` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `Makefile`, `agent`, `agent/execenv` and 22 more |
 | `USER` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/execenv` |
 | `USERPROFILE` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `envvars/userdirs` |
 | `WAYLAND_DISPLAY` | inherited | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
@@ -170,7 +171,7 @@ machine-managed host records are described in [the hub guide](../evener-hub.md).
 |---|---|---|---|
 | `addr` | `"127.0.0.1:9180"` | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
 | `public_url` | unset | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
-| `hub_state_root` | computed at startup | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/endpoint.go`, `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` |
+| `hub_state_root` | computed at startup | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/endpoint.go`, `cmd/evener-hub/endpoint_config.go`, `cmd/evener-hub/hub_startup.go` and 1 more |
 | `state_glob` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `run_dir` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |
 | `past_index_db` | unset | [evener-hub.md](../evener-hub.md) | `cmd/evener-hub/hub_startup.go` |

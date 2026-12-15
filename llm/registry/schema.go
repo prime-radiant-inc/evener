@@ -203,6 +203,7 @@ type providerSchema struct {
 	CredentialHeaders     map[string]string      `toml:"credential_headers"`
 	DefaultModel          string                 `toml:"default_model"`
 	CheapModel            string                 `toml:"cheap_model"`
+	Disabled              *bool                  `toml:"disabled"`
 	Models                map[string]modelSchema `toml:"models"`
 	transportSchema
 	Caps
@@ -318,7 +319,7 @@ func parseLayer(data []byte, tag string, curated bool) (*Layer, error) {
 			Implicit: ps.Implicit, Name: ps.Name, Doc: ps.Doc,
 			Protocol: ps.Protocol, Surface: ps.Surface, Family: ps.Family, Transport: ps.transport(),
 			APIKey: ps.APIKey, Headers: ps.Headers, CredentialHeaders: ps.CredentialHeaders, Caps: ps.Caps,
-			DefaultModel: ps.DefaultModel, CheapModel: ps.CheapModel, Models: map[string]Model{},
+			DefaultModel: ps.DefaultModel, CheapModel: ps.CheapModel, Disabled: ps.Disabled, Models: map[string]Model{},
 		}
 		if md.IsDefined("providers", name, "api_key_env") {
 			p.APIKeyEnv = append([]string{}, ps.APIKeyEnv...)

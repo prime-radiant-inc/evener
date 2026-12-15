@@ -49,8 +49,25 @@ func runServe(args []string) error {
 	return runServeWithDeps(args, defaultServeDeps())
 }
 
-func shutdownServeTestDaemon(ctx context.Context, address, sessionID string) error {
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+address+"/rpc", http.DefaultClient)
+func serveTestAuthHeader(token string) http.Header {
+	header := http.Header{}
+	if token = strings.TrimSpace(token); token != "" {
+		header.Set("Authorization", "Bearer "+token)
+	}
+	return header
+}
+
+func dialServeURL(ctx context.Context, url, token string) (*appwire.WSTransport, error) {
+	return appwire.DialWebSocketWithHeaders(ctx, url, http.DefaultClient, serveTestAuthHeader(token))
+}
+
+func dialServeEntry(ctx context.Context, entry rendezvous.Entry) (*appwire.WSTransport, error) {
+	return dialServeURL(ctx, "ws://"+entry.Address+"/rpc", entry.HubToken)
+}
+
+func shutdownServeTestDaemon(ctx context.Context, entry rendezvous.Entry) error {
+	sessionID := entry.SessionID
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		return err
 	}
@@ -552,7 +569,7 @@ func TestServe_WritesAndRemovesRendezvousFile(t *testing.T) {
 		t.Error("Address should not be empty")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entries[0].Address, entries[0].SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entries[0]); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 
@@ -606,7 +623,7 @@ func TestRunServeNonInteractiveFlagReachesTheSession(t *testing.T) {
 			}()
 
 			entry := waitForServeTestRendezvous(t, runDir)
-			if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+			if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 				t.Fatalf("thread/shutdown: %v", err)
 			}
 
@@ -655,7 +672,7 @@ func TestRunServeRecordsAbsoluteStateDirectory(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- runServeWithDeps(args, deps) }()
 			entry := waitForServeTestRendezvous(t, runDir)
-			if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
+			if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -720,7 +737,7 @@ func TestRunServeShutdownWaitsForInFlightInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -762,7 +779,7 @@ func TestRunServeShutdownWaitsForInFlightInput(t *testing.T) {
 		t.Fatal("fake adapter was not called")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 
@@ -1905,7 +1922,7 @@ func TestRunServeRetriesBlockedRendezvousRemoval(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatalf("write the blocker: %v", err)
 	}
-	if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	if err := <-done; err != nil {
@@ -1998,7 +2015,7 @@ func TestServeSessionLifetimeEndsWhenShutdownStarts(t *testing.T) {
 	go func() { done <- runServeWithDeps(args, deps) }()
 
 	entry := waitForServeTestRendezvous(t, runDir)
-	if err := shutdownServeTestDaemon(t.Context(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(t.Context(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	if err := <-done; err != nil {

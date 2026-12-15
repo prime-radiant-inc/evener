@@ -49,7 +49,7 @@ func NormalizeWriteArguments(raw []byte) []byte {
 	if dec.Decode(&args) != nil {
 		return raw
 	}
-	if len(repair.NormalizeAliases(tool.DefWriteFile().Parameters, args)) == 0 {
+	if len(repair.NormalizeAliases(tool.DefWriteFile().Name, tool.DefWriteFile().Parameters, args)) == 0 {
 		return raw
 	}
 	normalized, err := json.Marshal(args)

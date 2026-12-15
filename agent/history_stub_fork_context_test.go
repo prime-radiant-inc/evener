@@ -48,24 +48,27 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 	}
 	root.appendTurn(schema.TurnNotesContext, llm.User(rawNote))
 	child := forkedChild(t, root)
+	// The child's own first turn can finish before this test inspects its
+	// history; that processed boundary sweeps inherited payloads while keeping
+	// the seed range that licenses the drop. Pad past the preserve window and
+	// run the sweep so these assertions never depend on that timing.
+	preserve := child.contextMgr.PreserveRecentTurns
+	recordResidentTurns(t, child, plainTurns(preserve+1)...)
+	sweepResidentHistory(t, child)
 	history := residentHistoryCopy(child)
 
+	var inheritedUser, inheritedAssistant *schema.Turn
 	seen := map[string]bool{}
-	for _, turn := range history {
+	for i := range history {
+		turn := &history[i]
 		switch turn.Kind {
 		case schema.TurnUserInput:
-			if turn.Message.Text() == "inherited-user-alpha" {
-				seen["user"] = true
-				if turn.Stored == nil {
-					t.Fatal("unchanged inherited user turn carries no seed range")
-				}
+			if inheritedUser == nil {
+				inheritedUser = turn
 			}
 		case schema.TurnAssistant:
-			if turn.Message.Text() == "inherited-assistant-beta" {
-				seen["assistant"] = true
-				if turn.Stored == nil {
-					t.Fatal("unchanged inherited assistant turn carries no seed range")
-				}
+			if inheritedAssistant == nil {
+				inheritedAssistant = turn
 			}
 		case schema.TurnNotesContext:
 			seen["notes"] = true
@@ -84,6 +87,32 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 			}
 		}
 	}
+	for _, want := range []struct {
+		marker string
+		turn   *schema.Turn
+		text   string
+	}{
+		{"user", inheritedUser, "inherited-user-alpha"},
+		{"assistant", inheritedAssistant, "inherited-assistant-beta"},
+	} {
+		if want.turn == nil {
+			t.Fatalf("child history lost its inherited %s turn: %+v", want.marker, history)
+		}
+		seen[want.marker] = true
+		if want.turn.Stored == nil {
+			t.Fatalf("unchanged inherited %s turn carries no seed range", want.marker)
+		}
+		if want.turn.BodyStub == nil {
+			t.Fatalf("unchanged inherited %s turn was not stubbed by the sweep", want.marker)
+		}
+		hydrated, err := child.decodeTurn(context.Background(), *want.turn)
+		if err != nil {
+			t.Fatalf("recover inherited %s turn from its seed range: %v", want.marker, err)
+		}
+		if hydrated.Message.Text() != want.text {
+			t.Fatalf("recovered inherited %s turn = %q, want %q", want.marker, hydrated.Message.Text(), want.text)
+		}
+	}
 	for _, marker := range []string{"user", "assistant", "notes", "boundary"} {
 		if !seen[marker] {
 			t.Fatalf("child history lost its %s turn: %+v", marker, history)
@@ -96,41 +125,49 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 func TestForkContext_SweepThenHydrateIsDeepEqual(t *testing.T) {
 	t.Parallel()
 	root, _, _ := newDelegateResourceBootstrapSession(t)
+	type inheritedMarker struct {
+		kind schema.TurnKind
+		text string
+	}
+	markers := make([]inheritedMarker, 0, 12)
 	for i := range 12 {
 		marker := string(rune('a'+i)) + "-inherited-marker"
 		if i%2 == 0 {
 			root.appendTurn(schema.TurnUserInput, llm.User(marker))
+			markers = append(markers, inheritedMarker{schema.TurnUserInput, marker})
 		} else {
 			root.appendTurn(schema.TurnAssistant, llm.Assistant(marker))
+			markers = append(markers, inheritedMarker{schema.TurnAssistant, marker})
 		}
 	}
 	child := forkedChild(t, root)
-	before := residentHistoryCopy(child)
-	beforeText := make([]string, len(before))
-	for i := range before {
-		beforeText[i] = before[i].Message.Text()
-	}
-
-	if stubbed := sweepResidentHistory(t, child); stubbed == 0 {
-		t.Fatal("sweep stubbed no inherited turns")
-	}
+	// The child's own first turn can sweep inherited payloads before this test
+	// reads them. Pad past the preserve window and run the sweep explicitly so
+	// the assertions do not depend on that timing.
+	preserve := child.contextMgr.PreserveRecentTurns
+	recordResidentTurns(t, child, plainTurns(preserve+1)...)
+	sweepResidentHistory(t, child)
 	after := residentHistoryCopy(child)
-	stubbed := 0
-	for i := range after {
-		if after[i].BodyStub == nil {
-			continue
+	if len(after) < len(markers) {
+		t.Fatalf("child history has %d turns, want at least the %d inherited turns", len(after), len(markers))
+	}
+	for i, want := range markers {
+		if after[i].Kind != want.kind {
+			t.Fatalf("inherited turn %d kind = %q, want %q", i, after[i].Kind, want.kind)
 		}
-		stubbed++
+		if after[i].Stored == nil {
+			t.Fatalf("inherited turn %d carries no seed range", i)
+		}
+		if after[i].BodyStub == nil {
+			t.Fatalf("inherited turn %d was not stubbed", i)
+		}
 		hydrated, err := child.hydrateTurn(context.Background(), after[i])
 		if err != nil {
 			t.Fatalf("hydrate stub %d: %v", i, err)
 		}
-		if hydrated.Message.Text() != beforeText[i] {
-			t.Fatalf("hydrated turn %d = %q, want the pre-sweep text %q", i, hydrated.Message.Text(), beforeText[i])
+		if hydrated.Message.Text() != want.text {
+			t.Fatalf("hydrated turn %d = %q, want %q", i, hydrated.Message.Text(), want.text)
 		}
-	}
-	if stubbed == 0 {
-		t.Fatal("no inherited turn was stubbed")
 	}
 }
 

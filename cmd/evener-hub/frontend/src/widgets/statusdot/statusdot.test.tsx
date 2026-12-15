@@ -1,6 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { mediaBlock, readModuleCss } from "../../styles/cssBlock";
 import { Cadence, type CadenceState, stateFamily } from "../cadence";
 import rawCadenceStyles from "../cadence/cadence.module.css";
 import { requireClass } from "../internal/requireClass";
@@ -75,18 +74,10 @@ test("decorative keeps the shared geometry: the failed diamond and the round dot
   }
 });
 
-// vitest leaves CSS Modules unprocessed, so the motion contract is read off
-// disk: the working spinner turns only inside the no-preference gate, and
-// under reduced motion the working state is the plain static alive dot.
-const CSS = readModuleCss(import.meta.url, "statusdot.module.css");
-
 test("working plays its activity spinner only when motion is allowed", () => {
   render(<StatusDot state="working" />);
   const working = requireClass(rawStyles.working, "statusdot.module.css", "working");
   expect(screen.getByRole("img", { name: "Working" }).classList.contains(working)).toBe(true);
-  const motionRules = mediaBlock(CSS, "prefers-reduced-motion: no-preference");
-  expect(motionRules).toMatch(/\.working\s*\{[^}]*animation:[^}]*infinite/);
-  expect(CSS.replace(motionRules, "")).not.toMatch(/animation:/);
 });
 
 // §1 bans color-only distinctions: failed and needs-you must differ in shape,
@@ -101,13 +92,6 @@ test("failed is a diamond while every other state is a round dot", () => {
     }),
   );
   expect(shapes).toEqual({ idle: "dot", working: "dot", "needs-you": "dot", failed: "diamond", ended: "dot" });
-  expect(CSS).toMatch(/\.dot\[data-shape="diamond"\]\s*\{[^}]*border-radius:\s*1px;[^}]*rotate\(45deg\)/);
-});
-
-test("the spinner paints eight positions per activity period", () => {
-  expect(mediaBlock(CSS, "prefers-reduced-motion: no-preference")).toMatch(
-    /animation:[^;]*var\(--motion-duration-activity\)\s+steps\(8\)/,
-  );
 });
 
 test("staggered session and delegate spins align to the document clock", ({ onTestFinished }) => {

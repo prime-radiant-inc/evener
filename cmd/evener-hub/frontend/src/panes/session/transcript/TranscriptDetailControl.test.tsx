@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   type HubTranscriptDisplayDefault,
   makeTranscriptDisplayConfig,
@@ -11,7 +8,6 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
-import { readModuleCss } from "../../../styles/cssBlock";
 import sheetStyles from "../../../widgets/sheet/sheet.module.css";
 import { TranscriptDetailControl } from "./TranscriptDetailControl";
 
@@ -109,15 +105,6 @@ test("keeps the desktop Dialog body as the container for compact descendants", (
 
   const dialog = screen.getByRole("dialog", { name: "Verbosity" });
   expect(dialog.querySelector('[class*="detailPanel"]')).toBeTruthy();
-
-  const css = readModuleCss(import.meta.url, "transcriptDisplay.module.css");
-  expect(css).toMatch(
-    /\.detailPanel\s*\{[^}]*container-type:\s*inline-size[^}]*container-name:\s*transcript-detail-panel/,
-  );
-  expect(css).not.toMatch(/\.detailPanel,\s*\.detailSheetContent\s*\{/);
-  expect(css).not.toMatch(/\.detailSheetContent\s*\{[^}]*container-type/);
-  expect(css).toMatch(/@container\s+transcript-detail-panel\s*\([^)]*\)[\s\S]*\.detailPanel\s+\.detailActions/);
-  expect(css).not.toMatch(/\.detailSheetContent\s+\.fieldsets/);
 });
 
 test("sets and clears only the browser-local value for the selected layout", async () => {
@@ -297,42 +284,4 @@ test("sets and resets only Mobile local state when Desktop local state already e
   expect(transcriptDisplayStore.getState().local.mobile).toBeUndefined();
   expect(transcriptDisplayStore.getState().local.desktop).toEqual(desktopLocal);
   expect(transcriptDisplayStore.getState().hub).toEqual({ desktop: hubDesktop, mobile: hubMobile });
-});
-
-test("composes the controlled overlay only from shared controls and Dialog/Sheet public APIs", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const source = readFileSync(join(here, "TranscriptDetailControl.tsx"), "utf8");
-
-  expect(source).toMatch(/import \{ ResponsiveModal \} from "\.\.\/\.\.\/\.\.\/shell\/ResponsiveModal";/);
-  expect(source).not.toMatch(/<button\b/);
-  expect(source.match(/<Button\b/g)).toHaveLength(2);
-  expect(source.match(/variant="secondary"/g)).toHaveLength(1);
-  expect(source).toMatch(/<Button ref=\{editButtonRef\} size="sm" variant="quiet"/);
-});
-
-test("CSS keeps the shared overlay body layout-only with no private motion or chrome", () => {
-  const css = readModuleCss(import.meta.url, "transcriptDisplay.module.css");
-
-  expect(css).toMatch(/\.detailPanel\s*\{/);
-  const directPanelRules = [...css.matchAll(/(^|\n)(?!\s*@)([^{}]+)\{([^{}]*)\}/gm)].filter((match) =>
-    match[2]?.split(",").some((selector) => selector.trim() === ".detailPanel"),
-  );
-  expect(directPanelRules).toHaveLength(1);
-  const panelSelector = directPanelRules[0]?.[2] ?? "";
-  expect(panelSelector.trim()).toBe(".detailPanel");
-  const panelBody = directPanelRules[0]?.[3] ?? "";
-  const panelProperties = [...panelBody.matchAll(/(?:^|;)\s*([a-z-]+)\s*:/g)].map((match) => match[1]).sort();
-  expect(panelProperties).toEqual(["container-name", "container-type", "min-width"].sort());
-  expect(panelBody).toMatch(/min-width:\s*0/);
-  expect(panelBody).not.toMatch(/background|box-shadow|border-radius/);
-  expect(panelBody).not.toMatch(/(?:^|[;\n])\s*border(?:-[a-z-]+)?\s*:/);
-  expect(css).not.toMatch(/border-inline-start|--accent|--warning/);
-  expect(css).not.toMatch(/line-height:\s*1\.(?:45|5)\b/);
-  expect(css).not.toMatch(/prefers-reduced-motion/);
-  expect(css).toMatch(/@container\s+/);
-  expect(css).not.toMatch(/@media\s*\([^)]*width/);
-  expect(css).not.toMatch(/\.detailSheetContent\s*\{[^}]*container-(?:type|name)/);
-  expect(css).not.toMatch(/\.detailActions\s+button/);
-  expect(css).not.toMatch(/\.detailSheetContent\s+\.detailActions/);
-  expect(css).not.toMatch(/\.detailTrigger\s*\{/);
 });

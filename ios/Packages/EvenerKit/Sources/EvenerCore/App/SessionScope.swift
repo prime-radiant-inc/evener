@@ -66,6 +66,9 @@ public final class SessionScope {
     public let composer: ComposerStore
     public internal(set) var runningComposerCommand = false
     @ObservationIgnored var modelCatalogNeedsRefresh = false
+    /// The last successful model catalog read for this session, so views can
+    /// name the session's model without another read.
+    public internal(set) var knownModelCatalog: ModelListResponse?
     /// The questions the session waits on and the answers in progress.
     public let questions: QuestionStore
     /// Allow and Deny for the session's pending approvals.

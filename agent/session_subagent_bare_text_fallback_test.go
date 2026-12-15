@@ -725,7 +725,7 @@ func TestSubagentBareTextFallback(t *testing.T) {
 			func(llm.Request) llm.Response {
 				close(inQuietYieldReq)
 				<-releaseQuietYieldReq
-				return quietYieldResponse("quiet-after-persisted-shell", `{"message":"waiting on shell","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet-after-persisted-shell", `{"content":"waiting on shell","next":"log_quietly_and_end_turn"}`)
 			},
 			func(req llm.Request) llm.Response {
 				drainReq = req

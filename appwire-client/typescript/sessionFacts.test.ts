@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accessFacts, hostIdOf, loadedPluginNames, sessionHosts } from "./sessionFacts";
+import { accessFacts, hostIdOf, loadedPluginNames, sessionHosts, sessionToolNames } from "./sessionFacts";
 
 describe("the host a session runs on", () => {
   const sources = [
@@ -52,6 +52,27 @@ describe("the plugins a session loaded", () => {
     expect(loadedPluginNames({ diagnostics: { plugins: [] } })).toEqual([]);
     expect(loadedPluginNames({ diagnostics: undefined })).toBeNull();
     expect(loadedPluginNames({ diagnostics: {} })).toBeNull();
+  });
+});
+
+describe("the tools a session can call", () => {
+  it("lists core and MCP tools in a stable order", () => {
+    expect(
+      sessionToolNames({
+        diagnostics: {
+          tools: [
+            { name: "shell", source: "core" },
+            { name: "linear__search", source: "mcp:linear" },
+          ],
+        },
+      }),
+    ).toEqual(["linear__search", "shell"]);
+  });
+
+  it("tells an empty inventory from an unknown one", () => {
+    expect(sessionToolNames({ diagnostics: { tools: [] } })).toEqual([]);
+    expect(sessionToolNames({ diagnostics: undefined })).toBeNull();
+    expect(sessionToolNames({ diagnostics: {} })).toBeNull();
   });
 });
 

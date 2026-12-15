@@ -74,7 +74,7 @@ func TestSession_OpenAIResponsesMalformedToolCallRecoveryUsesSafeReplay(t *testi
 			})
 		case 3:
 			args := mustJSON(t, map[string]any{
-				"message": "recovered",
+				"content": "recovered",
 				"next":    "send_and_end_turn",
 				"output": map[string]any{
 					"message":   "",
@@ -85,7 +85,7 @@ func TestSession_OpenAIResponsesMalformedToolCallRecoveryUsesSafeReplay(t *testi
 			writeResponsesFunctionCall(t, w, flusher, "resp_done", "call_done", "communicate", args)
 		case 4:
 			args := mustJSON(t, map[string]any{
-				"message": "restored",
+				"content": "restored",
 				"next":    "send_and_end_turn",
 				"output": map[string]any{
 					"message":   "",
@@ -428,7 +428,7 @@ func TestSession_OpenAIUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 			writeResponsesFunctionCall(t, w, flusher, "resp_unq", "call_unq", "my_strict_tool", unquotedArgs)
 		case 2:
 			args := mustJSON(t, map[string]any{
-				"message": "done after recovery",
+				"content": "done after recovery",
 				"next":    "send_and_end_turn",
 				"output": map[string]any{
 					"message":   "",

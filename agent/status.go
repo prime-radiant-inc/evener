@@ -26,7 +26,7 @@ var detailedStatusMCPServers = func(s *Session) []mcpconfig.ServerInfo { return 
 // ToolInfo describes a registered tool and its source.
 type ToolInfo struct {
 	Name   string `json:"name"`   // e.g. "shell", "linear__search"
-	Source string `json:"source"` // "core", "mcp:<server>", "custom"
+	Source string `json:"source"` // "core", "mcp:<server>", "provider", "custom"
 }
 
 // PluginInfo summarizes a loaded plugin.
@@ -219,7 +219,7 @@ type DetailedStatus struct {
 	Commands         []appwire.CommandDescriptor `json:"commands,omitzero"`
 	SkillCatalog     []skill.Descriptor          `json:"skill_catalog,omitempty"`
 	SkillDiagnostics []skill.Diagnostic          `json:"skill_diagnostics,omitempty"`
-	Tools            []ToolInfo                  `json:"tools,omitempty"`   // every registered tool and its source
+	Tools            []ToolInfo                  `json:"tools,omitempty"`   // every callable tool and its source
 	MCP              []mcpconfig.ServerInfo      `json:"mcp,omitempty"`     // connected MCP servers
 	Skills           []skill.SkillMeta           `json:"skills,omitempty"`  // discovered skills, sorted by name
 	Plugins          []PluginInfo                `json:"plugins,omitempty"` // loaded plugins
@@ -237,6 +237,84 @@ type DetailedStatus struct {
 
 const detailedStatusTerminalJobsLimit = 50
 
+func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
+	if s.mcpMgr == nil {
+		return nil
+	}
+	return detailedStatusMCPServers(s)
+}
+
+// availableToolNamesLocked returns the canonical names of tools this session
+// can call: tools advertised directly (including deferred tools offered through
+// tool_search) and, when run_code is advertised, registered tools its nested
+// bridge can invoke. Caller holds s.mu.
+func (s *Session) availableToolNamesLocked() map[string]bool {
+	if s == nil || s.reg == nil {
+		return map[string]bool{}
+	}
+	if len(s.cachedToolDefs) == 0 {
+		return s.reg.RegisteredNames()
+	}
+	nameMap := s.toolNameMap()
+	available := make(map[string]bool, len(s.cachedToolDefs))
+	runCodeAdvertised := false
+	for _, def := range s.cachedToolDefs {
+		canonical := canonicalToolName(def.Name, nameMap)
+		if canonical == "" {
+			continue
+		}
+		available[canonical] = true
+		if canonical == "run_code" {
+			runCodeAdvertised = true
+		}
+	}
+	if !runCodeAdvertised {
+		return available
+	}
+	resultTool := s.resultToolName()
+	for name := range s.reg.RegisteredNames() {
+		if !isCodeForbiddenTool(name, resultTool) {
+			available[name] = true
+		}
+	}
+	return available
+}
+
+// registeredToolInfos returns every callable tool and its source: core for the
+// session's built-in set, mcp:<server> for an MCP-provided tool, and custom for
+// anything else. Both DetailedStatus and a subagent's session-start event read
+// the same inventory.
+func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo {
+	mcpToolServer := map[string]string{}
+	for _, srv := range servers {
+		for _, toolName := range srv.Tools {
+			mcpToolServer[toolName] = srv.Name
+		}
+	}
+	s.mu.Lock()
+	available := s.availableToolNamesLocked()
+	s.mu.Unlock()
+	nativeWebSearch := s.providerNativeWebSearchEnabled(s.currentProfile())
+	var out []ToolInfo
+	for _, name := range s.reg.Names() {
+		if !available[name] || (nativeWebSearch && name == "web_search") {
+			continue
+		}
+		source := "custom"
+		if s.coreToolNames[name] {
+			source = "core"
+		} else if srv, ok := mcpToolServer[name]; ok {
+			source = "mcp:" + srv
+		}
+		out = append(out, ToolInfo{Name: name, Source: source})
+	}
+	if nativeWebSearch {
+		out = append(out, ToolInfo{Name: "web_search", Source: "provider"})
+	}
+	slices.SortFunc(out, func(a, b ToolInfo) int { return cmp.Compare(a.Name, b.Name) })
+	return out
+}
+
 // DetailedStatus builds a snapshot of the session's loaded tools, MCP servers,
 // skills, plugins, hooks, jobs, and public agent names.
 func (s *Session) DetailedStatus() DetailedStatus {
@@ -253,28 +331,8 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		})
 	}
 
-	// Build MCP tool → server name map for tool categorization.
-	mcpToolServer := map[string]string{}
-	if s.mcpMgr != nil {
-		servers := detailedStatusMCPServers(s)
-		ds.MCP = servers
-		for _, srv := range servers {
-			for _, toolName := range srv.Tools {
-				mcpToolServer[toolName] = srv.Name
-			}
-		}
-	}
-
-	// Categorize registered tools.
-	for _, name := range s.reg.Names() {
-		source := "custom"
-		if s.coreToolNames[name] {
-			source = "core"
-		} else if srv, ok := mcpToolServer[name]; ok {
-			source = "mcp:" + srv
-		}
-		ds.Tools = append(ds.Tools, ToolInfo{Name: name, Source: source})
-	}
+	ds.MCP = s.mcpServerInfos()
+	ds.Tools = s.registeredToolInfos(ds.MCP)
 
 	// Inspection retains every winner; completion uses only the user view, and
 	// only for skills this session can actually load (a session without the

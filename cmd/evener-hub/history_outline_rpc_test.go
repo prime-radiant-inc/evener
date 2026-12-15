@@ -1011,6 +1011,54 @@ func TestSavedOutlineReadOmitsHistoricalDelegatesAndKeepsSkills(t *testing.T) {
 	if mergedFull.Evener.Diagnostics == nil || len(mergedFull.Evener.Diagnostics.Delegates) != 1 {
 		t.Fatalf("full merge delegates = %+v, want dlg_hist", mergedFull.Evener.Diagnostics)
 	}
+
+	childLive := appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID,
+		Evener: appwire.EvenerThread{
+			Kind:      "subagent",
+			ParentRef: "local:parent",
+			Diagnostics: &appwire.EvenerDiagnostics{
+				Tools: []appwire.EvenerToolInfo{{Name: "read_file", Source: "core"}},
+			},
+		},
+	}
+	mergedChildOutline, err := mergePastThreadForRead(t.Context(), cfg, outlineParams, childLive, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSavedOutlineDiagnostics(t, "live-descendant outline merge", mergedChildOutline.Evener.Diagnostics)
+	if got := mergedChildOutline.Evener.Diagnostics.Tools; len(got) != 1 || got[0].Name != "read_file" {
+		t.Fatalf("live-descendant outline merge tools = %+v, want the child's own inventory", got)
+	}
+	mergedChildFull, err := mergePastThreadForRead(t.Context(), cfg, appwire.ThreadReadParams{Ref: ref, ItemsView: string(appwire.TurnItemsViewFull)}, childLive, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childFullDiag := mergedChildFull.Evener.Diagnostics
+	if childFullDiag == nil || len(childFullDiag.Delegates) != 1 || childFullDiag.Delegates[0].DelegateID != "dlg_hist" {
+		t.Fatalf("live-descendant full merge delegates = %+v, want dlg_hist", childFullDiag)
+	}
+	if len(childFullDiag.Tools) != 1 || !hasSkill(childFullDiag.Skills, "project-skill") {
+		t.Fatalf("live-descendant full merge diagnostics = %+v, want tools and project-skill", childFullDiag)
+	}
+
+	forkLive := appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID,
+		Evener: appwire.EvenerThread{
+			Kind:      "fork",
+			ParentRef: "local:parent",
+			Diagnostics: &appwire.EvenerDiagnostics{
+				Tools: []appwire.EvenerToolInfo{{Name: "read_file", Source: "core"}},
+			},
+		},
+	}
+	mergedFork, err := mergePastThreadForRead(t.Context(), cfg, outlineParams, forkLive, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mergedFork.Evener.Diagnostics.Tools) != 1 || hasSkill(mergedFork.Evener.Diagnostics.Skills, "project-skill") {
+		t.Fatalf("fork merge diagnostics = %+v, want only the live tools", mergedFork.Evener.Diagnostics)
+	}
 }
 
 func TestHubSlimsLiveOutlineDiagnosticsFromOlderDaemon(t *testing.T) {
@@ -1090,7 +1138,10 @@ func TestHubSlimsLiveOutlineDiagnosticsFromOlderDaemon(t *testing.T) {
 			if len(diag.Skills) != 1 || diag.Skills[0].Name != "kept-skill" || diag.TurnSlots == nil || diag.TurnSlots.Cap != 4 {
 				t.Fatalf("outline lost kept fields: %+v", diag)
 			}
-			if len(diag.Tools) != 0 || len(diag.MCP) != 0 || len(diag.Jobs) != 0 || len(diag.Watches) != 0 ||
+			if len(diag.Tools) != 1 || diag.Tools[0].Name != "shell" {
+				t.Fatalf("outline tools = %+v, want the session's tool inventory", diag.Tools)
+			}
+			if len(diag.MCP) != 0 || len(diag.Jobs) != 0 || len(diag.Watches) != 0 ||
 				len(diag.HookEvents) != 0 || len(diag.Agents) != 0 || len(diag.SkillDiagnostics) != 0 {
 				t.Fatalf("outline retained heavy diagnostics: %+v", diag)
 			}

@@ -149,7 +149,7 @@ func TestManagerProviderSchemaPreservesNumericBounds(t *testing.T) {
 				var args map[string]any
 				if name == "delegate_send" {
 					args = pair
-					args["to"], args["input_mode"], args["message"] = "local:worker", "queue", "answer-sentinel"
+					args["to"], args["input_mode"], args["content"] = "local:worker", "queue", "answer-sentinel"
 					args["client_mutation_id"], args["expected_instance_id"] = "mutation-sentinel", "instance-sentinel"
 				} else {
 					pair["ref"] = "local:worker"

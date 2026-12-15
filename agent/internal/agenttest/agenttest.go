@@ -172,7 +172,7 @@ const (
 
 // CommunicateCall builds a tool call to the communicate tool carrying message.
 func CommunicateCall(id, message string) llm.ToolCallData {
-	return CommunicateCallArgs(id, map[string]any{"message": message})
+	return CommunicateCallArgs(id, map[string]any{"content": message})
 }
 
 // CommunicateCallArgs builds a communicate tool call from raw argument values,
@@ -181,7 +181,7 @@ func CommunicateCallArgs(id string, args map[string]any) llm.ToolCallData {
 	normalized := map[string]any{}
 
 	var message string
-	if v, ok := args["message"]; ok && v != nil {
+	if v, ok := args["content"]; ok && v != nil {
 		message = strings.TrimSpace(fmt.Sprint(v))
 	}
 
@@ -209,7 +209,7 @@ func CommunicateCallArgs(id string, args map[string]any) llm.ToolCallData {
 		}
 	}
 
-	normalized["message"] = message
+	normalized["content"] = message
 	normalized["next"] = next
 	if _, explicitOutput := args["output"]; output != nil && (explicitOutput || next == communicateNextSendAndEndTurn) {
 		normalized["output"] = output
@@ -243,7 +243,7 @@ func CommunicateResponse(endTurn bool, message string) llm.Response {
 		next = communicateNextSendAndContinue
 	}
 	payload := map[string]any{
-		"message": message,
+		"content": message,
 		"next":    next,
 	}
 	if endTurn {

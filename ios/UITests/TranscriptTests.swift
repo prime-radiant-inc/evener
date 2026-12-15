@@ -175,16 +175,17 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript")
     }
 
-    func testSentMessageAndTimestampStartAtTheToolRowsReadingEdge() {
+    func testSentMessageSitsAtTheTrailingReadingEdgeWhileTimestampLeads() {
         // The tax-rounding session fits a sent message, a short reply, and a tool call on one page.
         launch("-demo", "-session", "local:b22fa69c10793c91ac3f60")
         let call = waitFor("transcript.step")
         let sent = waitFor("transcript.row.user")
         let time = waitFor("transcript.row.time")
         // Selectable text extends its accessibility frame just outside a bubble's visible fill.
-        XCTAssertEqual(sent.frame.minX, call.frame.minX, accuracy: 3)
+        XCTAssertEqual(sent.frame.maxX, call.frame.maxX, accuracy: 3)
+        XCTAssertGreaterThan(sent.frame.minX, call.frame.minX + 10)
         XCTAssertEqual(time.frame.minX, call.frame.minX, accuracy: 1)
-        shot("leading-transcript", wholeScreen: true)
+        shot("trailing-user-bubble", wholeScreen: true)
     }
 
     /// Resolve deep targets before starting the timer. The window follows
@@ -559,6 +560,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     func testTappingAFailedStepsMarkOpensTheStep() {
         launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        readOnFromTheFirstMessage(until: "transcript.actionGroup")
         let identifier = waitFor(first("transcript.call.memory_write.")).identifier
         let call = visibleTranscriptAction(identifier, searchEarlier: true)
         let step = call.buttons["transcript.step"].firstMatch
@@ -568,6 +570,7 @@ final class TranscriptTests: EvenerUITestCase {
         // title's tap target reaches the call's bottom, so it holds the mark.
         XCTAssertEqual(step.frame.minY, call.frame.minY, accuracy: 1)
         XCTAssertEqual(step.frame.maxY, call.frame.maxY, accuracy: 1)
+        shot("failed-call-inside-group")
         // The mark's own line, at the leading edge.
         step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1))
             .withOffset(CGVector(dx: 30, dy: -12)).tap()

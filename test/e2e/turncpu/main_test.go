@@ -2,15 +2,18 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/server"
 )
 
 // answer is the tool call the scripted provider made in one reply.
@@ -60,6 +63,40 @@ func ask(t *testing.T, p *provider, session string) answer {
 
 func newTestProvider(o options) *provider {
 	return &provider{o: o, workDir: "/work", children: map[string]int{}}
+}
+
+func newAuthServer(t *testing.T, token string) string {
+	t.Helper()
+	srv := server.NewServer(server.ServerConfig{HubToken: token})
+	prepared, err := server.PrepareAppIdentityForRef("local", "turncpu-thread", "local:turncpu-thread", "")
+	if err != nil {
+		srv.Close()
+		t.Fatalf("prepare app identity: %v", err)
+	}
+	srv.ReplaceAppIdentity(prepared, nil)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(func() {
+		ts.Close()
+		srv.Close()
+	})
+	return strings.TrimPrefix(ts.URL, "http://")
+}
+
+func TestDriveServeAuthenticates(t *testing.T) {
+	const token = "turncpu-test-token"
+	addr := newAuthServer(t, token)
+	exited := make(chan error, 1)
+	if _, err := driveServe(context.Background(), addr, token, 0, exited); err != nil {
+		t.Fatalf("driveServe: %v", err)
+	}
+}
+
+func TestProbeIdleAuthenticates(t *testing.T) {
+	const token = "turncpu-test-token"
+	addr := newAuthServer(t, token)
+	if err := probeIdle(context.Background(), addr, token, 1, os.Getpid()); err != nil {
+		t.Fatalf("probeIdle: %v", err)
+	}
 }
 
 // TestProviderEndsLastTurnOnlyAfterEveryDelegateReports pins the round

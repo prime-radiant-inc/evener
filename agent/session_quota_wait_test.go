@@ -644,7 +644,7 @@ func TestStoppingAQuotaWaitingDelegateIsAnOrdinaryStop(t *testing.T) {
 		jm.mu.Unlock()
 	})
 
-	if _, err := jobStopTool(context.Background(), root, map[string]any{"target": delegateID}, jobToolResultDefaultMaxChar); err != nil {
+	if _, err := jobStopTool(context.Background(), root, map[string]any{"job_id": delegateID}, jobToolResultDefaultMaxChar); err != nil {
 		t.Fatalf("job_stop: %v", err)
 	}
 	testwait.Until(t, "the stopped delegate's run ends", func() bool { return subagentDone(sub) })
@@ -1054,7 +1054,7 @@ func TestStoppingADelegateWhoseDriveWaitsForQuota(t *testing.T) {
 		}},
 		{"subtree stop", func(t *testing.T, root *Session, delegateID string) {
 			t.Helper()
-			if _, err := jobStopTool(context.Background(), root, map[string]any{"target": delegateID}, jobToolResultDefaultMaxChar); err != nil {
+			if _, err := jobStopTool(context.Background(), root, map[string]any{"job_id": delegateID}, jobToolResultDefaultMaxChar); err != nil {
 				t.Fatalf("job_stop: %v", err)
 			}
 		}},
@@ -1198,7 +1198,7 @@ func TestCapacityReclamationSparesADelegateWaitingForQuota(t *testing.T) {
 // active goal stays active.
 func TestModelSwitchWhileWaitingFiltersThisTurnsEarlierReasoning(t *testing.T) {
 	limit := usageLimitError(t, "anthropic", quotaResetAt)
-	progress := communicateCallArgs("progress-update", map[string]any{"message": "halfway there", "next": "send_and_continue"})
+	progress := communicateCallArgs("progress-update", map[string]any{"content": "halfway there", "next": "send_and_continue"})
 	done := communicateCall("finished", "back at work")
 	steps := []func(llm.Request) (llm.Response, error){
 		// The old model's first round thinks (signed) and makes progress.

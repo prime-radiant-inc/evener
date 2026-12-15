@@ -48,7 +48,7 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher, _ := w.(http.Flusher)
 			args := mustJSON(t, map[string]any{
-				"message": "full-history retry answered",
+				"content": "full-history retry answered",
 				"next":    "send_and_end_turn",
 				"output": map[string]any{
 					"message":   "",

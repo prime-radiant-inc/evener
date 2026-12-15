@@ -21,6 +21,17 @@ WORKSPACE_TEST_PATTERNS := $(call ws-patterns,$(GO_MODULES))
 # explicit GOLANGCI_LINT_CACHE override.
 GOLANGCI_LINT_CACHE ?= $(shell scripts/lib/golangci-lint-cache.sh)
 
+# The Go-backed lint lanes compile and load packages through Go's build cache.
+# Every lane on a machine shares the ambient GOCACHE, and a sibling lane's
+# `go clean -cache` deletes entries under it while a lint loader is reading
+# export data, producing spurious `could not import ... (open ...-d: no such
+# file or directory)` failures. Keep the lint cache beside the configured
+# GOCACHE, on the same volume but outside the directory `go clean -cache`
+# empties, or fall back to a writable cache under ${TMPDIR:-/tmp} when that
+# sibling is not writable or creatable. `?=` deliberately preserves an
+# operator's explicit LINT_GOCACHE override.
+LINT_GOCACHE ?= $(shell scripts/lib/lint-gocache.sh)
+
 define run_quiet_lint
 	@set -u; start="$$(date +%s)"; log="$$(mktemp "$${TMPDIR:-/tmp}/evener-lint-check.XXXXXX")" || exit 1; \
 	trap 'rm -f "$$log"' EXIT HUP INT TERM; \

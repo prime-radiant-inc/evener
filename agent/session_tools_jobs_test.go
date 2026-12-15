@@ -120,7 +120,7 @@ func TestJobStatusReportsRunTimeoutAttribution(t *testing.T) {
 	}
 	waitForShellDone(t, s.jobManager, result.JobID)
 	status := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
-		ID: "status", Name: "job_status", Arguments: json.RawMessage(fmt.Sprintf(`{"target":%q}`, result.JobID)),
+		ID: "status", Name: "job_status", Arguments: json.RawMessage(fmt.Sprintf(`{"job_id":%q}`, result.JobID)),
 	})
 	if status.IsError {
 		t.Fatalf("job_status: %s", status.Output)
@@ -174,7 +174,7 @@ func TestJobStatusDescriptionFallbackToTask(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	value, err := jobStatusTool(s, map[string]any{"target": jobID}, 1<<20)
+	value, err := jobStatusTool(s, map[string]any{"job_id": jobID}, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -75,12 +75,15 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
     if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // On hoverless devices CSS hides cards without long-press support, so a
+      // hidden card must leave the key to the surface behind it.
+      if (isHoverless() && !longPressEnabled) return;
       event.preventDefault();
       dismiss();
     };
     ownerDocument.addEventListener("keydown", onKey, true);
     return () => ownerDocument.removeEventListener("keydown", onKey, true);
-  }, [dismiss, ownerDocument, visible]);
+  }, [dismiss, longPressEnabled, ownerDocument, visible]);
 
   // Turning long-press mode off mid-gesture clears the press and its listeners.
   useEffect(() => {

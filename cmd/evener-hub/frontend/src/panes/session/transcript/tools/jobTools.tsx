@@ -147,7 +147,8 @@ function delegateSendTranscriptRef(item: ItemModel): string | undefined {
 function DelegateSendBody(props: ToolRenderProps) {
   const { item } = props;
   const args = parseArgs(item.argumentsJSON);
-  const message = str(args, "message");
+  // Older transcripts carry the message under `message`; display only.
+  const message = str(args, "content") ?? str(args, "message");
   const response = delegateSendResponse(item);
   // Results the caller had not yet received, which the wait carried ahead of
   // its own reply (#3906), oldest first.

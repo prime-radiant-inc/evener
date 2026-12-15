@@ -150,7 +150,7 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 			// tell this relay re-attaching from a second relay that reached the
 			// same thread by another address (appsource.WithRelayIdentity).
 			relayCtx = appsource.WithRelayIdentity(relayCtx, relayKey)
-			relayHandle = &hubRelayHandle{ready: make(chan struct{}), cancel: cancelRelay}
+			relayHandle = &hubRelayHandle{ready: make(chan struct{}), ctx: relayCtx, cancel: cancelRelay}
 			r.relayed[relayKey] = relayHandle
 			// Read the departure signal before the subscription below can take
 			// the thread's live interest from zero to one: any departure after
@@ -565,6 +565,7 @@ func (s *relaySupervisor) broadcastNotification(notification appwire.Notificatio
 		notification = enrichOutputImageNotification(s.thread.SessionID, s.thread.CWD, s.argsByCallID, notification)
 	}
 	s.r.server.Broadcast(s.relayKey, notification.Method, notification.Params)
+	s.r.wakeNavigation(s.relayHandle, s.thread, s.source, notification)
 }
 
 func (s *relaySupervisor) retireIfIdle() bool {

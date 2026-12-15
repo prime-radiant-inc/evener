@@ -1045,7 +1045,7 @@ func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
 			}
 		case "send":
 			if value != nil {
-				return watchArgs{}, errors.New("invalid_request: job_watch delivers to the watcher automatically; send is not a public argument")
+				return watchArgs{}, errJobWatchSendNotPublic
 			}
 		case "receiver_session_id", "receiver_delegate_id":
 			if !emptyStringArgument(value) {

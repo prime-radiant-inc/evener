@@ -46,7 +46,7 @@ func (a *idempotencyTurnAdapter) Name() string { return "openai" }
 func (a *idempotencyTurnAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
 	a.calls.Add(1)
 	args, _ := json.Marshal(map[string]any{
-		"message": "ok",
+		"content": "ok",
 		"next":    "send_and_end_turn",
 		"output":  map[string]any{"message": "", "data": map[string]any{}, "artifacts": []string{}},
 	})

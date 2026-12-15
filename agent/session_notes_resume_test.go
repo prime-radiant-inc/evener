@@ -30,7 +30,7 @@ func TestRestoredNotesContextNeverReachesModelUnescaped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	notesToolExec(context.Background(), t, live, "set-1", "notes_agent_set", map[string]any{"note": breakout})
+	notesToolExec(context.Background(), t, live, "set-1", "notes_agent_set", map[string]any{"content": breakout})
 	live.maybeAppendNotesContext()
 	meta := live.Meta()
 

@@ -17,7 +17,7 @@ import (
 // with one that refuses it.
 func startLifecycleProbeDaemon(t *testing.T, sessionID string, status func() appwire.DaemonLifecycle) (*StatusProber, rendezvous.Entry) {
 	t.Helper()
-	srv := server.NewServer(server.ServerConfig{})
+	srv := server.NewServer(server.ServerConfig{HubToken: probeDaemonTestToken})
 	setAppIdentity(t, srv, "local", sessionID)
 	srv.SetState(appwire.ThreadStatusIdle)
 	srv.SetThreadEnvelopeSource(wireProbeEnvelopeSource{})
@@ -29,6 +29,7 @@ func startLifecycleProbeDaemon(t *testing.T, sessionID string, status func() app
 	t.Cleanup(httpSrv.Close)
 	return &StatusProber{client: httpSrv.Client()}, rendezvous.Entry{
 		Endpoint: "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/rpc",
+		HubToken: probeDaemonTestToken,
 	}
 }
 

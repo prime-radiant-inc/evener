@@ -50,6 +50,57 @@ func TestGitleaksAllowlistsBuiltFrontendDist(t *testing.T) {
 	}
 }
 
+// iOS build products are gitignored output: xcodebuild's -derivedDataPath
+// build/DerivedData (build-app.sh, ui-test.sh) and SwiftPM's .build/out/Products
+// carry byte-identical copies of the vendored Mermaid bundle and pairing-vector
+// fixtures already allowlisted at their source paths. Without the build-output
+// exclusion, a bare `make secret-scan` after either iOS script fails on those
+// copies.
+const (
+	iosMermaidBuildCopy  = "ios/build/DerivedData/Build/Products/Debug-iphonesimulator/Evener.app/EvenerUI_EvenerDesign.bundle/Mermaid/mermaid.min.js"
+	iosMermaidXCTestCopy = "ios/build/DerivedData/Build/Products/Debug-iphonesimulator/EvenerUITests-Runner.app/PlugIns/EvenerUITests.xctest/EvenerUI_EvenerDesign.bundle/Mermaid/mermaid.min.js"
+	iosPairingBuildCopy  = "ios/Packages/EvenerKit/.build/out/Products/Debug/EvenerKit_HubPairingTests.bundle/Fixtures/pairing-vectors.json"
+	iosPairingXCTestCopy = "ios/Packages/EvenerKit/.build/out/Products/Debug/HubPairingTests.xctest/Contents/Resources/Fixtures/pairing-vectors.json"
+	iosMermaidSource     = "ios/Packages/EvenerUI/Sources/EvenerDesign/Mermaid/mermaid.min.js"
+	iosPairingSource     = "ios/Packages/EvenerKit/Tests/HubPairingTests/Fixtures/pairing-vectors.json"
+)
+
+// TestGitleaksAllowlistsIOSBuildProducts guards the iOS build-output exclusion:
+// the secret scan walks the working tree, so copies of already-allowlisted iOS
+// resources under gitignored build output tripped gitleaks' generic-api-key
+// rule after an iOS build.
+func TestGitleaksAllowlistsIOSBuildProducts(t *testing.T) {
+	t.Parallel()
+
+	paths := gitleaksAllowlistPaths(t)
+	for _, buildCopy := range []string{
+		iosMermaidBuildCopy,
+		iosMermaidXCTestCopy,
+		iosPairingBuildCopy,
+		iosPairingXCTestCopy,
+	} {
+		if !anyGitleaksPathMatches(t, paths, buildCopy) {
+			t.Errorf(".gitleaks.toml allowlists no path matching the iOS build product %q, "+
+				"so a bare `make secret-scan` after an iOS build fails on the copied "+
+				"allowlisted fixture; add the gitignored iOS build output root to "+
+				"[allowlist].paths", buildCopy)
+		}
+	}
+	// Negative controls: the exclusion is scoped to build output. Tracked iOS
+	// sources stay scanned, both the allowlisted assets and ordinary sources.
+	for _, source := range []string{
+		iosMermaidSource,
+		iosPairingSource,
+		"ios/App/EvenerApp.swift",
+		"ios/scripts/build-app.sh",
+	} {
+		if anyGitleaksPathMatches(t, paths, source) {
+			t.Errorf(".gitleaks.toml path-allowlists %q, but that is an iOS source, not "+
+				"build output; scope the exclusion to the build output roots so sources stay scanned", source)
+		}
+	}
+}
+
 type gitleaksConfig struct {
 	Allowlist struct {
 		Paths []string `toml:"paths"`

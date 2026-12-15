@@ -300,6 +300,7 @@ struct SessionCommandsTests {
         #expect(try await scope.submitComposer() == nil)
         try await settled("the effort changes") { scope.thread.model?.reasoningEffort == "low" }
         let catalog = try await scope.modelCatalog()
+        #expect(scope.knownModelCatalog == catalog)
         let initial = try #require(scope.thread.model?.catalogModelID)
         #expect(catalog.data.contains { $0.qualifiedID == initial })
         let other = try #require(catalog.data.last { $0.qualifiedID != initial })

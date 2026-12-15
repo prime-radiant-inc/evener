@@ -16,7 +16,7 @@ func covPendingDelivery(id string, generation uint64, owner string, kind PacketK
 		OwnerDelegateID: owner,
 		Packet: TerminalPacket{
 			Kind:                   kind,
-			Message:                json.RawMessage(`{"message":"` + marker + `"}`),
+			Message:                json.RawMessage(`{"content":"` + marker + `"}`),
 			StructuredResult:       json.RawMessage(`{"result":"` + marker + `"}`),
 			StructuredResultValid:  &valid,
 			StructuredResultReason: "reason-" + marker,

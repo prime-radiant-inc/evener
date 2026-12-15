@@ -152,6 +152,16 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	// carries it so a subagent's thread reports its own access (S15).
 	start.Sandbox = s.cfg.Sandbox
 	start.SandboxNet = appwire.ClonePointer(s.cfg.SandboxNet)
+	// A descendant's thread projection is event-shaped and cannot sample its
+	// session on read, so its start carries the child's own tool inventory.
+	// Roots read the envelope instead.
+	if s.isSubagentSession() {
+		tools := s.registeredToolInfos(s.mcpServerInfos())
+		start.Tools = make([]appwire.EvenerToolInfo, len(tools))
+		for i, tool := range tools {
+			start.Tools[i] = appwire.EvenerToolInfo{Name: tool.Name, Source: tool.Source}
+		}
+	}
 	// Construction (including restored worktree re-entry) has installed the
 	// environment before this seed. Do not use the cached launch directory.
 	s.mu.Lock()

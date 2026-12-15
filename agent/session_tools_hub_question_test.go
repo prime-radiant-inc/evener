@@ -109,10 +109,10 @@ func TestManagerAskFenceSendContract(t *testing.T) {
 					fence = "revision_" + strconv.FormatUint(*revision, 10)
 				}
 				t.Run(mode+"/"+map[bool]string{false: "message", true: "input"}[typed]+"/"+fence, func(t *testing.T) {
-					args := map[string]any{"to": "local:worker", "input_mode": mode, "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel", "message": "answer-sentinel"}
+					args := map[string]any{"to": "local:worker", "input_mode": mode, "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel", "content": "answer-sentinel"}
 					input := []appwire.InputItem{{Type: "text", Text: "answer-sentinel"}}
 					if typed {
-						delete(args, "message")
+						delete(args, "content")
 						args["input"] = []any{map[string]any{"type": "text", "text": "answer-sentinel"}}
 					}
 					boot := ""
@@ -134,7 +134,7 @@ func TestManagerAskFenceSendContract(t *testing.T) {
 			}
 		}
 	}
-	base := map[string]any{"to": "local:worker", "input_mode": "queue", "message": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel"}
+	base := map[string]any{"to": "local:worker", "input_mode": "queue", "content": "answer-sentinel", "client_mutation_id": "mutation-sentinel", "expected_instance_id": "instance-sentinel"}
 	for name, fields := range map[string]map[string]any{
 		"missing_boot":     {"expected_ask_revision": 0},
 		"missing_revision": {"expected_ask_boot_generation": "boot-sentinel"},
@@ -164,7 +164,7 @@ func TestManagerAskFenceSendContract(t *testing.T) {
 		"pair":     {"expected_ask_revision": 0, "expected_ask_boot_generation": "boot-sentinel"},
 	} {
 		t.Run("ordinary/"+name, func(t *testing.T) {
-			args := map[string]any{"to": "dlg_missing", "message": "answer-sentinel"}
+			args := map[string]any{"to": "dlg_missing", "content": "answer-sentinel"}
 			maps.Copy(args, fields)
 			checkManagerQuestionCall(t, root, client, "delegate_send", args, false, appwire.SessionOperationRequest{})
 		})

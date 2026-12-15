@@ -54,6 +54,21 @@ struct ModelGroupsTests {
         #expect(thread.catalogModelID == "account/vendor/model")
     }
 
+    @Test func theLiveModelIdentityBeatsTheBoardNameWhichRemainsTheFallback() {
+        var thread = ThreadModel(ref: "local:t", threadId: "t", lastFrameAt: .distantPast)
+        thread.modelProvider = "meridian"
+        thread.model = "swift"
+        #expect(thread.displayModelName(catalog: nil, boardName: "Meridian Large") == "swift")
+
+        let catalog = ModelListResponse(data: listed)
+        #expect(thread.displayModelName(catalog: catalog, boardName: "Old Board Name") == "Meridian Swift")
+
+        thread.modelProvider = ""
+        thread.model = ""
+        #expect(thread.displayModelName(catalog: catalog, boardName: "Meridian Large") == "Meridian Large")
+        #expect(thread.displayModelName(catalog: nil, boardName: "  ") == nil)
+    }
+
     @Test func aQualifiedCommandBeatsAnotherModelsBareID() {
         let alpha = model("alpha", "tiny")
         let beta = model("beta", "alpha/tiny")

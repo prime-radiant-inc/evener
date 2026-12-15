@@ -63,7 +63,7 @@ func writeTranscriptPairs(t testing.TB, path string, pairs int) {
 // A thread served from a transcript reads its persisted history: a persisted
 // communicate call is the agent message it said.
 func TestServedTranscriptReadsPersistedCommunicate(t *testing.T) {
-	call := llm.ToolCallData{ID: "persisted-call", Name: "communicate", Arguments: json.RawMessage(`{"message":"hydrated"}`)}
+	call := llm.ToolCallData{ID: "persisted-call", Name: "communicate", Arguments: json.RawMessage(`{"content":"hydrated"}`)}
 	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_hydrate",
 		schema.NewTurn(schema.TurnUserInput, llm.User("run")),
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}},

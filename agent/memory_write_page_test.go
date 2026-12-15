@@ -17,7 +17,7 @@ import (
 func TestMemoryWriteWritesStampedPageFromFields(t *testing.T) {
 	t.Parallel()
 	s, scope := memoryWritesSession(t)
-	res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When code handles money", "body": "# Money is integer cents\n\nMoney is integer cents.\n"})
+	res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "cents.md", "when": "When code handles money", "content": "# Money is integer cents\n\nMoney is integer cents.\n"})
 	if res.IsError || strings.Contains(res.Output, "\n\n") {
 		t.Fatalf("%+v", res)
 	}
@@ -34,8 +34,8 @@ func TestMemoryWriteWritesStampedPageFromFields(t *testing.T) {
 		t.Fatalf("a page with a when is marked %q: %q", memorypages.NoDescription, page.Description)
 	}
 	for _, args := range []map[string]any{
-		{"when": "w", "body": "---\ndescription: d\n---\n"},
-		{"when": " ", "body": "# T\nfact\n"},
+		{"when": "w", "content": "---\ndescription: d\n---\n"},
+		{"when": " ", "content": "# T\nfact\n"},
 	} {
 		args["scope"], args["file_path"] = "personal", "x.md"
 		if res := memoryExec(t, s, "memory_write", args); !res.IsError {
@@ -52,7 +52,7 @@ func TestMemoryWriteFromFieldsReplacesThePage(t *testing.T) {
 	t.Parallel()
 	s, scope := memoryWritesSession(t)
 	for _, body := range []string{"# Old\n\nold fact\n", "# New\n"} {
-		if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "a.md", "when": "When w", "body": body}); res.IsError {
+		if res := memoryExec(t, s, "memory_write", map[string]any{"scope": "personal", "file_path": "a.md", "when": "When w", "content": body}); res.IsError {
 			t.Fatal(res.Output)
 		}
 	}
@@ -71,7 +71,7 @@ func TestMemoryWriteDefinitionHoldsOnlyFieldParameters(t *testing.T) {
 	if len(props) != 4 {
 		t.Fatalf("properties = %v", props)
 	}
-	for _, name := range []string{"scope", "file_path", "when", "body"} {
+	for _, name := range []string{"scope", "file_path", "when", "content"} {
 		if _, ok := props[name]; !ok {
 			t.Fatalf("no %s property", name)
 		}

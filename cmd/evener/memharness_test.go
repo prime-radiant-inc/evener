@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -527,7 +526,7 @@ func TestMemHarness(t *testing.T) {
 	entry := waitForServeTestRendezvousWithin(t, runDir, 10*time.Minute, done)
 
 	ctx := context.Background()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +761,7 @@ func TestMemHarness(t *testing.T) {
 		requireNoRunOwnedPending("before idle sample")
 		report("idle")
 	}
-	if err := shutdownServeTestDaemon(ctx, entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {

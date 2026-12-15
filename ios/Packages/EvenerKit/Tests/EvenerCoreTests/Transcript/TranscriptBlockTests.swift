@@ -233,7 +233,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             $0.raw = .object(["commentary": .string("maintenance checkpoint seven")])
         }
         var note = tool("note", "notes_agent_set")
-        note.argumentsJSON = #"{"note":"requested wording"}"#
+        note.argumentsJSON = #"{"content":"requested wording"}"#
         note.raw = .object(["agentNote": .string("maintenance checkpoint eight")])
         let blocks = await arrange([makeTurn([user("input"), notice, note])])
         let hits = blocks.flatMap { TranscriptMatch.occurrences(of: "checkpoint", in: $0.searchText, block: $0.id) }
@@ -658,36 +658,40 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.first { $0.rowKey == "r" }?.timestamp == replied)
     }
 
-    @Test func failedCallsStandOutsideGroupsAndNonzeroExitStaysInside() async throws {
+    @Test func failedCallsStayInsideActionGroups() async throws {
         let calls = [tool("a"), tool("b", failed: true), tool("c")]
 
-        let levels: [(TranscriptVerbosity, Bool)] = [
-            (.chat, false), (.intent, false), (.tools, false), (.activity, true), (.full, true),
-        ]
-        for (level, opens) in levels {
+        let closed = await arrange([makeTurn(calls)], verbosity: .chat)
+        let closedGroup = try #require(actionGroup(closed))
+        #expect(closedGroup.count == 3)
+        #expect(!closedGroup.isOpen)
+        #expect(stepBlocks(closed).isEmpty)
+        #expect(failedRow(closed, id: "b") == nil)
+
+        let opened = await arrange([makeTurn(calls)], verbosity: .intent)
+        let openedGroup = try #require(actionGroup(opened))
+        #expect(openedGroup.count == 3)
+        #expect(openedGroup.isOpen)
+        let failed = try #require(failedRow(opened, id: "b"))
+        guard case .row(_, let failedOpen) = failed.content else {
+            Issue.record("the failed call stopped being its own row")
+            return
+        }
+        #expect(!failedOpen)
+        #expect(failed.memberOf == openedGroup.block.id)
+        #expect(stepBlocks(opened).map { $0.row.id } == ["a", "c"])
+
+        for (level, opens) in [(TranscriptVerbosity.tools, false), (.activity, true), (.full, true)] {
             let blocks = await arrange([makeTurn(calls)], verbosity: level)
+            #expect(groupedActions(blocks).isEmpty)
             let failed = try #require(failedRow(blocks, id: "b"))
             guard case .row(_, let failedOpen) = failed.content else {
                 Issue.record("the failed call stopped being its own row")
                 return
             }
             #expect(failedOpen == opens)
-            #expect(!stepBlocks(blocks).contains { $0.row.id == "b" })
-
-            let groups = groupedActions(blocks)
-            if !level.arrangesActionGroups {
-                #expect(groups.isEmpty)
-                #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
-                #expect(stepBlocks(blocks).allSatisfy { $0.isOpen == opens })
-            } else if level == .chat {
-                #expect(groups.map { $0.count } == [1, 1])
-                #expect(groups.allSatisfy { !$0.isOpen })
-                #expect(stepBlocks(blocks).isEmpty)
-            } else {
-                // Each call the failure parts from the other is alone.
-                #expect(groups.isEmpty)
-                #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
-            }
+            #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "c"])
+            #expect(stepBlocks(blocks).allSatisfy { $0.isOpen == opens })
         }
 
         let exitOnly = [tool("x", exitCode: 7), tool("y", exitCode: 1)]
@@ -811,8 +815,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
 
         #expect(shape(blocks) == [
             "actions:1:open", "thought:t1", "step:a:closed", "prose0",
-            "actions:1:open", "thought:t2", "step:b:closed", "activity",
-            "actions:1:open", "thought:t3", "step:c:closed", "activity",
+            "actions:3:open", "thought:t2", "step:b:closed", "activity", "thought:t3", "step:c:closed", "activity",
             "actions:1:open", "thought:t4", "step:e:closed", "step:future:closed",
             "actions:2:open", "thought:t5", "step:g:closed", "thought:t6", "thought:t7", "step:h:closed",
             // Thoughts with no call between them make no group.

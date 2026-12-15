@@ -532,6 +532,29 @@ test("a filter matching only installed rows hides the group's fold", async () =>
   expect(group.querySelector("summary")).toBeNull();
 });
 
+test("a filter that hides a user-opened fold's remaining plugins shows a no-matches state", async () => {
+  const user = userEvent.setup();
+  connectReadyFakeClient();
+  extensionsStore.setState({
+    marketplaces: [MARKETPLACE_A],
+    plugins: [INSTALLED_LINTER],
+    browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "formatter" }] }),
+  });
+  renderSection();
+  await user.click(foldSummary("acme-plugins"));
+  expect(foldOpen("acme-plugins")).toBe(true);
+  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "linter");
+  const group = groupOf("acme-plugins");
+  expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
+  expect(within(group).queryByRole("button", { name: /formatter/ })).toBeNull();
+  expect(foldOpen("acme-plugins")).toBe(true);
+  // The filter hides the remaining catalog plugin, so this is a no-matches
+  // state, not the landed-empty catalog state.
+  expect(showsEmptyRow(group)).toBe(false);
+  expect(group.querySelector('[data-testid="empty-state"]')).toBeTruthy();
+  expect(foldSummary("acme-plugins").textContent).not.toMatch(/\d/);
+});
+
 test("a query matching an installed plugin's catalog description keeps its installed row visible", async () => {
   const user = userEvent.setup();
   connectReadyFakeClient();

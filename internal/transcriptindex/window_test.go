@@ -202,7 +202,7 @@ func TestInputImagesCarryTheirContentAddress(t *testing.T) {
 
 func TestAuthorshipCommunicateWindow(t *testing.T) {
 	for _, pending := range []bool{false, true} {
-		source := assistant(call("call", "communicate", `{"message":"delivered"}`))
+		source := assistant(call("call", "communicate", `{"content":"delivered"}`))
 		source.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "parent"}, Inherited: true}
 		lines := []fixtureLine{entryLine(user("input")), entryLine(source)}
 		if !pending {
@@ -235,7 +235,7 @@ func TestAuthorshipCommunicateWindow(t *testing.T) {
 }
 
 func TestInheritedCommunicateIndexedWindow(t *testing.T) {
-	source := inRound(inTurn("copied", assistant(call("call_child", "communicate", `{"message":"copied child update"}`))), "round_child")
+	source := inRound(inTurn("copied", assistant(call("call_child", "communicate", `{"content":"copied child update"}`))), "round_child")
 	source.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: "child", OwnerSessionID: "parent", DelegateID: "dlg_child", DelegateName: "Child"}, Inherited: true}
 	settled := inRound(inTurn("copied", results(result("call_child", "communicate", "ok"))), "round_child")
 	settled.Authorship = &schema.TranscriptAuthorship{Author: schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}, Inherited: true}

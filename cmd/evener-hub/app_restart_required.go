@@ -455,9 +455,9 @@ func liveDaemonForSession(roster *hubcore.Roster, sessionID string) (hubcore.Liv
 	if sessionID == "" {
 		return hubcore.LiveEntry{}, false
 	}
-	for _, entry := range roster.List() {
+	for _, entry := range roster.Listing() {
 		if !entry.Crashed && cmp.Or(entry.SessionID, entry.Entry.SessionID, entry.ThreadID) == sessionID {
-			return entry, true
+			return hubcore.CloneLiveEntry(entry), true
 		}
 	}
 	return hubcore.LiveEntry{}, false

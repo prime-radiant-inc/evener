@@ -3,11 +3,13 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 )
 
 // ---------------------------------------------------------------------------
@@ -208,6 +210,71 @@ func TestStableShellAttentionContent(t *testing.T) {
 	}
 	if !contains(largeGot, `read_transcript(transcript_ref="job:j2", offset_bytes=2048)`) {
 		t.Fatalf("expected offset_bytes=2048 continuation in large stable shell attention, got %q", largeGot)
+	}
+
+	// A code_mode_only delegate reads through run_code's bridge; its replay
+	// must stay byte-identical to the live path's nested wording, since a
+	// differing body under the same attention ID makes the durable append
+	// refuse and blocks resume.
+	codeDesc := delegatestore.Descriptor{
+		ChildSessionID:  "child-sess",
+		ToolNameCeiling: []string{"read_transcript", "run_code"},
+		Config:          schema.ConfigSnapshot{CodeMode: true, ToolMode: ToolModeCodeModeOnly},
+	}
+	codeGot := stableShellAttentionContent("/store/jobs.jsonl", codeDesc, largeRec)
+	if !contains(codeGot, "tools.read_transcript") {
+		t.Fatalf("a code_mode_only delegate's stable shell attention must route through run_code's bridge: %q", codeGot)
+	}
+	if contains(codeGot, "inspect with read_transcript(") {
+		t.Fatalf("the repair must not teach a direct call a code_mode_only delegate rejects: %q", codeGot)
+	}
+}
+
+// A failed gate's pending notification that survives a daemon restart replays
+// through this path; the replayed notice keeps the search cue the live path
+// delivers, pointing the model at the retained output instead of paging it.
+func TestStableShellAttentionContent_FailedJobCarriesSearchCue(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	outputPath := filepath.Join(dir, "failed.log")
+	out, err := jobstore.OpenOutput(outputPath, maxJobOutputRetentionBytes)
+	if err != nil {
+		t.Fatalf("open output: %v", err)
+	}
+	head := "HEAD_MARKER_" + strings.Repeat("h", 4000)
+	middle := strings.Repeat("filler line\n", 200) +
+		"--- FAIL: TestWidget\n" +
+		"    widget_test.go:42: want 3, got 4\n" +
+		strings.Repeat("m", 10000) + "\n"
+	tail := strings.Repeat("t", 4000) + "_TAIL_MARKER"
+	content := head + middle + tail
+	if _, err := out.Append([]byte(content)); err != nil {
+		t.Fatalf("append output: %v", err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatalf("close output: %v", err)
+	}
+	exit := 1
+	rec := &jobstore.JobRecord{
+		JobID:       "jfail",
+		Status:      jobstore.StatusCommandExitedNonzero,
+		Type:        jobstore.JobShell,
+		OutputPath:  outputPath,
+		OutputBytes: int64(len(content)),
+		ExitCode:    &exit,
+	}
+	desc := delegatestore.Descriptor{
+		ChildSessionID:  "child-sess",
+		ToolNameCeiling: []string{"read_transcript"},
+	}
+	got := stableShellAttentionContent(filepath.Join(dir, "store.jsonl"), desc, rec)
+	for _, want := range []string{
+		`search failures with read_transcript(transcript_ref="job:jfail"`,
+		"HEAD_MARKER_",
+	} {
+		if !contains(got, want) {
+			t.Errorf("replayed failed-job notice missing %q, got %q", want, got)
+		}
 	}
 }
 

@@ -98,7 +98,7 @@ func TestJobStopReportsLiveWatchesAdmission(t *testing.T) {
 	watchID := installParentWatchOnObserver(t, f)
 
 	invocation := stopObserverDelegate(t, f.root, map[string]any{
-		"target": "dlg_observer",
+		"job_id": "dlg_observer",
 	})
 	state := stableJobStopState(t, invocation)
 	if len(state.LiveWatches) != 1 {
@@ -131,7 +131,7 @@ func TestJobStopReportsLiveWatchesSettled(t *testing.T) {
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		result <- stopObserverDelegate(t, f.root, map[string]any{
-			"target":      "dlg_observer",
+			"job_id":      "dlg_observer",
 			"max_wait_ms": 5000,
 		})
 	}()
@@ -168,7 +168,7 @@ func TestJobStopNoLiveWatches(t *testing.T) {
 	}
 
 	state := stableJobStopState(t, stopObserverDelegate(t, f.root, map[string]any{
-		"target": "dlg_observer",
+		"job_id": "dlg_observer",
 	}))
 	if len(state.LiveWatches) != 0 {
 		t.Fatalf("live watches = %#v, want none", state.LiveWatches)
@@ -186,7 +186,7 @@ func TestJobStopLiveWatchesSettleRefresh(t *testing.T) {
 	result := make(chan stableJobStopInvocation, 1)
 	go func() {
 		result <- stopObserverDelegate(t, f.root, map[string]any{
-			"target":      "dlg_observer",
+			"job_id":      "dlg_observer",
 			"max_wait_ms": 5000,
 		})
 	}()
@@ -215,7 +215,7 @@ func TestJobStopLiveWatchesTimeout(t *testing.T) {
 	watchID := installParentWatchOnObserver(t, f)
 
 	state := stableJobStopState(t, stopObserverDelegate(t, f.root, map[string]any{
-		"target":      "dlg_observer",
+		"job_id":      "dlg_observer",
 		"max_wait_ms": 50, // never settles: the seeded generation has no driver
 	}))
 	if state.Outcome == "stopped_by_parent" {
@@ -394,7 +394,7 @@ func TestJobStopReportsSessionKeyedLiveWatches(t *testing.T) {
 	watchID := installSessionKeyedWatch(t, f.rootJM, "child-dlg_observer")
 
 	state := stableJobStopState(t, stopObserverDelegate(t, f.root, map[string]any{
-		"target": "dlg_observer",
+		"job_id": "dlg_observer",
 	}))
 	if len(state.LiveWatches) != 1 || state.LiveWatches[0].ID != watchID {
 		t.Fatalf("session-keyed live watches = %#v, want id=%s", state.LiveWatches, watchID)

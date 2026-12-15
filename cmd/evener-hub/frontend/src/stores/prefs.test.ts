@@ -458,6 +458,30 @@ describe("projectSessionOrder", () => {
   });
 });
 
+describe("liveSessionOrder", () => {
+  test("defaults to newest-created with nothing persisted", () => {
+    expect(prefsStore.getState().liveSessionOrder).toBe("createdAt");
+  });
+
+  test("setLiveSessionOrder persists the raw value and updates state", () => {
+    prefsStore.getState().setLiveSessionOrder("lastActivity");
+    expect(localStorage.getItem(KEY("liveSessionOrder"))).toBe("lastActivity");
+    expect(prefsStore.getState().liveSessionOrder).toBe("lastActivity");
+  });
+
+  test("round-trips a persisted order across a fresh load", () => {
+    prefsStore.getState().setLiveSessionOrder("lastActivity");
+    resetPrefsStoreForTests();
+    expect(prefsStore.getState().liveSessionOrder).toBe("lastActivity");
+  });
+
+  test("an unrecognized stored value falls back to newest-created", () => {
+    localStorage.setItem(KEY("liveSessionOrder"), "by-vibes");
+    resetPrefsStoreForTests();
+    expect(prefsStore.getState().liveSessionOrder).toBe("createdAt");
+  });
+});
+
 // The docked rail's dragged width. Unlike every other pref here it carries
 // real bounds, and a value outside them would render an unusable (or
 // unrecoverable) sidebar - so the clamp is asserted on BOTH the read and the

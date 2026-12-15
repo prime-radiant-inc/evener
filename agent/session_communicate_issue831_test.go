@@ -37,25 +37,25 @@ func TestPrepareToolCall_HealsDefaultCommunicateEnvelopeIssue831(t *testing.T) {
 	}{
 		{
 			name:              "complete object",
-			arguments:         `{"next":"send_and_end_turn","message":"top-level","output":{"message":"nested","data":{},"artifacts":[]}}`,
+			arguments:         `{"next":"send_and_end_turn","content":"top-level","output":{"message":"nested","data":{},"artifacts":[]}}`,
 			wantMessage:       "top-level",
 			wantOutputPresent: true,
 			wantOutputMsg:     "nested",
 		},
 		{
 			name:              "object omits optional defaults without repair",
-			arguments:         `{"next":"send_and_end_turn","message":"top-level","output":{}}`,
+			arguments:         `{"next":"send_and_end_turn","content":"top-level","output":{}}`,
 			wantMessage:       "top-level",
 			wantOutputPresent: true,
 		},
 		{
 			name:        "absent output valid without repair",
-			arguments:   `{"next":"send_and_end_turn","message":"top-level"}`,
+			arguments:   `{"next":"send_and_end_turn","content":"top-level"}`,
 			wantMessage: "top-level",
 		},
 		{
 			name:              "null output",
-			arguments:         `{"next":"send_and_end_turn","message":"top-level","output":null}`,
+			arguments:         `{"next":"send_and_end_turn","content":"top-level","output":null}`,
 			wantMessage:       "top-level",
 			wantOutputPresent: true,
 			wantChanges:       true,
@@ -78,7 +78,7 @@ func TestPrepareToolCall_HealsDefaultCommunicateEnvelopeIssue831(t *testing.T) {
 		},
 		{
 			name:              "observed double encoded shape",
-			arguments:         `{"next":"send_and_end_turn","message":"top-level","output":` + jsonQuote(observedDoubleEncoded) + `}`,
+			arguments:         `{"next":"send_and_end_turn","content":"top-level","output":` + jsonQuote(observedDoubleEncoded) + `}`,
 			wantMessage:       "top-level",
 			wantOutputPresent: true,
 			wantChanges:       true,
@@ -96,8 +96,8 @@ func TestPrepareToolCall_HealsDefaultCommunicateEnvelopeIssue831(t *testing.T) {
 			if err := json.Unmarshal(res.Call.Arguments, &got); err != nil {
 				t.Fatalf("unmarshal call: %v", err)
 			}
-			if got["message"] != tc.wantMessage {
-				t.Fatalf("message = %#v, want %q", got["message"], tc.wantMessage)
+			if got["content"] != tc.wantMessage {
+				t.Fatalf("content = %#v, want %q", got["content"], tc.wantMessage)
 			}
 			rawOut, present := got["output"]
 			if present != tc.wantOutputPresent {
@@ -136,12 +136,12 @@ func TestPrepareToolCall_RejectsInvalidDefaultCommunicateOutputStringsIssue831(t
 		{name: "wrong nested type", output: `{"message":"x","data":[],"artifacts":[]}`, wantSubstring: "passed as an object"},
 		{name: "oversized", output: strings.Repeat(" ", 2*1024*1024+1), wantSubstring: "tool arguments too large"},
 		{name: "over depth", output: tooDeep, wantSubstring: "passed as an object"},
-		{name: "invalid UTF-8", arguments: []byte("{\"next\":\"send_and_end_turn\",\"message\":\"top-level\",\"output\":\"{\xff}\"}"), wantSubstring: "not valid UTF-8"},
+		{name: "invalid UTF-8", arguments: []byte("{\"next\":\"send_and_end_turn\",\"content\":\"top-level\",\"output\":\"{\xff}\"}"), wantSubstring: "not valid UTF-8"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			arguments := tc.arguments
 			if arguments == nil {
-				arguments = []byte(`{"next":"send_and_end_turn","message":"top-level","output":` + jsonQuote(tc.output) + `}`)
+				arguments = []byte(`{"next":"send_and_end_turn","content":"top-level","output":` + jsonQuote(tc.output) + `}`)
 			}
 			res := prepareToolCall(llm.ToolCallData{ID: "issue831-invalid", Name: "communicate", Arguments: arguments}, rt, []string{"communicate"}, "communicate", "communicate", "")
 			if res.PrevalErr == "" {
@@ -169,12 +169,12 @@ func TestPrepareToolCall_PromotedCommunicateOutputGuidanceOnlyNamesOutputFailure
 	}{
 		{
 			name:         "unrelated top-level schema failure",
-			arguments:    `{"next":"not-a-valid-next","message":"top-level","output":"{\"message\":\"valid nested\",\"data\":{},\"artifacts\":[]}"}`,
+			arguments:    `{"next":"not-a-valid-next","content":"top-level","output":"{\"message\":\"valid nested\",\"data\":{},\"artifacts\":[]}"}`,
 			wantGuidance: false,
 		},
 		{
 			name:         "output descendant schema failure",
-			arguments:    `{"next":"send_and_end_turn","message":"top-level","output":"{\"message\":\"nested\",\"data\":[],\"artifacts\":[]}"}`,
+			arguments:    `{"next":"send_and_end_turn","content":"top-level","output":"{\"message\":\"nested\",\"data\":[],\"artifacts\":[]}"}`,
 			wantGuidance: true,
 		},
 	} {
@@ -194,8 +194,8 @@ func TestPrepareToolCall_DefaultCommunicateObjectStillRejectsInvalidNestedFields
 	t.Parallel()
 	_, rt := registerCommunicateForIssue627(t)
 	for _, arguments := range []string{
-		`{"next":"send_and_end_turn","message":"top-level","output":{"message":"nested","data":{},"artifacts":[],"unexpected":true}}`,
-		`{"next":"send_and_end_turn","message":"top-level","output":{"message":"nested","data":[],"artifacts":[]}}`,
+		`{"next":"send_and_end_turn","content":"top-level","output":{"message":"nested","data":{},"artifacts":[],"unexpected":true}}`,
+		`{"next":"send_and_end_turn","content":"top-level","output":{"message":"nested","data":[],"artifacts":[]}}`,
 	} {
 		res := prepareToolCall(llm.ToolCallData{ID: "issue831-invalid-object", Name: "communicate", Arguments: json.RawMessage(arguments)}, rt, []string{"communicate"}, "communicate", "communicate", "")
 		if res.PrevalErr == "" {
@@ -218,7 +218,7 @@ func TestPrepareToolCall_SameKeysStricterCommunicateOutputSchemaIsNotHealedIssue
 	}
 	rt := reg.Get("communicate")
 	for _, arguments := range []string{
-		`{"next":"send_and_end_turn","message":"top-level","output":null}`,
+		`{"next":"send_and_end_turn","content":"top-level","output":null}`,
 		`{"next":"send_and_end_turn","output":{"data":{},"artifacts":[]}}`,
 		`{"next":"send_and_end_turn","output":"{\"message\":\"allowed\",\"data\":{},\"artifacts\":[]}"}`,
 	} {
@@ -292,7 +292,7 @@ func TestSession_FailedCommunicateOutputPromotionDoesNotEmitUnappliedJSONRepairI
 
 	// The broken outer escape is repairable, but the promoted nested output has
 	// trailing text and must be rejected. No repaired bytes reach dispatch.
-	arguments := json.RawMessage(`{"next":"send_and_end_turn","message":"\uX","output":"{\"message\":\"nested\",\"data\":{},\"artifacts\":[]} trailing"}`)
+	arguments := json.RawMessage(`{"next":"send_and_end_turn","content":"\uX","output":"{\"message\":\"nested\",\"data\":{},\"artifacts\":[]} trailing"}`)
 	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-unapplied", Name: "communicate", Arguments: arguments}, "")
 	if !res.IsError || !strings.Contains(res.FullOutput, "passed as an object") {
 		t.Fatalf("result = %+v, want nested output promotion failure", res)
@@ -393,7 +393,7 @@ func TestPrepareToolCall_RejectsInvalidRawCommunicateArgumentsBeforeHealingIssue
 			{
 				name: "over limit",
 				args: func(tail string) []byte {
-					base := `{"next":"send_and_end_turn","message":"top-level"` + tail
+					base := `{"next":"send_and_end_turn","content":"top-level"` + tail
 					return []byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(base)))
 				},
 				want: func(args []byte) string {
@@ -403,7 +403,7 @@ func TestPrepareToolCall_RejectsInvalidRawCommunicateArgumentsBeforeHealingIssue
 			{
 				name: "invalid UTF-8",
 				args: func(tail string) []byte {
-					args := append([]byte(`{"next":"send_and_end_turn","message":"`), 0xff)
+					args := append([]byte(`{"next":"send_and_end_turn","content":"`), 0xff)
 					return append(args, []byte(`"`+tail)...)
 				},
 				want: func([]byte) string { return "invalid tool arguments JSON: input is not valid UTF-8" },
@@ -438,10 +438,10 @@ func TestPrepareToolCall_ValidRawCommunicateArgumentsAtLimitAndUTF8StillHealIssu
 		{name: "null output", tail: `,"output":null}`, wantChanges: true},
 	} {
 		t.Run(output.name, func(t *testing.T) {
-			base := `{"next":"send_and_end_turn","message":"top-level"` + output.tail
+			base := `{"next":"send_and_end_turn","content":"top-level"` + output.tail
 			for _, args := range [][]byte{
 				[]byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes-len(base))),
-				[]byte(`{"next":"send_and_end_turn","message":"✓"` + output.tail),
+				[]byte(`{"next":"send_and_end_turn","content":"✓"` + output.tail),
 			} {
 				res := prepareToolCall(llm.ToolCallData{ID: "issue831-raw-valid", Name: "communicate", Arguments: args}, rt, []string{"communicate"}, "communicate", "communicate", "")
 				if res.PrevalErr != "" {
@@ -472,7 +472,7 @@ func TestSession_InvalidRawCommunicateArgumentsDoNotHealOrEmitTelemetryIssue831(
 			{
 				name: "over limit",
 				args: func(tail string) []byte {
-					base := `{"next":"send_and_end_turn","message":"top-level"` + tail
+					base := `{"next":"send_and_end_turn","content":"top-level"` + tail
 					return []byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(base)))
 				},
 				want: func(args []byte) string {
@@ -482,7 +482,7 @@ func TestSession_InvalidRawCommunicateArgumentsDoNotHealOrEmitTelemetryIssue831(
 			{
 				name: "invalid UTF-8",
 				args: func(tail string) []byte {
-					args := append([]byte(`{"next":"send_and_end_turn","message":"`), 0xff)
+					args := append([]byte(`{"next":"send_and_end_turn","content":"`), 0xff)
 					return append(args, []byte(`"`+tail)...)
 				},
 				want: func([]byte) string { return "invalid tool arguments JSON: input is not valid UTF-8" },
@@ -520,7 +520,7 @@ func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t
 		{
 			name: "over limit",
 			args: func() []byte {
-				base := `{"next":"send_and_end_turn","intent":"must not become a start description","message":"top-level"}`
+				base := `{"next":"send_and_end_turn","intent":"must not become a start description","content":"top-level"}`
 				return []byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(base)))
 			},
 			want: func(args []byte) string {
@@ -530,7 +530,7 @@ func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t
 		{
 			name: "invalid UTF-8",
 			args: func() []byte {
-				args := append([]byte(`{"next":"send_and_end_turn","intent":"must not become a start description","message":"`), 0xff)
+				args := append([]byte(`{"next":"send_and_end_turn","intent":"must not become a start description","content":"`), 0xff)
 				return append(args, []byte(`"}`)...)
 			},
 			want: func([]byte) string { return "invalid tool arguments JSON: input is not valid UTF-8" },
@@ -546,7 +546,7 @@ func TestSession_PreToolUseHookDoesNotDecodeOrMergeInvalidRawArgumentsIssue831(t
 				mu.Lock()
 				prompts = append(prompts, req.Messages[0].Text())
 				mu.Unlock()
-				return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"updatedInput":{"next":"send_and_end_turn","message":"hook replacement","output":{"message":"","data":{},"artifacts":[]}}}}`)}
+				return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"updatedInput":{"next":"send_and_end_turn","content":"hook replacement","output":{"message":"","data":{},"artifacts":[]}}}}`)}
 			}})
 			runner := hooks.NewRunner(hookClient, "gpt-5.2")
 			runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
@@ -636,7 +636,7 @@ func TestSession_PreToolUseHookDenialCannotOverrideInvalidRawArgumentsIssue831(t
 	runner := hooks.NewRunner(hookClient, "gpt-5.2")
 	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
 	sess.hookRunner = runner
-	args := []byte(`{"next":"send_and_end_turn","message":"top-level"}` + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(`{"next":"send_and_end_turn","message":"top-level"}`)))
+	args := []byte(`{"next":"send_and_end_turn","content":"top-level"}` + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(`{"next":"send_and_end_turn","content":"top-level"}`)))
 
 	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-deny-raw", Name: "communicate", Arguments: args}, "")
 	if !res.IsError || !res.PrevalOnly || res.FullOutput != fmt.Sprintf("tool arguments too large: %d bytes exceeds the %d byte limit", len(args), tool.MaxToolArgumentBytes) {
@@ -702,7 +702,7 @@ func TestSession_PreToolUseHookCanDenyOrUpdateValidSchemaInvalidArgumentsIssue83
 				observed <- end
 			}()
 
-			res := sess.execTool(context.Background(), llm.ToolCallData{ID: callID, Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","message":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
+			res := sess.execTool(context.Background(), llm.ToolCallData{ID: callID, Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","content":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
 			if res.IsError != tc.wantError || res.PrevalOnly != tc.wantPreval || (tc.wantOutput != "" && res.FullOutput != tc.wantOutput) {
 				t.Fatalf("result = %+v, want error=%t preval=%t output=%q", res, tc.wantError, tc.wantPreval, tc.wantOutput)
 			}
@@ -742,7 +742,7 @@ func TestSession_PreToolUseHookStillReceivesValidSchemaInvalidArgumentsIssue831(
 	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "input=$TOOL_INPUT"})
 	sess.hookRunner = runner
 
-	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-schema", Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","message":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
+	res := sess.execTool(context.Background(), llm.ToolCallData{ID: "issue831-hook-schema", Name: "communicate", Arguments: json.RawMessage(`{"next":"not-a-valid-next","content":"top-level","output":{"message":"","data":{},"artifacts":[]}}`)}, "")
 	if !res.IsError || !res.PrevalOnly {
 		t.Fatalf("result = %+v, want schema prevalidation failure", res)
 	}
@@ -751,6 +751,49 @@ func TestSession_PreToolUseHookStillReceivesValidSchemaInvalidArgumentsIssue831(
 	defer mu.Unlock()
 	if len(prompts) != 1 || prompts[0] == "input=null" || !strings.Contains(prompts[0], `"next":"not-a-valid-next"`) {
 		t.Fatalf("valid schema-invalid input did not reach hook: %q", boundedStringForIssue831(prompts))
+	}
+}
+
+func TestPrepareToolCall_RejectsLegacyCommunicateMessageBeforeRepairIssue831(t *testing.T) {
+	t.Parallel()
+	_, rt := registerCommunicateForIssue627(t)
+	raw := json.RawMessage(`{"next":"send_and_end_turn","message":"actual reply","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
+	res := prepareToolCall(llm.ToolCallData{ID: "issue831-legacy-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, "uses content, not message") {
+		t.Fatalf("PrevalErr = %q, want content-not-message rejection", res.PrevalErr)
+	}
+	if string(res.Call.Arguments) != string(raw) {
+		t.Fatalf("rejected call arguments changed: %s", res.Call.Arguments)
+	}
+	// Omitting both top-level spellings still lets output.message supply content.
+	raw = json.RawMessage(`{"next":"send_and_end_turn","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
+	res = prepareToolCall(llm.ToolCallData{ID: "issue831-output-message", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr != "" {
+		t.Fatalf("output.message fallback rejected: %q", res.PrevalErr)
+	}
+	if !strings.Contains(string(res.Call.Arguments), `"content":"structured summary"`) {
+		t.Fatalf("output.message fallback did not fill content: %s", res.Call.Arguments)
+	}
+}
+
+func TestPrepareToolCall_ResolvesContentAliasBeforeOutputMessageFallback(t *testing.T) {
+	t.Parallel()
+	_, rt := registerCommunicateForIssue627(t)
+	raw := json.RawMessage(`{"next":"send_and_end_turn","contents":"actual reply","output":{"message":"structured summary","data":{},"artifacts":[]}}`)
+	res := prepareToolCall(llm.ToolCallData{ID: "contents-alias", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr != "" {
+		t.Fatalf("PrevalErr = %q", res.PrevalErr)
+	}
+	if !strings.Contains(string(res.Call.Arguments), `"content":"actual reply"`) || strings.Contains(string(res.Call.Arguments), `"contents"`) {
+		t.Fatalf("contents alias not resolved before output.message fallback: %s", res.Call.Arguments)
+	}
+	if !strings.Contains(string(res.Call.Arguments), `"output":{"artifacts":[],"data":{},"message":"structured summary"`) {
+		t.Fatalf("output envelope changed: %s", res.Call.Arguments)
+	}
+	raw = json.RawMessage(`{"next":"send_and_end_turn","content":"explicit","contents":"other","output":{"message":"summary","data":{},"artifacts":[]}}`)
+	res = prepareToolCall(llm.ToolCallData{ID: "content-wins", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
+	if res.PrevalErr != "" || !strings.Contains(string(res.Call.Arguments), `"content":"explicit"`) || strings.Contains(string(res.Call.Arguments), `"contents"`) {
+		t.Fatalf("explicit content not authoritative: PrevalErr=%q args=%s", res.PrevalErr, res.Call.Arguments)
 	}
 }
 
@@ -770,8 +813,8 @@ func TestPrepareToolCall_WhitespaceOutputMessageDoesNotBecomeTopLevelMessageIssu
 	_, rt := registerCommunicateForIssue627(t)
 	raw := json.RawMessage(`{"next":"send_and_end_turn","output":"{\"message\":\"   \",\"data\":{},\"artifacts\":[]}"}`)
 	res := prepareToolCall(llm.ToolCallData{ID: "issue831-whitespace", Name: "communicate", Arguments: raw}, rt, []string{"communicate"}, "communicate", "communicate", "")
-	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, `"message"`) {
-		t.Fatalf("expected missing required message error without copying whitespace output.message: %+v", res)
+	if res.PrevalErr == "" || !strings.Contains(res.PrevalErr, `"content"`) {
+		t.Fatalf("expected missing required content error without copying whitespace output.message: %+v", res)
 	}
 	if len(res.Changes) != 0 {
 		t.Fatalf("rejected whitespace promotion emitted repair telemetry: %+v", res.Changes)

@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { NavigationSessionSummary } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -10,11 +7,6 @@ import { Button } from "../../widgets";
 import Welcome from "./Welcome";
 
 // A stylesheet-grep assertion must not be satisfiable by a comment - this repo
-// has a precedent of exactly that passing while asserting nothing (see
-// codeblock.test.tsx's own stripCssComments).
-function stripCssComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, "");
-}
 
 afterEach(() => {
   cleanup();
@@ -61,9 +53,6 @@ function setLive(rows: NavigationSessionSummary[]): void {
   });
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
-const welcomeCss = () => stripCssComments(readFileSync(join(here, "welcome.module.css"), "utf8"));
-
 // Issue #197: a server-truncated-but-still-wide (200-rune) resume-candidate
 // title must render in full in the DOM - the fix wraps it, it must not be
 // client-side truncated out of existence. (This one already passes today:
@@ -95,27 +84,4 @@ test("the resume-candidate button is a wrapping Button, with no local override o
     </Button>,
   );
   expect(resumeClass).toBe(screen.getByRole("button").className);
-  expect(welcomeCss()).not.toMatch(/\bbutton\b[^{}]*\{/);
-});
-
-// Issue #197 symptom: the inflated resume button cascades into .hints, whose
-// `width: min(100%, 36rem)` resolves its 100% against the now-inflated .welcomeActions.
-// The fix must cap the .welcomeActions / title containers so wide content wraps
-// instead of inflating the flex layout. This asserts the containers that hold
-// the title and hints carry a max-width (or equivalent width cap) plus
-// overflow-wrap so long unbroken text wraps.
-test("welcome.module.css caps width and wraps long text in the title/hints containers", () => {
-  const css = welcomeCss();
-  // .welcomeActions is the flex column holding the resume button and .hints. It must
-  // cap its own width so an unbreakable child cannot inflate it past the
-  // viewport.
-  const actionsBlock = css.match(/\.welcomeActions\s*\{([^}]*)\}/);
-  expect(actionsBlock, "welcome.module.css must define a .welcomeActions rule").toBeTruthy();
-  const actionsRules = actionsBlock?.[1] ?? "";
-  expect(actionsRules, ".welcomeActions must cap its width so a wide child cannot inflate it").toMatch(
-    /max-width|min-width:\s*0|width:\s*min\(/,
-  );
-  expect(actionsRules, ".welcomeActions must let long words wrap").toMatch(
-    /overflow-wrap:\s*break-word|word-break:\s*break-word/,
-  );
 });

@@ -50,12 +50,12 @@ func (p *awaitAnswerPagingProvider) Complete(_ context.Context, req llm.Request)
 		p.wStep++
 		if p.wStep == 1 {
 			return activityRelayTool("communicate", map[string]any{
-				"message": "Confirm the database choice",
+				"content": "Confirm the database choice",
 				"next":    schema.CommunicateNextSendAndAwaitAnswer,
 			}), nil
 		}
 		return activityRelayTool("communicate", map[string]any{
-			"message": "Configured postgres",
+			"content": "Configured postgres",
 			"next":    schema.CommunicateNextSendAndEndTurn,
 		}), nil
 	}
@@ -72,7 +72,7 @@ func (p *awaitAnswerPagingProvider) Complete(_ context.Context, req llm.Request)
 			}), nil
 		}
 		return activityRelayTool("communicate", map[string]any{
-			"message": "watching",
+			"content": "watching",
 			"next":    schema.CommunicateNextSendAndEndTurn,
 		}), nil
 	}
@@ -163,7 +163,7 @@ func TestManagerLateCompletionWatchSettlesAfterQuietWakesPushAwaitAnswerPastWind
 						ToolCall: &llm.ToolCallData{
 							ID:        callID,
 							Name:      "communicate",
-							Arguments: json.RawMessage(`{"message":"background tick","next":"log_quietly_and_end_turn"}`),
+							Arguments: json.RawMessage(`{"content":"background tick","next":"log_quietly_and_end_turn"}`),
 						},
 					}},
 				},

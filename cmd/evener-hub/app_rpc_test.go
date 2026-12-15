@@ -1359,6 +1359,7 @@ func TestHubRPCRegistersExpectedHandlerSet(t *testing.T) {
 		appwire.MethodEvenerInstanceEdit,
 		appwire.MethodEvenerInstanceRemove,
 		appwire.MethodEvenerInstanceSetDefault,
+		appwire.MethodEvenerInstanceSetDisabled,
 		appwire.MethodEvenerInstanceSetModelDisabled,
 		appwire.MethodEvenerInstanceRefreshModels,
 		appwire.MethodEvenerInstanceModelGet,

@@ -156,9 +156,9 @@ const TEAM_PROVIDER_OPTION = {
   setup: TEAM_PROVIDER_ROW,
 };
 
-function teamInstanceList(saved: boolean) {
+function teamInstanceList(saved: boolean, disabled = false) {
   return {
-    instances: saved ? [{ ...TEAM_PROVIDER_ROW, activeSource: "store", hasStoredFile: true }] : [],
+    instances: saved ? [{ ...TEAM_PROVIDER_ROW, activeSource: "store", hasStoredFile: true, disabled }] : [],
     availableProviders: [TEAM_PROVIDER_OPTION],
   };
 }
@@ -258,6 +258,40 @@ test("automatic connection completion adopts the connected instance's marked def
     model: "team-local/chosen",
     launchOverrides: { sandbox: "read-only" },
   });
+});
+
+test("connection completion does not adopt a hub-off instance's default", async () => {
+  const user = setupUser();
+  let saved = false;
+  const client = readyClient((fake) => {
+    fake.on("evener/instance/list", () => teamInstanceList(saved, true));
+    fake.on("model/list", () => ({
+      data: saved
+        ? TEAM_SAVED_MODELS.map((model) =>
+            model.provider === "team-local" ? { ...model, instanceDisabled: true } : model,
+          )
+        : [],
+    }));
+    fake.on("evener/auth/apiKey/set", ({ provider }) => {
+      saved = true;
+      return savedApiKeyResult(provider);
+    });
+    fake.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
+    fake.on("evener/launch/resolve", () => ({
+      effective: { model: "other/global-default" },
+      layers: {},
+      provenance: {},
+    }));
+  });
+  connectionStore.getState().connect(client);
+  renderSpawn(client);
+  await settled();
+  await setWorkingDir(user, "/tmp/hub-off-connection");
+  await openTeamProvider(user);
+  await saveAndCheckProvider();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await settled();
+  expect(completionDraft("/tmp/hub-off-connection").fields.getState().model).toBe("");
 });
 
 const UNMARKED_MODEL_CASES: Array<{

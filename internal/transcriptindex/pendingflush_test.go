@@ -60,7 +60,7 @@ func TestAdoptedHandleRepairsStaleBuilderBeforeFlush(t *testing.T) {
 // call1 is an assistant entry issuing a single deferred communicate call
 // with a well-formed message, and no text of its own.
 func call1(id string) schema.Turn {
-	return assistant(call(id, "communicate", `{"message":"pending"}`))
+	return assistant(call(id, "communicate", `{"content":"pending"}`))
 }
 
 // TestReopenThenTextlessCommunicateRecoversEarlierAssistantText: restoreBuilder
@@ -94,7 +94,7 @@ func TestReopenThenTextlessCommunicateRecoversEarlierAssistantText(t *testing.T)
 	// me" text, whose message echoes it. The whole-file projection
 	// suppresses this as a duplicate of the assistant text already shown;
 	// the index must too.
-	appendBytes(t, path, encodeEntry(t, 3, assistant(call("k20", "communicate", `{"message":"echo me"}`))))
+	appendBytes(t, path, encodeEntry(t, 3, assistant(call("k20", "communicate", `{"content":"echo me"}`))))
 	catchUp(t, x)
 
 	want := referenceCandidates(t, path)

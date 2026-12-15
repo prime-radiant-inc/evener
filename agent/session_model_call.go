@@ -2289,6 +2289,12 @@ func (s *Session) providerWebSearchEnabled(profile *provider.Profile) bool {
 	return true
 }
 
+// providerNativeWebSearchEnabled reports whether this session's request will
+// carry the provider's own web_search tool.
+func (s *Session) providerNativeWebSearchEnabled(profile *provider.Profile) bool {
+	return profile != nil && s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol())
+}
+
 // protocolInjectsNativeWebSearch reports whether the wire protocol adds its
 // provider's own web_search tool to a request with req.WebSearch set. The
 // anthropic and OpenAI Responses builders do (llm/providers/anthropic and
@@ -2321,7 +2327,7 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 		// decideNoToolCalls steers bare text back, and a delegate that ends
 		// without communicating gets communicateNudge.
 		ToolChoice:         &llm.ToolChoice{Mode: "auto"},
-		WebSearch:          s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol()),
+		WebSearch:          s.providerNativeWebSearchEnabled(profile),
 		AuthoritativeTools: s.isCodeModeOnlySurface(),
 		AdapterTimeout: &llm.AdapterTimeout{
 			Connect:    10 * time.Second,
@@ -2893,7 +2899,7 @@ func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile
 	// facts: profile was resolved from the fallback reference, so its ladder and
 	// stated default are the fallback model's, not the primary's.
 	fbReq.ReasoningEffort = resolveRequestEffort(requestedEffort, profile.SupportsReasoning(), profile.ReasoningEffortLevels(), profile.DefaultReasoningEffort())
-	fbReq.WebSearch = s.providerWebSearchEnabled(profile) && protocolInjectsNativeWebSearch(profile.Protocol())
+	fbReq.WebSearch = s.providerNativeWebSearchEnabled(profile)
 	fbReq.ProviderOptions = profile.ProviderOptions()
 	s.applyModelRequestMetadata(&fbReq)
 	route := s.priceRoundRoute(profile, fbReq)

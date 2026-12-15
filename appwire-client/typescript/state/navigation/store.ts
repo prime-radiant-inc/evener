@@ -149,7 +149,7 @@ export interface NavigationStoreState {
   awaitNavigationInvalidation(
     predicate?: (payload: NavigationInvalidatedPayload) => boolean,
   ): NavigationInvalidationWaiter;
-  applyNavigationMutation(mutation: NavigationMutation): Promise<void>;
+  applyNavigationMutation(mutation: NavigationMutation, options?: { signal?: AbortSignal }): Promise<void>;
 }
 
 const initialAttention = { changed: [], summary: null };
@@ -411,14 +411,22 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
       store.setState({ resources: remaining, visibleResourceKeys: visible });
     };
   }
-  function retainConvergenceLocations(visibleKeys: ReadonlySet<string>): () => void {
+  function retainConvergenceLocations(visibleKeys: ReadonlySet<string>, signal?: AbortSignal): () => void {
     const releases: Array<() => void> = [];
     for (const id of visibleKeys) {
       const resourceKey = demands.get(id)?.key;
       if (resourceKey?.kind === "location") releases.push(retainLocation(resourceKey.ref));
     }
+    const release = () => {
+      for (const releaseOne of releases.splice(0)) releaseOne();
+    };
+    if (signal) {
+      if (signal.aborted) release();
+      else signal.addEventListener("abort", release, { once: true });
+    }
     return () => {
-      for (const release of releases) release();
+      signal?.removeEventListener("abort", release);
+      release();
     };
   }
   function clearDemands(): void {
@@ -743,9 +751,9 @@ export function createNavigationStore({ persistence }: NavigationStoreDeps): Nav
           };
         return revalidator.waitForInvalidation(predicate);
       },
-      applyNavigationMutation: (mutation: NavigationMutation) => {
+      applyNavigationMutation: (mutation: NavigationMutation, options?: { signal?: AbortSignal }) => {
         const visibleKeys = foregroundKeys();
-        const release = retainConvergenceLocations(visibleKeys);
+        const release = retainConvergenceLocations(visibleKeys, options?.signal);
         return applyMutation(mutation, visibleKeys).finally(release);
       },
       setRowExpanded: (id: string, expanded: boolean) => commitRowExpansion(id, expanded),

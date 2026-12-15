@@ -1119,7 +1119,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 			return err == nil && rec != nil && rec.Status.IsTerminal()
 		})
 
-		statusArgs, _ := json.Marshal(map[string]any{"target": bgState.JobID, "intent": "Inspecting job status"})
+		statusArgs, _ := json.Marshal(map[string]any{"job_id": bgState.JobID, "intent": "Inspecting job status"})
 		statusRes := sess.execTool(context.Background(), transparentResultsCall("c-job-status", "job_status", string(statusArgs)), "")
 		if statusRes.IsError {
 			t.Fatalf("job_status failed: %s", statusRes.Output)

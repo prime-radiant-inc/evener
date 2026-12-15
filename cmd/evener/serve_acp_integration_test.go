@@ -11,7 +11,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -323,7 +322,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	defer cancel()
 	connect := func(life context.Context, entry rendezvous.Entry) *appwire.Client {
 		t.Helper()
-		transport, err := appwire.DialWebSocket(ctx, entry.Endpoint, http.DefaultClient)
+		transport, err := dialServeURL(ctx, entry.Endpoint, entry.HubToken)
 		if err != nil {
 			t.Fatal(err)
 		}

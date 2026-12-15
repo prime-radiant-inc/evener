@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/identifier"
@@ -390,6 +390,8 @@ func TestACPDelegateDriverReconcileChildAnswersRecordedResumability(t *testing.T
 const (
 	delegationServeHelperEnv     = "DELEGATION_SIGTERM_SERVE_HELPER"
 	delegationHarnessRegistryEnv = "DELEGATION_SIGTERM_HARNESS_REGISTRY"
+	delegationTokenEnv           = "DELEGATION_SERVE_TOKEN"
+	delegationToken              = "delegation-serve-test-token"
 )
 
 // TestServeACPDelegationSIGTERMServeHelper is the child side of the restart
@@ -398,6 +400,9 @@ func TestServeACPDelegationSIGTERMServeHelper(t *testing.T) {
 	if os.Getenv(delegationServeHelperEnv) != "1" {
 		t.Skip("helper process; driven by the delegation SIGTERM coverage")
 	}
+	// TestMain clears EVENER_* after exec, so restore the token the parent
+	// passed under a non-EVENER name before serving.
+	t.Setenv(envvars.EVENERHubToken.Name, os.Getenv(delegationTokenEnv))
 	// The package's TestMain gives this re-executed helper its own throwaway
 	// env roots, so copy the profile registry the parent wrote into the root
 	// this process resolves.
@@ -457,7 +462,8 @@ func startDelegationServe(t *testing.T, f *acpMCPFixture, extra ...string) *dele
 	args := append([]string{"--acp-harness", "fixture", "--addr", addr, "--dir", f.wd, "--state-dir", f.state, "--run-dir", f.run}, extra...)
 	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestServeACPDelegationSIGTERMServeHelper$", "--"}, args...)...)
 	cmd.Env = append(os.Environ(), delegationServeHelperEnv+"=1",
-		delegationHarnessRegistryEnv+"="+filepath.Join(f.root, "acp-harnesses.toml"))
+		delegationHarnessRegistryEnv+"="+filepath.Join(f.root, "acp-harnesses.toml"),
+		delegationTokenEnv+"="+delegationToken)
 	proc := &delegationServeProcess{cmd: cmd, addr: addr, out: &syncBuffer{}}
 	cmd.Stdout, cmd.Stderr = proc.out, proc.out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -494,7 +500,7 @@ func dialDelegationServe(ctx context.Context, t *testing.T, proc *delegationServ
 	var client *appwire.Client
 	var entry rendezvous.Entry
 	testwait.UntilSeen(t, "the serve process to accept AppWire", func() (bool, string) {
-		transport, err := appwire.DialWebSocket(ctx, "ws://"+proc.addr+"/rpc", http.DefaultClient)
+		transport, err := dialServeURL(ctx, "ws://"+proc.addr+"/rpc", delegationToken)
 		if err != nil {
 			return false, fmt.Sprintf("dial: %v\n%s", err, proc.out.String())
 		}
@@ -535,7 +541,7 @@ func TestServeACPDelegationSIGTERMKeepsResumableChildReenterable(t *testing.T) {
 
 	first := startDelegationServe(t, f)
 	client, entry := dialDelegationServe(f.ctx, t, first)
-	_ = f.startHeldTurn(client, entry)
+	held := f.startHeldTurn(client, entry)
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
 	initializeMCPHelper(t, session)
@@ -565,6 +571,7 @@ func TestServeACPDelegationSIGTERMKeepsResumableChildReenterable(t *testing.T) {
 	second := startDelegationServe(t, f, "--resume", entry.SessionID)
 	client, entry = dialDelegationServe(f.ctx, t, second)
 	defer client.Close()
+	f.waitTurnSettled(client, entry, held.Turn)
 	_ = f.startHeldTurnAs(client, entry, "mcp-hold-restart")
 	stdio = requireEvenerStdio(t, f.recordedServers("session-resume-mcp.json"))
 	session = launchMCPHelperAfterBinding(t, stdio)

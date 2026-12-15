@@ -22,7 +22,7 @@ func (s *Session) StopJobForManager(ctx context.Context, params appwire.SessionJ
 	if record == nil || record.Status.IsTerminal() {
 		return appwire.SessionJobStopResponse{}, appwire.InvalidParams("job is already terminal")
 	}
-	args := map[string]any{"target": params.JobID, "include_children": params.IncludeChildren, "max_wait_ms": params.MaxWaitMS}
+	args := map[string]any{"job_id": params.JobID, "include_children": params.IncludeChildren, "max_wait_ms": params.MaxWaitMS}
 	result, err := jobStopTool(ctx, s, args, 0)
 	if err != nil {
 		return appwire.SessionJobStopResponse{}, err
@@ -59,7 +59,7 @@ func (s *Session) StopOwnedDelegateForManager(ctx context.Context, params appwir
 			return appwire.SessionJobStopResponse{JobID: params.DelegateID, Status: status, Outcome: "already_stopped"}, nil
 		}
 	}
-	result, err := jobStopTool(ctx, s, map[string]any{"target": params.DelegateID, "max_wait_ms": params.MaxWaitMS}, 0)
+	result, err := jobStopTool(ctx, s, map[string]any{"job_id": params.DelegateID, "max_wait_ms": params.MaxWaitMS}, 0)
 	if err != nil {
 		return appwire.SessionJobStopResponse{}, err
 	}

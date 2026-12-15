@@ -2602,8 +2602,8 @@ func (s *Session) childFatalRunGated(childSessionID string) bool {
 // calling the result tool. Sent at most once.
 func communicateNudge(toolName string) string {
 	return "You stopped without calling " + toolName + ". " +
-		`If running work or a delegate will wake you and you have nothing to report, call ` + toolName + ` with next="log_quietly_and_end_turn" and a brief one-line wait note in message. ` +
-		`For complete findings, a blocker, or a readiness line, call ` + toolName + ` with next="send_and_end_turn" and a message. ` +
+		`If running work or a delegate will wake you and you have nothing to report, call ` + toolName + ` with next="log_quietly_and_end_turn" and a brief one-line wait note in content. ` +
+		`For complete findings, a blocker, or a readiness line, call ` + toolName + ` with next="send_and_end_turn" and content. ` +
 		"Your parent receives only the " + toolName + " message, not the rest of your turn."
 }
 
@@ -2616,8 +2616,8 @@ func communicateNudge(toolName string) string {
 func communicateUpdateNudge(toolName string) string {
 	return `You ended your turn after sending the parent an update with ` + toolName + ` next="send_and_continue". ` +
 		"The parent received that update; it is not a result. " +
-		delegateContinueAuthorized + `. If running work or a delegate will wake you and you have nothing to report, call ` + toolName + ` with next="log_quietly_and_end_turn" and a brief one-line wait note in message. ` +
-		`For complete findings, a blocker, or a readiness line, call ` + toolName + ` with next="send_and_end_turn" and a message. ` +
+		delegateContinueAuthorized + `. If running work or a delegate will wake you and you have nothing to report, call ` + toolName + ` with next="log_quietly_and_end_turn" and a brief one-line wait note in content. ` +
+		`For complete findings, a blocker, or a readiness line, call ` + toolName + ` with next="send_and_end_turn" and content. ` +
 		"This is an automatic runtime reminder, not a new instruction from the parent, and it authorizes no new work."
 }
 
