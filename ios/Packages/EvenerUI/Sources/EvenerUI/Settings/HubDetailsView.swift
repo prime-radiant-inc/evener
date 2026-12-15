@@ -11,19 +11,21 @@ struct HubDetailsView: View {
     var body: some View {
         PaperList {
             if let overview {
-                if let build = overview.hub {
-                    Section("Running hub") {
+                Section(hub.hub.name) {
+                    if let build = overview.hub {
                         fact("Version", build.version)
                         fact("Channel", build.buildChannel)
+                    }
+                    NavigationLink("Hub updates") { HubUpdatesView(hub: hub) }
+                        .accessibilityIdentifier("hubDetails.updates")
+                }
+                DisclosureGroup("Build and storage details") {
+                    if let storage = overview.storage { fact("State directory", storage.stateDir) }
+                    if let build = overview.hub {
                         fact("Release", build.releaseTag)
                         fact("Commit", build.commit)
                         fact("Built", build.buildTime)
                         fact("Listening on", build.listenAddr)
-                    }
-                }
-                Section("Storage on the hub") {
-                    if let storage = overview.storage { fact("State directory", storage.stateDir) }
-                    if let build = overview.hub {
                         fact("Run directory", build.runDir)
                         if let index = build.pastIndex {
                             fact("Session index", index.path)
@@ -48,6 +50,7 @@ struct HubDetailsView: View {
             }
         }
         .navigationTitle("Hub details")
+        .toolbarTitleDisplayMode(.inline)
         .task(id: hub.session.generation) { await load() }
         .refreshable { await load() }
     }

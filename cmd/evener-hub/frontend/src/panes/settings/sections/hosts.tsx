@@ -38,8 +38,9 @@ import {
   teardownRetryRefusalAction,
   useHostOpsStore,
 } from "../../../stores/hostOps";
-import { hostsStore, useHostsStore } from "../../../stores/hosts";
+import { currentHostRegistration, hostsStore, sameHostRegistration, useHostsStore } from "../../../stores/hosts";
 import { fnv1a32 } from "../../../stores/shardedMap";
+import surfaceStyles from "../../../styles/surface.module.css";
 import {
   Button,
   Chip,
@@ -55,6 +56,7 @@ import {
   Loader,
   PropertyList,
   type PropertyListRow,
+  SegmentedControl,
   Sheet,
   Textarea,
   useFocusRehome,
@@ -94,6 +96,8 @@ export interface HostsSectionProps {
 }
 
 type HostDialogState = { mode: "add" } | { mode: "edit"; row: HostRow } | null;
+type HostView = "manage" | "update";
+const HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
 function stateChip(row: HostRow, connecting: boolean) {
   if (row.removed) return <Chip tone="neutral">removed</Chip>;
@@ -113,19 +117,19 @@ function shownAttachDiagnostic(row: HostRow, connecting: boolean): NormalizedHos
   return normalizeHostDiagnostic(row.lastAttachError, row.lastAttachDiagnostic);
 }
 
-function rowDetail(row: HostRow, connecting: boolean): string | null {
+function rowDetail(row: HostRow, connecting: boolean, view: HostView): string | null {
   const parts: string[] = [];
-  if (row.address) parts.push(row.address);
   // Version/OS/arch are the last-known facts the wire contract keeps on
   // offline rows, so they render detached too — the state chip carries the
   // live/offline state, and dropping them here would hide facts the moment
   // a host goes offline.
-  if (row.hubVersion) parts.push(`hub ${row.hubVersion}`);
-  if (row.os || row.arch) parts.push([row.os, row.arch].filter(Boolean).join("/"));
-  // The row's origin names the file it lives in: the machine-managed hub.toml
-  // for every host (registry spec 08 §6). Render the server's own value so the
-  // pane cannot drift from the wire's answer.
-  if (row.origin) parts.push(row.origin);
+  if (view === "update" && row.hubVersion) parts.push(`${row.attached ? "Running" : "Last seen"} ${row.hubVersion}`);
+  if (row.address) parts.push(row.address);
+  if (view === "manage") {
+    if (row.hubVersion) parts.push(`hub ${row.hubVersion}`);
+    if (row.os || row.arch) parts.push([row.os, row.arch].filter(Boolean).join("/"));
+    if (row.origin) parts.push(row.origin);
+  }
   const attachDiagnostic = shownAttachDiagnostic(row, connecting);
   if (attachDiagnostic !== null) parts.push(attachDiagnostic.summary);
   return parts.length > 0 ? parts.join(" · ") : null;
@@ -137,10 +141,15 @@ type HostOperationView = ReturnType<typeof hostOperationView>;
 // failure's normalized summary, or a stopped read's notice - so the reason is
 // on the list rather than only in the sheet; the raw technical detail never
 // appears here, only behind the sheet's Technical details.
-function rowMeta(row: HostRow, connecting: boolean, operationView: HostOperationView | null): string | undefined {
+function rowMeta(
+  row: HostRow,
+  connecting: boolean,
+  operationView: HostOperationView | null,
+  view: HostView,
+): string | undefined {
   const parts = [
     operationView?.unavailable ?? operationView?.diagnostic?.summary ?? operationView?.line ?? null,
-    rowDetail(row, connecting),
+    rowDetail(row, connecting, view),
   ];
   const meta = parts.filter((part): part is string => part !== null).join(" · ");
   return meta === "" ? undefined : meta;
@@ -148,6 +157,14 @@ function rowMeta(row: HostRow, connecting: boolean, operationView: HostOperation
 
 function remnantOpen(row: HostRow): boolean {
   return (row.openRemnantId ?? "") !== "";
+}
+
+function canReviewUpdate(row: HostRow): boolean {
+  if (row.removed || row.midAttach || remnantOpen(row)) return false;
+  const operation = hostOpsStore.getState().operations[row.name];
+  return (
+    !operation || !operationShownOnHost(operation, row) || (!operationNeedsRead(operation) && !operation.readRefusal)
+  );
 }
 
 // hostTrouble: what the list announces about one host without its sheet open -
@@ -188,6 +205,7 @@ function hostTrouble(
  */
 export function HostsSection(_props: HostsSectionProps) {
   const load = useHostsStore((s) => s.load);
+  const [view, setView] = useState<HostView>("manage");
   // The tracked operations, keyed by host name: each row renders its own
   // operation's progress/terminal state (S15).
   const operations = useHostOpsStore((s) => s.operations);
@@ -218,6 +236,7 @@ export function HostsSection(_props: HostsSectionProps) {
   // repair target: the sheet renders the LIVE row, so a poll's change reaches
   // it, and a row that disappears closes it.
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [checking, setChecking] = useState<HostRow | null>(null);
   // Last Connect RPC refusal per host, kept so HostSheet still renders a
   // concise summary and collapsed Technical details when a retryable SSH
   // failure (such as an untrusted host key) settles without recording an
@@ -227,6 +246,27 @@ export function HostsSection(_props: HostsSectionProps) {
   >({});
 
   useConnectedEffect(() => hostsStore.getState().fetch(), []);
+
+  // A plan replaces the previous review, even when another client started it.
+  // Read only the selected host and only act on the same live registration.
+  useEffect(() => {
+    if (!checking) return;
+    let cancelled = false;
+    void hostOpsStore
+      .getState()
+      .loadLatestOperation(checking)
+      .then((loaded) => {
+        if (cancelled) return;
+        setChecking(null);
+        const row = currentHostRegistration(checking.name);
+        if (!row || row.generation !== checking.generation || !sameHostRegistration(row, checking)) return;
+        if (loaded && canReviewUpdate(row)) setDeployTarget(row);
+        else setSelectedName(row.name);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [checking]);
 
   // Re-read while the section is mounted: host rows change out-of-band — an
   // external attach completes unobserved, the SSH supervisor's background
@@ -459,41 +499,44 @@ export function HostsSection(_props: HostsSectionProps) {
   // whose remnant disappeared unmounts the dialog honestly.
   const repairRow =
     repairTarget === null ? undefined : load.hosts.find((candidate) => candidate.name === repairTarget.name);
-  const selectedRow =
-    selectedName === null ? undefined : load.hosts.find((candidate) => candidate.name === selectedName);
-  const selectedOperation = selectedRow === undefined ? undefined : operations[selectedRow.name];
-  const selectedOperationView =
-    selectedRow === undefined ||
-    selectedOperation === undefined ||
-    !operationShownOnHost(selectedOperation, selectedRow)
-      ? null
-      : hostOperationView(selectedOperation);
   const listOperationViews = load.hosts.map((row) => {
-    const operation = operations[row.name];
-    return {
-      row,
-      operationView:
-        operation === undefined || !operationShownOnHost(operation, row) ? null : hostOperationView(operation),
-    };
+    const tracked = operations[row.name];
+    const operation = tracked && operationShownOnHost(tracked, row) ? tracked : undefined;
+    return { row, operation, operationView: operation ? hostOperationView(operation) : null };
   });
+  const selected = listOperationViews.find(({ row }) => row.name === selectedName);
+  const selectedRow = selected?.row;
 
   return (
     <div className={CLASS.root}>
-      <p className={CLASS.help}>
-        Remote hubs this controller can attach to. Add a host with its SSH address; open a host to connect, deploy,
-        restart, edit or remove it. Hosts live in <Code>hub.toml</Code>, which the hub manages and rewrites in place —
-        comments and formatting in that file are not preserved.
-      </p>
-      <div>
-        <Button
-          size="sm"
-          onClick={() => {
-            setDialog({ mode: "add" });
-          }}
-        >
-          Add host
-        </Button>
-      </div>
+      <SegmentedControl<HostView>
+        label="Host view"
+        hideLabel
+        value={view}
+        onChange={(next) => {
+          setChecking(null);
+          setView(next);
+        }}
+        options={[
+          { value: "manage", label: "Manage" },
+          { value: "update", label: "Update hubs" },
+        ]}
+        fullWidth
+      />
+      {view === "manage" || load.hosts.length === 0 ? (
+        <div className={CLASS.buttonRow}>
+          <Button size="sm" onClick={() => setDialog({ mode: "add" })}>
+            Add host
+          </Button>
+          <span className={CLASS.help}>
+            Saving changes rewrites <Code>hub.toml</Code> without comments or formatting.
+          </span>
+        </div>
+      ) : (
+        <p className={CLASS.help}>
+          Choose a host to review its update. A new review replaces the previous plan for that host. Deploy to confirm.
+        </p>
+      )}
       {/* The list's own polite live region: a host's trouble is announced
           whether or not its sheet is open. Visually hidden - each row shows
           the same state in its chips and meta line. */}
@@ -512,12 +555,10 @@ export function HostsSection(_props: HostsSectionProps) {
         <EmptyState title="No hosts yet" hint="Add a host to attach this controller to a remote hub." />
       ) : (
         <ul className={CLASS.list}>
-          {listOperationViews.map(({ row, operationView }) => {
-            // design-system §10: the row carries identity and status only - its
-            // state, its operation's state, one meta line - and opens the
-            // host's sheet, where every action lives.
+          {listOperationViews.map(({ row, operation, operationView }) => {
+            const checkingRow = checking?.name === row.name;
             return (
-              <li key={row.name}>
+              <li key={row.name} data-operation={operation?.state}>
                 <ListRow
                   label={row.name}
                   chips={
@@ -527,8 +568,13 @@ export function HostsSection(_props: HostsSectionProps) {
                       {remnantOpen(row) && <Chip tone="attention">teardown pending</Chip>}
                     </>
                   }
-                  meta={rowMeta(row, isConnecting(row), operationView)}
-                  onSelect={() => setSelectedName(row.name)}
+                  aria-busy={checkingRow}
+                  meta={checkingRow ? "Checking operation…" : rowMeta(row, isConnecting(row), operationView, view)}
+                  onSelect={() => {
+                    const review = view === "update" && !connecting.has(row.name) && canReviewUpdate(row);
+                    setChecking(review ? row : null);
+                    if (!review) setSelectedName(row.name);
+                  }}
                 />
               </li>
             );
@@ -541,9 +587,9 @@ export function HostsSection(_props: HostsSectionProps) {
           row={selectedRow}
           connecting={isConnecting(selectedRow)}
           connectRefusal={connectRefusals[selectedRow.name]}
-          operationView={selectedOperationView}
-          operationState={selectedOperation?.state}
-          operationKind={selectedOperation?.kind}
+          operationView={selected?.operationView ?? null}
+          operationState={selected?.operation?.state}
+          operationKind={selected?.operation?.kind}
           onClose={() => setSelectedName(null)}
           onConnect={() => void handleConnect(selectedRow)}
           onDeploy={() => setDeployTarget(selectedRow)}
@@ -845,47 +891,55 @@ function HostSheet({
             )}
           </div>
         )}
+        {!row.attached && !row.removed && (
+          <Button variant="secondary" disabled={connecting} onClick={onConnect}>
+            {connecting ? "Connecting…" : "Connect"}
+          </Button>
+        )}
         <div className={CLASS.sheetActions}>
-          {!row.attached && !row.removed && (
-            <Button variant="quiet" disabled={connecting} onClick={onConnect}>
-              {connecting ? "Connecting…" : "Connect"}
-            </Button>
-          )}
+          <h3 className={HEADING}>Hub maintenance</h3>
           {/* Deploy, Restart and Provision render for every host: a detached
               live host is a legitimate target (plan answers `unattached` with a
               Connect-first affordance, restart attach-firsts under its own
               gate, and provision offers its own Connect), while a tombstone
               disables all three and they never fire (registry spec 08 §13). */}
-          <Button variant="quiet" disabled={row.removed} onClick={onDeploy}>
-            Deploy
-          </Button>
-          <Button variant="quiet" disabled={row.removed} onClick={onRestart}>
-            Restart
-          </Button>
-          <Button variant="quiet" disabled={row.removed} onClick={onProvision}>
-            Provision
-          </Button>
-          {!row.removed && (
-            <Button variant="quiet" onClick={onEdit}>
-              Edit
+          <div className={CLASS.buttonRow}>
+            <Button variant="secondary" disabled={row.removed} onClick={onDeploy}>
+              Deploy
             </Button>
-          )}
-          {repairable && (
-            <Button variant="quiet" onClick={() => onRepair("retry")}>
-              Teardown retry
+            <Button variant="secondary" disabled={row.removed} onClick={onRestart}>
+              Restart
             </Button>
-          )}
-          {repairable && row.escalationAgeSec !== undefined && (
-            <Button variant="quiet" onClick={() => onRepair("recover")}>
-              Recover remnant
+          </div>
+        </div>
+        <div className={CLASS.sheetActions}>
+          <h3 className={HEADING}>Host setup</h3>
+          <div className={CLASS.buttonRow}>
+            <Button variant="secondary" disabled={row.removed} onClick={onProvision}>
+              Provision
             </Button>
-          )}
+            {!row.removed && (
+              <Button variant="secondary" onClick={onEdit}>
+                Edit
+              </Button>
+            )}
+            {repairable && (
+              <Button variant="quiet" onClick={() => onRepair("retry")}>
+                Teardown retry
+              </Button>
+            )}
+            {repairable && row.escalationAgeSec !== undefined && (
+              <Button variant="quiet" onClick={() => onRepair("recover")}>
+                Recover remnant
+              </Button>
+            )}
+          </div>
         </div>
         {!row.removed && (
           <>
             <hr className={CLASS.sheetDivider} />
-            <div className={CLASS.sheetActions}>
-              <Button variant="danger" onClick={onRemove}>
+            <div className={CLASS.buttonRow}>
+              <Button variant="dangerQuiet" onClick={onRemove}>
                 Remove
               </Button>
             </div>
@@ -930,6 +984,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   const [configPath, setConfigPath] = useState(row?.configPath ?? "");
   const [addr, setAddr] = useState(row?.addr ?? "");
   const [roots, setRoots] = useState(rootsToText(row?.roots));
+  const [showOptions, setShowOptions] = useState(mode === "edit");
   const [busy, setBusy] = useState(false);
   // `reason` is the refusal kind when the hub says the host moved under the
   // dialog, rendered as the form alert's `data-reason`.
@@ -978,6 +1033,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
       // A refusal that names an input goes on that input; everything else is
       // form-level.
       const field = hostFieldError(err);
+      if (field && field !== "name" && field !== "address" && renderedFields.has(field)) setShowOptions(true);
       const hostChanged = hostChangedSinceOpened(err);
       setError({
         field: field !== undefined && renderedFields.has(field) ? field : null,
@@ -1038,56 +1094,70 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
             autoComplete="off"
           />
         </FormRow>
-        <FormRow
-          label={HOST_ENTRY_FIELD_TEXT.keyPath.label}
-          htmlFor={`${prefix}-key`}
-          help={HOST_ENTRY_FIELD_TEXT.keyPath.help}
-          error={fieldError("keyPath")}
+        <Disclosure
+          open={showOptions}
+          onOpenChange={setShowOptions}
+          summary="Connection options and roots"
+          data-testid="host-connection-options"
         >
-          <Input id={`${prefix}-key`} value={keyPath} onChange={(e) => setKeyPath(e.target.value)} autoComplete="off" />
-        </FormRow>
-        <FormRow
-          label={HOST_ENTRY_FIELD_TEXT.evenerPath.label}
-          htmlFor={`${prefix}-evener`}
-          help={HOST_ENTRY_FIELD_TEXT.evenerPath.help}
-          error={fieldError("evenerPath")}
-        >
-          <Input
-            id={`${prefix}-evener`}
-            value={evenerPath}
-            onChange={(e) => setEvenerPath(e.target.value)}
-            autoComplete="off"
-          />
-        </FormRow>
-        <FormRow
-          label={HOST_ENTRY_FIELD_TEXT.configPath.label}
-          htmlFor={`${prefix}-config`}
-          help={HOST_ENTRY_FIELD_TEXT.configPath.help}
-          error={fieldError("configPath")}
-        >
-          <Input
-            id={`${prefix}-config`}
-            value={configPath}
-            onChange={(e) => setConfigPath(e.target.value)}
-            autoComplete="off"
-          />
-        </FormRow>
-        <FormRow
-          label={HOST_ENTRY_FIELD_TEXT.addr.label}
-          htmlFor={`${prefix}-addr`}
-          help={HOST_ENTRY_FIELD_TEXT.addr.help}
-          error={fieldError("addr")}
-        >
-          <Input id={`${prefix}-addr`} value={addr} onChange={(e) => setAddr(e.target.value)} autoComplete="off" />
-        </FormRow>
-        <FormRow
-          label={HOST_ENTRY_FIELD_TEXT.roots.label}
-          htmlFor={`${prefix}-roots`}
-          help={HOST_ENTRY_FIELD_TEXT.roots.help}
-          error={fieldError("roots")}
-        >
-          <Textarea id={`${prefix}-roots`} value={roots} onChange={(e) => setRoots(e.target.value)} rows={3} />
-        </FormRow>
+          <div className={CLASS.form}>
+            <FormRow
+              label={HOST_ENTRY_FIELD_TEXT.keyPath.label}
+              htmlFor={`${prefix}-key`}
+              help={HOST_ENTRY_FIELD_TEXT.keyPath.help}
+              error={fieldError("keyPath")}
+            >
+              <Input
+                id={`${prefix}-key`}
+                value={keyPath}
+                onChange={(e) => setKeyPath(e.target.value)}
+                autoComplete="off"
+              />
+            </FormRow>
+            <FormRow
+              label={HOST_ENTRY_FIELD_TEXT.evenerPath.label}
+              htmlFor={`${prefix}-evener`}
+              help={HOST_ENTRY_FIELD_TEXT.evenerPath.help}
+              error={fieldError("evenerPath")}
+            >
+              <Input
+                id={`${prefix}-evener`}
+                value={evenerPath}
+                onChange={(e) => setEvenerPath(e.target.value)}
+                autoComplete="off"
+              />
+            </FormRow>
+            <FormRow
+              label={HOST_ENTRY_FIELD_TEXT.configPath.label}
+              htmlFor={`${prefix}-config`}
+              help={HOST_ENTRY_FIELD_TEXT.configPath.help}
+              error={fieldError("configPath")}
+            >
+              <Input
+                id={`${prefix}-config`}
+                value={configPath}
+                onChange={(e) => setConfigPath(e.target.value)}
+                autoComplete="off"
+              />
+            </FormRow>
+            <FormRow
+              label={HOST_ENTRY_FIELD_TEXT.addr.label}
+              htmlFor={`${prefix}-addr`}
+              help={HOST_ENTRY_FIELD_TEXT.addr.help}
+              error={fieldError("addr")}
+            >
+              <Input id={`${prefix}-addr`} value={addr} onChange={(e) => setAddr(e.target.value)} autoComplete="off" />
+            </FormRow>
+            <FormRow
+              label={HOST_ENTRY_FIELD_TEXT.roots.label}
+              htmlFor={`${prefix}-roots`}
+              help={HOST_ENTRY_FIELD_TEXT.roots.help}
+              error={fieldError("roots")}
+            >
+              <Textarea id={`${prefix}-roots`} value={roots} onChange={(e) => setRoots(e.target.value)} rows={3} />
+            </FormRow>
+          </div>
+        </Disclosure>
         {formError !== null && (
           <InlineNotice tone="danger" data-reason={formError.reason}>
             {formError.message}
@@ -1148,19 +1218,19 @@ function deployPlanRows(plan: HostPlan): Array<{ label: string; value: string; w
   const methodLabel = isRemoteInstaller ? "Remote installer" : null;
   return [
     { label: "Target host", value: plan.host, wrap: true },
-    ...(methodLabel !== null ? [{ label: "Install method", value: methodLabel, wrap: true }] : []),
-    ...(plan.channel ? [{ label: "Channel", value: plan.channel, wrap: true }] : []),
+    { label: "Running build", value: plan.runningVersion, wrap: true },
     {
       label: isMutableSnapshot ? "Observed snapshot tip" : "Target revision",
       value: isMutableSnapshot ? `${revision} (tip observed when planning; may advance before installation)` : revision,
       wrap: true,
     },
+    { label: "Restart follows", value: plan.restartFollows ? "yes" : "no", wrap: true },
+    ...(methodLabel !== null ? [{ label: "Install method", value: methodLabel, wrap: true }] : []),
+    ...(plan.channel ? [{ label: "Channel", value: plan.channel, wrap: true }] : []),
     ...(plan.targetRevision && plan.targetRevision !== plan.controllerRevision
       ? [{ label: "Controller revision", value: plan.controllerRevision, wrap: true }]
       : []),
     { label: "Remote target path", value: plan.targetPath, wrap: true },
-    { label: "Restart follows", value: plan.restartFollows ? "yes" : "no", wrap: true },
-    { label: "Running build", value: plan.runningVersion, wrap: true },
     {
       label: "Facts captured",
       value: `${plan.factsCapturedAt} (${plan.factsAgeSec}s ago)`,

@@ -40,7 +40,11 @@ struct HostProvisionView: View {
                     Text("Connect this host to inspect its configuration.")
                 } else if !plan.remoteSupportsBundle {
                     Text("Update Evener on this host to provision its configuration.")
+                } else if setup.choices.items.isEmpty {
+                    Text("The hub has no resources to provision.")
                 } else {
+                    Button("Apply selected resources (\(setup.choices.selections.count))") { confirming = true }
+                        .disabled(!setup.canApply || operation.busy)
                     ForEach(categories, id: \.self) { category in
                         Section(category.title) {
                             ForEach(setup.choices.items.filter { $0.category == category }, id: \.id) { item in
@@ -48,9 +52,6 @@ struct HostProvisionView: View {
                             }
                         }
                     }
-                    if setup.choices.items.isEmpty { Text("The hub has no resources to provision.") }
-                    Button("Apply selected resources") { confirming = true }
-                        .disabled(!setup.canApply || operation.busy)
                 }
             }
             if needsProvider {

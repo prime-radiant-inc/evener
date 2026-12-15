@@ -59,22 +59,25 @@ struct AdministrationView: View {
 
     var body: some View {
         PaperForm {
-            Section {
-                NavigationLink { HubDetailsView(hub: hub) } label: {
-                    Label("Hub details", systemImage: "server.rack")
-                }
-                .accessibilityIdentifier("settings.hubDetails")
+            Section("This hub") {
                 NavigationLink { HubUpdatesView(hub: hub) } label: {
                     Label("Hub updates", systemImage: "arrow.down.circle")
                 }
                 .accessibilityIdentifier("settings.hubUpdates")
+                NavigationLink { HubDetailsView(hub: hub) } label: {
+                    Label("Hub details", systemImage: "server.rack")
+                }
+                .accessibilityIdentifier("settings.hubDetails")
                 NavigationLink { ResidentDaemonsView(hub: hub) } label: {
                     Label("Resident daemons", systemImage: "cpu")
                 }
                 .accessibilityIdentifier("settings.residents")
+            }
+            Section("Remote hosts") {
                 NavigationLink { HostInventory(hub: hub) } label: {
-                    Label("Hosts", systemImage: "network")
+                    Label("Manage hosts and updates", systemImage: "network")
                 }
+                .accessibilityIdentifier("settings.hosts")
             }
             Section {
                 if !hosts.isEmpty {
@@ -103,7 +106,7 @@ struct AdministrationView: View {
                 NavigationLink { LaunchDefaultsView(settings: settings, mcp: false) } label: {
                     Label("Launch defaults", systemImage: "slider.horizontal.3")
                 }
-            } header: { Text(host == LaunchHost.local ? hub.hub.name : host) } footer: {
+            } header: { Text("Configure \(host == LaunchHost.local ? hub.hub.name : host)") } footer: {
                 if hub.isDemo { Text("Demo changes last until you leave. Pair a hub to configure its hosts and provider accounts.") }
             }
             SettingsStatus(operation: operation)

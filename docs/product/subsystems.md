@@ -255,7 +255,10 @@ inspected session, including when opened from the Board. Returning to the Board 
 wide stays on the Board; if the Board is selected when the window widens from
 compact, the most recent session reopens. Session input and drafts persist per
 hub on the device. New Session and the conversation composer share an editor
-for inline catalog commands, skills and attachment markers. While the
+for inline catalog commands, skills and attachment markers. The [native launch
+form](../../ios/Packages/EvenerUI/Sources/EvenerUI/NewSession/NewSessionSheet.swift)
+returns to the draft after model selection and offers effort separately when
+the model supports it. While the
 composer is focused or holds a draft, its capsule also shows the session’s
 model and reasoning effort; each opens its existing picker, and offline or
 read-only sessions show plain values without controls. Sending preserves
@@ -481,6 +484,12 @@ Linux owners retain flock plus an OFD marker, and hub/inspector upgrades must be
 coordinated. S06 keeps session search in a rebuildable sibling of `past_index_db`.
 Startup reclaims the legacy mirror in the durable index once, preserving hub
 identity and user decisions. A later launch retries unfinished cleanup.
+S07's [web Hosts](../../cmd/evener-hub/frontend/src/panes/settings/sections/hosts.tsx)
+and [iPhone Hosts](../../ios/Packages/EvenerUI/Sources/EvenerUI/Settings/HostInventory.swift)
+request a deployment plan only for a selected host. Review replaces the prior
+plan for that host; confirmation deploys it. The [remote operations guide](../evener-hub-remote-operations.md#update-selected-remote-hubs)
+distinguishes per-host deployment from restarting the controller into an installed build.
+
 S07's settled journal and completed custody remain durable authority
 during selective offline root relocation. The [state runbook](../evener-hub-state.md)
 owns that bounded procedure, independent-path preservation and proof limits.

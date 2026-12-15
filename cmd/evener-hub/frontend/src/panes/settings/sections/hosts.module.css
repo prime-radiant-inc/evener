@@ -25,7 +25,7 @@
   composes: helpUi from "../../../styles/help.module.css";
 }
 
-/* A row of small repair buttons inside a repair surface. */
+/* Related actions wrap together on narrow sheets. */
 .buttonRow {
   display: inline-flex;
   align-items: center;
@@ -33,8 +33,7 @@
   flex-wrap: wrap;
 }
 
-/* HostSheet (design-system §10): the host's state and its operation, then
- * its actions as one full-width column, Remove below a divider. */
+/* Keep removal separate from maintenance and setup. */
 .sheetBody {
   composes: stack3 from "../../../styles/surface.module.css";
 }

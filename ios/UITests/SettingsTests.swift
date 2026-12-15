@@ -3,12 +3,54 @@ import XCTest
 /// The Settings sheet, and the screens the shell shows when the app cannot
 /// talk to its hub.
 final class SettingsTests: EvenerUITestCase {
+    func testReviewingAnotherChannelKeepsTheInstalledBuild() {
+        launch("-demo", "-sheet", "settings")
+        scrolledTo("settings.administration").tap()
+        tap("settings.hubUpdates")
+        let update = waitFor("hubUpdates.installAndRestart")
+        let details = scrolledTo("hubUpdates.details")
+        XCTAssertLessThan(update.frame.minY, details.frame.minY)
+        XCTAssertFalse(element("hubUpdates.location").exists)
+        details.tap()
+        scrolledTo("hubUpdates.location")
+        app.swipeDown()
+        tap("hubUpdates.details")
+        tap("hubUpdates.install")
+        waitFor("hubUpdates.pending")
+        waitFor("hubUpdates.channel").buttons.element(boundBy: 1).tap()
+        let alternate = waitFor("hubUpdates.alternate")
+        XCTAssertFalse(update.exists)
+        XCTAssertTrue(waitFor("hubUpdates.restart").isHittable)
+        shot("hub-updates-staged")
+        alternate.tap()
+        XCTAssertTrue(waitFor("hubUpdates.installAndRestart").isHittable)
+        tap("hubUpdates.alternate")
+        tap("hubUpdates.restart")
+        tap("hubUpdates.confirmRestart")
+        waitFor("hubUpdates.installAndRestart")
+        XCTAssertFalse(element("hubUpdates.pending").exists)
+    }
+
+    func testSwitchingHostViewsDoesNotOpenAReview() {
+        launch("-demo", "-sheet", "settings")
+        scrolledTo("settings.administration").tap()
+        tap("settings.hosts")
+        let modes = waitFor("hosts.mode").buttons
+        modes.element(boundBy: 1).tap()
+        XCTAssertTrue(waitFor("hosts.emptyUpdates").exists)
+        XCTAssertFalse(element("hosts.deploy").exists)
+        modes.element(boundBy: 0).tap()
+        XCTAssertTrue(waitFor("hosts.empty").exists)
+    }
+
     func testHubDetailsShowsTheControllersAgentDefinitions() {
         launch("-demo", "-sheet", "settings")
         scrolledTo("settings.administration").tap()
         tap("settings.hubDetails")
         waitFor("hubDetails.agent.explorer")
         waitFor("hubDetails.agent.subagent")
+        tap("hubDetails.updates")
+        waitFor("hubUpdates.installAndRestart")
     }
 
     func testClearDownloadedHistoryRequiresTheStorageConfirmation() {

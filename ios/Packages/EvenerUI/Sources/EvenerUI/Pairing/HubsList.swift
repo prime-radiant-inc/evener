@@ -37,6 +37,9 @@ public struct HubsList: View {
     public var body: some View {
         PaperList {
             Section {
+                if hubs.hubs.isEmpty {
+                    Text("Add a hub to see its sessions on this phone.").foregroundStyle(Theme.inkSecondary)
+                }
                 ForEach(hubs.hubs) { hub in
                     HubRow(name: hub.name, address: hub.origin.serialized, isActive: hub.id == hubs.activeHub?.id) {
                         hubs.activate(hub.id)
@@ -86,9 +89,10 @@ public struct HubsList: View {
                     }
                 }
             } footer: {
-                if hubs.hubs.count > 1 {
-                    Text("Evener shows the sessions of the hub with the checkmark.",
-                         comment: "Footer of the list of saved hubs when there is more than one.")
+                if !hubs.hubs.isEmpty {
+                    Text(hubs.hubs.count > 1
+                         ? "Tap a hub to switch sessions. Swipe left to rename or remove a hub."
+                         : "Swipe left to rename or remove this hub.")
                 }
             }
             Section {
@@ -104,7 +108,7 @@ public struct HubsList: View {
                 .accessibilityIdentifier("hubs.add")
             }
         }
-        .navigationTitle(Text("Hubs", comment: "Title of the list of saved hubs."))
+        .navigationTitle(Text("Saved hubs", comment: "Title of the list of saved hubs."))
         .toolbarTitleDisplayMode(.inline)
         .alert(Text("Rename hub", comment: "Title of the alert that renames a saved hub."), item: $renaming) { hub in
             TextField(text: $newName) {
