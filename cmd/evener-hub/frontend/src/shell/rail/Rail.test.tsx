@@ -4374,6 +4374,7 @@ describe("host grouping (organize by)", () => {
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState([sectionResource("live", [summary({ ref: "local:l1", title: "Only local" })])], remoteManifest());
     render(<Rail />);
+    expect(within(sectionRoot("Hosts")).getByRole("button", { name: "Organize by" })).toBeTruthy();
     expect(within(sectionRoot("Live")).queryAllByTestId("rail-row-host-group")).toHaveLength(0);
     expect(within(sectionRoot("Live")).queryAllByTestId("rail-row-why-host")).toHaveLength(0);
     expect(within(sectionRoot("Live")).getByText("Only local")).toBeTruthy();

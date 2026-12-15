@@ -470,9 +470,19 @@ function RailTree(props: Omit<TreeProps<RailNode>, "releaseModifierKeys">) {
   return <Tree {...props} appearance={flat ? "flat" : undefined} releaseModifierKeys={!isMobile} />;
 }
 
-function RailSection({ title, nodes, open, onToggleOpen, ...rest }: RailSectionProps) {
-  if (nodes.length === 0) return null;
-  return <RailSectionShell label={title} eyebrow nodes={nodes} open={open} onToggleOpen={onToggleOpen} {...rest} />;
+function RailSection({ title, nodes, open, onToggleOpen, action, ...rest }: RailSectionProps) {
+  if (nodes.length === 0 && action === undefined) return null;
+  return (
+    <RailSectionShell
+      label={title}
+      eyebrow
+      nodes={nodes}
+      open={open}
+      onToggleOpen={onToggleOpen}
+      action={action}
+      {...rest}
+    />
+  );
 }
 interface PinnedRailSectionProps extends Omit<RailSectionProps, "title" | "nodes"> {
   section: RailPinSection;
@@ -1400,7 +1410,9 @@ function NavigationRail({
               <RailSection
                 title="Live"
                 action={
-                  filtering ? undefined : <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
+                  filtering || visibleLiveNodes.length === 0 ? undefined : (
+                    <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
+                  )
                 }
                 nodes={visibleLiveNodes}
                 open={sectionOpen(LIVE_SECTION_KEY, true)}

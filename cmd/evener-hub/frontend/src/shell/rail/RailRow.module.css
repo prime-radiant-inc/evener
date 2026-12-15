@@ -670,11 +670,21 @@
 }
 
 /* A coarse pointer's menu trigger grows to the tap floor even at desktop
- * width, so the metadata lines reserve that much trailing room too. */
+ * width, so the whole reading target reserves that much trailing room. */
 @media (min-width: 900px) and (any-pointer: coarse) {
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatStatus,
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
     padding-right: var(--tap-min);
+  }
+}
+
+/* Without hover, a focused three-line row is the only way to bring its
+ * action trigger back. */
+@media (hover: none) {
+  .railRow.flatSession[data-row-focused="true"] .actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
   }
 }
 
