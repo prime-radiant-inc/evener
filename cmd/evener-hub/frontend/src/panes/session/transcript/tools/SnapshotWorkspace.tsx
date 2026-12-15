@@ -89,6 +89,9 @@ function Surface({ seat, target, parking }: { seat: SnapshotSeat; target: HTMLEl
     } else if (
       container.isConnected &&
       !container.parentElement?.hasAttribute("hidden") &&
+      // A retained origin is inert, and an inert ancestor would swallow every tap
+      // on the floating copy, so that case falls through to the reloading append.
+      !seat.slot?.closest("[inert]") &&
       typeof container.showPopover === "function"
     ) {
       // Without atomic moves a reparent reloads the app, so the live frame

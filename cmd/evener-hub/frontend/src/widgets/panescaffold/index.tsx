@@ -76,9 +76,10 @@ export function PaneScaffold({
   // own comment - and the bar must not keep naming one).
   const publishedTitle = mobileTitle ?? title;
   useEffect(() => {
+    if (!focused) return;
     chromeStore.getState().setPaneTitle(publishedTitle ?? null);
     return () => chromeStore.getState().setPaneTitle(null);
-  }, [publishedTitle]);
+  }, [publishedTitle, focused]);
 
   // A hydrated pane owns its display title. Desktop tabs consume that same
   // title without fetching another copy of the pane's underlying resource.
