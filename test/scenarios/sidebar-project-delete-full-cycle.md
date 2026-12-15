@@ -73,7 +73,24 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
      railRow: !!document.querySelector('[data-session-ref="local:<SID2>"]'),
    })
    ```
-6. **(f) Re-creation is not silent-archive.** Spawn a brand-new session at
+6. **(f) Re-creation is not silent-archive.** Before spawning the replacement
+   session, check the isolated hub's `index.db` for both seeded decision rows.
+   Both counts must be zero, because a replacement session in the same path
+   would auto-unarchive a row that deletion failed to scrub:
+   ```bash
+   INDEX_DB="$HOME/.local/state/evener/index.db" KEY="<key>" python3 - <<'PY'
+   import os, sqlite3
+   con = sqlite3.connect(os.environ["INDEX_DB"])
+   for table in ("archive", "favorite"):
+       count = con.execute(
+           f"SELECT COUNT(*) FROM {table} WHERE kind = 'project' AND id = ?",
+           (os.environ["KEY"],),
+       ).fetchone()[0]
+       print(f"{table}={count}")
+   con.close()
+   PY
+   ```
+   Expected: `archive=0` and `favorite=0`. Then spawn a brand-new session at
    `$W2`'s exact working dir. Repeat the catalog reads. Check `$W2` is back in
    `projects` with `favorite` absent or false and `is_archived` absent or
    false, and `archived_projects` has no matching entry; in the rail its row
@@ -113,14 +130,17 @@ Steps 1-4 and 6 are **browser-free** and carry every exact assertion. Only step
     reports the routed session's location as `gone`, Welcome replaces the
     session pane. `shell/AppShell.tsx` tracks the location (`:551-566`) and
     replaces the pane without rewriting the URL (`:411-415`).
-- **Step 6 (exact)**: `$W2`'s key is back in `projects` with `favorite` absent
-  or false, `is_archived` absent or false, and only the new session;
+- **Step 6 (exact)**: Before the replacement exists, `index.db` reports
+  `archive=0` and `favorite=0` for `$W2`'s project key. After spawning it,
+  `$W2`'s key is back in `projects` with `favorite` absent or false,
+  `is_archived` absent or false, and only the new session;
   `archived_projects` has no matching entry, and the rail row has no favorite
   star. This is the decision-scrubbing half: after step 5 seeded a real
   archive decision and a real favorite decision, a whole-project delete with
   nothing skipped deletes both decision rows (`project_delete.go`), so the
   same path starts clean rather than inheriting stale "archived" or favorite
-  state. Falsify: the re-created project still landing in `archived_projects`,
+  state. Falsify: either decision row still in `index.db` before spawning the
+  replacement, the re-created project still landing in `archived_projects`,
   still favorited, or missing from `projects`.
 
 ## Cleanup
