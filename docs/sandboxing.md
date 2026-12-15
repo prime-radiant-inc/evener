@@ -542,6 +542,9 @@ But every git **config and hook** surface is read-only:
 - On Linux, removing a clean initialized submodule from inside a writable
   sandbox fails at its protected `.git` pointer, which is bind-mounted
   read-only; run `git rm` from a terminal outside the sandbox.
+- On Linux, a directory containing a protected Git config, including an
+  existing include target, can no longer be renamed; ordinary contents stay
+  writable.
 - In a linked worktree, git's own writes land under
   `<main>/.git/worktrees/<id>/`; the main repo's `.git/config` is read-granted
   (git must read common config even from a linked worktree) but never writable.
