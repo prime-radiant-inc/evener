@@ -58,7 +58,7 @@ struct AppShell: View {
                 )
                 .sheet(isPresented: $showsBlockedHubs) {
                     NavigationStack {
-                        HubsList(hubs: app.hubs, flow: app.pairing)
+                        HubsList(hubs: app.hubs, flow: app.pairing, repairID: app.transportBlockedHub?.id)
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
                                     Button("Done") { showsBlockedHubs = false }

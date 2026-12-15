@@ -420,6 +420,22 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
+it("does not poll an invitation from a public http hub", async () => {
+	mocks.fetch.mockClear();
+	const invitation = {
+		invitation: "01".repeat(24),
+		origin: "http://hub.example",
+		tailnet: false,
+		expiresAt: 0,
+	};
+	const { tree } = mount("scan");
+	await act(async () => {
+		camera(tree).props.onBarcodeScanned({ data: invitationText(invitation) });
+	});
+	expect(markers(tree, "pairing-status")).toEqual(["https"]);
+	expect(mocks.fetch).not.toHaveBeenCalled();
+});
+
 it("shows a locally calculated code for an invitation without saving credentials", async () => {
 	const invitation = { invitation: "01".repeat(24), origin: "http://magic-kingdom:9180", tailnet: true, expiresAt: 0 };
 	const comparison = createPairingClaim(invitation, new Uint8Array(32).fill(7)).comparison;

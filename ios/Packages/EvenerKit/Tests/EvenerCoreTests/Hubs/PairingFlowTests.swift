@@ -493,6 +493,63 @@ struct PairingFlowTests {
         #expect(world.hubs.hubs.isEmpty)
     }
 
+    @Test func aPublicHTTPInvitationIsRefusedBeforeAnyClaim() async throws {
+        let world = try await World()
+        let invitation = try PairingInvitation(
+            identifier: String(repeating: "ab", count: 24),
+            address: "http://studio.example:9180",
+            tailnet: false)
+
+        world.flow.submit(invitation.qrText)
+        await world.idle()
+
+        #expect(world.flow.step == .failed(.insecure(origin("http://studio.example:9180"))))
+        #expect(world.hub.sent.isEmpty)
+        #expect(world.hubs.hubs.isEmpty)
+    }
+
+    @Test func repairingABlockedHubOverHTTPSKeepsItsIdentity() async throws {
+        let blocked = try SavedHub(
+            id: UUID(),
+            name: "Studio",
+            credential: HubCredential(address: "http://studio.example:9180", token: "old"))
+        let world = try await World(saved: [blocked])
+        world.hub.health(at: "https://studio.example:9180", .ok(fixtures.healthReply))
+
+        world.flow.repair(blocked)
+        world.flow.enterAddress()
+        world.flow.address = "https://studio.example:9180"
+        world.flow.token = "new"
+        world.flow.connect()
+        await eventually { world.flow.step.isOver }
+
+        let hub = try #require(world.hubs.activeHub)
+        #expect(hub.id == blocked.id)
+        #expect(hub.origin == origin("https://studio.example:9180"))
+        #expect(hub.token == "new")
+        #expect(world.hubs.hubs.count == 1)
+    }
+
+    @Test func repairingWithADifferentHubLeavesTheBlockedEntry() async throws {
+        let blocked = try SavedHub(
+            id: UUID(),
+            name: "Studio",
+            credential: HubCredential(address: "http://studio.example:9180", token: "old"))
+        let world = try await World(saved: [blocked])
+        world.hub.health(at: "https://elsewhere.example:9180", .ok(fixtures.healthReply))
+
+        world.flow.repair(blocked)
+        world.flow.enterAddress()
+        world.flow.address = "https://elsewhere.example:9180"
+        world.flow.token = "new"
+        world.flow.connect()
+        await eventually { world.flow.step.isOver }
+
+        #expect(world.hubs.hubs.contains { $0.id == blocked.id })
+        #expect(world.hubs.hubs.count == 2)
+        #expect(world.hubs.activeHub?.id != blocked.id)
+    }
+
     @Test func anAddressThatAnswersOverHTTPSIsNotTriedOverHTTP() async throws {
         let world = try await World()
         world.hub.health(at: "https://studio.example", .ok(fixtures.healthReply))

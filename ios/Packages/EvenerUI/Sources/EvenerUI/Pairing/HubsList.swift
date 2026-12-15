@@ -11,6 +11,8 @@ import SwiftUI
 public struct HubsList: View {
     private let hubs: HubsStore
     private let flow: PairingFlow
+    /// The blocked hub that may be paired again over HTTPS in place.
+    private let repairID: UUID?
 
     @State private var renaming: SavedHub?
     @State private var newName = ""
@@ -29,9 +31,11 @@ public struct HubsList: View {
     ///   - flow: The pairing flow that "Add a hub" shows and drives. It may
     ///     be the one the first screen uses; only one of the two is ever on
     ///     screen.
-    public init(hubs: HubsStore, flow: PairingFlow) {
+    ///   - repairID: The blocked hub a swipe offers to pair again over HTTPS.
+    public init(hubs: HubsStore, flow: PairingFlow, repairID: UUID? = nil) {
         self.hubs = hubs
         self.flow = flow
+        self.repairID = repairID
     }
 
     public var body: some View {
@@ -63,6 +67,19 @@ public struct HubsList: View {
                             }
                         }
                         .tint(Theme.secondaryAction)
+                        if hub.id == repairID {
+                            Button {
+                                flow.repair(hub)
+                                isAdding = true
+                            } label: {
+                                Label {
+                                    Text("Pair again", comment: "Swipe action that pairs a blocked hub over HTTPS.")
+                                } icon: {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                }
+                            }
+                            .tint(Theme.secondaryAction)
+                        }
                     }
                     .contextMenu {
                         Button {

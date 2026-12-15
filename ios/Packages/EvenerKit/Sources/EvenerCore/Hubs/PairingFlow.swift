@@ -85,6 +85,10 @@ public final class PairingFlow {
         case insecure(HubOrigin)
     }
 
+    /// The blocked hub an explicit re-pair replaces when the new credential
+    /// names the same authority over HTTPS.
+    public private(set) var repairTarget: SavedHub?
+
     public private(set) var step: Step = .start {
         // What was typed lives only while address entry is open, so a token
         // never outlasts the form it was typed into.
@@ -194,10 +198,20 @@ public final class PairingFlow {
         }
     }
 
+    /// Pairs a replacement credential for a blocked hub, keeping its
+    /// identity and local work when the address is the same authority over
+    /// HTTPS. The target applies to the next credential only.
+    public func repair(_ hub: SavedHub) {
+        stop()
+        repairTarget = hub
+        step = .start
+    }
+
     /// Stops whatever is underway and returns to the start. A hub that was
     /// already being saved stays saved.
     public func cancel() {
         stop()
+        repairTarget = nil
         step = .start
     }
 
@@ -304,8 +318,12 @@ public final class PairingFlow {
     // MARK: Invitations
 
     private func wait(for invitation: PairingInvitation) {
-        let claim = claim(invitation)
         let origin = invitation.origin
+        guard origin.permitsCleartext else {
+            step = .failed(.insecure(origin))
+            return
+        }
+        let claim = claim(invitation)
         let waiting = InvitationWait(
             origin: origin, tailnet: invitation.tailnet, code: claim.comparison, registered: false, trouble: nil)
         step = .invitation(waiting)
@@ -349,6 +367,13 @@ public final class PairingFlow {
         }
         step = .saving(credential.origin)
         do {
+            if let target = repairTarget {
+                repairTarget = nil
+                if let hub = try await hubs.repair(target.id, with: credential) {
+                    step = .paired(hub, alreadySaved: true)
+                    return
+                }
+            }
             let added = try await hubs.add(credential)
             if Task.isCancelled { return }
             step = .paired(added.hub, alreadySaved: added.alreadySaved)

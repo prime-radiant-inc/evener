@@ -117,6 +117,30 @@ public final class HubsStore {
         return Added(hub: hub, alreadySaved: existing != nil)
     }
 
+    /// Replaces a blocked hub's credential in place when `credential` is the
+    /// same hub reached over HTTPS. Returns nil, changing nothing, when the
+    /// id is unknown or the address names a different authority, so a re-pair
+    /// cannot move the hub's drafts and outbox to an unrelated service.
+    public func repair(_ id: UUID, with credential: HubCredential) async throws(HubCredentialStoreError) -> SavedHub? {
+        await beginTurn()
+        defer { endTurn() }
+        try await readIfNeeded()
+        guard let existing = hubs.first(where: { $0.id == id }),
+              !existing.origin.permitsCleartext,
+              existing.origin.host == credential.origin.host,
+              credential.origin.permitsCleartext
+        else { return nil }
+        let standardUpgrade = existing.origin.scheme == .http && existing.origin.port == 80
+            && credential.origin.scheme == .https && credential.origin.port == 443
+        guard existing.origin.port == credential.origin.port || standardUpgrade else { return nil }
+        let hub = try SavedHub(id: existing.id, name: existing.name, credential: credential)
+        try await credentials.save(hub)
+        if existing.token != hub.token { await purgeSavedHistory?(existing.id) }
+        try await reread()
+        activate(hub.id)
+        return hub
+    }
+
     /// Renames a hub. The name is trimmed and must not be empty.
     public func rename(_ id: UUID, to name: String) async throws(HubCredentialStoreError) {
         await beginTurn()
