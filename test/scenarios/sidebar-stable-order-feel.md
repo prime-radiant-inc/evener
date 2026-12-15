@@ -87,7 +87,7 @@ which preserves incoming order).
   order (see `ProjectSessionOrderLess`), so the assertion no longer tests the
   creation key.
 - **A row crossing the Current/Recent boundary stays put too.** The rail merges
-  the two tiers by creation time (`compareProjectSessions`), so a session that
+  the two tiers by creation time (`compareSessionsByOrder`), so a session that
   ages from Current into Recent, or moves back after a turn, keeps its
   creation position. That merge is pinned by
   `railResources.test.ts`; this card's sessions all stay Current.

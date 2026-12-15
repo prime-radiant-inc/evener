@@ -780,6 +780,54 @@ describe("project session order", () => {
   });
 });
 
+describe("Live session order", () => {
+  beforeEach(() => {
+    resetPrefsStoreForTests();
+  });
+  afterEach(() => {
+    resetPrefsStoreForTests();
+  });
+
+  test("the Live heading control orders each band by the selected session order", () => {
+    const oldCreated = summary({
+      ref: "local:old",
+      session_id: "old",
+      title: "Old",
+      state: "awaiting",
+      ask_pending: true,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    const newCreated = summary({
+      ref: "local:new",
+      session_id: "new",
+      title: "New",
+      state: "awaiting",
+      ask_pending: true,
+      created_at: "2026-06-01T00:00:00Z",
+      updated_at: "2026-06-01T00:00:00Z",
+    });
+    installState(
+      [sectionResource("live", [oldCreated, newCreated]), sectionResource("needs_you", [oldCreated, newCreated])],
+      manifest({ sections: { live: { count: 2 }, needs_you: { count: 2 }, pin_sections: { count: 0 } } }),
+    );
+    render(<Rail />);
+    const live = sectionRoot("Live");
+    const sort = within(live).getByRole("button", { name: "Sort Live sessions" });
+    expect(screen.getByRole("heading", { name: "Live" }).parentElement?.contains(sort)).toBe(true);
+    const refs = () =>
+      [...live.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) => row.getAttribute("data-session-ref"));
+    expect(refs()).toEqual(["local:new", "local:old"]);
+
+    fireEvent.click(sort);
+    const options = within(screen.getByRole("radiogroup")).getAllByRole("radio");
+    expect(options[0]?.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(options[1] as HTMLElement);
+    expect(prefsStore.getState().liveSessionOrder).toBe("lastActivity");
+    expect(refs()).toEqual(["local:old", "local:new"]);
+  });
+});
+
 describe("resource-backed Rail", () => {
   test("static section labels use the canonical eyebrow recipe without uppercasing authored pin names", () => {
     const name = "Research notes to revisit";
@@ -4234,7 +4282,8 @@ describe("host grouping (organize by)", () => {
   test("offers the organize control once a remote source is listed; project-first keeps the Projects title and branches rows by host", () => {
     installState(hostGroupedResources(), remoteManifest());
     render(<Rail />);
-    expect(screen.getByRole("button", { name: "Organize by" })).toBeTruthy();
+    const organize = within(sectionRoot("Projects")).getByRole("button", { name: "Organize by" });
+    expect(screen.getByRole("heading", { name: "Projects" }).parentElement?.contains(organize)).toBe(true);
     // Live groups by attention, never by host: the row away from this hub
     // names its host on its own line instead.
     const live = sectionRoot("Live");
@@ -4264,8 +4313,14 @@ describe("host grouping (organize by)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Organize by" }));
     fireEvent.click(screen.getByRole("radio", { name: "Host, then project" }));
     expect(prefsStore.getState().sidebarGrouping).toBe("host-project");
+    const hosts = sectionRoot("Hosts");
     expect(screen.getByRole("heading", { name: "Hosts" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Projects" })).toBeNull();
+    expect(
+      screen
+        .getByRole("heading", { name: "Hosts" })
+        .parentElement?.contains(within(hosts).getByRole("button", { name: "Organize by" })),
+    ).toBe(true);
     // Hosts are the top groups now, in the same host order Live uses.
     expect(
       within(sectionRoot("Hosts"))
@@ -4274,14 +4329,62 @@ describe("host grouping (organize by)", () => {
     ).toEqual(["this host", "devbox"]);
   });
 
+  test("the organize popover offers a session-order toggle that reorders a project", () => {
+    const oldCreated = summary({
+      ref: "local:old",
+      session_id: "old",
+      title: "Old",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+    });
+    const newCreated = summary({
+      ref: "local:new",
+      session_id: "new",
+      title: "New",
+      created_at: "2026-06-01T00:00:00Z",
+      updated_at: "2026-06-01T00:00:00Z",
+    });
+    installState(
+      [
+        sectionResource("live", []),
+        catalogResource([
+          { key: "p", name: "Project", session_count: 2, sources: ["local", "devbox"], default_expanded: true },
+        ]),
+        projectResource("p", [oldCreated, newCreated]),
+      ],
+      remoteManifest(),
+    );
+    render(<Rail />);
+    const refs = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) =>
+        row.getAttribute("data-session-ref"),
+      );
+    expect(refs()).toEqual(["local:new", "local:old"]);
+    fireEvent.click(screen.getByRole("button", { name: "Organize by" }));
+    const groups = screen.getAllByRole("radiogroup");
+    expect(groups).toHaveLength(2);
+    const orderOptions = within(groups[1] as HTMLElement).getAllByRole("radio");
+    expect(orderOptions[0]?.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(orderOptions[1] as HTMLElement);
+    expect(prefsStore.getState().projectSessionOrder).toBe("lastActivity");
+    expect(refs()).toEqual(["local:old", "local:new"]);
+  });
+
   test("a single-host Live names no host, even in host-first mode", () => {
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState([sectionResource("live", [summary({ ref: "local:l1", title: "Only local" })])], remoteManifest());
     render(<Rail />);
-    expect(screen.getByRole("button", { name: "Organize by" })).toBeTruthy();
+    expect(within(sectionRoot("Hosts")).getByRole("button", { name: "Organize by" })).toBeTruthy();
     expect(within(sectionRoot("Live")).queryAllByTestId("rail-row-host-group")).toHaveLength(0);
     expect(within(sectionRoot("Live")).queryAllByTestId("rail-row-why-host")).toHaveLength(0);
     expect(within(sectionRoot("Live")).getByText("Only local")).toBeTruthy();
+  });
+
+  test("keeps the organize control available when a remote source is listed but no sessions have loaded", () => {
+    installState([], remoteManifest());
+    render(<Rail />);
+    expect(screen.getByText(/no sessions yet/i)).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByRole("button", { name: "Organize by" })).toBeTruthy();
   });
 
   test("pinned and archived sections keep their own rows under host-first grouping", () => {

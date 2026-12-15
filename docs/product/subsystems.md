@@ -355,19 +355,22 @@ controls inside the page.
 
 S02's Rail owns the sidebar boundary and session-row geometry for navigation
 context cards, and it lists projects by name and each project's sessions
-newest-created first by default so activity does not move rows. Settings ->
-Appearance offers a project session order: Newest created keeps that default,
-and Recent activity orders each project's sessions by most recent activity,
-asking the hub for the same order through the navigation read's `sortKey` when
-it advertises `navigationProjectSort` and ordering the rows it already has
+newest-created first by default so activity does not move rows. The
+Projects/Hosts heading's view-options control (where host grouping is
+available) and Settings -> Appearance offer a project session order: Newest
+created keeps that default, and Recent activity orders each project's sessions
+by most recent activity, asking the
+hub for the same order through the navigation read's `sortKey` when it
+advertises `navigationProjectSort` and ordering the rows it already has
 otherwise. Its Live section is the
-exception by design: it reads as attention bands (Needs you, Working,
-Waiting, Idle) from the shared
+exception by design for grouping: it reads as attention bands (Needs you,
+Working, Waiting, Idle) from the shared
 [live attention model](../../appwire-client/typescript/state/navigation/liveAttention.ts),
 the same one the phone Board reads, with the same Waiting band parted out of
-Working, and
-[the rail's band layer](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts)
-is the one order its rows, Alt-arrow cycling and reveal all follow
+Working. Live's heading control orders the sessions inside each band by
+Newest created (default) or Recent activity; [the rail's band
+layer](../../cmd/evener-hub/frontend/src/shell/rail/liveBands.ts) is the one
+order its rows, Alt-arrow cycling and reveal all follow
 ([attention navigation](attention-navigation.md#live-bands-on-the-rail)).
 HoverCard's shared floating layer owns the body portal, measurement and
 reveal/dismiss lifetime. The session title and transcript entity links opt in

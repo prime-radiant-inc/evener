@@ -113,7 +113,13 @@ export function createLiveSessionController(deps: LiveSessionDeps): LiveSessionC
         if (direction === "next") {
           const newlyLoaded = refs.find((ref) => !owner.beforeRefs.has(ref));
           if (newlyLoaded) {
-            deps.openLiveSession(newlyLoaded);
+            // A custom Live order can slot new rows both before and after the
+            // row the press started from. Prefer that row's immediate
+            // successor; fall back to the first new row when every new row
+            // sorts above it.
+            const currentIndex = owner.ref === null ? -1 : refs.indexOf(owner.ref);
+            const successor = currentIndex >= 0 ? refs[currentIndex + 1] : undefined;
+            deps.openLiveSession(successor ?? newlyLoaded);
             return;
           }
           // A page can land carrying only rows already shown (the rail joins
