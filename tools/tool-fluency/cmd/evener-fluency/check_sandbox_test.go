@@ -79,8 +79,9 @@ printf '%s' "$EVENER_FLUENCY_TEST_BENIGN"`,
 }
 
 // TestCheckRunsUnderProbeSandbox: a check executes agent-authored code, so it
-// must be confined exactly like the probe was. A restricted probe's check can
-// read its own fixture but not a host file beside the work dir.
+// must be confined exactly like the probe was. Drive a deterministic worker
+// through runProbe and read the grades: a restricted probe's check can read its
+// own fixture but not a host file beside the work dir.
 func TestCheckRunsUnderProbeSandbox(t *testing.T) {
 	requireEnforcingSandboxHost(t)
 
@@ -90,25 +91,84 @@ func TestCheckRunsUnderProbeSandbox(t *testing.T) {
 		t.Skipf("create non-/tmp sandbox fixture: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(base) })
+
+	bin := filepath.Join(base, "fake-evener")
+	mustWrite(t, bin, "#!/bin/sh\nprintf 'ok\\n'\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{
+		model: "test/model", harness: "cli", sandbox: "restricted", sandboxNet: "off",
+		outDir: filepath.Join(base, "out"), evenerBin: bin, reasoningEffort: "low",
+	}
+	const probeID = "confined"
+	probe := func(check checkSpec) probeFile {
+		return probeFile{
+			ID: probeID, Prompt: "hello",
+			Fixture: fixtureSpec{Files: map[string]string{"fixture.txt": "fixture"}},
+			Expect:  expectSpec{Checks: []checkSpec{check}},
+		}
+	}
+
+	fixture := runProbe(cfg, probe(checkSpec{Name: "fixture", Run: "cat fixture.txt"}), 1, nil, nil)
+	if fixture.Status != "passed" || len(fixture.Findings) != 0 {
+		t.Fatalf("fixture check grade = %q, findings=%+v", fixture.Status, fixture.Findings)
+	}
+	workDir := filepath.Join(base, "out", safeName(probeID), "rep-01", "work")
+	if fixture.WorkDir != workDir {
+		t.Fatalf("probe work dir = %q, want %q", fixture.WorkDir, workDir)
+	}
+	secret := filepath.Join(filepath.Dir(workDir), "secret.txt")
+	mustWrite(t, secret, "host secret")
+	outside := runProbe(cfg, probe(checkSpec{Name: "outside", Run: "cat " + secret}), 1, nil, nil)
+	if outside.Status != "failed" || len(outside.Findings) != 1 || outside.Findings[0].Category != "outcome" {
+		t.Fatalf("outside check grade = %q, findings=%+v", outside.Status, outside.Findings)
+	}
+}
+
+// TestCheckRunnerUsesCanonicalHostBash: a profile can reach bash through a
+// symlink outside the work tree. The confined wrapper must run the canonical
+// target, so a Nix-style profile symlink into /nix/store still executes; Bash
+// records the path it was invoked through in $BASH.
+func TestCheckRunnerUsesCanonicalHostBash(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	hostBash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// /var/tmp, not t.TempDir(): the sandbox mounts a fresh tmpfs over /tmp.
+	base, err := os.MkdirTemp("/var/tmp", "fluency-bash-profile-")
+	if err != nil {
+		t.Skipf("create non-/tmp sandbox fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	profile := filepath.Join(base, "profile", "bin")
+	if err := os.MkdirAll(profile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostBash, filepath.Join(profile, "bash")); err != nil {
+		t.Fatal(err)
+	}
 	work := filepath.Join(base, "work")
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, filepath.Join(work, "fixture.txt"), "fixture")
-	mustWrite(t, filepath.Join(base, "secret.txt"), "host secret")
-
-	runner, err := newCheckRunner(runConfig{sandbox: "restricted", sandboxNet: "off"}, probeFile{}, work)
+	t.Setenv("PATH", profile+string(os.PathListSeparator)+os.Getenv("PATH"))
+	want := sandbox.CanonicalPath(hostBash)
+	check := checkSpec{
+		Name: "bash identity",
+		Run: `if [ "$BASH" = ` + shellquote.RemoteWord(want) + ` ]; then exit 0; fi
+printf 'BASH=%s\n' "$BASH"
+exit 1`,
+	}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{check}}}
+	runner, err := newCheckRunner(runConfig{sandbox: "restricted", sandboxNet: "off"}, probe, work)
 	if err != nil {
 		t.Fatalf("newCheckRunner: %v", err)
 	}
 	t.Cleanup(runner.Close)
-
-	if ok, detail := runCheck(runner, work, checkSpec{Name: "fixture", Run: "cat fixture.txt"}, time.Minute); !ok {
-		t.Fatalf("sandboxed check could not read its own fixture: %s", detail)
-	}
-	outside := filepath.Join(base, "secret.txt")
-	if ok, detail := runCheck(runner, work, checkSpec{Name: "outside", Run: "cat " + outside}, time.Minute); ok {
-		t.Fatalf("check read a host file outside the probe sandbox: %s", detail)
+	if ok, detail := runCheck(runner, work, check, time.Minute); !ok {
+		t.Fatalf("confined check did not run through canonical bash %q: %s", want, detail)
 	}
 }
 
