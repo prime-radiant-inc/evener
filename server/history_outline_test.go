@@ -482,7 +482,11 @@ func TestOutlineReadSlimsDiagnostics(t *testing.T) {
 		if diag.Delegates[0].Description != "" || len(diag.Delegates[0].Message) != 0 {
 			t.Fatalf("%s: non-terminal delegate was not slimmed for roster: %+v", label, diag.Delegates[0])
 		}
-		if len(diag.Jobs) != 0 || len(diag.Tools) != 0 || len(diag.MCP) != 0 || len(diag.HookEvents) != 0 ||
+		wantTools := []appwire.EvenerToolInfo{{Name: "read_file", Source: "builtin"}}
+		if !reflect.DeepEqual(diag.Tools, wantTools) {
+			t.Fatalf("%s: tools = %+v, want %+v", label, diag.Tools, wantTools)
+		}
+		if len(diag.Jobs) != 0 || len(diag.MCP) != 0 || len(diag.HookEvents) != 0 ||
 			len(diag.Watches) != 0 || len(diag.Agents) != 0 || len(diag.SkillDiagnostics) != 0 {
 			t.Fatalf("%s: outline diagnostics retained omitted fields: %+v", label, diag)
 		}
@@ -550,8 +554,8 @@ func TestOutlineReadDiagnosticsPreservesNilVsEmptyCommandsAndPlugins(t *testing.
 			if (diag.Commands == nil) != tc.wantNil || (diag.Plugins == nil) != tc.wantNil {
 				t.Fatalf("commandsNil=%v pluginsNil=%v, want %v", diag.Commands == nil, diag.Plugins == nil, tc.wantNil)
 			}
-			if len(diag.Tools) != 0 {
-				t.Fatalf("outline diagnostics retained tools: %+v", diag.Tools)
+			if len(diag.Tools) != 1 || diag.Tools[0].Name != "read_file" {
+				t.Fatalf("outline diagnostics tools = %+v, want the session's tool inventory", diag.Tools)
 			}
 		})
 	}

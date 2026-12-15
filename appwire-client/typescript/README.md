@@ -339,8 +339,10 @@ from this one implementation.
 The root also exports the facts a session-details surface reads off a thread
 (`sessionFacts.ts`): `hostIdOf(ref)`, `sessionHosts(sources, hubName,
 hubConnected)` for a host's name and connection, `accessFacts(session)` for the
-sandbox mode and network setting, and `loadedPluginNames(session)`, which
-returns `null` for an unknown inventory and an empty array for an empty one.
+sandbox mode and network setting, and `loadedPluginNames(session)` and
+`sessionToolNames(session)`, which return `null` for an unknown inventory and
+an empty array for an empty one. `sessionToolNames` includes MCP tools under
+their namespaced names (`server__tool`).
 
 ## Find in session
 

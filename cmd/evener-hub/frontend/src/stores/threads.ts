@@ -7270,6 +7270,20 @@ function handleNotification(n: AnyNotification): void {
   // reacts to it, so a re-read is never missed nor duplicated per method.
   const invalidatedThreadRefs = newlyInvalidatedHistoryRefs(threads, publishableThreads, publishableChangedThreads);
   const invalidatedWatchedRefs = newlyInvalidatedHistoryRefs(watchedThreads, nextWatchedThreads, changedWatchedThreads);
+  const toolSurfaceChanged = (before: ThreadModel | undefined, after: ThreadModel | undefined): boolean => {
+    if (!before || !after) return false;
+    if (n.method === "evener/goal/updated") return Boolean(before.goal) !== Boolean(after.goal);
+    if (n.method === "thread/model/changed") {
+      return before.modelProvider !== after.modelProvider || before.model !== after.model;
+    }
+    return false;
+  };
+  const toolSurfaceThreadRefs = changedThreads.filter((ref) =>
+    toolSurfaceChanged(previousThreads.get(ref), publishableThreads?.get(ref)),
+  );
+  const toolSurfaceWatchedRefs = changedWatchedThreads.filter((ref) =>
+    toolSurfaceChanged(watchedThreads.get(ref), nextWatchedThreads?.get(ref)),
+  );
 
   const patch: Partial<ThreadsStoreState> = {};
   if (publishableThreads) {
@@ -7316,7 +7330,9 @@ function handleNotification(n: AnyNotification): void {
     });
   }
 
-  if (invalidatedThreadRefs.length > 0 || invalidatedWatchedRefs.length > 0) {
+  const refreshThreadRefs = new Set([...invalidatedThreadRefs, ...toolSurfaceThreadRefs]);
+  const refreshWatchedRefs = new Set([...invalidatedWatchedRefs, ...toolSurfaceWatchedRefs]);
+  if (refreshThreadRefs.size > 0 || refreshWatchedRefs.size > 0) {
     const client = getWiredClient();
     const epoch = getReadyEpoch();
     if (client) {
@@ -7324,9 +7340,9 @@ function handleNotification(n: AnyNotification): void {
       // refreshTrackedThread/refreshWatchedThread own their own currency
       // checks (client/epoch/refCount), so a race with a release or a
       // reconnect that lands before this read resolves is already handled.
-      for (const ref of invalidatedThreadRefs)
+      for (const ref of refreshThreadRefs)
         void refreshTrackedThread(client, epoch, ref, true, { intent: hydrationIntentFor(ref) });
-      for (const ref of invalidatedWatchedRefs) void refreshWatchedThread(client, epoch, ref, true);
+      for (const ref of refreshWatchedRefs) void refreshWatchedThread(client, epoch, ref, true);
     }
   }
 }

@@ -236,6 +236,21 @@ func TestThreadEnvelopeFacetsRefreshOnTheEventsThatMoveThem(t *testing.T) {
 			},
 		},
 		{
+			name: "diagnostics on GOAL_UPDATED",
+			move: func(e *stubThreadEnvelopeSource) {
+				e.detailedStatus = DetailedStatus{Agents: []string{"goal-tools"}}
+			},
+			event: events.SessionEvent{
+				Kind: events.EventGoalUpdated, SessionID: "th_1",
+				Data: events.GoalUpdatedData{Goal: &events.GoalStateData{Objective: "ship focus sentence", Status: "active", Iterations: 1}},
+			},
+			want: func(t *testing.T, thread appwire.Thread) {
+				if thread.Evener.Diagnostics == nil || len(thread.Evener.Diagnostics.Agents) != 1 || thread.Evener.Diagnostics.Agents[0] != "goal-tools" {
+					t.Fatalf("diagnostics = %+v, want the goal-updated status", thread.Evener.Diagnostics)
+				}
+			},
+		},
+		{
 			name: "escalations on SANDBOX_ESCALATION_REQUESTED",
 			move: func(e *stubThreadEnvelopeSource) {
 				e.escalations = []appwire.SandboxEscalationRequested{{EscalationID: "esc_1", DeniedPath: "/x"}}

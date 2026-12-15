@@ -935,6 +935,78 @@ describe("useThreadsStore session actions (setModel/setReasoningEffort/setGoal/r
     expect(threadsStore.getState().threads.get("ref_a")?.goal).toEqual(pushedGoal);
   });
 
+  test("an accepted goal presence change refreshes the tool inventory in tracked and watched threads", async () => {
+    const fake = connectFakeClient();
+    fake.on("thread/read", () => readResponse("ref_a"));
+    await threadsStore.getState().ensureThread("ref_a");
+    await threadsStore.getState().watchThread("ref_a");
+
+    const goal = { objective: "ship the feature", status: "active" as const, iterations: 0 };
+    const refreshed = readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        goal,
+        diagnostics: { tools: [{ name: "update_goal", source: "core" }] },
+      },
+    });
+    let reads = 0;
+    fake.on("thread/read", () => {
+      reads += 1;
+      return refreshed;
+    });
+
+    fake.emitNotification({
+      method: "evener/goal/updated",
+      params: { threadId: "thr_ref_a", ref: "ref_a", goal },
+    });
+
+    await flushUntil(() => reads >= 2, 50);
+    expect(reads).toBe(2);
+    await flushUntil(
+      () => threadsStore.getState().threads.get("ref_a")?.diagnostics?.tools?.[0]?.name === "update_goal",
+      50,
+    );
+    expect(threadsStore.getState().threads.get("ref_a")?.diagnostics?.tools?.[0]?.name).toBe("update_goal");
+    expect(threadsStore.getState().watchedThreads.get("ref_a")?.diagnostics?.tools?.[0]?.name).toBe("update_goal");
+  });
+
+  test("an accepted model switch refreshes the tool inventory in tracked and watched threads", async () => {
+    const fake = connectFakeClient();
+    fake.on("thread/read", () => readResponse("ref_a"));
+    await threadsStore.getState().ensureThread("ref_a");
+    await threadsStore.getState().watchThread("ref_a");
+
+    const refreshed = readResponse("ref_a", {
+      evener: {
+        ref: "ref_a",
+        capabilities: CAPABILITIES,
+        queue: { revision: 0 },
+        diagnostics: { tools: [{ name: "edit_file", source: "core" }] },
+      },
+    });
+    let reads = 0;
+    fake.on("thread/read", () => {
+      reads += 1;
+      return refreshed;
+    });
+
+    fake.emitNotification({
+      method: "thread/model/changed",
+      params: { threadId: "thr_ref_a", ref: "ref_a", modelProvider: "openai", model: "gpt-5.2" },
+    });
+
+    await flushUntil(() => reads >= 2, 50);
+    expect(reads).toBe(2);
+    await flushUntil(
+      () => threadsStore.getState().threads.get("ref_a")?.diagnostics?.tools?.[0]?.name === "edit_file",
+      50,
+    );
+    expect(threadsStore.getState().threads.get("ref_a")?.diagnostics?.tools?.[0]?.name).toBe("edit_file");
+    expect(threadsStore.getState().watchedThreads.get("ref_a")?.diagnostics?.tools?.[0]?.name).toBe("edit_file");
+  });
+
   test("setHumanNote does not overwrite a newer authoritative hydration", async () => {
     const fake = connectFakeClient();
     fake.on("thread/read", () => readResponse("ref_a"));

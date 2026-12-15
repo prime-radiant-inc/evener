@@ -712,6 +712,19 @@ test("hydrateThread leaves diagnostics unavailable when the wire omits them", ()
   expect(testHydrate().diagnostics).toBeUndefined();
 });
 
+test("hydrateThread retains and copies the tool inventory, including authoritative empty", () => {
+  const tools = [
+    { name: "read_file", source: "core" },
+    { name: "linear__search", source: "mcp:linear" },
+  ];
+  const model = testHydrate({ evener: { diagnostics: { tools } } });
+  expect(model.diagnostics?.tools).toEqual(tools);
+  tools[0]!.source = "changed";
+  expect(model.diagnostics?.tools?.[0]?.source).toBe("core");
+  expect(testHydrate({ evener: { diagnostics: { tools: [] } } }).diagnostics?.tools).toEqual([]);
+  expect(testHydrate({ evener: { diagnostics: {} } }).diagnostics?.tools).toBeUndefined();
+});
+
 test("hydrateThread retains and copies the owning command inventory, including authoritative empty", () => {
   const commands = [{ name: "project-only", source: "project", description: "owner" }];
   const model = testHydrate({ evener: { diagnostics: { commands } } });
@@ -3725,6 +3738,24 @@ test("applyNotification history/updated advances history.length monotonically", 
     "item_2",
     "item_late",
   ]);
+});
+
+test("current transcript checkpoints preserve the tool inventory", () => {
+  const tools = [
+    { name: "read_file", source: "core" },
+    { name: "linear__search", source: "mcp:linear" },
+  ];
+  const model = testHydrateV6({ evener: { diagnostics: { tools } } });
+  const checkpoint = currentTranscriptState(model);
+  expect(checkpoint).toBeDefined();
+  const encoded = JSON.parse(JSON.stringify(checkpoint));
+  expect(decodeCurrentTranscriptState(encoded)?.fields.diagnostics?.tools).toEqual(tools);
+  expect(
+    decodeCurrentTranscriptState({
+      ...encoded,
+      fields: { ...encoded.fields, diagnostics: { tools: [{ name: 7, source: "core" }] } },
+    }),
+  ).toBeUndefined();
 });
 
 test("live history/updated preserves the latest-window readLength watermark for older backfill pages", () => {

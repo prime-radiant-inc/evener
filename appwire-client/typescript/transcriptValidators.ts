@@ -590,7 +590,7 @@ function validWorktree(value: unknown): boolean {
 function validDiagnostics(value: unknown): boolean {
   return (
     isRecord(value) &&
-    hasOnlyKeys(value, ["commands", "plugins"]) &&
+    hasOnlyKeys(value, ["commands", "plugins", "tools"]) &&
     (value.commands === undefined ||
       (Array.isArray(value.commands) &&
         value.commands.every(
@@ -606,6 +606,15 @@ function validDiagnostics(value: unknown): boolean {
       (Array.isArray(value.plugins) &&
         value.plugins.every(
           (plugin) => isRecord(plugin) && hasOnlyKeys(plugin, ["name"]) && typeof plugin.name === "string",
+        ))) &&
+    (value.tools === undefined ||
+      (Array.isArray(value.tools) &&
+        value.tools.every(
+          (tool) =>
+            isRecord(tool) &&
+            hasOnlyKeys(tool, ["name", "source"]) &&
+            typeof tool.name === "string" &&
+            typeof tool.source === "string",
         )))
   );
 }
