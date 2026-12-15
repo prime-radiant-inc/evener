@@ -77,11 +77,12 @@ function AuthedThumbnail({ image, onImageError, ...props }: AuthedThumbnailProps
   return <ImageThumbnail {...props} src={src} onImageError={onImageError} />;
 }
 
+const PENDING_IMAGE = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
 type AuthedLightboxProps = { src: string } & Omit<ComponentProps<typeof MediaLightbox>, "src">;
 function AuthedLightbox({ src, ...props }: AuthedLightboxProps) {
   const resolved = useProtectedImage(src);
-  if (resolved == null) return null;
-  return <MediaLightbox {...props} src={resolved} />;
+  return <MediaLightbox {...props} src={resolved ?? PENDING_IMAGE} />;
 }
 
 export function ImageGallery({ images: supplied, size }: ImageGalleryProps) {

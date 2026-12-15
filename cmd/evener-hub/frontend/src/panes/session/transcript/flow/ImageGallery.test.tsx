@@ -71,11 +71,52 @@ test("loads a same-origin protected image with the bearer header and an object U
     );
     const user = userEvent.setup();
     await user.click(screen.getByTestId("image-gallery-thumb"));
-    expect(screen.queryByTestId("image-gallery-lightbox-img")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toMatch(/^data:image/);
     resolveLightbox?.(new Response("image", { status: 200 }));
     await waitFor(() => {
       expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("blob:image");
     });
+  } finally {
+    window.localStorage.removeItem("evener_hub_auth_token");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("keeps the lightbox and navigation mounted while the next image loads", async () => {
+  window.localStorage.setItem("evener_hub_auth_token", "secret");
+  let resolveNext: ((response: Response) => void) | undefined;
+  const fetchImpl = vi.fn().mockImplementation(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolveNext = resolve;
+      }),
+  );
+  vi.stubGlobal("fetch", fetchImpl);
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = () => "blob:image";
+      static revokeObjectURL = () => {};
+    },
+  );
+  try {
+    render(<ImageGallery images={[{ src: "https://example.com/first.png" }, { src: "/s/ref/images/bbb" }]} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("image-gallery-thumb"));
+    await waitFor(() =>
+      expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe(
+        "https://example.com/first.png",
+      ),
+    );
+    await user.click(screen.getByTestId("image-gallery-next"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByTestId("image-gallery-next")).toBeTruthy();
+    expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toMatch(/^data:image/);
+    resolveNext?.(new Response("image", { status: 200 }));
+    await waitFor(() =>
+      expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("blob:image"),
+    );
   } finally {
     window.localStorage.removeItem("evener_hub_auth_token");
     vi.unstubAllGlobals();
@@ -109,6 +150,10 @@ test("drops a protected image whose authenticated load fails", async () => {
     });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => {
+      const img = screen.getByTestId("image-gallery-thumb").querySelector("img");
+      expect(img?.getAttribute("src")).toBe("blob:image");
     });
     expect(screen.getAllByTestId("image-gallery-thumb")).toHaveLength(1);
     const user = userEvent.setup();

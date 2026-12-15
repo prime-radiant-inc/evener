@@ -12,6 +12,7 @@ import { withAuthToken } from "../../../../authToken";
 import { openInNewTab } from "../../../../shell/openInNewTab";
 import { MERMAID_DIAGRAM_ATTR } from "../../../../widgets/mermaid/markers";
 import { browserDocPort } from "../../../doc/browserDocPort";
+import { docDeepLinkURL } from "../../../doc/docDeepLink";
 import { type DocumentOpenRequest, openDocBeside } from "../../../doc/openDoc";
 import type { AnalysisCache } from "./analysisCache";
 
@@ -50,14 +51,20 @@ export function enhanceFileReferences(
 
   function activate(link: HTMLAnchorElement, request: DocumentOpenRequest) {
     const href = link.getAttribute("href");
-    const target = isImagePath(request.reference.path)
+    const image = isImagePath(request.reference.path);
+    // The resting href is the clean same-origin URL. Modified clicks open the
+    // SPA document route with no credential in the URL; the recipient tab's
+    // own stored token authorizes the read.
+    const target = image
       ? docImageURL(browserDocPort.origin, request.session, request.reference.readTarget)
       : docFileRawURL(browserDocPort.origin, request.session, request.reference.readTarget);
     link.href = target;
     const openWithCredential = (event: MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      openInNewTab(withAuthToken(target));
+      openInNewTab(
+        image ? docDeepLinkURL({ session: request.session, reference: request.reference }) : withAuthToken(target),
+      );
     };
     const onClick = (event: MouseEvent) => {
       if (event.button !== 0) return;

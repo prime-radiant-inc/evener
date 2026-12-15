@@ -113,11 +113,9 @@ itself is compromised, isolate and recover it before issuing a replacement.
    privately with `evener hub login-url` using that service's config and environment.
    Supervisor output does not contain the private sign-in link.
 5. **Verify revocation before distributing the replacement.** Existing clients
-   must disconnect. In a browser that authorized before the restart, open the
-   plain `/api/debug/subscriptions` URL and require HTTP 401. Do not visit the
-   new authorization URL first. Check old and new bearer access with this
-   Python 3 probe; its arguments are paths, never credentials. Set `hub_origin`
-   to the direct, trusted hub origin, with no path or embedded credential:
+   must disconnect. Check old and new bearer access with this Python 3 probe;
+   its arguments are paths, never credentials. Set `hub_origin` to the direct,
+   trusted hub origin, with no path or embedded credential:
 
    ```bash
    python3 - "$hub_origin" "$revoked_dir/auth-token" "$hub_state_root/auth-token" <<'PY'

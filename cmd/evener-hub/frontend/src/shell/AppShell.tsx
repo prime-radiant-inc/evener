@@ -10,6 +10,7 @@ import { keybindingsRegistry } from "../keybindings/appRegistry";
 import { isEditableTarget } from "../keybindings/dispatcher";
 import { MotionProvider } from "../motion";
 import { initNotifications } from "../notifications";
+import { openDocDeepLink } from "../panes/doc/docDeepLink";
 import { requestComposerFocus } from "../panes/session/composer/composerFocus";
 import { conversationContextIncludes } from "../panes/session/transcript/openTranscript";
 import { isKnownSettingsSection, resolveSettingsSection } from "../panes/settings/sections";
@@ -484,6 +485,12 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     startBackground: startWorkspaceBackground,
   });
   const { controller } = useNeedsYou();
+
+  // Open a shared document URL through the existing doc pane; the
+  // recipient's own origin-scoped credential authorizes reads.
+  useEffect(() => {
+    openDocDeepLink(window.location.hash);
+  }, []);
 
   // Global chord wiring (floor §2.1 + the UX-fix chords), now driven by the
   // keybindings dispatcher (src/keybindings/, installed app-wide by
