@@ -9,17 +9,38 @@ import (
 
 var errServeTokenRequired = errors.New("evener serve: refusing to listen beyond loopback without EVENER_HUB_TOKEN")
 
-// checkServeTokenAddress refuses a tokenless non-loopback configured address
-// before startup creates or saves a session. The bound address is validated
-// again after listen, which also covers hostnames.
-func checkServeTokenAddress(addr, configured string) error {
+// serveTCPAddrResolver selects the concrete TCP address a hostname binds.
+type serveTCPAddrResolver func(network, address string) (*net.TCPAddr, error)
+
+// checkServeTokenAddress returns the address a tokenless serve must bind so
+// the address validated before session creation is the one the listener uses.
+// A configured token needs no early resolution. A malformed address is left
+// for listen to report.
+func checkServeTokenAddress(addr, configured string, resolve serveTCPAddrResolver) (string, error) {
 	if strings.TrimSpace(configured) != "" {
-		return nil
+		return addr, nil
 	}
-	if host, _, err := net.SplitHostPort(addr); err == nil && serveHostExposed(host) {
-		return errServeTokenRequired
+	host, _, err := net.SplitHostPort(addr)
+	if err == nil {
+		if host == "" {
+			return "", errServeTokenRequired
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if !ip.IsLoopback() {
+				return "", errServeTokenRequired
+			}
+			return addr, nil
+		}
+		resolved, err := resolve("tcp", addr)
+		if err != nil {
+			return "", err
+		}
+		if resolved == nil || resolved.IP == nil || !resolved.IP.IsLoopback() {
+			return "", errServeTokenRequired
+		}
+		return resolved.String(), nil
 	}
-	return nil
+	return addr, nil
 }
 
 // serveHostExposed reports whether host is a wildcard or non-loopback IP
