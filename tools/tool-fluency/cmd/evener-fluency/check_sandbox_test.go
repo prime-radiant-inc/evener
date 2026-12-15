@@ -300,6 +300,7 @@ func TestCheckRunnerOnlyProbesWithChecksNeedTheSandbox(t *testing.T) {
 // their temp dirs under the sandbox's TMPDIR, not the host /tmp.
 func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 	requireEnforcingSandboxHost(t)
+	t.Setenv("GOTMPDIR", t.TempDir())
 
 	// All five original-test checks were verified confined; the default suite
 	// keeps the two shapes (Go plus a git diff check, and Go only) so the
@@ -326,6 +327,46 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCheckRunnerGoScratchFollowsSandboxTemp: a confined Go check must build in
+// the sandbox session's scratch even when the operator's GOTMPDIR names
+// another root; an unsandboxed runner keeps the operator's choice.
+func TestCheckRunnerGoScratchFollowsSandboxTemp(t *testing.T) {
+	requireEnforcingSandboxHost(t)
+	work := t.TempDir()
+	mustWrite(t, filepath.Join(work, "go.mod"), "module fixture\n\ngo 1.22\n")
+	mustWrite(t, filepath.Join(work, "fixture_test.go"), "package fixture\n\nimport \"testing\"\n\nfunc TestFixture(t *testing.T) {}\n")
+	operatorTmp := t.TempDir()
+	t.Setenv("GOTMPDIR", operatorTmp)
+	goTest := checkSpec{Name: "go test", Run: "go test ./..."}
+	probe := probeFile{Expect: expectSpec{Checks: []checkSpec{goTest}}}
+	runner, err := newCheckRunner(runConfig{sandbox: "restricted", sandboxNet: "off"}, probe, work)
+	if err != nil {
+		t.Fatalf("newCheckRunner: %v", err)
+	}
+	t.Cleanup(runner.Close)
+	scratch := runner.wrapper.SessionTmp()
+	scratchCheck := checkSpec{Name: "go scratch", Run: `test "$(go env GOTMPDIR)" = "$TMPDIR" && test "$(go env GOTMPDIR)" = ` + shellquote.RemoteWord(scratch)}
+	if ok, detail := runCheck(runner, work, scratchCheck, time.Minute); !ok {
+		t.Fatalf("confined Go scratch = operator GOTMPDIR: %s", detail)
+	}
+	if ok, detail := runCheck(runner, work, goTest, time.Minute); !ok {
+		t.Fatalf("confined go test with redirected scratch failed: %s", detail)
+	}
+
+	off, err := newCheckRunner(runConfig{sandbox: "off"}, probe, work)
+	if err != nil {
+		t.Fatalf("newCheckRunner off: %v", err)
+	}
+	t.Cleanup(off.Close)
+	offCheck := checkSpec{Name: "operator scratch", Run: `test "$(go env GOTMPDIR)" = ` + shellquote.RemoteWord(operatorTmp)}
+	if ok, detail := runCheck(off, work, offCheck, time.Minute); !ok {
+		t.Fatalf("sandbox off did not keep operator GOTMPDIR: %s", detail)
+	}
+	if ok, detail := runCheck(off, work, goTest, time.Minute); !ok {
+		t.Fatalf("unsandboxed go test failed: %s", detail)
 	}
 }
 

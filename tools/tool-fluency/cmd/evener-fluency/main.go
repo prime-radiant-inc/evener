@@ -2065,6 +2065,7 @@ func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time
 			return false, fmt.Sprintf("sandbox: %v", err)
 		}
 		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, checks.wrapper.Policy(), checks.wrapper.SessionTmp(), workDir)
+		cmd.Env = envvars.Set(cmd.Env, envvars.GoTmpDir.Name, checks.wrapper.SessionTmp())
 		cmd.Env = canonicalizePathDirs(cmd.Env, checks.wrapper.Policy())
 		// Run the canonical target of the host-resolved bash, not its profile symlink.
 		cmd.Args[0] = cmp.Or(sandbox.CanonicalPath(cmd.Path), cmd.Args[0])
