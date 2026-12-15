@@ -110,7 +110,7 @@ func scriptedReadFileCall(id, path string) llm.ToolCallData {
 }
 
 func scriptedJobStopCall(id, target string) llm.ToolCallData {
-	args, _ := json.Marshal(map[string]any{"target": target})
+	args, _ := json.Marshal(map[string]any{"job_id": target})
 	return llm.ToolCallData{ID: id, Name: "job_stop", Arguments: args, Type: "function"}
 }
 
@@ -145,16 +145,17 @@ func TestRunExitsWhenADelegateIsWedgedInAnUncancellableToolCall(t *testing.T) {
 	installWedgedReadFileEnvironment(t, wedge)
 
 	var stopResults []string
+	stopIssued, stopResultSeen, stopResultSucceeded := false, false, false
 	step := func(req llm.Request) llm.Response {
 		text := requestFullText(req)
 		if !strings.Contains(text, rootPrompt) {
 			// The delegate: park inside the uncancellable read and never return.
 			return scriptedToolCalls(scriptedReadFileCall("cr_1", "/tmp/"+wedgeMarker+"/never-returns"))
 		}
-		switch {
-		case !strings.Contains(text, childTask):
+		if !strings.Contains(text, childTask) {
 			return scriptedDelegateCall("del_1", childTask)
-		case !strings.Contains(text, `"job_stop"`) && !strings.Contains(text, "stop_pending"):
+		}
+		if !stopIssued {
 			// The delegate is dispatched. Wait for it to actually reach the wedge
 			// before asking for the stop, so the stop lands on a target that
 			// cannot honour it — the sam-cell-seg ordering. A scripted step may
@@ -169,13 +170,25 @@ func TestRunExitsWhenADelegateIsWedgedInAnUncancellableToolCall(t *testing.T) {
 				t.Errorf("delegate tool result carried no delegate id:\n%s", text)
 				return scriptedCommunicate(finalMsg)
 			}
+			stopIssued = true
 			return scriptedToolCalls(scriptedJobStopCall("stop_1", id))
-		default:
-			// The stop came back unhonoured; give the run its terminal answer,
-			// which is where the field runs then sat for 109 minutes.
-			stopResults = append(stopResults, requestDeliveredText(req))
-			return scriptedCommunicate(finalMsg)
 		}
+		// The stop was issued; its result rides the next delivered request. A
+		// validation error is not the stop-requested shape: the scripted call
+		// must have returned a successful tool result before the root gives up
+		// and answers — the field runs then sat for 109 minutes.
+		for _, m := range req.Messages[1:] {
+			for _, p := range m.Content {
+				if p.ToolResult != nil && p.ToolResult.ToolCallID == "stop_1" {
+					stopResultSeen = true
+					if !p.ToolResult.IsError && !p.ToolResult.PrevalOnly {
+						stopResultSucceeded = true
+					}
+				}
+			}
+		}
+		stopResults = append(stopResults, requestDeliveredText(req))
+		return scriptedCommunicate(finalMsg)
 	}
 	steps := make([]func(llm.Request) llm.Response, 0, 64)
 	for range 64 {
@@ -213,6 +226,9 @@ func TestRunExitsWhenADelegateIsWedgedInAnUncancellableToolCall(t *testing.T) {
 	}
 	if len(stopResults) == 0 {
 		t.Fatal("the root never saw a job_stop result: the scenario did not reach the stop-requested shape")
+	}
+	if !stopResultSeen || !stopResultSucceeded {
+		t.Fatalf("the scripted job_stop returned no successful tool result before the root finished (seen=%v succeeded=%v): a validation error must not pass as the stop-requested shape", stopResultSeen, stopResultSucceeded)
 	}
 	if !strings.Contains(stdout.String(), finalMsg) {
 		t.Fatalf("stdout = %q, want the root's answer %q: giving up on the delegate is worthless if the answer is never printed", stdout.String(), finalMsg)

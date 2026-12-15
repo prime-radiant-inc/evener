@@ -362,6 +362,8 @@ jobs:
           make tools-golangci
 
       - name: Lint (golangci-lint across all go.work modules)
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
         run: make lint-golangci
 
       - uses: actions/cache/save@v6
@@ -425,6 +427,8 @@ jobs:
           make tools-golangci
 
       - name: Lint tagged compile floors (evenerfuzz and eval)
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
         run: make lint-evenerfuzz lint-eval
 
       - uses: actions/cache/save@v6

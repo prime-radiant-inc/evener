@@ -137,7 +137,8 @@ func TestMemorySearchPathsPreserveSelectionAndLimits(t *testing.T) {
 func TestMemorySearchPathsStreamedFile(t *testing.T) {
 	t.Parallel()
 	s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}))
-	body := "opaque-before\nopaque-stream-hit\nopaque-after\n" + strings.Repeat("padding\n", (17<<20)/len("padding\n"))
+	padding := strings.Repeat("padding ", 512) + "\n"
+	body := "opaque-before\nopaque-stream-hit\nopaque-after\n" + strings.Repeat(padding, (17<<20)/len(padding))
 	memorySeedSearchPath(t, s, "personal", "sub/large.txt", body)
 	for mode, want := range map[string]string{
 		"files_with_matches": "sub/large.txt",

@@ -134,6 +134,17 @@ describe("styleInfoText", () => {
   test("protocol alone when no base URL is set", () => {
     expect(styleInfoText(instance({ name: "a", providerId: "openai", protocol: "openai-chat" }))).toBe("openai-chat");
   });
+
+  test("only a non-default base URL is included", () => {
+    const defaultURL = "https://api.openai.com/v1";
+    const customURL = "http://127.0.0.1:9/v1";
+    expect(
+      styleInfoText(instance({ name: "a", providerId: "openai", baseUrl: defaultURL, baseUrlIsDefault: true })),
+    ).not.toContain(defaultURL);
+    expect(
+      styleInfoText(instance({ name: "a", providerId: "openai", baseUrl: customURL, baseUrlIsDefault: false })),
+    ).toContain(customURL);
+  });
 });
 
 describe("credentialLayers", () => {

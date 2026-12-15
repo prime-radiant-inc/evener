@@ -2382,7 +2382,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			}
 			wantState := jobstore.NotifyDelivered
 			if settlement == "status-consume" {
-				call := llm.ToolCallData{ID: "original-status-consume", Name: "job_status", Arguments: []byte(`{"target":` + mustJSONString(jobID) + `}`)}
+				call := llm.ToolCallData{ID: "original-status-consume", Name: "job_status", Arguments: []byte(`{"job_id":` + mustJSONString(jobID) + `}`)}
 				result := root.reg.ExecuteCall(context.Background(), root.env, call)
 				if result.IsError {
 					t.Fatal(result.Output)

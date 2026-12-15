@@ -928,7 +928,7 @@ func TestTerminalCatchupCarriesTheNote(t *testing.T) {
 	if notified[0].Note != "deploy gate" {
 		t.Fatalf("notification note = %q, want %q", notified[0].Note, "deploy gate")
 	}
-	if block := formatJobNotificationBlock(notified[0], notificationExcerpt{}, false); !strings.Contains(block, "Note: deploy gate") {
+	if block := formatJobNotificationBlock(notified[0], notificationExcerpt{}, transcriptReaderAbsent); !strings.Contains(block, "Note: deploy gate") {
 		t.Fatalf("catch-up block lacks the note:\n%s", block)
 	}
 }

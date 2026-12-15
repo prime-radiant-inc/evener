@@ -125,6 +125,10 @@ export function MarketplaceSheet({
   // continuation - an edit re-clones the repo, so seconds pass in which the
   // user can dismiss the sheet or open another marketplace.
   const liveName = useRef(marketplaceName);
+  // The draft the sheet is showing RIGHT NOW, readable from the same
+  // continuations: a late add result may only close or inline-error the draft
+  // that submitted it, not an editor the page has moved on to.
+  const liveDraft = useRef<MarketplaceDraft | null>(draft);
   // The host's extensions store the page has selected RIGHT NOW, readable from
   // the same continuations: a host switch or a replacement registration swaps
   // it while a save is in flight.
@@ -143,7 +147,8 @@ export function MarketplaceSheet({
   useEffect(() => {
     liveName.current = marketplaceName;
     liveStore.current = store;
-  }, [marketplaceName, store]);
+    liveDraft.current = draft;
+  }, [marketplaceName, store, draft]);
 
   function seed(current: MarketplaceEntry): void {
     setBaseline(current);
@@ -246,19 +251,26 @@ export function MarketplaceSheet({
   async function handleAdd(): Promise<void> {
     if (!isAdd || draft === null || !canAdd) return;
     const addStore = store;
+    const addClient = connectionClient;
+    const submittedDraft = draft;
     setFormError(null);
+    const stillOwnsAddDraft = (): boolean =>
+      alive.current &&
+      liveDraft.current === submittedDraft &&
+      liveStore.current === addStore &&
+      connectionStore.getState().client === addClient;
     try {
       await addStore.getState().addMarketplace(marketplaceAddParams(draft, refValue));
       // Reported wherever the user has navigated to: the write landed, and
       // the sheet closing is no reason to leave it unreported.
       toasts.push("success", `Added marketplace${draft.name.trim() ? ` ${draft.name.trim()}` : ""}`);
-      onClose();
+      if (stillOwnsAddDraft()) onClose();
     } catch (err) {
       const wasBusyRefused = isHubWriteBusy(err);
       const message = wasBusyRefused ? HUB_WRITE_BUSY : errorText(err);
       // Inline only while the sheet still shows the form that caused it; the
       // toast carries the failure either way.
-      if (alive.current) setFormError(message);
+      if (stillOwnsAddDraft()) setFormError(message);
       toasts.push("error", wasBusyRefused ? HUB_WRITE_BUSY : `Add marketplace failed: ${message}`);
     }
   }

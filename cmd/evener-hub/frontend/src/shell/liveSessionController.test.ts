@@ -74,6 +74,28 @@ describe("next at the last loaded row with more pages", () => {
     expect(ctx.world.opened).toEqual(["c"]);
   });
 
+  test("opens the current row's successor when the sorted page inserts rows around it", async () => {
+    const controller = createLiveSessionController(ctx.deps);
+    controller.next();
+    // Custom sort put one new row above the current row and one below it;
+    // the press should still land on the row now immediately after b.
+    ctx.world.rows = ["x", "a", "b", "c"];
+    ctx.world.remaining = 0;
+    ctx.world.loads[0]?.resolve(true);
+    await settle();
+    expect(ctx.world.opened).toEqual(["c"]);
+  });
+
+  test("falls back to the first new row when every new row sorts above the current row", async () => {
+    const controller = createLiveSessionController(ctx.deps);
+    controller.next();
+    ctx.world.rows = ["x", "y", "a", "b"];
+    ctx.world.remaining = 0;
+    ctx.world.loads[0]?.resolve(true);
+    await settle();
+    expect(ctx.world.opened).toEqual(["x"]);
+  });
+
   test("a page that carries only rows already shown still moves: on to the next page, then around", async () => {
     ctx.world.remaining = 2;
     const controller = createLiveSessionController(ctx.deps);

@@ -27,6 +27,7 @@ import {
   removeAttachmentsByStagedId,
 } from "../session/composer/attachments/useAttachments";
 import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
+import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import { readUrlPrefill } from "./urlPrefill";
 
@@ -54,6 +55,8 @@ interface DraftFields {
    * draft's selections intact while switching host or harness drops them. */
   harnessOptionChoices: { source: string; harness: string; values: Record<string, string> } | null;
   model: string;
+  /** Draft-only instance overrides for the selected host; absent entries follow hub defaults. */
+  sessionInstances: SessionInstanceSelection | null;
   /** How many explicit model choices this draft has recorded. A draft starts at
    * 1 when its model came from saved defaults and at 0 otherwise; every
    * explicit choice - even one that repeats the current value or clears it -
@@ -66,13 +69,6 @@ interface DraftFields {
    * asks for an explicit model there. Draft-owned so it survives a pane
    * remount, and never persisted: it is not an onboarding-completed flag. */
   providerConnectionScope: { source: string; harness: string; cwd: string } | null;
-  /** The model value the uncredentialed-default fallback installed into `model`
-   * for THIS draft, or null when `model` did not come from it. Provenance is a
-   * property of the draft, not of the mounted form: SpawnForm is a singleton
-   * reused across drafts (no key) and is unmounted/remounted with the pane, so
-   * a form-local marker leaked one draft's provenance onto an identical model
-   * string in another draft and vanished on remount. */
-  defaultModelFallback: string | null;
   staleModelNotice: string | null;
   reasoningEffort: string;
   accessMode: string;
@@ -151,9 +147,9 @@ function createDraft(cwd: string) {
       harness: defaults.harness ?? "",
       harnessOptionChoices: null,
       model: savedModel,
+      sessionInstances: null,
       modelChoiceRevision: savedModel.trim() === "" ? 0 : 1,
       providerConnectionScope: null,
-      defaultModelFallback: null,
       staleModelNotice: null,
       reasoningEffort: defaults.reasoningEffort ?? "",
       accessMode: defaults.accessMode ?? "",

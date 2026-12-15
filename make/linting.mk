@@ -56,7 +56,7 @@ lint-naming: build-dev
 ## fails-when: host, GOOS=linux, or GOOS=windows go vet -tags evenerfuzz
 ##   fails, or host or GOOS=linux tagliatelle reports a casing violation.
 lint-evenerfuzz:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; host_goos="$$(go env GOOS)"; go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --build-tags evenerfuzz --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux golangci-lint run --allow-parallel-runners --build-tags evenerfuzz --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); fi)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; if [ "$$host_goos" != windows ]; then GOOS=windows go vet -tags evenerfuzz $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --build-tags evenerfuzz --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux golangci-lint run --allow-parallel-runners --build-tags evenerfuzz --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); fi)
 
 # lint-eval is the same compile floor for the //go:build eval sources: the
 # live-provider eval suites (context-compaction quality, forced notes). This tag
@@ -82,7 +82,7 @@ lint-evenerfuzz:
 ## fails-when: host or GOOS=linux go vet -tags eval fails, or host or
 ##   GOOS=linux tagliatelle reports a casing violation.
 lint-eval:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; host_goos="$$(go env GOOS)"; go vet -tags eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags eval $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --build-tags eval --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux golangci-lint run --allow-parallel-runners --build-tags eval --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); fi)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; go vet -tags eval $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux go vet -tags eval $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --build-tags eval --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != linux ]; then GOOS=linux golangci-lint run --allow-parallel-runners --build-tags eval --enable-only tagliatelle $(WORKSPACE_LINT_PATTERNS); fi)
 
 # lint-internal fails if any exported symbol in execsupport, the agent (and its
 # diagnostic/execenv/mcpconfig/plugin/provider/schema/skill/task/transcript
@@ -140,7 +140,7 @@ lint-internal: build-dev
 ## fails-when: golangci-lint fails for the host GOOS or, off darwin, under
 ##   GOOS=darwin.
 lint-golangci:
-	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; host_goos="$$(go env GOOS)"; golangci-lint run --allow-parallel-runners $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != darwin ]; then GOOS=darwin golangci-lint run --allow-parallel-runners $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --config .golangci-appwire.yml ./server/... ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore)
+	$(call run_quiet_lint,set -e; export GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE)"; export GOCACHE="$(LINT_GOCACHE)"; host_goos="$$(go env GOOS)"; golangci-lint run --allow-parallel-runners $(WORKSPACE_LINT_PATTERNS); if [ "$$host_goos" != darwin ]; then GOOS=darwin golangci-lint run --allow-parallel-runners $(WORKSPACE_LINT_PATTERNS); fi; golangci-lint run --allow-parallel-runners --config .golangci-appwire.yml ./server/... ./agent ./cmd/evener-hub ./cmd/evener-hub/internal/hubcore)
 
 ## Remove the current worktree's golangci-lint cache without touching sibling
 ## worktrees or the user's global golangci-lint cache.

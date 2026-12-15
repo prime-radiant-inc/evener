@@ -22,3 +22,27 @@
 .panel {
   composes: stack3 from "../../styles/surface.module.css";
 }
+
+.instances,
+.instanceGroup,
+.instanceList {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.instances {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--edge);
+}
+
+.instanceHeading {
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-semibold);
+}
+
+.instanceList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

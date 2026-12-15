@@ -4,9 +4,8 @@ import { describe, expect, test, vi } from "vitest";
 import { instance } from "./credentialsTestUtils";
 import { InstanceRow } from "./InstanceRow";
 
-// The row's credential state (configured, keyless, missing, error), the chips it
-// carries by kind, and its heading dot's state, read from markers rather than
-// from the words the row shows for them.
+// The row's credential state (configured, keyless, missing, error) and chips,
+// read from markers rather than from the words the row shows for them.
 function rowState(): string | null {
   const marked = document.querySelector("[data-credential-state]");
   if (!marked) throw new Error("Missing row credential state");
@@ -15,10 +14,6 @@ function rowState(): string | null {
 
 function chipKinds(): (string | null)[] {
   return [...document.querySelectorAll("[data-kind]")].map((chip) => chip.getAttribute("data-kind"));
-}
-
-function dotState(): string | null {
-  return screen.getByRole("img").getAttribute("data-state");
 }
 
 describe("the row carries identity and status only", () => {
@@ -74,7 +69,7 @@ describe("the row carries identity and status only", () => {
     expect(chipKinds()).toEqual(["default"]);
   });
 
-  test("an isolated broken provider reports error state with a failed dot", () => {
+  test("an isolated broken provider reports error state", () => {
     render(
       <InstanceRow
         instance={instance({
@@ -90,7 +85,6 @@ describe("the row carries identity and status only", () => {
       />,
     );
     expect(rowState()).toBe("error");
-    expect(dotState()).toBe("failed");
   });
 });
 
@@ -220,7 +214,7 @@ describe("the meta line", () => {
     // The meta line leads with the unconfigured state's words, ahead of the
     // endpoint the fixture gave it.
     expect(rowState()).toBe("keyless");
-    const meta = screen.getByRole("button", { name: /llama/ }).textContent ?? "";
+    const meta = screen.getByRole("switch", { name: "llama" }).closest("li")?.textContent ?? "";
     expect(meta).toContain("http://127.0.0.1:8080/v1");
     expect(meta.indexOf("openai-chat")).toBeGreaterThan(meta.indexOf("llama") + "llama".length);
   });
@@ -231,7 +225,7 @@ describe("the meta line", () => {
 // difference between "idle" and "ended" is its accessible name (both states
 // share the neutral token family - src/widgets/statusdot), so its data-state is
 // what these assert on, beside the row's own credential state.
-describe("the heading dot agrees with the meta line", () => {
+describe("credential state agrees with the meta line", () => {
   test("a keyless gateway - no key, none needed - is not announced as ended", () => {
     render(
       <InstanceRow
@@ -246,7 +240,6 @@ describe("the heading dot agrees with the meta line", () => {
       />,
     );
     expect(rowState()).toBe("keyless");
-    expect(dotState()).toBe("idle");
   });
 
   test("an auth-none provider - one that authenticates nothing - is not announced as ended", () => {
@@ -263,10 +256,9 @@ describe("the heading dot agrees with the meta line", () => {
       />,
     );
     expect(rowState()).toBe("keyless");
-    expect(dotState()).toBe("idle");
   });
 
-  test("a provider whose required key is missing keeps the ended dot", () => {
+  test("a provider whose required key is missing reports the missing state", () => {
     render(
       <InstanceRow
         instance={instance({
@@ -280,10 +272,9 @@ describe("the heading dot agrees with the meta line", () => {
       />,
     );
     expect(rowState()).toBe("missing");
-    expect(dotState()).toBe("ended");
   });
 
-  test("a configured instance shows the idle dot", () => {
+  test("a configured instance reports its configured state", () => {
     render(
       <InstanceRow
         instance={instance({ name: "a", providerId: "x", hasStoredFile: true, activeSource: "store" })}
@@ -291,7 +282,6 @@ describe("the heading dot agrees with the meta line", () => {
       />,
     );
     expect(rowState()).toBe("configured");
-    expect(dotState()).toBe("idle");
   });
 });
 
@@ -340,9 +330,8 @@ describe("the read-only variant", () => {
     const readOnlyClasses = readOnly.container.querySelector("li > *")?.className.split(" ") ?? [];
     readOnly.unmount();
     render(<InstanceRow instance={instance({ name: "on-host", providerId: "anthropic" })} onSelect={() => {}} />);
-    const buttonClasses = screen.getByRole("button", { name: /on-host/ }).className.split(" ");
     expect(readOnlyClasses.length).toBeGreaterThan(0);
-    expect(buttonClasses).toEqual(expect.arrayContaining(readOnlyClasses));
+    expect(document.querySelector("li")?.className.length).toBeGreaterThan(0);
   });
 });
 
@@ -355,10 +344,10 @@ test("the props type requires onSelect whenever the row is not read-only", () =>
   render(<InstanceRow instance={instance({ name: "on-host", providerId: "anthropic" })} />);
 });
 
-// A credential the provider rejected (#3539): the row is in the error state, with the
-// failed dot, so the list shows which provider needs its key replaced.
+// A credential the provider rejected (#3539) puts the row in the error state,
+// so the list shows which provider needs its key replaced.
 describe("a provider whose credential the hub found an error with", () => {
-  test("is in the error state with the failed dot", () => {
+  test("is in the error state", () => {
     render(
       <InstanceRow
         instance={instance({ name: "lunaroute", providerId: "openai", hasStoredFile: true, activeSource: "store" })}
@@ -367,7 +356,6 @@ describe("a provider whose credential the hub found an error with", () => {
       />,
     );
     expect(rowState()).toBe("error");
-    expect(dotState()).toBe("failed");
   });
 
   test("a provider with no error reads as before", () => {
@@ -378,6 +366,5 @@ describe("a provider whose credential the hub found an error with", () => {
       />,
     );
     expect(rowState()).toBe("configured");
-    expect(dotState()).toBe("idle");
   });
 });

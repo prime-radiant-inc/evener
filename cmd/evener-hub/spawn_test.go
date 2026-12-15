@@ -909,6 +909,8 @@ exit 2
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 2 * time.Second
 	cfg.StateGlob = filepath.Join(stateHome, "evener", "projects", "*")
+	hubStateRoot := filepath.Join(dir, "hub-state")
+	cfg.HubStateRoot = hubStateRoot
 	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token"}
 
 	if _, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
@@ -940,6 +942,9 @@ exit 2
 	}
 	if env["EVENER_STATE_DIR"] != stateDir {
 		t.Fatalf("child EVENER_STATE_DIR=%q, want %q", env["EVENER_STATE_DIR"], stateDir)
+	}
+	if env["EVENER_HUB_STATE_ROOT"] != hubStateRoot {
+		t.Fatalf("child EVENER_HUB_STATE_ROOT=%q, want %q", env["EVENER_HUB_STATE_ROOT"], hubStateRoot)
 	}
 }
 

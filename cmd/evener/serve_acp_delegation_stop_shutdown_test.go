@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +24,27 @@ import (
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/testwait"
 )
+
+// dialConcurrentACPClient opens an independent AppWire connection whose
+// requests dispatch while another connection's serial worker is busy, so a
+// concurrent turn/start can land while shutdown is held inside its drain.
+func dialConcurrentACPClient(t *testing.T, f *acpMCPFixture, endpoint string) *appwire.Client {
+	t.Helper()
+	transport, err := appwire.DialWebSocket(f.ctx, endpoint, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("dial concurrent AppWire client: %v", err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(f.ctx)
+	if _, err := client.Initialize(f.ctx, appwire.InitializeParams{
+		ClientInfo: appwire.ClientInfo{Name: "shutdown-racing-test", Version: "1"},
+	}); err != nil {
+		client.Close()
+		t.Fatalf("initialize concurrent AppWire client: %v", err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client
+}
 
 // delegationJobsStop sends one owned-delegate stop for a child through the
 // real wire and returns the typed answer, or the mapped refusal.
@@ -225,7 +248,7 @@ func TestServeACPDelegationJobsStopRunningChildFence(t *testing.T) {
 
 	requireDelegationChildClosed(t, f, child, recordDir)
 
-	report := readDelegationRun(t, session, 20, child.Run, "")
+	report := readDelegationRun(t, session, 20, child.Run, "", 0)
 	if report.Phase != string(appwire.DelegatePhaseClosed) {
 		t.Fatalf("stopped child phase = %q, want %q", report.Phase, appwire.DelegatePhaseClosed)
 	}
@@ -285,7 +308,7 @@ func TestServeACPDelegationJobsStopIdleChildCloses(t *testing.T) {
 		t.Fatalf("idle close committed %d subtree stop fences, want none", got)
 	}
 
-	report := readDelegationRun(t, session, 30, child.Run, "")
+	report := readDelegationRun(t, session, 30, child.Run, "", 0)
 	if report.Phase != string(appwire.DelegatePhaseClosed) || report.Resumable {
 		t.Fatalf("closed idle child report = %+v, want a non-resumable closed child", report)
 	}
@@ -548,7 +571,7 @@ func TestServeACPDelegationPrebindPermanentStopTearsDown(t *testing.T) {
 	requireDelegationPeerExitWithin(t, recordDir, 5*time.Second)
 	requireDelegationChildClosed(t, f, child, recordDir)
 	requireNoDelegationChildRecord(t, recordDir, "prompt-seen.json")
-	report := readDelegationRun(t, session, 30, child.Run, "")
+	report := readDelegationRun(t, session, 30, child.Run, "", 0)
 	if report.Outcome != "stopped" || report.Reason != "stopped_by_parent" {
 		t.Fatalf("pre-bind closed run = %+v, want stopped/stopped_by_parent", report)
 	}
@@ -845,10 +868,17 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 	// that closure instead of leaving the child resumable.
 	var idlePID atomic.Int64
 	var failed atomic.Bool
+	drainStarted := make(chan struct{})
+	releaseDrain := make(chan struct{})
+	var enterDrain sync.Once
 	f.depsHook = func(deps serveDeps) serveDeps {
 		deps.newDelegateDriver = func(stateDir, workingDir string) *acpDelegateDriver {
 			driver := newACPDelegateDriver(stateDir, workingDir)
 			driver.closeSession = func(session *acpclient.Session) error {
+				enterDrain.Do(func() {
+					close(drainStarted)
+					<-releaseDrain
+				})
 				pgid, _, ok := session.ProcessIdentity()
 				if !ok {
 					return errors.New("probe session has no process identity")
@@ -864,6 +894,9 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 	}
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
+	releaseBarrier := sync.OnceFunc(func() { close(releaseDrain) })
+	defer releaseBarrier()
+	racingClient := dialConcurrentACPClient(t, f, entry.Endpoint)
 	_ = f.startHeldTurn(client, entry)
 
 	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
@@ -897,28 +930,29 @@ func TestServeACPDelegationShutdownFencesAndClosesChildren(t *testing.T) {
 		}, &response)
 	}()
 
-	fenced := false
-	deadline := time.Now().Add(3 * time.Second)
-	for !fenced && time.Now().Before(deadline) {
-		ctx, cancel := context.WithTimeout(f.ctx, 300*time.Millisecond)
-		var response appwire.TurnStartResponse
-		err := client.Request(ctx, appwire.MethodTurnStart, appwire.TurnStartParams{
-			Ref:                entry.WorkspaceRef,
-			ExpectedInstanceID: entry.SessionID,
-			ClientMutationID:   "shutdown-racing-start",
-			Input:              []appwire.InputItem{{Type: "text", Text: "race the shutdown"}},
-		}, &response)
-		cancel()
-		if err == nil {
-			continue
-		}
-		if delegationRefusalInfo(err) == "shutting_down" {
-			fenced = true
-		}
+	// Hold the drain inside a child close so the fence is observable while the
+	// shutdown is in progress, rather than racing the worker teardown.
+	select {
+	case <-drainStarted:
+	case err := <-shutdownDone:
+		t.Fatalf("thread/shutdown finished before its delegate drain: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("thread/shutdown never reached its delegate drain")
 	}
-	if !fenced {
-		t.Fatal("no concurrent turn/start was refused with the typed shutting_down code")
+	startCtx, cancelStart := context.WithTimeout(f.ctx, 3*time.Second)
+	var response appwire.TurnStartResponse
+	err := racingClient.Request(startCtx, appwire.MethodTurnStart, appwire.TurnStartParams{
+		Ref:                entry.WorkspaceRef,
+		ExpectedInstanceID: entry.SessionID,
+		ClientMutationID:   "shutdown-racing-start",
+		Input:              []appwire.InputItem{{Type: "text", Text: "race the shutdown"}},
+	}, &response)
+	cancelStart()
+	if got := delegationRefusalInfo(err); got != "shutting_down" {
+		releaseBarrier()
+		t.Fatalf("concurrent turn/start during shutdown = %v (info %q), want typed shutting_down refusal", err, got)
 	}
+	releaseBarrier()
 
 	select {
 	case err := <-shutdownDone:
@@ -1329,7 +1363,7 @@ func TestServeACPDelegationInterruptReplayTargetsItsOwnTurn(t *testing.T) {
 	if got := len(journalEventsOfKind(events, beta.ChildID, "delegate_run_finished")); got != 0 {
 		t.Fatalf("replaying an earlier interrupt settled the current turn's child (%d finishes), want 0", got)
 	}
-	report := readDelegationRun(t, session, 40, beta.Run, "")
+	report := readDelegationRun(t, session, 40, beta.Run, "", 0)
 	if report.Phase != string(appwire.DelegatePhaseRunning) || report.Outcome != "" {
 		t.Fatalf("current turn's child after the replay = phase %q outcome %q, want a running unsettled child", report.Phase, report.Outcome)
 	}

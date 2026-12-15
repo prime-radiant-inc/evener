@@ -36,6 +36,7 @@
 
 .bottom {
   composes: slideBottom from "../../styles/motion.module.css";
+  --sheet-footer-dock-clearance: var(--dock-clearance);
   position: fixed;
   left: var(--home-safe-left, 0px);
   bottom: 0;

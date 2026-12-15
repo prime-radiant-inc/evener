@@ -186,6 +186,70 @@ func TestDefaultConfigRootWithoutXDG(t *testing.T) {
 	}
 }
 
+// An unset or empty HOME leaves the config root unavailable instead of
+// resolving it against the process working directory.
+func TestDefaultConfigRootWithoutHome(t *testing.T) {
+	t.Parallel()
+	for _, env := range []map[string]string{
+		{},
+		{"HOME": ""},
+	} {
+		if got := defaultConfigRoot(mapEnv(env)); got != "" {
+			t.Fatalf("defaultConfigRoot(%v) = %q, want no config root", env, got)
+		}
+	}
+}
+
+// With HOME unset the user layer must not be read from the process working
+// directory; with HOME resolved it loads from that home.
+func TestUserLayerConfigRootRequiresHome(t *testing.T) {
+	config := "[providers.cwdprobe]\nprotocol = \"openai-chat\"\nbase_url = \"https://cwd.invalid/v1\"\n"
+	snapshot := fixtureBytes(t)
+	load := func(t *testing.T, env map[string]string) *Registry {
+		t.Helper()
+		r, err := Load(
+			WithSnapshot(snapshot),
+			WithEnv(mapEnv(env)),
+			WithStateRoot(t.TempDir()),
+			WithOffline(true),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	writeConfig := func(t *testing.T, root string) {
+		t.Helper()
+		dir := filepath.Join(root, ".config", "evener")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "providers.toml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("unset HOME skips the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		writeConfig(t, dir)
+		r := load(t, nil)
+		if _, ok := r.AuthoredProvider("cwdprobe"); ok {
+			t.Fatal("user layer loaded from the working directory with HOME unset")
+		}
+	})
+
+	t.Run("resolved HOME loads the user layer", func(t *testing.T) {
+		home := t.TempDir()
+		t.Chdir(t.TempDir())
+		writeConfig(t, home)
+		r := load(t, map[string]string{"HOME": home})
+		if _, ok := r.AuthoredProvider("cwdprobe"); !ok {
+			t.Fatal("user layer did not load from the resolved home")
+		}
+	})
+}
+
 // A fresh cache suppresses the background refresh even when the load is not
 // offline: nothing is fetched, nothing starts.
 func TestLoadFreshCacheSkipsRefresh(t *testing.T) {

@@ -1410,9 +1410,10 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	var instancesController *hubInstancesController
 	if cfg.Registry != nil {
 		instancesController = &hubInstancesController{
-			reg:                 cfg.Registry,
-			providersConfigPath: cfg.ProvidersConfigPath,
-			auth:                authController,
+			reg:                           cfg.Registry,
+			providersConfigPath:           cfg.ProvidersConfigPath,
+			auth:                          authController,
+			providerAvailabilitySupported: cfg.AvailabilityProbe,
 		}
 		// The device login writes its record through the auth controller, so
 		// the instances controller learns of that write here; otherwise the
@@ -1452,13 +1453,11 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	h := &harnessAdmin{cfg: cfg}
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessList, h.list)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessAction, h.action)
-	// The instance CRUD/list surface belongs to the editable user layer, the
-	// same shape it had when a path-less hub built no controller at all. The
-	// controller above is still constructed whenever a registry is wired: the
-	// notices sweep needs its Copilot record observation in that mode.
-	if cfg.Registry != nil && cfg.ProvidersConfigPath != "" {
-		registerInstanceHandlers(server, instancesController)
-	}
+	// The controller is constructed whenever a registry is wired because the
+	// notices sweep needs its Copilot record observation even when no
+	// providers.toml location resolves. Registration itself decides how much of
+	// the instance surface that config state supports.
+	registerInstanceHandlers(server, instancesController)
 	// launch.toml is user-editable configuration, so its root is the config
 	// root, not HubStateRoot (machine-generated state).
 	launchController := newHubLaunchController(hubLaunchConfigRoot(cfg), cfg.APILogDefault)
@@ -2075,13 +2074,21 @@ func instanceRemoveError(err error) (bool, error) {
 	return false, err
 }
 
-// registerInstanceHandlers registers the evener/instance/* CRUD handlers. When no
-// instances controller is configured (no registry wired, or no providers.toml
-// user layer to read and write), no handlers are registered. Successful
-// mutations broadcast evener/auth/updated (see notifyInstanceUpdated) so every
-// other connected client refetches its now-stale instance list.
+// registerInstanceHandlers registers the read-only evener/instance/list surface
+// first, then the mutations that need an editable providers.toml location.
+// With no config path the list stays available so the pane can show the
+// built-ins and the diagnostic that says why writes are off, while every
+// mutator stays unregistered. Successful mutations broadcast
+// evener/auth/updated (see notifyInstanceUpdated) so every other connected
+// client refetches its now-stale instance list.
 func registerInstanceHandlers(server *appserver.Server, instancesController *hubInstancesController) {
 	if instancesController == nil {
+		return
+	}
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceList, func(_ context.Context, _ appwire.EmptyParams) (appwire.InstanceListResponse, error) {
+		return instancesController.List(), nil
+	})
+	if instancesController.providersConfigPath == "" {
 		return
 	}
 	// The controller owns the post-commit notification (#6224): every mutation
@@ -2098,9 +2105,6 @@ func registerInstanceHandlers(server *appserver.Server, instancesController *hub
 			return
 		}
 		notifyInstanceUpdated(server, committed.OriginClientID)
-	})
-	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceList, func(_ context.Context, _ appwire.EmptyParams) (appwire.InstanceListResponse, error) {
-		return instancesController.List(), nil
 	})
 	// apply performs the mutation and returns the listing to answer with; the
 	// controller's commit port owns the broadcast. A create or edit passes its
@@ -2166,6 +2170,9 @@ func registerInstanceHandlers(server *appserver.Server, instancesController *hub
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceSetDefault, func(_ context.Context, params appwire.InstanceSetDefaultParams) (appwire.InstanceListResponse, error) {
 		return instanceWrite(listAfter(func() error { return instancesController.SetDefault(params) }))
+	})
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceSetDisabled, func(_ context.Context, params appwire.InstanceSetDisabledParams) (appwire.InstanceListResponse, error) {
+		return instanceWrite(listAfter(func() error { return instancesController.SetDisabled(params) }))
 	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceSetModelDisabled, func(_ context.Context, params appwire.InstanceSetModelDisabledParams) (appwire.InstanceListResponse, error) {
 		return instanceWrite(listAfter(func() error { return instancesController.SetModelDisabled(params) }))

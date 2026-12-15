@@ -2725,6 +2725,10 @@ test.each(["tools", "intent"] as const)(
       // attach in a microtask, which a browser finishes before it delivers the
       // next observation. Flush that before the reflow arrives.
       await act(async () => {});
+      // A browser delivers earlier scroll steps before it delivers the reflow
+      // observation. Flush them at the old width so they cannot be read as the
+      // reader moving after the reflow already changed the viewport width.
+      await act(async () => external.notify(() => false));
       // The width reflow arrives after the mode switch, as a browser's
       // observer delivers it, so the new row set is measured at the new width.
       geometry.width = 352;

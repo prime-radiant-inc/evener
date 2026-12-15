@@ -261,7 +261,23 @@ describe("listing reads and writes", () => {
     });
   });
 
-  test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<boolean>]>([
+  test("setDisabled applies the returned instance listing", async () => {
+    const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
+    const fake = readyClient();
+    fake.on("evener/instance/setDisabled", () => ({ ...LISTING, instances: [{ ...WORK, disabled: true }] }));
+    store.connectionChanged(fake, "ready");
+    await store.getState().fetch();
+
+    await store.getState().setDisabled({ name: "work", disabled: true });
+
+    expect(store.getState().instances[0]?.disabled).toBe(true);
+    expect(fake.calls.at(-1)).toEqual({
+      method: "evener/instance/setDisabled",
+      params: { name: "work", disabled: true, originClientId: "tab-1" },
+    });
+  });
+
+  test.each<[string, MethodName, (state: CredentialInstancesState) => Promise<unknown>]>([
     [
       "create",
       "evener/instance/create",
@@ -270,6 +286,11 @@ describe("listing reads and writes", () => {
     ["edit", "evener/instance/edit", (s: CredentialInstancesState) => s.edit({ name: "work", baseUrl: "https://a" })],
     ["remove", "evener/instance/remove", (s: CredentialInstancesState) => s.remove("work")],
     ["setDefault", "evener/instance/setDefault", (s: CredentialInstancesState) => s.setDefault("work")],
+    [
+      "setDisabled",
+      "evener/instance/setDisabled",
+      (s: CredentialInstancesState) => s.setDisabled({ name: "work", disabled: true }),
+    ],
   ])("a superseded instance %s schedules the core's own reconcile read", async (_label, method, issue) => {
     vi.useFakeTimers();
     const store = createCredentialInstancesStore({ ownClientId: () => "tab-1" });
@@ -285,7 +306,8 @@ describe("listing reads and writes", () => {
     // A read starts after the write and supersedes its answer.
     const read = store.getState().fetch();
     write.resolve(LISTING);
-    expect(await issued).toBe(false);
+    const verdict = await issued;
+    if (typeof verdict === "boolean") expect(verdict).toBe(false);
     const reads = listReads(fake);
     readAnswer.resolve(LISTING);
     await read;
@@ -1278,6 +1300,7 @@ describe("instance mutations and their own echo", () => {
     fake.on("evener/instance/edit", () => LISTING);
     fake.on("evener/instance/remove", () => LISTING);
     fake.on("evener/instance/setDefault", () => LISTING);
+    fake.on("evener/instance/setDisabled", () => LISTING);
     fake.on("evener/instance/setModelDisabled", () => LISTING);
     fake.on("evener/instance/refreshModels", () => LISTING);
     store.connectionChanged(fake, "ready");
@@ -1287,6 +1310,7 @@ describe("instance mutations and their own echo", () => {
     await store.getState().edit({ name: "work", newName: "work-2" });
     await store.getState().remove("work", "fp-1");
     await store.getState().setDefault("work");
+    await store.getState().setDisabled({ name: "work", disabled: true });
     await store.getState().setModelDisabled({ name: "work", model: "m1", disabled: true });
     await store.getState().refreshModels("work");
 
@@ -1295,6 +1319,7 @@ describe("instance mutations and their own echo", () => {
       "evener/instance/edit",
       "evener/instance/remove",
       "evener/instance/setDefault",
+      "evener/instance/setDisabled",
       "evener/instance/setModelDisabled",
       "evener/instance/refreshModels",
     ]) {

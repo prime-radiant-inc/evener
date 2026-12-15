@@ -15,13 +15,13 @@ func TestManagerRequestAllBranches(t *testing.T) {
 		name, manager, ordinary string
 	}{
 		{"job_list", `{"hub":{"mode":"discovery"}}`, `{}`},
-		{"job_status", `{"hub":{"ref":"local:worker"}}`, `{"target":"job_worker"}`},
+		{"job_status", `{"hub":{"ref":"local:worker"}}`, `{"job_id":"job_worker"}`},
 		{"read_transcript", `{"hub":{"ref":"local:worker"}}`, `{"transcript_ref":"job:job_worker"}`},
 		{"model_list", `{"hub":{"host":"local"}}`, `{}`},
 		{"job_watch", `{"operation":"create","hub":{"ref":"local:worker","completion":true}}`, `{"operation":"create","source":"self","after_seconds":60}`},
 		{"delegate_send", `{"to":"local:worker","input_mode":"start","message":"sentinel","client_mutation_id":"m1","expected_instance_id":"i1"}`, `{"to":"dlg_worker","message":"sentinel"}`},
 		{"delegate", `{"prompt":"sentinel","hub":{"cwd":"/workspace","model":"fake/model","watch":{"events":[],"completion":true}}}`, `{"prompt":"sentinel"}`},
-		{"job_stop", `{"hub":{"mode":"shutdown","arguments":{"ref":"local:worker"}}}`, `{"target":"job_worker"}`},
+		{"job_stop", `{"hub":{"mode":"shutdown","arguments":{"ref":"local:worker"}}}`, `{"job_id":"job_worker"}`},
 		{"session_control", `{"action":"rename","arguments":{"ref":"local:worker","name":"sentinel"}}`, ""},
 	}
 	for _, mode := range []string{"all", "read-only", "control-only", "none", "denied", "ordinary"} {

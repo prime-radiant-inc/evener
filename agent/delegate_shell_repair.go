@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"strings"
+
 	"cmp"
 	"errors"
 	"fmt"
@@ -124,16 +126,28 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 
 func stableShellAttentionContent(storePath string, descriptor delegatestore.Descriptor, record *jobstore.JobRecord) string {
 	notification := jobNotificationFromRecord(record)
-	canReadTranscript := hasString(descriptor.ToolNameCeiling, "read_transcript")
-	excerpt := stableShellNotificationExcerptWithReadTranscript(storePath, record, canReadTranscript)
-	return formatJobNotificationBlock(notification, excerpt, canReadTranscript)
+	// The descriptor persists the child's code-mode settings: a
+	// code_mode_only delegate reads through run_code's tools.read_transcript,
+	// and the replay must stay byte-identical to the live path's wording or
+	// the durable append refuses the conflicting body under the same
+	// attention ID and the restore cannot resume.
+	reader := transcriptReaderAbsent
+	if hasString(descriptor.ToolNameCeiling, "read_transcript") {
+		reader = transcriptReaderDirect
+		if hasString(descriptor.ToolNameCeiling, "run_code") &&
+			strings.EqualFold(strings.TrimSpace(descriptor.Config.ToolMode), ToolModeCodeModeOnly) {
+			reader = transcriptReaderNested
+		}
+	}
+	excerpt := stableShellNotificationExcerptWithReadTranscript(storePath, record, reader)
+	return formatJobNotificationBlock(notification, excerpt, reader)
 }
 
 func stableShellNotificationExcerpt(storePath string, record *jobstore.JobRecord) notificationExcerpt {
-	return stableShellNotificationExcerptWithReadTranscript(storePath, record, false)
+	return stableShellNotificationExcerptWithReadTranscript(storePath, record, transcriptReaderAbsent)
 }
 
-func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, canReadTranscript bool) notificationExcerpt {
+func stableShellNotificationExcerptWithReadTranscript(storePath string, record *jobstore.JobRecord, reader transcriptReaderMode) notificationExcerpt {
 	if record == nil || !record.Status.IsTerminal() {
 		return notificationExcerpt{}
 	}
@@ -146,7 +160,8 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(jobNotificationFromRecord(record)), canReadTranscript)
+		n := jobNotificationFromRecord(record)
+		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 	}
 	excerpt, _, truncated, err := readClosedJobOutput(path, record, terminalExcerptBytes, true)
 	if err != nil || excerpt == "" {

@@ -230,6 +230,66 @@ test("a failed save shows the error inline and toasts", async () => {
   await waitFor(() => expect(getToasts().some((t) => t.kind === "error" && t.text.includes("edit failed"))).toBe(true));
 });
 
+test("a late add success does not close the editor the sheet moved on to", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let releaseAdd!: (resp: { marketplaces: MarketplaceEntry[] }) => void;
+  const addGate = new Promise<{ marketplaces: MarketplaceEntry[] }>((resolve) => {
+    releaseAdd = resolve;
+  });
+  fake.on("evener/marketplace/add", () => addGate);
+  const addMarketplace = vi.spyOn(extensionsStore.getState(), "addMarketplace");
+  const { view, props, onClose } = renderSheet({ marketplaceName: null, adding: true });
+  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  const addCall = addMarketplace.mock.results[0];
+  if (addCall?.type !== "return") throw new Error("the add did not start");
+
+  view.rerender(<MarketplaceSheet {...props} marketplaceName={null} adding={false} open={false} />);
+  view.rerender(<MarketplaceSheet {...props} marketplaceName="acme" adding={false} open />);
+  expect(screen.getByRole("dialog", { name: "acme" })).toBeTruthy();
+
+  await act(async () => {
+    releaseAdd({ marketplaces: [ACME] });
+    await addCall.value;
+  });
+  await waitFor(() => expect(getToasts().some((t) => t.kind === "success")).toBe(true));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "acme" })).toBeTruthy();
+});
+
+test("a late add failure does not inject its error into the editor the sheet moved on to", async () => {
+  const user = userEvent.setup();
+  const fake = connectReadyFakeClient();
+  let rejectAdd!: (err: Error) => void;
+  const addGate = new Promise<never>((_resolve, reject) => {
+    rejectAdd = reject;
+  });
+  fake.on("evener/marketplace/add", () => addGate);
+  const addMarketplace = vi.spyOn(extensionsStore.getState(), "addMarketplace");
+  const { view, props, onClose } = renderSheet({ marketplaceName: null, adding: true });
+  await user.click(screen.getByRole("radio", { name: "owner/repo" }));
+  await user.type(screen.getByPlaceholderText("owner/repo"), "acme/plugins");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  const addCall = addMarketplace.mock.results[0];
+  if (addCall?.type !== "return") throw new Error("the add did not start");
+
+  view.rerender(<MarketplaceSheet {...props} marketplaceName={null} adding={false} open={false} />);
+  view.rerender(<MarketplaceSheet {...props} marketplaceName="acme" adding={false} open />);
+  const editForm = screen.getByRole("form", { name: "Edit acme" });
+
+  await act(async () => {
+    rejectAdd(new Error("add clone failed"));
+    await addCall.value.catch(() => undefined);
+  });
+  await waitFor(() =>
+    expect(getToasts().some((t) => t.kind === "error" && t.text.includes("add clone failed"))).toBe(true),
+  );
+  expect(within(editForm).queryByRole("alert")).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 test("Enter in the form never saves - the footer's Save is the only path", async () => {
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();

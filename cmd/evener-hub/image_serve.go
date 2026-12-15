@@ -59,7 +59,7 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 	transcriptPath := schema.SessionTranscriptPath(entry.StateDir, entry.Row().ID)
-	data, mediaType, ok, err := findImageInTranscript(transcriptPath, sha)
+	data, _, ok, err := findImageInTranscript(transcriptPath, sha)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -68,14 +68,27 @@ func (s *WebServer) handleSessionImage(w http.ResponseWriter, r *http.Request, s
 		http.NotFound(w, r)
 		return
 	}
-	if mediaType == "" {
-		mediaType = "application/octet-stream"
+	// The stored media type is client-declared, so it is never replayed. Serve
+	// only the raster image type the bytes themselves carry, and only as an
+	// attachment the browser will not sniff into a document.
+	mediaType, servable := supportedOutputImageMedia(data, "")
+	if !servable {
+		http.NotFound(w, r)
+		return
 	}
 	w.Header().Set("Content-Type", mediaType)
+	setTranscriptImageHeaders(w)
 	// Sha-addressed content: safe to cache aggressively.
 	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	w.Header().Set("ETag", `"`+sha+`"`)
 	w.Write(data) //nolint:errcheck
+}
+
+// setTranscriptImageHeaders marks a transcript image response as a download
+// the browser will not sniff into a document.
+func setTranscriptImageHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
 // findImageInTranscript scans the transcript for any USER_INPUT turn

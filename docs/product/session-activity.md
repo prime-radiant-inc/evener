@@ -84,8 +84,9 @@ reconnects and resyncs and continues paging after the collection refreshes.
 The primary navigation rail reduces each navigation summary to a
 compact title row. Every Live row on every layout, and every session row in
 the flat layout, uses the three-line reading target: the title, its status
-second line, then quiet metadata with the age once, the actual project name,
-and any host cue. The title HoverCard exposes the summary's project,
+second line, then quiet metadata led by the row's status indicator when it
+has one, the age once, the actual project name, and any host cue. The title
+HoverCard exposes the summary's project,
 host, branch, model, running-job, subagent, watch, task progress (settled of
 total, plus the task in progress), session id, start time, pin-section, tier
 and age context. An opted-in ACP root advertises the same shared-notes and task
@@ -519,7 +520,7 @@ Summary counts describe the requested scope independently of downloaded rows.
 Summary reads use available controller state or established indexes. A source
 whose complete fold has already been established can catch up appended journal
 records within the shared read budget, including a first journal appearing after
-an established empty source. Current sources need no repeated probe; invalidated
+an established empty source. Current job sources need no repeated probe; invalidated
 unchanged sources revalidate their file evidence without replaying records.
 Cold sources are never created or scanned merely for a badge. Source replacement
 or shrinkage retires establishment rather than rebuilding replacement history.
@@ -530,6 +531,15 @@ counts and retained registrations with unproved armed state do not set it.
 Footer and sidebar badges show a dash for unknown counts and name that state
 explicitly for assistive technology. Unknown evidence does not imply that a read
 is pending; collection views show their own loading progress.
+
+The summary's `activeDelegatePrefix` counts rows in the requested scope, newest
+first, through the oldest active run. Zero means every run has settled. The field
+is absent when the counts are unknown or an active ACP roster supplies live
+counts without a current list order. A saved delegate count is known only while
+the journal's file metadata still matches the complete index. The next collection
+read folds any appended records. The summary counts in the list's creation order;
+each list page checks membership by following the visited delegates' immutable
+parent links.
 
 Native Board, project/location and pinned session rows use a native-only
 running-delegate chip gate over navigation tallies. Settled delegate failures
@@ -761,16 +771,21 @@ Route changes and late action settlement stay with their captured root ref.
 owns summary and collection demand, request coalescing, cursor recovery,
 reconnects and stale-result rejection. Opening a collection observes it; closing
 it releases that demand. Paging follows visible demand. Unknown summary counts
-alone do not demand collection reads. Useful reconstruction progress refreshes
-an observed summary so its counts can become known. A summary with
+alone do not demand collection reads. The first page that makes progress schedules
+a refresh of observed unknown counts. Later pages share that deadline. A summary with
 `refreshPending` uses the same existing paced summary timer until established
 sources catch up; closing the last holder or going offline cancels that demand.
 
 The web Overview's Agents, Jobs and Watches lists request their next bounded
-page when the existing page boundary approaches the visible viewport. Closed
-inactive-agent or completed-job history does not suppress that demand. The
-boundary presents a static Skeleton while rows remain to be read; it offers no
-manual Load more action. Agents observes the `subtree` scope (sharing the
+page when the page boundary approaches the visible viewport. Closed completed-job
+history keeps that boundary. Agents pauses its own boundary while inactive history
+is closed if the loaded rows cover the same session and epoch's `activeDelegatePrefix`,
+match its active count and connect every active branch to the selected session.
+Opening history or losing that evidence restores the boundary. Other readers and
+refreshes retain the shared cursor and loaded depth. The boundary presents a
+static Skeleton and offers no manual Load more action.
+
+Agents observes the `subtree` scope (sharing the
 `SessionActivityStore` with `useSubagentCounts`), renders active descendants
 nested beneath their parent (expanded by default, collapsible, with visual
 indentation capped at depth 3; an expanded parent held open solely by visible
@@ -974,7 +989,12 @@ changed output generation remains an ordinary read failure. The owning live or
 remote source stays authoritative; only the existing dead-local condition
 permits the hub's saved-output fallback.
 
-The saved-job fallbacks behind that condition (`LoadSessionJobGet` and
+For metadata and output, the live [job manager](../../agent/jobs.go) takes a
+snapshot of a running job directly. Otherwise the [job store](../../agent/internal/jobstore/store.go)
+checks the same journal generation and file state as a full listing, rebuilds
+the folded records if needed, and copies only the requested job for the caller.
+
+The dead-local fallbacks (`LoadSessionJobGet` and
 `LoadSessionJobOutputPage`) read durable history owner-authoritatively, by the
 same rule the live descendant walk applies: the record from the job's own
 owner's journal wins, and a forwarded copy — the owner's events as an ancestor
@@ -1006,6 +1026,18 @@ is EOF only when the floor also equals the total. EOF describes that snapshot,
 so a running job can append after an empty read.
 
 ### Browser output reading
+
+Collapsed [background shell rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx)
+read status from `evener/thread/jobs/list` for the viewed session. The transcript
+and Jobs panel share the list. A mounted receipt for that session can request
+the next page until the row appears. Start and finish events invalidate the
+list. Output alone can change quiet time. Every 30 seconds the visible
+transcript samples each page holding a mounted running job once. The store
+reuses the page's input cursor and updates only those jobs, preserving older
+rows and the next page cursor. A membership read supersedes a pending sample.
+A stale cursor or a job that moved off its page calls for a fresh list walk.
+An expanded row reads `evener/jobs/output` for its tail and uses the same reply
+for status.
 
 The [pane-owned reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts)
 retains two contiguous source-byte windows: up to 512 KiB of older reading and
@@ -1394,8 +1426,14 @@ demand or cache of their own. About and the hover use the same
 [Git lookup](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts) to show a
 running local checkout's current branch when its repository still matches.
 Neither surface probes another host's working directory. The hover also skips
-the lookup for an offline row. Overview's category choices use the same
-per-session persistence without changing another category's disclosure or scroll intent.
+the lookup for an offline row. About's Launch settings disclosure lists the
+session's own sandbox and network access, loaded plugins, and the tools it can
+call (directly or through `run_code`), including MCP server tools under their
+namespaced names and provider-native web search when the model request admits
+it. A session whose daemon reports no tool inventory shows no Tools row, and
+the disclosure stays omitted when access, plugins, and tools are all unknown. Overview's
+category choices use the same per-session persistence without changing another
+category's disclosure or scroll intent.
 
 The composer names its receiving conversation even when a child or output pane
 has focus. Job rows and output tabs use the job description when present, and

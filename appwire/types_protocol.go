@@ -28,6 +28,11 @@ import (
 // them, so an operator who rebuilds and restarts the hub has one.
 const ProtocolVersion = "evener-appwire-v7"
 
+// ProviderAvailabilityLaunchFlag advertises that launch-check and the runtime's
+// strict provider parser understand provider-level disabled. It is a capability
+// flag, not a protocol change.
+const ProviderAvailabilityLaunchFlag = "provider-availability"
+
 // ProtocolVersionNumber returns the N in "evener-appwire-vN". Only the
 // canonical decimal spelling is a protocol version, so "v05" and "v5-rc1" are
 // not.
@@ -173,6 +178,7 @@ const (
 	MethodEvenerInstanceEdit             = "evener/instance/edit"
 	MethodEvenerInstanceRemove           = "evener/instance/remove"
 	MethodEvenerInstanceSetDefault       = "evener/instance/setDefault"
+	MethodEvenerInstanceSetDisabled      = "evener/instance/setDisabled"
 	MethodEvenerInstanceSetModelDisabled = "evener/instance/setModelDisabled"
 	MethodEvenerInstanceRefreshModels    = "evener/instance/refreshModels"
 	MethodEvenerInstanceModelGet         = "evener/instance/modelGet"

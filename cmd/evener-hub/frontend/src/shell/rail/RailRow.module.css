@@ -8,8 +8,8 @@
  * The content wrapper is `.railRow`, NOT `.row`: tree.module.css already
  * owns a bare `.row` (the treeitem), and CSS Modules only keeps the two
  * apart in the scoped production build - a consumer loading both
- * stylesheets unscoped (the layoutguard harnesses, which concatenate real
- * .module.css files verbatim) would see each module's `.row` rule land on
+ * stylesheets unscoped (test harnesses that concatenate real .module.css
+ * files verbatim) would see each module's `.row` rule land on
  * the other's element. Distinct names make the unscoped load behave like
  * the scoped one, so a harness reproducing this DOM needs no corrective
  * CSS of its own. */
@@ -51,8 +51,11 @@
 /* The right slot: ONE grid cell shared by the slot's occupant (the relative
  * timestamp or "Not started") and the row's actions menu (a session row's
  * "..." trigger, a project row's "+"/"..." pair) - hover-revealed on
- * compact and project rows, always visible on a flat (Three-lines) session
- * row. Both children occupy the same grid area, so the slot's width is the
+ * compact and project rows. Three-line session rows have no slot occupant
+ * (their age lives in the metadata line); on touch the menu stays visible at
+ * rest in flow, while on a hover-capable desktop rail it is reveal-on-hover
+ * and floats at the trailing edge, vertically centered, while the reading
+ * target keeps a narrow right gutter for it. Both children occupy the same grid area, so the slot's width is the
  * WIDER of the two - the menu borrows the timestamp's space instead of
  * claiming a slot beside it, which is what used to narrow every row's title
  * column by the menu's full width at rest as much as on hover (2026-08
@@ -63,16 +66,14 @@
  * hidden - visibility, not opacity alone, because opacity never disables
  * hit-testing (the invisible overlay of issue #196 ate clicks through it).
  * On reveal - row hover, treeitem focus, or the row's own menu held open -
- * the two flip: the menu covers the timestamp. A flat session row renders
- * no occupant here and keeps the menu visible instead, with its age in the
- * title's own metadata line. The trailing disclosure chevron lives in
- * .textCol, LEFT of this slot, and the slot is a real in-flow flex item, so
- * flexbox reserves its width in every state and the chevron can never be
- * laid out, or hit-tested, underneath the revealed menu at any rail width -
- * the structural guarantee the issue #196 rework established, kept.
- * layoutguard's rail-row-chevron-actions-overlap case pins all of it:
- * disjoint boxes in both states, per-state hit-testing, and the slot never
- * wider than max(occupant, actions). */
+ * the two flip: the menu covers the timestamp. The trailing disclosure
+ * chevron lives in .textCol, LEFT of this slot, and on compact rows the slot
+ * is a real in-flow flex item, so flexbox reserves its width in every state
+ * and the chevron can never be laid out, or hit-tested, underneath the
+ * revealed menu at any rail width - the structural guarantee the issue #196
+ * rework established, kept. On desktop three-line rows the slot floats at the
+ * trailing edge, vertically centered, with the reading target's right gutter
+ * keeping the menu clear of its text and chevron. */
 .rightSlot {
   display: grid;
   align-items: center;
@@ -100,15 +101,18 @@
  * single "..." and a project row's "+" pair): quiet by default -
  * transparent, borderless, invisible - revealed on row hover/focus so the
  * rail reads as dense and quiet (design bar: Linear/VS Code-quality sidebar)
- * instead of every row showing a permanently-loud bordered button. A
- * Three-lines session row is the exception - the .railRow.flatSession arm
- * keeps its menu visible on every surface, matching the phone drawer.
+ * instead of every row showing a permanently-loud bordered button. On touch
+ * layouts a Three-lines session row keeps its menu visible at rest, matching
+ * the phone drawer; on a desktop rail it reveals on row hover, while its menu
+ * is open, or when its own control has focus.
  * `.railRow` is a child of the Tree widget's own role=treeitem element,
- * which is what actually receives roving-tabindex focus - so the row carries
- * that focus as data-row-focused (from Tree's row info) and the reveal keys
+ * which is what actually receives roving-tabindex focus - compact rows carry
+ * that focus as data-row-focused (from Tree's row info) and key their reveal
  * on it, rather than on :focus-within (a descendant-focus check would never
- * match the ANCESTOR treeitem being focused). `:has([data-open="true"])`
- * keys on the Menu trigger's public open-state hook (widgets/menu), keeping
+ * match the ANCESTOR treeitem being focused). Three-line rows reveal on row
+ * hover, while their menu is open, or when their trigger itself has focus.
+ * `:has([data-open="true"])` keys on the Menu trigger's public open-state
+ * hook (widgets/menu), keeping
  * a row revealed while ITS OWN menu is open (closing on blur/Escape already
  * reverts it via Menu's own isOpen state); the ancestor selector is scoped
  * to `.actions` so an open menu on one row never reveals another's.
@@ -128,13 +132,27 @@
     visibility 0s var(--motion-duration-hover);
 }
 
-.railRow[data-row-focused="true"] .actions,
+.railRow:not(.flatSession)[data-row-focused="true"] .actions,
+.actions:focus-within,
 .actions:has([data-open="true"]),
-.railRow:hover .actions,
-.railRow.flatSession .actions {
+.railRow:hover .actions {
   opacity: 1;
   visibility: visible;
   transition-delay: 0s;
+}
+
+/* Touch has no hover to reveal a three-line row's actions with; they stay
+ * visible there, matching the phone drawer. Match the app's primary-touch
+ * query so fine-pointer desktops with a touch screen, and browsers that
+ * report no hover capability for a mouse, keep reveal-on-hover. */
+@media (pointer: coarse) and (hover: none) {
+  :global(:root):not(:has(:global([data-mobile]))) .railRow.flatSession .actions,
+  .railRow.flatSession .actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
+  }
 }
 
 /* The reveal's other half: the occupant yields the shared cell to the menu
@@ -151,6 +169,7 @@
   }
 
   .railRow[data-row-focused="true"] .rightSlot > :not(.actions),
+  .rightSlot:focus-within > :not(.actions),
   .rightSlot:has([data-open="true"]) > :not(.actions),
   .railRow:hover .rightSlot > :not(.actions) {
     opacity: 0;
@@ -180,9 +199,11 @@
 }
 
 :global(:root):has(:global([data-mobile])) .rightSlot {
+  position: static;
   display: flex;
   align-items: center;
   gap: var(--space-1);
+  margin-left: auto;
 }
 
 :global(:root):has(:global([data-mobile])) .actions {
@@ -475,7 +496,8 @@
 /* Three-line session row anatomy: every Live row on every layout, plus
  * every session row in the flat layout. On a compact desktop rail these
  * rules give Live rows the same title/status/metadata reading target the
- * flat phone drawer uses, while the rest of the tree keeps compact rows. */
+ * flat phone drawer uses, while the rest of the tree keeps compact rows.
+ * The status dot leads the metadata line there, inline before the age. */
 .flatSession {
   border-block-end: 1px solid color-mix(in oklab, var(--edge) 28%, transparent);
 }
@@ -484,7 +506,7 @@
   align-items: flex-start;
 }
 
-.flatSession :is(.signal, .chevronButton) {
+.flatSession .chevronButton {
   margin-block-start: var(--space-3);
   height: 1lh;
   font-size: var(--font-size-ui);
@@ -496,8 +518,13 @@
   grid-template-columns: minmax(0, 1fr);
   row-gap: calc(var(--space-1) / 2);
   padding-block: var(--space-3);
+  font-size: calc(var(--font-size-ui) + 1px);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-ui);
+}
+
+.flatSession .sessionTitleButton .label {
+  font-size: inherit;
 }
 
 .flatSession .sessionTitleButton[data-unread="true"] {
@@ -541,6 +568,10 @@
   margin-block-start: calc(var(--space-1) / 2);
 }
 
+.flatMeta .signal {
+  margin-left: 0;
+}
+
 .flatMeta,
 .flatMeta .time {
   color: var(--ink-low);
@@ -571,6 +602,91 @@
 
 .hostCueSuffix {
   white-space: nowrap;
+}
+
+/* Desktop band labels align with the section heading in both tree styles,
+ * independently of pointer capability; the mobile drawer keeps its own
+ * spacing. */
+@media (min-width: 900px) {
+  :global(:root):not(:has(:global([data-mobile]))) .bandRow {
+    padding-left: 0;
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .bandRowFlat {
+    padding-left: var(--space-2);
+  }
+}
+
+/* Desktop three-line rows are tighter and use the full row width: the status
+ * dot has moved to the metadata line, so there is no leading gutter, and the
+ * actions menu floats at the row's trailing edge, vertically centered, on
+ * hover instead of reserving a slot. The desktop layout is width- and route-based; coarse
+ * pointers keep their tap-floor sizing, and touch layouts keep the
+ * always-visible menu. */
+@media (min-width: 900px) {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession {
+    position: relative;
+    padding-left: var(--space-1);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .chevronButton {
+    margin-block-start: var(--space-1);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
+    padding-block: var(--space-1);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
+    padding-right: var(--space-6);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+    margin-block-start: 0;
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .rightSlot {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    margin-left: 0;
+    pointer-events: none;
+  }
+
+  /* Keep the floating trigger programmatically focusable at rest: a hidden
+   * visibility box cannot take focus back from a dialog's focus return, so
+   * hide it with opacity and let pointer events fall through to the row. */
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions {
+    visibility: visible;
+    pointer-events: none;
+    transition: opacity var(--motion-duration-hover) var(--motion-easing-standard);
+  }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions:focus-within,
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .actions:has([data-open="true"]),
+  :global(:root):not(:has(:global([data-mobile]))) .railRow.flatSession:hover .actions {
+    pointer-events: auto;
+  }
+}
+
+/* A coarse pointer's menu trigger grows to the tap floor even at desktop
+ * width, so the whole reading target reserves that much trailing room. */
+@media (min-width: 900px) and (any-pointer: coarse) {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
+    padding-right: var(--tap-min);
+  }
+}
+
+/* Without hover, a focused three-line row is the only way to bring its
+ * action trigger back. */
+@media (hover: none) {
+  .railRow.flatSession[data-row-focused="true"] .actions {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition-delay: 0s;
+  }
 }
 
 /* Phone drawer and tablet board: the name leads even in an unselected row.

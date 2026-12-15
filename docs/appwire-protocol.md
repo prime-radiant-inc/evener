@@ -312,6 +312,7 @@ no router (reserved).
 | `evener/instance/edit` | hub | [InstanceEditParams](#instanceeditparams) | [InstanceListResponse](#instancelistresponse) | Edits a provider instance; returns the updated list. |
 | `evener/instance/remove` | hub | [InstanceRemoveParams](#instanceremoveparams) | [InstanceListResponse](#instancelistresponse) | Removes a provider instance; returns the updated list. |
 | `evener/instance/setDefault` | hub | [InstanceSetDefaultParams](#instancesetdefaultparams) | [InstanceListResponse](#instancelistresponse) | Sets the default provider instance; returns the updated list. |
+| `evener/instance/setDisabled` | hub | [InstanceSetDisabledParams](#instancesetdisabledparams) | [InstanceListResponse](#instancelistresponse) | Sets one instance's hub availability; returns the updated list. |
 | `evener/instance/setModelDisabled` | hub | [InstanceSetModelDisabledParams](#instancesetmodeldisabledparams) | [InstanceListResponse](#instancelistresponse) | Enables or disables one model row on an instance; returns the updated list. |
 | `evener/instance/refreshModels` | hub | [InstanceRefreshModelsParams](#instancerefreshmodelsparams) | [InstanceListResponse](#instancelistresponse) | Fetches the instance's live model listing, then returns the updated list. |
 | `evener/instance/modelGet` | hub | [InstanceModelGetParams](#instancemodelgetparams) | [InstanceModelDetailResponse](#instancemodeldetailresponse) | Reads one model row's effective capabilities, provenance, and authored overrides on an instance. |
@@ -2482,6 +2483,8 @@ Underlying Go kind: `struct` (no struct fields).
 | `codexClientVersion` | string | yes |  |
 | `implicit` | bool |  |  |
 | `hidden` | bool | yes |  |
+| `disabled` | bool | yes |  |
+| `baseUrlIsDefault` | bool | yes |  |
 | `isDefault` | bool |  |  |
 | `authModes` | []string | yes |  |
 | `activeSource` | string |  |  |
@@ -2657,6 +2660,15 @@ Underlying Go kind: `struct` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `name` | string |  |  |
+| `originClientId` | string | yes |  |
+
+
+### `InstanceSetDisabledParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `disabled` | bool |  |  |
 | `originClientId` | string | yes |  |
 
 
@@ -3205,6 +3217,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `reasoningEffortLevels` | []string | yes |  |
 | `warnings` | []string | yes |  |
 | `instanceDefault` | bool | yes |  |
+| `instanceDisabled` | bool | yes |  |
 
 
 ### `ModelListDiagnostic`
@@ -3225,6 +3238,7 @@ Underlying Go kind: `struct` (no struct fields).
 | `harness` | string | yes |  |
 | `cwd` | string | yes |  |
 | `refresh` | bool | yes |  |
+| `includeDisabled` | bool | yes |  |
 
 
 ### `ModelListResponse`
@@ -4532,6 +4546,7 @@ Underlying Go kind: `string` (no struct fields).
 | `delegates` | [appwire.SessionActivityCounts](#sessionactivitycounts) |  |  |
 | `jobs` | [appwire.SessionActivityCounts](#sessionactivitycounts) |  |  |
 | `watches` | [appwire.SessionActivityCounts](#sessionactivitycounts) |  |  |
+| `activeDelegatePrefix` | \*int | yes |  |
 
 
 ### `SessionActor`

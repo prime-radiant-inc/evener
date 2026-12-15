@@ -328,6 +328,9 @@ func TestServeACPDelegationActivitySummaryReflectsSettlement(t *testing.T) {
 	if !runningSummary.Delegates.Known || runningSummary.Delegates.Total != 1 || runningSummary.Delegates.Active != 1 {
 		t.Fatalf("running summary delegates = %+v, want known total=1 active=1", runningSummary.Delegates)
 	}
+	if prefix := runningSummary.ActiveDelegatePrefix; prefix != nil {
+		t.Errorf("live ACP counts carry a retained active prefix of %d", *prefix)
+	}
 
 	// Stop the child so its run settles on disk, then read activity/read
 	// BEFORE any new delegates/list call.
@@ -338,6 +341,9 @@ func TestServeACPDelegationActivitySummaryReflectsSettlement(t *testing.T) {
 	}
 	if !settledSummary.Delegates.Known || settledSummary.Delegates.Total != 1 || settledSummary.Delegates.Active != 0 {
 		t.Fatalf("settled summary delegates = %+v, want known total=1 active=0", settledSummary.Delegates)
+	}
+	if prefix := settledSummary.ActiveDelegatePrefix; prefix == nil || *prefix != 0 {
+		t.Fatal("settled ACP summary must report an empty active prefix")
 	}
 }
 
@@ -499,7 +505,7 @@ func waitDelegationSettledWithin(t *testing.T, session *mcpSession, id int, run 
 	seen := ""
 	for {
 		next++
-		read := readDelegationRun(t, session, next, run, "")
+		read := readDelegationRun(t, session, next, run, "", 5000)
 		if read.Outcome != "" {
 			return read
 		}

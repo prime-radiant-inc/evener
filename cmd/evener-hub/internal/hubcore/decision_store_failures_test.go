@@ -18,8 +18,8 @@ func fuzzScenarioDecisionStoresSurfaceStorageFailures(t *testing.T) {
 	t.Run("setters callbacks and empty paths", func(t *testing.T) {
 		calls := 0
 		a := closeOnCleanup(t, NewArchiveStore("").SetFs(afero.NewMemMapFs()))
-		a.SetOnChange(func() { calls++ })
-		a.fireChange()
+		a.SetOnChange(func(ArchiveKey) { calls++ })
+		a.fireChange(ArchiveKey{})
 		if err := a.Set("", "session", "s", true, time.Time{}); err != nil {
 			t.Fatal(err)
 		}

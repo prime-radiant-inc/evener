@@ -393,8 +393,8 @@ func TestManagerRequestCompositionMatrix(t *testing.T) {
 					mixed := map[string]any{"hub": hub, "limit": 1}
 					if name == "job_status" {
 						hub = map[string]any{"ref": "local:a"}
-						ordinary["target"] = "job_test"
-						mixed = map[string]any{"hub": hub, "target": "job_test"}
+						ordinary["job_id"] = "job_test"
+						mixed = map[string]any{"hub": hub, "job_id": "job_test"}
 					}
 					if err := registered.Schema.Validate(map[string]any{"hub": hub}); err != nil {
 						t.Fatalf("Manager schema: %v", err)

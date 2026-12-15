@@ -1,7 +1,9 @@
 package hubcore
 
 import (
+	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,9 +48,9 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 		t.Fatal("fixture must begin with an indexed never-run session")
 	}
 	refreshes := 0
-	roster.SetOnStatusChange(func(sessionID string) {
+	roster.SetOnStatusChange(func(ids ...string) {
 		refreshes++
-		past.RefreshOne(sessionID)
+		past.RefreshStatus(ids...)
 	})
 	publications := 0
 	roster.SetOnChange(func() {
@@ -95,6 +97,110 @@ func TestRosterCompletionRefreshesIndexedDormancy(t *testing.T) {
 	}
 }
 
+func TestRosterCompletionPublishesPastTogether(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	project := filepath.Join(root, "project-test-0123456789")
+	ids := []string{"02wMz5Txv2enqVTitaig6F", "02wMz5Txv2enqVTitaig6G", "02wMz5Txv2enqVTitaig6H"}
+	const unrelated, stale, untracked = "02wMz5Txv2enqVTitaig6J", "02wMz5Txv2enqVTitaig6K", "02wMz5Txv2enqVTitaig6L"
+	base := time.Unix(1_700_000_000, 0)
+	for n, id := range append(ids, stale, untracked) {
+		writeRendezvous(t, dir, rendezvous.Entry{PID: 1001 + n, SessionID: id, Address: "127.0.0.1:50001"})
+		if id != untracked {
+			writeMeta(t, project, schema.SessionMeta{ID: id, UpdatedAt: base})
+		}
+	}
+	writeMeta(t, project, schema.SessionMeta{ID: unrelated, UpdatedAt: base.Add(90 * time.Second)})
+	past := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "*")))
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	probe := &sweepStatusProber{}
+	probe.status.Store(appwire.ThreadStatusActive)
+	roster := NewRoster(dir, probe)
+	roster.SetOnStatusChange(past.RefreshStatus)
+	roster.Refresh()
+	for n, id := range ids {
+		writeMeta(t, project, schema.SessionMeta{ID: id, UpdatedAt: base.Add(time.Duration(n+1) * time.Minute), AcceptedInputTurns: 1})
+	}
+	writeMeta(t, project, schema.SessionMeta{ID: stale, UpdatedAt: base.Add(-time.Minute), AcceptedInputTurns: 1})
+	past.UpdateMeta(stale, schema.SessionMeta{ID: stale, UpdatedAt: base, Revision: 5})
+	before, gen := past.Installed()
+	var loaded []string
+	t.Cleanup(SetSessionMetaLoaderForTest(func(dir, id string) (schema.SessionMeta, error) {
+		loaded = append(loaded, id)
+		return schema.LoadSessionMeta(dir, id)
+	}))
+	var updates []int
+	past.SetOnRootChange(func() {
+		rows, _ := past.Installed()
+		total := 0
+		for _, entry := range rows {
+			total += entry.Row().AcceptedInputTurns
+		}
+		updates = append(updates, total)
+	})
+	probe.status.Store(appwire.ThreadStatusIdle)
+	if err := roster.RefreshAndWait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rows, after := past.Installed()
+	if !slices.Equal(loaded, append(ids, stale)) {
+		t.Fatalf("loaded sessions=%v", loaded)
+	}
+	if after-gen != 1 || !slices.Equal(updates, []int{3}) {
+		t.Fatalf("past generations=%d; completed rows at each navigation invalidation=%v", after-gen, updates)
+	}
+	var order []string
+	for _, entry := range rows {
+		order = append(order, entry.Row().ID)
+	}
+	if !slices.Equal(order, []string{ids[2], ids[1], unrelated, ids[0], stale}) || before[0].Row().ID != unrelated {
+		t.Fatalf("new order=%v, prior first=%s", order, before[0].Row().ID)
+	}
+}
+
+func TestRosterOwnershipDoesNotWaitForSessionSearch(t *testing.T) {
+	past, id := searchContractIndex(t, "02wMz5Txv2enqVTitaig6F", "indexed prompt")
+	dir := t.TempDir()
+	writeRendezvous(t, dir, rendezvous.Entry{PID: 1001, Address: "127.0.0.1:50001"})
+	probe := &statusProber{sessionID: id, status: appwire.ThreadStatusActive}
+	roster := NewRoster(dir, probe)
+	roster.SetOnStatusChange(past.RefreshStatus)
+	roster.Refresh()
+
+	// Pause the SQLite writer independently of roster publication.
+	opening, release := make(chan struct{}), make(chan struct{})
+	open := past.openDB
+	past.openDB = func(driver, dsn string) (*sql.DB, error) {
+		close(opening)
+		<-release
+		return open(driver, dsn)
+	}
+	probe.status = appwire.ThreadStatusIdle
+	done := make(chan error, 1)
+	go func() { done <- roster.RefreshAndWait(t.Context()) }()
+	select {
+	case <-opening:
+		live := roster.List()
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if len(live) != 1 {
+			t.Fatalf("ownership waited for search with %d live sessions", len(live))
+		}
+		t.Fatalf("ownership waited for a search write after publishing status %v", live[0].Status)
+	case err := <-done:
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if live := roster.List(); len(live) != 1 || live[0].Status != probe.status {
+		t.Fatalf("missing the new live state: %+v", live)
+	}
+}
+
 func TestRosterHistoryRefreshTriggers(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0)
 	for _, tc := range []struct {
@@ -116,7 +222,7 @@ func TestRosterHistoryRefreshTriggers(t *testing.T) {
 			probe := &runningSubagentProber{result: ProbeResult{SessionID: "02wMz5Txv2enqVTitaig6F", Status: appwire.ThreadStatusIdle, LastTurnEndedAt: base, OK: true}}
 			roster := NewRoster(dir, probe)
 			calls := 0
-			roster.SetOnStatusChange(func(string) { calls++ })
+			roster.SetOnStatusChange(func(...string) { calls++ })
 			roster.Refresh()
 			if calls != 0 {
 				t.Fatal("first discovery must not report a transition")

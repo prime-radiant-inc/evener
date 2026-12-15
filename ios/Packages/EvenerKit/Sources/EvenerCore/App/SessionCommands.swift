@@ -134,8 +134,11 @@ extension SessionScope {
         // cache once even when its outage ended while the picker was closed.
         let params = ModelListParams(cwd: thread.model?.cwd ?? "", refresh: refresh || modelCatalogNeedsRefresh)
         modelCatalogNeedsRefresh = false
-        do { return try await context.session.call(.modelList, onHost: host, params) }
-        catch {
+        do {
+            let response = try await context.session.call(.modelList, onHost: host, params)
+            knownModelCatalog = response
+            return response
+        } catch {
             if params.refresh { modelCatalogNeedsRefresh = true }
             throw error
         }

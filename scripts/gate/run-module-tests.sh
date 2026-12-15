@@ -471,6 +471,7 @@ run_bounded_timeout_diagnostic() {
 	printf 'run-module-tests.sh: effective GOCACHE: %s\n' "$gocache" >&2
 	printf 'run-module-tests.sh: effective GOMODCACHE: %s\n' "$gomodcache" >&2
 	printf 'run-module-tests.sh: retained log: %s\n' "$log_file" >&2
+	printf 'run-module-tests.sh: GOCACHE and GOMODCACHE are shared by every lane on this host; run the clean below only while no sibling lane is building or testing, or it evicts cache entries their processes are reading.\n' >&2
 	printf 'run-module-tests.sh: repair the configured caches and retry:\n' >&2
 	printf '  GOCACHE=%q GOMODCACHE=%q go clean -cache -modcache && GOCACHE=%q GOMODCACHE=%q %q -short -count=1\n' \
 		"$gocache" "$gomodcache" "$gocache" "$gomodcache" "$retry" >&2

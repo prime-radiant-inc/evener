@@ -1159,6 +1159,47 @@ test("one-shot loads do not acquire retry or invalidation demand", async () => {
   expect(store.getSnapshot().jobs.error).toBeInstanceOf(Error);
 });
 
+test("a quiet-time sample cannot delay or undo a job settlement", async () => {
+  const client = activityClient(),
+    store = owner(client),
+    held = deferred<SessionJobsResponse>();
+  store.observe("jobs");
+  await store.settleForTests("jobs");
+  const job = jobFixture();
+  client.on("evener/thread/jobs/list", () => held.promise);
+  const sample = store.sampleJobs(new Set([job.jobId]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callsTo(client, "evener/thread/jobs/list")).toBe(2);
+  client.on("evener/thread/jobs/list", () => jobsFixture([jobFixture(job.jobId, "completed")]));
+  activityChanged(client, ["jobs"]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(store.getSnapshot().jobs.rows[0]?.terminal).toBe(true);
+  held.resolve(jobsFixture([job]));
+  await sample;
+  expect(store.getSnapshot().jobs.rows[0]?.terminal).toBe(true);
+});
+
+test("a stale sample cursor recovers through a fresh membership read", async () => {
+  const client = activityClient(),
+    store = owner(client);
+  client.on("evener/thread/jobs/list", ({ cursor }) =>
+    cursor ? jobsFixture([jobFixture("live")]) : jobsFixture([jobFixture("first", "completed")], "older"),
+  );
+  store.observe("jobs");
+  await store.settleForTests("jobs");
+  await store.loadMore("jobs");
+  const cursors: Array<string | undefined> = [];
+  client.on("evener/thread/jobs/list", ({ cursor }) => {
+    cursors.push(cursor);
+    if (cursor) throw new WireError("stale", -32602, { evenerErrorInfo: "sessionActivityCursorStale" });
+    return jobsFixture([jobFixture("replacement")], undefined, "epoch-2");
+  });
+  await store.sampleJobs(new Set(["live"]));
+  await store.settleForTests("jobs");
+  expect(cursors).toEqual(["older", undefined]);
+  expect(store.getSnapshot().jobs.rows.map((job) => job.jobId)).toEqual(["replacement"]);
+});
+
 test("stale cursor restarts only that collection and keeps useful rows until root refresh", async () => {
   const client = activityClient(),
     refreshed = deferred<SessionJobsResponse>(),
@@ -1424,6 +1465,32 @@ test("observed unknown counts refresh after bounded collection progress without 
   await unobserved.loadMore("jobs");
   await vi.advanceTimersByTimeAsync(30000);
   expect(callsTo(client, "evener/thread/activity/read")).toBe(3);
+});
+
+test("rapid delegate pages keep the first warm count deadline", async () => {
+  const client = activityClient();
+  const store = owner(client);
+  store.start();
+  await activityState(store, () => store.getSnapshot().summary !== null);
+  client.on("evener/thread/activity/read", () => ({
+    ...summaryFixture(),
+    delegates: { known: true, total: 3, active: 0, failed: 0, completed: 3 },
+    activeDelegatePrefix: 0,
+  }));
+  client.on("evener/thread/delegates/list", ({ cursor }) => ({
+    context: activityContext(),
+    scope: "session",
+    delegates: [delegateFixture(cursor ?? "first")],
+    page: { complete: false, nextCursor: cursor ? "third" : "second", issues: [] },
+  }));
+  await store.load("delegates");
+  await vi.advanceTimersByTimeAsync(20);
+  await store.loadMore("delegates");
+  expect(store.getSnapshot().delegates.rows).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(80);
+  expect(store.getSnapshot().summary?.activeDelegatePrefix).toBe(0);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(callsTo(client, "evener/thread/activity/read")).toBe(2);
 });
 
 test("summary-only warm recovery polls typed demand without collection scans and stops on release", async () => {

@@ -248,6 +248,75 @@ func TestReferencedAuthorityKeepsRemoteSourceQuality(t *testing.T) {
 	}
 }
 
+func TestReferencedAuthorityRequiresRemoteSourceMembership(t *testing.T) {
+	const id = "host-a:th_1"
+	row := appwire.Thread{ID: "th_1", Source: "host-a", CWD: t.TempDir(), Evener: appwire.EvenerThread{Ref: id}}
+	refOnly := row
+	refOnly.Source = ""
+	malformed := row
+	malformed.Evener.Ref = "bad ref"
+	for _, test := range []struct {
+		name       string
+		source     string
+		rows       []appwire.Thread
+		incomplete []string
+		want       hubcore.FavoriteAuthorityQuality
+	}{
+		{"matching", "host-a", []appwire.Thread{refOnly}, nil, hubcore.FavoriteAuthorityComplete},
+		{"missing", "host-a", nil, nil, hubcore.FavoriteAuthorityIncomplete},
+		{"other source", "host-b", []appwire.Thread{refOnly}, nil, hubcore.FavoriteAuthorityIncomplete},
+		{"malformed ref", "host-a", []appwire.Thread{malformed}, nil, hubcore.FavoriteAuthorityIncomplete},
+		{"flagged", "host-a", []appwire.Thread{row}, []string{id}, hubcore.FavoriteAuthorityIncomplete},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			remote := remoteThreadSnapshotForTest([]appwire.Thread{row}, true)
+			remote.Sources = map[string]hubcore.RemoteSourceSnapshot{
+				test.source: {Complete: true, Threads: test.rows, IncompleteIDs: test.incomplete},
+			}
+			cache := &hubcore.RemoteThreadCache{}
+			cache.Store(remote, nil)
+			web := NewWebServer(hubcore.WebConfig{RemoteThreadCache: cache})
+			authority, _ := web.favoriteAuthorityForReferences(web.navigationSnapshot(t.Context()), []string{id})
+			if len(authority.Sessions) != 1 || authority.Sessions[0].Source != test.want ||
+				len(authority.Projects) != 1 || authority.Projects[0].Quality != test.want {
+				t.Fatalf("authority = %+v, want session and project quality %v", authority, test.want)
+			}
+		})
+	}
+}
+
+// Parsing an invalid ref allocates an error. Extra invalid rows in a source
+// must not multiply work when checking the same IDs after snapshot capture.
+func TestReferencedAuthorityDoesNotReparseRemoteSourceRows(t *testing.T) {
+	dir := t.TempDir()
+	threads := make([]appwire.Thread, 16)
+	ids := make([]string, len(threads))
+	for i := range threads {
+		id := fmt.Sprintf("th_%d", i)
+		ids[i] = "host-a:" + id
+		threads[i] = appwire.Thread{ID: id, Source: "host-a", CWD: dir, Evener: appwire.EvenerThread{Ref: ids[i]}}
+	}
+	cache := &hubcore.RemoteThreadCache{}
+	web := NewWebServer(hubcore.WebConfig{RemoteThreadCache: cache})
+	allocs := func(invalid int) float64 {
+		remote := remoteThreadSnapshotForTest(threads, true)
+		rows := make([]appwire.Thread, invalid)
+		for i := range rows {
+			rows[i].Evener.Ref = "bad ref"
+		}
+		remote.Sources["host-a"] = hubcore.RemoteSourceSnapshot{Complete: true, Threads: append(rows, threads...)}
+		cache.Store(remote, nil)
+		snapshot := web.navigationSnapshot(t.Context())
+		return testing.AllocsPerRun(2, func() {
+			web.favoriteAuthorityForReferences(snapshot, ids)
+		})
+	}
+	clean, noisy := allocs(0), allocs(64)
+	if noisy > 2*clean {
+		t.Fatalf("authority allocations grew from %.0f to %.0f for the same referenced sessions and project", clean, noisy)
+	}
+}
+
 // A root with a missing parent, or a fork original, no longer goes Dormant:
 // rootness comes from the shared nesting rule (spec R3).
 func TestReferencedAuthorityUsesTheSharedNestingRule(t *testing.T) {

@@ -2329,6 +2329,8 @@ export interface InstanceEntry {
    * environment (its *_BASE_URL variable is unset).
    */
   hidden?: boolean;
+  disabled?: boolean;
+  baseUrlIsDefault?: boolean;
   isDefault: boolean;
   authModes?: string[];
   activeSource: string;
@@ -2547,6 +2549,12 @@ export interface InstanceSetDefaultParams {
    * changed the list. Optional: empty (an older build, the TUI) leaves the
    * broadcast without an id.
    */
+  originClientId?: string;
+}
+
+export interface InstanceSetDisabledParams {
+  name: string;
+  disabled: boolean;
   originClientId?: string;
 }
 
@@ -2994,6 +3002,11 @@ export interface ModelDescriptor {
    * automatic selection.
    */
   instanceDefault?: boolean;
+  /**
+   * InstanceDisabled marks a usable row whose instance is off at the hub.
+   * Default model/list responses omit it; New Session opts into the full set.
+   */
+  instanceDisabled?: boolean;
 }
 
 export interface ModelListDiagnostic {
@@ -3012,6 +3025,11 @@ export interface ModelListParams {
    * Concurrent live listings for the same scope may share the request.
    */
   refresh?: boolean;
+  /**
+   * IncludeDisabled retains usable models from hub-off instances so a launch
+   * draft can apply its own session-only availability selection.
+   */
+  includeDisabled?: boolean;
 }
 
 export interface ModelListResponse {
@@ -4602,6 +4620,11 @@ export interface SessionActivitySummary {
   delegates: SessionActivityCounts;
   jobs: SessionActivityCounts;
   watches: SessionActivityCounts;
+  /**
+   * ActiveDelegatePrefix counts scoped rows, newest first, through the
+   * oldest active run. Zero means all settled; absent means unknown.
+   */
+  activeDelegatePrefix?: number;
 }
 
 export interface SessionActor {
@@ -7062,6 +7085,7 @@ export const METHOD_NAMES = [
   "evener/instance/edit",
   "evener/instance/remove",
   "evener/instance/setDefault",
+  "evener/instance/setDisabled",
   "evener/instance/setModelDisabled",
   "evener/instance/refreshModels",
   "evener/instance/modelGet",
@@ -7773,6 +7797,7 @@ export interface MethodTypes {
   "evener/instance/edit": { params: InstanceEditParams; result: InstanceListResponse };
   "evener/instance/remove": { params: InstanceRemoveParams; result: InstanceListResponse };
   "evener/instance/setDefault": { params: InstanceSetDefaultParams; result: InstanceListResponse };
+  "evener/instance/setDisabled": { params: InstanceSetDisabledParams; result: InstanceListResponse };
   "evener/instance/setModelDisabled": { params: InstanceSetModelDisabledParams; result: InstanceListResponse };
   "evener/instance/refreshModels": { params: InstanceRefreshModelsParams; result: InstanceListResponse };
   "evener/instance/modelGet": { params: InstanceModelGetParams; result: InstanceModelDetailResponse };

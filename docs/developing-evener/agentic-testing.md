@@ -521,10 +521,14 @@ malformed request. Send:
 
 ```json
 {"id": 1, "method": "initialize",
- "params": {"protocolVersion": "evener-appwire-v6",
+ "params": {"protocolVersion": "evener-appwire-v7",
             "clientInfo": {"name": "scenario", "version": "0"},
             "capabilities": {"experimentalApi": false}}}
 ```
+
+`protocolVersion` is the hub's current `ProtocolVersion` in
+[`appwire/types_protocol.go`](../../appwire/types_protocol.go); an older
+announced version is refused with `upgradeRequired`.
 
 Notifications for other threads arrive interleaved with your responses,
 so match on `id` rather than reading the next frame and hoping.

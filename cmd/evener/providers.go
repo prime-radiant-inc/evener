@@ -403,7 +403,7 @@ func writeProbedProtocol(name, current string, protocols []string, results map[s
 	}
 	path, noUserLayer := cmdutil.ProvidersConfigPath()
 	if noUserLayer {
-		return fmt.Errorf("cannot record protocol = %s: EVENER_PROVIDERS_CONFIG is empty, so there is no user layer to write", worked[0])
+		return fmt.Errorf("cannot record protocol = %s: %s", worked[0], cmdutil.NoConfigLocationDiagnostic)
 	}
 	l, _, err := registry.ReadConfigFile(path)
 	if err != nil {
@@ -480,7 +480,7 @@ func runProvidersAdd(args []string, stdout, stderr io.Writer) error {
 	}
 	path, noUserLayer := cmdutil.ProvidersConfigPath()
 	if noUserLayer {
-		return errors.New("cannot add an instance: EVENER_PROVIDERS_CONFIG is empty, so there is no user layer to write")
+		return fmt.Errorf("cannot add an instance: %s", cmdutil.NoConfigLocationDiagnostic)
 	}
 	l, _, err := registry.ReadConfigFile(path)
 	if err != nil {

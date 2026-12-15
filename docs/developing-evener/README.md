@@ -135,6 +135,13 @@ own diff and run focused checks for the files you changed; [Testing](testing.md)
 explains which checks apply. CI owns the full lint, test, browser, and build
 gates. Open a review with the commands you ran and any checks you could not run.
 
+Avoid AppWire protocol-version bumps for additive features. Optional fields and
+new methods can stay on the current version when mixed peer generations remain
+safe: older peers ignore new fields, and an unsupported new method fails without
+changing existing behavior. Reserve a bump for breaking wire changes or required
+behavior that mixed peers cannot provide safely; do not treat a catalog addition
+alone as a reason to raise the version.
+
 Import rules for the TypeScript trees: the web and native apps import the AppWire
 package by name (`@evener/appwire-client`), never by path, and native never
 imports `cmd/evener-hub/frontend/src`. Code both apps need goes in the package,

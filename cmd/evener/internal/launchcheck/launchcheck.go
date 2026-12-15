@@ -29,7 +29,7 @@ var launchCheckLoadClient = cmdutil.LoadClient
 // that a launcher (the hub) passes on the command line. Keep in sync with
 // the flag definitions in cmd/evener's run/serve commands: a launcher gates
 // on this list before passing a flag, so a flag listed here must parse.
-var supportedLaunchFlags = []string{"api-log"}
+var supportedLaunchFlags = []string{"api-log", appwire.ProviderAvailabilityLaunchFlag}
 
 type launchCheckResponse struct {
 	HubEndpointSchema int `json:"hub_endpoint_schema"`
@@ -205,8 +205,11 @@ func launchCheckModelsWithClient(client *llm.Client) ([]appwire.ModelDescriptor,
 	}
 	out := make([]appwire.ModelDescriptor, 0, totalModels)
 	diagnostics := make([]appwire.ModelListDiagnostic, 0, totalDiags)
-	for _, res := range results {
-		out = append(out, res.models...)
+	for i, res := range results {
+		for _, model := range res.models {
+			model.InstanceDisabled = instances[i].Disabled
+			out = append(out, model)
+		}
 		if res.diagnostic != nil {
 			diagnostics = append(diagnostics, *res.diagnostic)
 		}

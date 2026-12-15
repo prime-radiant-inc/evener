@@ -59,6 +59,24 @@ extension ThreadModel {
         let provider = modelProfile ?? (modelProvider == id ? "" : modelProvider)
         return provider.isEmpty || id.isEmpty ? id : provider + "/" + id
     }
+
+    /// The model label for this session: the loaded catalog's display name,
+    /// else the live thread's model identity, else the Board row's name while
+    /// the thread has no identity.
+    public func displayModelName(catalog: ModelListResponse?, boardName: String?) -> String? {
+        if let entry = catalog?.data.first(where: { $0.qualifiedID == catalogModelID }) {
+            let display = entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !display.isEmpty { return display }
+            let model = entry.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !model.isEmpty { return model }
+        }
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !model.isEmpty { return model }
+        let provider = modelProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !provider.isEmpty { return provider }
+        let board = boardName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return board.isEmpty ? nil : board
+    }
 }
 
 extension ModelListResponse {

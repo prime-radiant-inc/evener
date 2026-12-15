@@ -238,7 +238,7 @@ func DefMemoryEdit() llm.ToolDefinition {
 // DefShell is the fully capable seed form, equivalent to
 // DefShellWithDetach(true). Sessions narrow it for their live environment.
 func DefShell() llm.ToolDefinition {
-	return DefShellWithDetach(true)
+	return DefShellWithDetach(true, true)
 }
 
 // ShellModeProperty returns the shell schema's mode property for an
@@ -263,15 +263,40 @@ func ShellModeProperty(detachAvailable bool) map[string]any {
 }
 
 // DefShellWithDetach returns the shell definition for an environment whose
-// execenv.DetachSupportReporter reports detachAvailable.
-func DefShellWithDetach(detachAvailable bool) llm.ToolDefinition {
+// execenv.DetachSupportReporter reports detachAvailable, worded for whether
+// the session serves read_transcript.
+func DefShellWithDetach(detachAvailable, canReadTranscript bool) llm.ToolDefinition {
+	// The retained-output recipe names a tool, and the steering-tool-gate
+	// ruling forbids prescribing one the session cannot call: a session
+	// without read_transcript gets the retention fact without the recipe.
+	retention := "retaining the output on disk"
+	if canReadTranscript {
+		retention = "retaining the output on disk for `read_transcript(transcript_ref=\"job:<job_id>\", output_match=...)`"
+	}
+	return defShell(detachAvailable, retention)
+}
+
+// DefShellNestedReader is the shell description the run_code catalog serves:
+// the registry seed's recipe names the direct read_transcript call a cell
+// cannot make, so the catalog words the bridge route instead.
+// readerInCatalog=false keeps the bare retention fact for a session with no
+// reader at all.
+func DefShellNestedReader(detachAvailable, readerInCatalog bool) llm.ToolDefinition {
+	retention := "retaining the output on disk"
+	if readerInCatalog {
+		retention = "retaining the output on disk for `tools.read_transcript({transcript_ref, output_match})`"
+	}
+	return defShell(detachAvailable, retention)
+}
+
+func defShell(detachAvailable bool, retention string) llm.ToolDefinition {
 	modeHint := "`background`"
 	if detachAvailable {
 		modeHint = "`background`/`detached`"
 	}
 	return llm.ToolDefinition{
 		Name:        "shell",
-		Description: "Run Bash (pipefail). Large/background runs return a digest + `job_id` and notify on exit; use " + modeHint + ", not `&`.",
+		Description: "Run Bash (pipefail). Large/background runs return a bounded digest + `job_id` (" + retention + ") and notify on exit; run commands bare—piping through `head`/`tail` destroys the retained transcript without saving context. Use " + modeHint + ", not `&`.",
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -611,9 +636,9 @@ func DefJobStatusNamed(resultTool string) llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"target": map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
+				"job_id": map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
 			},
-			"required": []string{"target"},
+			"required": []string{"job_id"},
 		},
 	}
 }
@@ -673,11 +698,11 @@ func DefJobStop() llm.ToolDefinition {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"target":           map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
+				"job_id":           map[string]any{"type": "string", "description": "Shell `job_id` or delegate `dlg_...` ID."},
 				"max_wait_ms":      map[string]any{"type": "integer", "description": "0 (default) returns now; >0 waits ms for settlement."},
 				"include_children": map[string]any{"type": "boolean", "default": false, "description": "Also stop nested child shell jobs."},
 			},
-			"required": []string{"target"},
+			"required": []string{"job_id"},
 		},
 	}
 }

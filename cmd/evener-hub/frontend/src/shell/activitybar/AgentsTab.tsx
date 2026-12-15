@@ -41,10 +41,12 @@ interface DelegateTreeNode {
   settledCount: number;
 }
 
-function buildDelegateTree(rows: readonly SessionDelegate[], rootRefs: readonly string[]): DelegateTreeNode[] {
+function buildDelegateTree(rows: readonly SessionDelegate[], rootRefs: readonly string[]) {
   const { parentOf, cyclic } = resolveDelegateParents(rows, rootRefs);
   const nodeByRow = new Map<SessionDelegate, DelegateTreeNode>();
+  let activeCount = 0;
   for (const row of rows) {
+    if (!row.terminal) activeCount++;
     nodeByRow.set(row, {
       id: activityNodeID({ ...row, kind: "delegate" }),
       sub: row,
@@ -72,7 +74,13 @@ function buildDelegateTree(rows: readonly SessionDelegate[], rootRefs: readonly 
     }
   };
   for (const root of roots) finalize(root, []);
-  return roots;
+  const activeRoots = roots.filter((node) => node.hasActive);
+  return {
+    activeRoots,
+    settledRoots: roots.filter((node) => node.hasSettled),
+    activeCount,
+    anchored: activeRoots.every((node) => rootRefs.includes(node.sub.ownerRef)),
+  };
 }
 
 function branchFoldID(foldPrefix: string, node: DelegateTreeNode): string {
@@ -229,21 +237,34 @@ function drillInto(scopeRef: string): (sub: SessionDelegate, chain?: readonly Se
 export function AgentsTab({ scope, now, onDrill }: ActivityTabBodyProps) {
   const handleDrill = onDrill ?? drillInto(scope.leaf.ref);
   const foldID = `${scope.leaf.ref}\0inactive-delegates`;
+  const historyOpen = useDisclosureSnapshot((state) => isDisclosureOpenIn(state, foldID, false));
   const activeBranchPrefix = `${scope.leaf.ref}\0active`;
   // Rows already rendered in the inactive tree, for this mounted tab.
   const revealedInactive = useRef(new Set<string>()).current;
   const { snapshot, loadMore } = useSessionActivity(scope.leaf.ref, "subtree", "delegates");
-  const collection = snapshot?.delegates;
-  const summary = snapshot?.summary?.delegates;
+  const delegates = snapshot?.delegates;
+  const activity = snapshot?.summary;
+  const summary = activity?.delegates;
   const inactiveTotal = summary?.known ? summary.total - summary.active : null;
-  const rows = collection?.rows ?? EMPTY_ROWS;
+  const rows = delegates?.rows ?? EMPTY_ROWS;
   const contextRef = snapshot?.context?.ref;
-  const roots = useMemo(
+  const { activeRoots, settledRoots, activeCount, anchored } = useMemo(
     () => buildDelegateTree(rows, contextRef ? [contextRef, scope.leaf.ref] : [scope.leaf.ref]),
     [rows, contextRef, scope.leaf.ref],
   );
-  const activeRoots = roots.filter((node) => node.hasActive);
-  const settledRoots = roots.filter((node) => node.hasSettled);
+  // An older run can resume without changing the count. Its settled parents
+  // can fall beyond the active prefix. Keep paging until both are covered.
+  const historyOnly =
+    delegates?.hasMore &&
+    inactiveTotal !== null &&
+    inactiveTotal > 0 &&
+    activity?.activeDelegatePrefix !== undefined &&
+    activity.context.sessionId === delegates.context?.sessionId &&
+    activity.context.epoch === delegates.context.epoch &&
+    rows.length >= activity.activeDelegatePrefix &&
+    activeCount === summary?.active &&
+    anchored;
+  const collection = historyOnly && !historyOpen ? { ...delegates, hasMore: false } : delegates;
   // Inactive branches whose subtree holds a row the reader has already seen.
   // Rolled up the tree, so one page that delivers several ancestors at once
   // still leaves the revealed row in view.
@@ -275,7 +296,7 @@ export function AgentsTab({ scope, now, onDrill }: ActivityTabBodyProps) {
           onDrill={handleDrill}
         />
       ))}
-      {settledRoots.length > 0 ? (
+      {settledRoots.length > 0 || historyOnly ? (
         <Disclosure
           id={foldID}
           summary={

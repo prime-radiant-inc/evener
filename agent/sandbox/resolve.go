@@ -540,6 +540,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	}
 
 	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked = withEvenerHubStateMask(masked, host)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 
@@ -1184,6 +1185,31 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// withEvenerHubStateMask adds the hub-owned credential and runtime paths
+// under the hub state root the hub passed to this spawned session. The root
+// is independent of the XDG state root the session's own resolution would
+// name, so the hub names it explicitly. Managed worktrees live under the
+// root's projects/ directory and stay subject to the session's normal
+// grants; only these credential paths are masked.
+func withEvenerHubStateMask(masked []string, host HostFacts) []string {
+	raw := host.EvenerHubStateRoot
+	if strings.TrimSpace(raw) == "" {
+		return masked
+	}
+	root := filepath.Clean(raw)
+	if !filepath.IsAbs(root) {
+		return masked
+	}
+	out := slices.Clone(masked)
+	for _, name := range []string{"auth-token", "auth", "run"} {
+		p := filepath.Join(root, name)
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
 	}
 	return out
 }

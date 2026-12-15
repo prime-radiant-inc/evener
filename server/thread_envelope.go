@@ -319,8 +319,11 @@ var facetsByEvent = map[events.EventKind]envelopeFacet{
 	events.EventVisionModelChanged:     facetVision,
 
 	// Goal state. GOAL_UPDATED is the direct structured carrier for every mutation.
-	// The older lifecycle events remain refresh triggers for compatibility with
-	// producers that predate the structured update.
+	// It also refreshes diagnostics because update_goal enters the tool surface
+	// exactly when a goal is configured. The older lifecycle events remain
+	// refresh triggers for compatibility with producers that predate the
+	// structured update.
+	events.EventGoalUpdated:      facetDiagnostics,
 	events.EventGoalContinuation: facetGoal | facetQueue | facetAsk | facetFrontier,
 	events.EventGoalEnded:        facetGoal,
 

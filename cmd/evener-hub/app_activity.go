@@ -49,8 +49,8 @@ func hubActivityRead(ctx context.Context, cfg hubcore.WebConfig, sources *appsou
 	_, askedLocal := refsByHost["local"]
 	sessions := []appwire.SessionActivity{}
 	if cfg.Roster != nil && (len(wanted) == 0 || askedLocal) {
-		for _, entry := range cfg.Roster.List() {
-			if activity, ok := localSessionActivity(entry, now); ok && keep(activity.Ref) {
+		for _, entry := range cfg.Roster.Listing() {
+			if activity, ok := localSessionActivity(entry, now, keep); ok {
 				sessions = append(sessions, activity)
 			}
 		}
@@ -74,19 +74,21 @@ func hubActivityRead(ctx context.Context, cfg hubcore.WebConfig, sources *appsou
 }
 
 // localSessionActivity is one live root's activity as the hub reads it now.
-// Only a live, uncrashed root whose daemon reported a sample has one. The
-// activity takes entry's minutes as they are: Roster.List hands each caller
-// its own CloneLiveEntry copy.
-func localSessionActivity(entry hubcore.LiveEntry, now time.Time) (appwire.SessionActivity, bool) {
+// Only a live, uncrashed root whose daemon reported a sample has one.
+func localSessionActivity(entry hubcore.LiveEntry, now time.Time, keep func(string) bool) (appwire.SessionActivity, bool) {
 	if entry.Crashed || entry.SessionID == "" || entry.Activity == nil {
+		return appwire.SessionActivity{}, false
+	}
+	ref := hubcore.LiveRowRef(entry)
+	if !keep(ref) {
 		return appwire.SessionActivity{}, false
 	}
 	// RunningSubagents is the root's subagent tally, the count its Live row
 	// shows: a subagent is running while its run is open, whatever its own
 	// status says (a running subagent asking the user reports awaiting).
 	activity := appwire.SessionActivity{
-		Ref:              hubcore.LiveRowRef(entry),
-		Minutes:          entry.Activity.Minutes,
+		Ref:              ref,
+		Minutes:          slices.Clone(entry.Activity.Minutes),
 		RunningSubagents: entry.Subagents.Running,
 		LatestIntent:     appwire.Excerpt(entry.Activity.LatestIntent, appwire.MaxIntentRunes),
 		LastMovedAt:      entry.Activity.LastMovedAt,

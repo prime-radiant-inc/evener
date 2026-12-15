@@ -103,7 +103,11 @@ export function useSessionActivity(
   ref: string | null,
   scope: SessionActivityScope = "session",
   collection?: SessionActivityCollection | readonly SessionActivityCollection[],
-): { snapshot: SessionActivitySnapshot | null; loadMore(resource: SessionActivityCollection): Promise<void> } {
+): {
+  snapshot: SessionActivitySnapshot | null;
+  loadMore(resource: SessionActivityCollection): Promise<void>;
+  sampleJobs(ids: ReadonlySet<string>): void;
+} {
   const client = useConnectionStore((state) => state.client);
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -140,7 +144,13 @@ export function useSessionActivity(
     },
     [client, ref, scope],
   );
-  return { snapshot, loadMore };
+  const sampleJobs = useCallback(
+    (ids: ReadonlySet<string>) => {
+      if (client && ref) void ownedStore(client, ref, scope)?.sampleJobs(ids);
+    },
+    [client, ref, scope],
+  );
+  return { snapshot, loadMore, sampleJobs };
 }
 
 /** A session's subagents at every depth: how many runs are open and how many

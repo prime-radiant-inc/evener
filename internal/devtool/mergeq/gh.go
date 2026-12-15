@@ -1128,7 +1128,7 @@ func parseDropEvent(out []byte) (*DropEvent, error) {
 // newest first, which is the order `gh run list` returns them in.
 func (c GHClient) MergeGroupRuns(ctx context.Context, repo string) ([]GroupRun, error) {
 	out, err := c.run(ctx, "run", "list", "--repo", repo, "--event", "merge_group", "--limit", "100",
-		"--json", "databaseId,url,conclusion,headBranch")
+		"--json", "databaseId,url,conclusion,headBranch,headSha")
 	if answer, ok := answerAfterReadDeadline(ctx, err, out, parseRunListAnswer); ok {
 		return answer, nil
 	}
@@ -1151,7 +1151,7 @@ func parseRunListAnswer(out []byte) ([]GroupRun, error) {
 	return parseRuns(out)
 }
 
-// parseRuns decodes `gh run list --json databaseId,url,conclusion,headBranch`.
+// parseRuns decodes `gh run list --json databaseId,url,conclusion,headBranch,headSha`.
 func parseRuns(out []byte) ([]GroupRun, error) {
 	var runs []GroupRun
 	if err := json.Unmarshal(out, &runs); err != nil {

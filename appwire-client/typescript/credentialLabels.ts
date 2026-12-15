@@ -158,7 +158,9 @@ export function unconfiguredLabel(instance: InstanceEntry): string | null {
 // styleInfoText is an instance's endpoint in one line: protocol has no
 // omitempty on the wire, so there is always something to show.
 export function styleInfoText(instance: InstanceEntry): string {
-  return instance.baseUrl ? `${instance.protocol} · base ${instance.baseUrl}` : instance.protocol;
+  return instance.baseUrl && !instance.baseUrlIsDefault
+    ? `${instance.protocol} · base ${instance.baseUrl}`
+    : instance.protocol;
 }
 
 export interface InstanceProviderGroup {

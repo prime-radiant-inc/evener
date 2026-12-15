@@ -57,6 +57,7 @@ type Provider struct {
 	Models                map[string]Model  `json:"models,omitempty"`
 	DefaultModel          string            `json:"default_model,omitempty"`
 	CheapModel            string            `json:"cheap_model,omitempty"`
+	Disabled              *bool             `json:"disabled,omitempty"`
 	Hidden                bool              `json:"hidden,omitempty"`
 
 	// notes are converter warnings that ride through to Resolved.Warnings

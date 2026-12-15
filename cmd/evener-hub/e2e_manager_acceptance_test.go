@@ -48,7 +48,7 @@ func TestE2E_ManagerAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	const opening = "ACCEPT-MANAGER-OPENING"
-	managerRef := startManagerThread(ctx, t, human, local, opening)
+	managerRef := startManagerThreadWithSandbox(ctx, t, human, local, opening, "restricted")
 	next := func(marker string) *fakellm.Call {
 		t.Helper()
 		c, e := provider.Next(ctx.Done())

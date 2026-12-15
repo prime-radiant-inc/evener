@@ -1681,6 +1681,129 @@ test("a carried consumed row keeps its file count and placeholder", () => {
   expect(rows[0]).toMatchObject({ fileCount: 2, displayText: "[2 files]" });
 });
 
+test("a refused promote keeps the carried in-progress row while the handoff is unresolved", () => {
+  const model = threadModel({ queue: { depth: 0, revision: 6, ids: [] }, pendingMutations: [], turns: [] });
+  const consumedQueueEntries = [
+    {
+      entryId: "q1",
+      clientMutationId: "m_source",
+      text: "queued text",
+      textComplete: true,
+      imageCount: 0,
+      skillNames: [],
+      commandNames: [],
+    },
+  ];
+  const refused = recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
+    payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
+    optimisticDisplay: {
+      method: "turn/promoteQueuedAsSteer",
+      input: textInput("queued text"),
+      sourceMutationId: "m_source",
+    },
+    recoveryReason: "promote: queue index 0 out of range (depth 0)",
+  });
+  const base = {
+    model,
+    mutationStateAuthoritative: true,
+    mutationSnapshotCurrent: true,
+    consumedQueueEntries,
+  };
+
+  const carried = project(base);
+  expect(carried).toHaveLength(1);
+  expect(carried[0]).toMatchObject({
+    id: "queue:q1",
+    displayId: "m_source",
+    method: "queue",
+    state: "delivering",
+  });
+
+  const withRefused = project({ ...base, recovery: [refused] });
+  expect(withRefused).toHaveLength(1);
+  expect(withRefused[0]).toMatchObject({
+    displayId: "m_source",
+    method: "queue",
+    state: "delivering",
+  });
+  expect(withRefused[0]?.recovery).toBeUndefined();
+
+  const recordedModel = threadModel({
+    queue: { depth: 0, revision: 7, ids: [] },
+    pendingMutations: [],
+    turns: [
+      {
+        id: "t1",
+        status: "completed",
+        items: [
+          {
+            id: "i1",
+            turnId: "t1",
+            type: "userMessage",
+            text: "queued text",
+            clientMutationId: "m_source",
+            conversationInputIds: ["client:m_source"],
+          },
+        ],
+      },
+    ],
+  });
+  expect(
+    project({
+      model: recordedModel,
+      mutationStateAuthoritative: true,
+      mutationSnapshotCurrent: true,
+      consumedQueueEntries,
+      recovery: [refused],
+    }),
+  ).toEqual([]);
+});
+
+test("a refused promote for a removed entry still renders its refusal", () => {
+  const model = threadModel({
+    queue: { depth: 0, revision: 6, ids: [] },
+    pendingMutations: [],
+    turns: [],
+    conversationProvenance: {
+      version: 1,
+      authoritative: true,
+      revision: 2,
+      instanceId: "inc-1",
+      admittedInputs: [],
+      retiredInputs: ["client:m_source"],
+      frontiers: [],
+    },
+  });
+  const refused = recovery("promote", "rejected", "turn/promoteQueuedAsSteer", "queued text", {
+    payload: { ref: "ref_a", clientMutationId: "promote", index: 0, expectedEntryId: "q1" },
+    optimisticDisplay: {
+      method: "turn/promoteQueuedAsSteer",
+      input: textInput("queued text"),
+      sourceMutationId: "m_source",
+    },
+    recoveryReason: "promote: queue index 0 out of range (depth 0)",
+  });
+  const rows = project({
+    model,
+    mutationStateAuthoritative: true,
+    mutationSnapshotCurrent: true,
+    consumedQueueEntries: [
+      {
+        entryId: "q1",
+        clientMutationId: "m_source",
+        text: "queued text",
+        textComplete: true,
+        imageCount: 0,
+        skillNames: [],
+        commandNames: [],
+      },
+    ],
+    recovery: [refused],
+  });
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ id: "promote", method: "promote", state: "refused" });
+});
+
 test("known submission times order first, unknown times after them", () => {
   const model = threadModel({ pendingMutations: [pending("m3", "turn/steer", "foreign")] });
   const rows = project({

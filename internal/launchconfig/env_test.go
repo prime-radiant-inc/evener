@@ -18,25 +18,53 @@ func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
 	parent := []string{"PATH=/usr/bin"}
 	r := Resolved{Effective: Layer{Model: "anthropic/claude-1", Env: map[string]string{"FOO": "bar"}}}
 	got := ToEnv(EnvInputs{
-		Resolved:  r,
-		ParentEnv: parent,
-		RunDir:    "/run",
-		StateDir:  "/state",
-		HubToken:  "tok",
+		Resolved:     r,
+		ParentEnv:    parent,
+		RunDir:       "/run",
+		StateDir:     "/state",
+		HubStateRoot: "/hub-state",
+		HubToken:     "tok",
 	})
 	want := map[string]string{
-		"PATH":               "/usr/bin",
-		"FOO":                "bar",
-		"EVENER_HUB_SPAWNED": "1",
-		"EVENER_RUN_DIR":     "/run",
-		"EVENER_STATE_DIR":   "/state",
-		"EVENER_HUB_TOKEN":   "tok",
+		"PATH":                  "/usr/bin",
+		"FOO":                   "bar",
+		"EVENER_HUB_SPAWNED":    "1",
+		"EVENER_RUN_DIR":        "/run",
+		"EVENER_STATE_DIR":      "/state",
+		"EVENER_HUB_STATE_ROOT": "/hub-state",
+		"EVENER_HUB_TOKEN":      "tok",
 	}
 	gotMap := envSliceToMap(got)
 	for k, v := range want {
 		if gotMap[k] != v {
 			t.Errorf("env[%s] = %q, want %q", k, gotMap[k], v)
 		}
+	}
+}
+
+func checkToEnv_HubStateRootWinsOverLaunchAndParent(t *testing.T) {
+	got := ToEnv(EnvInputs{
+		Resolved: Resolved{Effective: Layer{Env: map[string]string{
+			"EVENER_HUB_STATE_ROOT": "/launch",
+			"UNRELATED":             "kept",
+		}}},
+		ParentEnv: []string{
+			"EVENER_HUB_STATE_ROOT=/parent-a",
+			"EVENER_HUB_STATE_ROOT=/parent-b",
+		},
+		HubStateRoot: "/hub",
+	})
+	var hubRoots []string
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "EVENER_HUB_STATE_ROOT=") {
+			hubRoots = append(hubRoots, kv)
+		}
+	}
+	if len(hubRoots) != 1 || hubRoots[0] != "EVENER_HUB_STATE_ROOT=/hub" {
+		t.Errorf("hub state root entries = %q, want only the hub-selected value", hubRoots)
+	}
+	if !slices.Contains(got, "UNRELATED=kept") {
+		t.Errorf("unrelated launch env override was not preserved: %q", got)
 	}
 }
 
@@ -70,7 +98,8 @@ func checkToEnv_AddsOnlyItsOwnControls(t *testing.T) {
 	allowed := map[string]bool{
 		"PATH": true, "FOO": true,
 		"EVENER_HUB_SPAWNED": true, "EVENER_RUN_DIR": true, "EVENER_STATE_DIR": true,
-		"EVENER_HUB_TOKEN": true, "EVENER_PROVIDERS_CONFIG": true, "EVENER_CREDENTIALS_CONFIG": true,
+		"EVENER_HUB_STATE_ROOT": true,
+		"EVENER_HUB_TOKEN":      true, "EVENER_PROVIDERS_CONFIG": true, "EVENER_CREDENTIALS_CONFIG": true,
 		"EVENER_LAUNCH_CONFIG_ROOT": true,
 	}
 	for k := range got {

@@ -553,7 +553,12 @@ func TestTranscriptAuthorshipNamedParentPublication(t *testing.T) {
 	inputs := []string{"leaf-create", "leaf-active-steer", "leaf-completed-send"}
 	outputs := []string{"leaf answer", "leaf thought", "leaf progress", "leaf final 1", "leaf final 2"}
 	entries := transcriptTurns(t, path(leaf.ChildSessionID))
-	ps.published.await(t, ps.srv.appHistoryForID(leaf.ChildSessionID), int64(len(entries)))
+	leafHistory := ps.srv.appHistoryForID(leaf.ChildSessionID)
+	leafRecorded, err := leafHistory.RecordedLength()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps.published.await(t, leafHistory, leafRecorded)
 	// Replay actual history publications onto the subscribed initial snapshot.
 	replayed := newHistoryClient(initial)
 	updates := 0

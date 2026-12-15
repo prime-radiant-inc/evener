@@ -682,6 +682,59 @@ describe("background thread claims", () => {
     await Promise.all(leases.map((lease) => lease.release()));
   });
 
+  test("opening a legacy confirmed session whose bodies were omitted does not duplicate its queued reconnect read", async () => {
+    const fake = connectFakeClient();
+    const legacy = "ref_legacy";
+    const omittedTurns = [
+      {
+        id: "turn_0",
+        status: "completed",
+        itemsView: "full",
+        version: 1,
+        items: [
+          {
+            id: "item_omitted",
+            turnId: "turn_0",
+            type: "agentMessage",
+            text: "Preview",
+            bodyOmitted: true,
+            position: { entry: 1, item: 0 },
+            transcriptKey: "item_omitted",
+            version: 1,
+          },
+        ],
+      },
+    ];
+    fake.on("thread/read", ({ ref }) =>
+      ref === legacy ? readResponse(legacy, { turns: omittedTurns as never }) : readResponse(ref!),
+    );
+    const leases = ["ref_a", "ref_b", legacy].map(acquireBackgroundThread);
+    await Promise.all(leases.map((lease) => lease.ready));
+    expect(threadsStore.getState().threads.get(legacy)?.turns[0]?.items[0]?.bodyOmitted).toBe(true);
+    fake.emitStateChange("reconnecting");
+    const held = deferred<void>();
+    const reads: string[] = [];
+    fake.on("thread/read", async ({ ref }) => {
+      reads.push(ref!);
+      if (ref !== legacy) await held.promise;
+      return readResponse(ref!);
+    });
+    fake.emitReady();
+    await flushIndexedDBUntil(() => reads.length >= 2);
+    expect(reads).toEqual(["ref_a", "ref_b"]);
+
+    const opening = threadsStore.getState().ensureThread(legacy);
+    await flushIndexedDBUntil(() => reads.includes(legacy));
+    await opening;
+    expect(reads.filter((ref) => ref === legacy)).toHaveLength(1);
+    held.resolve();
+    await flushIndexedDBUntil(() => backgroundTranscriptSnapshotForTests().networkHydrations === 0);
+    await flushIndexedDBUntil(() => backgroundTranscriptSnapshotForTests().queuedHydrationRefs.length === 0);
+    expect(reads.filter((ref) => ref === legacy)).toHaveLength(1);
+    threadsStore.getState().releaseThread(legacy);
+    await Promise.all(leases.map((lease) => lease.release()));
+  });
+
   test("ready recovery paces offscreen canonical reads while visible and watched reads stay independent", async () => {
     const storage = new MutationOutboxIndexedDB({
       databaseName: `background-recovery-${crypto.randomUUID()}`,
@@ -750,5 +803,67 @@ describe("background thread claims", () => {
       expect.arrayContaining(["ref_a", "ref_b", "ref_c", "ref_visible"]),
     );
     expect(threadsStore.getState().watchedThreads.has("ref_a")).toBe(true);
+  });
+
+  test("opening a cold session during queued recovery adopts its queued read", async () => {
+    const storage = new MutationOutboxIndexedDB({
+      databaseName: `background-cold-open-${crypto.randomUUID()}`,
+    });
+    for (const ref of ["ref_a", "ref_b", "ref_c"]) await queueForRecovery(storage, ref);
+    setMutationStorageForTests(storage);
+    const fake = connectFakeClient("connecting");
+    const reads: Array<{
+      ref: string;
+      includeTurns: boolean;
+      settled: boolean;
+      resolve: () => void;
+    }> = [];
+    fake.on("thread/read", (params) => {
+      if (!params.ref) throw new Error("thread/read test request requires ref");
+      const requestGeneration = params.requestGeneration;
+      const read = {
+        ref: params.ref,
+        includeTurns: params.includeTurns !== false,
+        settled: false,
+        resolve: () => {},
+      };
+      const response = new Promise<ThreadReadResponse>((resolve) => {
+        read.resolve = () => {
+          read.settled = true;
+          resolve({ ...readResponse(read.ref), requestGeneration });
+        };
+      });
+      reads.push(read);
+      return response;
+    });
+    fake.on("turn/queue", (params) => ({ receipt: mutationReceipt(params.clientMutationId) }));
+    try {
+      fake.emitReady();
+      await flushIndexedDBUntil(() => reads.length >= 2);
+      expect(reads.map((read) => read.ref)).toEqual(["ref_a", "ref_b"]);
+      await flushIndexedDBUntil(() => backgroundTranscriptSnapshotForTests().queuedHydrationRefs.includes("ref_c"));
+      expect(threadsStore.getState().threads.get("ref_c")).toBeUndefined();
+
+      const opening = threadsStore.getState().ensureThread("ref_c");
+      await flushIndexedDBUntil(() => reads.some((read) => read.ref === "ref_c"));
+      const coldRead = reads.find((read) => read.ref === "ref_c");
+      expect(coldRead?.includeTurns).toBe(true);
+      coldRead?.resolve();
+      await opening;
+
+      reads.find((read) => read.ref === "ref_a" && !read.settled)?.resolve();
+      reads.find((read) => read.ref === "ref_b" && !read.settled)?.resolve();
+      await flushIndexedDBUntil(() => fake.calls.filter((call) => call.method === "turn/queue").length >= 3);
+      expect(reads.filter((read) => read.ref === "ref_c")).toHaveLength(1);
+      expect(
+        fake.calls
+          .filter((call) => call.method === "turn/queue")
+          .map((call) => (call.params as { ref: string }).ref)
+          .sort(),
+      ).toEqual(["ref_a", "ref_b", "ref_c"]);
+    } finally {
+      threadsStore.getState().releaseThread("ref_c");
+      storage.close();
+    }
   });
 });

@@ -183,6 +183,14 @@ test("renders GFM markdown in user messages and escapes raw HTML", () => {
   expect(bubble.textContent).toContain('<div class="raw-box">literal</div>');
 });
 
+test("keeps single newlines in user messages as line breaks", () => {
+  render(<UserMessageItem item={item({ text: "first line\nsecond line" })} turn={turn} live={false} />);
+  const bubble = screen.getByTestId("user-bubble");
+  expect(bubble.querySelector("p br")).not.toBeNull();
+  expect(bubble.textContent).toContain("first line");
+  expect(bubble.textContent).toContain("second line");
+});
+
 test("resolves project file and file:// links in user messages beside the session pane", async () => {
   resetWorkspaceStoreForTests();
   const user = userEvent.setup();

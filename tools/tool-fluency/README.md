@@ -84,16 +84,17 @@ bigger or smaller than you expected. The runner writes per-repetition
 `result.json`, `stdout.txt`, `stderr.ndjson`, plus run-level `results.jsonl` and
 `summary.json`.
 
-Probes run with `--sandbox workspace-write` by default, so a probe can write
-only inside its work dir (plus the session's temp and contained caches). A
-probe with a `person:` block runs `restricted` instead, which also confines
-its reads to that work dir: the task manifest holds the person's brief, and
-`workspace-write` reads anywhere outside the denylist, so a probe could read
-the manifest (and its own answer key) straight out of the operator's checkout.
-Pass `--sandbox off` only when a probe genuinely needs the whole host;
-`read-only` and `restricted` are also accepted, and a mode you name wins over
-both defaults. An empty value (`--sandbox "$MODE"` with `MODE` unset) keeps
-the safe default rather than reading as off.
+Probes run with `--sandbox restricted` by default, so a probe's file tools can
+read and write inside its work dir (plus the session's temp and contained
+caches) and spawned commands can read the work dir plus the system/toolchain
+roots restricted grants (such as `/usr`, `/bin`, `/etc`, `/opt`, and
+`/nix/store`). Keep `--out` outside those other readable roots so sibling
+repetitions' run artifacts (`asks.jsonl`, `result.json`, `state/`) and the task
+manifest stay hidden. Explicit `--sandbox workspace-write` or `read-only` reads
+anywhere outside the denylist, and `--sandbox off` is unconfined; use either
+only when debugging a probe that genuinely needs the wider host. A mode you
+name wins over the default, and an empty value (`--sandbox "$MODE"` with `MODE`
+unset) keeps the safe default rather than reading as off.
 
 To test prompt or tool-description improvements without editing the product
 prompt first, pass one or more append files:

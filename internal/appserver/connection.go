@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"primeradiant.com/evener/appwire"
 )
@@ -67,9 +68,12 @@ type Connection struct {
 	// requestTotalSaturationAdvised does the same for the connection's total
 	// of admitted requests. Only the worker goroutine touches it.
 	requestTotalSaturationAdvised bool
-	// slowReadMu guards the active slots and their diagnostic fields.
+	// slowReadMu guards the active slots and the serial worker's diagnostics.
 	slowReadMu       sync.Mutex
 	slowReadInflight map[*slowRead]struct{}
+	workerMethod     string
+	workerPhase      string
+	workerStarted    time.Time
 	// workerExited closes when the serial worker returns; tests assert
 	// worker teardown against it instead of sleeping.
 	workerExited chan struct{}

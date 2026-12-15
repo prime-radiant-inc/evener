@@ -31,7 +31,7 @@ func listDirParams() map[string]any {
 }
 
 func TestRepairArgs_Alias_PathToFilePath(t *testing.T) {
-	out, changes := RepairArgs(readFileParams(), map[string]any{"path": "/x"})
+	out, changes := RepairArgs("", readFileParams(), map[string]any{"path": "/x"})
 	if !reflect.DeepEqual(out, map[string]any{"file_path": "/x"}) {
 		t.Fatalf("got %v", out)
 	}
@@ -42,7 +42,7 @@ func TestRepairArgs_Alias_PathToFilePath(t *testing.T) {
 
 func TestRepairArgs_Alias_NoOpWhenTargetNative(t *testing.T) {
 	// list_dir declares path natively → path must NOT be aliased to file_path.
-	out, changes := RepairArgs(listDirParams(), map[string]any{"path": "/x"})
+	out, changes := RepairArgs("", listDirParams(), map[string]any{"path": "/x"})
 	if !reflect.DeepEqual(out, map[string]any{"path": "/x"}) {
 		t.Fatalf("got %v", out)
 	}
@@ -52,7 +52,7 @@ func TestRepairArgs_Alias_NoOpWhenTargetNative(t *testing.T) {
 }
 
 func TestRepairArgs_Alias_NoOpWhenCanonicalPresent(t *testing.T) {
-	out, changes := RepairArgs(readFileParams(), map[string]any{"path": "/a", "file_path": "/b"})
+	out, changes := RepairArgs("", readFileParams(), map[string]any{"path": "/a", "file_path": "/b"})
 	// file_path already present → do not overwrite; path is left (Task 3 will drop it).
 	if out["file_path"] != "/b" {
 		t.Fatalf("file_path overwritten: %v", out)
@@ -82,7 +82,7 @@ func TestRepairArgs_NestedTaskItemAliases(t *testing.T) {
 			},
 		},
 	}
-	out, changes := RepairArgs(taskListParams, map[string]any{
+	out, changes := RepairArgs("", taskListParams, map[string]any{
 		"add": []any{
 			map[string]any{"title": "step 1", "prompt": "p1"},
 		},
@@ -122,7 +122,7 @@ func TestRepairArgs_NestedTaskItemAliases(t *testing.T) {
 			},
 		},
 	}
-	outDel, changesDel := RepairArgs(delegateParams, map[string]any{
+	outDel, changesDel := RepairArgs("", delegateParams, map[string]any{
 		"task_list": []any{
 			map[string]any{"description": "step 1", "prompt": "p1"},
 		},
@@ -168,7 +168,7 @@ func TestRepairArgs_DoesNotMutateNestedTaskArgs(t *testing.T) {
 	in := map[string]any{
 		"add": []any{item},
 	}
-	out, _ := RepairArgs(taskListParams, in)
+	out, _ := RepairArgs("", taskListParams, in)
 	if _, hasDesc := item["description"]; hasDesc {
 		t.Fatal("RepairArgs mutated input item map by adding description")
 	}
@@ -203,7 +203,7 @@ func TestRepairArgs_DoesNotCorruptMCPToolDeclaringBothTitleAndDescription(t *tes
 			map[string]any{"title": "my title", "prompt": "p1"},
 		},
 	}
-	out, changes := RepairArgs(mcpParams, args)
+	out, changes := RepairArgs("", mcpParams, args)
 	if len(changes) != 0 {
 		t.Fatalf("expected no changes for MCP tool declaring both title and description, got %+v", changes)
 	}
@@ -238,7 +238,7 @@ func TestRepairArgs_DuplicateAliasKeyRecordsChange(t *testing.T) {
 			map[string]any{"title": "my title", "description": "my desc", "prompt": "p1"},
 		},
 	}
-	out, changes := RepairArgs(taskListParams, args)
+	out, changes := RepairArgs("", taskListParams, args)
 	if len(changes) == 0 {
 		t.Fatal("deleting duplicate alias key must record a change")
 	}
@@ -253,7 +253,7 @@ func TestRepairArgs_DuplicateAliasKeyRecordsChange(t *testing.T) {
 
 func TestRepairArgs_DoesNotMutateInput(t *testing.T) {
 	in := map[string]any{"path": "/x"}
-	RepairArgs(readFileParams(), in)
+	RepairArgs("", readFileParams(), in)
 	if _, ok := in["file_path"]; ok {
 		t.Fatal("input map was mutated")
 	}
@@ -273,7 +273,7 @@ func coerceParams() map[string]any {
 }
 
 func TestRepairArgs_Coerce_BoolFromString(t *testing.T) {
-	out, changes := RepairArgs(coerceParams(), map[string]any{"flag": "true"})
+	out, changes := RepairArgs("", coerceParams(), map[string]any{"flag": "true"})
 	if out["flag"] != true {
 		t.Fatalf("flag = %#v", out["flag"])
 	}
@@ -283,7 +283,7 @@ func TestRepairArgs_Coerce_BoolFromString(t *testing.T) {
 }
 
 func TestRepairArgs_Coerce_NumberIsFloat64(t *testing.T) {
-	out, _ := RepairArgs(coerceParams(), map[string]any{"count": "5"})
+	out, _ := RepairArgs("", coerceParams(), map[string]any{"count": "5"})
 	f, ok := out["count"].(float64) // MUST be float64, not int
 	if !ok || f != 5 {
 		t.Fatalf("count = %#v (want float64 5)", out["count"])
@@ -297,7 +297,7 @@ func TestRepairArgs_Coerce_NullableIntegerFromString(t *testing.T) {
 			"expand_turn": map[string]any{"type": []any{"integer", "null"}},
 		},
 	}
-	out, changes := RepairArgs(params, map[string]any{"expand_turn": "1"})
+	out, changes := RepairArgs("", params, map[string]any{"expand_turn": "1"})
 	if got, ok := out["expand_turn"].(float64); !ok || got != 1 {
 		t.Fatalf("expand_turn = %#v, want float64(1)", out["expand_turn"])
 	}
@@ -329,14 +329,14 @@ func TestNullableUnionNonNullType(t *testing.T) {
 }
 
 func TestRepairArgs_Coerce_ScalarToArray(t *testing.T) {
-	out, _ := RepairArgs(coerceParams(), map[string]any{"tags": "x"})
+	out, _ := RepairArgs("", coerceParams(), map[string]any{"tags": "x"})
 	if !reflect.DeepEqual(out["tags"], []any{"x"}) {
 		t.Fatalf("tags = %#v", out["tags"])
 	}
 }
 
 func TestRepairArgs_Coerce_NonNumericStringUntouched(t *testing.T) {
-	out, changes := RepairArgs(coerceParams(), map[string]any{"count": "abc"})
+	out, changes := RepairArgs("", coerceParams(), map[string]any{"count": "abc"})
 	if out["count"] != "abc" {
 		t.Fatalf("count = %#v", out["count"])
 	}
@@ -350,7 +350,7 @@ func TestRepairArgs_Coerce_NonNumericStringUntouched(t *testing.T) {
 func TestRepairArgs_Coerce_NonFiniteNumberStringsUntouched(t *testing.T) {
 	for _, value := range []string{"NaN", "+Inf", "-Inf"} {
 		t.Run(value, func(t *testing.T) {
-			out, changes := RepairArgs(coerceParams(), map[string]any{"count": value})
+			out, changes := RepairArgs("", coerceParams(), map[string]any{"count": value})
 			if out["count"] != value {
 				t.Fatalf("count = %#v, want original %q", out["count"], value)
 			}
@@ -372,7 +372,7 @@ func openParams() map[string]any {
 }
 
 func TestRepairArgs_DropUnknown_OnlyWhenClosed(t *testing.T) {
-	out, changes := RepairArgs(readFileParams(), map[string]any{"file_path": "/x", "matchCase": true})
+	out, changes := RepairArgs("", readFileParams(), map[string]any{"file_path": "/x", "matchCase": true})
 	if _, ok := out["matchCase"]; ok {
 		t.Fatalf("matchCase not dropped: %v", out)
 	}
@@ -382,7 +382,7 @@ func TestRepairArgs_DropUnknown_OnlyWhenClosed(t *testing.T) {
 }
 
 func TestRepairArgs_DropUnknown_KeptWhenOpen(t *testing.T) {
-	out, changes := RepairArgs(openParams(), map[string]any{"file_path": "/x", "extra": 1})
+	out, changes := RepairArgs("", openParams(), map[string]any{"file_path": "/x", "extra": 1})
 	if _, ok := out["extra"]; !ok {
 		t.Fatal("extra dropped despite additionalProperties:true")
 	}
@@ -404,7 +404,7 @@ func TestRepairArgs_Order_AliasBeforeDrop(t *testing.T) {
 			"new_string": map[string]any{"type": "string"},
 		},
 	}
-	out, changes := RepairArgs(editParams, map[string]any{"file_path": "/x", "old_str": "a", "new_string": "b"})
+	out, changes := RepairArgs("", editParams, map[string]any{"file_path": "/x", "old_str": "a", "new_string": "b"})
 	if out["old_string"] != "a" {
 		t.Fatalf("old_str not aliased: %v", out)
 	}
@@ -432,7 +432,7 @@ func emptyEnumParams() map[string]any {
 
 func TestRepairArgs_EmptyOptionalEnumIsAbsent(t *testing.T) {
 	for _, value := range []any{"", nil} {
-		out, changes := RepairArgs(emptyEnumParams(), map[string]any{"kind": "a", "mode": value})
+		out, changes := RepairArgs("", emptyEnumParams(), map[string]any{"kind": "a", "mode": value})
 		if !reflect.DeepEqual(out, map[string]any{"kind": "a"}) {
 			t.Fatalf("mode=%#v: got %v", value, out)
 		}
@@ -444,7 +444,7 @@ func TestRepairArgs_EmptyOptionalEnumIsAbsent(t *testing.T) {
 
 func TestRepairArgs_EmptyEnumKeptWhenRequiredOrAllowedOrNotEnum(t *testing.T) {
 	args := map[string]any{"kind": "", "blankok": "", "nullok": nil, "freeform": ""}
-	out, changes := RepairArgs(emptyEnumParams(), args)
+	out, changes := RepairArgs("", emptyEnumParams(), args)
 	if !reflect.DeepEqual(out, args) {
 		t.Fatalf("got %v, want unchanged %v", out, args)
 	}
@@ -455,7 +455,7 @@ func TestRepairArgs_EmptyEnumKeptWhenRequiredOrAllowedOrNotEnum(t *testing.T) {
 
 func TestRepairArgs_EmptyOptionalEnumKeptPathIsLeft(t *testing.T) {
 	args := map[string]any{"kind": "a", "mode": ""}
-	out, changes := RepairArgs(emptyEnumParams(), args, "mode")
+	out, changes := RepairArgs("", emptyEnumParams(), args, "mode")
 	if !reflect.DeepEqual(out, args) || len(changes) != 0 {
 		t.Fatalf("kept path repaired: out=%v changes=%+v", out, changes)
 	}
@@ -485,7 +485,7 @@ func nestedEnumArgs() map[string]any {
 
 func TestRepairArgs_NestedEmptyOptionalEnumIsAbsent(t *testing.T) {
 	args := nestedEnumArgs()
-	out, changes := RepairArgs(nestedEnumParams(), args)
+	out, changes := RepairArgs("", nestedEnumParams(), args)
 	want := map[string]any{
 		"opts": map[string]any{"kind": "a"},
 		"items": []any{
@@ -520,7 +520,7 @@ func TestRepairArgs_ScalarWrappedArrayItemEmptyEnumIsAbsent(t *testing.T) {
 			"required":   []any{"x"},
 		},
 	}}}
-	out, _ := RepairArgs(params, map[string]any{"items": map[string]any{"x": "y", "mode": ""}})
+	out, _ := RepairArgs("", params, map[string]any{"items": map[string]any{"x": "y", "mode": ""}})
 	if want := map[string]any{"items": []any{map[string]any{"x": "y"}}}; !reflect.DeepEqual(out, want) {
 		t.Fatalf("got %v, want %v", out, want)
 	}
@@ -567,7 +567,7 @@ func TestRepairArgs_NullOptionalIsAbsent(t *testing.T) {
 		{name: "empty plain string stays", args: map[string]any{"id": "x", "name": ""}, want: map[string]any{"id": "x", "name": ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, changes := RepairArgs(nullOptionalParams(), tc.args, tc.keep...)
+			out, changes := RepairArgs("", nullOptionalParams(), tc.args, tc.keep...)
 			if !reflect.DeepEqual(out, tc.want) {
 				t.Fatalf("got %v, want %v", out, tc.want)
 			}
@@ -613,7 +613,7 @@ func TestRepairArgs_NullOnApplicatorPropertyFollowsItsBranches(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := map[string]any{"type": "object", "properties": map[string]any{"v": tc.schema}}
-			out, _ := RepairArgs(params, map[string]any{"v": nil})
+			out, _ := RepairArgs("", params, map[string]any{"v": nil})
 			if _, kept := out["v"]; kept != tc.wantKept {
 				t.Fatalf("null kept = %t, want %t; out=%v", kept, tc.wantKept, out)
 			}
@@ -713,7 +713,7 @@ func TestRepairArgs_SingleItemArrayPromotion_LegacyTopLevel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			before := cloneTestValue(tc.args)
-			out, changes := RepairArgs(multiEditParams(), tc.args)
+			out, changes := RepairArgs("", multiEditParams(), tc.args)
 			if !reflect.DeepEqual(tc.args, before) {
 				t.Fatalf("input mutated: before=%#v after=%#v", before, tc.args)
 			}
@@ -733,7 +733,7 @@ func TestRepairArgs_SingleItemArrayPromotion_IncompleteRequiredNotPromoted(t *te
 		"file_path":  "a.go",
 		"old_string": "only_old",
 	}
-	out, _ := RepairArgs(multiEditParams(), args)
+	out, _ := RepairArgs("", multiEditParams(), args)
 	if _, hasEdits := out["edits"]; hasEdits {
 		t.Fatalf("incomplete top-level fields should not promote to edits: %#v", out)
 	}
@@ -770,7 +770,7 @@ func TestRepairArgs_MixedFormPreservesConflictingRootKeys(t *testing.T) {
 			}
 			maps.Copy(args, tc.extraKeys)
 			before := cloneTestValue(args)
-			out, _ := RepairArgs(multiEditParams(), args)
+			out, _ := RepairArgs("", multiEditParams(), args)
 			if !reflect.DeepEqual(args, before) {
 				t.Fatalf("input mutated: before=%#v after=%#v", before, args)
 			}
@@ -828,7 +828,7 @@ func TestRepairArgs_CombinedQuirk_StringifiedAndBareObject(t *testing.T) {
 				"edits":     tc.edits,
 			}
 			before := cloneTestValue(args)
-			out, changes := RepairArgs(multiEditParams(), args)
+			out, changes := RepairArgs("", multiEditParams(), args)
 			if !reflect.DeepEqual(args, before) {
 				t.Fatalf("input mutated: before=%#v after=%#v", before, args)
 			}
@@ -863,7 +863,7 @@ func TestRepairArgs_CompetingAliases(t *testing.T) {
 			},
 		}
 		before := cloneTestValue(args)
-		out, _ := RepairArgs(multiEditParams(), args)
+		out, _ := RepairArgs("", multiEditParams(), args)
 		if !reflect.DeepEqual(args, before) {
 			t.Fatalf("input mutated: before=%#v after=%#v", before, args)
 		}
@@ -874,7 +874,7 @@ func TestRepairArgs_CompetingAliases(t *testing.T) {
 		if item["new_str"] != "x" || item["newText"] != "y" {
 			t.Fatalf("competing aliases must be preserved past dropUnknown: %#v", item)
 		}
-		outAgain, _ := RepairArgs(multiEditParams(), args)
+		outAgain, _ := RepairArgs("", multiEditParams(), args)
 		if !reflect.DeepEqual(outAgain, out) {
 			t.Fatalf("non-deterministic output: first=%#v second=%#v", out, outAgain)
 		}
@@ -888,7 +888,7 @@ func TestRepairArgs_CompetingAliases(t *testing.T) {
 			"new_str":    "x",
 			"newText":    "y",
 		}
-		out, _ := RepairArgs(multiEditParams(), args)
+		out, _ := RepairArgs("", multiEditParams(), args)
 		if _, hasEdits := out["edits"]; hasEdits {
 			t.Fatalf("conflicting top-level edit aliases should not fold into edits: %#v", out)
 		}
@@ -906,7 +906,7 @@ func TestRepairArgs_CompetingAliases(t *testing.T) {
 				},
 			},
 		}
-		out, _ := RepairArgs(multiEditParams(), args)
+		out, _ := RepairArgs("", multiEditParams(), args)
 		want := map[string]any{
 			"file_path": "a.go",
 			"edits": []any{
@@ -934,7 +934,7 @@ func TestRepairArgs_CompetingAliases(t *testing.T) {
 				},
 			},
 		}
-		out, _ := RepairArgs(multiEditParams(), args)
+		out, _ := RepairArgs("", multiEditParams(), args)
 		want := map[string]any{
 			"file_path": "a.go",
 			"edits": []any{
@@ -957,7 +957,7 @@ func TestRepairArgs_ObjectArrayEdgeCasesAndNonMutation(t *testing.T) {
 		t.Parallel()
 		for _, raw := range []string{"not json", "123", "true", "null"} {
 			args := map[string]any{"file_path": "a.go", "edits": raw}
-			out, changes := RepairArgs(multiEditParams(), args)
+			out, changes := RepairArgs("", multiEditParams(), args)
 			if out["edits"] != raw {
 				t.Fatalf("raw=%q was wrapped or changed: %#v", raw, out["edits"])
 			}
@@ -978,7 +978,7 @@ func TestRepairArgs_ObjectArrayEdgeCasesAndNonMutation(t *testing.T) {
 			},
 		}
 		before := cloneTestValue(args)
-		out, _ := RepairArgs(multiEditParams(), args)
+		out, _ := RepairArgs("", multiEditParams(), args)
 		if !reflect.DeepEqual(args, before) {
 			t.Fatalf("input mutated: before=%#v after=%#v", before, args)
 		}
@@ -1001,7 +1001,7 @@ func TestRepairArgs_ObjectArrayEdgeCasesAndNonMutation(t *testing.T) {
 			},
 		}
 		before := cloneTestValue(args)
-		out, _ := RepairArgs(multiEditParams(), args)
+		out, _ := RepairArgs("", multiEditParams(), args)
 		if !reflect.DeepEqual(args, before) {
 			t.Fatalf("input mutated: before=%#v after=%#v", before, args)
 		}
@@ -1060,7 +1060,7 @@ func TestRepairArgs_DropUnknown_ArrayItemsOnlyNotDirectNestedObject(t *testing.T
 	}
 
 	before := cloneTestValue(args)
-	out, _ := RepairArgs(params, args)
+	out, _ := RepairArgs("", params, args)
 	if !reflect.DeepEqual(args, before) {
 		t.Fatalf("input mutated: before=%#v after=%#v", before, args)
 	}
