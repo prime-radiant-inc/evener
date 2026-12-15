@@ -37,15 +37,12 @@ function useNextPage(
 ) {
   const page = snapshot?.[resource];
   const rows = page?.hasMore && !page.loading && !page.error && !page.permanent ? page.rows : undefined;
-  return useMemo(
-    () =>
-      rows
-        ? () => {
-            void loadMore(resource);
-          }
-        : undefined,
-    [rows, resource, loadMore],
-  );
+  return useMemo(() => {
+    if (!rows) return undefined;
+    return () => {
+      void loadMore(resource);
+    };
+  }, [rows, resource, loadMore]);
 }
 
 export function useEntityView(sessionRef: string, model: ThreadModel) {

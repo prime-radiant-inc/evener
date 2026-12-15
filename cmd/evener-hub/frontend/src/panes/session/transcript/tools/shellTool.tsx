@@ -175,7 +175,8 @@ function ShellStatusLine({ item, sessionRef, expanded }: ToolStatusLineProps) {
 
 function BackgroundStatusLine({ jobId, sessionRef }: { jobId: string; sessionRef?: string }) {
   const { job: meta, ownerRef, contextOwner } = useShellJob(jobId, sessionRef);
-  useJobStatusDemand(jobId, ownerRef !== contextOwner || meta?.terminal ? undefined : meta ? "live" : "missing");
+  const demand = meta ? "live" : "missing";
+  useJobStatusDemand(jobId, ownerRef !== contextOwner || meta?.terminal ? undefined : demand);
   if (meta === undefined) return null;
   const strip = jobStatusStrip(meta, Date.now());
   if (strip === undefined) return null;
