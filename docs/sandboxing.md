@@ -435,12 +435,13 @@ state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's
 sandboxed mode masks those three paths in both layers, resolved the way Evener
 resolves the root, and a credential path reached through a symlink is masked at
 its real location too. The rest of the state root stays accessible, because
-managed delegate worktrees live under `projects/`. `hub_state_root` moves the
-hub bearer token, and `run_dir` independently moves the rendezvous tokens;
-both can place credentials outside this mask. OAuth records do not follow
-`hub_state_root`: the registry keeps them under its own XDG-derived state root
-(`${XDG_STATE_HOME:-$HOME/.local/state}/evener`). Check the effective policy for
-those paths.
+managed delegate worktrees live under `projects/`. A standalone session masks
+only its own state root, so a `hub_state_root` elsewhere is outside this mask;
+a hub-spawned session also masks the hub-selected root's `auth-token`, `auth/`,
+and `run/`. `run_dir` is independent of both and can place rendezvous
+credentials outside either mask. OAuth records follow the registry's
+XDG-derived state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not
+`hub_state_root`. Check the effective policy for those paths.
 
 A session the hub spawns also masks the hub-owned credential and runtime
 paths under its configured `hub_state_root`: `auth-token`, `auth/`, and `run/`.

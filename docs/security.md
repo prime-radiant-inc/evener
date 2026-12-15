@@ -43,13 +43,15 @@ masks the credential-bearing paths under its state root
 records under `auth/`, and secrets in `run/`. They are unreadable by file tools
 and spawned processes, including through a symlink to the state root. The rest
 of the state root stays accessible, since managed delegate worktrees live under
-it. `hub_state_root` moves the hub bearer token, and `run_dir` independently
-moves the rendezvous tokens; both can place credentials outside this mask.
-OAuth records do not follow `hub_state_root`: the registry keeps them under its
-own XDG-derived state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`).
-Check the effective policy for those paths. Other files outside the masked
-paths remain readable in these modes. `--sandbox-net off` does not stop
-file-tool reads or keep read content out of model context.
+it. A standalone session masks only its own state root, so a `hub_state_root`
+elsewhere is outside this mask; a hub-spawned session also masks the
+hub-selected root's `auth-token`, `auth/`, and `run/`. `run_dir` is independent
+of both and can place rendezvous credentials outside either mask. OAuth
+records follow the registry's XDG-derived state root
+(`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not `hub_state_root`. Check
+the effective policy for those paths. Other files outside the masked paths
+remain readable in these modes. `--sandbox-net off` does not stop file-tool
+reads or keep read content out of model context.
 
 Sandboxing does not protect against other processes running as your user. It also cannot retract data already sent to a provider, erase earlier conversation, or make an allowed command harmless. An unsandboxed shell retains its normal filesystem access even if a particular tool is unavailable.
 

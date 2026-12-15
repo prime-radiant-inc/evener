@@ -1190,6 +1190,29 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 	return out
 }
 
+// withEvenerStateMask adds the credential and runtime paths under the state
+// root named by raw: the daemon's own root or the hub-selected root, each
+// masked independently. Managed worktrees live under the root's projects/
+// directory and stay subject to the session's normal grants; only these
+// credential paths are masked.
+func withEvenerStateMask(masked []string, raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return masked
+	}
+	root := filepath.Clean(raw)
+	if !filepath.IsAbs(root) {
+		return masked
+	}
+	out := slices.Clone(masked)
+	for _, name := range []string{"auth-token", "auth", "run"} {
+		p := filepath.Join(root, name)
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // withEvenerConfigMask returns the masked set with Evener's own config root in
 // it, plus the masks that stand for that root: ~/.config/evener while the
 // denylist holds it, and the host's configured root (HostFacts.EvenerConfigRoot)
@@ -1222,41 +1245,6 @@ func withEvenerConfigMask(masked []string, host HostFacts, policy SandboxPolicy)
 		return append(slices.Clone(masked), cr), nil
 	}
 	return append(slices.Clone(masked), cr), append(configMasks, cr)
-}
-
-// evenerStateCredentialPaths returns the credential-bearing paths under an
-// Evener state root: the hub auth token, the provider OAuth records, and the
-// run/ tokens. They are masked individually rather than as the whole root,
-// because the root also holds managed delegate worktrees the session must use.
-func evenerStateCredentialPaths(stateRoot string) []string {
-	return []string{
-		filepath.Join(stateRoot, "auth-token"),
-		filepath.Join(stateRoot, "auth"),
-		filepath.Join(stateRoot, "run"),
-	}
-}
-
-// withEvenerStateMask adds the credential-bearing paths under an Evener state
-// root: the hub auth token, provider OAuth records and run/ tokens. The
-// daemon's own root and the hub-selected root are named independently, so both
-// are masked. Managed worktrees live under the root's projects/ directory and
-// stay subject to the session's normal grants; only these credential paths are
-// masked. An empty or relative root contributes nothing.
-func withEvenerStateMask(masked []string, raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return masked
-	}
-	root := filepath.Clean(raw)
-	if !filepath.IsAbs(root) {
-		return masked
-	}
-	out := slices.Clone(masked)
-	for _, p := range evenerStateCredentialPaths(root) {
-		if !slices.Contains(out, p) {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // sameDir reports whether a and b name the same directory: by file identity,
