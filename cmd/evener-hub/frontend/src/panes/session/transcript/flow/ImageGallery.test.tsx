@@ -44,7 +44,7 @@ test("loads a same-origin protected image with the bearer header and an object U
   let resolveLightbox: ((response: Response) => void) | undefined;
   const fetchImpl = vi
     .fn()
-    .mockImplementationOnce(() => Promise.resolve(new Response(new Blob(["image"]), { status: 200 })))
+    .mockImplementationOnce(() => Promise.resolve(new Response("image", { status: 200 })))
     .mockImplementationOnce(
       () =>
         new Promise<Response>((resolve) => {
@@ -72,7 +72,7 @@ test("loads a same-origin protected image with the bearer header and an object U
     const user = userEvent.setup();
     await user.click(screen.getByTestId("image-gallery-thumb"));
     expect(screen.queryByTestId("image-gallery-lightbox-img")).toBeNull();
-    resolveLightbox?.(new Response(new Blob(["image"]), { status: 200 }));
+    resolveLightbox?.(new Response("image", { status: 200 }));
     await waitFor(() => {
       expect(screen.getByTestId("image-gallery-lightbox-img").getAttribute("src")).toBe("blob:image");
     });
@@ -90,9 +90,7 @@ test("drops a protected image whose authenticated load fails", async () => {
       .fn()
       .mockImplementation((url: string) =>
         Promise.resolve(
-          url.includes("aaa")
-            ? new Response(null, { status: 403 })
-            : new Response(new Blob(["image"]), { status: 200 }),
+          url.includes("aaa") ? new Response(null, { status: 403 }) : new Response("image", { status: 200 }),
         ),
       ),
   );

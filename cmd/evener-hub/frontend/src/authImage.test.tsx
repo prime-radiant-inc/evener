@@ -16,7 +16,7 @@ afterEach(() => {
 test("revokes the object URL when the image unmounts", async () => {
   window.localStorage.setItem("evener_hub_auth_token", "secret");
   const revoke = vi.fn();
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new Blob(["image"]), { status: 200 })));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("image", { status: 200 })));
   vi.stubGlobal(
     "URL",
     class extends URL {
@@ -35,7 +35,7 @@ test("never shows the previous image while a new protected source loads", async 
   let nextBlob = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockImplementation(() => Promise.resolve(new Response(new Blob(["image"]), { status: 200 }))),
+    vi.fn().mockImplementation(() => Promise.resolve(new Response("image", { status: 200 }))),
   );
   vi.stubGlobal(
     "URL",
