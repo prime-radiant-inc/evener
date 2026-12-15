@@ -198,6 +198,10 @@ struct ApprovalStoreTests {
         ApprovalStore(ref: testTarget.ref, source: source, transport: connection)
     }
 
+    @Test func humanDecisionsUnavailableIsExplicit() {
+        #expect(!store().humanDecisionsAvailable)
+    }
+
     @Test func sendsTheDisplayedCurrentApprovalOnceThenRereads() async throws {
         let reply = Gate()
         connection.on(.evenerSandboxEscalationResolve) { _ in

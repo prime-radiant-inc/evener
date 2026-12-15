@@ -16,6 +16,7 @@ struct TranscriptApproval: View {
                 waiting: pending.count - 1,
                 busy: approvals.inFlight != nil || approvals.refreshing,
                 unconfirmed: approvals.unconfirmed,
+                humanDecisionsAvailable: approvals.humanDecisionsAvailable,
                 decide: { approve in decide(request, approve: approve) }
             )
             .padding(.top, 12)
@@ -39,6 +40,7 @@ private struct ApprovalCard: View {
     let waiting: Int
     let busy: Bool
     let unconfirmed: Bool
+    let humanDecisionsAvailable: Bool
     let decide: (Bool) -> Void
 
     var body: some View {
@@ -57,6 +59,12 @@ private struct ApprovalCard: View {
                 .accessibilityIdentifier("transcript.approval.details")
             status
             ApprovalButtons(words: words, busy: busy, decide: decide)
+                .disabled(!humanDecisionsAvailable)
+            if !humanDecisionsAvailable {
+                Text("Approvals require the Hub's web app on this phone.", comment: "On an approval: this paired app cannot present the human-presence signal the hub requires.")
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
         }
         .padding(16)
         .dockCardSurface()

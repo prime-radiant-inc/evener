@@ -72,6 +72,8 @@ public final class ApprovalStore {
     /// applied. A new press tries again; the hub refuses a second decision
     /// for an escalation it already settled, so trying never decides twice.
     public private(set) var unconfirmed = false
+    /// Native transports are bearer-only, so the hub refuses human decisions.
+    public let humanDecisionsAvailable = false
 
     @ObservationIgnored private let ref: String
     @ObservationIgnored private let source: any MutationThreadSource

@@ -35,6 +35,10 @@ struct AcpPermissionStoreTests {
         AcpPermissionStore(ref: testTarget.ref, source: source, transport: connection)
     }
 
+    @Test func humanDecisionsUnavailableIsExplicit() {
+        #expect(!store().humanDecisionsAvailable)
+    }
+
     @Test func sendsTheChosenOptionOnceThenRereads() async throws {
         let reply = Gate()
         connection.on(.evenerAcpPermissionResolve) { _ in

@@ -47,8 +47,13 @@ struct AcpPermissionDockActions: View {
                     .buttonStyle(.ink)
                     .accessibilityIdentifier("dock.acp.permission.option.\(option.optionId)")
                 }
+                if !permissions.humanDecisionsAvailable {
+                    Text("Harness permissions require the Hub's web app on this phone.", comment: "On a harness permission: this paired app cannot present the human-presence signal the hub requires.")
+                        .textStyle(.caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                }
             }
-            .disabled(permissions.inFlight != nil || permissions.refreshing)
+            .disabled(permissions.inFlight != nil || permissions.refreshing || !permissions.humanDecisionsAvailable)
             .dockDecisionSurface()
             // A decision the hub never answered is settled by reading the
             // session again, here, so there is nothing for the person to
