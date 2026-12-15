@@ -675,6 +675,11 @@
   :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
     padding-right: var(--tap-min);
   }
+
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatStatus,
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+    padding-right: 0;
+  }
 }
 
 /* Without hover, a focused three-line row is the only way to bring its
