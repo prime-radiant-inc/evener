@@ -105,6 +105,12 @@ func configFindMeta(t *testing.T, root string, matches func(schema.SessionMeta) 
 	var pathFound string
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				// Derived transcript index generations are removed while the
+				// daemon is live. A vanished sidecar directory is not a
+				// metadata failure.
+				return nil
+			}
 			return err
 		}
 		if d.IsDir() || !strings.HasSuffix(path, ".meta.json") {
@@ -112,6 +118,9 @@ func configFindMeta(t *testing.T, root string, matches func(schema.SessionMeta) 
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		var meta schema.SessionMeta

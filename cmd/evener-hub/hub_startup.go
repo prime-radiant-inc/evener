@@ -428,6 +428,9 @@ func (r *hubRuntime) openStores() (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("session tools hub identity: %w", err)
 	}
+	if err := hubcore.CleanupLegacySessionSearch(r.pastIndexDB); err != nil {
+		r.logf("legacy session search cleanup deferred: %v", err)
+	}
 
 	hubToken, err := r.deps.newToken()
 	if err != nil {

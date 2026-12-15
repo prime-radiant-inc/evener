@@ -225,7 +225,7 @@ func TestServeACPDelegationJobsStopRunningChildFence(t *testing.T) {
 
 	requireDelegationChildClosed(t, f, child, recordDir)
 
-	report := readDelegationRun(t, session, 20, child.Run, "")
+	report := readDelegationRun(t, session, 20, child.Run, "", 0)
 	if report.Phase != string(appwire.DelegatePhaseClosed) {
 		t.Fatalf("stopped child phase = %q, want %q", report.Phase, appwire.DelegatePhaseClosed)
 	}
@@ -285,7 +285,7 @@ func TestServeACPDelegationJobsStopIdleChildCloses(t *testing.T) {
 		t.Fatalf("idle close committed %d subtree stop fences, want none", got)
 	}
 
-	report := readDelegationRun(t, session, 30, child.Run, "")
+	report := readDelegationRun(t, session, 30, child.Run, "", 0)
 	if report.Phase != string(appwire.DelegatePhaseClosed) || report.Resumable {
 		t.Fatalf("closed idle child report = %+v, want a non-resumable closed child", report)
 	}
@@ -548,7 +548,7 @@ func TestServeACPDelegationPrebindPermanentStopTearsDown(t *testing.T) {
 	requireDelegationPeerExitWithin(t, recordDir, 5*time.Second)
 	requireDelegationChildClosed(t, f, child, recordDir)
 	requireNoDelegationChildRecord(t, recordDir, "prompt-seen.json")
-	report := readDelegationRun(t, session, 30, child.Run, "")
+	report := readDelegationRun(t, session, 30, child.Run, "", 0)
 	if report.Outcome != "stopped" || report.Reason != "stopped_by_parent" {
 		t.Fatalf("pre-bind closed run = %+v, want stopped/stopped_by_parent", report)
 	}
@@ -1329,7 +1329,7 @@ func TestServeACPDelegationInterruptReplayTargetsItsOwnTurn(t *testing.T) {
 	if got := len(journalEventsOfKind(events, beta.ChildID, "delegate_run_finished")); got != 0 {
 		t.Fatalf("replaying an earlier interrupt settled the current turn's child (%d finishes), want 0", got)
 	}
-	report := readDelegationRun(t, session, 40, beta.Run, "")
+	report := readDelegationRun(t, session, 40, beta.Run, "", 0)
 	if report.Phase != string(appwire.DelegatePhaseRunning) || report.Outcome != "" {
 		t.Fatalf("current turn's child after the replay = phase %q outcome %q, want a running unsettled child", report.Phase, report.Outcome)
 	}

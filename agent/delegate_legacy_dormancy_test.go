@@ -82,8 +82,8 @@ func TestDelegateLegacyDormancy_NoActivationAliasResolvesForLiveControl(t *testi
 	root.delegateController.mu.Unlock()
 
 	for _, toolCall := range []llm.ToolCallData{
-		{ID: "legacy-status", Name: "job_status", Arguments: json.RawMessage(`{"target":"job_legacy_activation"}`)},
-		{ID: "legacy-stop", Name: "job_stop", Arguments: json.RawMessage(`{"target":"job_legacy_activation"}`)},
+		{ID: "legacy-status", Name: "job_status", Arguments: json.RawMessage(`{"job_id":"job_legacy_activation"}`)},
+		{ID: "legacy-stop", Name: "job_stop", Arguments: json.RawMessage(`{"job_id":"job_legacy_activation"}`)},
 	} {
 		result := root.reg.ExecuteCall(context.Background(), root.currentEnv(), toolCall)
 		if !result.IsError {

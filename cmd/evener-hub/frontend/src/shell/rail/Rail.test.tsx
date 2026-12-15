@@ -2922,6 +2922,79 @@ describe("resource-backed Rail", () => {
       vi.useRealTimers();
     }
   });
+  test("session archive deadline stops refreshing a closed location after its convergence stops waiting", async () => {
+    const client = new FakeClient("ready");
+    const row = summary();
+    let saved = false;
+    let holdLocation = false;
+    const gate = deferred<void>();
+    let revision = 1;
+    let reads = 0;
+    client.on("evener/navigation/read", async (params) => {
+      if (params.resource === "manifest")
+        return wireSnapshot(params, manifest({ catalogs: emptyManifest().catalogs }), '"m"', revision, "g1");
+      if (params.resource === "section") return wireSnapshot(params, { sessions: [row] }, '"live"', 1, "g1");
+      if (params.resource !== "location") throw new Error(params.resource);
+      reads++;
+      if (holdLocation) await gate.promise;
+      return wireSnapshot(params, { session: { ...row, archived: saved } }, `"loc-${reads}"`, reads, "g1");
+    });
+    client.on("evener/archive/set", () => {
+      saved = true;
+      return { ok: true, navigation: { generation_id: "g1", targets: [{ kind: "manifest" }] } };
+    });
+    connectionStore.getState().connect(client);
+    onTestFinished(initNavigation(client, capability("g1")));
+    const release = navigationStore.getState().retainLocation(row.ref);
+    onTestFinished(release);
+    await navigationStore.getState().lookupLocation(row.ref, "retained");
+    render(<Rail />);
+    await openArchiveMenu(row);
+    const location = () => navigationStore.getState().resources.get(keyID({ kind: "location", ref: row.ref }));
+    expect(location()).toBeDefined();
+    holdLocation = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+      await act(async () => undefined);
+      expect(reads).toBe(2);
+      release();
+      const step = NAVIGATION_INVALIDATION_TIMEOUT_MS / 4;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(step);
+        revision++;
+        client.emitNotification(
+          navigationInvalidatedNotification({
+            generationId: "g1",
+            sequence: 1,
+            targets: [{ kind: "manifest", revision }],
+          }),
+        );
+      });
+      expect(reads).toBe(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(step * 3);
+      });
+      expect.soft(location()).toBeUndefined();
+      expect.soft(toastKinds()).toEqual(["info"]);
+      await act(async () => {
+        revision++;
+        client.emitNotification(
+          navigationInvalidatedNotification({
+            generationId: "g1",
+            sequence: 2,
+            targets: [{ kind: "manifest", revision }],
+          }),
+        );
+        gate.resolve();
+      });
+      expect(reads).toBe(2);
+      expect(location()).toBeUndefined();
+      expect(toastKinds()).toEqual(["info"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   test("retains an archive overlay through AppWire response and removes it at target convergence", async () => {
     let resolveConvergence!: () => void;
     const convergence = new Promise<void>((resolve) => {

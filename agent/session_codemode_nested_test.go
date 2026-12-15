@@ -1381,7 +1381,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 	})
 
 	// Nested job_status observes the terminal job and extracts SettledJob.
-	args, _ := json.Marshal(map[string]any{"target": jobID, "intent": "Checking background job status"})
+	args, _ := json.Marshal(map[string]any{"job_id": jobID, "intent": "Checking background job status"})
 	out := s.execNestedTool(context.Background(), context.Background(), "outer_rc_job", "cell_job", nil, NestedToolRequest{
 		CallID: "inner_js_1",
 		Tool:   "job_status",
@@ -1459,7 +1459,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 			step := cellStep.Add(1)
 			argsJSON, _ := json.Marshal(map[string]any{
 				"name": "job_status",
-				"args": map[string]any{"target": jobID2, "intent": "Polling job status"},
+				"args": map[string]any{"job_id": jobID2, "intent": "Polling job status"},
 			})
 			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_js_%d", step), codemodewire.HostCallPayload{
 				Method: "tool",
@@ -1535,7 +1535,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 		pool := newTestCodeWorkerPoolStub(t, func(epoch uint64, evalFrame codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
 			argsJSON, _ := json.Marshal(map[string]any{
 				"name": "job_status",
-				"args": map[string]any{"target": jobID3, "intent": "Polling job status under tight budget"},
+				"args": map[string]any{"job_id": jobID3, "intent": "Polling job status under tight budget"},
 			})
 			hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, "hc_js_tight", codemodewire.HostCallPayload{
 				Method: "tool",
@@ -1606,7 +1606,7 @@ func TestExecNestedTool_JobSettlementConservativeOnSwallowedResult(t *testing.T)
 			for i, target := range []string{jobA, jobB} {
 				argsJSON, _ := json.Marshal(map[string]any{
 					"name": "job_status",
-					"args": map[string]any{"target": target, "intent": "Polling job status"},
+					"args": map[string]any{"job_id": target, "intent": "Polling job status"},
 				})
 				hc, _ := codemodewire.NewFrame(codemodewire.FrameHostCall, epoch, evalFrame.CellGen, fmt.Sprintf("hc_cj_%d_%d", n, i), codemodewire.HostCallPayload{
 					Method: "tool",

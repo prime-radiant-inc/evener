@@ -73,10 +73,18 @@ archive/favorite/pin/seen state and hub identity. Startup limits the database
 and its SQLite companions to owner access (`0600`). Leave its selected pathname
 and data intact, even if it happens to be inside the old root. Its
 session-search mirror is a sibling file named `<past_index_db>.session-search.db`
-and is rebuildable. Mirror tables already
-present in `past_index_db` are unread and left in place. Settings → Storage
+and is rebuildable. Settings → Storage
 reports the mirror path and size; `past_index_db` remains the durable config
-path. `run_dir`, project/session state selected by `state_glob`, config,
+path.
+
+Before serving requests, the hub checks the schema of `past_index_db` for a
+legacy session-search mirror. It drops only the recognized `past_sessions_fts`
+copy and runs `VACUUM` once to reclaim its space. It keeps the baseline table
+`past_sessions_fts_state` until compaction succeeds. If the database is busy or
+space runs short, the hub logs the error, starts normally and retries on a later
+launch. Fresh and cleaned indexes need only the schema check.
+
+`run_dir`, project/session state selected by `state_glob`, config,
 providers, credentials and OAuth stores resolve independently of
 `hub_state_root`. Changing the hub root does not move them. Keep HOME, XDG and
 config selection unchanged, and preserve the whole TOML plus its private

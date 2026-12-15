@@ -672,6 +672,32 @@ test("Back from an attention target restores the saved conversation the welcome 
   expect(lifetime.alive).toBe(true);
 });
 
+test("returning to / after focusing the main pane and visiting its route focuses the welcome pane", async () => {
+  window.history.pushState({}, "", "/s/local%3Asession-a");
+  installLocationForRoute("local:session-a");
+  render(<AppShell client={new FakeClient("ready")} />);
+  await screen.findByText(/loading transcript/i);
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:session-a" }));
+  const main = workspaceStore.getState().mainPane();
+  if (!main) throw new Error("expected routed main session");
+
+  act(() => navigate("/"));
+  await waitFor(() => expect(workspaceStore.getState().panes.some((pane) => pane.type === "welcome")).toBe(true));
+  const welcome = workspaceStore.getState().panes.find((pane) => pane.type === "welcome");
+  if (!welcome) throw new Error("expected welcome pane");
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(welcome.id));
+
+  act(() => workspaceStore.getState().focusPane(main.id));
+  act(() => {
+    installLocationForRoute("local:session-a");
+    navigate("/s/local%3Asession-a");
+  });
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(main.id));
+
+  act(() => navigate("/"));
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(welcome.id));
+});
+
 test("opening /s/{ref} replaces unrelated main session instead of opening a secondary", async () => {
   workspaceStore.getState().openPane("session", { ref: "local:existing" });
 
@@ -1009,7 +1035,7 @@ test.each(["unrelated", "owner"])(
       expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
       await act(async () => client.emitNotification(askPendingStatusChanged("local:owner")));
       expect(askDockStore.getState().byRef.get("local:owner")?.batches).toHaveLength(1);
-      expect(hasOwnerMenu()).toBe(true);
+      expect(hasOwnerMenu()).toBe(false);
       expect(ownerLocation()).toMatchObject({ pin_section_id: "pins" });
       await act(async () => {
         childPanel.api.moveTo({ group: parentPanel.group, position: "center" });

@@ -611,3 +611,25 @@ test("useCompactPhoneComposer compacts narrow and short landscape phones while k
     Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
   }
 });
+
+test("useCompactPhoneComposer compacts a narrow composer container even when the viewport keeps resting chrome", () => {
+  const originalScreen = window.screen;
+  try {
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 669, height: 951 } });
+    resetMobileViewportForTests();
+    installMatchMediaStub({
+      [MOBILE_QUERY]: true,
+      [COMPOSER_RESTING_CHROME_QUERY]: true,
+      [PRIMARY_TOUCH_QUERY]: true,
+      [SHORT_HEIGHT_QUERY]: false,
+    });
+    const narrow = renderHook(() => useCompactPhoneComposer(344));
+    expect(narrow.result.current).toBe(true);
+    narrow.unmount();
+    const full = renderHook(() => useCompactPhoneComposer(637));
+    expect(full.result.current).toBe(false);
+    full.unmount();
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
+});

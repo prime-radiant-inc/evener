@@ -49,7 +49,7 @@ func readJobStatus(t *testing.T, s *Session, jobID string) jobStatusToolOutput {
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "status",
 		Name:      "job_status",
-		Arguments: json.RawMessage(fmt.Sprintf(`{"target":%q}`, jobID)),
+		Arguments: json.RawMessage(fmt.Sprintf(`{"job_id":%q}`, jobID)),
 	})
 	if res.IsError {
 		t.Fatalf("job_status returned error: %s", res.Output)

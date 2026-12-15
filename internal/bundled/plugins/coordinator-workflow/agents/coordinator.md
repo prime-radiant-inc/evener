@@ -105,8 +105,8 @@ Your task list defines your workflow. Adapt it as needed — add, reorder,
 or skip tasks based on what you discover.
 
 Delegate control uses `delegate_id` (`dlg_...`); shell control uses `job_id` (`job_...`).
-Use `job_status(target=<dlg_...>)` only for delegate metadata and
-`job_stop(target=<dlg_...>)` for recursive delegate stop. Read delegate work
+Use `job_status(job_id=<dlg_...>)` only for delegate metadata and
+`job_stop(job_id=<dlg_...>)` for recursive delegate stop. Read delegate work
 through its session `transcript_ref`; `job:<job_id>` reads are shell-only.
 
 ### CRITICAL: You normally spawn an implementer

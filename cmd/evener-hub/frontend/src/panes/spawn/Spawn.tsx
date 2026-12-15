@@ -509,6 +509,10 @@ function SpawnForm({
   // A custom ID is opaque until this host describes it. Only legacy and
   // native runtimes take Evener launch settings; ACP takes plain text.
   const nativeSettings = selectedHarness ? selectedHarness.kind !== "acp" : harnessUsesEvenerModels(harness, []);
+  // A text-only ACP harness takes only prompt text: new pasted or dropped
+  // files are not staged. Attachments already in the draft stay visible and
+  // removable, and Start still holds until they are removed.
+  const acceptsAttachments = nativeSettings;
   const [acpConfigOptions, setAcpConfigOptions] = useState<HarnessConfigOption[]>([]);
   // Explicit choices live in the draft store, scoped to the host and harness so
   // compact-web pane unmounts preserve them; untouched rows are omitted so the
@@ -3243,7 +3247,10 @@ function SpawnForm({
               onSelect={commitFileCompletion}
             />
           )}
-          <Dropzone onFiles={(files) => attachments.ingestFiles(files, (message) => toasts.push("error", message))}>
+          <Dropzone
+            disabled={!acceptsAttachments}
+            onFiles={(files) => attachments.ingestFiles(files, (message) => toasts.push("error", message))}
+          >
             <PromptCard
               data-testid="spawn-prompt-card"
               controlsTestId="spawn-controls"
@@ -3292,7 +3299,7 @@ function SpawnForm({
                     setFileToken(tokens.fileToken);
                   }}
                   onKeyDown={handlePromptKeyDown}
-                  onPaste={handlePaste}
+                  onPaste={acceptsAttachments ? handlePaste : undefined}
                   // Blur is the slash menu's own "clicked/tabbed away
                   // entirely" close: without it a Tab-away leaves a stale
                   // menu. SlashCompletionMenu's own options preventDefault()
@@ -3491,10 +3498,12 @@ function SpawnForm({
             </Suspense>
           </ConnectProviderDialogBoundary>
         )}
-        <ImagePickerInput
-          inputRef={fileInputRef}
-          onFiles={(files) => attachments.ingestFiles(files, (message) => toasts.push("error", message))}
-        />
+        {acceptsAttachments && (
+          <ImagePickerInput
+            inputRef={fileInputRef}
+            onFiles={(files) => attachments.ingestFiles(files, (message) => toasts.push("error", message))}
+          />
+        )}
 
         <div className={CLASS.mobileConfig} data-testid="spawn-mobile-config">
           <MobileSettingRows

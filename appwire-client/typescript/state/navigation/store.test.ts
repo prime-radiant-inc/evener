@@ -1451,6 +1451,135 @@ test("a pending mutation receipt keeps placement until its forced read settles",
   expect(selectLocation(ref)(store.getState())).toBeUndefined();
 });
 
+test("a stopped mutation confirmation releases its closed location without restarting reads", async () => {
+  const ref = "local:stopped";
+  const locationKey = keyID({ kind: "location", ref });
+  const pendingLocations: Array<() => void> = [];
+  const pendingManifests: Array<() => void> = [];
+  let locationReads = 0;
+  let manifestReads = 0;
+  const client = await init(async (params) => {
+    if (params.resource === "manifest") {
+      manifestReads++;
+      await new Promise<void>((resolve) => pendingManifests.push(resolve));
+      return wireSnapshot(params, emptyManifest(), '"manifest-9"', 9);
+    }
+    if (params.resource === "location") {
+      locationReads++;
+      if (locationReads > 1) await new Promise<void>((resolve) => pendingLocations.push(resolve));
+      return wireSnapshot(params, { session: { ref } }, `"loc-${locationReads}"`, locationReads);
+    }
+    throw new Error(`unexpected navigation read ${JSON.stringify(params)}`);
+  });
+  const release = store.getState().retainLocation(ref);
+  await store.getState().lookupLocation(ref);
+  const controller = new AbortController();
+  let settled = false;
+  const convergence = store
+    .getState()
+    .applyNavigationMutation(
+      { generation_id: generation, targets: [{ kind: "manifest", revision: 2 }] },
+      { signal: controller.signal },
+    )
+    .then(() => {
+      settled = true;
+    });
+  await flush();
+  expect(manifestReads).toBe(1);
+  expect(locationReads).toBe(2);
+  release();
+  client.emitNotification(
+    navigationInvalidatedNotification({
+      generationId: generation,
+      sequence: 1,
+      targets: [{ kind: "manifest", revision: 3 }],
+    }),
+  );
+  await flush();
+  controller.abort();
+  await flush();
+  expect(store.getState().resources.has(locationKey)).toBe(false);
+  pendingLocations.shift()?.();
+  await flush();
+  expect(locationReads).toBe(2);
+  client.emitNotification(
+    navigationInvalidatedNotification({
+      generationId: generation,
+      sequence: 2,
+      targets: [{ kind: "manifest", revision: 4 }],
+    }),
+  );
+  await flush();
+  expect(locationReads).toBe(2);
+  expect(settled).toBe(false);
+  for (const resolve of pendingManifests.splice(0)) resolve();
+  await convergence;
+  expect(settled).toBe(true);
+  expect(store.getState().resources.has(locationKey)).toBe(false);
+});
+
+test("stopping one mutation confirmation preserves another active location owner", async () => {
+  const ref = "local:shared";
+  const locationKey = keyID({ kind: "location", ref });
+  let locationReads = 0;
+  let holdManifest = false;
+  const pendingManifests: Array<() => void> = [];
+  const client = await init(async (params) => {
+    if (params.resource === "manifest") {
+      if (holdManifest) await new Promise<void>((resolve) => pendingManifests.push(resolve));
+      return wireSnapshot(
+        params,
+        emptyManifest(),
+        holdManifest ? '"manifest-9"' : '"manifest-1"',
+        holdManifest ? 9 : 1,
+      );
+    }
+    if (params.resource === "location") {
+      locationReads++;
+      return wireSnapshot(params, { session: { ref } }, `"loc-${locationReads}"`, locationReads);
+    }
+    throw new Error(`unexpected navigation read ${JSON.stringify(params)}`);
+  });
+  const releasePane = store.getState().retainLocation(ref);
+  const releaseOther = store.getState().retainLocation(ref);
+  await store.getState().lookupLocation(ref);
+  holdManifest = true;
+  const controller = new AbortController();
+  let settled = false;
+  const convergence = store
+    .getState()
+    .applyNavigationMutation(
+      { generation_id: generation, targets: [{ kind: "manifest", revision: 2 }] },
+      { signal: controller.signal },
+    )
+    .then(() => {
+      settled = true;
+    });
+  await flush();
+  expect(settled).toBe(false);
+  expect(locationReads).toBe(2);
+  releasePane();
+  controller.abort();
+  await flush();
+  expect(store.getState().resources.has(locationKey)).toBe(true);
+  expect(settled).toBe(false);
+  client.emitNotification(
+    navigationInvalidatedNotification({
+      generationId: generation,
+      sequence: 1,
+      targets: [{ kind: "manifest", revision: 3 }],
+    }),
+  );
+  await flush();
+  expect(locationReads).toBe(3);
+  for (const resolve of pendingManifests.splice(0)) resolve();
+  await convergence;
+  expect(settled).toBe(true);
+  expect(store.getState().resources.has(locationKey)).toBe(true);
+  releaseOther();
+  expect(store.getState().resources.has(locationKey)).toBe(false);
+});
+
 test("a route released during foreground publication cannot restart a retired location", async () => {
   const ref = "local:released";
   const id = keyID({ kind: "location", ref });

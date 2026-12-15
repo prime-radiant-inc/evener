@@ -644,7 +644,7 @@ func TestStoppingAQuotaWaitingDelegateIsAnOrdinaryStop(t *testing.T) {
 		jm.mu.Unlock()
 	})
 
-	if _, err := jobStopTool(context.Background(), root, map[string]any{"target": delegateID}, jobToolResultDefaultMaxChar); err != nil {
+	if _, err := jobStopTool(context.Background(), root, map[string]any{"job_id": delegateID}, jobToolResultDefaultMaxChar); err != nil {
 		t.Fatalf("job_stop: %v", err)
 	}
 	testwait.Until(t, "the stopped delegate's run ends", func() bool { return subagentDone(sub) })
@@ -1054,7 +1054,7 @@ func TestStoppingADelegateWhoseDriveWaitsForQuota(t *testing.T) {
 		}},
 		{"subtree stop", func(t *testing.T, root *Session, delegateID string) {
 			t.Helper()
-			if _, err := jobStopTool(context.Background(), root, map[string]any{"target": delegateID}, jobToolResultDefaultMaxChar); err != nil {
+			if _, err := jobStopTool(context.Background(), root, map[string]any{"job_id": delegateID}, jobToolResultDefaultMaxChar); err != nil {
 				t.Fatalf("job_stop: %v", err)
 			}
 		}},

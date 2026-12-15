@@ -290,6 +290,14 @@ func TestCovWatchArgsFromToolArgs2(t *testing.T) {
 		t.Fatalf("target arg: %v", err)
 	}
 
+	// Using "job_id" instead of "source": the same refusal, because the
+	// job-status family spells its identifier job_id and a transferred call
+	// must name the watch source.
+	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "job_id": "job_1"})
+	if err == nil || !strings.Contains(err.Error(), "uses source, not target or job_id") {
+		t.Fatalf("job_id arg: %v", err)
+	}
+
 	// Using "send" as public arg.
 	_, err = watchArgsFromToolArgs(map[string]any{"operation": "create", "source": "job_1", "send": map[string]any{}})
 	if err == nil || !strings.Contains(err.Error(), "send is not a public argument") {

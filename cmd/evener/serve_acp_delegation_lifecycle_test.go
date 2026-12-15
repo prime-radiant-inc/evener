@@ -1352,7 +1352,7 @@ func TestServeACPDelegationResidentFollowupClosesChild(t *testing.T) {
 	}
 
 	// A generation-1 report is immutable: the follow-up must not rewrite it.
-	immutable := readDelegationRun(t, session, 50, first.Run, "")
+	immutable := readDelegationRun(t, session, 50, first.Run, "", 0)
 	if immutable.Text != firstReport.Text || immutable.Outcome != firstReport.Outcome ||
 		immutable.Generation != firstReport.Generation || immutable.Resumable != firstReport.Resumable {
 		t.Fatalf("generation-1 report changed after generation 2: %+v, was %+v", immutable, firstReport)
@@ -1619,7 +1619,7 @@ func TestServeACPDelegationLoopbackHarnessLifecycle(t *testing.T) {
 			}) {
 				t.Fatalf("%s manifest = %+v, want the child %q after the restart", harnessID, manifest.Children, child.ChildID)
 			}
-			replayed := readDelegationRun(t, session, 61, child.Run, "")
+			replayed := readDelegationRun(t, session, 61, child.Run, "", 0)
 			if replayed.Outcome != string(appwire.DelegateOutcomeCompleted) || replayed.Text != first.Text {
 				t.Fatalf("%s generation-1 report after restart = %+v, want outcome %q text %q",
 					harnessID, replayed, first.Outcome, first.Text)

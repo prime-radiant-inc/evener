@@ -535,9 +535,6 @@ func (h *sessionCodeBridgeHost) ExecTool(ctx context.Context, req codemode.Bridg
 // policies denying or rewriting read_transcript apply identically.
 func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.BridgeArtifactRequest) (any, error) {
 	ticket, _ := req.OrderTicket.(*nestedCallTicket)
-	if ticket != nil {
-		defer ticket.Release()
-	}
 	s := h.session
 	if s == nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrRejected, Message: "session unavailable"}

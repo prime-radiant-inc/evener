@@ -12,7 +12,7 @@ plus the resumable follow-up path through `delegate_send`.
    > immediately) with this task: "Using the shell tool, run the command:
    > sleep 30. Only after it finishes, call communicate with the message
    > DONE_SLEEPING." Capture the returned `delegate_id`.
-   > Immediately call `job_stop` with `target` set to that `delegate_id`;
+   > Immediately call `job_stop` with `job_id` set to that `delegate_id`;
    > do not call `job_list` first. Report the full JSON, especially
    > status, reason and outcome.
    > Then call `delegate_send` targeting the same `delegate_id` with
@@ -36,7 +36,7 @@ plus the resumable follow-up path through `delegate_send`.
   request cancelled a live run rather than finding it `already_idle`
   (`agent/session_tools_job_status_stop.go#delegateStopJobResult`). The RUN's own
   terminal is `stopped`/`stopped_by_parent`, readable through
-  `job_status(target=<delegate_id>)`'s `last_outcome`; the fold forces
+  `job_status(job_id=<delegate_id>)`'s `last_outcome`; the fold forces
   that pair for any finish landing in the stopping phase
   (`agent/internal/delegatestore/fold.go#applyRunFinished`), so
   `cancelled` is not reachable here. `running`/`stop_pending` with

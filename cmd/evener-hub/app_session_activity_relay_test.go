@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	daemonserver "primeradiant.com/evener/server"
@@ -120,14 +121,20 @@ func (a *activityRelayAdapter) Complete(ctx context.Context, req llm.Request) (l
 
 func awaitActivityRelaySignal(ctx context.Context, t *testing.T, signal <-chan struct{}, name string) {
 	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
 	select {
 	case <-signal:
 	case <-ctx.Done():
 		t.Fatalf("%s: %v", name, ctx.Err())
+	case <-timer.C:
+		t.Fatalf("%s: timed out", name)
 	}
 }
 func awaitActivityRelayNotice(ctx context.Context, t *testing.T, client *appwire.Client, target, owner string, resource appwire.SessionActivityResource) appwire.SessionActivityChangedParams {
 	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
 	for {
 		select {
 		case note, ok := <-client.Notifications():
@@ -146,6 +153,8 @@ func awaitActivityRelayNotice(ctx context.Context, t *testing.T, client *appwire
 			}
 		case <-ctx.Done():
 			t.Fatalf("no %s notice target=%s owner=%s: %v", resource, target, owner, ctx.Err())
+		case <-timer.C:
+			t.Fatalf("no %s notice target=%s owner=%s: timed out", resource, target, owner)
 		}
 	}
 }
@@ -167,9 +176,19 @@ type activityRelayFixture struct {
 	stop                   func()
 }
 
+func activityRelayRequestContext(ctx context.Context, t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithTimeout(ctx, testwait.Budget(t))
+}
+
+func (f activityRelayFixture) requestContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return activityRelayRequestContext(f.ctx, t)
+}
+
 func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture)) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	adapter := &activityRelayAdapter{steps: map[string]int{}, rootReady: make(chan struct{}), childReady: make(chan struct{}), grandReady: make(chan struct{}), childSend: make(chan struct{}), grandSend: make(chan struct{}), clearRootWatch: make(chan struct{}), rootCleared: make(chan struct{})}
 	llmClient := llm.NewClient()
@@ -231,16 +250,25 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	open := func() *appwire.Client {
 		c := dialHubRPC(t, hubHTTP)
 		t.Cleanup(func() { _ = c.Close() })
-		if _, err := c.Initialize(ctx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		callCtx, cancelCall := activityRelayRequestContext(ctx, t)
+		_, err := c.Initialize(callCtx, appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion})
+		cancelCall()
+		if err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
 	activity, transcript := open(), open()
-	if _, err := activity.ThreadRead(ctx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true}); err != nil {
+	callCtx, cancelCall := activityRelayRequestContext(ctx, t)
+	_, err = activity.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true})
+	cancelCall()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := transcript.ThreadRead(ctx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40}); err != nil {
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	_, err = transcript.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40})
+	cancelCall()
+	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
@@ -249,9 +277,11 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	stop := func() {
 		stopOnce.Do(func() {
 			cancel()
+			timer := time.NewTimer(testwait.Budget(t))
+			defer timer.Stop()
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-timer.C:
 				t.Error("scripted root did not stop")
 			}
 			sess.Close()
@@ -267,7 +297,9 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	}{{adapter.rootReady, "root watch"}, {adapter.childReady, "child watch"}, {adapter.grandReady, "grandchild"}} {
 		awaitActivityRelaySignal(ctx, t, ready.signal, ready.name)
 	}
-	initialWatches, initialErr := activity.ThreadWatchesList(ctx, appwire.SessionActivityListParams{Ref: rootRef})
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	initialWatches, initialErr := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef})
+	cancelCall()
 	if initialErr != nil || len(initialWatches.Watches) != 1 {
 		t.Fatalf("real initial root watch=%+v err=%v", initialWatches, initialErr)
 	}
@@ -277,7 +309,9 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	if got := hubServer.SubscriberCount(rootRef); got != 2 {
 		t.Fatalf("root owners=%d, want 2", got)
 	}
-	subtree, err := activity.ThreadDelegatesList(ctx, appwire.SessionActivityListParams{Ref: rootRef, Scope: appwire.SessionActivityScopeSubtree})
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	subtree, err := activity.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef, Scope: appwire.SessionActivityScopeSubtree})
+	cancelCall()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +339,10 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 		client *appwire.Client
 		id     string
 	}{{child, childID}, {grand, grandID}} {
-		if _, err := subscriber.client.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:" + subscriber.id, Subscribe: true}); err != nil {
+		callCtx, cancelCall := activityRelayRequestContext(ctx, t)
+		_, err := subscriber.client.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: "local:" + subscriber.id, Subscribe: true})
+		cancelCall()
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -321,10 +358,16 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	// One connection owns a rich root view and an additive lean child view.
 	// The lease explicitly keeps existing membership on both reads.
 	additive := open()
-	if _, err := additive.ThreadRead(ctx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40, ReplaceSubscription: false}); err != nil {
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	_, err = additive.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: rootRef, Subscribe: true, IncludeTurns: true, ItemLimit: 40, ReplaceSubscription: false})
+	cancelCall()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := additive.ThreadRead(ctx, appwire.ThreadReadParams{Ref: "local:" + childID, Subscribe: true, ReplaceSubscription: false}); err != nil {
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	_, err = additive.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: "local:" + childID, Subscribe: true, ReplaceSubscription: false})
+	cancelCall()
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, selected := range []struct {
@@ -332,7 +375,9 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 		direct, subtree int
 	}{{rootID, "", 1, 2}, {childID, rootID, 1, 1}, {grandID, childID, 0, 0}} {
 		for _, scope := range []appwire.SessionActivityScope{appwire.SessionActivityScopeSession, appwire.SessionActivityScopeSubtree} {
-			page, err := activity.ThreadDelegatesList(ctx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+			callCtx, cancelCall := activityRelayRequestContext(ctx, t)
+			page, err := activity.ThreadDelegatesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+			cancelCall()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,15 +395,21 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 			if page.Context.ParentRef != parent {
 				t.Fatalf("live parent=%+v", page.Context)
 			}
-			summary, err := activity.ThreadActivityRead(ctx, appwire.SessionActivityReadParams{Ref: "local:" + selected.id, Scope: scope})
+			callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+			summary, err := activity.ThreadActivityRead(callCtx, appwire.SessionActivityReadParams{Ref: "local:" + selected.id, Scope: scope})
+			cancelCall()
 			if err != nil {
 				t.Fatal(err)
 			}
-			jobs, err := activity.ThreadJobsList(ctx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+			callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+			jobs, err := activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+			cancelCall()
 			if err != nil {
 				t.Fatal(err)
 			}
-			watches, err := activity.ThreadWatchesList(ctx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+			callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+			watches, err := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + selected.id, Scope: scope})
+			cancelCall()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -369,7 +420,9 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 			}
 		}
 	}
-	navigation, err := (webNavigationSource{web: web}).Capture(ctx, "activity-generation", time.Unix(1700000000, 0))
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	navigation, err := (webNavigationSource{web: web}).Capture(callCtx, "activity-generation", time.Unix(1700000000, 0))
+	cancelCall()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,9 +464,14 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 	}
 	// Ancestor and exact-child notices may arrive in either order.
 	additiveTargets := map[string]bool{rootID: false, childID: false}
+	waitTimer := time.NewTimer(testwait.Budget(t))
+	defer waitTimer.Stop()
 	for remaining := 2; remaining > 0; {
 		select {
-		case note := <-additive.Notifications():
+		case note, ok := <-additive.Notifications():
+			if !ok {
+				t.Fatal("additive notification channel closed")
+			}
 			if note.Method != appwire.NotifyEvenerThreadActivityChanged {
 				continue
 			}
@@ -431,12 +489,18 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 			}
 		case <-ctx.Done():
 			t.Fatalf("additive memberships=%v: %v", additiveTargets, ctx.Err())
+		case <-waitTimer.C:
+			t.Fatalf("missing additive activity notices: %v", additiveTargets)
 		}
 	}
+	waitTimer.Stop()
 	if rootOwners, childOwners := hubServer.SubscriberCount(rootRef), hubServer.SubscriberCount("local:"+childID); rootOwners != 3 || childOwners != 2 {
 		t.Fatalf("additive root=%d child=%d", rootOwners, childOwners)
 	}
-	if _, err := additive.ThreadUnsubscribe(ctx, appwire.ThreadUnsubscribeParams{Ref: "local:" + childID}); err != nil {
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	_, err = additive.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: "local:" + childID})
+	cancelCall()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if rootOwners, childOwners := hubServer.SubscriberCount(rootRef), hubServer.SubscriberCount("local:"+childID); rootOwners != 3 || childOwners != 1 {
@@ -459,16 +523,23 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 		t.Fatalf("receiver/ancestor watch notices=%d, want one", watchChanges)
 	}
 	_ = awaitActivityRelayNotice(ctx, t, grand, grandID, grandID, appwire.SessionActivityResourceJobs)
-	grandJobs, err := activity.ThreadJobsList(ctx, appwire.SessionActivityListParams{Ref: "local:" + grandID})
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	grandJobs, err := activity.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + grandID})
+	cancelCall()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(grandJobs.Jobs) != 1 || grandJobs.Jobs[0].OwnerSessionID != grandID {
 		t.Fatalf("real grandchild jobs=%+v", grandJobs)
 	}
+	waitTimer = time.NewTimer(testwait.Budget(t))
+	defer waitTimer.Stop()
 	for {
 		select {
-		case event := <-physical:
+		case event, ok := <-physical:
+			if !ok {
+				t.Fatal("physical event channel closed")
+			}
 			data := event.Data.(events.SessionActivityChangedData)
 			if data.SessionID == childID && slices.Contains(data.Resources, appwire.SessionActivityResourceWatches) {
 				if event.SessionID != grandID {
@@ -478,27 +549,37 @@ func testSessionActivityRelay(t *testing.T, checkpoint func(activityRelayFixture
 			}
 		case <-ctx.Done():
 			t.Fatal("missing physical grandchild watch invalidation")
+		case <-waitTimer.C:
+			t.Fatal("missing physical grandchild watch invalidation")
 		}
 	}
 physicalConfirmed:
+	waitTimer.Stop()
 	close(adapter.childSend)
 	_ = awaitActivityRelayNotice(ctx, t, activity, rootID, rootID, appwire.SessionActivityResourceWatches)
 	_ = awaitActivityRelayNotice(ctx, t, additive, rootID, rootID, appwire.SessionActivityResourceWatches)
-	watches, err := activity.ThreadWatchesList(ctx, appwire.SessionActivityListParams{Ref: rootRef})
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	watches, err := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef})
+	cancelCall()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(watches.Watches) != 1 || watches.Watches[0].ReceiverRef != rootRef || watches.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("root receiver watches=%+v", watches)
 	}
-	childWatches, err := activity.ThreadWatchesList(ctx, appwire.SessionActivityListParams{Ref: "local:" + childID})
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	childWatches, err := activity.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: "local:" + childID})
+	cancelCall()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(childWatches.Watches) != 1 || childWatches.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("child receiver watches=%+v", childWatches)
 	}
-	if _, err := activity.ThreadUnsubscribe(ctx, appwire.ThreadUnsubscribeParams{Ref: rootRef}); err != nil {
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	_, err = activity.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: rootRef})
+	cancelCall()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got := hubServer.SubscriberCount(rootRef); got != 2 {
@@ -508,7 +589,9 @@ physicalConfirmed:
 	awaitActivityRelaySignal(ctx, t, adapter.rootCleared, "root watch clear")
 	_ = awaitActivityRelayNotice(ctx, t, transcript, rootID, rootID, appwire.SessionActivityResourceWatches)
 	_ = awaitActivityRelayNotice(ctx, t, additive, rootID, rootID, appwire.SessionActivityResourceWatches)
-	ended, err := transcript.ThreadWatchesList(ctx, appwire.SessionActivityListParams{Ref: rootRef})
+	callCtx, cancelCall = activityRelayRequestContext(ctx, t)
+	ended, err := transcript.ThreadWatchesList(callCtx, appwire.SessionActivityListParams{Ref: rootRef})
+	cancelCall()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +606,10 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 		shared := f.open()
 		admit := func(client *appwire.Client) {
 			for index, ref := range f.refs {
-				if _, err := client.ThreadRead(f.ctx, appwire.ThreadReadParams{Ref: ref, Subscribe: true, IncludeTurns: index != 1, ItemLimit: 40, ReplaceSubscription: false}); err != nil {
+				callCtx, cancelCall := f.requestContext(t)
+				_, err := client.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: ref, Subscribe: true, IncludeTurns: index != 1, ItemLimit: 40, ReplaceSubscription: false})
+				cancelCall()
+				if err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -533,19 +619,26 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 		}
 		admit(shared)
 		peek := f.open()
-		if _, err := peek.ThreadRead(f.ctx, appwire.ThreadReadParams{Ref: f.refs[1], Subscribe: true, ReplaceSubscription: false}); err != nil {
+		callCtx, cancelCall := f.requestContext(t)
+		_, err := peek.ThreadRead(callCtx, appwire.ThreadReadParams{Ref: f.refs[1], Subscribe: true, ReplaceSubscription: false})
+		cancelCall()
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !counts(3, 3, 2) {
 			t.Fatal("rich columns and lean sidebar/peek replaced another membership")
 		}
 		params := appwire.SessionActivityListParams{Ref: f.refs[0], Scope: appwire.SessionActivityScopeSubtree, Limit: 1}
-		first, err := shared.ThreadDelegatesList(f.ctx, params)
+		callCtx, cancelCall = f.requestContext(t)
+		first, err := shared.ThreadDelegatesList(callCtx, params)
+		cancelCall()
 		if err != nil || len(first.Delegates) != 1 || first.Page.NextCursor == "" {
 			t.Fatalf("first actual page: %+v, %v", first, err)
 		}
 		params.Cursor = first.Page.NextCursor
-		second, err := shared.ThreadDelegatesList(f.ctx, params)
+		callCtx, cancelCall = f.requestContext(t)
+		second, err := shared.ThreadDelegatesList(callCtx, params)
+		cancelCall()
 		if err != nil || len(second.Delegates) != 1 || !second.Page.Complete {
 			t.Fatalf("second actual page: %+v, %v", second, err)
 		}
@@ -564,7 +657,9 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 		}
 		params.Cursor = ""
 		params.Limit = len(retained)
-		recovered, err := reconnected.ThreadDelegatesList(f.ctx, params)
+		callCtx, cancelCall = f.requestContext(t)
+		recovered, err := reconnected.ThreadDelegatesList(callCtx, params)
+		cancelCall()
 		if err != nil || len(recovered.Delegates) != len(retained) || !recovered.Page.Complete {
 			t.Fatalf("observed page extent did not recover: %+v, %v", recovered, err)
 		}
@@ -573,7 +668,10 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 				t.Fatalf("reconnect substituted actual edge: %+v", row)
 			}
 		}
-		if _, err := peek.ThreadUnsubscribe(f.ctx, appwire.ThreadUnsubscribeParams{Ref: f.refs[1]}); err != nil {
+		callCtx, cancelCall = f.requestContext(t)
+		_, err = peek.ThreadUnsubscribe(callCtx, appwire.ThreadUnsubscribeParams{Ref: f.refs[1]})
+		cancelCall()
+		if err != nil {
 			t.Fatal(err)
 		}
 		if !counts(3, 2, 2) {
@@ -588,9 +686,14 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 			childID:                                 appwire.SessionActivityResourceWatches,
 			grandID:                                 appwire.SessionActivityResourceJobs,
 		}
+		waitTimer := time.NewTimer(testwait.Budget(t))
+		defer waitTimer.Stop()
 		for len(pending) > 0 {
 			select {
-			case notice := <-reconnected.Notifications():
+			case notice, ok := <-reconnected.Notifications():
+				if !ok {
+					t.Fatal("reconnected notification channel closed")
+				}
 				if notice.Method != appwire.NotifyEvenerThreadActivityChanged {
 					continue
 				}
@@ -611,9 +714,13 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 				}
 			case <-f.ctx.Done():
 				t.Fatalf("missing actual reconnected deliveries %v: %v", pending, f.ctx.Err())
+			case <-waitTimer.C:
+				t.Fatalf("missing actual reconnected deliveries %v", pending)
 			}
 		}
-		jobs, err := reconnected.ThreadJobsList(f.ctx, appwire.SessionActivityListParams{Ref: f.refs[2]})
+		callCtx, cancelCall = f.requestContext(t)
+		jobs, err := reconnected.ThreadJobsList(callCtx, appwire.SessionActivityListParams{Ref: f.refs[2]})
+		cancelCall()
 		if err != nil || len(jobs.Jobs) != 1 || jobs.Jobs[0].OwnerRef != f.refs[2] {
 			t.Fatalf("real producer delivery after reconnect: %+v, %v", jobs, err)
 		}
@@ -623,14 +730,15 @@ func TestSessionActivityNestedReconnect(t *testing.T) {
 func awaitActivityRelayCondition(ctx context.Context, t *testing.T, condition func() bool, name string) {
 	t.Helper()
 	// Subscriber cleanup has no public acknowledgement after a socket closes.
-	// Poll that server condition, with the test context as the tripwire.
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for !condition() {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			t.Fatalf("%s: %v", name, ctx.Err())
+	// Poll that server condition, with the test context and shared wait budget
+	// as tripwires.
+	testwait.UntilSeen(t, name, func() (bool, string) {
+		if condition() {
+			return true, ""
 		}
-	}
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return false, ""
+	})
 }

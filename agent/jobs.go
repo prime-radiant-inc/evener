@@ -1479,11 +1479,8 @@ func (jm *jobManager) recordForRead(jobID string) (run *runningJob, rec *jobstor
 	if run != nil {
 		return run, snapshot, nil
 	}
-	recs, err := jm.store.Load()
-	if err != nil {
-		return nil, nil, err
-	}
-	return nil, recs[jobID], nil
+	rec, err = jm.store.LoadJob(jobID)
+	return nil, rec, err
 }
 
 func (jm *jobManager) appendJobOutput(jobID string, output *jobstore.OutputStore, b []byte) (int, error) {
