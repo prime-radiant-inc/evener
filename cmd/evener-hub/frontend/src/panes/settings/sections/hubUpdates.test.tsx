@@ -482,6 +482,28 @@ test("switching channel re-checks with the new channel", async () => {
   expect(fake.calls).toContainEqual({ method: "evener/update/check", params: { channel: "release" } });
 });
 
+test("a release at the staged snapshot commit does not rename the installed build", async () => {
+  const fake = connectReadyFakeClient();
+  const release = { ...INSTALLED_LATEST, channel: "release", latestTag: "v0.4.2" };
+  fake.on("evener/settings/overview", () => overview("snapshot"));
+  fake.on("evener/update/check", ({ channel }) => (channel === "release" ? release : INSTALLED_LATEST));
+  fake.on("evener/daemon/list", () => ({ defaultTimeoutMillis: 3600000, daemons: [] }));
+  renderHub();
+  await updateStateIs("restart-pending");
+  await userEvent.click(screen.getByRole("radio", { name: "Release" }));
+  await updateStateIs("restart-pending");
+  await userEvent.click(screen.getByTestId("hub-build-details").querySelector("summary")!);
+  expect(screen.getAllByRole("link").map((el) => el.getAttribute("href"))).toContain(
+    `${REPO}/releases/tag/${release.latestTag}`,
+  );
+  const summary = screen.getByTestId("hub-restart-pending");
+  await userEvent.click(screen.getByRole("button", { name: "Restart to apply" }));
+  for (const element of [summary, screen.getByRole("dialog")]) {
+    expect(element.textContent).toContain(INSTALLED_LATEST.onDiskCommit);
+    expect(element.textContent).not.toContain(release.latestTag);
+  }
+});
+
 test("staged on-disk build promotes Restart to apply and confirms before sending evener/hub/restart", async () => {
   const fake = connectReadyFakeClient();
   fake.on("evener/settings/overview", () => overview("snapshot"));

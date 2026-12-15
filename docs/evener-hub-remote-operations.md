@@ -89,9 +89,10 @@ A managed host needs SSH connectivity, the required tools, and repository/config
 
 1. On the web, open **Settings → Hosts → Update hubs**. On iPhone, open
    **Settings → Manage hub → Manage hosts and updates → Update hubs**.
-2. Choose one host. The list shows connection and reported build information;
-   it does not check every machine for an upgrade. Opening a review requests
-   a plan and supersedes any previous plan for that host.
+2. Choose one host. The list shows connection and reported build information
+   without requesting plans. If an operation is running, follow it in the host
+   details. Otherwise, opening a review requests a plan and supersedes any
+   previous plan for that host.
 3. Check the target build and whether deployment restarts the remote hub.
    Confirm **Deploy** for that host or cancel without deploying.
 4. Follow the operation on the host. Choose another host to update it
@@ -290,7 +291,8 @@ operator to deploy the latest build before provisioning.
 
 To update the controller itself, open **Settings → Hub → Updates** on the web
 or **Settings → Manage hub → Hub updates** on iPhone. **Restart to apply**
-runs the installed build even if the selected channel offers a newer one.
+runs the installed build, identified by its on-disk revision. A release tag
+on the channel offer describes the download, even when it shares that revision.
 Review the other offer only to replace the staged build. Expand **Build details**
 to compare builds. If the restart cannot be confirmed, check again before
 deciding whether to retry.

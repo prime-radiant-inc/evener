@@ -38,7 +38,7 @@ import {
   teardownRetryRefusalAction,
   useHostOpsStore,
 } from "../../../stores/hostOps";
-import { hostsStore, useHostsStore } from "../../../stores/hosts";
+import { currentHostRegistration, hostsStore, sameHostRegistration, useHostsStore } from "../../../stores/hosts";
 import { fnv1a32 } from "../../../stores/shardedMap";
 import surfaceStyles from "../../../styles/surface.module.css";
 import {
@@ -159,6 +159,14 @@ function remnantOpen(row: HostRow): boolean {
   return (row.openRemnantId ?? "") !== "";
 }
 
+function canReviewUpdate(row: HostRow): boolean {
+  if (row.removed || row.midAttach || remnantOpen(row)) return false;
+  const operation = hostOpsStore.getState().operations[row.name];
+  return (
+    !operation || !operationShownOnHost(operation, row) || (!operationNeedsRead(operation) && !operation.readRefusal)
+  );
+}
+
 // hostTrouble: what the list announces about one host without its sheet open -
 // a failed operation, a stopped operation read, an open remnant blocking
 // Deploy. Each entry's reason is its data-reason hook.
@@ -228,6 +236,7 @@ export function HostsSection(_props: HostsSectionProps) {
   // repair target: the sheet renders the LIVE row, so a poll's change reaches
   // it, and a row that disappears closes it.
   const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [checking, setChecking] = useState<HostRow | null>(null);
   // Last Connect RPC refusal per host, kept so HostSheet still renders a
   // concise summary and collapsed Technical details when a retryable SSH
   // failure (such as an untrusted host key) settles without recording an
@@ -237,6 +246,27 @@ export function HostsSection(_props: HostsSectionProps) {
   >({});
 
   useConnectedEffect(() => hostsStore.getState().fetch(), []);
+
+  // A plan replaces the previous review, even when another client started it.
+  // Read only the selected host and only act on the same live registration.
+  useEffect(() => {
+    if (!checking) return;
+    let cancelled = false;
+    void hostOpsStore
+      .getState()
+      .loadLatestOperation(checking)
+      .then((loaded) => {
+        if (cancelled) return;
+        setChecking(null);
+        const row = currentHostRegistration(checking.name);
+        if (!row || row.generation !== checking.generation || !sameHostRegistration(row, checking)) return;
+        if (loaded && canReviewUpdate(row)) setDeployTarget(row);
+        else setSelectedName(row.name);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [checking]);
 
   // Re-read while the section is mounted: host rows change out-of-band — an
   // external attach completes unobserved, the SSH supervisor's background
@@ -483,7 +513,10 @@ export function HostsSection(_props: HostsSectionProps) {
         label="Host view"
         hideLabel
         value={view}
-        onChange={setView}
+        onChange={(next) => {
+          setChecking(null);
+          setView(next);
+        }}
         options={[
           { value: "manage", label: "Manage" },
           { value: "update", label: "Update hubs" },
@@ -523,15 +556,7 @@ export function HostsSection(_props: HostsSectionProps) {
       ) : (
         <ul className={CLASS.list}>
           {listOperationViews.map(({ row, operation, operationView }) => {
-            // A plan supersedes the host's previous review. Only explicit
-            // selection starts one; in-flight and repair rows open their status.
-            const review =
-              view === "update" &&
-              !row.removed &&
-              !remnantOpen(row) &&
-              !isConnecting(row) &&
-              !(operation && operationNeedsRead(operation)) &&
-              !operationView?.unavailable;
+            const checkingRow = checking?.name === row.name;
             return (
               <li key={row.name} data-operation={operation?.state}>
                 <ListRow
@@ -543,8 +568,13 @@ export function HostsSection(_props: HostsSectionProps) {
                       {remnantOpen(row) && <Chip tone="attention">teardown pending</Chip>}
                     </>
                   }
-                  meta={rowMeta(row, isConnecting(row), operationView, view)}
-                  onSelect={() => (review ? setDeployTarget(row) : setSelectedName(row.name))}
+                  aria-busy={checkingRow}
+                  meta={checkingRow ? "Checking operation…" : rowMeta(row, isConnecting(row), operationView, view)}
+                  onSelect={() => {
+                    const review = view === "update" && !connecting.has(row.name) && canReviewUpdate(row);
+                    setChecking(review ? row : null);
+                    if (!review) setSelectedName(row.name);
+                  }}
                 />
               </li>
             );

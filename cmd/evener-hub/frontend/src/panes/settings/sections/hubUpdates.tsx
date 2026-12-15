@@ -422,7 +422,7 @@ export function HubUpdates() {
   const runningLabel = runningReleaseTag || displayBuild(running);
   const offer =
     (check?.channel === "release" && check.latestTag) || (check?.latestCommit && displayBuild(check.latestCommit));
-  const staged = onDiskMatchesLatest && offer ? offer : onDisk && displayBuild(onDisk);
+  const staged = onDisk && displayBuild(onDisk);
   const canInstall = !hasCheckError && !restartTimedOut && (legacyApply || (installAvailable && check?.applicable));
   const alternate = restartPending && !legacyApply && canInstall;
   const installActions = canInstall && (
