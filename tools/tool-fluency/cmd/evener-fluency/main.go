@@ -421,10 +421,11 @@ func defineRunFlags(fs *flag.FlagSet, cfg *runConfig, systemPromptAppend *cmduti
 	// workspace-write is the flag default because an unconfined probe can write
 	// anywhere the operator can: one wrote a CSV into the directory holding the
 	// operator's repositories (#3724). probeSandbox narrows probes to restricted
-	// so their reads stay in their work tree, away from sibling repetitions' run
-	// artifacts and the task manifest. Pass --sandbox off for a task that needs
-	// the whole host.
-	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted; probes default to restricted so their reads stay inside the probe's work tree, away from sibling repetitions' run artifacts and the task manifest (a named mode wins; applies to both harnesses; off lets probes write anywhere the operator can)")
+	// so file tools read only their work tree and spawned commands only its
+	// system/toolchain roots; keep --out outside those roots to hide sibling
+	// repetitions' run artifacts and the task manifest. Pass --sandbox off for a
+	// task that needs the whole host.
+	fs.StringVar(&cfg.sandbox, "sandbox", defaultSandboxMode, "sandbox `mode`: workspace-write (default), off, read-only, or restricted; probes default to restricted so file tools read only the work tree and spawned commands only its system/toolchain roots (keep --out outside those roots to hide sibling runs; naming workspace-write or read-only allows host reads; a named mode wins; applies to both harnesses; off is unconfined)")
 	fs.StringVar(&cfg.sandboxNet, "sandbox-net", "on", "sandbox network egress `on|off` (default on; only applies with a non-off --sandbox mode)")
 	fs.BoolVar(&cfg.inheritOperatorEnv, "inherit-operator-env", false, "debugging only: restore the operator's real skills, plugins, and memory instead of running hermetic (#3227, #8377)")
 }
@@ -1109,10 +1110,11 @@ func sandboxNamed(value string) bool { return strings.TrimSpace(value) != "" }
 // the harness's own run directory beside work/ (another repetition's asks.jsonl
 // and result.json, and state/), and a person-backed probe's answer key in the
 // task manifest in the operator's checkout (#8001, #8207). Restricted confines
-// reads to the probe's work tree, keeping the manifest, the person's brief and
-// the harness's artifacts out of reach while the fixture stays readable. A mode
-// the operator named still wins, for debugging a probe that needs the wider
-// host.
+// file-tool reads to the probe's work tree and spawned reads to it plus the
+// system/toolchain roots, keeping the manifest, the person's brief and the
+// harness's artifacts out of reach when --out is outside those roots while the
+// fixture stays readable. A mode the operator named still wins, for debugging a
+// probe that needs the wider host.
 func probeSandbox(cfg runConfig, probe probeFile) string {
 	if !cfg.sandboxExplicit && sandboxModeOrDefault(cfg.sandbox) == defaultSandboxMode {
 		return sandbox.ModeRestricted.String()

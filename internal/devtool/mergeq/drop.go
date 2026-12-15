@@ -194,14 +194,22 @@ func mergeGroupRef(ctx context.Context, opts Options, base string, c Client, rea
 	if err != nil {
 		return RunRef{Prefix: prefix}
 	}
-	matches := make([]GroupRun, 0, len(runs))
+	newest := -1
 	for i := range runs {
 		if strings.HasPrefix(runs[i].HeadBranch, prefix) {
-			matches = append(matches, runs[i])
+			newest = i
+			break
 		}
 	}
-	if len(matches) == 0 {
+	if newest < 0 {
 		return RunRef{Prefix: prefix}
+	}
+	candidate := runs[newest]
+	matches := make([]GroupRun, 0, len(runs))
+	for i := range runs {
+		if sameMergeGroupCandidate(runs[i], candidate) {
+			matches = append(matches, runs[i])
+		}
 	}
 	if reason == "failed_checks" {
 		for i := range matches {
@@ -210,7 +218,7 @@ func mergeGroupRef(ctx context.Context, opts Options, base string, c Client, rea
 			}
 		}
 		if len(matches) > 1 {
-			if sha := matchingHeadSHA(matches); sha != "" {
+			if sha := strings.TrimSpace(candidate.HeadSHA); sha != "" {
 				if url := candidateChecksURL(opts.Repo, sha); url != "" {
 					return RunRef{ChecksURL: url}
 				}
@@ -221,6 +229,20 @@ func mergeGroupRef(ctx context.Context, opts Options, base string, c Client, rea
 	return RunRef{Group: &matches[0]}
 }
 
+// sameMergeGroupCandidate reports whether run belongs to the same merge-group
+// candidate as newest: the full queue branch (including its base tip) and,
+// when known, the head SHA. A branch-prefix match alone can include a stale
+// attempt for the same PR whose base tip moved.
+func sameMergeGroupCandidate(run, newest GroupRun) bool {
+	if run.HeadBranch != newest.HeadBranch {
+		return false
+	}
+	if sha := strings.TrimSpace(newest.HeadSHA); sha != "" {
+		return strings.TrimSpace(run.HeadSHA) == sha
+	}
+	return true
+}
+
 // failedConclusion reports whether a workflow run's conclusion names a failed
 // required check rather than a sibling that passed or was skipped.
 func failedConclusion(conclusion string) bool {
@@ -229,17 +251,6 @@ func failedConclusion(conclusion string) bool {
 		return true
 	}
 	return false
-}
-
-// matchingHeadSHA is the merge-group candidate commit the matching runs tested.
-// Sibling workflows on the same queue branch share it.
-func matchingHeadSHA(matches []GroupRun) string {
-	for i := range matches {
-		if sha := strings.TrimSpace(matches[i].HeadSHA); sha != "" {
-			return sha
-		}
-	}
-	return ""
 }
 
 // candidateChecksURL is the commit's checks page, where the failed required

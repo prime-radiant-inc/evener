@@ -472,11 +472,17 @@ func TestRunLiveProbeRemovesItsSessionScratch(t *testing.T) {
 	oldLoad := runnerLoadClient
 	oldAttach := runnerAttachAPILogger
 	oldNew := runnerNewSession
+	oldHost := runnerProbeSandboxHost
 	t.Cleanup(func() {
 		runnerLoadClient = oldLoad
 		runnerAttachAPILogger = oldAttach
 		runnerNewSession = oldNew
+		runnerProbeSandboxHost = oldHost
 	})
+	// The probe now defaults to restricted, which mints its session scratch
+	// through the sandbox wrapper; use an enforceable fixture host so the test
+	// does not depend on this machine's real bwrap capability.
+	runnerProbeSandboxHost = func() sandbox.HostFacts { return enforceableSandboxHost(t) }
 	client := llm.NewClient()
 	client.Register(failingLiveAdapter{})
 	runnerLoadClient = func(string) (*llm.Client, error) { return client, nil }

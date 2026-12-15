@@ -496,6 +496,52 @@ func TestFailedChecksDropNamesTheCandidateChecksPageWhileSiblingsRun(t *testing.
 	}
 }
 
+// TestFailedChecksDropIgnoresAStaleCandidateFailure is the re-enqueue half of
+// #8739: the PR was dropped once on an older merge-group candidate that has a
+// completed failure, and is now dropped again while the newest candidate's
+// sibling workflows are still running. The failure scan must be limited to the
+// newest candidate's full branch and head SHA, so the old candidate's failure
+// cannot redirect the operator away from the new candidate's checks page.
+func TestFailedChecksDropIgnoresAStaleCandidateFailure(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	const (
+		prefix     = "gh-readonly-queue/main/pr-6499-"
+		newSHA     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		oldSHA     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		oldFailed  = "https://github.com/prime-radiant-inc/evener/actions/runs/1001"
+		runningURL = "https://github.com/prime-radiant-inc/evener/actions/runs/2001"
+		checksPage = "https://github.com/prime-radiant-inc/evener/commit/" + newSHA + "/checks"
+		oldBranch  = prefix + oldSHA
+		newBranch  = prefix + newSHA
+	)
+	c := &fakeClient{
+		statuses: []Status{
+			{ID: "PR_6499", State: "OPEN", Base: "main", Entry: queueEntry(1)},
+			{ID: "PR_6499", State: "OPEN", Base: "main"},
+		},
+		drop: &DropEvent{CreatedAt: now.Add(-time.Minute), Reason: "failed_checks"},
+		runs: []GroupRun{
+			{DatabaseID: 2001, URL: runningURL, HeadBranch: newBranch, HeadSHA: newSHA},
+			{DatabaseID: 2002, URL: "https://github.com/prime-radiant-inc/evener/actions/runs/2002", HeadBranch: newBranch, HeadSHA: newSHA},
+			{DatabaseID: 1001, URL: oldFailed, Conclusion: "failure", HeadBranch: oldBranch, HeadSHA: oldSHA},
+		},
+	}
+	out, exitErr := Execute(context.Background(), opts(time.Minute), c, (&fakeClock{now: now}).clock())
+	if exitErr != nil {
+		t.Fatalf("Execute: %v", exitErr)
+	}
+	if out.Run.Group != nil {
+		t.Fatalf("drop named %q, want the newest candidate's checks page %s rather than a stale failure", out.Run.String(), checksPage)
+	}
+	if !strings.Contains(out.Reason, checksPage) {
+		t.Fatalf("drop reason = %q, want the newest candidate's checks page %s", out.Reason, checksPage)
+	}
+	if strings.Contains(out.Reason, oldFailed) {
+		t.Fatalf("drop reason = %q, want the stale candidate failure %s excluded", out.Reason, oldFailed)
+	}
+}
+
 // TestRunWithoutAConclusionStillNamesItsIdentity pins the shape a run has while
 // it is still going: `gh run list` reports no conclusion yet, so the drop names
 // the run's id and URL with no verdict. A lookup that resolved must never fall
