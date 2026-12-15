@@ -4,13 +4,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/execsupport/shellquote"
 )
+
+// hostGoRoot returns the operator's GOROOT from the real go on PATH. Call it
+// before a test overrides PATH.
+func hostGoRoot(t *testing.T) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "go", "env", "GOROOT")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GOENV=off", "GO111MODULE=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go env GOROOT: %v", err)
+	}
+	root := strings.TrimSpace(string(out))
+	if root == "" {
+		t.Skip("go env GOROOT is empty")
+	}
+	return root
+}
 
 // requireEnforcingSandboxHost points the runner's sandbox resolution at this
 // host's real backend, skipping only when the host has none. Cache roots are
@@ -163,10 +181,7 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 // directory cmd/go requires to recognize its own GOROOT.
 func TestCheckRunnerGrantsGoToolchain(t *testing.T) {
 	requireEnforcingSandboxHost(t)
-	goroot := runtime.GOROOT()
-	if goroot == "" {
-		t.Skip("no compiled-in GOROOT")
-	}
+	goroot := hostGoRoot(t)
 	base := t.TempDir()
 	toolchain := filepath.Join(base, "toolchain with spaces")
 	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
@@ -249,10 +264,7 @@ func TestCheckRunnerRefusesAToolchainTheSandboxMasks(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	requireEnforcingSandboxHost(t)
-	goroot := runtime.GOROOT()
-	if goroot == "" {
-		t.Skip("no compiled-in GOROOT")
-	}
+	goroot := hostGoRoot(t)
 	toolchain := filepath.Join(home, ".ssh", "toolchain")
 	if err := os.MkdirAll(filepath.Join(toolchain, "bin"), 0o755); err != nil {
 		t.Fatal(err)
