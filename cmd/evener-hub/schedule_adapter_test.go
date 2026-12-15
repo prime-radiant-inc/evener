@@ -571,45 +571,53 @@ func (f *scheduleRPCWebFixture) writeJob(t *testing.T, id, toml string) {
 	}
 }
 
-// schedulePollContext gives one wait poll its own testwait-bounded deadline.
-// A wait must not inherit a shorter per-test context deadline: the context
-// would expire before the wait ceiling, turning every later poll into a context
-// error that hides whether the target was ever idle.
-func schedulePollContext(ctx context.Context, t *testing.T) (context.Context, context.CancelFunc) {
+// scheduleBoundedContext gives one wait or test phase fresh time up to the
+// shared testwait ceiling, rooted in t.Context so an earlier per-test timeout
+// cannot shorten it. A wait creates it once so every poll sees only the time
+// left until that wait's absolute deadline.
+func scheduleBoundedContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
-	return context.WithTimeout(context.WithoutCancel(ctx), testwait.Budget(t))
+	return context.WithTimeout(t.Context(), testwait.Budget(t))
 }
 
-func (f *scheduleRPCWebFixture) waitTurnSucceeded(ctx context.Context, t *testing.T, ref, sessionID, turnID string) {
+func (f *scheduleRPCWebFixture) waitTurnSucceeded(t *testing.T, ref, sessionID, turnID string) {
 	t.Helper()
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "turn "+turnID+" completes", func() bool {
-		pollCtx, cancelPoll := schedulePollContext(ctx, t)
-		rs, pollErr := f.adapter.PollTurn(pollCtx, ref, sessionID, turnID)
-		cancelPoll()
+		rs, pollErr := f.adapter.PollTurn(waitCtx, ref, sessionID, turnID)
 		return pollErr == nil && rs.Status == schedule.StatusSucceeded
 	})
 }
 
-func (f *scheduleRPCWebFixture) waitIdle(ctx context.Context, t *testing.T, ref string) schedule.Target {
+func (f *scheduleRPCWebFixture) waitIdle(t *testing.T, ref string) schedule.Target {
 	t.Helper()
 	var idle schedule.Target
+	var lastObserved string
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.UntilSeen(t, "target "+ref+" becomes idle", func() (bool, string) {
-		pollCtx, cancelPoll := schedulePollContext(ctx, t)
-		tgt, readErr := f.adapter.ReadTarget(pollCtx, ref)
-		callErr := pollCtx.Err()
-		cancelPoll()
+		tgt, readErr := f.adapter.ReadTarget(waitCtx, ref)
 		if readErr == nil && tgt.Exists && !tgt.Busy && tgt.ActiveTurnID == "" {
 			idle = tgt
 			return true, ""
 		}
-		return false, fmt.Sprintf("ctxErr=%v callErr=%v readErr=%v exists=%v busy=%v activeTurn=%q pending=%v resumeRequired=%v target=%+v",
-			ctx.Err(), callErr, readErr, tgt.Exists, tgt.Busy, tgt.ActiveTurnID, tgt.PendingTurnIDs, tgt.ResumeRequired, tgt)
+		seen := fmt.Sprintf("ctxErr=%v readErr=%v exists=%v busy=%v activeTurn=%q pending=%v resumeRequired=%v target=%+v",
+			waitCtx.Err(), readErr, tgt.Exists, tgt.Busy, tgt.ActiveTurnID, tgt.PendingTurnIDs, tgt.ResumeRequired, tgt)
+		if readErr == nil {
+			lastObserved = seen
+		} else if lastObserved != "" {
+			seen += " lastObserved=" + lastObserved
+		}
+		return false, seen
 	})
 	return idle
 }
 
-func (f *scheduleRPCWebFixture) startCompletedTurn(ctx context.Context, t *testing.T, daemon *scheduleTestDaemon, mutID, input string) schedule.TurnResult {
+func (f *scheduleRPCWebFixture) startCompletedTurn(t *testing.T, daemon *scheduleTestDaemon, mutID, input string) schedule.TurnResult {
 	t.Helper()
+	ctx, cancel := scheduleBoundedContext(t)
+	defer cancel()
 	sessionID := daemon.entry.SessionID
 	res, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref:                daemon.ref,
@@ -620,8 +628,8 @@ func (f *scheduleRPCWebFixture) startCompletedTurn(ctx context.Context, t *testi
 	if err != nil {
 		t.Fatalf("StartTurn(%s): %v", mutID, err)
 	}
-	f.waitTurnSucceeded(ctx, t, daemon.ref, sessionID, res.TurnID)
-	f.waitIdle(ctx, t, daemon.ref)
+	f.waitTurnSucceeded(t, daemon.ref, sessionID, res.TurnID)
+	f.waitIdle(t, daemon.ref)
 	return res
 }
 
@@ -740,7 +748,7 @@ func scheduleAskUserResponse(callID, question string) llm.Response {
 }
 
 func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := scheduleBoundedContext(t)
 	defer cancel()
 	turnSeen := make(chan struct{}, 16)
 	prov := &scheduleScriptedProvider{handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
@@ -772,7 +780,8 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("initial turn did not reach scripted provider")
 	}
-	f.waitTurnSucceeded(ctx, t, res.Ref, res.SessionID, res.TurnID)
+	cancel()
+	f.waitTurnSucceeded(t, res.Ref, res.SessionID, res.TurnID)
 	if got := prov.callCount(); got != 1 {
 		t.Fatalf("scripted provider calls = %d, want 1 (input must be sent once inside create)", got)
 	}
@@ -786,6 +795,8 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 	}
 
 	// Omitting Sandbox must omit LaunchOverrides so launch.toml's sandbox survives.
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	mutInherit := schedule.ClientMutationID("job-inherit", time.Date(2026, 12, 7, 8, 5, 0, 0, time.UTC), "INHERIT-SANDBOX-TOKEN")
 	res2, err := f.adapter.CreateSession(ctx, schedule.LaunchInput{
 		JobID: "job-inherit", Model: "openai/gpt-5.2", CWD: f.workDir,
@@ -799,7 +810,8 @@ func TestScheduleAdapter_CreateSendsInputOnce(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("second create turn did not reach scripted provider")
 	}
-	f.waitTurnSucceeded(ctx, t, res2.Ref, res2.SessionID, res2.TurnID)
+	cancel()
+	f.waitTurnSucceeded(t, res2.Ref, res2.SessionID, res2.TurnID)
 	reqs = f.spawner.recordedRequests()
 	if len(reqs) != 2 || reqs[1].Resolved.Effective.Sandbox != "workspace-write" {
 		t.Fatalf("spawn requests = %d sandbox = %q, want inherited workspace-write", len(reqs), reqs[1].Resolved.Effective.Sandbox)
@@ -850,7 +862,7 @@ func TestScheduleAdapter_StartTurnRequiresInstanceID(t *testing.T) {
 }
 
 func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel := scheduleBoundedContext(t)
 	defer cancel()
 	prov, turnEntered, releaseTurn := newBlockingTurnProvider(1)
 	defer releaseTurn()
@@ -863,9 +875,12 @@ func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	f.waitTurnSucceeded(ctx, t, created.Ref, created.SessionID, created.TurnID)
-	idle := f.waitIdle(ctx, t, created.Ref)
+	f.waitTurnSucceeded(t, created.Ref, created.SessionID, created.TurnID)
+	idle := f.waitIdle(t, created.Ref)
 
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	started, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref: created.Ref, ExpectedInstanceID: idle.InstanceID,
 		ClientMutationID: schedule.ClientMutationID("job-busy", time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC), "turn-2"), Input: "turn-2",
@@ -878,21 +893,23 @@ func TestScheduleAdapter_ReadTargetReportsBusyTurn(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("turn 2 did not reach provider")
 	}
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "ReadTarget reports turn 2 ActiveTurnID", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		tgt, readErr := f.adapter.ReadTarget(waitCtx, created.Ref)
 		return readErr == nil && tgt.ActiveTurnID == started.TurnID && tgt.Busy
 	})
 }
 
 func TestScheduleAdapter_PollTurnMidRunClearReportsDaemonDead(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
 	f := newScheduleRPCWebFixture(t, nil)
 	daemon := f.addDaemon(t, true, f.spawner.provider)
 	origSessionID := daemon.entry.SessionID
-	res := f.startCompletedTurn(ctx, t, daemon, "mut-before-clear", "BEFORE-CLEAR-TURN")
+	res := f.startCompletedTurn(t, daemon, "mut-before-clear", "BEFORE-CLEAR-TURN")
 
 	daemon.replaceInstance(t)
+	ctx, cancel := scheduleBoundedContext(t)
+	defer cancel()
 	rs, err := f.adapter.PollTurn(ctx, daemon.ref, origSessionID, res.TurnID)
 	if err != nil || !rs.DaemonDead {
 		t.Fatalf("PollTurn after mid-run thread/clear = (%+v, %v), want DaemonDead=true", rs, err)
@@ -922,8 +939,6 @@ func (s *faultReadSource) ReadThread(ctx context.Context, params appwire.ThreadR
 }
 
 func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
 	prov, turn2Entered, releaseTurn2 := newBlockingTurnProvider(1)
 	defer releaseTurn2()
 	f := newScheduleRPCWebFixture(t, prov)
@@ -931,8 +946,10 @@ func TestScheduleAdapter_PollTurnLiveReadErrorKeepsSavedOutcome(t *testing.T) {
 	faultSrc := &faultReadSource{LocalDaemonSource: f.localSource}
 	f.web.sources.Add(faultSrc)
 
-	t1 := f.startCompletedTurn(ctx, t, daemon, "mut-poll-t1", "turn 1")
+	t1 := f.startCompletedTurn(t, daemon, "mut-poll-t1", "turn 1")
 	f.web.cfg.Past.RefreshOne(daemon.entry.SessionID)
+	ctx, cancel := scheduleBoundedContext(t)
+	defer cancel()
 	t2, err := f.adapter.StartTurn(ctx, schedule.TurnInput{
 		Ref: daemon.ref, ExpectedInstanceID: daemon.entry.InstanceID,
 		ClientMutationID: "mut-poll-t2", Input: "turn 2",
@@ -1145,8 +1162,6 @@ func TestScheduleAdapter_PollTurnColdRemoteCrashedAndLocalVanished(t *testing.T)
 }
 
 func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
 	f := newScheduleRPCWebFixture(t, nil)
 	daemon := f.addDaemon(t, false, f.spawner.provider)
 
@@ -1156,12 +1171,14 @@ func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testin
 
 	// Scheduled RequireIdle start on an unwatched interactive session must leave
 	// the daemon's subscriber count at zero so escalation never waits on a phantom viewer.
-	f.startCompletedTurn(ctx, t, daemon, "sched-unwatched-1", "run without viewer")
+	f.startCompletedTurn(t, daemon, "sched-unwatched-1", "run without viewer")
 	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 0 {
 		t.Fatalf("daemon SubscriberCount(%q) after unwatched RequireIdle StartTurn = %d, want 0", daemon.ref, got)
 	}
 
 	// A genuine viewer subscription stays active across a subsequent scheduled StartTurn.
+	ctx, cancel := scheduleBoundedContext(t)
+	defer cancel()
 	var readResp appwire.ThreadReadResponse
 	if err := f.client.Request(ctx, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: daemon.ref, Subscribe: true}, &readResp); err != nil {
 		t.Fatalf("viewer thread/read Subscribe: %v", err)
@@ -1169,7 +1186,7 @@ func TestScheduleAdapter_StartTurnLeavesUnwatchedDaemonSubscribersZero(t *testin
 	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
 		t.Fatalf("daemon SubscriberCount(%q) with viewer = %d, want 1", daemon.ref, got)
 	}
-	f.startCompletedTurn(ctx, t, daemon, "sched-watched-2", "run with viewer")
+	f.startCompletedTurn(t, daemon, "sched-watched-2", "run with viewer")
 	if got := daemon.daemon.AppServer().SubscriberCount(daemon.ref); got != 1 {
 		t.Fatalf("daemon SubscriberCount(%q) after watched RequireIdle StartTurn = %d, want 1", daemon.ref, got)
 	}
