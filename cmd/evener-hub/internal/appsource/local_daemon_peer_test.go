@@ -3,12 +3,17 @@ package appsource
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/internal/daemonprocess"
@@ -134,11 +139,62 @@ func TestLoopbackDaemonEndpoint(t *testing.T) {
 		{"ws://10.0.0.1:1234/rpc", false},
 		{"ws://example.com:1234/rpc", false},
 		{"", false},
+		{"ws://0.0.0.0:1234/rpc", true},
+		{"ws://[::]:1234/rpc", true},
+		{"ws://0.0.0.0/rpc", false},
+		{"ws://[::]/rpc", false},
 	}
 	for _, tc := range cases {
 		if got := loopbackDaemonEndpoint(tc.endpoint); got != tc.want {
 			t.Errorf("loopbackDaemonEndpoint(%q) = %v, want %v", tc.endpoint, got, tc.want)
 		}
+	}
+}
+
+func TestLocalDaemonSourceDialsLegacyWildcardEndpoint(t *testing.T) {
+	hostSeen := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hostSeen <- r.Host
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.CloseNow()
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	authority := fmt.Sprintf("0.0.0.0:%d", port)
+	entry := withTestPeerIdentity(peerTestEntry("ws://" + authority + "/rpc"))
+	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
+		return []LocalDaemonEntry{{Entry: entry}}
+	}, server.Client())
+
+	dialSeen := make(chan string, 1)
+	trace := &httptrace.ClientTrace{
+		ConnectStart: func(_, addr string) { dialSeen <- addr },
+	}
+	ctx := httptrace.WithClientTrace(t.Context(), trace)
+	transport, err := source.dialDaemon(ctx, entry)
+	if err != nil {
+		t.Fatalf("legacy wildcard dial failed: %v", err)
+	}
+	defer transport.Close()
+
+	select {
+	case got := <-dialSeen:
+		if want := fmt.Sprintf("127.0.0.1:%d", port); got != want {
+			t.Fatalf("dialed %q, want numeric loopback %q", got, want)
+		}
+	default:
+		t.Fatal("legacy wildcard endpoint was not dialed")
+	}
+	select {
+	case got := <-hostSeen:
+		if got != authority {
+			t.Fatalf("Host = %q, want original wildcard authority %q", got, authority)
+		}
+	default:
+		t.Fatal("legacy wildcard endpoint did not reach the listener")
 	}
 }
 

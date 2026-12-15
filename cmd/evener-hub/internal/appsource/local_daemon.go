@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/daemonprocess"
+	"primeradiant.com/evener/internal/httpguard"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -1995,7 +1996,7 @@ func loopbackDaemonEndpoint(endpoint string) bool {
 		return true
 	}
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return ip != nil && (ip.IsLoopback() || httpguard.LoopbackAuthority(u.Host) != u.Host)
 }
 
 // daemonProcessIdentityEntry resolves the session whose process and API log
