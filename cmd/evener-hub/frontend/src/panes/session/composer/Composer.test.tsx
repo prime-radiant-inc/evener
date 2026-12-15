@@ -34,6 +34,7 @@ import { holdNextWriteTransaction } from "../../../stores/testing/stalledIndexed
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
+import { requireClass } from "../../../widgets/internal/requireClass";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import statusRowStyles from "../chrome/statusrow.module.css";
@@ -43,6 +44,7 @@ import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from 
 import { installMobileViewport } from "../testing/mobileViewport";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import * as ImageEncoding from "./attachments/encodeImage";
+import composerStyles from "./composer.module.css";
 import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   acpThread,
@@ -287,6 +289,39 @@ test.each(MOBILE_TABLET_CHROME_CASES)(
     }
   },
 );
+
+test("a narrow session pane compacts the resting composer even when the viewport keeps full resting chrome", async () => {
+  onTestFinished(installMobileViewport([MOBILE_QUERY, COMPOSER_RESTING_CHROME_QUERY]));
+  const composerClass = requireClass(composerStyles.composer, "composer.module.css", "composer");
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains(composerClass)) return new DOMRect(0, 0, 344, 100);
+    return originalRect.call(this);
+  });
+  const reasoningEvener = {
+    ref: "ref_a",
+    mutationStateAuthoritative: true,
+    capabilities: FULL_CAPABILITIES,
+    queue: { revision: 0 },
+    supportsReasoning: true,
+    reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffort: "medium",
+  };
+  await mountComposer("ref_a", { evener: reasoningEvener });
+  const card = screen.getByTestId("composer-input-card");
+  const editor = textarea();
+
+  expect(card.getAttribute("data-folded")).toBe("true");
+  expect(card.getAttribute("data-folded-compact")).toBe("true");
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+  expect(screen.queryByTestId("status-row")).toBeNull();
+  expect(screen.getByTestId("session-chrome-menu")).toBeTruthy();
+
+  act(() => editor.focus());
+  expect(card.hasAttribute("data-folded")).toBe(false);
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+  expect(screen.getByTestId("status-row")).toBeTruthy();
+});
 
 test("narrow phone focus-expanded composer keeps model and effort open while using pickers and collapses on outside click", async () => {
   onTestFinished(installMobileViewport(MOBILE_QUERY));
