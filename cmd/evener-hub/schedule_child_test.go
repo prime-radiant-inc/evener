@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"sync"
@@ -153,6 +154,32 @@ func (p *scheduleChildProcess) startCalls(t *testing.T) int32 {
 	return calls
 }
 
+func (p *scheduleChildProcess) subscriberCount(t *testing.T, ref string) int {
+	t.Helper()
+	var count int
+	p.control(t, "/subscriber-count?ref="+url.QueryEscape(ref), &count)
+	return count
+}
+
+func (p *scheduleChildProcess) closeDaemon(t *testing.T) {
+	t.Helper()
+	p.control(t, "/close-daemon", nil)
+}
+
+func (p *scheduleChildProcess) replaceInstance(t *testing.T) rendezvous.Entry {
+	t.Helper()
+	var entry rendezvous.Entry
+	p.control(t, "/replace-instance", &entry)
+	return entry
+}
+
+func (p *scheduleChildProcess) hasPendingAsk(t *testing.T) bool {
+	t.Helper()
+	var pending bool
+	p.control(t, "/pending-ask", &pending)
+	return pending
+}
+
 // TestScheduleAdapterChildProcess is the test-binary child entry point. The
 // parent re-executes this test alone; a normal suite run skips it.
 func TestScheduleAdapterChildProcess(t *testing.T) {
@@ -173,6 +200,19 @@ func TestScheduleAdapterChildProcess(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/start-calls", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(daemon.startCalls.Load())
+	})
+	mux.HandleFunc("/subscriber-count", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(daemon.daemon.AppServer().SubscriberCount(r.URL.Query().Get("ref")))
+	})
+	mux.HandleFunc("/pending-ask", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(daemon.currentSession().HasPendingAsk())
+	})
+	mux.HandleFunc("/close-daemon", func(http.ResponseWriter, *http.Request) {
+		daemon.daemon.Close()
+	})
+	mux.HandleFunc("/replace-instance", func(w http.ResponseWriter, _ *http.Request) {
+		daemon.replaceInstance(t)
+		_ = json.NewEncoder(w).Encode(daemon.entry)
 	})
 	control := httptest.NewServer(mux)
 	t.Cleanup(control.Close)

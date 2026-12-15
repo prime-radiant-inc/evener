@@ -389,7 +389,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatalf("start ask turn on peer: %v", err)
 	}
 	testwait.Until(t, "peer daemon parks on ask_user", func() bool {
-		return peerDaemon.currentSession().HasPendingAsk()
+		return peerDaemon.hasPendingAsk()
 	})
 	cancel()
 	ctx, cancel = scheduleBoundedContext(t)
@@ -399,7 +399,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	if err := ctrl.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(remote busy ask): %v", err)
 	}
-	if !peerDaemon.currentSession().HasPendingAsk() {
+	if !peerDaemon.hasPendingAsk() {
 		t.Fatal("scheduled remote fire answered peer's pending ask_user")
 	}
 	if got := peerProv.callCount(); got != 2 {
