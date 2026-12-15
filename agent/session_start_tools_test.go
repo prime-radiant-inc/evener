@@ -3,6 +3,10 @@ package agent
 import (
 	"path/filepath"
 	"testing"
+
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
 )
 
 func TestSubagentSessionStartCarriesRegisteredTools(t *testing.T) {
@@ -33,6 +37,26 @@ func TestSubagentSessionStartCarriesRegisteredTools(t *testing.T) {
 		if session.coreToolNames[name] && source != "core" {
 			t.Fatalf("core tool %q source = %q, want core", name, source)
 		}
+	}
+}
+
+func TestRestoredSubagentSessionStartCarriesRegisteredTools(t *testing.T) {
+	dir := t.TempDir()
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	meta := schema.SessionMeta{
+		ID: "02wMz5Txv1C3Hut0M8GCeB", ProfileID: "openai", Model: "gpt-5.2",
+		IsSubagent: true,
+		Config:     (SessionConfig{MaxSubagentDepth: 1}).toSnapshot(),
+	}
+	restored, err := RestoreSessionFromMetaWithConfig(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(restored.Close)
+	start := queuedSessionStart(t, restored)
+	if len(start.Tools) == 0 {
+		t.Fatalf("restored subagent session start tools = %+v, want its inventory", start.Tools)
 	}
 }
 

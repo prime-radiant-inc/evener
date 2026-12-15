@@ -1263,6 +1263,14 @@ func localPastThreadID(params appwire.ThreadReadParams) (string, bool) {
 	return threadID, true
 }
 
+// liveDiagnosticsArePartial reports whether a live thread's diagnostics block
+// comes from a descendant's event-shaped projection. Such a projection can
+// carry the child's own tools, but not the hub-discovered skill catalog or the
+// saved delegate journal the saved projection contributes.
+func liveDiagnosticsArePartial(live appwire.Thread) bool {
+	return live.Evener.ParentRef != "" || live.Evener.Kind == "subagent"
+}
+
 func liveThreadCanMergeLocalPast(live appwire.Thread) bool {
 	if live.Evener.Ref != "" {
 		ref, err := appwire.ParseRef(live.Evener.Ref)
@@ -1326,6 +1334,7 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	// fallback for a live source that returned none; the metadata merged below
 	// does not use pastThreadForRead's full-transcript usage or failure scans.
 	fullDiagnostics := params.ItemsView != appwire.ItemsViewOutline
+	needsSavedDiagnostics := live.Evener.Diagnostics == nil || liveDiagnosticsArePartial(live)
 	meta, err := entry.MetaFor()
 	if err != nil {
 		// The live window is the whole answer; saved metadata only enriches it.
@@ -1342,12 +1351,12 @@ func mergePastThreadForRead(ctx context.Context, cfg hubcore.WebConfig, params a
 	past, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
 		turns:       includePastTurns,
 		tasks:       live.Evener.Tasks == nil,
-		diagnostics: live.Evener.Diagnostics == nil && fullDiagnostics,
+		diagnostics: needsSavedDiagnostics && fullDiagnostics,
 	})
 	if err != nil {
 		return appwire.Thread{}, err
 	}
-	if live.Evener.Diagnostics == nil {
+	if needsSavedDiagnostics {
 		past = attachPastThreadSkills(meta, past, fullDiagnostics)
 	}
 	return fillLiveWindowFromPast(live, past, includePastTurns), nil
@@ -1367,6 +1376,7 @@ func mergeSavedPastThreadForRead(live appwire.Thread, saved appwire.ThreadReadRe
 // fillLiveWindowFromPast fills a live window's missing fields from a saved
 // projection of the same session.
 func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) appwire.Thread {
+	partialLiveDiagnostics := live.Evener.Diagnostics != nil && liveDiagnosticsArePartial(live)
 	if live.ID == "" {
 		live.ID = past.ID
 	}
@@ -1424,6 +1434,8 @@ func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) ap
 	}
 	if live.Evener.Diagnostics == nil {
 		live.Evener.Diagnostics = past.Evener.Diagnostics
+	} else if partialLiveDiagnostics {
+		live.Evener.Diagnostics = mergePartialLiveDiagnostics(live.Evener.Diagnostics, past.Evener.Diagnostics)
 	}
 	if live.Evener.ArtifactsDir == "" {
 		live.Evener.ArtifactsDir = past.Evener.ArtifactsDir
@@ -1435,6 +1447,32 @@ func fillLiveWindowFromPast(live, past appwire.Thread, includePastTurns bool) ap
 		live.Turns = past.Turns
 	}
 	return live
+}
+
+// mergePartialLiveDiagnostics fills a live descendant projection's diagnostics
+// with the saved fields its event-shaped projection cannot carry. Live fields
+// win; only fields the live block leaves unset are filled.
+func mergePartialLiveDiagnostics(live, saved *appwire.EvenerDiagnostics) *appwire.EvenerDiagnostics {
+	if live == nil {
+		return saved
+	}
+	if saved == nil {
+		return live
+	}
+	merged := *live
+	if merged.Skills == nil {
+		merged.Skills = saved.Skills
+	}
+	if merged.SkillDiagnostics == nil {
+		merged.SkillDiagnostics = saved.SkillDiagnostics
+	}
+	if merged.Delegates == nil {
+		merged.Delegates = saved.Delegates
+	}
+	if merged.DelegateDiagnostics == nil {
+		merged.DelegateDiagnostics = saved.DelegateDiagnostics
+	}
+	return &merged
 }
 
 // discoverPastThreadSkillCatalog discovers the current user advertisement view

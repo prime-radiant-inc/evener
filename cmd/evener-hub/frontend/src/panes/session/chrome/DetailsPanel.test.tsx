@@ -761,11 +761,20 @@ test("the tools a session can call are listed by name inside Launch settings", a
   expect(text).toContain("linear__search");
 });
 
-test("a session that reports only its tool inventory still has Launch settings", () => {
+test("a session whose tool inventory is unknown shows no Tools row beside its other launch settings", async () => {
+  const user = userEvent.setup();
   render(
-    <DetailsPanelBody model={testModel({ diagnostics: { tools: [{ name: "read_file", source: "core" }] } })} now={0} />,
+    <DetailsPanelBody
+      model={testModel({
+        access: { sandbox: "off", network: true },
+        diagnostics: { plugins: [{ name: "tools-plugin" }] },
+      })}
+      now={0}
+    />,
   );
-  expect(screen.getByText("Launch settings")).toBeTruthy();
+  await user.click(screen.getByText("Launch settings"));
+  expect(screen.getByTestId("session-details-plugins")).toBeTruthy();
+  expect(screen.queryByTestId("session-details-tools")).toBeNull();
 });
 
 test("a session that loaded no plugins says so, and one whose inventory is unknown says nothing", async () => {

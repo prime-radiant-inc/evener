@@ -124,6 +124,9 @@ func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadLis
 	for _, id := range ids {
 		projection := s.appDescendants[id]
 		thread := projection.thread
+		if params.StatusOnly {
+			thread.Evener.Diagnostics = appStatusOnlyProjectedDiagnostics(thread.Evener.Diagnostics)
+		}
 		thread.Evener.ActiveTurnID = s.descendantRunningTurnID(id)
 		data = append(data, thread)
 	}

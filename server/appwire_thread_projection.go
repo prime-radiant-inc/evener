@@ -24,6 +24,30 @@ func (s *Server) appThread() appwire.Thread {
 	return s.appThreadWithDiagnostics(appDiagnosticsFromDetailedStatus)
 }
 
+// appStatusOnlyProjectedDiagnostics trims an already-projected row to the
+// liveness-probe diagnostics: jobs, watches, and delegates reduced to identity
+// and lifecycle. A descendant's event-shaped projection can also carry tools,
+// which a statusOnly list must not return. No probe fields leaves the block
+// nil, preserving a watchless row's wire shape.
+func appStatusOnlyProjectedDiagnostics(diag *appwire.EvenerDiagnostics) *appwire.EvenerDiagnostics {
+	if diag == nil {
+		return nil
+	}
+	out := &appwire.EvenerDiagnostics{Jobs: slices.Clone(diag.Jobs), Watches: slices.Clone(diag.Watches)}
+	for _, delegate := range diag.Delegates {
+		out.Delegates = append(out.Delegates, appwire.EvenerDelegateInfo{
+			RunGeneration:  delegate.RunGeneration,
+			DelegateID:     delegate.DelegateID,
+			ChildSessionID: delegate.ChildSessionID,
+			Lifecycle:      delegate.Lifecycle,
+		})
+	}
+	if len(out.Jobs) == 0 && len(out.Watches) == 0 && len(out.Delegates) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (s *Server) appThreadWithDiagnostics(diagnostics func(DetailedStatus) *appwire.EvenerDiagnostics) appwire.Thread {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -348,13 +372,14 @@ func appWatchFromDetailedStatus(watch agent.WatchStatusInfo) appwire.EvenerWatch
 // row into it, for the root and for a descendant alike, in one resolver call for
 // the whole page.
 //
-// A descendant thread begins carrying a diagnostics block it never carried
-// before: the event-shaped projection writes no Evener.Diagnostics, so a child
-// row had no watches even when the child session held some. The root's row does
-// carry one, but the diagnostics facet is only re-sampled on a few events and a
-// turn boundary, so it can lag a watch armed or cleared in between. The live
-// sample supersedes both. The block is attached to the returned copy only; the
-// cached projection is never mutated.
+// A descendant's event-shaped projection carries its own diagnostics (now
+// including its tool inventory) but never its watches: watch state changes
+// without a per-thread app event, so a child row had no watches even when the
+// child session held some. The root's row does carry a diagnostics block, but
+// that facet is only re-sampled on a few events and a turn boundary, so it can
+// lag a watch armed or cleared in between. The live sample supersedes both. The
+// block is attached to the returned copy only; the cached projection is never
+// mutated.
 //
 // The sample happens on a LIST read, not from a propagation event and not on the
 // single-thread read path (which runs under the subscription cut and must not

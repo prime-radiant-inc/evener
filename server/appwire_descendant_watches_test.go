@@ -8,13 +8,13 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-// A descendant thread never carried a diagnostics block: the projection is
-// event-shaped and no case writes Evener.Diagnostics, so the child's row in
-// thread/list had no watches even when the child session held some. The
-// thread/list path now samples the child's own live watches through the
-// accessor seam and merges them onto the returned thread, while the root row
-// keeps exactly the watches its own envelope already carried. The single-thread
-// read path does not sample: it returns the already-projected thread.
+// A descendant thread's event-shaped projection never carries its watches, so
+// the child's row in thread/list had no watches even when the child session
+// held some. The thread/list path samples the child's own live watches through
+// the accessor seam and merges them onto the returned thread, while the root
+// row keeps exactly the watches its own envelope already carried. The
+// single-thread read path does not sample: it returns the already-projected
+// thread.
 func TestThreadListCarriesDescendantSessionWatches(t *testing.T) {
 	var calls int
 	srv := seedDescendantWatchServer(t, func(threadIDs []string) map[string][]agent.WatchStatusInfo {
@@ -46,12 +46,12 @@ func TestThreadListCarriesDescendantSessionWatches(t *testing.T) {
 		t.Fatalf("child watch = %+v, want the sampled row", child.Evener.Diagnostics.Watches[0])
 	}
 
-	// thread/read must NOT sample through the seam. appThreadForID answers the
-	// read path, which runs under the subscription cut, whose contract
-	// (appThreadReadCutForTarget) is cheap and never blocking on a session lock. The
-	// child read therefore returns the already-projected thread -- no
-	// diagnostics block -- while only the list path above samples the child's
-	// own watches.
+// thread/read must NOT sample through the seam. appThreadForID answers the
+// read path, which runs under the subscription cut, whose contract
+// (appThreadReadCutForTarget) is cheap and never blocking on a session lock. The
+// child read therefore returns the already-projected thread -- no diagnostics
+// block for this child, which started without a tool inventory -- while only
+// the list path above samples the child's own watches.
 	afterList := calls
 	read, ok := srv.appThreadForID("child")
 	if !ok {

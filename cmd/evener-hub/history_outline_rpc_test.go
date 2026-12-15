@@ -1011,6 +1011,35 @@ func TestSavedOutlineReadOmitsHistoricalDelegatesAndKeepsSkills(t *testing.T) {
 	if mergedFull.Evener.Diagnostics == nil || len(mergedFull.Evener.Diagnostics.Delegates) != 1 {
 		t.Fatalf("full merge delegates = %+v, want dlg_hist", mergedFull.Evener.Diagnostics)
 	}
+
+	childLive := appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID,
+		Evener: appwire.EvenerThread{
+			ParentRef: "local:parent",
+			Diagnostics: &appwire.EvenerDiagnostics{
+				Tools: []appwire.EvenerToolInfo{{Name: "read_file", Source: "core"}},
+			},
+		},
+	}
+	mergedChildOutline, err := mergePastThreadForRead(t.Context(), cfg, outlineParams, childLive, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSavedOutlineDiagnostics(t, "live-descendant outline merge", mergedChildOutline.Evener.Diagnostics)
+	if got := mergedChildOutline.Evener.Diagnostics.Tools; len(got) != 1 || got[0].Name != "read_file" {
+		t.Fatalf("live-descendant outline merge tools = %+v, want the child's own inventory", got)
+	}
+	mergedChildFull, err := mergePastThreadForRead(t.Context(), cfg, appwire.ThreadReadParams{Ref: ref, ItemsView: string(appwire.TurnItemsViewFull)}, childLive, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childFullDiag := mergedChildFull.Evener.Diagnostics
+	if childFullDiag == nil || len(childFullDiag.Delegates) != 1 || childFullDiag.Delegates[0].DelegateID != "dlg_hist" {
+		t.Fatalf("live-descendant full merge delegates = %+v, want dlg_hist", childFullDiag)
+	}
+	if len(childFullDiag.Tools) != 1 || !hasSkill(childFullDiag.Skills, "project-skill") {
+		t.Fatalf("live-descendant full merge diagnostics = %+v, want tools and project-skill", childFullDiag)
+	}
 }
 
 func TestHubSlimsLiveOutlineDiagnosticsFromOlderDaemon(t *testing.T) {
