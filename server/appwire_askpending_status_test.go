@@ -8,6 +8,28 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
+func TestRunningStatusPublishesAcceptedReplyOnceOnItsOwnTurn(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", "root")
+	setEnvelope(srv, func(e *stubThreadEnvelopeSource) { e.awaitingAnswer = true })
+	srv.SetProcessingTurn("answer")
+	cursor := srv.appNotifier.CurrentSequence()
+	src := envelopeSourceFor(srv)
+	src.awaitingAnswer = false
+	steered := threadEvent("root", events.SteeringInjectedData{Text: "reply"})
+	BridgeEvent(srv, steered, nil)
+	if got := statusNotificationsAfter(t, srv, cursor, "root"); len(got) != 0 {
+		t.Fatalf("older input published over a pending execution: %+v", got)
+	}
+	BridgeEvent(srv, threadEvent("root", events.ExecutionStartedData{TurnID: "answer"}), nil)
+	BridgeEvent(srv, steered, nil)
+	BridgeEvent(srv, steered, nil)
+	got := statusNotificationsAfter(t, srv, cursor, "root")
+	if len(got) != 1 || got[0].ActiveTurnID != "answer" || got[0].AwaitingAnswer == nil || *got[0].AwaitingAnswer {
+		t.Fatalf("wanted one current active reply, got %+v", got)
+	}
+}
+
 // askPending is otherwise snapshot-only: the hub stamps it into thread
 // snapshots and no notification carries a change, so every client keeps
 // showing "question waiting" after the answer until its next read (#1613).
