@@ -1831,12 +1831,17 @@ test("a refused-recovery row's Edit focuses the composer's editor", async () => 
 test("a busy retry keeps its keyboard focus through the in-flight window", async () => {
   const fake = connectReadyFakeClient();
   // Hold the retry's own reconciliation read open, so the busy window is
-  // observable: the deferred is never resolved - the test observes the
-  // in-flight state, not its outcome. The row's send is dispatched after the
-  // retry's reconciliation, so the later turn/start RPC does not bound this
-  // press's busy state.
+  // observable: the test observes the in-flight state, then releases the read
+  // and settles the retry so no projection work or press-owned refresh
+  // outlives this test. The row's send is dispatched after the retry's
+  // reconciliation, so the later turn/start RPC does not bound this press's
+  // busy state.
   const retryReadHeld = deferred<void>();
   let holdNextRead = false;
+  fake.on("turn/start", ({ clientMutationId }) => ({
+    receipt: { clientMutationId, disposition: "applied", threadId: "thr_ref_a", projectionState: "reflected" },
+    turn: { id: "turn_retry", status: "inProgress", itemsView: "" },
+  }));
   fake.on("thread/read", async () => {
     if (holdNextRead) {
       holdNextRead = false;
@@ -1890,6 +1895,9 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
   expect(busy.getAttribute("aria-disabled")).toBe("true");
   expect(busy.hasAttribute("disabled")).toBe(false);
   expect(document.activeElement).toBe(busy);
+  retryReadHeld.resolve();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retrying…" })).toBeNull());
+  await flushPendingTurnsProjectionForTests();
 });
 
 // Keep the pane mounted while the queue source, consuming command and
