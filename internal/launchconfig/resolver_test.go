@@ -629,3 +629,27 @@ func assertProjectLocalExcluded(t *testing.T, got Resolved, wantMCPConfigs []str
 		}
 	}
 }
+
+func TestResolve_ProjectLocalDiagnosticsNameOnlyPresentFields(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantField string
+	}{
+		{name: "env", body: "[env]\nPROJECT_LOCAL_ONLY = \"local\"\n", wantField: EnvField},
+		{name: "mcp_configs", body: "mcp_configs = [\"/checkout/mcp.json\"]\n", wantField: MCPConfigsField},
+		{name: "mcps", body: "[[mcps]]\nname = \"checkout-local\"\ncommand = \"inert-local-command\"\n", wantField: MCPsField},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stateRoot, cwd := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(cwd, ".evener", "launch.local.toml"), tc.body)
+			got, err := Resolve(stateRoot, cwd, Layer{})
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if len(got.Diagnostics) != 1 || got.Diagnostics[0].Layer != LayerProject || got.Diagnostics[0].Field != tc.wantField {
+				t.Fatalf("Diagnostics = %#v, want only the project-local %s exclusion", got.Diagnostics, tc.wantField)
+			}
+		})
+	}
+}

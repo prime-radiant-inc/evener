@@ -31,8 +31,9 @@ func Resolve(stateRoot, cwd string, overrides Layer) (Resolved, error) {
 // credentials to whatever the checkout names, just by rendering Settings.
 // A local layer carrying any of those fields is reported as a diagnostic
 // so the probe can say why its list may differ from what a session
-// launched in the same directory would use; the session-side Resolve
-// keeps applying the layer as before.
+// launched in the same directory would use: the session-side Resolve
+// excludes the same env and MCP fields but keeps applying the layer's
+// other project defaults.
 func ResolveTrustedOnly(stateRoot, cwd string, overrides Layer) (Resolved, error) {
 	project, err := identifier.ResolveProject(cwd)
 	if err != nil {
