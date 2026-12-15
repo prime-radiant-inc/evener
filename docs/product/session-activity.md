@@ -267,6 +267,20 @@ the child's activity context, including when a link opens a nested child directl
 
 ## Navigation session status
 
+For a subscribed root, a status change wakes a bounded refresh of that
+session's navigation facts. The hub probes the known local daemon or reads
+metadata from the attached remote host. Bursts share one pending refresh.
+After Clear, the workspace subscription follows the replacement session once
+the remote list identifies it. Status, finish time, reply excerpt and failure
+information come from the same read. An overlapping or retained remote list
+cannot undo a newer status for the same instance. Periodic discovery still
+covers missed events and unsubscribed sessions.
+
+An active turn can start before the daemon consumes the answer. When the
+pending question or awaited reply clears, the daemon publishes the updated
+status on that turn. Navigation uses the refreshed facts: starting a turn
+alone cannot dismiss a question, another question or an approval.
+
 A top-level session's Broken/Failed status comes from its own `errored` state.
 Retained failed subagents remain in the web title context, phone activity history
 and Agents/Subagents detail views without making a healthy parent look broken.

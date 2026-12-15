@@ -331,6 +331,7 @@ func refreshHubRemoteThreads(ctx context.Context, poke <-chan struct{}, web *Web
 		// re-added identity) — mismatches, while a host added mid-walk is
 		// captured under the registration that owns its rows and still
 		// appears on this tick.
+		web.cfg.RemoteThreadCache.BeginWalk()
 		snapshot := web.refreshRemoteThreadSnapshot(refreshCtx)
 		web.cfg.RemoteThreadCache.Store(hubcore.RemoteThreadSnapshot{
 			Threads:  snapshot.threads,

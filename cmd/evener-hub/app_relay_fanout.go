@@ -214,6 +214,7 @@ func (r *hubRelay) startAcknowledgedFanout(
 			if lockErr == nil {
 				if r.backgroundFenceError(target.ref, target.threadID) == nil {
 					r.server.Broadcast(target.relayKey, notification.Method, notification.Params)
+					r.wakeNavigation(handle, target.thread, nil, notification)
 				}
 				release()
 			} else {
