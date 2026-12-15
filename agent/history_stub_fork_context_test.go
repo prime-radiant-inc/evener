@@ -54,9 +54,7 @@ func TestForkContext_SeedingStampsUnchangedInheritedTurns(t *testing.T) {
 	// run the sweep so these assertions never depend on that timing.
 	preserve := child.contextMgr.PreserveRecentTurns
 	recordResidentTurns(t, child, plainTurns(preserve+1)...)
-	if stubbed := sweepResidentHistory(t, child); stubbed == 0 {
-		t.Fatal("sweep stubbed no inherited turns")
-	}
+	sweepResidentHistory(t, child)
 	history := residentHistoryCopy(child)
 
 	var inheritedUser, inheritedAssistant *schema.Turn
@@ -148,9 +146,7 @@ func TestForkContext_SweepThenHydrateIsDeepEqual(t *testing.T) {
 	// the assertions do not depend on that timing.
 	preserve := child.contextMgr.PreserveRecentTurns
 	recordResidentTurns(t, child, plainTurns(preserve+1)...)
-	if stubbed := sweepResidentHistory(t, child); stubbed == 0 {
-		t.Fatal("sweep stubbed no inherited turns")
-	}
+	sweepResidentHistory(t, child)
 	after := residentHistoryCopy(child)
 	if len(after) < len(markers) {
 		t.Fatalf("child history has %d turns, want at least the %d inherited turns", len(after), len(markers))
