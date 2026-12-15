@@ -35,15 +35,17 @@ function newestFirst(a: number | undefined, b: number | undefined): number {
   return b - a;
 }
 
-/** Orders sessions under the reader's chosen order, matching the hub's
- * project session comparator. Rows that carry no readable stamp form one
- * class at the end; two of them keep their input order, and treating a row
- * with one timestamped neighbour as equal to both would make the comparator
- * non-transitive. */
+/** Orders sessions under the reader's chosen order. Projects match the hub's
+ * project session comparator and break a final tie by row_id; Live passes
+ * "ref" so the rendered band order and liveCycleRefs agree. Rows that carry
+ * no readable stamp form one class at the end; two of them keep their input
+ * order, and treating a row with one timestamped neighbour as equal to both
+ * would make the comparator non-transitive. */
 export function compareSessionsByOrder(
   a: OrderableSession,
   b: OrderableSession,
   mode: ProjectSessionOrderPref = "createdAt",
+  tieBreak: "row_id" | "ref" = "row_id",
 ): number {
   const at = sessionOrderStamp(a, mode);
   const bt = sessionOrderStamp(b, mode);
@@ -55,5 +57,7 @@ export function compareSessionsByOrder(
   const foldedTitle = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
   if (foldedTitle !== 0) return foldedTitle;
   if (a.title !== b.title) return a.title < b.title ? -1 : 1;
-  return (a.row_id ?? a.ref).localeCompare(b.row_id ?? b.ref);
+  const aKey = tieBreak === "ref" ? a.ref : (a.row_id ?? a.ref);
+  const bKey = tieBreak === "ref" ? b.ref : (b.row_id ?? b.ref);
+  return aKey.localeCompare(bKey);
 }

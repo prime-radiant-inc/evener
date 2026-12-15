@@ -82,6 +82,22 @@ describe("railLiveBands", () => {
     expect(refsOf(railLiveBands(live, [], undefined, "lastActivity").working)).toEqual(["local:a", "local:b"]);
   });
 
+  test("breaks equal title and timestamp ties by session ref for display and cycling", () => {
+    const first = row("local:a", {
+      title: "Shared",
+      created_at: at(1),
+      row_id: "navigation:zeta:local:a",
+    });
+    const second = row("local:b", {
+      title: "Shared",
+      created_at: at(1),
+      row_id: "navigation:alpha:local:b",
+    });
+    const live = [second, first];
+    expect(refsOf(railLiveBands(live, []).idle)).toEqual(["local:a", "local:b"]);
+    expect(liveCycleRefs(live, [], false)).toEqual(["local:a", "local:b"]);
+  });
+
   test("a needs-you row beyond Live's loaded pages still shows, once", () => {
     const shared = row("local:both", { state: "awaiting", ask_pending: true });
     const bands = railLiveBands([shared, row("local:idle")], [shared, row("local:far", { state: "errored" })]);

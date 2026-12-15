@@ -94,7 +94,7 @@ export function railLiveBands<Row extends NavigationSessionSummary>(
   const placed = new Set(RAIL_BAND_ORDER.flatMap((band) => bands[band].map((row) => row.session.ref)));
   for (const row of current) if (!placed.has(row.ref)) bands.idle.push({ session: row, state: "shutDown" });
   for (const band of RAIL_BAND_ORDER) {
-    bands[band].sort((a, b) => compareSessionsByOrder(a.session, b.session, order));
+    bands[band].sort((a, b) => compareSessionsByOrder(a.session, b.session, order, "ref"));
   }
   return bands;
 }
