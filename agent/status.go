@@ -219,7 +219,7 @@ type DetailedStatus struct {
 	Commands         []appwire.CommandDescriptor `json:"commands,omitzero"`
 	SkillCatalog     []skill.Descriptor          `json:"skill_catalog,omitempty"`
 	SkillDiagnostics []skill.Diagnostic          `json:"skill_diagnostics,omitempty"`
-	Tools            []ToolInfo                  `json:"tools,omitempty"`   // every registered tool and its source
+	Tools            []ToolInfo                  `json:"tools,omitempty"`   // every callable tool and its source
 	MCP              []mcpconfig.ServerInfo      `json:"mcp,omitempty"`     // connected MCP servers
 	Skills           []skill.SkillMeta           `json:"skills,omitempty"`  // discovered skills, sorted by name
 	Plugins          []PluginInfo                `json:"plugins,omitempty"` // loaded plugins
@@ -244,10 +244,46 @@ func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
 	return detailedStatusMCPServers(s)
 }
 
-// registeredToolInfos returns every registered tool and its source: core for
-// the session's built-in set, mcp:<server> for an MCP-provided tool, and custom
-// for anything else. Both DetailedStatus and a subagent's session-start event
-// read the same inventory.
+// availableToolNamesLocked returns the canonical names of tools this session
+// can call: tools advertised directly (including deferred tools offered through
+// tool_search) and, when run_code is advertised, registered tools its nested
+// bridge can invoke. Caller holds s.mu.
+func (s *Session) availableToolNamesLocked() map[string]bool {
+	if s == nil || s.reg == nil {
+		return map[string]bool{}
+	}
+	if len(s.cachedToolDefs) == 0 {
+		return s.reg.RegisteredNames()
+	}
+	nameMap := s.toolNameMap()
+	available := make(map[string]bool, len(s.cachedToolDefs))
+	runCodeAdvertised := false
+	for _, def := range s.cachedToolDefs {
+		canonical := canonicalToolName(def.Name, nameMap)
+		if canonical == "" {
+			continue
+		}
+		available[canonical] = true
+		if canonical == "run_code" {
+			runCodeAdvertised = true
+		}
+	}
+	if !runCodeAdvertised {
+		return available
+	}
+	resultTool := s.resultToolName()
+	for name := range s.reg.RegisteredNames() {
+		if !isCodeForbiddenTool(name, resultTool) {
+			available[name] = true
+		}
+	}
+	return available
+}
+
+// registeredToolInfos returns every callable tool and its source: core for the
+// session's built-in set, mcp:<server> for an MCP-provided tool, and custom for
+// anything else. Both DetailedStatus and a subagent's session-start event read
+// the same inventory.
 func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo {
 	mcpToolServer := map[string]string{}
 	for _, srv := range servers {
@@ -255,8 +291,14 @@ func (s *Session) registeredToolInfos(servers []mcpconfig.ServerInfo) []ToolInfo
 			mcpToolServer[toolName] = srv.Name
 		}
 	}
+	s.mu.Lock()
+	available := s.availableToolNamesLocked()
+	s.mu.Unlock()
 	var out []ToolInfo
 	for _, name := range s.reg.Names() {
+		if !available[name] {
+			continue
+		}
 		source := "custom"
 		if s.coreToolNames[name] {
 			source = "core"

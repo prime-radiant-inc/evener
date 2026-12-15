@@ -24,30 +24,6 @@ func (s *Server) appThread() appwire.Thread {
 	return s.appThreadWithDiagnostics(appDiagnosticsFromDetailedStatus)
 }
 
-// appStatusOnlyProjectedDiagnostics trims an already-projected row to the
-// liveness-probe diagnostics: jobs, watches, and delegates reduced to identity
-// and lifecycle. A descendant's event-shaped projection can also carry tools,
-// which a statusOnly list must not return. No probe fields leaves the block
-// nil, preserving a watchless row's wire shape.
-func appStatusOnlyProjectedDiagnostics(diag *appwire.EvenerDiagnostics) *appwire.EvenerDiagnostics {
-	if diag == nil {
-		return nil
-	}
-	out := &appwire.EvenerDiagnostics{Jobs: slices.Clone(diag.Jobs), Watches: slices.Clone(diag.Watches)}
-	for _, delegate := range diag.Delegates {
-		out.Delegates = append(out.Delegates, appwire.EvenerDelegateInfo{
-			RunGeneration:  delegate.RunGeneration,
-			DelegateID:     delegate.DelegateID,
-			ChildSessionID: delegate.ChildSessionID,
-			Lifecycle:      delegate.Lifecycle,
-		})
-	}
-	if len(out.Jobs) == 0 && len(out.Watches) == 0 && len(out.Delegates) == 0 {
-		return nil
-	}
-	return out
-}
-
 func (s *Server) appThreadWithDiagnostics(diagnostics func(DetailedStatus) *appwire.EvenerDiagnostics) appwire.Thread {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

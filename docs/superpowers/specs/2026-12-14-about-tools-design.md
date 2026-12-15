@@ -39,9 +39,12 @@ for a subagent whose tool policy may be narrower than its parent's.
 - In About, the Launch settings disclosure gains a **Tools** row beside
   **Plugins**. It lists the sorted names of every tool the session can call,
   including MCP tools, comma-separated, using the same value recipe as Plugins.
-- `diagnostics.tools` is the source of truth: it is the session's registry
-  (`agent/status.go` builds it from `s.reg.Names()`, which includes connected MCP
-  servers' tools).
+- `diagnostics.tools` is the source of truth: it lists every callable tool.
+  Directly advertised tools (including deferred tools offered through
+  `tool_search`) are included, plus, when `run_code` is advertised, every
+  registered tool its nested bridge can invoke (including MCP tools). Tools
+  neither route admits (for example `update_goal` with no configured goal) are
+  omitted. Each entry carries `core`, `mcp:<server>`, or `custom` source.
 - Unknown inventory (`diagnostics` or `diagnostics.tools` absent) renders no row,
   matching the Plugins distinction between unknown and empty.
 - Launch settings remains omitted when a session reports none of access,
@@ -51,8 +54,9 @@ for a subagent whose tool policy may be narrower than its parent's.
 
 ### Root sessions
 
-1. `agent/status.go` exposes the registered-tool inventory as a helper shared
-   by `DetailedStatus` and the session-start path.
+1. `agent/status.go` exposes the callable-tool inventory as a helper shared by
+   `DetailedStatus` and the session-start path, using the session's advertised
+   tool definitions and `run_code`'s nested admission rules.
 2. The daemon's outline `thread/read` projection copies tools; the full
    projection already does. Outline is the normal web read path
    (`HistoryOutlineV1`), so this is required for the row to appear.
@@ -77,8 +81,8 @@ for a subagent whose tool policy may be narrower than its parent's.
    give the child its own inventory without changing that read-cut contract:
    - `agent/events.SessionStartData` gains `Tools []appwire.EvenerToolInfo`.
    - `emitSessionStartEnvelope` fills it for subagent sessions from the shared
-     registered-tool helper. Root sessions do not need it because their reads
-     use the envelope.
+     callable-tool helper. Root sessions do not need it because their reads use
+     the envelope.
    - `internal/appprojector` maps `SessionStartData.Tools` into the
      `ThreadStarted` projection's `Evener.Diagnostics.tools`, so
      `server.RecordDescendantAppEvent` stores it on the child thread and
@@ -106,17 +110,19 @@ for a subagent whose tool policy may be narrower than its parent's.
 
 ## Whole-journey test plan
 
-- `agent` tests: a subagent's `SessionStartData` carries every registered tool
-  with a source; `DetailedStatus` keeps its existing tool inventory behavior
-  through the shared helper.
+- `agent` tests: a subagent's `SessionStartData` carries the callable tools
+  with a source; `DetailedStatus` filters tools by direct and `run_code`
+  admission (omitting `update_goal` without a goal, keeping tools reachable
+  through `run_code`, including MCP tools).
 - `server/history_outline_test.go`: an outline `thread/read` retains tools
   (updated from the old assertion that it strips them).
-- `server` descendant test: a child `thread/read` returns the tools carried by
+- `server` descendant tests: a child `thread/read` returns the tools carried by
   its `SessionStartData`; a child started without an inventory still returns no
-  diagnostics block.
+  diagnostics block; `statusOnly` `thread/list` child rows carry no tools.
 - `cmd/evener-hub/history_outline_rpc_test.go`: the hub's slimmed outline keeps
   tools while continuing to drop MCP status, jobs, watches, hooks, agents, and
-  skill diagnostics.
+  skill diagnostics; saved skills and delegate diagnostics merge into a live
+  descendant's partial diagnostics block while preserving its tools.
 - `sessionFacts.test.ts`: `sessionToolNames` sorts names, keeps MCP-sourced
   tools, distinguishes unknown (`null`) from explicit empty (`[]`).
 - `transcriptHistory.test.ts`: `threadFields`/`hydrateThread` retains and copies
@@ -136,6 +142,9 @@ for a subagent whose tool policy may be narrower than its parent's.
   outline read path.
 - Given a subagent whose `SessionStartData` carried its own tools, that
   subagent's About pane shows its own inventory, not its parent's.
+- Given a `code_mode_only` session with no goal, the Tools row omits
+  `update_goal`; once a goal is configured it includes `update_goal`, and MCP
+  tools reachable through `run_code` remain listed.
 - Given a session whose diagnostics omit tools, no Tools row renders and the
   existing Launch settings omission behavior is unchanged.
 - Product docs (`docs/product/session-activity.md`) mention the tool inventory

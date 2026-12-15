@@ -342,10 +342,13 @@ func TestSession_DetailedStatus_CoreTools(t *testing.T) {
 	for _, tool := range ds.Tools {
 		toolNames[tool.Name] = true
 	}
-	for _, name := range []string{"shell", "read_file", "write_file", "edit_file"} {
+	for _, name := range []string{"shell", "read_file", "write_file"} {
 		if !toolNames[name] {
 			t.Errorf("missing core tool %q", name)
 		}
+	}
+	if !toolNames["apply_patch"] && !toolNames["edit_file"] {
+		t.Error("missing core file editor tool")
 	}
 }
 

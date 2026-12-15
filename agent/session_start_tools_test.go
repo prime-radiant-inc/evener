@@ -9,7 +9,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestSubagentSessionStartCarriesRegisteredTools(t *testing.T) {
+func TestSubagentSessionStartCarriesAvailableTools(t *testing.T) {
 	session := newSession(t, withConfig(SessionConfig{
 		StateDir:         t.TempDir(),
 		MaxSubagentDepth: 1,
@@ -18,25 +18,33 @@ func TestSubagentSessionStartCarriesRegisteredTools(t *testing.T) {
 	}))
 	start := queuedSessionStart(t, session)
 
-	registered := session.reg.Names()
-	if len(start.Tools) != len(registered) {
-		t.Fatalf("session start tools = %d, want %d: %+v", len(start.Tools), len(registered), start.Tools)
-	}
+	want := session.DetailedStatus().Tools
 	got := make(map[string]string, len(start.Tools))
 	for _, tool := range start.Tools {
 		if tool.Name == "" || tool.Source == "" {
 			t.Fatalf("session start tool = %+v, want name and source", tool)
 		}
+		if _, dup := got[tool.Name]; dup {
+			t.Fatalf("session start tool %q listed twice: %+v", tool.Name, start.Tools)
+		}
 		got[tool.Name] = tool.Source
+		if session.coreToolNames[tool.Name] && tool.Source != "core" {
+			t.Fatalf("core tool %q source = %q, want core", tool.Name, tool.Source)
+		}
 	}
-	for _, name := range registered {
-		source, ok := got[name]
-		if !ok {
-			t.Fatalf("session start tools missing %q: %+v", name, start.Tools)
+	if len(got) != len(want) {
+		t.Fatalf("session start tools = %d, want %d: %+v", len(got), len(want), start.Tools)
+	}
+	for _, tool := range want {
+		if got[tool.Name] != tool.Source {
+			t.Fatalf("session start tool %q source = %q, want %q", tool.Name, got[tool.Name], tool.Source)
 		}
-		if session.coreToolNames[name] && source != "core" {
-			t.Fatalf("core tool %q source = %q, want core", name, source)
-		}
+	}
+	if _, ok := got["update_goal"]; ok {
+		t.Fatal("session start listed update_goal without a configured goal")
+	}
+	if _, ok := got["read_file"]; !ok {
+		t.Fatal("session start missing read_file")
 	}
 }
 
