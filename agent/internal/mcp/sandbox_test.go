@@ -283,7 +283,7 @@ func TestMCPStdioLauncherOmitsLoaderVarsChildKeepsThem(t *testing.T) {
 		cfgEnv map[string]string
 	}{
 		{name: "ambient"},
-		{name: "configured", cfgEnv: map[string]string{"LD_PRELOAD": "/tmp/configured-preload.so", "MY_SERVER_FLAG": "1"}},
+		{name: "configured", cfgEnv: map[string]string{"LD_PRELOAD": "/tmp/configured-preload.so", "LD_LIBRARY_PATH": "/tmp/configured-ld-lib", "MY_SERVER_FLAG": "1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := stdioCfg()
@@ -310,12 +310,12 @@ func TestMCPStdioLauncherOmitsLoaderVarsChildKeepsThem(t *testing.T) {
 					_ = f.Close()
 				}
 			})
-			for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "MY_SERVER_FLAG"} {
+			for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "MY_SERVER_FLAG"} {
 				if slices.ContainsFunc(cmd.Env, func(kv string) bool { return kv == name || strings.HasPrefix(kv, name+"=") }) {
 					t.Errorf("launcher env carries %s: %v", name, cmd.Env)
 				}
 			}
-			for _, want := range []string{"ORDINARY=kept", "LD_LIBRARY_PATH=/tmp/synthetic-ld-lib", "DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib"} {
+			for _, want := range []string{"ORDINARY=kept"} {
 				if !slices.Contains(cmd.Env, want) {
 					t.Errorf("launcher env lost %q: %v", want, cmd.Env)
 				}
@@ -325,9 +325,12 @@ func TestMCPStdioLauncherOmitsLoaderVarsChildKeepsThem(t *testing.T) {
 				"LD_PRELOAD":            "/tmp/ambient-preload.so",
 				"LD_AUDIT":              "/tmp/ambient-audit.so",
 				"DYLD_INSERT_LIBRARIES": "/tmp/ambient-insert.dylib",
+				"LD_LIBRARY_PATH":       "/tmp/synthetic-ld-lib",
+				"DYLD_LIBRARY_PATH":     "/tmp/synthetic-dyld-lib",
 			}
 			if tc.cfgEnv != nil {
 				wantChild["LD_PRELOAD"] = "/tmp/configured-preload.so"
+				wantChild["LD_LIBRARY_PATH"] = "/tmp/configured-ld-lib"
 				wantChild["MY_SERVER_FLAG"] = "1"
 			}
 			for name, want := range wantChild {

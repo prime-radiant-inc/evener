@@ -92,8 +92,8 @@ func TestHookCommandConfined(t *testing.T) {
 }
 
 // TestHookLauncherEnvOmitsLoaderVars mirrors the shell spawn contract for hook
-// processes: the launcher env omits dynamic-loader names while unrelated and
-// library-path names remain. The hook child inherits this same env.
+// processes: the launcher env omits dynamic-loader names while unrelated names
+// remain. The hook child inherits this same env.
 func TestHookLauncherEnvOmitsLoaderVars(t *testing.T) {
 	home := t.TempDir()
 	worktree := sandboxtest.MaterializeWorkspace(t, sandbox.MainCheckout)
@@ -127,12 +127,12 @@ func TestHookLauncherEnvOmitsLoaderVars(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"} {
+	for _, name := range []string{"LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"} {
 		if slices.ContainsFunc(got, func(kv string) bool { return kv == name || strings.HasPrefix(kv, name+"=") }) {
 			t.Errorf("hook launcher env still carries %s: %v", name, got)
 		}
 	}
-	for _, want := range []string{"ORDINARY=kept", "LD_LIBRARY_PATH=/tmp/synthetic-ld-lib", "DYLD_LIBRARY_PATH=/tmp/synthetic-dyld-lib"} {
+	for _, want := range []string{"ORDINARY=kept"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("hook launcher env lost %q: %v", want, got)
 		}
