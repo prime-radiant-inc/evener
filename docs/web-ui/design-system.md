@@ -608,9 +608,9 @@ instead of showing an age. The flat `Tree` drops the left guides and selected-ro
 using a modest selection tint and a separate keyboard focus ring. On touch layouts
 the menu is always visible in Three lines, matching the phone drawer; on a
 desktop rail, including Live rows, it appears on row hover, while its menu is
-open, or when the trigger itself has focus. Its trailing slot floats in a right
-gutter reserved beside the row text instead of overlaying it. The menu and
-disclosure remain separate controls.
+open, or when the trigger itself has focus. Its trailing slot floats, vertically
+centered, in a right gutter reserved beside the row text instead of overlaying
+it. The menu and disclosure remain separate controls.
 
 **Dock tabs, sashes and the status bar.** A dock tab is a pill seated in the tab strip
 with a hairline of strip around it and no divider between tabs. The focused group's

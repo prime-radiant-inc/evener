@@ -54,8 +54,8 @@
  * compact and project rows. Three-line session rows have no slot occupant
  * (their age lives in the metadata line); on touch the menu stays visible at
  * rest in flow, while on a hover-capable desktop rail it is reveal-on-hover
- * and floats at the trailing edge so the reading target keeps the full row
- * width. Both children occupy the same grid area, so the slot's width is the
+ * and floats at the trailing edge, vertically centered, while the reading
+ * target keeps a narrow right gutter for it. Both children occupy the same grid area, so the slot's width is the
  * WIDER of the two - the menu borrows the timestamp's space instead of
  * claiming a slot beside it, which is what used to narrow every row's title
  * column by the menu's full width at rest as much as on hover (2026-08
@@ -71,8 +71,9 @@
  * is a real in-flow flex item, so flexbox reserves its width in every state
  * and the chevron can never be laid out, or hit-tested, underneath the
  * revealed menu at any rail width - the structural guarantee the issue #196
- * rework established, kept. On desktop three-line rows the slot sits at the
- * bottom trailing corner during reveal, below the title line's chevron. */
+ * rework established, kept. On desktop three-line rows the slot floats at the
+ * trailing edge, vertically centered, with the reading target's right gutter
+ * keeping the menu clear of its text and chevron. */
 .rightSlot {
   display: grid;
   align-items: center;
@@ -618,8 +619,8 @@
 
 /* Desktop three-line rows are tighter and use the full row width: the status
  * dot has moved to the metadata line, so there is no leading gutter, and the
- * actions menu floats at the row's trailing edge on hover instead of
- * reserving a slot. The desktop layout is width- and route-based; coarse
+ * actions menu floats at the row's trailing edge, vertically centered, on
+ * hover instead of reserving a slot. The desktop layout is width- and route-based; coarse
  * pointers keep their tap-floor sizing, and touch layouts keep the
  * always-visible menu. */
 @media (min-width: 900px) {
@@ -636,8 +637,7 @@
     padding-block: var(--space-1);
   }
 
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatStatus,
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
     padding-right: var(--space-6);
   }
 
@@ -648,7 +648,8 @@
   :global(:root):not(:has(:global([data-mobile]))) .flatSession .rightSlot {
     position: absolute;
     right: 0;
-    bottom: 0;
+    top: 50%;
+    transform: translateY(-50%);
     margin-left: 0;
     pointer-events: none;
   }
@@ -672,13 +673,8 @@
 /* A coarse pointer's menu trigger grows to the tap floor even at desktop
  * width, so the whole reading target reserves that much trailing room. */
 @media (min-width: 900px) and (any-pointer: coarse) {
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .sessionTitleButton {
+  :global(:root):not(:has(:global([data-mobile]))) .flatSession .titleLine {
     padding-right: var(--tap-min);
-  }
-
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatStatus,
-  :global(:root):not(:has(:global([data-mobile]))) .flatSession .flatMeta {
-    padding-right: 0;
   }
 }
 
