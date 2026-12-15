@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // hostGoRoot returns the operator's GOROOT from the real go on PATH. Call it
@@ -346,6 +348,80 @@ func TestSolvedPromptEvalChecksRunConfined(t *testing.T) {
 				if ok, detail := runCheck(runner, work, check, checkTimeout); !ok {
 					t.Errorf("check %q failed confined: %s", check.Name, detail)
 				}
+			}
+		})
+	}
+}
+
+// TestRunSuiteOmitsConfiguredCredentialEnv: api_key_env names from the
+// runner's loaded registry must not reach a check in any sandbox mode, while
+// the worker it launches still sees the operator's original environment.
+func TestRunSuiteOmitsConfiguredCredentialEnv(t *testing.T) {
+	for _, mode := range []string{"restricted", "off"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "restricted" {
+				requireEnforcingSandboxHost(t)
+			}
+			dir := t.TempDir()
+			t.Setenv("PORTKEY_KEY_V2", "present")
+			t.Setenv("PORTKEY_ALT_V2", "present")
+			t.Setenv("ORDINARY", "present")
+			config := filepath.Join(dir, "providers.toml")
+			mustWrite(t, config, `[providers.portkey]
+protocol = "openai-chat"
+base_url = "https://gw.example.test/v1"
+auth = "none"
+api_key_env = ["PORTKEY_KEY_V2", "PORTKEY_ALT_V2"]
+
+[providers.portkey.models."flash-1"]
+`)
+			probes := filepath.Join(dir, "probes")
+			mustWrite(t, filepath.Join(probes, "probe.yaml"), `schema: 1
+id: env
+prompt: hello
+expect:
+  checks:
+    - name: credentials
+      run: |
+        [ -z "$PORTKEY_KEY_V2" ] && [ -z "$PORTKEY_ALT_V2" ] && [ "$ORDINARY" = present ]
+`)
+			bin := filepath.Join(dir, "fake-evener")
+			mustWrite(t, bin, "#!/bin/sh\nprintf 'worker PORTKEY_KEY_V2=%s PORTKEY_ALT_V2=%s ORDINARY=%s\\n' \"$PORTKEY_KEY_V2\" \"$PORTKEY_ALT_V2\" \"$ORDINARY\"\n")
+			if err := os.Chmod(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			loadTestDefault := runnerLoadRegistry
+			t.Cleanup(func() { runnerLoadRegistry = loadTestDefault })
+			runnerLoadRegistry = func() (*registry.Registry, error) {
+				return registry.Load(
+					registry.WithConfigPath(config),
+					registry.WithStateRoot(filepath.Join(dir, "state")),
+					registry.WithOffline(true), registry.WithoutCache(),
+					registry.WithEnv(func(string) (string, bool) { return "", false }),
+				)
+			}
+			out := filepath.Join(dir, "out")
+			args := []string{"--model", "portkey/flash-1", "--probes-dir", probes, "--out", out, "--evener-bin", bin, "--sandbox-net", "off"}
+			if mode == "off" {
+				args = append(args, "--sandbox", "off")
+			}
+			if err := runSuite(args); err != nil {
+				t.Fatalf("runSuite: %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(out, "env", "rep-01", "result.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res probeResult
+			if err := json.Unmarshal(data, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Status != "passed" || len(res.Findings) != 0 {
+				t.Fatalf("grading status = %q, findings=%+v", res.Status, res.Findings)
+			}
+			wantWorker := "worker PORTKEY_KEY_V2=present PORTKEY_ALT_V2=present ORDINARY=present"
+			if !strings.Contains(res.FinalOutput, wantWorker) {
+				t.Fatalf("worker environment = %q, want the original variables", res.FinalOutput)
 			}
 		})
 	}

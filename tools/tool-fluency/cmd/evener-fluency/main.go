@@ -356,6 +356,9 @@ type runConfig struct {
 	clearOpenAIAPIKey  bool
 	sandbox            string
 	sandboxNet         string
+	// credentialEnvNames are the configured provider key variables the grading
+	// environment must not expose. They come from the run's loaded registry.
+	credentialEnvNames []string
 	// sandboxExplicit records that the operator named a --sandbox mode rather
 	// than leaving the default in place, so the probe's own default (restricted)
 	// cannot override a deliberate choice.
@@ -554,6 +557,7 @@ func runSuiteWithConfig(cfg runConfig) error {
 	if err != nil {
 		return fmt.Errorf("provider registry: %w", err)
 	}
+	cfg.credentialEnvNames = providerCredentialEnvNames(reg)
 	wireNames, err := wireNameToCanonicalForModel(reg, cfg.model)
 	if err != nil {
 		return err
@@ -1834,15 +1838,37 @@ const checkTimeout = 2 * time.Minute
 // operator's. A nil wrapper means the operator chose --sandbox off; the
 // environment scrub still applies.
 type checkRunner struct {
-	wrapper  *sandbox.Wrapper
-	tmp      *sandbox.SessionTmp
-	goBinDir string
+	wrapper            *sandbox.Wrapper
+	tmp                *sandbox.SessionTmp
+	goBinDir           string
+	credentialEnvNames []string
 }
 
 // goSubcommands are the go commands a check may invoke. The list keeps a
 // non-Go check that merely mentions "go" from requiring a toolchain.
 const goSubcommands = " build clean doc env fix fmt generate get install list mod run test tool version vet work "
 const goTmpDirEnv = "GOTMPDIR"
+
+// providerCredentialEnvNames lists the environment variable names the loaded
+// registry configures for provider credentials. It reads only metadata: the
+// curated providers and the stored user config, never a credential value.
+func providerCredentialEnvNames(reg *registry.Registry) []string {
+	var names []string
+	for _, id := range reg.ProviderIDs() {
+		if p, ok := reg.Provider(id); ok {
+			names = append(names, p.APIKeyEnv...)
+		}
+	}
+	_, data := reg.UserConfigSnapshot()
+	if len(data) > 0 {
+		if layer, err := registry.ParseConfig(data); err == nil {
+			for _, p := range layer.Providers {
+				names = append(names, p.APIKeyEnv...)
+			}
+		}
+	}
+	return names
+}
 
 // checksNeedGo reports whether any check invokes the go command, so a
 // checkless or non-Go probe never has to resolve a toolchain.
@@ -1943,7 +1969,7 @@ func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunne
 		return nil, err
 	}
 	if mode == sandbox.ModeOff {
-		return &checkRunner{}, nil
+		return &checkRunner{credentialEnvNames: cfg.credentialEnvNames}, nil
 	}
 	host := liveProbeSandboxHost(workDir)
 	var infra []string
@@ -1967,7 +1993,7 @@ func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunne
 		return nil, err
 	}
 	if rp == nil {
-		return &checkRunner{}, nil
+		return &checkRunner{credentialEnvNames: cfg.credentialEnvNames}, nil
 	}
 	binPath := rp.HostBinaryPath()
 	if binPath == "" {
@@ -1985,7 +2011,7 @@ func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunne
 		_ = tmp.Remove()
 		return nil, err
 	}
-	runner := &checkRunner{wrapper: wrapper, tmp: tmp, goBinDir: goBinDir}
+	runner := &checkRunner{wrapper: wrapper, tmp: tmp, goBinDir: goBinDir, credentialEnvNames: cfg.credentialEnvNames}
 	if goBinDir != "" {
 		if ok, detail := runCheck(runner, workDir, checkSpec{Name: "go toolchain", Run: "go version"}, checkTimeout); !ok {
 			runner.Close()
@@ -2035,10 +2061,10 @@ func canonicalizePathDirs(env []string, policy sandbox.ResolvedPolicy) []string 
 	return env
 }
 
-func scrubCheckEnv(env []string) []string {
+func scrubCheckEnv(env []string, configured []string) []string {
 	return slices.DeleteFunc(sandbox.ScrubSecretEnv(env), func(kv string) bool {
 		name, _, ok := strings.Cut(kv, "=")
-		return ok && (strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_PAT") || strings.HasSuffix(strings.ToUpper(name), "APIKEY"))
+		return ok && (slices.Contains(configured, name) || strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_PAT") || strings.HasSuffix(strings.ToUpper(name), "APIKEY"))
 	})
 }
 
@@ -2051,7 +2077,11 @@ func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", check.Run)
 	cmd.Dir = workDir
-	cmd.Env = scrubCheckEnv(fixtureEnv(workDir))
+	var configured []string
+	if checks != nil {
+		configured = checks.credentialEnvNames
+	}
+	cmd.Env = scrubCheckEnv(fixtureEnv(workDir), configured)
 	if checks != nil && checks.goBinDir != "" {
 		cmd.Env = envvars.Set(cmd.Env, envvars.Path.Name, checks.goBinDir+string(os.PathListSeparator)+os.Getenv(envvars.Path.Name))
 	}
