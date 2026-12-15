@@ -974,7 +974,12 @@ changed output generation remains an ordinary read failure. The owning live or
 remote source stays authoritative; only the existing dead-local condition
 permits the hub's saved-output fallback.
 
-The saved-job fallbacks behind that condition (`LoadSessionJobGet` and
+For metadata and output, the live [job manager](../../agent/jobs.go) takes a
+snapshot of a running job directly. Otherwise the [job store](../../agent/internal/jobstore/store.go)
+checks the same journal generation and file state as a full listing, rebuilds
+the folded records if needed, and copies only the requested job for the caller.
+
+The dead-local fallbacks (`LoadSessionJobGet` and
 `LoadSessionJobOutputPage`) read durable history owner-authoritatively, by the
 same rule the live descendant walk applies: the record from the job's own
 owner's journal wins, and a forwarded copy — the owner's events as an ancestor
