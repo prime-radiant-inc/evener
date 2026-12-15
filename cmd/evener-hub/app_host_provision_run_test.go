@@ -207,23 +207,19 @@ func runProvisionSelections(
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	return waitProvisionTerminal(t, fixture.store, resp.ID)
-}
-
-func waitProvisionTerminal(t *testing.T, store *hostops.Store, id string) hostops.Record {
-	t.Helper()
-	var record hostops.Record
-	testwait.UntilSeen(t, fmt.Sprintf("provision operation %s to settle", id), func() (bool, string) {
-		var ok bool
-		record, ok = store.Record(id)
-		if ok {
-			switch record.State {
-			case hostops.StateComplete, hostops.StateFailed, hostops.StateInterrupted:
-				return true, ""
-			}
-		}
-		return false, fmt.Sprintf("last record = %+v", record)
-	})
+	// The worker writes the terminal record and releases the host gate before
+	// its tracked goroutine exits; waiting on that goroutine is the completion
+	// signal rather than a polling deadline around store.Record.
+	fixture.manager.cfg.opsWG.Wait()
+	record, ok := fixture.store.Record(resp.ID)
+	if !ok {
+		t.Fatalf("provision operation %s has no record after its worker exited", resp.ID)
+	}
+	switch record.State {
+	case hostops.StateComplete, hostops.StateFailed, hostops.StateInterrupted:
+	default:
+		t.Fatalf("provision operation %s exited with non-terminal state %q: %+v", resp.ID, record.State, record)
+	}
 	return record
 }
 
