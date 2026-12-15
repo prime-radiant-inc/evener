@@ -97,20 +97,28 @@ struct ImageStrip: View {
     var body: some View {
         let height = images.count == 1 ? single : several
         if fromSender {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(images) { image in
-                        Thumbnail(image: image, load: shelf.load(for: image.image), height: height, read: read, open: open)
-                    }
+            ViewThatFits(in: .horizontal) {
+                strip(height: height)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                ScrollView(.horizontal) {
+                    strip(height: height)
                 }
+                .modifier(SidewaysPan())
             }
-            .modifier(SidewaysPan())
         } else {
             let size: GridItem.Size = images.count == 1 ? .flexible() : .adaptive(minimum: min(height, 140))
             LazyVGrid(columns: [GridItem(size, alignment: .leading)], alignment: .leading, spacing: 8) {
                 ForEach(images) { image in
                     Thumbnail(image: image, load: shelf.load(for: image.image), height: height, fitsColumn: true, read: read, open: open)
                 }
+            }
+        }
+    }
+
+    private func strip(height: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            ForEach(images) { image in
+                Thumbnail(image: image, load: shelf.load(for: image.image), height: height, read: read, open: open)
             }
         }
     }

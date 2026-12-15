@@ -40,10 +40,12 @@ public struct ComposerCapsule<Add: View, Field: View, Action: View, Footer: View
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .center, spacing: 0) {
                 addControl
-                Spacer(minLength: 0)
-                footer
-                action
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionWidth = $0 }
+                HStack(alignment: .center, spacing: 0) {
+                    footer
+                    action
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionWidth = $0 }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .frame(maxWidth: .infinity)
             .frame(minHeight: Metrics.minimumTarget)
