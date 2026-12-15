@@ -3,6 +3,7 @@ package hub
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -59,7 +60,7 @@ func TestHubACPPermissionReachesOwningWorker(t *testing.T) {
 	t.Cleanup(srv.Close)
 	web.sources.Add(source)
 	cookie := matrixCookie(t, srv)
-	client := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "")
+	client := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "token="+url.QueryEscape(matrixFixtureCredential))
 	relayRef, err := appwire.ParseRef(ref)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +110,7 @@ func TestHubACPPermissionRefusedWhenWorkerBindingRegistrationFails(t *testing.T)
 	t.Cleanup(srv.Close)
 	web.sources.Add(source)
 	cookie := matrixCookie(t, srv)
-	human := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "")
+	human := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "token="+url.QueryEscape(matrixFixtureCredential))
 	relayRef, err := appwire.ParseRef(ref)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +157,7 @@ func TestHubACPPermissionBoundTicketDeniedThenHuman(t *testing.T) {
 	web.sources.Add(source)
 
 	cookie := matrixCookie(t, srv)
-	human := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "")
+	human := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "token="+url.QueryEscape(matrixFixtureCredential))
 	relayRef, err := appwire.ParseRef(ref)
 	if err != nil {
 		t.Fatal(err)

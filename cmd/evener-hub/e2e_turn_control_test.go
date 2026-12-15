@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -516,7 +517,11 @@ func (s hubStack) dialRPC(ctx context.Context, t *testing.T) *appwire.Client {
 		}
 		header.Set("Cookie", cookie.Name+"="+cookie.Value)
 	}
-	transport, err := appwire.DialWebSocketWithHeaders(ctx, "ws://"+s.addr+"/rpc", nil, header)
+	endpoint := "ws://" + s.addr + "/rpc"
+	if s.token != "" {
+		endpoint += "?token=" + url.QueryEscape(s.token)
+	}
+	transport, err := appwire.DialWebSocketWithHeaders(ctx, endpoint, nil, header)
 	if err != nil {
 		t.Fatalf("dial hub rpc: %v", err)
 	}

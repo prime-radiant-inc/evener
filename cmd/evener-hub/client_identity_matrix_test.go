@@ -120,6 +120,7 @@ func TestMatrixSessionTicketCannotApprove(t *testing.T) {
 		{name: "ticket"},
 		{name: "ticket+cookie", cookie: true},
 		{name: "ticket+raw URL credential", rawQuery: "token=" + url.QueryEscape(matrixFixtureCredential)},
+		{name: "ticket+cookie+raw URL credential", cookie: true, rawQuery: "token=" + url.QueryEscape(matrixFixtureCredential)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,16 +164,15 @@ func TestMatrixInvalidTicketRefused(t *testing.T) {
 	}
 }
 
-func TestMatrixCookieAloneCanApprove(t *testing.T) {
-	source, srv := matrixServer(t)
+func TestMatrixCookieAloneCannotApprove(t *testing.T) {
+	_, srv := matrixServer(t)
 	cookie := matrixCookie(t, srv)
 	header := http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}
-	client := matrixDial(t, srv, header, "")
-	if err := matrixEscalation(client); err != nil {
-		t.Fatalf("cookie-only approval refused: %v", err)
-	}
-	if len(source.approvals) != 1 {
-		t.Fatalf("resolver received %d approvals, want 1", len(source.approvals))
+	endpoint := "ws" + srv.URL[len("http"):] + "/rpc"
+	transport, err := appwire.DialWebSocketWithHeaders(t.Context(), endpoint, srv.Client(), header)
+	if err == nil {
+		_ = transport.Close()
+		t.Fatal("cookie-only admission succeeded")
 	}
 }
 

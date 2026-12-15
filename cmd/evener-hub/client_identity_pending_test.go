@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sync/atomic"
 	"testing"
 
@@ -130,7 +131,7 @@ func TestSessionDecisionLeavesRealPendingEscalationForHuman(t *testing.T) {
 	}
 
 	cookie := matrixCookie(t, srv)
-	humanClient := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "")
+	humanClient := matrixDial(t, srv, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "token="+url.QueryEscape(matrixFixtureCredential))
 	if err := matrixEscalationID(humanClient, id); err != nil {
 		t.Fatalf("human decision refused: %v", err)
 	}

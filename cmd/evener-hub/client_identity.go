@@ -76,14 +76,28 @@ func (s *WebServer) hasValidCookie(r *http.Request) bool {
 	return false
 }
 
-// admitRPCRequest classifies a request that already passed the hub edge.
+// hasHubQueryToken reports the U4-authenticated query credential. The edge
+// accepts it only on GET, which includes the WebSocket handshake.
+func (s *WebServer) hasHubQueryToken(r *http.Request) bool {
+	return r.Method == http.MethodGet && s.isHubBearer(r.URL.Query().Get("token"))
+}
+
+// admitRPCRequest classifies a request that already passed the hub edge. The
+// derived cookie is only a human-presence signal: human requires the U4
+// authenticated bearer or query credential alongside it.
 func (s *WebServer) admitRPCRequest(r *http.Request) context.Context {
 	ctx := r.Context()
 	if _, admitted := clientActorFrom(ctx); admitted {
 		return ctx
 	}
+	presented := bearerToken(r)
+	if presented != "" && !s.isHubBearer(presented) {
+		// A non-hub bearer (a session ticket, stale or unknown) is never a
+		// human, even when another credential is present.
+		return withClientActor(ctx, clientActor{Kind: clientActorBearer})
+	}
 	kind := clientActorBearer
-	if s.hasValidCookie(r) {
+	if (s.isHubBearer(presented) || s.hasHubQueryToken(r)) && s.hasValidCookie(r) {
 		kind = clientActorHuman
 	}
 	return withClientActor(ctx, clientActor{Kind: kind})

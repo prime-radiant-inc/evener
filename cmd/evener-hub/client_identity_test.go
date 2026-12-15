@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -92,7 +93,7 @@ func admittedHumanContext(t *testing.T, cfg hubcore.WebConfig, token string) con
 	t.Helper()
 	cfg.AuthToken = token
 	cookie := issuedCookie(t, token)
-	req := httptest.NewRequest(http.MethodGet, "/rpc", nil)
+	req := httptest.NewRequest(http.MethodGet, "/rpc?token="+url.QueryEscape(token), nil)
 	req.AddCookie(cookie)
 	web := &WebServer{cfg: cfg}
 	return admitSessionConnection(web.admitRPCRequest(req), cfg)
@@ -108,8 +109,13 @@ func TestAdmitRPCRequestCredentialMatrix(t *testing.T) {
 
 	cookieOnly := httptest.NewRequest(http.MethodGet, "/rpc", nil)
 	cookieOnly.AddCookie(cookie)
-	if actor, ok := clientActorFrom(s.admitRPCRequest(cookieOnly)); !ok || actor.Kind != clientActorHuman {
-		t.Fatalf("cookie-only actor = %+v, %v; want human", actor, ok)
+	if actor, ok := clientActorFrom(s.admitRPCRequest(cookieOnly)); !ok || actor.Kind != clientActorBearer {
+		t.Fatalf("cookie-only actor = %+v, %v; want non-human bearer", actor, ok)
+	}
+
+	queryOnly := httptest.NewRequest(http.MethodGet, "/rpc?token="+url.QueryEscape(token), nil)
+	if actor, ok := clientActorFrom(s.admitRPCRequest(queryOnly)); !ok || actor.Kind != clientActorBearer {
+		t.Fatalf("query-only actor = %+v, %v; want non-human bearer", actor, ok)
 	}
 
 	browser := httptest.NewRequest(http.MethodGet, "/rpc?token="+token, nil)

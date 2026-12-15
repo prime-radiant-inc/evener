@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -75,7 +76,7 @@ func newHumanRPCServer(t *testing.T, cfg hubcore.WebConfig) (*httptest.Server, *
 func dialHubRPCAdmittedHuman(t *testing.T, hub *httptest.Server) *appwire.Client {
 	t.Helper()
 	cookie := matrixCookie(t, hub)
-	client := matrixDial(t, hub, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "")
+	client := matrixDial(t, hub, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}}, "token="+url.QueryEscape(matrixFixtureCredential))
 	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
