@@ -2,6 +2,7 @@ package htmlviewer
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"net/http"
@@ -33,7 +34,12 @@ func TestViewerAllowlistHeader(t *testing.T) {
 
 // The seat nests the frame one div deep and scrolls inside a bounded row,
 // matching how the workspace portals the live frame into its slot.
-const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:min(var(--snapshot-height,100px),200dvh);border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><div style="overflow-y:auto;block-size:100vh"><div id="seat"><div><iframe title="Viewer" src="%s"></iframe></div></div></div></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>`
+const chatPage = `<!doctype html><style>iframe{display:block;width:100%%;height:min(var(--snapshot-height,100px),200dvh);border:0}main.expanded iframe{height:80vh}</style><main><button onclick="this.parentElement.classList.toggle('expanded')">Expand</button><div style="overflow-y:auto;block-size:100vh"><div id="seat"><div><iframe title="Viewer" src="%s"></iframe></div></div></div></main><button id="control" onclick="fetch('/receiver').then(() => this.dataset.control = 'ok')">Control</button>%s`
+
+// The chat page's width control narrows the seat, and the foreign control posts
+// a valid bounded hint into the viewer from the chat window instead of the
+// mounted author frame.
+const chatControls = `<button id="width" onclick="var s=document.getElementById('seat');s.style.width=s.style.width?'':'240px'">Width</button><button id="foreign" onclick="document.querySelector('#seat iframe').contentWindow.postMessage({type:'snapshot-size',height:500},'*')">Foreign</button>`
 
 // The sizing apps give the live frame a deterministic extent, so the browser
 // check can assert the frame follows author content instead of its caps.
@@ -46,6 +52,32 @@ const flowApp = `<style>body{margin:20px}button{display:block;height:30px;margin
 const viewportApp = `<style>html,body{margin:0;height:100%}#game{height:100%}</style>` + counter + `<div id="game"></div>`
 
 const tallApp = `<style>html,body{margin:0}#long{height:3000px;margin:0}</style>` + counter + `<div id="long"></div>`
+
+// A fixed-position root leaves no in-flow height, so only its margins would be
+// measurable.
+const fixedApp = `<style>body{margin:8px}#fixed{position:fixed;inset:0}</style><div id="fixed">` + counter + `</div>`
+
+// The flexible block shrinks as the frame grows, so a height-only feedback loop
+// alternates between the content height and the frame height.
+const loopApp = `<style>html,body{margin:0}button{display:block;height:30px;margin:0}#flex{height:calc(600px - 100vh)}</style>` +
+	counter + `<div id="flex"></div>`
+
+// The square follows the frame width, so narrowing the seat must re-measure the
+// author content.
+const reflowApp = `<style>html,body{margin:0}button{display:block;height:30px;margin:0}#square{width:100%;aspect-ratio:1}</style>` +
+	counter + `<div id="square"></div>`
+
+func dataImage(height int) string {
+	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="%d"><rect width="10" height="%d"/></svg>`, height, height)
+	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(svg))
+}
+
+// The picture swaps a small image for a tall one when the emulated scheme turns
+// dark, so the author's overflow changes through a load alone: no DOM mutation,
+// and the viewport-sized root keeps its box. The small initial image keeps the
+// flow inside the viewport, leaving no resize measure pending.
+var imageApp = `<style>html,body{margin:0;height:100%}button{position:absolute;top:0;height:30px;margin:0}</style>` + counter +
+	`<picture><source media="(prefers-color-scheme: dark)" srcset="` + dataImage(640) + `"><img src="` + dataImage(10) + `" alt=""></picture>`
 
 func TestBrowserPolicies(t *testing.T) {
 	if os.Getenv("EVENER_HTML_VIEWER_BROWSER_TESTS") != "1" {
@@ -103,7 +135,7 @@ func TestBrowserPolicies(t *testing.T) {
 		if src == "" {
 			src = "/viewer?viewer=1"
 		}
-		fmt.Fprintf(w, chatPage, src)
+		fmt.Fprintf(w, chatPage, src, chatControls)
 	})
 	for _, app := range []struct {
 		path   string
@@ -112,6 +144,10 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-flow", []byte(flowApp)},
 		{"/app-viewport", []byte(viewportApp)},
 		{"/app-tall", []byte(tallApp)},
+		{"/app-fixed", []byte(fixedApp)},
+		{"/app-loop", []byte(loopApp)},
+		{"/app-reflow", []byte(reflowApp)},
+		{"/app-image", []byte(imageApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}

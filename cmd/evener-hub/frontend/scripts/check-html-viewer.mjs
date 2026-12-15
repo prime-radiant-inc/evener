@@ -180,10 +180,14 @@ for (const engine of engines) {
           target,
           { timeout: 5000 },
         );
-      const openApp = async (path) => {
+      const openRaw = async (path) => {
         await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
         const app = page.frameLocator("#seat iframe");
         await settle(app, true);
+        return app;
+      };
+      const openApp = async (path) => {
+        const app = await openRaw(path);
         await page.waitForFunction(
           () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
           null,
@@ -215,6 +219,85 @@ for (const engine of engines) {
       assert.ok(
         Math.abs((await height()) - shrunk) <= 3,
         `${engine.name} unrelated or unbounded child messages changed the size`,
+      );
+      await page.locator("#foreign").dispatchEvent("click");
+      await page.waitForTimeout(300);
+      assert.ok(
+        Math.abs((await height()) - shrunk) <= 3,
+        `${engine.name} a valid hint from an unrelated window changed the size`,
+      );
+
+      // A late image load grows the author overflow without a mutation or root
+      // resize, so only the load can report it. The scheme switch selects the
+      // tall source of an existing picture.
+      await page.emulateMedia({ colorScheme: "light" });
+      const image = await openApp("app-image");
+      await page.waitForFunction(() => {
+        const el = document.querySelector("#seat iframe");
+        const hint = Number.parseFloat(el.style.getPropertyValue("--snapshot-height"));
+        return Math.abs(el.getBoundingClientRect().height - hint) <= 1;
+      });
+      const beforeImage = await height();
+      await page.emulateMedia({ colorScheme: "dark" });
+      const natural = await image
+        .frameLocator("iframe")
+        .locator("img")
+        .evaluate(
+          (el) =>
+            new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(new Error("image source did not switch")), 10000);
+              const ready = () => {
+                if (el.naturalHeight < 500) return;
+                clearTimeout(timer);
+                resolve(el.naturalHeight);
+              };
+              el.addEventListener("load", ready);
+              ready();
+            }),
+        );
+      assert.ok(natural >= 500, `${engine.name} late image did not load`);
+      await page.waitForFunction(
+        (start) => document.querySelector("#seat iframe").getBoundingClientRect().height >= start + 500,
+        beforeImage,
+        { timeout: 10000 },
+      );
+      await page.emulateMedia({ colorScheme: "light" });
+
+      // Viewport-dependent content must settle instead of alternating as each
+      // applied hint changes the viewport that produced it.
+      await openApp("app-loop");
+      const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
+        const seen = [];
+        for (let i = 0; i < 40; i++) {
+          seen.push(el.getBoundingClientRect().height);
+          await new Promise((next) => requestAnimationFrame(next));
+        }
+        return [Math.min(...seen), Math.max(...seen)];
+      });
+      assert.ok(cycles[1] - cycles[0] <= 1, `${engine.name} viewport-dependent size alternated: ${cycles}`);
+
+      // A width change is reflow even when the author content height follows it.
+      await openApp("app-reflow");
+      const wide = await height();
+      await page.locator("#width").dispatchEvent("click");
+      await heightSettles(270);
+      const narrow = await height();
+      assert.ok(narrow < wide - 500, `${engine.name} narrowing the seat did not reflow the author content`);
+      await page.locator("#width").dispatchEvent("click");
+      await heightSettles(wide);
+
+      // A fixed root has no in-flow content: its margins must not become the size.
+      await openRaw("app-fixed");
+      const fixedInitial = await height();
+      await page.waitForTimeout(400);
+      assert.ok(
+        Math.abs((await height()) - fixedInitial) <= 1,
+        `${engine.name} margin-only content changed the size: ${fixedInitial} -> ${await height()}`,
+      );
+      assert.equal(
+        await page.locator("#seat iframe").evaluate((el) => el.style.getPropertyValue("--snapshot-height")),
+        "",
+        `${engine.name} margin-only content produced a size hint`,
       );
 
       await openApp("app-viewport");
