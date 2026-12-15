@@ -12,7 +12,7 @@ import {
   holdReaderFrames,
   installTranscriptGeometry,
 } from "../../panes/session/transcript/transcriptReadingGeometryTestUtils";
-import { returnFromAgentCascade } from "../../panes/zoom/actions";
+import { enterAgentCascade, returnFromAgentCascade } from "../../panes/zoom/actions";
 import { cascadeClient, cascadeContext, cascadeThread } from "../../panes/zoom/cascadeTestUtils";
 import { recordCascadeOrigin } from "../../panes/zoom/inspectionOrigin";
 import type { SessionZoomParams } from "../../panes/zoom/intent";
@@ -55,7 +55,11 @@ import { currentSessionRef, type OpenPaneRecord, resetWorkspaceStoreForTests, wo
 import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "./ActivitySidebar";
 import styles from "./activitybar.module.css";
 import { ActivityBoundaryObserver } from "./activityPagingTestUtils";
-import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
+import {
+  ACTIVITY_VIEW_STORAGE_KEY,
+  activitySidebarStore,
+  resetActivitySidebarStoreForTests,
+} from "./activitySidebarStore";
 import { ActivitySidebar as ActivitySidebarUnderTest } from "./activitySidebarTestUtils";
 
 beforeAll(async () => {
@@ -599,10 +603,9 @@ test.each(["wheel", "key"] as const)(
       frames.restore();
     }
   },
-  30_000,
 );
 
-test("desktop delegate rows build six nested edges beside the mounted center and parent crumbs pop at the unchanged root URL", async () => {
+function sixLevelDelegateFixture() {
   const refs = [
     "remote:root",
     "remote:child",
@@ -627,22 +630,39 @@ test("desktop delegate rows build six nested edges beside the mounted center and
     delegates: { known: true, active: 1, total: 1, failed: 0, completed: 0 },
     jobs: { known: true, active: refs.indexOf(ref) + 1, total: refs.indexOf(ref) + 101, failed: 0, completed: 100 },
   }));
-  client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
-    context: context(ref),
-    scope: scope ?? "session",
-    delegates: refs[refs.indexOf(ref) + 1]
-      ? [
-          activityDelegate({
-            ownerRef: ref,
-            rootRef: root,
-            childRef: refs[refs.indexOf(ref) + 1],
-            delegateId: `edge-${refs[refs.indexOf(ref) + 1]}`,
-            description: `Open ${refs[refs.indexOf(ref) + 1]}`,
-          }),
-        ]
-      : [],
-    page: { complete: true, issues: [] },
-  }));
+  const chain = refs.slice(1).map((child, index) =>
+    activityDelegate({
+      ownerRef: refs[index],
+      rootRef: root,
+      childRef: child,
+      delegateId: `edge-${child}`,
+      description: `Open ${child}`,
+    }),
+  );
+  client.on("evener/thread/delegates/list", ({ ref, scope }) => {
+    const start = refs.indexOf(ref);
+    return {
+      context: context(ref),
+      scope: scope ?? "session",
+      delegates:
+        start < 0
+          ? []
+          : refs.slice(start + 1).map((child, offset) =>
+              activityDelegate({
+                ownerRef: refs[start + offset],
+                rootRef: root,
+                childRef: child,
+                delegateId: `edge-${child}`,
+                description: `Open ${child}`,
+              }),
+            ),
+      page: { complete: true, issues: [] },
+    };
+  });
+  return { refs, root, client, chain };
+}
+
+function mountDrillFixture(client: ReturnType<typeof cascadeClient>, root: string) {
   connectionStore.getState().connect(client);
   installFocusedScope(root);
   workspaceStore.setState({
@@ -651,6 +671,11 @@ test("desktop delegate rows build six nested edges beside the mounted center and
   });
   window.history.replaceState({}, "", "/s/remote%3Aroot");
   activitySidebarStore.getState().openWith("agents");
+}
+
+test("desktop delegate rows build six nested edges beside the mounted center", async () => {
+  const { refs, root, client, chain } = sixLevelDelegateFixture();
+  mountDrillFixture(client, root);
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 500 });
   try {
@@ -669,51 +694,94 @@ test("desktop delegate rows build six nested edges beside the mounted center and
     await conversation.findByText(`${root} real content`);
     const editor = await conversation.findByRole("textbox", { name: "Message" });
     const transcript = conversation.getByTestId("transcript-virtual-list");
-    let inspectorId = "";
-    for (const [index, child] of refs.slice(1).entries()) {
-      const drill = await within(screen.getByTestId("activity-sidebar")).findByRole("button", {
-        name: new RegExp(`Open ${child}`),
-      });
-      await act(async () => fireEvent.click(drill));
-      expect(workspaceStore.getState().panes.find((pane) => pane.id === source.id)).toBe(source);
-      expect(workspaceStore.getState().panes).toHaveLength(2);
-      expect(conversationPaneLifetime(source)).toBe(lifetime);
-      expect(conversation.getByRole("textbox", { name: "Message" })).toBe(editor);
-      expect(conversation.getByTestId("transcript-virtual-list")).toBe(transcript);
-      const inspector = workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom");
-      if (!inspector) throw new Error("Missing secondary inspector");
-      if (!inspectorId) inspectorId = inspector.id;
-      expect(inspector.id).toBe(inspectorId);
-      expect(inspector.slot).toBe("secondary");
-      await screen.findByText(`${child} real content`);
-      // The mounted origin root never renders: the first drill shows only the
-      // drilled leaf, level 2 keeps the readable pair with no spines, and
-      // deeper levels collapse the earlier non-origin ancestors to spines.
-      expect(screen.getAllByTestId("cascade-column")).toHaveLength(index === 0 ? 1 : 2);
-      expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(Math.max(0, index - 1));
-      expect(currentSessionRef(workspaceStore.getState())).toBe(child);
-      expect(
-        within(conversation.getByTestId("statusbar")).getByRole("button", {
-          name: "Jobs, 1 of 101 running - open Overview",
-        }),
-      ).toBeTruthy();
-      const inspectorFooter = within(screen.getByTestId(`inspection-${inspectorId}`)).getByTestId("statusbar");
-      expect(
-        within(inspectorFooter).getByRole("button", {
-          name: `Jobs, ${index + 2} of ${index + 102} running - open Overview`,
-        }),
-      ).toBeTruthy();
-    }
-    expect(screen.getAllByTestId("cascade-spine")).toHaveLength(4);
+    const leaf = refs[refs.length - 1];
+    if (!leaf) throw new Error("Missing leaf fixture");
+    const drill = await within(screen.getByTestId("activity-sidebar")).findByRole("button", {
+      name: new RegExp(`^(?!Collapse ).*Open ${leaf}`),
+    });
+    await act(async () => fireEvent.click(drill));
+    expect(workspaceStore.getState().panes.find((pane) => pane.id === source.id)).toBe(source);
+    expect(workspaceStore.getState().panes).toHaveLength(2);
+    expect(conversationPaneLifetime(source)).toBe(lifetime);
+    expect(conversation.getByRole("textbox", { name: "Message" })).toBe(editor);
+    expect(conversation.getByTestId("transcript-virtual-list")).toBe(transcript);
+    const inspector = workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom");
+    if (!inspector) throw new Error("Missing secondary inspector");
+    const inspectorId = inspector.id;
+    expect(inspector.slot).toBe("secondary");
+    expect((inspector.params as SessionZoomParams).edges).toEqual(
+      chain.map((delegate) => ({
+        ownerRef: delegate.ownerRef,
+        childRef: delegate.childRef,
+        delegateId: delegate.delegateId,
+      })),
+    );
+    await screen.findByText(`${leaf} real content`);
+    // The mounted origin root never renders: the readable pair is the leaf and
+    // its parent, and the earlier non-origin ancestors collapse to spines.
+    expect(screen.getAllByTestId("cascade-column")).toHaveLength(2);
+    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(4);
+    expect(currentSessionRef(workspaceStore.getState())).toBe(leaf);
+    expect(
+      within(conversation.getByTestId("statusbar")).getByRole("button", {
+        name: "Jobs, 1 of 101 running - open Overview",
+      }),
+    ).toBeTruthy();
+    const inspectorFooter = within(screen.getByTestId(`inspection-${inspectorId}`)).getByTestId("statusbar");
+    expect(
+      within(inspectorFooter).getByRole("button", {
+        name: "Jobs, 7 of 107 running - open Overview",
+      }),
+    ).toBeTruthy();
     expect(workspaceStore.getState().panes).toHaveLength(2);
     expect(workspaceStore.getState().panes.filter((pane) => pane.type === "transcript")).toHaveLength(0);
     const parent = screen.getAllByTestId("cascade-column")[0];
     if (!parent) throw new Error("Missing parent column");
+    await screen.findByText("remote:sixth real content");
     window.getSelection()?.selectAllChildren(within(parent).getByText("remote:sixth real content"));
     fireEvent.scroll(within(parent).getByTestId("transcript-virtual-list"));
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:seventh");
     const footer = within(screen.getByTestId(`inspection-${inspectorId}`)).getByTestId("statusbar");
     expect(within(footer).getByRole("button", { name: "Jobs, 7 of 107 running - open Overview" })).toBeTruthy();
+  } finally {
+    if (height) Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+    else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+  }
+  expect(currentSessionRef(workspaceStore.getState())).toBe(refs[refs.length - 1]);
+  expect(window.location.pathname).toBe("/s/remote%3Aroot");
+});
+
+test("parent crumbs pop the six-level cascade at the unchanged root URL", async () => {
+  const { root, client, chain } = sixLevelDelegateFixture();
+  window.localStorage.setItem(
+    ACTIVITY_VIEW_STORAGE_KEY,
+    JSON.stringify({ "remote:child": { open: true, tab: "agents", categories: {} } }),
+  );
+  mountDrillFixture(client, root);
+  const inspectorId = enterAgentCascade(chain);
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 500 });
+  try {
+    render(
+      <ClientProvider client={client}>
+        <MotionProvider>
+          <JourneyPane Session={Session} />
+          <ActivitySidebar />
+        </MotionProvider>
+      </ClientProvider>,
+    );
+    const source = workspaceStore.getState().panes.find((pane) => pane.id === "root");
+    if (!source) throw new Error("Missing center source");
+    const lifetime = conversationPaneLifetime(source);
+    const conversation = within(screen.getByTestId(`conversation-${source.id}`));
+    await conversation.findByText(`${root} real content`);
+    const editor = await conversation.findByRole("textbox", { name: "Message" });
+    await screen.findByText("remote:seventh real content");
+    expect(screen.getAllByTestId("cascade-column")).toHaveLength(2);
+    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(4);
+    const parent = screen.getAllByTestId("cascade-column")[0];
+    if (!parent) throw new Error("Missing parent column");
+    await screen.findByText("remote:sixth real content");
     const sidebar = within(screen.getByTestId("activity-sidebar"));
     fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
     await sidebar.findByText("wire-remote:seventh");
@@ -723,7 +791,7 @@ test("desktop delegate rows build six nested edges beside the mounted center and
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:seventh");
     expect(sidebar.getByText("wire-remote:seventh")).toBeTruthy();
     fireEvent.click(sidebar.getByRole("button", { name: "child work" }));
-    await sidebar.findByRole("button", { name: /Open remote:grandchild/ });
+    await sidebar.findByRole("button", { name: /^(?!Collapse ).*Open remote:grandchild/ });
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:child");
     fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
     await sidebar.findByText("wire-remote:child");
@@ -735,7 +803,7 @@ test("desktop delegate rows build six nested edges beside the mounted center and
     // Re-drilling from the retained Agents view keeps the per-scope view
     // state working across the ref change.
     fireEvent.click(sidebar.getByRole("tab", { name: /^Agents,/ }));
-    fireEvent.click(await sidebar.findByRole("button", { name: /Open remote:grandchild/ }));
+    fireEvent.click(await sidebar.findByRole("button", { name: /^(?!Collapse ).*Open remote:grandchild/ }));
     await waitFor(() => expect(currentSessionRef(workspaceStore.getState())).toBe("remote:grandchild"));
     expect(activitySidebarStore.getState().tab).toBe("agents");
     fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
@@ -749,6 +817,7 @@ test("desktop delegate rows build six nested edges beside the mounted center and
     await act(async () => returnFromAgentCascade(inspectorId));
     expect(workspaceStore.getState().panes).toEqual([source]);
     expect(workspaceStore.getState().focusedPaneId).toBe(source.id);
+    expect(conversationPaneLifetime(source)).toBe(lifetime);
     expect(conversation.getByRole("textbox", { name: "Message" })).toBe(editor);
     expect(document.activeElement).toBe(editor);
   } finally {
@@ -757,7 +826,7 @@ test("desktop delegate rows build six nested edges beside the mounted center and
   }
   expect(currentSessionRef(workspaceStore.getState())).toBe(root);
   expect(window.location.pathname).toBe("/s/remote%3Aroot");
-}, 60_000);
+});
 
 test("cascade sidebar parent crumbs preserve the requested source alias at its proven ancestor position", async () => {
   const context = (ref: string) =>
