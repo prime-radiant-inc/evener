@@ -115,12 +115,13 @@ function taskCardIsPartial(item: ItemModel): boolean {
 
 const taskCardSummary = weakMemo((item: ItemModel) => {
   if (!taskCardIsPartial(item)) return taskMutationSummary(item, "statusless");
-  const earned = item.outlineMeta?.summaryDetail;
+  const meta = item.outlineMeta;
+  if (meta?.taskMutation === false) return "";
+  const earned = meta?.summaryDetail;
   if (earned !== undefined) return earned;
-  // The hub's outline metadata names the last task touch when it stripped
-  // the request, and its mutation bit describes the request shape rather than
-  // whether this call changed status (a reassertion emits the same summary).
-  if (item.outlineMeta?.taskMutation === true) return item.outlineMeta.taskSummary ?? "";
+  // Older outlines carry only the request-shape mutation bit and task summary;
+  // keep displaying that summary when it is all the metadata provides.
+  if (meta?.taskMutation === true) return meta.taskSummary ?? "";
   return taskMutationSummary(item, "statusless");
 });
 

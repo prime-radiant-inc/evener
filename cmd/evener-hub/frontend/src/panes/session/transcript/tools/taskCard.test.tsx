@@ -214,6 +214,39 @@ test("an omitted task mutation outline without the mutation flag stays suppresse
   expect(screen.queryByTestId("tool-call-item")).toBeNull();
 });
 
+test("an omitted task reassertion with a surviving request stays suppressed", () => {
+  renderItem(
+    taskItem({ update: [{ id: 5, status: "in_progress", notes: "N".repeat(4096) }] }, "", {
+      bodyOmitted: true,
+      raw: undefined,
+      outlineMeta: { summaryTarget: "task_list", taskMutation: false, taskSummary: "fifth · in_progress" },
+    }),
+  );
+  expect(screen.queryByTestId("tool-call-item")).toBeNull();
+});
+
+test("an omitted large task mutation shows its resolved outline summary and disclosure", () => {
+  const resolvedSummary = "☑ TASK_8220";
+  renderItem(
+    taskItem({}, "", {
+      argumentsJSON: "",
+      output: "",
+      bodyOmitted: true,
+      outlineMeta: {
+        summaryTarget: "task_list",
+        taskMutation: true,
+        taskSummary: "TASK_8220 · done",
+        summaryDetail: resolvedSummary,
+      },
+    }),
+  );
+  expect(screen.getByTestId("tool-call-item")).toBeTruthy();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(resolvedSummary);
+  expect(rowIsOpen()).toBe(false);
+  openRow();
+  expect(rowIsOpen()).toBe(true);
+});
+
 test("a long folded task summary reopens at a UTF-8 character boundary", () => {
   const item = taskItem({ add: [{ description: "💡".repeat(150) }] });
   const online = foldedSummary(item);

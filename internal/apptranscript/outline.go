@@ -185,9 +185,12 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.SummaryDetail = pluralCount(len(ask.Questions), "question", "questions")
 		}
 	case "task_list":
-		mutation := taskListMutates(args)
-		meta.TaskMutation = new(mutation)
+		visible, summary := taskOutlineCard(item, args)
+		meta.TaskMutation = new(visible)
 		meta.TaskSummary = taskSummary(item, args)
+		if visible {
+			meta.SummaryDetail = summary
+		}
 	case "delegate", "delegate_send":
 		meta.Delegate = outlineDelegate(item, args)
 	case "job_status", "job_stop":
@@ -1028,6 +1031,252 @@ func taskListMutates(args map[string]any) bool {
 	return false
 }
 
+var (
+	taskTouchByStatus = map[string]string{
+		"done":        "done",
+		"cancelled":   "cancelled",
+		"in_progress": "started",
+	}
+	taskTouchMark = map[string]string{
+		"added":     "☐",
+		"done":      "☑",
+		"cancelled": "☒",
+		"started":   "→",
+	}
+)
+
+type taskTouchedRow struct {
+	touch string
+	label string
+}
+
+type taskUpdateEntry struct {
+	index  int
+	update map[string]any
+}
+
+type taskNoteEntry struct {
+	index int
+	note  string
+}
+
+// taskOutlineCard resolves the collapsed card's visibility and folded summary
+// from the complete request and recorded task state before the body is
+// stripped. A status reassertion earns neither, while a real status change or
+// statusless note keeps its card and detail stable across hydration.
+func taskOutlineCard(item appwire.ThreadItem, args map[string]any) (bool, string) {
+	if !taskListMutates(args) {
+		return false, ""
+	}
+	summary := ""
+	if rows := taskTouchedRows(item, args); len(rows) > 0 {
+		last := rows[len(rows)-1]
+		summary = taskTouchMark[last.touch] + " " + last.label
+	} else {
+		summary = taskStatuslessNoteSummary(item, args)
+	}
+	if summary == "" {
+		return false, ""
+	}
+	return true, clipBytes(summary, outlineTaskSummaryClip)
+}
+
+func taskTouchedRows(item appwire.ThreadItem, args map[string]any) []taskTouchedRow {
+	switch action := stringArg(args, "action"); action {
+	case "append":
+		return taskAppendRows(taskObjectList(args["tasks"]), true)
+	case "update":
+		updates := finalTaskUpdates(taskObjectList(args["updates"]))
+		if len(updates) == 0 {
+			return nil
+		}
+		return taskUpdateRows(item, updates)
+	case "":
+		adds := taskObjectList(args["add"])
+		updates := finalTaskUpdates(taskObjectList(args["update"]))
+		if len(adds) == 0 && len(updates) == 0 {
+			return nil
+		}
+		rows := taskAppendRows(adds, false)
+		return append(rows, taskUpdateRows(item, updates)...)
+	default:
+		return nil
+	}
+}
+
+func taskObjectList(value any) []map[string]any {
+	list, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	objects := make([]map[string]any, 0, len(list))
+	for _, raw := range list {
+		if object, ok := raw.(map[string]any); ok {
+			objects = append(objects, object)
+		}
+	}
+	return objects
+}
+
+func taskAppendRows(tasks []map[string]any, legacy bool) []taskTouchedRow {
+	rows := make([]taskTouchedRow, 0, len(tasks))
+	for _, task := range tasks {
+		label := "(untitled task)"
+		if description, ok := task["description"].(string); ok {
+			label = description
+		} else if title, ok := task["title"].(string); ok {
+			label = title
+		} else if legacy {
+			if prompt, ok := task["prompt"].(string); ok {
+				label = prompt
+			}
+		}
+		rows = append(rows, taskTouchedRow{touch: "added", label: label})
+	}
+	return rows
+}
+
+func finalTaskUpdates(updates []map[string]any) []taskUpdateEntry {
+	latestStatus := make(map[float64]taskUpdateEntry)
+	lastNotes := make(map[float64]taskNoteEntry)
+	unmarked := make([]taskUpdateEntry, 0, len(updates))
+	for index, update := range updates {
+		id, hasID := numberArg(update, "id")
+		if !hasID {
+			unmarked = append(unmarked, taskUpdateEntry{index: index, update: update})
+			continue
+		}
+		if stringArg(update, "status") != "" {
+			latestStatus[id] = taskUpdateEntry{index: index, update: update}
+		}
+		if note := stringArg(update, "notes"); note != "" {
+			lastNotes[id] = taskNoteEntry{index: index, note: note}
+		}
+	}
+	entries := make([]taskUpdateEntry, 0, len(latestStatus)+len(unmarked))
+	for id, entry := range latestStatus {
+		merged := make(map[string]any, len(entry.update)+1)
+		for key, value := range entry.update {
+			merged[key] = value
+		}
+		index := entry.index
+		if note, ok := lastNotes[id]; ok {
+			merged["notes"] = note.note
+			if note.index > index {
+				index = note.index
+			}
+		}
+		entries = append(entries, taskUpdateEntry{index: index, update: merged})
+	}
+	entries = append(entries, unmarked...)
+	slices.SortFunc(entries, func(a, b taskUpdateEntry) int {
+		return a.index - b.index
+	})
+	return entries
+}
+
+func taskUpdateRows(item appwire.ThreadItem, updates []taskUpdateEntry) []taskTouchedRow {
+	states := recordedTaskStates(item.Raw)
+	statesByID := make(map[float64]recordedTaskState, len(states))
+	for _, state := range states {
+		statesByID[state.ID] = state
+	}
+	rows := make([]taskTouchedRow, 0, len(updates))
+	touched := make(map[float64]bool)
+	completedAny := false
+	for _, entry := range updates {
+		update := entry.update
+		touch := taskTouchByStatus[stringArg(update, "status")]
+		if touch == "" {
+			continue
+		}
+		id, hasID := numberArg(update, "id")
+		var stateTask *recordedTaskState
+		if hasID {
+			touched[id] = true
+			if state, ok := statesByID[id]; ok {
+				task := state
+				stateTask = &task
+			}
+		}
+		if touch == "started" && stateTask != nil && stateTask.Started != nil && !*stateTask.Started {
+			continue
+		}
+		if (touch == "done" || touch == "cancelled") &&
+			stateTask != nil && stateTask.Settled != nil && !*stateTask.Settled {
+			continue
+		}
+		if touch == "done" || touch == "cancelled" {
+			completedAny = true
+		}
+		rows = append(rows, taskTouchedRow{touch: touch, label: taskLabelForID(statesByID, id, hasID)})
+	}
+	if started := autoStartedTask(states, touched, completedAny); started != nil {
+		rows = append(rows, taskTouchedRow{
+			touch: "started",
+			label: taskLabelForID(statesByID, started.ID, true),
+		})
+	}
+	return rows
+}
+
+func taskLabelForID(statesByID map[float64]recordedTaskState, id float64, hasID bool) string {
+	if !hasID {
+		return "(task)"
+	}
+	if state, ok := statesByID[id]; ok && state.Description != "" {
+		return state.Description
+	}
+	return "#" + strconv.FormatFloat(id, 'f', -1, 64)
+}
+
+func taskStatuslessNoteSummary(item appwire.ThreadItem, args map[string]any) string {
+	var updates []map[string]any
+	switch action := stringArg(args, "action"); action {
+	case "update":
+		updates = taskObjectList(args["updates"])
+	case "":
+		updates = taskObjectList(args["update"])
+	default:
+		return ""
+	}
+	notes := make(map[float64]string)
+	order := make([]float64, 0, len(updates))
+	statused := make(map[float64]bool)
+	for _, update := range updates {
+		id, hasID := numberArg(update, "id")
+		if !hasID {
+			continue
+		}
+		if note := stringArg(update, "notes"); note != "" {
+			if _, seen := notes[id]; !seen {
+				order = append(order, id)
+			}
+			notes[id] = note
+		}
+		if stringArg(update, "status") != "" {
+			statused[id] = true
+		}
+	}
+	lastID := 0.0
+	found := false
+	for _, id := range order {
+		if statused[id] {
+			continue
+		}
+		lastID = id
+		found = true
+	}
+	if !found {
+		return ""
+	}
+	statesByID := make(map[float64]recordedTaskState)
+	for _, state := range recordedTaskStates(item.Raw) {
+		statesByID[state.ID] = state
+	}
+	return "✎ " + taskLabelForID(statesByID, lastID, true)
+}
+
 // taskSummary names the last task mutation the call made, in the order the
 // full-history folded line reads it: additions first, then updates, then the
 // task the daemon started on the call's behalf. Recorded state fills in a
@@ -1134,6 +1383,9 @@ type recordedTaskState struct {
 	// in_progress task of a mutation snapshot: true only when this call moved
 	// the task into progress. Older snapshots lack it.
 	Started *bool `json:"started"`
+	// Settled is the terminal-status analogue: true only when this call
+	// transitioned the task into done/cancelled. Older snapshots lack it.
+	Settled *bool `json:"settled"`
 }
 
 func recordedTaskStates(raw json.RawMessage) []recordedTaskState {

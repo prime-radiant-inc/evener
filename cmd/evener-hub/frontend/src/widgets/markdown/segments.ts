@@ -506,7 +506,6 @@ function lastClosedMermaidFenceEnd(source: string): number {
 export function splitLiveMarkdownSegments(
   realSource: string,
   cache: { current: LiveSegmentsCache | null },
-  breaks = false,
 ): MarkdownSegment[] {
   const end = lastClosedMermaidFenceEnd(realSource);
   const candidate = realSource.slice(0, end);
@@ -521,7 +520,7 @@ export function splitLiveMarkdownSegments(
     entry = {
       key: candidate,
       headSource,
-      headSegments: headSource === "" ? [] : splitMarkdownSegments(headSource, null, breaks),
+      headSegments: headSource === "" ? [] : splitMarkdownSegments(headSource, null),
       headHasDef: headSource !== "" && containsLinkDefinition(headSource),
       tailKey: "",
       tailTokens: [],
@@ -536,7 +535,7 @@ export function splitLiveMarkdownSegments(
   // head and tail separately. The tail's own definitions are caught by the
   // window gate below (or, for a short tail, by the whole-tail check).
   if (entry.headHasDef) {
-    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
+    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
   }
   if (tailSource === "") {
     return entry.headSegments;
@@ -548,16 +547,16 @@ export function splitLiveMarkdownSegments(
       // across the boundary), or a mermaid fence inside the window, which
       // would render as a code block while live: whole-source, exactly the
       // pre-throttle fallback.
-      return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
+      return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
     }
     if (entry.tailKey !== split.head) {
-      const prefixSegments = splitMarkdownSegments(split.head, split.head, breaks);
+      const prefixSegments = splitMarkdownSegments(split.head, split.head);
       // The frozen head is empty whenever it was rejected (a nested
       // list-continuation fence), so the tail is the whole source and the
       // settled prefix can still carry an earlier top-level closed diagram.
       // Windowing keeps only markdown tokens; decline rather than drop it.
       if (prefixSegments.some((segment) => segment.kind !== "markdown")) {
-        return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
+        return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
       }
       entry.tailKey = split.head;
       entry.tailTokens = prefixSegments.flatMap((segment) => (segment.kind === "markdown" ? segment.tokens : []));
@@ -576,10 +575,10 @@ export function splitLiveMarkdownSegments(
     return [...entry.headSegments, windowSegment];
   }
   if (containsLinkDefinition(tailSource)) {
-    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource, breaks);
+    return splitMarkdownSegments(closeOpenMarkdown(realSource), realSource);
   }
 
-  const tailSegments = splitMarkdownSegments(closeOpenMarkdown(tailSource), tailSource, breaks);
+  const tailSegments = splitMarkdownSegments(closeOpenMarkdown(tailSource), tailSource);
   if (entry.headSegments.length === 0) return tailSegments;
   return [...entry.headSegments, ...tailSegments];
 }
