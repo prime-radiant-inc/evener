@@ -89,9 +89,15 @@ test("a file link inside a diagram gets no Open beside portal, while the same hr
     </TranscriptRenderProvider>,
   );
 
-  // Prose link: rewritten to the session-scoped doc URL and given one portal.
+  // Prose link: rewritten to the clean session-scoped document URL and given one portal.
   const prose = screen.getByRole("link", { name: "prose" });
-  expect(new URL(prose.getAttribute("href") ?? "", "https://hub.example").pathname).toBe("/doc/file");
+  const proseURL = new URL(prose.getAttribute("href") ?? "", "https://hub.example");
+  expect(proseURL.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(proseURL.hash.startsWith("#doc:")).toBe(true);
+  expect(JSON.parse(decodeURIComponent(proseURL.hash.slice("#doc:".length)))).toMatchObject({
+    session: thread.ref,
+    path: "docs/report.md",
+  });
   expect(screen.getAllByRole("button", { name: "Open beside: docs/report.md" })).toHaveLength(1);
 
   // Diagram link: untouched, no portal.

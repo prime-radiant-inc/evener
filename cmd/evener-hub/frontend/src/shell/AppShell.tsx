@@ -199,12 +199,14 @@ function usePathname(interactiveNavigation: MutableRefObject<string | null>): re
       readRouteState();
     };
     window.addEventListener("popstate", onPopState);
+    window.addEventListener("hashchange", readRouteState);
     const unobserve = observeRouteHistory(() => bumpHistoryRevision());
     // A child mount effect may already have canonicalized the focused pane's
     // URL. Subscribe before catching up so that first navigation is not lost.
     readRouteState();
     return () => {
       window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("hashchange", readRouteState);
       unobserve();
     };
   }, [interactiveNavigation]);
@@ -814,14 +816,15 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     (route?.type === "session" && pendingSessionRef.current !== null) ||
     (attentionToken !== null && restoredAttentionTokenRef.current !== attentionToken);
   const routeDeferred = isRouteDeferred();
+  const sharedDocumentHash = window.location.hash;
 
   // Open a shared document URL through the existing doc pane only after
   // async session placement, so the routed conversation cannot replace the
   // document it just opened.
   useEffect(() => {
     if (routeDeferred) return;
-    openDocDeepLink(window.location.hash);
-  }, [routeDeferred]);
+    openDocDeepLink(sharedDocumentHash);
+  }, [routeDeferred, sharedDocumentHash]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: workspacePanesVersion is a deliberate trigger-only dep for route-owned primary replacement ordering
   useEffect(() => {

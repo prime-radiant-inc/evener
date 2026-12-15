@@ -77,14 +77,32 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function documentLink(link: HTMLElement) {
+  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
+  const prefix = "#doc:";
+  if (!url.hash.startsWith(prefix)) throw new Error("expected a document deep link");
+  expect(url.href).not.toContain("token=");
+  const payload = JSON.parse(decodeURIComponent(url.hash.slice(prefix.length))) as {
+    session: string;
+    path: string;
+    cwd: string;
+    root?: string;
+    readTarget?: string;
+  };
+  return { url, payload };
+}
+
 test.each([false, true])("agent file hyperlink opens the session-scoped document pane (live=%s)", (live) => {
   render(message(source, live));
   const link = screen.getByRole("link", { name: "written design" });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/file");
-  expect(url.searchParams.get("session")).toBe("local:034MXwo6BpPH0QQCgdICSf");
-  expect(url.searchParams.get("path")).toBe(`${thread.cwd}/${path}`);
-  expect(url.searchParams.get("format")).toBe("raw");
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent("local:034MXwo6BpPH0QQCgdICSf")}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({
+    session: "local:034MXwo6BpPH0QQCgdICSf",
+    path,
+    cwd: thread.cwd,
+  });
   expect(link.querySelector("strong")?.textContent).toBe("design");
   expect(fireEvent.click(link)).toBe(false);
   expect(workspaceStore.getState().panes).toMatchObject([
@@ -145,11 +163,9 @@ test.each([
     ["image", "images/diagram.png", "image"],
   ] as const) {
     const link = screen.getByRole("link", { name });
-    const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-    expect(url.pathname).toBe(kind === "image" ? "/doc/image" : "/doc/file");
-    expect(url.searchParams.get("session")).toBe(ref);
-    expect(url.searchParams.get("path")).toBe(`${thread.cwd}/${expectedPath}`);
-    expect(url.searchParams.get("format")).toBe(kind === "image" ? null : "raw");
+    const { url, payload } = documentLink(link);
+    expect(url.search).toBe("");
+    expect(payload).toMatchObject({ session: ref, path: expectedPath, cwd: thread.cwd });
     fireEvent.click(link);
     const doc = workspaceStore
       .getState()
@@ -191,11 +207,10 @@ test.each([
 ])("file link %s resolves to the actual file path", (href, expectedPath, kind) => {
   render(message(`[file](${href})`));
   const link = screen.getByRole("link", { name: "file" });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe(kind === "image" ? "/doc/image" : "/doc/file");
-  expect(url.searchParams.get("path")).toBe(`${thread.cwd}/${expectedPath}`);
-  expect(url.searchParams.get("session")).toBe(thread.ref);
-  expect(url.searchParams.get("format")).toBe(kind === "file" ? "raw" : null);
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({ session: thread.ref, path: expectedPath, cwd: thread.cwd });
   fireEvent.click(link);
   expect(workspaceStore.getState().panes).toMatchObject([
     { type: "doc", params: { session: thread.ref, path: expectedPath, kind } },
@@ -237,16 +252,21 @@ test("file enhancement leaves raw HTML and dangerous schemes neutralized", () =>
   expect(container.querySelectorAll("a")).toHaveLength(2);
   expect(container.textContent).toContain('<a href="docs/raw.md">raw</a>');
   const generated = screen.getByRole("link", { name: "docs/raw.md" });
-  const safe = new URL(generated.getAttribute("href") ?? "", "https://hub.example");
-  expect(safe.pathname).toBe("/doc/file");
-  expect(safe.searchParams.get("format")).toBe("raw");
-  expect(safe.searchParams.get("path")).toBe("/workspace/project/docs/raw.md");
+  const { url: safe, payload } = documentLink(generated);
+  expect(safe.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(safe.search).toBe("");
+  expect(payload).toMatchObject({ session: thread.ref, path: "docs/raw.md", cwd: "/workspace/project" });
   expect(container.querySelector('a[href="docs/raw.md"]')).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
 });
 
 test.each(["ctrlKey", "metaKey", "shiftKey", "altKey"])("%s clicks preserve browser navigation", (modifier) => {
   render(message(source));
+  const link = screen.getByRole("link");
+  const { url } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   let prevented = true;
   const observeNavigation = (event: MouseEvent) => {
     prevented = event.defaultPrevented;
@@ -380,8 +400,8 @@ test.each([
   const link = screen.getByRole("link");
   expect(screen.queryByRole("button")).toBeNull();
   if (markdown.startsWith("`")) expect(link.closest("code")).not.toBeNull();
-  const href = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(href.searchParams.get("path")).toBe(`${thread.cwd}/${expectedPath}`);
+  const { payload } = documentLink(link);
+  expect(payload).toMatchObject({ path: expectedPath, cwd: thread.cwd });
   fireEvent.click(link);
   assertDocument(
     thread.ref,
@@ -526,9 +546,8 @@ test.each([false, true])("file links survive popout updates and redocking (live=
       ["explicit", "docs/authored.md"],
     ] as const) {
       const link = view.getByRole("link", { name });
-      const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-      expect(url.searchParams.get("session")).toBe(reboundThread.ref);
-      expect(url.searchParams.get("path")).toBe(`${reboundThread.cwd}/${filename}`);
+      const { payload } = documentLink(link);
+      expect(payload).toMatchObject({ session: reboundThread.ref, path: filename, cwd: reboundThread.cwd });
       expect(fireEvent.click(link)).toBe(false);
       assertDocument(reboundThread.ref, filename, reboundThread.cwd, reboundOwner);
     }
@@ -575,29 +594,42 @@ test("generated stream growth, settlement and aliases retain one action and one 
 });
 
 test.each(["ctrlKey", "metaKey", "shiftKey", "altKey", "nonprimary"])(
-  "generated %s click preserves the bound raw URL without opening",
+  "generated %s click keeps the clean document URL in the browser",
   (modifier) => {
     render(message("docs/a.md", false, { ...thread, ref: "remote:owner" }));
     const link = screen.getByRole("link");
-    const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-    expect(url.pathname).toBe("/doc/file");
-    expect(url.searchParams.get("format")).toBe("raw");
-    expect(url.searchParams.get("session")).toBe("remote:owner");
-    expect(url.searchParams.get("path")).toBe("/workspace/project/docs/a.md");
+    const { url, payload } = documentLink(link);
+    expect(url.pathname).toBe(`/s/${encodeURIComponent("remote:owner")}`);
+    expect(url.search).toBe("");
+    expect(payload).toMatchObject({ session: "remote:owner", path: "docs/a.md", cwd: "/workspace/project" });
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     let prevented = true;
-    document.addEventListener(
-      "click",
-      (event) => {
-        prevented = event.defaultPrevented;
-        event.preventDefault();
-      },
-      { once: true },
-    );
-    fireEvent.click(link, modifier === "nonprimary" ? { button: 1 } : { [modifier]: true });
+    const eventType = modifier === "nonprimary" ? "auxclick" : "click";
+    const observeNavigation = (event: Event) => {
+      prevented = event.defaultPrevented;
+      event.preventDefault();
+    };
+    document.addEventListener(eventType, observeNavigation, { once: true });
+    const init = modifier === "nonprimary" ? { button: 1 } : { button: 0, [modifier]: true };
+    fireEvent(link, new MouseEvent(eventType, { bubbles: true, cancelable: true, ...init }));
     expect(prevented).toBe(false);
     expect(workspaceStore.getState().panes).toEqual([]);
   },
 );
+
+test("a generated file link's context menu keeps the clean native destination", () => {
+  render(message("docs/a.md", false, { ...thread, ref: "remote:owner" }));
+  const link = screen.getByRole("link");
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent("remote:owner")}`);
+  expect(payload).toMatchObject({ session: "remote:owner", path: "docs/a.md" });
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  expect(link.dispatchEvent(event)).toBe(true);
+  expect(event.defaultPrevented).toBe(false);
+});
 
 test("keyboard activation's native anchor click opens the captured source", () => {
   const owner = workspaceStore.getState().openPane("session", { ref: thread.ref });
@@ -647,11 +679,10 @@ test("remote generated images retain source binding and the existing image href 
   const owner = workspaceStore.getState().openPane("session", { ref: remote.ref });
   render(message("images/diagram.png", false, remote, owner));
   const link = screen.getByRole("link");
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/image");
-  expect(url.searchParams.get("format")).toBeNull();
-  expect(url.searchParams.get("session")).toBe(remote.ref);
-  expect(url.searchParams.get("path")).toBe("/workspace/project/images/diagram.png");
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(remote.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({ session: remote.ref, path: "images/diagram.png", cwd: "/workspace/project" });
   fireEvent.click(link);
   const doc = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
   expect(doc).toMatchObject({ params: { session: remote.ref, path: "images/diagram.png", kind: "image" } });
@@ -674,11 +705,15 @@ const reportParamPath = "docs-quality-repairs.md";
 test.each([false, true])("a file URL inside the session artifacts opens as a document (live=%s)", (live) => {
   render(message(`[Full report and retained evidence](file://${reportPath})`, live, artifactsThread));
   const link = screen.getByRole("link", { name: "Full report and retained evidence" });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/file");
-  expect(url.searchParams.get("session")).toBe(thread.ref);
-  expect(url.searchParams.get("path")).toBe(reportPath);
-  expect(url.searchParams.get("format")).toBe("raw");
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({
+    session: thread.ref,
+    path: reportParamPath,
+    cwd: artifactsDir,
+    root: "artifacts",
+  });
   expect(fireEvent.click(link)).toBe(false);
   expect(workspaceStore.getState().panes).toMatchObject([
     { type: "doc", params: { session: thread.ref, path: reportParamPath, root: "artifacts", kind: "file" } },
@@ -688,9 +723,10 @@ test.each([false, true])("a file URL inside the session artifacts opens as a doc
 test("a file URL inside the session cwd opens as a document too", () => {
   render(message(`[design](file://${thread.cwd}/docs/design.md)`));
   const link = screen.getByRole("link", { name: "design" });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/file");
-  expect(url.searchParams.get("path")).toBe(`${thread.cwd}/docs/design.md`);
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({ session: thread.ref, path: "docs/design.md", cwd: thread.cwd });
   fireEvent.click(link);
   expect(workspaceStore.getState().panes).toMatchObject([
     { type: "doc", params: { session: thread.ref, path: "docs/design.md", kind: "file" } },
@@ -783,10 +819,15 @@ const shotPath = `${scratchDir}/shot-6-message-link-fixed.png`;
 test.each([false, true])("a code-span scratch path opens as an image document (live=%s)", (live) => {
   render(message(`- \`${shotPath}\` — the fixed message link`, live, scratchThread));
   const link = screen.getByRole("link", { name: shotPath });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/image");
-  expect(url.searchParams.get("session")).toBe(thread.ref);
-  expect(url.searchParams.get("path")).toBe(shotPath);
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({
+    session: thread.ref,
+    path: "shot-6-message-link-fixed.png",
+    cwd: scratchDir,
+    root: "scratch",
+  });
   expect(fireEvent.click(link)).toBe(false);
   expect(workspaceStore.getState().panes).toMatchObject([
     {
@@ -805,9 +846,15 @@ test.each([false, true])("a code-span scratch path opens as an image document (l
 test.each([false, true])("a plain prose scratch path opens as an image document (live=%s)", (live) => {
   render(message(`Screenshot at ${shotPath} shows the fix.`, live, scratchThread));
   const link = screen.getByRole("link", { name: shotPath });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/image");
-  expect(url.searchParams.get("path")).toBe(shotPath);
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({
+    session: thread.ref,
+    path: "shot-6-message-link-fixed.png",
+    cwd: scratchDir,
+    root: "scratch",
+  });
   fireEvent.click(link);
   expect(workspaceStore.getState().panes).toMatchObject([
     { type: "doc", params: { session: thread.ref, root: "scratch", kind: "image" } },
@@ -817,9 +864,15 @@ test.each([false, true])("a plain prose scratch path opens as an image document 
 test("a file URL inside the session scratch opens as a document too", () => {
   render(message(`[the fix](file://${shotPath})`, false, scratchThread));
   const link = screen.getByRole("link", { name: "the fix" });
-  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
-  expect(url.pathname).toBe("/doc/image");
-  expect(url.searchParams.get("path")).toBe(shotPath);
+  const { url, payload } = documentLink(link);
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
+  expect(payload).toMatchObject({
+    session: thread.ref,
+    path: "shot-6-message-link-fixed.png",
+    cwd: scratchDir,
+    root: "scratch",
+  });
 });
 
 test("a scratch path without an advertised directory stays plain text", () => {

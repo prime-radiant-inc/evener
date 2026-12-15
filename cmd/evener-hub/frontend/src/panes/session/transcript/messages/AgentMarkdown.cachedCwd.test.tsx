@@ -53,7 +53,7 @@ test("a filename click before cwd is held and opens the source-owned file once c
 test("a cwd-ready link keeps the existing direct activation", () => {
   const { container } = render(view("/projects/demo"));
   const anchor = container.querySelector("a[href]") as HTMLAnchorElement;
-  expect(anchor.getAttribute("href")).toContain("/doc/");
+  expect(anchor.getAttribute("href")).toContain("#doc:");
   const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
   act(() => {
     anchor.dispatchEvent(click);

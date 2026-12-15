@@ -1,7 +1,7 @@
 import type { ThreadModel } from "@evener/appwire-client";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { captureNewTabs, openedNewTab } from "../../../../shell/openInNewTab.testSupport";
+import { resetWorkspaceStoreForTests } from "../../../../shell/workspace";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { AgentMarkdown } from "./AgentMarkdown";
 
@@ -14,48 +14,46 @@ const thread = {
 
 afterEach(() => {
   cleanup();
+  resetWorkspaceStoreForTests();
   window.localStorage.clear();
   vi.restoreAllMocks();
 });
 
-test("file links open a clean SPA document URL in a new tab", () => {
-  window.localStorage.setItem("evener_hub_auth_token", "secret");
-  const anchors = captureNewTabs();
-  const { container } = render(
-    <TranscriptRenderProvider thread={thread} sourcePaneId="pane-1">
-      <AgentMarkdown source={"The importer reads docs/report.md."} live={false} />
-    </TranscriptRenderProvider>,
-  );
-  const link = [...container.querySelectorAll("a[href]")].find((anchor) =>
-    new URL(anchor.getAttribute("href") ?? "", "https://hub.example").pathname.endsWith("/doc/file"),
-  );
-  expect(link).toBeTruthy();
-  expect(link?.getAttribute("href")).not.toContain("token=");
-  link?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
-  const opened = openedNewTab(anchors);
-  const url = new URL(opened.url ?? "", "https://hub.example");
-  expect(url.pathname).toBe(`/s/${encodeURIComponent("local:02wMz5Txv1C3Hut0M8GCeB")}`);
+function expectCleanDocumentLink(link: HTMLElement, expectedPath: string) {
+  const url = new URL(link.getAttribute("href") ?? "", "https://hub.example");
+  const prefix = "#doc:";
+  expect(url.pathname).toBe(`/s/${encodeURIComponent(thread.ref)}`);
+  expect(url.search).toBe("");
   expect(url.href).not.toContain("token=");
-  expect(decodeURIComponent(url.hash)).toContain("docs/report.md");
-});
+  expect(url.hash.startsWith(prefix)).toBe(true);
+  const payload = JSON.parse(decodeURIComponent(url.hash.slice(prefix.length))) as Record<string, unknown>;
+  expect(payload).toMatchObject({ session: thread.ref, path: expectedPath, cwd: thread.cwd });
+  expect(link.getAttribute("target")).toBe("_blank");
+  expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+}
 
-test("image links open a clean SPA document URL in a new tab", () => {
-  window.localStorage.setItem("evener_hub_auth_token", "secret");
-  const anchors = captureNewTabs();
-  const { container } = render(
+test.each([
+  ["file", "The importer reads docs/report.md.", "docs/report.md"],
+  ["image", "The chart is out/pic.png.", "out/pic.png"],
+])("%s links use a clean native destination and keep ordinary clicks in the app", (_kind, source, path) => {
+  render(
     <TranscriptRenderProvider thread={thread} sourcePaneId="pane-1">
-      <AgentMarkdown source={"The chart is out/pic.png."} live={false} />
+      <AgentMarkdown source={source} live={false} />
     </TranscriptRenderProvider>,
   );
-  const link = [...container.querySelectorAll("a[href]")].find((anchor) =>
-    new URL(anchor.getAttribute("href") ?? "", "https://hub.example").pathname.endsWith("/doc/image"),
-  );
-  expect(link).toBeTruthy();
-  expect(link?.getAttribute("href")).not.toContain("token=");
-  link?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
-  const opened = openedNewTab(anchors);
-  const url = new URL(opened.url ?? "", "https://hub.example");
-  expect(url.pathname).toBe(`/s/${encodeURIComponent("local:02wMz5Txv1C3Hut0M8GCeB")}`);
-  expect(url.href).not.toContain("token=");
-  expect(decodeURIComponent(url.hash)).toContain("out/pic.png");
+  const link = screen.getByRole("link");
+  expectCleanDocumentLink(link, path);
+
+  for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }]) {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init });
+    expect(link.dispatchEvent(event)).toBe(true);
+    expect(event.defaultPrevented).toBe(false);
+  }
+  const contextMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  expect(link.dispatchEvent(contextMenu)).toBe(true);
+  expect(contextMenu.defaultPrevented).toBe(false);
+
+  const ordinary = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+  expect(link.dispatchEvent(ordinary)).toBe(false);
+  expect(ordinary.defaultPrevented).toBe(true);
 });

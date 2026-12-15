@@ -3083,6 +3083,40 @@ test("a fresh shared document waits for delayed session placement and stays visi
   expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref });
 });
 
+test("same-session document fragment changes open once after placement", async () => {
+  const ref = "local:session-a";
+  installLocationForRoute(ref);
+  const linkFor = (path: string) =>
+    docDeepLinkURL({
+      session: ref,
+      reference: { path, cwd: "/work/a", readTarget: `/work/a/${path}`, provenance: "relative" },
+    });
+  window.history.pushState({}, "", linkFor("docs/a.md"));
+  render(<AppShell client={new FakeClient("ready")} />);
+  const first = () =>
+    workspaceStore
+      .getState()
+      .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: string }).path === "docs/a.md");
+  const second = () =>
+    workspaceStore
+      .getState()
+      .panes.find((pane) => pane.type === "doc" && (pane.params as { path?: string }).path === "docs/b.md");
+  await waitFor(() => expect(first()).toBeDefined());
+  act(() => navigate(linkFor("docs/b.md")));
+  await waitFor(() => expect(second()).toBeDefined());
+  const docB = second();
+  expect(docB && documentPaneState(docB)?.reopen).toBe(0);
+  act(() => {
+    window.history.pushState({}, "", linkFor("docs/a.md"));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await waitFor(() => {
+    const docA = first();
+    expect(docA && documentPaneState(docA)?.reopen).toBe(1);
+  });
+  expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(2);
+});
+
 test("a shared file deep link fetches with the recipient's token", async () => {
   const ref = "local:session-a";
   installLocationForRoute(ref);
