@@ -483,6 +483,8 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 	t.Parallel()
 	legacyPrompt := "Legacy prompt fixture. Use communicate with end_turn=false for updates and communicate({}) to wait."
 	upgradedPrompt := "Upgraded prompt fixture. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly."
+	legacyWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `note` string holding the mission/progress line."
+	upgradedWhiteboardPrompt := "Prompt. Use communicate with next=\"log_quietly_and_end_turn\" to end quietly. Update notes_agent_set before reporting: a single `content` string holding the mission/progress line."
 
 	setupLegacySession := func(t *testing.T, stateDir string, prompt, resultTool string, withInitialTurn bool) string {
 		t.Helper()
@@ -558,8 +560,22 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 			wantDiff:        true,
 		},
 		{
+			name:            "legacy_whiteboard_note_emits_contract_diff",
+			prompt:          legacyWhiteboardPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        true,
+		},
+		{
 			name:            "upgraded_prompt_emits_no_contract_diff",
 			prompt:          upgradedPrompt,
+			withInitialTurn: true,
+			entryKind:       EntryUserInput,
+			wantDiff:        false,
+		},
+		{
+			name:            "upgraded_whiteboard_prompt_emits_no_contract_diff",
+			prompt:          upgradedWhiteboardPrompt,
 			withInitialTurn: true,
 			entryKind:       EntryUserInput,
 			wantDiff:        false,
@@ -619,6 +635,9 @@ func TestRestoredLegacyPromptEmitsCommunicateContractDiffOnce(t *testing.T) {
 						!strings.Contains(txt, schema.CommunicateNextSendAndContinue) ||
 						!strings.Contains(txt, schema.CommunicateNextLogQuietlyAndEndTurn) {
 						t.Fatalf("contract diff missing result tool or next values:\n%s", txt)
+					}
+					if strings.Contains(tc.prompt, "notes_agent_set") && !strings.Contains(txt, `notes_agent_set uses required "content"`) {
+						t.Fatalf("contract diff missing whiteboard content guidance:\n%s", txt)
 					}
 				}
 			}

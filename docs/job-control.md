@@ -338,14 +338,14 @@ Several tools can wait, but they wait on different things. Pick by intent, and d
 | Learn when a job's output contains X | `job_watch(operation="create", source=<job_id>, output_match=X)` to be notified |
 | Re-observe progress on a long job | `job_watch(operation="create", source=<job_id>, progress_interval_ms=N)` (returns a non-error terminal catch-up if the concrete shell job already finished) |
 | Wake yourself later | `job_watch(operation="create", after_seconds=N)` or `repeat_seconds=N`, with a `note`; source defaults to `self` |
-| Resume an idle delegate and wait for its answer | `delegate_send(to=<delegate_id>, message=..., max_wait_ms=N)` |
+| Resume an idle delegate and wait for its answer | `delegate_send(to=<delegate_id>, content=..., max_wait_ms=N)` |
 | Steer a running delegate | `delegate_send(to=<delegate_id>, content=...)` with `max_wait_ms` unset or `0` — returns on delivery; a positive `max_wait_ms` on a still-running delegate is refused as `target_busy`, while one that finishes before admission is started and the wait is honored |
 
 There is no "steer a running delegate and wait for its next reply" primitive: a
 live steer with `max_wait_ms` unset or `0` returns on delivery, and a positive
 value is refused as `target_busy`. Let the run finish and read the delegate's
 session `transcript_ref`, or resume its next run with
-`delegate_send(to=<delegate_id>, message=..., max_wait_ms=N)` once it is idle.
+`delegate_send(to=<delegate_id>, content=..., max_wait_ms=N)` once it is idle.
 
 Terminal targets differ by watch type: an `output_match`-only `job_watch` performs a one-shot catch-up scan of retained output on an already-terminal owned concrete shell job, and a pure `progress_interval_ms` `job_watch` returns a non-error terminal catch-up (`watching=false`, `terminal_catchup=true`, `fired=false`, terminal `status`, `reason`, and `transcript_ref`) without installing a live watch or emitting a progress tick. `events`, `every`, mixed trigger shapes (such as `output_match` with `progress_interval_ms`), finalizing jobs, and forbidden nested-owned targets still reject a terminal target with `target_terminal`. Use transcript reads for retained terminal output evidence.
 

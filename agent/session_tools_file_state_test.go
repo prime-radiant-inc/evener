@@ -687,7 +687,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 			"scope":     "personal",
 			"file_path": "unread.md",
 			"when":      "",
-			"body":      "new\n",
+			"content":   "new\n",
 		}); !res.IsError {
 			t.Fatalf("expected memory_write without when to fail: %+v", res)
 		}

@@ -3635,8 +3635,12 @@ func (s *Session) communicateContractLine() string {
 	if s.canAwaitAnswer() {
 		awaitClause = fmt.Sprintf(`, %q to stop and wait on your partner's answer`, schema.CommunicateNextSendAndAwaitAnswer)
 	}
-	return fmt.Sprintf(`%s uses required "content" and optional "next" (%q default%s, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
+	line := fmt.Sprintf(`%s uses required "content" and optional "next" (%q default%s, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
 		name, schema.CommunicateNextSendAndEndTurn, awaitClause, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)
+	if s.canInstructTool("notes_agent_set") {
+		line += `; notes_agent_set uses required "content" (the whiteboard note) and supersedes the retired "note" field`
+	}
+	return line
 }
 
 // appendEnvironmentContext can persist recovery context without publishing a
