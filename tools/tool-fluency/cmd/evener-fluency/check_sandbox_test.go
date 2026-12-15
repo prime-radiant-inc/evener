@@ -30,6 +30,19 @@ func hostGoRoot(t *testing.T) string {
 	return root
 }
 
+// envValue returns the last value for key in env, matching exec's
+// last-one-wins handling of duplicate entries.
+func envValue(env []string, key string) string {
+	prefix := key + "="
+	value := ""
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			value = entry[len(prefix):]
+		}
+	}
+	return value
+}
+
 // requireEnforcingSandboxHost points the runner's sandbox resolution at this
 // host's real backend, skipping only when the host has none. Cache roots are
 // cleared so the wrapper anchors them at its own session scratch.
@@ -300,6 +313,51 @@ func TestResolveGoToolchainRootHonorsOperatorGoEnv(t *testing.T) {
 	}
 	if sandbox.CanonicalPath(got) != sandbox.CanonicalPath(toolchain) {
 		t.Fatalf("resolved GOROOT = %q, want %q", got, toolchain)
+	}
+}
+
+// TestToolchainEnvUsesOperatorGoModCache: GOMODCACHE set in the operator's Go
+// env file must parameterize the offline file proxy, not be replaced by
+// GOENV=off or GOPROXY=off. The env query uses the real local Go command.
+func TestToolchainEnvUsesOperatorGoModCache(t *testing.T) {
+	goroot := hostGoRoot(t)
+	base := t.TempDir()
+	cache := filepath.Join(base, "mod cache,with|separators")
+	if err := os.MkdirAll(filepath.Join(cache, "cache", "download"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goEnv := filepath.Join(base, "goenv")
+	mustWrite(t, goEnv, "GOMODCACHE="+cache+"\n")
+	t.Setenv("GOENV", goEnv)
+	t.Setenv("GOMODCACHE", "")
+	if err := os.Unsetenv("GOMODCACHE"); err != nil {
+		t.Fatal(err)
+	}
+
+	env := toolchainEnv(t.Context(), filepath.Join(goroot, "bin", "go"), t.TempDir())
+	if got := envValue(env, "GOENV"); got != goEnv {
+		t.Fatalf("GOENV = %q, want the operator's env file %q", got, goEnv)
+	}
+	proxy := envValue(env, "GOPROXY")
+	if want := moduleCacheProxy(cache); proxy != want {
+		t.Fatalf("GOPROXY = %q, want the GOMODCACHE file proxy %q", proxy, want)
+	}
+	if strings.ContainsAny(proxy, ",| ") {
+		t.Fatalf("GOPROXY = %q, want escaped path separators and spaces", proxy)
+	}
+	if got := envValue(env, "GOSUMDB"); got != "off" {
+		t.Fatalf("GOSUMDB = %q, want off", got)
+	}
+}
+
+// TestModuleCacheProxyRequiresADownloadCache: an absent or relative module
+// cache has no file proxy, so the resolver keeps its existing offline behavior.
+func TestModuleCacheProxyRequiresADownloadCache(t *testing.T) {
+	if got := moduleCacheProxy("relative/cache"); got != "off" {
+		t.Fatalf("relative cache proxy = %q, want off", got)
+	}
+	if got := moduleCacheProxy(filepath.Join(t.TempDir(), "missing")); got != "off" {
+		t.Fatalf("missing cache proxy = %q, want off", got)
 	}
 }
 

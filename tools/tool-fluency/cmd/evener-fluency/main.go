@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1856,6 +1857,42 @@ func checksNeedGo(checks []checkSpec) bool {
 	return false
 }
 
+// toolchainEnv returns the operator's environment for offline toolchain
+// selection. The fixture may require a toolchain that is already in the
+// operator's module cache, so GOPROXY serves that cache directly instead of
+// forcing a network download. GOENV remains honored so GOMODCACHE is the
+// operator's effective cache.
+func toolchainEnv(ctx context.Context, goBin, dir string) []string {
+	env := append(sandbox.ScrubSecretEnv(os.Environ()), "GO111MODULE=on", "GOWORK=off")
+	proxy, modCache := "off", ""
+	cmd := exec.CommandContext(ctx, goBin, "env", "GOMODCACHE")
+	cmd.Dir = dir
+	cmd.Env = append(slices.Clone(env), "GOTOOLCHAIN=local", "GOPROXY=off")
+	if out, err := cmd.Output(); err == nil {
+		modCache = strings.TrimSpace(string(out))
+		proxy = moduleCacheProxy(modCache)
+	}
+	return append(env, "GOPROXY="+proxy, "GOSUMDB=off")
+}
+
+// moduleCacheProxy names the download records under modCache as a local file
+// proxy, escaping GOPROXY's list separators. An empty or relative cache has no
+// proxy.
+func moduleCacheProxy(modCache string) string {
+	if !filepath.IsAbs(modCache) {
+		return "off"
+	}
+	download := filepath.Join(modCache, "cache", "download")
+	if info, err := os.Stat(download); err != nil || !info.IsDir() {
+		return "off"
+	}
+	proxy := url.URL{Scheme: "file", Path: download}
+	escaped := strings.ReplaceAll(proxy.EscapedPath(), ",", "%2C")
+	escaped = strings.ReplaceAll(escaped, "|", "%7C")
+	proxy.RawPath = escaped
+	return proxy.String()
+}
+
 // resolveGoToolchainRoot returns the GOROOT of the installed toolchain a
 // check's go command will select for the fixture's go.mod, resolved offline
 // through the operator's PATH/toolchain selection.
@@ -1881,7 +1918,7 @@ func resolveGoToolchainRoot(workDir string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goBin, "env", "GOROOT")
 	cmd.Dir = dir
-	cmd.Env = append(sandbox.ScrubSecretEnv(os.Environ()), "GO111MODULE=on", "GOWORK=off", "GOPROXY=off")
+	cmd.Env = toolchainEnv(ctx, goBin, dir)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("go env GOROOT: %w", err)
