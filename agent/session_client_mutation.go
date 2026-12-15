@@ -454,15 +454,14 @@ func (s *Session) acceptClientMutation(spec clientMutationSpec, prepare, effect 
 		}
 		if snapshot.InterruptFence != nil && !spec.allowDuringInterrupt {
 			if spec.requireIdle {
-				rejectClientMutation(record, appwire.TargetBusy("turn interrupt is pending"))
+				return appwire.TargetBusy("turn interrupt is pending").NotAccepted(spec.id)
 			} else {
 				rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			}
 			return nil
 		}
 		if spec.requireIdle && s.idleBlocked.Load() {
-			rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
-			return nil
+			return appwire.TargetBusy("target session is busy").NotAccepted(spec.id)
 		}
 		if err := prepare(snapshot, record); err != nil {
 			return err
@@ -775,8 +774,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		}
 		if params.RequireIdle {
 			if snapshot.ActiveTurnID != "" || len(snapshot.InputQueue) > 0 || hasPendingClientExecution(snapshot) {
-				rejectClientMutation(record, appwire.TargetBusy("target session is busy"))
-				return nil
+				return appwire.TargetBusy("target session is busy").NotAccepted(record.ClientMutationID)
 			}
 		}
 		// A non-empty slot refuses a new start, with one exception: the turn this

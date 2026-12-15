@@ -163,7 +163,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 			}
 			continue
 		}
-		if js.ActiveRun.Status == StatusRunning {
+		if js.ActiveRun != nil && js.ActiveRun.Status == StatusRunning {
 			// Pass KeepRuns=0 so settling an active run while its TOML is
 			// broken does not truncate history below an unreadable keep_runs.
 			fallback := loadedJob{def: Definition{ID: jobID, MaxRun: DefaultMaxRun}}
@@ -488,14 +488,31 @@ func nextFireTime(def Definition, js *JobState, now time.Time) time.Time {
 }
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
+
+func cancelPendingAttempt(cur *JobState, now time.Time, reason string) bool {
+	if cur.Pending == nil {
+		return false
+	}
+	pending := *cur.Pending
+	run := Run{RunID: pending.RunID, Slot: pending.Slot, Status: StatusCancelled, Reason: reason, EndedAt: now}
+	notice := Notice{Kind: NoticeKindBlocked, Slot: pending.Slot, At: now, Reason: reason, RunID: pending.RunID}
+	cur.Runs = append([]Run{run}, cur.Runs...)
+	cur.LastSlot = pending.Slot
+	cur.Pending = nil
+	addNotice(cur, notice, 0)
+	return true
+}
+
 func applyEnabledTransition(wasEnabled, enabled, explicitEnable bool, now time.Time) func(*JobState) bool {
 	return func(cur *JobState) bool {
 		changed := false
 		if !enabled && cur.Pending != nil {
-			cur.Pending = nil
-			changed = true
+			changed = cancelPendingAttempt(cur, now, ReasonDisabled) || changed
 		}
 		if enabled && (!wasEnabled || (explicitEnable && cur.PausedBy != "")) {
+			if cur.Pending != nil {
+				cancelPendingAttempt(cur, now, ReasonDisabled)
+			}
 			cur.PausedBy, cur.FailStreak, cur.LastSlot, cur.Pending = "", 0, now, nil
 			return true
 		}

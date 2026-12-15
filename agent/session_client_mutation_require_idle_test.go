@@ -230,3 +230,109 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 		}
 	})
 }
+
+func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing.T) {
+	t.Parallel()
+
+	newSess := func(t *testing.T) *Session {
+		t.Helper()
+		dir := t.TempDir()
+		s := newSkillSelectionDiskSession(t, dir, &agenttest.ScriptedAdapter{Provider: "anthropic"})
+		if err := s.ensureClientMutationStore(); err != nil {
+			t.Fatalf("ensureClientMutationStore: %v", err)
+		}
+		return s
+	}
+	params := func(id string) appwire.TurnStartParams {
+		return appwire.TurnStartParams{
+			ClientMutationID: id,
+			Input:            []appwire.InputItem{{Type: "text", Text: "scheduled prompt"}},
+			RequireIdle:      true,
+		}
+	}
+	assertBusyAndNotJournaled := func(t *testing.T, s *Session, id string) {
+		t.Helper()
+		_, err := s.AcceptClientMutationStart(params(id))
+		if err == nil {
+			t.Fatal("AcceptClientMutationStart = nil, want ErrorTargetBusy")
+		}
+		var wire appwire.WireError
+		if !errors.As(err, &wire) {
+			t.Fatalf("err = %T (%v), want appwire.WireError", err, err)
+		}
+		data, ok := appwire.ErrorDataOf(wire.Data)
+		if wire.Code != appwire.CodeConflict || !ok || data.EvenerErrorInfo != appwire.ErrorTargetBusy {
+			t.Fatalf("wire = %+v data=%+v, want typed target busy", wire, data)
+		}
+		if data.Cause == appwire.JournaledRejectionCause {
+			t.Fatalf("transient RequireIdle refusal carried journaled rejection cause: %+v", data)
+		}
+		s.clientMutations.read(func(snap *clientMutationSnapshot) {
+			if _, exists := snap.Journal[id]; exists {
+				t.Fatalf("transient RequireIdle refusal journaled %q: %+v", id, snap.Journal[id])
+			}
+		})
+	}
+
+	t.Run("interrupt fence retries after clear", func(t *testing.T) {
+		t.Parallel()
+		s := newSess(t)
+		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+			snap.InterruptFence = &clientMutationInterruptFence{ClientMutationID: "stop-1"}
+			return nil
+		}); err != nil {
+			t.Fatalf("mutate fence: %v", err)
+		}
+		assertBusyAndNotJournaled(t, s, "mut-fence-retry")
+		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+			snap.InterruptFence = nil
+			return nil
+		}); err != nil {
+			t.Fatalf("clear fence: %v", err)
+		}
+		res, err := s.AcceptClientMutationStart(params("mut-fence-retry"))
+		if err != nil || res.Turn.ID == "" {
+			t.Fatalf("retry after fence clear = (%+v, %v), want accepted turn", res, err)
+		}
+	})
+
+	t.Run("idle blocked escalation retries after clear", func(t *testing.T) {
+		t.Parallel()
+		s := newSess(t)
+		s.mu.Lock()
+		s.pendingEscalations = map[string]*escalationWaiter{"esc-1": {}}
+		s.syncIdleBlockedLocked()
+		s.mu.Unlock()
+		assertBusyAndNotJournaled(t, s, "mut-escalation-retry")
+		s.mu.Lock()
+		s.pendingEscalations = nil
+		s.syncIdleBlockedLocked()
+		s.mu.Unlock()
+		res, err := s.AcceptClientMutationStart(params("mut-escalation-retry"))
+		if err != nil || res.Turn.ID == "" {
+			t.Fatalf("retry after escalation clear = (%+v, %v), want accepted turn", res, err)
+		}
+	})
+
+	t.Run("active turn retries after idle", func(t *testing.T) {
+		t.Parallel()
+		s := newSess(t)
+		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+			snap.ActiveTurnID = "turn-live"
+			return nil
+		}); err != nil {
+			t.Fatalf("set active turn: %v", err)
+		}
+		assertBusyAndNotJournaled(t, s, "mut-active-retry")
+		if err := s.clientMutations.mutate(func(snap *clientMutationSnapshot) error {
+			snap.ActiveTurnID = ""
+			return nil
+		}); err != nil {
+			t.Fatalf("clear active turn: %v", err)
+		}
+		res, err := s.AcceptClientMutationStart(params("mut-active-retry"))
+		if err != nil || res.Turn.ID == "" {
+			t.Fatalf("retry after turn idle = (%+v, %v), want accepted turn", res, err)
+		}
+	})
+}

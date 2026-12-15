@@ -1143,6 +1143,28 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 			wantBusy: true, wantActiveTurn: true,
 		},
 		{
+			name: "pending escalation blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID:       "turn-live",
+					PendingEscalations: []appwire.SandboxEscalationRequested{{EscalationID: "esc-1"}},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "pending ACP permission blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID:          "turn-live",
+					PendingACPPermissions: []appwire.ACPPermission{{RequestID: "req-1"}},
+				},
+			},
+			wantBusy: true,
+		},
+		{
 			name: "queued input waits without interrupt",
 			thread: appwire.Thread{
 				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
@@ -1171,6 +1193,36 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 			if busy != tc.wantBusy || awaiting != tc.wantAwaiting || active != tc.wantActiveTurn {
 				t.Fatalf("signals = (busy=%v awaiting=%v active=%v), want (busy=%v awaiting=%v active=%v)",
 					busy, awaiting, active, tc.wantBusy, tc.wantAwaiting, tc.wantActiveTurn)
+			}
+		})
+	}
+}
+
+func TestTargetFromThreadReadMarksPendingApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*appwire.EvenerThread)
+	}{
+		{
+			name: "sandbox escalation",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingEscalations = []appwire.SandboxEscalationRequested{{EscalationID: "esc-1"}}
+			},
+		},
+		{
+			name: "ACP permission",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingACPPermissions = []appwire.ACPPermission{{RequestID: "req-1"}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := stubThreadReadResp("live-boot", "sess-1", "local:sess-1", "inst-1", appwire.ThreadStatusActive)
+			resp.Thread.Evener.ActiveTurnID = "turn-live"
+			tc.mutate(&resp.Thread.Evener)
+			target := targetFromThreadRead(resp)
+			if !target.Exists || !target.Busy || !target.AwaitingApproval || target.ActiveTurn {
+				t.Fatalf("target = %+v, want approval blocker without interruptable active turn", target)
 			}
 		})
 	}

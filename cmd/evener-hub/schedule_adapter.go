@@ -108,6 +108,7 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: busy, Exists: true,
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
 		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
+		AwaitingApproval: scheduleThreadApprovalPending(resp.Thread),
 	}
 }
 
@@ -289,9 +290,15 @@ func scheduleThreadSignals(thread appwire.Thread) (busy, awaitingHuman, activeTu
 		ev.AskPending || ev.PendingQuestion != nil ||
 		(ev.PendingAsk != nil && (ev.PendingAsk.CompositeTotal > 0 || len(ev.PendingAsk.Calls) > 0)) ||
 		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != ""
-	activeTurn = strings.TrimSpace(ev.ActiveTurnID) != "" ||
-		(thread.Status.Type == appwire.ThreadStatusActive && !awaitingHuman && ev.Queue.Depth == 0 && !hasPendingScheduleMutation(ev.PendingMutations))
+	awaitingApproval := scheduleThreadApprovalPending(thread)
+	activeTurn = !awaitingHuman && !awaitingApproval &&
+		(strings.TrimSpace(ev.ActiveTurnID) != "" ||
+			(thread.Status.Type == appwire.ThreadStatusActive && ev.Queue.Depth == 0 && !hasPendingScheduleMutation(ev.PendingMutations)))
 	return busy, awaitingHuman, activeTurn
+}
+
+func scheduleThreadApprovalPending(thread appwire.Thread) bool {
+	return len(thread.Evener.PendingEscalations) > 0 || len(thread.Evener.PendingACPPermissions) > 0
 }
 
 func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {

@@ -137,8 +137,17 @@ Each job has at most one `active_run` (always `running` when present):
        queue the scheduled prompt behind it by persisting `pending`
        (`queued_behind_ask`), emitting a `queued_behind_ask` notice, and
        retrying each tick. The hub does not interrupt, answer, or clear the
-       pending ask; delivery happens after the human answers and the target
-       becomes available, or the slot finally blocks at grace expiry.
+       pending ask. After the human answers, a `queued_behind_ask` attempt
+       stays queued through the answer-processing turn, busy reads, and
+       transient unavailable reads; delivery waits for the target to become
+       idle, preserves `queued_behind_ask` as the delivered notice reason, or
+       blocks at grace expiry.
+     - **Pending human approval or ACP permission:** a native sandbox
+       escalation or ACP permission decision can coexist with a live turn.
+       Treat it as a transient busy blocker ahead of the interrupt decision:
+       persist `pending` (`target_busy`) and retry each tick inside grace
+       without interrupting the turn that is waiting for the human. Active
+       turns with no pending human decision still use the interrupt path.
      - **Active turn:** interrupt the active turn with a deterministic
        interrupt mutation ID, emit an `interrupted_active_turn` notice, then
        start the scheduled turn once the interrupt fence clears. If the start
@@ -153,7 +162,10 @@ Each job has at most one `active_run` (always `running` when present):
        (`interrupted`, `target_missing`), a target requiring explicit resume
        (`failed`, `resume_required`), and launch rejection finish immediately
        with a `blocked` notice and no retry. A sticky target that is missing
-       still creates its replacement session.
+       still creates its replacement session. If a target disappears between
+       the target read and the interrupt call, an explicit target finalizes
+       once as `target_missing` (no second start attempt or duplicate failure
+       streak), while a sticky target creates its replacement session.
      - On accepted dispatch, persist `active_run` (`running`), clear
        `pending`, advance `last_slot`, and emit a `delivered` notice whose
        `reason` preserves `queued_behind_ask` or `interrupted_active_turn` when
@@ -178,6 +190,12 @@ Needs-you or attention focus.
   clears `paused_by` and `fail_streak` and rebases `last_slot` to `now` so
   disabled-window slots are not backfilled. Omitting `enabled` in `Update`
   preserves `existing.Enabled` without unpausing a streak pause.
+- **Disable cancels a pending fire:** disabling via `SetEnabled(false)` or
+  `Update` with `enabled = false` discards any `pending` attempt in the same
+  state update as the definition change: it records a `cancelled` run
+  (`reason = "disabled"`), advances `last_slot` to the cancelled slot, clears
+  `pending`, and emits a `blocked` notice carrying `disabled`. The job's
+  `active_run` lifecycle is unchanged.
 - **Manual run (`RunNow`):** Uses the immediate-refusal dispatch path: refuses
   with `active_run` while `active_run` is set, with `target_busy` while a
   scheduled pending attempt is waiting, or with `target_busy` /
@@ -207,7 +225,11 @@ turn-start, history-read, and interrupt paths:
     `ask_user`, `awaitingAnswer`, or sandbox escalation. Empty-queue
     `QueueHeld`/`SteeringHeld` flags from a prior Stop or `max_run` interrupt
     do not wedge later scheduled fires, and accepted `RequireIdle` turns
-    preserve those Stop holds.
+    preserve those Stop holds. Transient `RequireIdle` refusals return the
+    typed busy error before journaling a new mutation, so a retry with the
+    same client mutation ID can succeed once the fence or busy state clears;
+    existing journal entries still replay before these checks so an uncertain
+    response retry cannot duplicate a turn.
   - In [`cmd/evener/serve_acp_worker.go`](../../cmd/evener/serve_acp_worker.go),
     ACP workers enforce `RequireIdle` against active runs and pending
     permissions and mark unavailable harnesses `.NotAccepted`.
@@ -218,9 +240,11 @@ turn-start, history-read, and interrupt paths:
     before declaring a local target missing.
   - Scheduled dispatch classifies the target before starting: a pending
     `ask_user`/awaiting-answer hold queues behind the question without
-    clearing it, a running turn is interrupted and started after its fence
-    clears, and other `RequireIdle` refusals become retried pending attempts
-    inside grace rather than terminal `target_busy` skips.
+    clearing it, a pending sandbox escalation or ACP permission blocks
+    transiently inside grace without interrupting, a running turn with no
+    pending human decision is interrupted and started after its fence clears,
+    and other `RequireIdle` refusals become retried pending attempts inside
+    grace rather than terminal `target_busy` skips.
 - **Connection detachment:** `CreateSession` and `StartTurn` strip any caller
   WebSocket via `appserver.WithoutConnection(ctx)` ([`internal/appserver/connection.go`](../../internal/appserver/connection.go))
   so browser or Manager `run_now` calls never subscribe the caller's socket to

@@ -28,6 +28,7 @@ const (
 	ReasonInterruptPending  = "interrupt_pending"
 	ReasonResumeRequired    = "resume_required"
 	ReasonGraceExpired      = "grace_expired"
+	ReasonDisabled          = "disabled"
 )
 
 // Notice kinds are the always-on outcome notifications a scheduled fire emits
@@ -68,6 +69,10 @@ type Target struct {
 	// ActiveTurn is true when the target is running a turn that an interrupt
 	// can end before the scheduled prompt starts.
 	ActiveTurn bool
+	// AwaitingApproval is true while the target holds a pending sandbox
+	// escalation or ACP permission decision. Scheduled delivery waits inside
+	// grace for the human decision instead of interrupting the turn.
+	AwaitingApproval bool
 }
 
 type LaunchInput struct {
