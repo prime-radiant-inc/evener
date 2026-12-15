@@ -168,60 +168,43 @@ actor ConversationCache {
     }
 
     func read(_ ref: String, for binding: Access) -> ConversationCheckpoint? {
-        guard current(binding) else { return nil }
-        var retried = false
-        while true {
-            guard let entry = try? index().first(where: { $0.namespace == binding.namespace && $0.conversation.ref == ref })
-            else { return nil }
-            do {
-                let record: ConversationCheckpoint?
-                if entry.revision == nil {
-                    record = try persistence.load(ConversationCheckpoint.self, forKey: entry.key)
-                } else if let manifest = try persistence.load(Manifest.self, forKey: entry.recordKey) {
-                    var result = manifest.header
-                    guard result.turns.count == manifest.items.count, result.ref == ref,
-                          result.instanceID == entry.instanceID else { throw CocoaError(.fileReadCorruptFile) }
-                    for turn in result.turns.indices {
-                        result.turns[turn].items = try manifest.items[turn].map { part in
-                            let key = entry.bodyKey(part)
-                            if let files {
-                                let bytes = try Data(contentsOf: files.file(forKey: key), options: .mappedIfSafe)
-                                guard Part(bytes: bytes) == part else { throw CocoaError(.fileReadCorruptFile) }
-                                return try JSONDecoder().decode(ItemModel.self, from: bytes)
-                            }
-                            guard let item = try persistence.load(ItemModel.self, forKey: key) else { throw CocoaError(.fileReadNoSuchFile) }
-                            return item
+        guard current(binding),
+              let entry = try? index().first(where: { $0.namespace == binding.namespace && $0.conversation.ref == ref })
+        else { return nil }
+        do {
+            let record: ConversationCheckpoint?
+            if entry.revision == nil {
+                record = try persistence.load(ConversationCheckpoint.self, forKey: entry.key)
+            } else if let manifest = try persistence.load(Manifest.self, forKey: entry.recordKey) {
+                var result = manifest.header
+                guard result.turns.count == manifest.items.count, result.ref == ref,
+                      result.instanceID == entry.instanceID else { throw CocoaError(.fileReadCorruptFile) }
+                for turn in result.turns.indices {
+                    result.turns[turn].items = try manifest.items[turn].map { part in
+                        let key = entry.bodyKey(part)
+                        if let files {
+                            let bytes = try Data(contentsOf: files.file(forKey: key), options: .mappedIfSafe)
+                            guard Part(bytes: bytes) == part else { throw CocoaError(.fileReadCorruptFile) }
+                            return try JSONDecoder().decode(ItemModel.self, from: bytes)
                         }
+                        guard let item = try persistence.load(ItemModel.self, forKey: key) else { throw CocoaError(.fileReadNoSuchFile) }
+                        return item
                     }
-                    keepResident(Resident(entry: entry, checkpoint: result, manifest: manifest))
-                    record = result
-                } else { record = nil }
-                if let record, record.ref == ref, record.instanceID == entry.instanceID { return record }
-            } catch is DecodingError {
-                // An unreadable format is disposable just like a reclaimed file.
-            } catch CocoaError.fileReadNoSuchFile {
-            } catch CocoaError.fileReadCorruptFile {
-            } catch {
-                return nil
-            }
-            // A concurrent write can replace this entry and release the files
-            // this read named. Read the newly published entry instead of
-            // discarding a newer copy as reclaimed.
-            let published: [Entry]
-            do { published = try persistence.load([Entry].self, forKey: Self.indexKey) ?? [] }
-            catch { return nil }
-            if let fresh = published.first(where: { $0.namespace == binding.namespace && $0.conversation.ref == ref }),
-               fresh != entry {
-                entries = published
-                if retried { return nil }
-                retried = true
-                continue
-            }
-            entries = published
-            // iOS may reclaim individual cache files while the app is away.
-            remove(ref: ref, for: binding)
+                }
+                keepResident(Resident(entry: entry, checkpoint: result, manifest: manifest))
+                record = result
+            } else { record = nil }
+            if let record, record.ref == ref, record.instanceID == entry.instanceID { return record }
+        } catch is DecodingError {
+            // An unreadable format is disposable just like a reclaimed file.
+        } catch CocoaError.fileReadNoSuchFile {
+        } catch CocoaError.fileReadCorruptFile {
+        } catch {
             return nil
         }
+        // iOS may reclaim individual cache files while the app is away.
+        remove(ref: ref, for: binding)
+        return nil
     }
 
     func visit(_ ref: String, for binding: Access) {
