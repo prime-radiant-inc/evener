@@ -1685,7 +1685,7 @@ func TestClientMutation_CommunicateEndTurnDefersClientSteering(t *testing.T) {
 		t.Fatal("production communicate tool is not registered")
 	}
 	raw, err := communicate.Exec(context.Background(), nil, map[string]any{
-		"message": "done",
+		"content": "done",
 		"next":    "send_and_end_turn",
 	})
 	if err != nil {
@@ -2555,7 +2555,7 @@ func skillSteerMidTurnSession(t *testing.T, steer func() error) (*Session, *agen
 		calls++
 		if calls == 1 {
 			steerOnce.Do(func() { _ = steer() })
-			return agenttest.ToolCallResponse(communicateCallArgs("hold-1", map[string]any{"message": "hold", "next": "send_and_continue"}))
+			return agenttest.ToolCallResponse(communicateCallArgs("hold-1", map[string]any{"content": "hold", "next": "send_and_continue"}))
 		}
 		return agenttest.ToolCallResponse(communicateCall("done-1", "ok"))
 	}}

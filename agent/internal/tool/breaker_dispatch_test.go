@@ -260,7 +260,7 @@ func TestBreakerDispatch_IdenticalSuccessLoopIsNeverParked(t *testing.T) {
 	})
 	env := breakerEnv(t)
 	ctx := context.Background()
-	call := breakerCall("m1", "communicate", `{"message":"done","next":"send_and_end_turn"}`)
+	call := breakerCall("m1", "communicate", `{"content":"done","next":"send_and_end_turn"}`)
 
 	for i := range 6 {
 		res := r.ExecuteCall(ctx, env, call)
@@ -525,7 +525,7 @@ func TestBreakerDispatch_QuietYieldsNeverDrawRepetitionNudge(t *testing.T) {
 	}
 	env := breakerEnv(t)
 	ctx := context.Background()
-	call := breakerCall("q1", "communicate", `{"message":"waiting on job","next":"log_quietly_and_end_turn"}`)
+	call := breakerCall("q1", "communicate", `{"content":"waiting on job","next":"log_quietly_and_end_turn"}`)
 
 	for i := 1; i <= 4; i++ {
 		res := r.ExecuteCall(ctx, env, call)

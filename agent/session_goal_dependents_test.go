@@ -719,7 +719,7 @@ func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 // standalone notification turns, and user-input turns.
 func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 	t.Parallel()
-	const quietArgs = `{"message":"waiting on verification job","next":"log_quietly_and_end_turn"}`
+	const quietArgs = `{"content":"waiting on verification job","next":"log_quietly_and_end_turn"}`
 
 	tests := []struct {
 		name           string
@@ -833,7 +833,7 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 // or the job draining resumes the goal.
 func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *testing.T) {
 	t.Parallel()
-	const quietArgs = `{"message":"waiting on new background run","next":"log_quietly_and_end_turn"}`
+	const quietArgs = `{"content":"waiting on new background run","next":"log_quietly_and_end_turn"}`
 
 	t.Run("empty wake preserves hold until real loud notification resumes goal", func(t *testing.T) {
 		t.Parallel()
@@ -936,7 +936,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 // active goal that relies on the drain's inline continuation chain.
 func TestGoalHoldQuietYieldOneShotContinuesInline(t *testing.T) {
 	t.Parallel()
-	const quietArgs = `{"message":"waiting on verification","next":"log_quietly_and_end_turn"}`
+	const quietArgs = `{"content":"waiting on verification","next":"log_quietly_and_end_turn"}`
 
 	sess := newSession(t, withDir(t.TempDir()), withSteps(
 		func(llm.Request) llm.Response {
@@ -973,7 +973,7 @@ func TestGoalHoldQuietYieldOneShotContinuesInline(t *testing.T) {
 // the hold while dependents still owe a wake.
 func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *testing.T) {
 	t.Parallel()
-	const quietArgs = `{"message":"waiting on verification","next":"log_quietly_and_end_turn"}`
+	const quietArgs = `{"content":"waiting on verification","next":"log_quietly_and_end_turn"}`
 
 	t.Run("admitted loud notification reply clears hold and rearms", func(t *testing.T) {
 		t.Parallel()
@@ -1040,7 +1040,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 // notifications leave the streak untouched.
 func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 	t.Parallel()
-	const quietArgs = `{"message":"waiting on next verification run","next":"log_quietly_and_end_turn"}`
+	const quietArgs = `{"content":"waiting on next verification run","next":"log_quietly_and_end_turn"}`
 
 	tests := []struct {
 		name       string

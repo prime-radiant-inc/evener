@@ -1744,26 +1744,26 @@ func TestSubagentOwnedJobDrainQuietYield(t *testing.T) {
 			if reportFirst {
 				steps = append(steps,
 					func(llm.Request) llm.Response {
-						return quietYieldResponse("reported", `{"message":"passed","next":"send_and_end_turn","output":{}}`)
+						return quietYieldResponse("reported", `{"content":"passed","next":"send_and_end_turn","output":{}}`)
 					},
 					func(llm.Request) llm.Response {
 						close(afterShell)
-						return quietYieldResponse("quiet", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+						return quietYieldResponse("quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 					},
 					func(llm.Request) llm.Response {
-						return quietYieldResponse("unexpected", `{"message":"overwritten","next":"send_and_end_turn","output":{}}`)
+						return quietYieldResponse("unexpected", `{"content":"overwritten","next":"send_and_end_turn","output":{}}`)
 					},
 				)
 			} else {
 				steps = append(steps,
 					func(llm.Request) llm.Response {
-						return quietYieldResponse("quiet", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+						return quietYieldResponse("quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 					},
 					func(llm.Request) llm.Response {
-						return quietYieldResponse("missing", `{"message":"missing output","next":"send_and_end_turn"}`)
+						return quietYieldResponse("missing", `{"content":"missing output","next":"send_and_end_turn"}`)
 					},
 					func(llm.Request) llm.Response {
-						return quietYieldResponse("reported", `{"message":"passed","next":"send_and_end_turn","output":{}}`)
+						return quietYieldResponse("reported", `{"content":"passed","next":"send_and_end_turn","output":{}}`)
 					},
 				)
 			}
@@ -1836,9 +1836,9 @@ func TestSubagentOwnedJobDrainQuietHousekeepingKeepsEarlierReport(t *testing.T) 
 		"required": []string{"count"},
 	})
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return quietYieldResponse("reported", `{"message":"passed","output":{"count":0}}`)
+		return quietYieldResponse("reported", `{"content":"passed","output":{"count":0}}`)
 	}, func(llm.Request) llm.Response {
-		return quietYieldResponse("housekeeping", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		return quietYieldResponse("housekeeping", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 	})
 	cfg := minimalTestSessionConfig(t)
 	cfg.spawn.depth, cfg.spawn.parentSessionID = 1, "test-parent"
@@ -1866,9 +1866,9 @@ func TestSubagentOwnedJobDrainStandingWatchDoesNotAllowQuietYield(t *testing.T) 
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(llm.ToolCallData{ID: "watch", Name: "job_watch", Arguments: json.RawMessage(`{"operation":"create","source":"self","after_seconds":3600}`)})
 	}, func(llm.Request) llm.Response {
-		return quietYieldResponse("quiet", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		return quietYieldResponse("quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 	}, func(llm.Request) llm.Response {
-		return quietYieldResponse("reported", `{"message":"passed","output":{}}`)
+		return quietYieldResponse("reported", `{"content":"passed","output":{}}`)
 	})
 	parent := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()), withConfig(minimalTestSessionConfig(t)))
 	ctx := tripwireCtx(t)
@@ -1908,12 +1908,12 @@ func TestSubagentOwnedJobDrainQuietYieldAwakesForNestedDelegate(t *testing.T) {
 			llm.ToolCallData{ID: "spawn-b", Name: "delegate", Arguments: json.RawMessage(`{"prompt":"NESTED-LEAF-B: report proof B"}`)},
 		)
 	}, func(llm.Request) llm.Response {
-		return quietYieldResponse("quiet-nested-1", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		return quietYieldResponse("quiet-nested-1", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 	}, func(req llm.Request) llm.Response {
 		if requestContainsText(req, "LEAF-A-PROOF") {
 			close(leafAWokeCoordinator)
 		}
-		return quietYieldResponse("quiet-nested-2", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+		return quietYieldResponse("quiet-nested-2", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 	}, func(llm.Request) llm.Response {
 		return agenttest.FinalResponse("nested proof received")
 	})
@@ -1996,22 +1996,22 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 	stopBlockedSteps := []func(llm.Request) llm.Response{
 		// 1. Premature report with no background work -> blocked by Stop.
 		func(llm.Request) llm.Response {
-			return assistantAndCommunicate("PREMATURE_NO_WORK", "premature-no-work", `{"message":"premature without job"}`)
+			return assistantAndCommunicate("PREMATURE_NO_WORK", "premature-no-work", `{"content":"premature without job"}`)
 		},
 		// 2. Quiet yield without outstanding work after block must be refused.
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("dead-quiet-after-block", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("dead-quiet-after-block", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
 		// 3. Start background check after dead-wait refusal, then attempt premature report while check runs -> blocked by Stop.
 		func(req llm.Request) llm.Response {
 			deadQuiet := findRequestToolResult(req.Messages, "dead-quiet-after-block")
 			if deadQuiet == nil || !deadQuiet.IsError {
-				return assistantAndCommunicate("DEAD_WAIT_NOT_REFUSED", "bad-report", `{"message":"dead wait unexpectedly succeeded"}`)
+				return assistantAndCommunicate("DEAD_WAIT_NOT_REFUSED", "bad-report", `{"content":"dead wait unexpectedly succeeded"}`)
 			}
 			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 		},
 		func(llm.Request) llm.Response {
-			return assistantAndCommunicate("PREMATURE_WHILE_RUNNING", "premature-running", `{"message":"premature while running"}`)
+			return assistantAndCommunicate("PREMATURE_WHILE_RUNNING", "premature-running", `{"content":"premature while running"}`)
 		},
 		// 4. Quiet yield to wait for the running background check (verifying first-winner capture rejected premature-running while Stop ran).
 		func(req llm.Request) llm.Response {
@@ -2021,20 +2021,20 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				contentStr, _ = premature.Content.(string)
 			}
 			if !strings.Contains(contentStr, `"accepted":false`) {
-				return assistantAndCommunicate("SECOND_WINNER_LEAKED", "leaked-report", `{"message":"competing call won while Stop was active"}`)
+				return assistantAndCommunicate("SECOND_WINNER_LEAKED", "leaked-report", `{"content":"competing call won while Stop was active"}`)
 			}
-			return quietYieldResponse("quiet-wait-check", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet-wait-check", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
 		// 5. On notification wake after check finishes, try quiet yield without having settled a report -> refused, then send final report.
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("post-check-quiet", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("post-check-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
 		func(req llm.Request) llm.Response {
 			postCheckQuiet := findRequestToolResult(req.Messages, "post-check-quiet")
 			if postCheckQuiet == nil || !postCheckQuiet.IsError {
-				return assistantAndCommunicate("POST_CHECK_QUIET_NOT_REFUSED", "bad-post-check", `{"message":"post-check quiet yield unexpectedly succeeded"}`)
+				return assistantAndCommunicate("POST_CHECK_QUIET_NOT_REFUSED", "bad-post-check", `{"content":"post-check quiet yield unexpectedly succeeded"}`)
 			}
-			return assistantAndCommunicate("POST_BLOCK_DRAIN_ASSISTANT_PROOF", "verified-report", `{"message":"verified post-check report"}`)
+			return assistantAndCommunicate("POST_BLOCK_DRAIN_ASSISTANT_PROOF", "verified-report", `{"content":"verified post-check report"}`)
 		},
 	}
 	stopBlockedStopDecisions := []string{
@@ -2079,16 +2079,16 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-1", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-1", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("POST_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"initial report"}`)
+					return assistantAndCommunicate("POST_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"initial report"}`)
 				},
 				func(req llm.Request) llm.Response {
 					if !requestContainsText(req, "HOOK_REVIEWED_PROOF") {
-						return assistantAndCommunicate("MISSING_HOOK_FEEDBACK", "report-2", `{"message":"missing hook feedback"}`)
+						return assistantAndCommunicate("MISSING_HOOK_FEEDBACK", "report-2", `{"content":"missing hook feedback"}`)
 					}
-					return assistantAndCommunicate("FINAL_REVIEWED_ASSISTANT", "report-2", `{"message":"final reviewed report"}`)
+					return assistantAndCommunicate("FINAL_REVIEWED_ASSISTANT", "report-2", `{"content":"final reviewed report"}`)
 				},
 			},
 			wantFiredAtDrain:   false,
@@ -2103,13 +2103,13 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-1", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-1", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-2", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-2", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("POST_NUDGE_ASSISTANT_PROOF", "report-1", `{"message":"nudged report"}`)
+					return assistantAndCommunicate("POST_NUDGE_ASSISTANT_PROOF", "report-1", `{"content":"nudged report"}`)
 				},
 			},
 			wantFiredAtDrain:   false,
@@ -2124,10 +2124,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-housekeeping", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-housekeeping", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2143,7 +2143,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-1", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-1", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			stopAtDrain:      true,
@@ -2187,14 +2187,14 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				},
 				// Settled primary report (Stop call #1 allows).
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("SETTLED_PRIMARY_PROOF", "primary-report", `{"message":"settled primary report"}`)
+					return assistantAndCommunicate("SETTLED_PRIMARY_PROOF", "primary-report", `{"content":"settled primary report"}`)
 				},
 				// Housekeeping notification wake: attempted replacement report is blocked by Stop call #2, then quiet yield succeeds without outstanding work because primary-report already settled.
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("BLOCKED_HOUSEKEEPING_DRAFT", "housekeeping-draft", `{"message":"blocked housekeeping draft"}`)
+					return assistantAndCommunicate("BLOCKED_HOUSEKEEPING_DRAFT", "housekeeping-draft", `{"content":"blocked housekeeping draft"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-keep-settled", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-keep-settled", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2213,13 +2213,13 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("POST_WAKE_ASSISTANT_PROOF", "report-2", `{"message":"reported early"}`)
+					return assistantAndCommunicate("POST_WAKE_ASSISTANT_PROOF", "report-2", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-after-wake", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-after-wake", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2240,10 +2240,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("report-2", `{"message":"reported early"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("report-2", `{"content":"reported early"}`))
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2263,10 +2263,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					res := quietYieldResponse("quiet-after-wake", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					res := quietYieldResponse("quiet-after-wake", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 					res.Message.Content = append([]llm.ContentPart{{Kind: llm.ContentText, Text: "POST_WAKE_ASSISTANT_PROOF"}}, res.Message.Content...)
 					return res
 				},
@@ -2289,7 +2289,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
 					res := agenttest.ToolCallResponse(llm.ToolCallData{ID: "peek", Name: "job_list", Arguments: json.RawMessage(`{}`)})
@@ -2297,7 +2297,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return res
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-after-prose", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-after-prose", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2324,7 +2324,7 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				// The wake inspects the finished job and says what it sees.
 				func(llm.Request) llm.Response {
@@ -2335,10 +2335,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 				// A tool-only report Stop blocks, then a quiet yield: the blocked
 				// turn carried no text, so the commentary is still unreviewed.
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("", "blocked-report", `{"message":"checking the job"}`)
+					return assistantAndCommunicate("", "blocked-report", `{"content":"checking the job"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-after-block", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-after-block", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2365,19 +2365,19 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				// A report draft Stop blocks: the draft's prose is taken back.
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("BLOCKED_FIRST_DRAFT", "blocked-draft", `{"message":"checking the job"}`)
+					return assistantAndCommunicate("BLOCKED_FIRST_DRAFT", "blocked-draft", `{"content":"checking the job"}`)
 				},
 				// The retry of the same held report carries commentary; Stop
 				// blocks it again, and that is a new thing to review.
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("POST_BLOCK_COMMENTARY", "reblocked-draft", `{"message":"still checking the job"}`)
+					return assistantAndCommunicate("POST_BLOCK_COMMENTARY", "reblocked-draft", `{"content":"still checking the job"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-after-reblock", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-after-reblock", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2403,16 +2403,16 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("BLOCKED_FIRST_DRAFT", "blocked-draft", `{"message":"checking the job"}`)
+					return assistantAndCommunicate("BLOCKED_FIRST_DRAFT", "blocked-draft", `{"content":"checking the job"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("", "reblocked-draft", `{"message":"still checking the job"}`)
+					return assistantAndCommunicate("", "reblocked-draft", `{"content":"still checking the job"}`)
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-after-reblock", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-after-reblock", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			driveLeftoverAttention: true,
@@ -2430,10 +2430,10 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"message":"reported early"}`)
+					return assistantAndCommunicate("PRE_DRAIN_ASSISTANT_PROOF", "report-1", `{"content":"reported early"}`)
 				},
 				func(llm.Request) llm.Response {
-					res := quietYieldResponse("quiet-again", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					res := quietYieldResponse("quiet-again", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 					res.Message.Content = append([]llm.ContentPart{{Kind: llm.ContentText, Text: "PRE_DRAIN_ASSISTANT_PROOF"}}, res.Message.Content...)
 					return res
 				},
@@ -2459,16 +2459,16 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-1", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-1", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("DRAIN_STRUCTURED_PROOF", "drain-report", `{"message":"drain report","output":{"ok":true}}`)
+					return assistantAndCommunicate("DRAIN_STRUCTURED_PROOF", "drain-report", `{"content":"drain report","output":{"ok":true}}`)
 				},
 				func(req llm.Request) llm.Response {
 					if !requestContainsText(req, "STEER_DURING_SUBAGENT_STOP_KEEP") {
-						return assistantAndCommunicate("MISSING_STEER", "bad-steer", `{"message":"steer missing","output":{"ok":false}}`)
+						return assistantAndCommunicate("MISSING_STEER", "bad-steer", `{"content":"steer missing","output":{"ok":false}}`)
 					}
-					return quietYieldResponse("quiet-after-steer", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-after-steer", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			wantFiredAtDrain:   false,
@@ -2490,16 +2490,16 @@ func TestSubagentOwnedJobDrainQuietYieldDefersSubagentStopHook(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{ID: "owned-job", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-1", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-1", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 				func(llm.Request) llm.Response {
-					return assistantAndCommunicate("DRAIN_INITIAL_PROOF", "drain-report", `{"message":"drain report","output":{"ok":true}}`)
+					return assistantAndCommunicate("DRAIN_INITIAL_PROOF", "drain-report", `{"content":"drain report","output":{"ok":true}}`)
 				},
 				func(req llm.Request) llm.Response {
 					if !requestContainsText(req, "STEER_DURING_SUBAGENT_STOP_REPLACE") {
-						return assistantAndCommunicate("MISSING_STEER", "bad-steer", `{"message":"steer missing","output":{"ok":true}}`)
+						return assistantAndCommunicate("MISSING_STEER", "bad-steer", `{"content":"steer missing","output":{"ok":true}}`)
 					}
-					return assistantAndCommunicate("REPLACED_AFTER_STEER_PROOF", "replacement-report", `{"message":"updated after steer","output":{"ok":false}}`)
+					return assistantAndCommunicate("REPLACED_AFTER_STEER_PROOF", "replacement-report", `{"content":"updated after steer","output":{"ok":false}}`)
 				},
 			},
 			wantFiredAtDrain:   false,

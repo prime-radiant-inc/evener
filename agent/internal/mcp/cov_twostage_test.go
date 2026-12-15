@@ -110,7 +110,7 @@ func TestIntgMCP_NewManager_SiblingSurvivesFailure(t *testing.T) {
 	res := reg.ExecuteCall(ctx, &agenttest.FakeEnv{WorkDir: t.TempDir()}, llm.ToolCallData{
 		ID:        "call_b_echo",
 		Name:      wantTool,
-		Arguments: json.RawMessage(`{"message":"hi"}`),
+		Arguments: json.RawMessage(`{"content":"hi"}`),
 	})
 	if res.IsError {
 		t.Fatalf("%s call errored: %s", wantTool, res.Output)

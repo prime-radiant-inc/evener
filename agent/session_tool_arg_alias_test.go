@@ -31,13 +31,6 @@ func TestPrepareToolCall_RenamesIntuitiveArgNames(t *testing.T) {
 			wantDetail: "query→pattern",
 		},
 		{
-			name:       "memory_write content to body",
-			def:        tool.DefMemoryWrite(),
-			args:       `{"scope":"personal","file_path":"go.md","when":"w","content":"# Fact"}`,
-			canonical:  "body",
-			wantDetail: "content→body",
-		},
-		{
 			name:       "job_watch job_id to source",
 			def:        tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"),
 			args:       `{"operation":"create","job_id":"job_1","note":"n"}`,
@@ -244,6 +237,67 @@ func TestPrepareToolCall_JobToolsRefuseRetiredTarget(t *testing.T) {
 			}
 			if !strings.Contains(res.PrevalErr, "uses job_id, not target") {
 				t.Fatalf("refusal does not teach the new name: %s", res.PrevalErr)
+			}
+		})
+	}
+}
+
+// The content family names its text payload content across tools —
+// memory_write's body, notes_agent_set's note, delegate_send's and
+// communicate's message all become content. The old spellings are a clean
+// break: refused as unknown properties, with no reverse alias.
+func TestPrepareToolCall_ContentFamilyCanonical(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		def   llm.ToolDefinition
+		valid string
+		old   string
+	}{
+		{
+			name:  "memory_write",
+			def:   tool.DefMemoryWrite(),
+			valid: `{"scope":"personal","file_path":"go.md","when":"w","content":"# Fact"}`,
+			old:   `{"scope":"personal","file_path":"go.md","when":"w","body":"# Fact"}`,
+		},
+		{
+			name:  "notes_agent_set",
+			def:   tool.DefNotesAgentSet(),
+			valid: `{"content":"the note"}`,
+			old:   `{"note":"the note"}`,
+		},
+		{
+			name:  "delegate_send",
+			def:   tool.DefDelegateSend(),
+			valid: `{"to":"dlg_x","content":"hello"}`,
+			old:   `{"to":"dlg_x","message":"hello"}`,
+		},
+		{
+			name:  "communicate",
+			def:   tool.DefCommunicate(),
+			valid: `{"content":"hello"}`,
+			old:   `{"message":"hello"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := tool.NewRegistry()
+			if err := reg.Register(regTool(tc.def)); err != nil {
+				t.Fatal(err)
+			}
+			call := llm.ToolCallData{ID: "cf-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.valid)}
+			res := prepareToolCall(call, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			if res.PrevalErr != "" {
+				t.Fatalf("%s: canonical content refused: %s", tc.name, res.PrevalErr)
+			}
+			for _, c := range res.Changes {
+				if c.Kind == repair.ChangeAlias {
+					t.Fatalf("%s: canonical content renamed: %+v", tc.name, res.Changes)
+				}
+			}
+			old := llm.ToolCallData{ID: "old-" + tc.name, Name: tc.def.Name, Arguments: json.RawMessage(tc.old)}
+			res2 := prepareToolCall(old, reg.Get(tc.def.Name), []string{tc.def.Name}, tc.def.Name, "communicate", "")
+			if res2.PrevalErr == "" {
+				t.Fatalf("%s: old spelling must be a clean break, not healed: %+v", tc.name, res2.Changes)
 			}
 		})
 	}

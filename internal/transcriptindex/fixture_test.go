@@ -195,7 +195,7 @@ func fixtures() []fixture {
 
 	communicate := []fixtureLine{
 		entryLine(user("talk")),
-		entryLine(assistant(text("hello"), call("k1", "communicate", `{"message":"hello"}`))),
+		entryLine(assistant(text("hello"), call("k1", "communicate", `{"content":"hello"}`))),
 		entryLine(results(result("k1", "communicate", "delivered"))),
 		entryLine(assistant(call("k2", "communicate", `{"output":{"message":"a fresh message"}}`))),
 		entryLine(results(result("k2", "", "delivered"))),
@@ -306,7 +306,7 @@ func fixtures() []fixture {
 
 	communicateNames := []fixtureLine{
 		entryLine(user("names")),
-		entryLine(assistant(call("n1", "communicate", `{"message":"hi"}`), call("n2", "read_file", `{}`))),
+		entryLine(assistant(call("n1", "communicate", `{"content":"hi"}`), call("n2", "read_file", `{}`))),
 		entryLine(standalone(schema.TurnHookCompleted, "hook")),
 		entryLine(results(result("n1", "", "nameless communicate result"), result("n2", "communicate", "renamed"))),
 		entryLine(results(result("n2", "", "after the delete"))),
@@ -496,7 +496,7 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 		entryLine(inTurn("turn_m10", withModel(withUsage(at(inRound(assistant(
 			text("a"), text("b"), thinking("plan"),
 			call("f1", "read_file", `{"path":"x","intent":"read x"}`),
-			call("fk1", "communicate", `{"message":"told"}`),
+			call("fk1", "communicate", `{"content":"told"}`),
 		), "r_10"), 3), 11, 4, 2, 15), "gpt-test"))),
 		entryLine(at(communicated("turn_m10", "fk1", "told"), 4)),
 		// Both results are nameless: the call names them, and the
@@ -580,10 +580,10 @@ func newFormatFixtures(header, prelude transcript.Header) []fixture {
 
 	echoes := []fixtureLine{
 		entryLine(opens("turn_m20", execution, user("say it"))),
-		entryLine(inTurn("turn_m20", assistant(text("same "), text("words"), call("ek1", "communicate", `{"message":"same words"}`)))),
+		entryLine(inTurn("turn_m20", assistant(text("same "), text("words"), call("ek1", "communicate", `{"content":"same words"}`)))),
 		entryLine(communicated("turn_m20", "ek1", " same words ")),
 		entryLine(inTurn("turn_m20", results(result("ek1", "communicate", "delivered")))),
-		entryLine(inTurn("turn_m20", assistant(text("more"), call("ek2", "communicate", `{"message":"other words"}`)))),
+		entryLine(inTurn("turn_m20", assistant(text("more"), call("ek2", "communicate", `{"content":"other words"}`)))),
 		entryLine(communicated("turn_m20", "ek2", "other words")),
 		entryLine(inTurn("turn_m20", results(result("ek2", "", "delivered")))),
 		entryLine(completion("turn_m20", schema.TurnCompleted, 60, 10)),

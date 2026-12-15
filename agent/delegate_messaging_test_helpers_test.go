@@ -198,13 +198,13 @@ func rootAttentionFold(t *testing.T, root *Session) delegateAttentionFold {
 // updateResponse is a delegate's model turn that sends message to its parent
 // as an update: communicate(next="send_and_continue").
 func updateResponse(id, message string) llm.Response {
-	return agenttest.ToolCallResponse(communicateCallArgs(id, map[string]any{"message": message, "next": "send_and_continue"}))
+	return agenttest.ToolCallResponse(communicateCallArgs(id, map[string]any{"content": message, "next": "send_and_continue"}))
 }
 
 // delegateSendResponse is a model turn that sends message to delegateID and
 // waits up to maxWaitMS for the generation it starts.
 func delegateSendResponse(id, delegateID, message string, maxWaitMS int) llm.Response {
-	args, _ := json.Marshal(map[string]any{"to": delegateID, "message": message, "max_wait_ms": maxWaitMS})
+	args, _ := json.Marshal(map[string]any{"to": delegateID, "content": message, "max_wait_ms": maxWaitMS})
 	return agenttest.ToolCallResponse(llm.ToolCallData{ID: id, Name: "delegate_send", Arguments: args, Type: "function"})
 }
 

@@ -3635,7 +3635,7 @@ func (s *Session) communicateContractLine() string {
 	if s.canAwaitAnswer() {
 		awaitClause = fmt.Sprintf(`, %q to stop and wait on your partner's answer`, schema.CommunicateNextSendAndAwaitAnswer)
 	}
-	return fmt.Sprintf(`%s uses required "message" and optional "next" (%q default%s, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
+	return fmt.Sprintf(`%s uses required "content" and optional "next" (%q default%s, %q for progress updates, %q with a brief note to end quietly); this supersedes retired "end_turn" and "{}" instructions from earlier prompts`,
 		name, schema.CommunicateNextSendAndEndTurn, awaitClause, schema.CommunicateNextSendAndContinue, schema.CommunicateNextLogQuietlyAndEndTurn)
 }
 

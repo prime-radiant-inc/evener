@@ -313,11 +313,11 @@ func repairDefaultCommunicateEnvelope(envelope, args map[string]any) ([]repair.C
 	}
 
 	if !quietMode {
-		if _, present := args["message"]; !present {
+		if _, present := args["content"]; !present {
 			if output, ok := args["output"].(map[string]any); ok {
 				if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
-					args["message"] = message
-					changes = append(changes, repair.Change{Kind: repair.ChangeCopy, Field: "message", Detail: "copied output.message"})
+					args["content"] = message
+					changes = append(changes, repair.Change{Kind: repair.ChangeCopy, Field: "content", Detail: "copied output.message"})
 				}
 			}
 		}

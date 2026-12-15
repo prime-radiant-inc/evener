@@ -168,7 +168,7 @@ func TestE2E_ManagerAcceptance(t *testing.T) {
 		t.Fatalf("Manager question status: %+v", pending.Read)
 	}
 	const answer = "ACCEPT-WORKER-ANSWER"
-	call.RespondToolCall("delegate_send", map[string]any{"to": workerRef, "input_mode": "start", "message": answer, "client_mutation_id": newMutationID(t), "expected_instance_id": workerInstance})
+	call.RespondToolCall("delegate_send", map[string]any{"to": workerRef, "input_mode": "start", "content": answer, "client_mutation_id": newMutationID(t), "expected_instance_id": workerInstance})
 	var afterAnswer *fakellm.Call
 	for afterAnswer == nil {
 		call, e := provider.Next(ctx.Done())
@@ -514,7 +514,7 @@ func acceptanceRemoteManagerInput(ctx context.Context, t *testing.T, provider *f
 	for _, message := range []string{task, answer} {
 		mutationID := newMutationID(t)
 		inputMutations = append(inputMutations, mutationID)
-		arguments := map[string]any{"to": target, "input_mode": "start", "message": message, "client_mutation_id": mutationID, "expected_instance_id": instance}
+		arguments := map[string]any{"to": target, "input_mode": "start", "content": message, "client_mutation_id": mutationID, "expected_instance_id": instance}
 		managerCall.RespondToolCall("delegate_send", arguments)
 		var targetCall *fakellm.Call
 		managerCall = nil

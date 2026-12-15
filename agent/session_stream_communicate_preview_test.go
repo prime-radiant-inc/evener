@@ -149,7 +149,7 @@ func TestCommunicatePreviewSurvivesArgumentReplacementAtToolCallEnd(t *testing.T
 	finalCall := llm.ToolCallData{
 		ID:        "c1",
 		Name:      "communicate",
-		Arguments: json.RawMessage(`{"next":"send_and_end_turn","message":"hello world"}`),
+		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"hello world"}`),
 		Type:      "function",
 	}
 	// The streamed prefix stops mid-message, and the final arguments do not

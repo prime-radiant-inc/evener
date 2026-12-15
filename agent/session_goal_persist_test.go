@@ -137,7 +137,7 @@ func TestGoalPersist_RestorePreservesStallIntervention(t *testing.T) {
 		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c2", "try 2")) },
 		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c3", "try 3")) },
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(rawCommunicateCall("c4", `{"message":"pausing for partner","next":"send_and_await_answer"}`))
+			return agenttest.ToolCallResponse(rawCommunicateCall("c4", `{"content":"pausing for partner","next":"send_and_await_answer"}`))
 		},
 	}
 	evalSteps1 := []func(llm.Request) llm.Response{

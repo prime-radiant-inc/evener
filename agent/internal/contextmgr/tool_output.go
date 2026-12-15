@@ -31,7 +31,7 @@ func parseCommunicateArgs(args json.RawMessage) (endTurn bool, message string) {
 		return false, ""
 	}
 	var payload struct {
-		Message string `json:"message"`
+		Message string `json:"content"`
 		Output  *struct {
 			Message string `json:"message"`
 		} `json:"output"`

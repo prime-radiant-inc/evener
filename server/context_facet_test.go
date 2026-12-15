@@ -157,7 +157,7 @@ func newContextFacetFixture(t testing.TB) *contextFacetFixture {
 	userText := contextFacetFixtureText(contextFacetFixtureUserText)
 	assistantText := contextFacetFixtureText(contextFacetFixtureAssistantText)
 	callArgs, err := json.Marshal(map[string]any{
-		"message": assistantText,
+		"content": assistantText,
 		"next":    "send_and_end_turn",
 		"output": map[string]any{
 			"message":   "",

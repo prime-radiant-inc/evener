@@ -496,13 +496,13 @@ func TestManagerWatchAwaitAnswerWakeSettlesCompletion(t *testing.T) {
 			workerAdapter := newFakeAdapter("openai",
 				awaitAnswerCall("await"),
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet", `{"message":"still waiting on work","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet", `{"content":"still waiting on work","next":"log_quietly_and_end_turn"}`)
 				},
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"message":"work finished and verified","next":"send_and_end_turn"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"content":"work finished and verified","next":"send_and_end_turn"}`))
 				},
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("later", `{"message":"unrelated follow-up","next":"send_and_end_turn"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("later", `{"content":"unrelated follow-up","next":"send_and_end_turn"}`))
 				},
 			)
 			worker := newSession(t, withAdapter(workerAdapter), withStateDir(t.TempDir()))
@@ -1372,14 +1372,14 @@ func TestHubCompletionFromRecordedRootReplies(t *testing.T) {
 	}{
 		{name: "quiet with three running delegates", delegates: true, steps: []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
-				return quietYieldResponse("quiet", `{"message":"waiting on delegates","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse("quiet", `{"content":"waiting on delegates","next":"log_quietly_and_end_turn"}`)
 			},
 		}},
 		{name: "explicit reply with running job", job: true, wantMessages: 1, wantCompletion: true, wantTerminal: "Server up", steps: []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "shell", Name: "shell", Arguments: json.RawMessage(`{"command":"serve","mode":"background"}`)})
 			},
-			func(llm.Request) llm.Response { return quietYieldResponse("reply", `{"message":"Server up"}`) },
+			func(llm.Request) llm.Response { return quietYieldResponse("reply", `{"content":"Server up"}`) },
 		}},
 		{name: "bare-text reply", wantMessages: 1, wantCompletion: true, wantTerminal: "Server up", steps: []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response { return bareTextResponse("Server up", llm.FinishReasonStop) },
@@ -1503,10 +1503,10 @@ func TestHubCompletionFromRecordedRootReplies(t *testing.T) {
 func TestHubCompletionWaitsForExplicitReplyStopHook(t *testing.T) {
 	var readMidTurn func()
 	watched := newSession(t, withSteps(
-		func(llm.Request) llm.Response { return quietYieldResponse("first", `{"message":"First winner"}`) },
+		func(llm.Request) llm.Response { return quietYieldResponse("first", `{"content":"First winner"}`) },
 		func(llm.Request) llm.Response {
 			readMidTurn()
-			return quietYieldResponse("second", `{"message":"Second call"}`)
+			return quietYieldResponse("second", `{"content":"Second call"}`)
 		},
 	), withStateDir(t.TempDir()))
 	idx, err := transcriptindex.Open(watched.TranscriptPath(), t.TempDir())

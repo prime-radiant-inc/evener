@@ -191,7 +191,7 @@ func installServeScriptedProviders(t *testing.T, adapters ...*scriptedProvider) 
 
 func scriptedCommunicate(message string) llm.Response {
 	args, _ := json.Marshal(map[string]any{
-		"message": message,
+		"content": message,
 		"next":    "send_and_end_turn",
 		"output": map[string]any{
 			"message":   "",

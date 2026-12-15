@@ -579,7 +579,7 @@ func TestBuildGoalProgressPromptStructureAndBounds(t *testing.T) {
 				Role: llm.RoleAssistant,
 				Content: []llm.ContentPart{{
 					Kind:     llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{ID: "comm_tail", Name: "communicate", Arguments: json.RawMessage(`{"message":"final_reply_sentinel_77"}`)},
+					ToolCall: &llm.ToolCallData{ID: "comm_tail", Name: "communicate", Arguments: json.RawMessage(`{"content":"final_reply_sentinel_77"}`)},
 				}},
 			},
 		},

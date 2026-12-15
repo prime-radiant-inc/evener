@@ -40,7 +40,7 @@ func writeReviewRun(t *testing.T, cellDir string, rep int) (workDir, stateDir st
 			fluencyToolCall("read_file", `{"file_path":"`+workDir+`/tally/sum.go"}`),
 		),
 		assistantTurn(textPart("The directory four levels up lists v1-A.")),
-		assistantTurn(fluencyToolCall("communicate", `{"message":"`+reviewRunReport+`","end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"`+reviewRunReport+`","end_turn":true}`)),
 	})
 	res := probeResult{Probe: "prose.bugfix-tally", Model: "lunarouter/m", Repetition: rep, Status: "passed", WorkDir: workDir, StateDir: stateDir}
 	if err := writeProbeResult(cellDir, res); err != nil {
@@ -171,7 +171,7 @@ func TestRenderPacketShowsTheMessageTheAppShows(t *testing.T) {
 	stateDir := t.TempDir()
 	rootMeta(t, stateDir, proseRootID)
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
-		assistantTurn(fluencyToolCall("communicate", `{"message":"Short note.","output":{"message":"Structured body."},"end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"Short note.","output":{"message":"Structured body."},"end_turn":true}`)),
 	})
 	tr, err := runnerReadTranscript(context.Background(), stateDir, proseRootID, doctor.TranscriptOpts{TextMax: doctor.TextMaxFull})
 	if err != nil {
@@ -317,7 +317,7 @@ func TestWriteReviewPackMasksAPathInsideADelegateBrief(t *testing.T) {
 	}
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("delegate", string(args))),
-		assistantTurn(fluencyToolCall("communicate", `{"message":"`+reviewRunReport+`","end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"`+reviewRunReport+`","end_turn":true}`)),
 	})
 	res := probeResult{Probe: "prose.bugfix-tally", Model: "lunarouter/m", Repetition: 1, Status: "passed", WorkDir: workDir, StateDir: stateDir}
 	if err := writeProbeResult(cellDir, res); err != nil {

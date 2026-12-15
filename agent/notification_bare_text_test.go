@@ -32,7 +32,7 @@ func TestNotificationQuietYieldAndBareTextRetry(t *testing.T) {
 	var case1Step atomic.Int32
 	adapter1 := newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		case1Step.Add(1)
-		return quietYieldResponse("quiet-1", `{"message":"no action needed","next":"log_quietly_and_end_turn"}`)
+		return quietYieldResponse("quiet-1", `{"content":"no action needed","next":"log_quietly_and_end_turn"}`)
 	})
 	sess1 := newSession(t, withProfile(NewOpenAIProfile("gpt-5.4")), withAdapter(adapter1), withDir(dir), withStateDir(t.TempDir()))
 	enqueueCompletedJobNotification(t, sess1, "job_notif_1")
@@ -55,7 +55,7 @@ func TestNotificationQuietYieldAndBareTextRetry(t *testing.T) {
 					st.Send(llm.StreamEvent{Type: llm.StreamEventError, Err: llm.ErrorFromHTTPStatus("openai", 413, "context length exceeded", nil, nil)})
 					return
 				}
-				resp := quietYieldResponse("quiet-413", `{"message":"no action needed","next":"log_quietly_and_end_turn"}`)
+				resp := quietYieldResponse("quiet-413", `{"content":"no action needed","next":"log_quietly_and_end_turn"}`)
 				st.Send(llm.StreamEvent{Type: llm.StreamEventFinish, FinishReason: &resp.Finish, Usage: &resp.Usage, Response: &resp})
 			},
 		},
@@ -104,13 +104,13 @@ func TestNotificationQuietYieldAndBareTextRetry(t *testing.T) {
 			return agenttest.ToolCallResponse(llm.ToolCallData{ID: "bg-held", Name: "shell", Arguments: json.RawMessage(`{"command":"go test","mode":"background"}`)})
 		},
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("quiet-held", `{"message":"waiting on held job","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet-held", `{"content":"waiting on held job","next":"log_quietly_and_end_turn"}`)
 		},
 		func(llm.Request) llm.Response {
 			return bareStopResponse("Still waiting on running job.")
 		},
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("quiet-held-2", `{"message":"still waiting on running job","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet-held-2", `{"content":"still waiting on running job","next":"log_quietly_and_end_turn"}`)
 		},
 	)
 	sessHeld := newSession(t, withEnv(envHeld), withAdapter(adapterHeld), withStateDir(t.TempDir()))

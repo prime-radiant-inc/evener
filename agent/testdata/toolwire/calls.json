@@ -548,7 +548,7 @@
       "turnId": "turn_1",
       "toolName": "notes_agent_set",
       "callId": "call_notes_agent_set",
-      "argumentsJson": "{\"note\":\"\"}",
+      "argumentsJson": "{\"content\":\"\"}",
       "status": "inProgress",
       "startedAt": 1790625600000
     },

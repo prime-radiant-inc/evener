@@ -126,7 +126,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				return nil, fmt.Errorf("unknown communicate next value %q", next)
 			}
 			message := ""
-			if v, ok := args["message"]; ok && v != nil {
+			if v, ok := args["content"]; ok && v != nil {
 				message = strings.TrimSpace(fmt.Sprint(v))
 			}
 			rawOutput, outputPresent := args["output"]

@@ -151,7 +151,7 @@ func TestE2E_ManagerLocalQuestionLoop(t *testing.T) {
 		t.Fatalf("manager status did not see the question: %+v", status.Read)
 	}
 	statusRound.RespondToolCall("delegate_send", map[string]any{
-		"to": workerRef, "input_mode": "start", "message": answer,
+		"to": workerRef, "input_mode": "start", "content": answer,
 		"client_mutation_id": newMutationID(t), "expected_instance_id": workerInstance,
 	})
 	var answered *fakellm.Call

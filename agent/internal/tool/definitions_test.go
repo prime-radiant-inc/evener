@@ -403,12 +403,12 @@ func TestDefDelegateSendShape(t *testing.T) {
 	if def.Name != "delegate_send" {
 		t.Fatalf("name = %q, want delegate_send", def.Name)
 	}
-	required(t, def, "delegate_send", []string{"to", "message"})
+	required(t, def, "delegate_send", []string{"to", "content"})
 	props := def.Parameters["properties"].(map[string]any)
 	if got := len(props); got != 3 {
-		t.Fatalf("delegate_send properties len = %d, want exactly 3 (to, message, max_wait_ms)", got)
+		t.Fatalf("delegate_send properties len = %d, want exactly 3 (to, content, max_wait_ms)", got)
 	}
-	for _, want := range []string{"to", "message", "max_wait_ms"} {
+	for _, want := range []string{"to", "content", "max_wait_ms"} {
 		if _, ok := props[want]; !ok {
 			t.Fatalf("delegate_send missing property %q", want)
 		}
@@ -663,7 +663,7 @@ func TestDefCommunicateSchemaNextEnumSurface(t *testing.T) {
 			if !ok {
 				t.Fatalf("parameters.properties = %T, want map[string]any", def.Parameters["properties"])
 			}
-			if got, want := slices.Sorted(maps.Keys(props)), []string{"message", "next", "output"}; !slices.Equal(got, want) {
+			if got, want := slices.Sorted(maps.Keys(props)), []string{"content", "next", "output"}; !slices.Equal(got, want) {
 				t.Fatalf("properties = %v, want %v (no end_turn or end_reason)", got, want)
 			}
 
@@ -693,8 +693,8 @@ func TestDefCommunicateSchemaNextEnumSurface(t *testing.T) {
 			if req := schemaRequiredNames(output); len(req) > 0 {
 				t.Errorf("output.required = %v, want none so an empty output envelope validates", req)
 			}
-			if req := schemaRequiredNames(def.Parameters); !slices.Equal(req, []string{"message"}) {
-				t.Errorf("top-level required = %v, want [message]", req)
+			if req := schemaRequiredNames(def.Parameters); !slices.Equal(req, []string{"content"}) {
+				t.Errorf("top-level required = %v, want [content]", req)
 			}
 
 			schema, err := compileSchema(def.Parameters)
@@ -702,12 +702,12 @@ func TestDefCommunicateSchemaNextEnumSurface(t *testing.T) {
 				t.Fatalf("compile parameters: %v", err)
 			}
 			for _, args := range []map[string]any{
-				{"message": "hi"},
-				{"message": "hi", "next": CommunicateNextSendAndContinue},
-				{"message": "hi", "next": CommunicateNextSendAndEndTurn},
-				{"message": "waiting on go test", "next": CommunicateNextLogQuietlyAndEndTurn},
-				{"message": "hi", "output": map[string]any{"data": map[string]any{"k": 1}}},
-				{"message": "hi", "output": map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}}},
+				{"content": "hi"},
+				{"content": "hi", "next": CommunicateNextSendAndContinue},
+				{"content": "hi", "next": CommunicateNextSendAndEndTurn},
+				{"content": "waiting on go test", "next": CommunicateNextLogQuietlyAndEndTurn},
+				{"content": "hi", "output": map[string]any{"data": map[string]any{"k": 1}}},
+				{"content": "hi", "output": map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}}},
 			} {
 				if err := schema.Validate(args); err != nil {
 					t.Errorf("valid call %v rejected: %v", args, err)
@@ -716,11 +716,11 @@ func TestDefCommunicateSchemaNextEnumSurface(t *testing.T) {
 			for _, args := range []map[string]any{
 				{},
 				{"output": map[string]any{}},
-				{"message": "hi", "end_turn": true},
-				{"message": "hi", "end_reason": "done"},
-				{"message": "hi", "next": "invalid"},
-				{"message": 3},
-				{"message": "hi", "next": true},
+				{"content": "hi", "end_turn": true},
+				{"content": "hi", "end_reason": "done"},
+				{"content": "hi", "next": "invalid"},
+				{"content": 3},
+				{"content": "hi", "next": true},
 				{"output": "nope"},
 				{"output": map[string]any{"artifacts": []any{1}}},
 			} {
@@ -739,7 +739,7 @@ func TestWithCommunicateDelegateUpdatesClonesWithoutMutatingBase(t *testing.T) {
 	base := DefCommunicate()
 	origBaseDesc := base.Description
 	origBaseNextDesc := base.Parameters["properties"].(map[string]any)["next"].(map[string]any)["description"].(string)
-	origBaseMsgDesc := base.Parameters["properties"].(map[string]any)["message"].(map[string]any)["description"].(string)
+	origBaseMsgDesc := base.Parameters["properties"].(map[string]any)["content"].(map[string]any)["description"].(string)
 
 	dlg := WithCommunicateDelegateUpdates(base)
 
@@ -750,8 +750,8 @@ func TestWithCommunicateDelegateUpdatesClonesWithoutMutatingBase(t *testing.T) {
 	if got := baseProps["next"].(map[string]any)["description"].(string); got != origBaseNextDesc {
 		t.Fatalf("WithCommunicateDelegateUpdates mutated caller next.description")
 	}
-	if got := baseProps["message"].(map[string]any)["description"].(string); got != origBaseMsgDesc {
-		t.Fatalf("WithCommunicateDelegateUpdates mutated caller message.description")
+	if got := baseProps["content"].(map[string]any)["description"].(string); got != origBaseMsgDesc {
+		t.Fatalf("WithCommunicateDelegateUpdates mutated caller content.description")
 	}
 	if dlg.Description == "" || dlg.Description == base.Description {
 		t.Fatalf("WithCommunicateDelegateUpdates did not adapt tool description: %q", dlg.Description)
@@ -1347,22 +1347,22 @@ func TestAllBuiltinParametersCarryDescriptions(t *testing.T) {
 // for {text}/{Now}/{notes}/{summary,now,next} object shapes the schema
 // rejects. The schema has one argument, so the description must say the
 // whole whiteboard is a single `note` string holding all three parts.
-func TestDefNotesAgentSetTeachesSingleNoteArg(t *testing.T) {
+func TestDefNotesAgentSetTeachesSingleContentArg(t *testing.T) {
 	t.Parallel()
 	def := DefNotesAgentSet()
-	for _, want := range []string{"single `note` string", `"Now:"`, `"Next:"`, "separate lines"} {
+	for _, want := range []string{"single `content` string", `"Now:"`, `"Next:"`, "separate lines"} {
 		if !strings.Contains(def.Description, want) {
 			t.Errorf("DefNotesAgentSet description missing %q, got: %q", want, def.Description)
 		}
 	}
 	props := def.Parameters["properties"].(map[string]any)
-	note, ok := props["note"].(map[string]any)
+	content, ok := props["content"].(map[string]any)
 	if !ok {
-		t.Fatalf("note property missing or malformed: %v", props["note"])
+		t.Fatalf("content property missing or malformed: %v", props["content"])
 	}
-	desc, _ := note["description"].(string)
+	desc, _ := content["description"].(string)
 	if !strings.Contains(desc, "one string") {
-		t.Errorf("note property description must say all parts go in one string, got: %q", desc)
+		t.Errorf("content property description must say all parts go in one string, got: %q", desc)
 	}
 }
 

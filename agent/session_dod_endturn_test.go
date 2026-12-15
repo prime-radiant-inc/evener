@@ -19,7 +19,7 @@ func TestSession_EndTurnQuestionAllowsNextInput(t *testing.T) {
 	f := newFakeAdapter("openai", askAwaitingResponse, func(req llm.Request) llm.Response {
 		return agenttest.ToolCallResponse(communicateCallArgs("msg2", map[string]any{
 			"next":    "send_and_end_turn",
-			"message": "Done writing Go code.",
+			"content": "Done writing Go code.",
 		}))
 	})
 	c.Register(f)

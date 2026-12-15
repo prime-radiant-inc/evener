@@ -106,7 +106,7 @@ func fuzzExactState(t *testing.T) {
 	boundary.finishProcessingAtBoundary(context.WithValue(context.Background(), pendingWatchSendDrainFaultKey{}, errors.New("drain")), SessionIdle)
 
 	needsResponse := []schema.Turn{
-		stmAssistantTurn(llm.ToolCallData{ID: "c1", Name: "communicate", Arguments: json.RawMessage(`{"message":"which?","end_turn":true,"end_reason":"needs_response"}`), Type: "function"}),
+		stmAssistantTurn(llm.ToolCallData{ID: "c1", Name: "communicate", Arguments: json.RawMessage(`{"content":"which?","end_turn":true,"end_reason":"needs_response"}`), Type: "function"}),
 		stmToolResultsTurn(stmCommunicateResult("c1", "needs_response")),
 	}
 	if state, _, _ := deriveRestoredState(needsResponse, 0, nil); state != SessionIdle {

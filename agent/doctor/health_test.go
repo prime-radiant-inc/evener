@@ -802,16 +802,16 @@ func TestCallArgsEndTurn(t *testing.T) {
 	if callArgsEndTurn(json.RawMessage(`{"end_turn":false}`)) {
 		t.Error("callArgsEndTurn(false) = true, want false")
 	}
-	if !callArgsEndTurn(json.RawMessage(`{"message":"done","next":"send_and_end_turn"}`)) {
+	if !callArgsEndTurn(json.RawMessage(`{"content":"done","next":"send_and_end_turn"}`)) {
 		t.Error("callArgsEndTurn(next=send_and_end_turn) = false, want true")
 	}
-	if callArgsEndTurn(json.RawMessage(`{"message":"working","next":"send_and_continue"}`)) {
+	if callArgsEndTurn(json.RawMessage(`{"content":"working","next":"send_and_continue"}`)) {
 		t.Error("callArgsEndTurn(next=send_and_continue) = true, want false")
 	}
-	if callArgsEndTurn(json.RawMessage(`{"message":"waiting on job","next":"log_quietly_and_end_turn"}`)) {
+	if callArgsEndTurn(json.RawMessage(`{"content":"waiting on job","next":"log_quietly_and_end_turn"}`)) {
 		t.Error("callArgsEndTurn(next=log_quietly_and_end_turn) = true, want false")
 	}
-	if callArgsEndTurn(json.RawMessage(`{"message":"Which db?","next":"send_and_await_answer"}`)) {
+	if callArgsEndTurn(json.RawMessage(`{"content":"Which db?","next":"send_and_await_answer"}`)) {
 		t.Error("callArgsEndTurn(next=send_and_await_answer) = true, want false")
 	}
 }
@@ -829,12 +829,12 @@ func TestTranscriptHealth_AwaitAnswerNotificationWakeNotStale(t *testing.T) {
 	turns := []schema.Turn{
 		schema.NewTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{assistantText("deploy")}}),
 		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			healthToolCall("c-await", "communicate", `{"message":"Which region?","next":"send_and_await_answer"}`),
+			healthToolCall("c-await", "communicate", `{"content":"Which region?","next":"send_and_await_answer"}`),
 		}}),
 		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{awaitRes}}),
 		steeringTurn("background job finished", events.SteeringKindNotification),
 		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-			healthToolCall("c-quiet", "communicate", `{"message":"still waiting on region","next":"log_quietly_and_end_turn"}`),
+			healthToolCall("c-quiet", "communicate", `{"content":"still waiting on region","next":"log_quietly_and_end_turn"}`),
 		}}),
 		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{quietRes}}),
 	}
@@ -861,7 +861,7 @@ func TestTranscriptHealth_AwaitAnswerNotificationWakeNotStale(t *testing.T) {
 	// Unrecorded send_and_await_answer (argument fallback) is also unfinished work.
 	unrecorded := []transcript.Entry{
 		{Turn: schema.NewTurn(schema.TurnAssistant, llm.Message{Content: []llm.ContentPart{
-			healthToolCall("c-await", "communicate", `{"message":"Which region?","next":"send_and_await_answer"}`),
+			healthToolCall("c-await", "communicate", `{"content":"Which region?","next":"send_and_await_answer"}`),
 		}})},
 	}
 	if got := finalEndTurnIndex(unrecorded, "communicate", pairToolResults(unrecorded)); got != -1 {
@@ -1080,7 +1080,7 @@ func finalReplyThenQuietEntries() []transcript.Entry {
 		{Turn: schema.NewTurn(schema.TurnAssistant, llm.Message{Content: []llm.ContentPart{
 			healthToolCall("quiet", "communicate", `{}`),
 			healthToolCall("quiet-explicit", "communicate", `{"end_turn":true}`),
-			healthToolCall("quiet-next", "communicate", `{"message":"waiting on build","next":"log_quietly_and_end_turn"}`),
+			healthToolCall("quiet-next", "communicate", `{"content":"waiting on build","next":"log_quietly_and_end_turn"}`),
 		}})},
 	}
 }

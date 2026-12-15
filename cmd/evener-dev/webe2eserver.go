@@ -344,7 +344,7 @@ func answerE2EModelCall(call *fakellm.Call, notesFile string) {
 
 func respondCommunicate(call *fakellm.Call, message string) {
 	call.RespondToolCall("communicate", map[string]any{
-		"message": message,
+		"content": message,
 		"next":    "send_and_end_turn",
 		"output":  map[string]any{"message": "", "data": map[string]any{}, "artifacts": []any{}},
 	})

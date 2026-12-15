@@ -207,7 +207,7 @@ func TestOutlineReadReplacesHeldHistoryFromAnotherIncarnation(t *testing.T) {
 }
 
 func TestOutlineReadReplacesHeldHistoryWhileCommunicateIsPending(t *testing.T) {
-	call := llm.ToolCallData{ID: "call_1", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"message":"hi","next":"send_and_end_turn"}`)}
+	call := llm.ToolCallData{ID: "call_1", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"content":"hi","next":"send_and_end_turn"}`)}
 	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_pending",
 		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}},

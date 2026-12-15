@@ -29,7 +29,7 @@ import (
 
 func communicateOutputResponse(id, message string, output map[string]any) llm.Response {
 	raw, _ := json.Marshal(map[string]any{
-		"message": message,
+		"content": message,
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output":  output,
 	})
@@ -1296,7 +1296,7 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{
 						ID:        "c1",
 						Name:      "communicate",
-						Arguments: json.RawMessage(`{"message":"spawned child ok","next":"send_and_end_turn"}`),
+						Arguments: json.RawMessage(`{"content":"spawned child ok","next":"send_and_end_turn"}`),
 					}), nil
 				},
 				func(_ context.Context, req llm.Request) (llm.Response, error) {
@@ -1394,14 +1394,14 @@ func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{
 						ID:        "c1",
 						Name:      "communicate",
-						Arguments: json.RawMessage(`{"message":"gen1 ok","next":"send_and_end_turn"}`),
+						Arguments: json.RawMessage(`{"content":"gen1 ok","next":"send_and_end_turn"}`),
 					}), nil
 				},
 				func(context.Context, llm.Request) (llm.Response, error) {
 					return agenttest.ToolCallResponse(llm.ToolCallData{
 						ID:        "c2",
 						Name:      "communicate",
-						Arguments: json.RawMessage(`{"message":"gen2 ok","next":"send_and_end_turn"}`),
+						Arguments: json.RawMessage(`{"content":"gen2 ok","next":"send_and_end_turn"}`),
 					}), nil
 				},
 				func(_ context.Context, req llm.Request) (llm.Response, error) {
@@ -1502,7 +1502,7 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 				return agenttest.ToolCallResponse(llm.ToolCallData{
 					ID:        "gen1-comm",
 					Name:      "communicate",
-					Arguments: json.RawMessage(`{"message":"gen1 done","next":"send_and_end_turn"}`),
+					Arguments: json.RawMessage(`{"content":"gen1 done","next":"send_and_end_turn"}`),
 				}), nil
 			},
 			// Generation 2 (agents.send): send progress update first.
@@ -1510,7 +1510,7 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 				return agenttest.ToolCallResponse(llm.ToolCallData{
 					ID:        "gen2-prog",
 					Name:      "communicate",
-					Arguments: json.RawMessage(`{"message":"gen2 progress","next":"send_and_continue"}`),
+					Arguments: json.RawMessage(`{"content":"gen2 progress","next":"send_and_continue"}`),
 				}), nil
 			},
 			// Generation 2 round 2: block until torn down by TeardownCell.
@@ -2093,7 +2093,7 @@ func TestInlineDelegate_ConcurrentWaitsShareSingleResultAndUnblockOnStop(t *test
 					return agenttest.ToolCallResponse(llm.ToolCallData{
 						ID:        "c1",
 						Name:      "communicate",
-						Arguments: json.RawMessage(`{"message":"shared-wait-ok","next":"send_and_end_turn"}`),
+						Arguments: json.RawMessage(`{"content":"shared-wait-ok","next":"send_and_end_turn"}`),
 					}), nil
 				},
 			},

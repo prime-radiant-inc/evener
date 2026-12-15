@@ -97,7 +97,7 @@ func TestMCPManager_InMemory(t *testing.T) {
 	result := reg.ExecuteCall(ctx, env, llm.ToolCallData{
 		ID:        "call_test",
 		Name:      "testserver__echo",
-		Arguments: json.RawMessage(`{"message":"hello"}`),
+		Arguments: json.RawMessage(`{"content":"hello"}`),
 	})
 	if result.IsError {
 		t.Fatalf("tool call returned error: %s", result.Output)

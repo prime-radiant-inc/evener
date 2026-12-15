@@ -403,7 +403,7 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 				Model: "gpt-5.2",
 				Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
 					Kind:     llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "delegate_send", Arguments: []byte(`{"to":"dlg_stub","message":"continue"}`)},
+					ToolCall: &llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "delegate_send", Arguments: []byte(`{"to":"dlg_stub","content":"continue"}`)},
 				}}},
 				Finish: llm.FinishReason{Reason: "tool_use"},
 			}

@@ -73,7 +73,7 @@ func stoolCommunicateRun(t *testing.T, data []byte) stoolCommunicateTrace {
 		reg := tool.NewRegistry()
 		_ = registerCommunicateTool(reg, deps)
 		_, err := reg.Get("communicate").Exec(context.Background(), nil, map[string]any{
-			"message": "abort " + token, "next": tool.CommunicateNextSendAndEndTurn,
+			"content": "abort " + token, "next": tool.CommunicateNextSendAndEndTurn,
 		})
 		if !errors.Is(err, abortErr) || calls != abortAt {
 			t.Fatalf("abort %d: calls=%d err=%v", abortAt, calls, err)

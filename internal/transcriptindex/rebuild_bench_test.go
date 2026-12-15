@@ -70,7 +70,7 @@ func syntheticTranscript(tb testing.TB, turns int) (path string, entries int, si
 				text(filler[:1500]),
 				call(c1, "read_file", `{"path":"x.go"}`),
 				call(c2, "shell", `{"cmd":"make test"}`),
-				call(c3, "communicate", `{"message":"status update"}`),
+				call(c3, "communicate", `{"content":"status update"}`),
 			), i), 10, 5, 3, 15))
 			entry(at(results(
 				result(c1, "read_file", filler[:8000]),
