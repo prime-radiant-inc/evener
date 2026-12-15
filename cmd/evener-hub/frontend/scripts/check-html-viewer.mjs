@@ -193,6 +193,26 @@ for (const engine of engines) {
           null,
           { timeout: 5000 },
         );
+        // Viewport-dependent apps settle on one fixed point; sample only once
+        // the size stops moving, so an app that never settles still fails.
+        await page.waitForFunction(
+          () =>
+            new Promise((resolve) => {
+              const el = document.querySelector("#seat iframe");
+              let last = el.getBoundingClientRect().height;
+              let stable = 0;
+              const tick = () => {
+                const height = el.getBoundingClientRect().height;
+                stable = Math.abs(height - last) <= 1 ? stable + 1 : 0;
+                last = height;
+                if (stable >= 5) return resolve(true);
+                requestAnimationFrame(tick);
+              };
+              requestAnimationFrame(tick);
+            }),
+          null,
+          { timeout: 5000 },
+        );
         return app;
       };
       const flow = await openApp("app-flow");
@@ -284,6 +304,26 @@ for (const engine of engines) {
         { timeout: 5000 },
       );
 
+      // A real collapse that lands with the requested height is still a content
+      // change; no distinct outstanding request marks it.
+      await page.goto(`${origin}/chat?viewer=/app-collapse-request?viewer=1&frame=400`);
+      const landing = page.frameLocator("#seat iframe");
+      await settle(landing, true);
+      await page.waitForFunction(
+        () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
+        null,
+        { timeout: 5000 },
+      );
+      await page.locator("#frame500").dispatchEvent("click");
+      await page.waitForFunction(
+        () =>
+          Math.abs(
+            Number.parseFloat(document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height")) - 400,
+          ) <= 3,
+        null,
+        { timeout: 5000 },
+      );
+
       // A rule-only height change resizes the root without a mutation, load, or
       // width change, so only the root observer can report the taller block.
       const rule = await openApp("app-insert-rule");
@@ -299,8 +339,9 @@ for (const engine of engines) {
 
       // Viewport-dependent content must settle instead of alternating as each
       // applied hint changes the viewport that produced it; height media queries
-      // and a height-dependent block are the same feedback.
-      for (const path of ["app-loop", "app-media", "app-resize-loop"]) {
+      // and a height-dependent block are the same feedback. A capped applied
+      // height is not the requested size, so the ceiling is one more cycle.
+      for (const path of ["app-loop", "app-media", "app-resize-loop", "app-ceiling-loop"]) {
         await openApp(path);
         const cycles = await page.locator("#seat iframe").evaluate(async (el) => {
           const seen = [];

@@ -84,11 +84,22 @@ const resizeLoopApp = `<style>html,body{margin:0;overflow:hidden}button{display:
 	counter + `<div id="flex"></div>` +
 	`<script>const flex = document.getElementById("flex"); const fit = () => { flex.style.height = (600 - innerHeight) + "px" }; fit(); addEventListener("resize", fit)</script>`
 
+// The content shrinks once the frame crosses a height breakpoint, so the capped
+// applied hint is not the requested size and following the next shrink cycles.
+const ceilingApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#m{margin:0}@media (max-height:699px){#m{height:2200px}}@media (min-height:700px){#m{height:300px}}</style>` +
+	counter + `<div id="m"></div>`
+
 // The inserted rule changes the block height through CSSOM alone: no DOM
 // mutation, resource load, or width change reaches the tracker.
 const insertRuleApp = `<style id="sheet">html,body{margin:0}button{display:block;height:30px;margin:0}#block{margin:0;height:100px}</style>` +
 	counter + `<div id="block"></div>` +
 	`<button id="grow" onclick="const s = document.getElementById('sheet').sheet; s.insertRule('#block{height:300px}', s.cssRules.length)">grow</button>`
+
+// The author collapses its content at the same moment the frame reaches the
+// requested height, so no distinct outstanding request marks the change.
+const collapseRequestApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{height:470px;margin:0}</style>` +
+	counter + `<div id="box"></div>` +
+	`<script>addEventListener("resize", () => { if (innerHeight === 500 && !window.__collapsed) { window.__collapsed = 1; document.getElementById("box").style.height = "370px"; } })</script>`
 
 func dataImage(height int) string {
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="%d"><rect width="10" height="%d"/></svg>`, height, height)
@@ -174,7 +185,9 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-media", []byte(mediaApp)},
 		{"/app-collapse", []byte(collapseApp)},
 		{"/app-resize-loop", []byte(resizeLoopApp)},
+		{"/app-ceiling-loop", []byte(ceilingApp)},
 		{"/app-insert-rule", []byte(insertRuleApp)},
+		{"/app-collapse-request", []byte(collapseRequestApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}

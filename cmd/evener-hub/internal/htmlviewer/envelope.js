@@ -85,7 +85,7 @@
     });
   // The author frame is opaque, so it posts its own extent; viewport echoes would loop.
   const trackSize = () => {
-    let width = innerWidth, height = innerHeight, extent = 0, requested, pending;
+    let width = innerWidth, height = innerHeight, prior = innerHeight, extent = 0, pending, fresh;
     const measure = () => {
       const rect = document.body.getBoundingClientRect();
       // Document coordinates keep the extent stable while a capped app scrolls.
@@ -93,25 +93,26 @@
         rect.bottom + scrollY + parseFloat(getComputedStyle(document.body).marginBottom),
         rect.top + scrollY + document.body.scrollHeight,
       );
-      // A height change to the requested size, or content that follows it, is an echo.
-      const echo = innerWidth === width && innerHeight !== height && (Math.abs(innerHeight - requested) <= 1 && next <= requested + 1 || Math.abs(next - extent - innerHeight + height) < 1);
+      // A resize with no content signal that shrinks or follows the viewport is an echo, and so is a return to the previous viewport.
+      const echo = innerWidth === width && innerHeight !== height && (!fresh ? next < extent || Math.abs(next - extent - innerHeight + height) < 1 : innerHeight === prior);
       // No in-flow content means no measurable flow; keep the initial size.
       if (Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - extent) >= 1) {
-        requested = next; parent.postMessage({ type: "snapshot-size", height: next }, "*");
+        parent.postMessage({ type: "snapshot-size", height: next }, "*");
       }
-      width = innerWidth, height = innerHeight, extent = next;
+      width = innerWidth, prior = innerHeight === height ? prior : height, height = innerHeight, extent = next, fresh = false;
     };
     const schedule = () => (pending ||= requestAnimationFrame(() => { pending = 0; measure(); }));
+    const content = () => { fresh = true; schedule(); };
     new ResizeObserver(schedule).observe(document.documentElement);
     addEventListener("resize", schedule);
-    new MutationObserver(schedule).observe(document.documentElement, {
+    new MutationObserver(content).observe(document.documentElement, {
       childList: true,
       subtree: true,
       characterData: true,
       attributes: true,
     });
     // Late resource loads change overflow without a mutation or root resize.
-    document.addEventListener("load", schedule, true);
+    document.addEventListener("load", content, true);
     schedule();
   };
   // Only a positive finite hint from the mounted author frame applies.
