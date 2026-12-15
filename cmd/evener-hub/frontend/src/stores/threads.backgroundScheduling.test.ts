@@ -682,6 +682,59 @@ describe("background thread claims", () => {
     await Promise.all(leases.map((lease) => lease.release()));
   });
 
+  test("opening a legacy confirmed session whose bodies were omitted does not duplicate its queued reconnect read", async () => {
+    const fake = connectFakeClient();
+    const legacy = "ref_legacy";
+    const omittedTurns = [
+      {
+        id: "turn_0",
+        status: "completed",
+        itemsView: "full",
+        version: 1,
+        items: [
+          {
+            id: "item_omitted",
+            turnId: "turn_0",
+            type: "agentMessage",
+            text: "Preview",
+            bodyOmitted: true,
+            position: { entry: 1, item: 0 },
+            transcriptKey: "item_omitted",
+            version: 1,
+          },
+        ],
+      },
+    ];
+    fake.on("thread/read", ({ ref }) =>
+      ref === legacy ? readResponse(legacy, { turns: omittedTurns as never }) : readResponse(ref!),
+    );
+    const leases = ["ref_a", "ref_b", legacy].map(acquireBackgroundThread);
+    await Promise.all(leases.map((lease) => lease.ready));
+    expect(threadsStore.getState().threads.get(legacy)?.turns[0]?.items[0]?.bodyOmitted).toBe(true);
+    fake.emitStateChange("reconnecting");
+    const held = deferred<void>();
+    const reads: string[] = [];
+    fake.on("thread/read", async ({ ref }) => {
+      reads.push(ref!);
+      if (ref !== legacy) await held.promise;
+      return readResponse(ref!);
+    });
+    fake.emitReady();
+    await flushIndexedDBUntil(() => reads.length >= 2);
+    expect(reads).toEqual(["ref_a", "ref_b"]);
+
+    const opening = threadsStore.getState().ensureThread(legacy);
+    await flushIndexedDBUntil(() => reads.includes(legacy));
+    await opening;
+    expect(reads.filter((ref) => ref === legacy)).toHaveLength(1);
+    held.resolve();
+    await flushIndexedDBUntil(() => backgroundTranscriptSnapshotForTests().networkHydrations === 0);
+    await flushIndexedDBUntil(() => backgroundTranscriptSnapshotForTests().queuedHydrationRefs.length === 0);
+    expect(reads.filter((ref) => ref === legacy)).toHaveLength(1);
+    threadsStore.getState().releaseThread(legacy);
+    await Promise.all(leases.map((lease) => lease.release()));
+  });
+
   test("ready recovery paces offscreen canonical reads while visible and watched reads stay independent", async () => {
     const storage = new MutationOutboxIndexedDB({
       databaseName: `background-recovery-${crypto.randomUUID()}`,

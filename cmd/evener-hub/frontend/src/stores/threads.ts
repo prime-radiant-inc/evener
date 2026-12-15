@@ -8512,14 +8512,17 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       return hydration;
     };
 
-    // A cold foreground claim adopts compatible queued recovery work instead
-    // of issuing a second read after that queued task frees a slot. Clear
-    // reconciliation needs its own authoritative base, so it retires an
-    // unstarted queued task rather than adopting it.
+    // A cold or cache-preview foreground claim adopts compatible queued
+    // recovery work instead of issuing a second read after that queued task
+    // frees a slot. Clear reconciliation needs its own authoritative base,
+    // and a confirmed model still needing its bodies is refreshed by the
+    // foreground read below; both retire an unstarted queued task instead.
     if (needsClearLifetimeReconciliation(ref)) {
       if (!inflightHydrates.has(ref)) residencyIfCreated?.removed(ref);
-    } else {
+    } else if (displayed === undefined || !displayConfirmedLive(displayed)) {
       residencyIfCreated?.promoteQueuedHydration(ref);
+    } else if (!inflightHydrates.has(ref)) {
+      residencyIfCreated?.removed(ref);
     }
     let inflight = inflightHydrates.get(ref);
     if (!inflight) inflight = startHydration(client, cachedBase !== undefined ? getReadyEpoch() : claimEpoch);

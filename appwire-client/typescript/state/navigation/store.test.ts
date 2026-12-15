@@ -1522,9 +1522,17 @@ test("stopping one mutation confirmation preserves another active location owner
   const ref = "local:shared";
   const locationKey = keyID({ kind: "location", ref });
   let locationReads = 0;
+  let holdManifest = false;
+  const pendingManifests: Array<() => void> = [];
   const client = await init(async (params) => {
     if (params.resource === "manifest") {
-      return wireSnapshot(params, emptyManifest(), '"manifest-4"', 4);
+      if (holdManifest) await new Promise<void>((resolve) => pendingManifests.push(resolve));
+      return wireSnapshot(
+        params,
+        emptyManifest(),
+        holdManifest ? '"manifest-9"' : '"manifest-1"',
+        holdManifest ? 9 : 1,
+      );
     }
     if (params.resource === "location") {
       locationReads++;
@@ -1535,19 +1543,26 @@ test("stopping one mutation confirmation preserves another active location owner
   const releasePane = store.getState().retainLocation(ref);
   const releaseOther = store.getState().retainLocation(ref);
   await store.getState().lookupLocation(ref);
+  holdManifest = true;
   const controller = new AbortController();
+  let settled = false;
   const convergence = store
     .getState()
     .applyNavigationMutation(
       { generation_id: generation, targets: [{ kind: "manifest", revision: 2 }] },
       { signal: controller.signal },
-    );
+    )
+    .then(() => {
+      settled = true;
+    });
   await flush();
+  expect(settled).toBe(false);
+  expect(locationReads).toBe(2);
   releasePane();
   controller.abort();
-  await convergence;
+  await flush();
   expect(store.getState().resources.has(locationKey)).toBe(true);
-  expect(locationReads).toBe(2);
+  expect(settled).toBe(false);
   client.emitNotification(
     navigationInvalidatedNotification({
       generationId: generation,
@@ -1557,6 +1572,10 @@ test("stopping one mutation confirmation preserves another active location owner
   );
   await flush();
   expect(locationReads).toBe(3);
+  for (const resolve of pendingManifests.splice(0)) resolve();
+  await convergence;
+  expect(settled).toBe(true);
+  expect(store.getState().resources.has(locationKey)).toBe(true);
   releaseOther();
   expect(store.getState().resources.has(locationKey)).toBe(false);
 });
