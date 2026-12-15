@@ -1268,7 +1268,7 @@ func localPastThreadID(params appwire.ThreadReadParams) (string, bool) {
 // carry the child's own tools, but not the hub-discovered skill catalog or the
 // saved delegate journal the saved projection contributes.
 func liveDiagnosticsArePartial(live appwire.Thread) bool {
-	return live.Evener.ParentRef != "" || live.Evener.Kind == "subagent"
+	return live.Evener.Kind == "subagent" && live.Evener.ParentRef != ""
 }
 
 func liveThreadCanMergeLocalPast(live appwire.Thread) bool {

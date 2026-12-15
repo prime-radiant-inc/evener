@@ -1015,6 +1015,7 @@ func TestSavedOutlineReadOmitsHistoricalDelegatesAndKeepsSkills(t *testing.T) {
 	childLive := appwire.Thread{
 		ID: entry.Row().ID, SessionID: entry.Row().ID,
 		Evener: appwire.EvenerThread{
+			Kind:      "subagent",
 			ParentRef: "local:parent",
 			Diagnostics: &appwire.EvenerDiagnostics{
 				Tools: []appwire.EvenerToolInfo{{Name: "read_file", Source: "core"}},
@@ -1039,6 +1040,24 @@ func TestSavedOutlineReadOmitsHistoricalDelegatesAndKeepsSkills(t *testing.T) {
 	}
 	if len(childFullDiag.Tools) != 1 || !hasSkill(childFullDiag.Skills, "project-skill") {
 		t.Fatalf("live-descendant full merge diagnostics = %+v, want tools and project-skill", childFullDiag)
+	}
+
+	forkLive := appwire.Thread{
+		ID: entry.Row().ID, SessionID: entry.Row().ID,
+		Evener: appwire.EvenerThread{
+			Kind:      "fork",
+			ParentRef: "local:parent",
+			Diagnostics: &appwire.EvenerDiagnostics{
+				Tools: []appwire.EvenerToolInfo{{Name: "read_file", Source: "core"}},
+			},
+		},
+	}
+	mergedFork, err := mergePastThreadForRead(t.Context(), cfg, outlineParams, forkLive, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mergedFork.Evener.Diagnostics.Tools) != 1 || hasSkill(mergedFork.Evener.Diagnostics.Skills, "project-skill") {
+		t.Fatalf("fork merge diagnostics = %+v, want only the live tools", mergedFork.Evener.Diagnostics)
 	}
 }
 

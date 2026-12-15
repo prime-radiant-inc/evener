@@ -46,12 +46,12 @@ func TestThreadListCarriesDescendantSessionWatches(t *testing.T) {
 		t.Fatalf("child watch = %+v, want the sampled row", child.Evener.Diagnostics.Watches[0])
 	}
 
-// thread/read must NOT sample through the seam. appThreadForID answers the
-// read path, which runs under the subscription cut, whose contract
-// (appThreadReadCutForTarget) is cheap and never blocking on a session lock. The
-// child read therefore returns the already-projected thread -- no diagnostics
-// block for this child, which started without a tool inventory -- while only
-// the list path above samples the child's own watches.
+	// thread/read must NOT sample through the seam. appThreadForID answers the
+	// read path, which runs under the subscription cut, whose contract
+	// (appThreadReadCutForTarget) is cheap and never blocking on a session lock. The
+	// child read therefore returns the already-projected thread -- no diagnostics
+	// block for this child, which started without a tool inventory -- while only
+	// the list path above samples the child's own watches.
 	afterList := calls
 	read, ok := srv.appThreadForID("child")
 	if !ok {
