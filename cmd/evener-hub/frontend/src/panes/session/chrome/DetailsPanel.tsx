@@ -261,6 +261,15 @@ function GoalSection({
   );
 }
 
+function sessionInventoryRow(label: string, names: string[] | null, testId: string): PropertyListRow | null {
+  if (!names) return null;
+  return sessionDetailRow(
+    label,
+    names.length > 0 ? names.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
+    { testId },
+  );
+}
+
 /** Shared details body used by the Overview About tab, mobile Sheet, and
  * standalone Details pane. */
 export function DetailsPanelBody({
@@ -331,24 +340,8 @@ export function DetailsPanelBody({
   const launchRows = [
     access ? sessionDetailRow("Sandbox", access.mode, { testId: "session-details-sandbox" }) : null,
     access ? sessionDetailRow("Network", access.network, { testId: "session-details-network" }) : null,
-    plugins
-      ? sessionDetailRow(
-          "Plugins",
-          plugins.length > 0 ? plugins.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
-          {
-            testId: "session-details-plugins",
-          },
-        )
-      : null,
-    tools
-      ? sessionDetailRow(
-          "Tools",
-          tools.length > 0 ? tools.join(", ") : <span className={SESSION_ABOUT_DIM_CLASS}>None</span>,
-          {
-            testId: "session-details-tools",
-          },
-        )
-      : null,
+    sessionInventoryRow("Plugins", plugins, "session-details-plugins"),
+    sessionInventoryRow("Tools", tools, "session-details-tools"),
   ].filter((row): row is PropertyListRow => row !== null);
 
   return (
