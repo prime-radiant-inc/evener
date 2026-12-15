@@ -80,7 +80,7 @@ func TestDocumentWorktree_ChildCurrentDirectory(t *testing.T) {
 			adapter.rootID = f.sessionID
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			done := make(chan error, 1)
-			go func() { _, err := f.session.ProcessInput(ctx, "spawn document child", nil); done <- err }()
+			go func() { _, err := f.child.processInput(ctx, "spawn document child"); done <- err }()
 			t.Cleanup(func() { cancel(); <-done })
 			await := func() string {
 				t.Helper()

@@ -59,6 +59,22 @@ func (p *scheduleChildProcess) stop() {
 
 func startScheduleChildProcess(t *testing.T, stateDir, workDir string, nonInteractive bool, providerURL, providerName string) (rendezvous.Entry, *scheduleChildProcess) {
 	t.Helper()
+	published, child := startOwnedChildProcess(t, "^TestScheduleAdapterChildProcess$", []string{
+		scheduleChildHelperEnv + "=1",
+		scheduleChildStateDirEnv + "=" + stateDir,
+		scheduleChildWorkDirEnv + "=" + workDir,
+		scheduleChildProviderURLEnv + "=" + providerURL,
+		scheduleChildProviderNameEnv + "=" + providerName,
+		fmt.Sprintf("%s=%t", scheduleChildNonInteractiveEnv, nonInteractive),
+	})
+	return published.Entry, child
+}
+
+// startOwnedChildProcess re-executes one child test with env and returns its
+// published entry plus control channel. Schedule and document fixtures share
+// this same real-owner mechanism.
+func startOwnedChildProcess(t *testing.T, testRun string, env []string) (scheduleChildPublished, *scheduleChildProcess) {
+	t.Helper()
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("child readiness pipe: %v", err)
@@ -74,16 +90,9 @@ func startScheduleChildProcess(t *testing.T, stateDir, workDir string, nonIntera
 	// The command is scoped to the test, but its cancel signal closes the
 	// child's stdin instead of killing it: stop's EOF-first shutdown stays
 	// graceful, and its bounded fallback still reaps the process.
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestScheduleAdapterChildProcess$", "-test.count=1")
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run="+testRun, "-test.count=1")
 	cmd.Cancel = func() error { return stdinW.Close() }
-	cmd.Env = append(os.Environ(),
-		scheduleChildHelperEnv+"=1",
-		scheduleChildStateDirEnv+"="+stateDir,
-		scheduleChildWorkDirEnv+"="+workDir,
-		scheduleChildProviderURLEnv+"="+providerURL,
-		scheduleChildProviderNameEnv+"="+providerName,
-		fmt.Sprintf("%s=%t", scheduleChildNonInteractiveEnv, nonInteractive),
-	)
+	cmd.Env = append(os.Environ(), env...)
 	cmd.ExtraFiles = []*os.File{readyW}
 	cmd.Stdin = stdinR
 	cmd.Stdout = os.Stderr
@@ -112,7 +121,7 @@ func startScheduleChildProcess(t *testing.T, stateDir, workDir string, nonIntera
 	}
 	_ = readyR.Close()
 	child.controlURL = published.ControlURL
-	return published.Entry, child
+	return published, child
 }
 
 type scheduleChildPublished struct {
@@ -178,6 +187,33 @@ func (p *scheduleChildProcess) hasPendingAsk(t *testing.T) bool {
 	var pending bool
 	p.control(t, "/pending-ask", &pending)
 	return pending
+}
+
+func (p *scheduleChildProcess) processInput(ctx context.Context, input string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.controlURL+"/process-input?input="+url.QueryEscape(input), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("process input: %s: %s", resp.Status, body)
+	}
+	var result struct {
+		CWD   string `json:"cwd"`
+		Error string `json:"error,omitempty"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return "", err
+	}
+	if result.Error != "" {
+		return result.CWD, errors.New(result.Error)
+	}
+	return result.CWD, nil
 }
 
 // TestScheduleAdapterChildProcess is the test-binary child entry point. The
@@ -258,7 +294,7 @@ func forwardScheduleProvider(ctx context.Context, url string, req llm.Request) (
 	return result.Response, nil
 }
 
-func scheduleChildProviderServer(t *testing.T, prov *scheduleScriptedProvider) *httptest.Server {
+func scheduleChildProviderServer(t *testing.T, prov llm.ProviderAdapter) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
