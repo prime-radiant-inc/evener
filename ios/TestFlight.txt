@@ -1,5 +1,13 @@
 Pull a conversation to the left and hold to see times for your messages, replies, and actions. Let go to hide the times.
 
+Archived sessions on the Board now fold by Today, Yesterday, This week, This month, Last month, and Older, with Date unknown when no activity time is recorded. Projects across hosts that share a git repository now appear as one project, and favorite, archive, and new-session actions address the right host's checkout.
+
+Expand an agent message to see who it was for, the message and its replies in order, with sent images inline and files shown by name; delivery receipts stay in the details. A whiteboard update shows its saved note with Now and Next on separate lines.
+
+New session on iPhone keeps model, effort, options, and the start button together, returns to the draft after choosing a model, and shows what is blocking start before you send. Hub updates walk through one host at a time so you can review before deploying.
+
+Failed steps now show the whole error when opened, long job logs load independently of session activity, and a sent message whose delivery could not be confirmed stays actionable so you can recover it. A session with a saved harness keeps its selection when starting, and a saved installed harness can be resumed from the conversation header. Slash completions for Evener commands stay off when using another harness.
+
 Adjacent actions now fold into one group, and failed tool calls stay inside their group so you can open it to see the failure. Thoughts and intent lines follow the same text size. Current activity appears once at the top, including when the session is waiting on other agents.
 
 Your messages now appear as trailing chat bubbles, with attachments aligned to the right.
@@ -8,7 +16,7 @@ The composer now shows the session's context fullness ring, model, and reasoning
 
 Long pending questions keep their answer field and Send inside the scrolling question card, so both stay reachable. Your composer draft returns when the question is answered.
 
-Archived folders stay separate on the Board, and deleted projects clear from Projects. Test runs no longer appears as its own section or in the project picker; older hubs' test-run sessions appear under Projects or Archived.
+Unrelated archived folders stay separate on the Board, and deleted projects clear from Projects. Test runs no longer appears as its own section or in the project picker; older hubs' test-run sessions appear under Projects or Archived.
 
 The stalled retry warning wraps to keep its duration visible on narrow screens.
 
