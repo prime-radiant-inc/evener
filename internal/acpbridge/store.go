@@ -219,13 +219,6 @@ func Open(stateDir, threadID, profile, cwd string, options ...Option) (*Store, e
 		return nil, errors.New("ACP ownership lock unavailable")
 	}
 	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), stateDir: stateDir, release: release, child: opts.child}
-	tombstoned, err := schema.SessionMetaTombstoned(stateDir, threadID)
-	if err != nil {
-		return nil, errors.Join(err, s.Close())
-	}
-	if tombstoned {
-		return nil, errors.Join(schema.ErrSessionDeleted, s.Close())
-	}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -233,80 +226,92 @@ func Open(stateDir, threadID, profile, cwd string, options ...Option) (*Store, e
 }
 
 func (s *Store) open(stateDir, id, profile, cwd string) error {
-	j, err := readJournal(stateDir, s.journalPath, id)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		// A hosted child rebuilds a journal its worker lost: the surviving
-		// transcript and metadata are the child's own, and verifyChildLineage
-		// proves it before the rebuilt journal is used. A root must never adopt
-		// a session that already holds native history.
-		if s.child == nil {
-			for _, path := range []string{schema.SessionMetaPath(stateDir, id), s.path} {
-				if _, err := os.Lstat(path); err == nil {
-					return fmt.Errorf("session %s already has native history or metadata", id)
-				} else if !errors.Is(err, os.ErrNotExist) {
+	j, journalErr := readJournal(stateDir, s.journalPath, id)
+	if journalErr != nil && !errors.Is(journalErr, os.ErrNotExist) {
+		return journalErr
+	}
+	// A hosted child rebuilds a journal its worker lost: the surviving
+	// transcript and metadata are the child's own, and verifyChildLineage
+	// proves it before the rebuilt journal is used. A root must never adopt
+	// a session that already holds native history.
+	if errors.Is(journalErr, os.ErrNotExist) && s.child == nil {
+		for _, path := range []string{schema.SessionMetaPath(stateDir, id), s.path} {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("session %s already has native history or metadata", id)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	var (
+		entries    []transcript.Entry
+		header     transcript.Header
+		createMeta bool
+	)
+	err := schema.WithSessionMetaWriteLock(stateDir, id, func() error {
+		tombstoned, err := schema.SessionMetaTombstoned(stateDir, id)
+		if err != nil {
+			return err
+		}
+		if tombstoned {
+			return schema.ErrSessionDeleted
+		}
+		if errors.Is(journalErr, os.ErrNotExist) {
+			if err := os.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
+				return err
+			}
+			for _, d := range []string{schema.SessionsDir(stateDir), stateDir} {
+				if err := fsatomic.SyncDir(d); err != nil {
 					return err
 				}
 			}
-		}
-		if err := schema.WithSessionMetaWriteLock(stateDir, id, func() error {
-			tombstoned, err := schema.SessionMetaTombstoned(stateDir, id)
-			if err != nil {
+			s.disk = journal{ThreadID: id, Profile: profile, CWD: cwd, Receipts: make(map[string]*admission)}
+			if err := s.save(); err != nil {
 				return err
 			}
-			if tombstoned {
-				return schema.ErrSessionDeleted
+		} else {
+			if j.Profile != profile || j.CWD != cwd {
+				return errors.New("ACP session identity mismatch")
 			}
-			return os.MkdirAll(filepath.Dir(s.journalPath), 0700)
-		}); err != nil {
+			s.disk = j
+		}
+		gen, err := schema.NextBootGeneration(stateDir, id, 0)
+		if err != nil {
 			return err
 		}
-		for _, d := range []string{schema.SessionsDir(stateDir), stateDir} {
-			if err := fsatomic.SyncDir(d); err != nil {
-				return err
+		s.boot = appwire.BootGeneration(gen)
+		s.writer, entries, err = transcript.OpenWriterForSession(s.path, id)
+		if errors.Is(err, os.ErrNotExist) && len(s.disk.Receipts) == 0 {
+			h := transcript.Header{SessionID: id, ProfileID: profile, WorkingDir: cwd, CreatedAt: time.Now().UTC()}
+			if s.child != nil {
+				h.ParentSessionID = s.child.ParentSessionID
 			}
+			s.writer, err = transcript.NewWriter(s.path, h)
 		}
-		s.disk = journal{ThreadID: id, Profile: profile, CWD: cwd, Receipts: make(map[string]*admission)}
-		if err := s.save(); err != nil {
+		if err != nil {
 			return err
 		}
-	case err != nil:
+		if err := s.writer.EstablishDurability(); err != nil {
+			return err
+		}
+		if err := fsatomic.SyncDir(schema.SessionsDir(stateDir)); err != nil {
+			return err
+		}
+		header = s.writer.Header()
+		if header.WorkingDir != cwd || header.ProfileID != profile {
+			return errors.New("ACP transcript identity mismatch")
+		}
+		_, err = os.Lstat(schema.SessionMetaPath(stateDir, id))
+		if errors.Is(err, os.ErrNotExist) {
+			createMeta = true
+			return nil
+		}
 		return err
-	default:
-		s.disk = j
-		if j.Profile != profile || j.CWD != cwd {
-			return errors.New("ACP session identity mismatch")
-		}
-	}
-	gen, err := schema.NextBootGeneration(stateDir, id, 0)
+	})
 	if err != nil {
 		return err
 	}
-	s.boot = appwire.BootGeneration(gen)
-	var entries []transcript.Entry
-	s.writer, entries, err = transcript.OpenWriterForSession(s.path, id)
-	if errors.Is(err, os.ErrNotExist) && len(s.disk.Receipts) == 0 {
-		header := transcript.Header{SessionID: id, ProfileID: profile, WorkingDir: cwd, CreatedAt: time.Now().UTC()}
-		if s.child != nil {
-			header.ParentSessionID = s.child.ParentSessionID
-		}
-		s.writer, err = transcript.NewWriter(s.path, header)
-	}
-	if err != nil {
-		return err
-	}
-	if err := s.writer.EstablishDurability(); err != nil {
-		return err
-	}
-	if err := fsatomic.SyncDir(schema.SessionsDir(stateDir)); err != nil {
-		return err
-	}
-	header := s.writer.Header()
-	if header.WorkingDir != cwd || header.ProfileID != profile {
-		return errors.New("ACP transcript identity mismatch")
-	}
-	_, err = os.Lstat(schema.SessionMetaPath(stateDir, id))
-	if errors.Is(err, os.ErrNotExist) {
+	if createMeta {
 		meta := schema.SessionMeta{ID: id, ProfileID: profile, ACPHarness: profile, EnvInfo: schema.EnvironmentInfo{WorkingDir: cwd}, CreatedAt: header.CreatedAt, UpdatedAt: time.Now().UTC()}
 		if s.child != nil {
 			meta.IsSubagent = true
@@ -314,10 +319,9 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 			meta.JobTreeRootSessionID = s.child.JobTreeRootSessionID
 			meta.Name = s.child.Name
 		}
-		err = schema.SaveSessionMeta(stateDir, meta)
-	}
-	if err != nil {
-		return err
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			return err
+		}
 	}
 	if s.child != nil {
 		if _, err := verifyChildLineage(stateDir, id, header, *s.child); err != nil {
