@@ -102,7 +102,7 @@ func TestResumeWorktreeReentry_ManagedUnlockedRelocksFromSharedListing(t *testin
 	wtGit(t, r.mainRoot, "worktree", "unlock", path)
 
 	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	if got := r.s.currentEnv().WorkingDirectory(); got != path {
 		t.Fatalf("currentEnv WorkingDirectory = %q, want the re-entered lane %q", got, path)

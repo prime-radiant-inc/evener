@@ -196,7 +196,7 @@ func fuzzInitWorktreePureEdges(t *testing.T) {
 	}
 	// Non-local worktree lifecycle paths must remain inert.
 	s := &Session{env: &worktreeFaultExecEnv{}, cfg: SessionConfig{}}
-	s.resumeWorktreeReentry(schema.SessionMeta{WorktreePath: "/tmp/not-local"})
+	s.resumeWorktreeReentry(schema.SessionMeta{WorktreePath: "/tmp/not-local"}, false)
 	s.disposeDelegateLanesAtClose(context.Background())
 	s.unlockOwnManagedWorktreeAtClose(context.Background())
 }

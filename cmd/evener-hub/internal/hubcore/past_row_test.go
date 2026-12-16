@@ -32,6 +32,7 @@ func shownFieldMeta(id string, updated time.Time) schema.SessionMeta {
 		TurnCount:            3,
 		AcceptedInputTurns:   2,
 		ObservedBy:           []string{"observer-" + id},
+		ProjectDir:           "/project/" + id,
 		WorktreePath:         "/worktree/" + id,
 		WorktreeManaged:      true,
 		WorktreeRestoreRoot:  "/root/" + id,
@@ -121,7 +122,7 @@ func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 		"PromptPrefix", "ForkLabel", "IsSubagent", "ParentSessionID",
 		"JobTreeRootSessionID", "Origin", "Model", "ProfileID", "ACPHarness",
 		"Manager", "MCPToolsEnabled", "LastMessage", "LastTurnEndedAt", "TurnCount",
-		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "GitBranch", "GitOriginURL",
+		"AcceptedInputTurns", "ObservedBy", "ProjectDir", "WorkingDir", "GitBranch", "GitOriginURL",
 		"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot", "ScratchTempDir",
 		"ScratchTreeRootID", "ScratchDirSessionID",
 	}

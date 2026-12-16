@@ -1837,7 +1837,7 @@ func (r *projectNameResolver) recordedProject(m schema.SessionMeta, bucketDir st
 // skipped rather than allowed to mask the ones after it.
 func recordPaths(m schema.SessionMeta) []string {
 	var paths []string
-	for _, candidate := range []string{m.WorktreeRestoreRoot, m.WorktreePath, m.EnvInfo.WorkingDir} {
+	for _, candidate := range []string{m.ProjectDir, m.WorktreeRestoreRoot, m.WorktreePath, m.EnvInfo.WorkingDir} {
 		candidate = strings.TrimSpace(candidate)
 		if candidate == "" {
 			continue

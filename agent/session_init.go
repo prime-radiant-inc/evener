@@ -858,6 +858,14 @@ type RestoreSessionConfig struct {
 	// the live parent's, replacing whatever the delegate saved.
 	parentMemoryProjectID string
 	StateDir              string
+	// ExplicitWorkingDir reports that the restore environment's working
+	// directory was chosen explicitly by the caller (--dir). When it names a
+	// directory other than the session's recorded project home or active
+	// worktree path, it wins over persisted worktree re-entry: tools run in
+	// the chosen directory while the lane record and occupancy lock are
+	// preserved. Resuming at the recorded home (which hub-driven resumes
+	// pass) still re-enters a live worktree.
+	ExplicitWorkingDir bool
 	// RendezvousDir is the hosting daemon's rendezvous run directory, the
 	// same field SessionConfig carries — see its doc there. The host that
 	// resolved it for its own registration supplies it here too.
@@ -1653,7 +1661,16 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// the session is rooted in it before the environment snapshot, system
 	// prompt, and tool registry are built (native worktree tools spec §7
 	// "Persistence and resume": this ordering is load-bearing).
-	if err := s.resumeWorktreeReentry(meta); err != nil {
+	// The session's project/home directory is the recorded one, not the
+	// restore environment's working directory: a caller's --dir moves the
+	// runtime working directory without moving the project the session
+	// belongs to.
+	s.projectDir = meta.HomeDir()
+	chosen := canonicalOrClean(env.WorkingDirectory())
+	explicitDir := restoreCfg.ExplicitWorkingDir &&
+		!(s.projectDir != "" && chosen == canonicalOrClean(s.projectDir)) &&
+		!(meta.WorktreePath != "" && chosen == canonicalOrClean(meta.WorktreePath))
+	if err := s.resumeWorktreeReentry(meta, explicitDir); err != nil {
 		return nil, err
 	}
 	if st := s.envTracker.State(); st.HasSent && s.currentEnv().WorkingDirectory() != st.Last.Cwd {
@@ -1982,6 +1999,9 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 	}
 	s.envInfo = ei
+	if s.projectDir == "" {
+		s.projectDir = ei.WorkingDir
+	}
 
 	// The capability preamble's measured half, taken once here (see
 	// Session.capabilities). It rides the same testOnly gate as the git

@@ -403,6 +403,15 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	if s.worktreeRestoreEnv != nil {
 		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
 	}
+	worktreePath := s.worktreeCurrentPath
+	worktreeManaged := s.worktreeCurrentManaged
+	if worktreePath == "" {
+		worktreePath = s.worktreeRetainedPath
+		worktreeManaged = s.worktreeRetainedManaged
+		if restoreRoot == "" {
+			restoreRoot = s.worktreeRetainedRestoreRoot
+		}
+	}
 	jobTreeRootSessionID := ""
 	jobTreeRevision := uint64(0)
 	if s.jobActivityClock != nil {
@@ -497,8 +506,9 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		HumanNote:                human,
 		AgentNote:                agentNote,
 		SessionURLs:              append([]schema.SessionURL(nil), urls...),
-		WorktreePath:             s.worktreeCurrentPath,
-		WorktreeManaged:          s.worktreeCurrentManaged,
+		ProjectDir:               s.projectDir,
+		WorktreePath:             worktreePath,
+		WorktreeManaged:          worktreeManaged,
 		WorktreeRestoreRoot:      restoreRoot,
 		WorkMillis:               s.workMillis,
 		LastTurnEndedAt:          s.lastTurnEndedAt,

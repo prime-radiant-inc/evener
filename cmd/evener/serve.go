@@ -773,6 +773,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			DisableMemory:               *lf.disableMemory,
 			LifetimeContext:             ctx,
 			StateDir:                    sd,
+			ExplicitWorkingDir:          explicitWorkDir != "",
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,

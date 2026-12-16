@@ -497,6 +497,7 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		ParentSessionID:       parentID,
 		DivergenceTurn:        divergenceTurn,
 		ForkLabel:             "", // child carries no fork label; parent gets it
+		ProjectDir:            parentMeta.HomeDir(),
 		MemorySaveUnavailable: memorySaveUnavailable,
 		// --resume-with publishes an explicit config before applying its one-shot flags.
 		DisplayHTMLAvailable: config == nil && inheritsPrompt && parentMeta.DisplayHTMLAvailable,

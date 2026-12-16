@@ -24,14 +24,21 @@ import (
 // RestoreSessionFromMetaWithConfig right after the Session struct literal is
 // built, before initSessionState.
 //
-// It mutates s.env, s.worktreeCurrentPath, s.worktreeCurrentManaged, and
-// s.worktreeRestoreEnv directly rather than through s.mu or
+// When explicitDir is true the caller chose the restore directory (--dir), so
+// that choice wins over re-entry: the environment and its tool registry stay
+// at the chosen directory. The persisted lane record and its occupancy lock
+// still survive on the session record, so a later bare resume can re-enter the
+// kept lane and cleanup/sweeps do not treat it as unlocked residue.
+//
+// It mutates s.env, s.worktreeCurrentPath, s.worktreeCurrentManaged,
+// s.worktreeRestoreEnv, and (when explicitDir is true) the retained lane
+// record directly rather than through s.mu or
 // enterWorktree/swapEnvAndRefresh: nothing else can observe s yet at this
 // point in construction (mirrors the struct literal's own unlocked `env:
 // env` assignment a few lines above the call site), and swapEnvAndRefresh's
 // cache rebuild (tool defs, rendered system prompt) depends on state
 // initSessionState has not built yet.
-func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
+func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta, explicitDir bool) error {
 	path := strings.TrimSpace(meta.WorktreePath)
 	if path == "" {
 		return nil
@@ -86,7 +93,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 	// did not happen (spec §7: worktree-gone and foreign-lock both "start at
 	// the restore root... with a notice").
 	notice := func(reason string) {
-		if restoreRoot != "" {
+		if !explicitDir && restoreRoot != "" {
 			// A restore root that is gone cannot host the session: re-rooting there
 			// would leave every shell command with a working directory that does
 			// not exist. Keep the caller's launch environment, which the resume
@@ -210,6 +217,16 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 			notice(fmt.Sprintf("previous worktree %s is now locked by %s", target, occupant))
 			return nil
 		}
+	}
+
+	// An explicit --dir chose this resume's working directory. Keep the lane
+	// record (and the lock taken above) for later resumes, but do not exchange
+	// the caller's environment for the worktree.
+	if explicitDir {
+		s.worktreeRetainedPath = target
+		s.worktreeRetainedManaged = meta.WorktreeManaged
+		s.worktreeRetainedRestoreRoot = restoreRoot
+		return nil
 	}
 
 	// Re-enter: root the env in the worktree directly. No swapEnvAndRefresh
@@ -382,5 +399,6 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	s.mu.Lock()
 	s.worktreeCurrentPath = activeRoot
 	s.worktreeCurrentManaged = true
+	s.clearRetainedWorktreeLocked()
 	s.mu.Unlock()
 }

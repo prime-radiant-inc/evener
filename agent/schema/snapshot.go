@@ -249,6 +249,15 @@ type SessionMeta struct {
 	// ObservedBy records append-only observer UI relationships. It grants no
 	// access and lets the hub auto-open an observer beside this worker.
 	ObservedBy []string `json:"observed_by,omitempty"`
+	// ProjectDir is the session's original project/home directory: the
+	// directory the session was created in. It stays separate from
+	// EnvInfo.WorkingDir, which follows the session's runtime environment
+	// through resume --dir and worktree entry. HomeDir reads this first, so
+	// hub grouping, state bucket identity, spawn prefill, and home-based
+	// resume stay on the project the session belongs to. Empty on records
+	// written before it existed; HomeDir falls back to the older worktree
+	// restore-root rule, then EnvInfo.WorkingDir.
+	ProjectDir string `json:"project_dir,omitempty"`
 	// WorktreePath is the absolute path of the managed or path-entered
 	// worktree the session's env is currently rooted in via manage_worktree,
 	// empty when the session is at its main/restore root. Both switch modes —
@@ -323,10 +332,14 @@ type SessionMeta struct {
 	JobTreeRevision uint64 `json:"job_tree_revision,omitzero"`
 }
 
-// HomeDir is the directory the session calls home: while it is inside a
-// worktree, the root it entered the worktree from; otherwise its persisted
-// working directory.
+// HomeDir is the session's project/home directory: ProjectDir when recorded;
+// otherwise, for records written before it existed, the root a worktree was
+// entered from when a worktree is active, and the persisted working directory
+// otherwise.
 func (m SessionMeta) HomeDir() string {
+	if m.ProjectDir != "" {
+		return m.ProjectDir
+	}
 	if m.WorktreePath != "" && m.WorktreeRestoreRoot != "" {
 		return m.WorktreeRestoreRoot
 	}

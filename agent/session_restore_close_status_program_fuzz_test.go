@@ -70,7 +70,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 	t.Helper()
 	h := newScriptedWorktreeSession(t)
 	if mode == 0 {
-		h.s.resumeWorktreeReentry(schema.SessionMeta{})
+		h.s.resumeWorktreeReentry(schema.SessionMeta{}, false)
 		if got := h.s.currentEnv().WorkingDirectory(); got != h.root {
 			t.Fatalf("empty worktree restore changed root to %q, want %q", got, h.root)
 		}
@@ -78,7 +78,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 	}
 	if mode == 1 {
 		ghost := filepath.Join(h.root, "missing-lane")
-		h.s.resumeWorktreeReentry(schema.SessionMeta{WorktreePath: ghost, WorktreeManaged: true, WorktreeRestoreRoot: h.root})
+		h.s.resumeWorktreeReentry(schema.SessionMeta{WorktreePath: ghost, WorktreeManaged: true, WorktreeRestoreRoot: h.root}, false)
 		if got := h.s.currentEnv().WorkingDirectory(); got != h.root {
 			t.Fatalf("missing worktree restore landed at %q, want %q", got, h.root)
 		}
@@ -88,7 +88,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 		h.s.mu.Lock()
 		h.s.env = &timeoutEnv{wd: h.root}
 		h.s.mu.Unlock()
-		h.s.resumeWorktreeReentry(schema.SessionMeta{WorktreePath: h.root})
+		h.s.resumeWorktreeReentry(schema.SessionMeta{WorktreePath: h.root}, false)
 		if _, ok := h.s.currentEnv().(*timeoutEnv); !ok {
 			t.Fatal("non-local restore replaced the execution environment")
 		}
@@ -169,7 +169,7 @@ func srspRestoreWorktree(t *testing.T, mode byte) {
 		wantReentry = false
 	}
 
-	h.s.resumeWorktreeReentry(meta)
+	h.s.resumeWorktreeReentry(meta, false)
 	if !wantReentry {
 		if got := h.s.currentEnv().WorkingDirectory(); got != h.root {
 			t.Fatalf("refused worktree restore landed at %q, want restore root %q", got, h.root)

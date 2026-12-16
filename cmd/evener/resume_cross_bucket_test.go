@@ -353,6 +353,9 @@ func TestServeResumeHonorsExplicitDirWithoutStampingItsProject(t *testing.T) {
 	if capture.project.ID == home.projectBID {
 		t.Errorf("restored project = %q, stamped --dir's unrelated project onto the foreign bucket", capture.project.ID)
 	}
+	if !capture.restoreCfg.ExplicitWorkingDir {
+		t.Error("serve --dir did not mark the restore working directory explicit")
+	}
 }
 
 func TestRunResumeHonorsExplicitDirWithoutStampingItsProject(t *testing.T) {
@@ -374,6 +377,9 @@ func TestRunResumeHonorsExplicitDirWithoutStampingItsProject(t *testing.T) {
 	}
 	if capture.project.ID != home.projectAID {
 		t.Errorf("restored project = %q, want the session's own project %q, not --dir's", capture.project.ID, home.projectAID)
+	}
+	if !capture.restoreCfg.ExplicitWorkingDir {
+		t.Error("run --dir did not mark the restore working directory explicit")
 	}
 }
 
@@ -911,6 +917,53 @@ func TestRunResumeAdoptsWorktreeCheckoutWhenPreWorktreeHomeIsGone(t *testing.T) 
 	}
 }
 
+// TestRunResumeExplicitDirWinsOverLiveWorktreeReentry pins the CLI wiring for
+// #8311: a live kept worktree is not entered when the caller chose another
+// directory, while the lane record survives the resumed autosave.
+func TestRunResumeExplicitDirWinsOverLiveWorktreeReentry(t *testing.T) {
+	home := newCrossBucketHome(t)
+	worktree := seedWorktreeSessionForGoneHome(t, home)
+
+	oldRestore := runRestoreSession
+	t.Cleanup(func() { runRestoreSession = oldRestore })
+	oldGetwd := runGetwd
+	t.Cleanup(func() { runGetwd = oldGetwd })
+	runGetwd = func() (string, error) { return home.projectB, nil }
+	var restored *agent.Session
+	runRestoreSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		sess, err := oldRestore(client, profile, env, meta, cfg)
+		restored = sess
+		return sess, err
+	}
+	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return scriptedCommunicate("done")
+	}}}
+	installRunScriptedProvider(t, adapter)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), runConfig{
+		resume:                crossBucketSessionID,
+		workDir:               home.projectB,
+		prompt:                "followup",
+		model:                 "openai/gpt-test",
+		noDefaultMarketplaces: true,
+		stdout:                &stdout,
+		stderr:                &stderr,
+	})
+	if err != nil {
+		t.Fatalf("resume with explicit --dir over a live worktree = %v (stderr %s)", err, stderr.String())
+	}
+	if restored == nil {
+		t.Fatal("resume never reached the real restore constructor")
+	}
+	if got := restored.Meta().EnvInfo.WorkingDir; got != home.projectB {
+		t.Errorf("restored working dir = %q, want explicit --dir %q (not worktree %q)", got, home.projectB, worktree)
+	}
+	if got := restored.Meta().WorktreePath; got != worktree {
+		t.Errorf("restored worktree path = %q, want kept %q", got, worktree)
+	}
+}
+
 // The cross-bucket success path must survive the real restore constructor, not
 // only the CLI's arguments to the restore boundary: the resumed session keeps
 // the saved history, runs in its recorded home, and autosaves into its bucket.
@@ -969,6 +1022,87 @@ func TestRunResumeInSiblingBucketUsesTheRealRestore(t *testing.T) {
 	}
 	if !strings.Contains(history, "second turn") {
 		t.Errorf("provider request did not carry the saved transcript: %s", history)
+	}
+}
+
+// TestRunResumeExplicitDirKeepsProjectHomeAcrossAutosave drives the real
+// restore and autosave path: --dir moves the runtime working directory while
+// the session's saved project home, state bucket, and later bare cross-bucket
+// resume stay on the original project.
+func TestRunResumeExplicitDirKeepsProjectHomeAcrossAutosave(t *testing.T) {
+	home := newCrossBucketHome(t)
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
+	})
+
+	oldRestore := runRestoreSession
+	t.Cleanup(func() { runRestoreSession = oldRestore })
+	oldGetwd := runGetwd
+	t.Cleanup(func() { runGetwd = oldGetwd })
+	runGetwd = func() (string, error) { return home.projectB, nil }
+	var restored *agent.Session
+	runRestoreSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		sess, err := oldRestore(client, profile, env, meta, cfg)
+		restored = sess
+		return sess, err
+	}
+	adapter := &scriptedProvider{name: "openai", steps: []func(llm.Request) llm.Response{func(llm.Request) llm.Response {
+		return scriptedCommunicate("done")
+	}}}
+	installRunScriptedProvider(t, adapter)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), runConfig{
+		resume:                crossBucketSessionID,
+		workDir:               home.projectB,
+		prompt:                "followup",
+		model:                 "openai/gpt-test",
+		noDefaultMarketplaces: true,
+		stdout:                &stdout,
+		stderr:                &stderr,
+	})
+	if err != nil {
+		t.Fatalf("cross-bucket resume with --dir through the real restore = %v (stderr %s)", err, stderr.String())
+	}
+	if restored == nil {
+		t.Fatal("cross-bucket resume with --dir never reached the real restore constructor")
+	}
+	if got := restored.StateDir(); got != home.bucketA {
+		t.Errorf("restored state dir = %q, want project A's bucket %q", got, home.bucketA)
+	}
+	meta := restored.Meta()
+	if meta.EnvInfo.WorkingDir != home.projectB {
+		t.Errorf("restored working dir = %q, want explicit --dir %q", meta.EnvInfo.WorkingDir, home.projectB)
+	}
+	if meta.ProjectDir != home.projectA || meta.HomeDir() != home.projectA {
+		t.Fatalf("restored project dir = %q (HomeDir %q), want project A %q", meta.ProjectDir, meta.HomeDir(), home.projectA)
+	}
+	persisted, err := schema.LoadSessionMeta(home.bucketA, crossBucketSessionID)
+	if err != nil {
+		t.Fatalf("load autosaved meta: %v", err)
+	}
+	if persisted.ProjectDir != home.projectA || persisted.HomeDir() != home.projectA {
+		t.Fatalf("persisted project dir = %q (HomeDir %q), want project A %q", persisted.ProjectDir, persisted.HomeDir(), home.projectA)
+	}
+	if persisted.EnvInfo.WorkingDir != home.projectB {
+		t.Fatalf("persisted working dir = %q, want explicit --dir %q", persisted.EnvInfo.WorkingDir, home.projectB)
+	}
+
+	// A later bare cross-bucket resume must adopt the original project home
+	// without needing --dir again.
+	second := &resumeCapture{}
+	err = runCrossBucket(t, runConfig{resume: crossBucketSessionID}, home.projectB, second)
+	if !errors.Is(err, errCrossBucketStop) {
+		t.Fatalf("second bare cross-bucket resume = %v, want the restore fixture", err)
+	}
+	if second.stateDir != home.bucketA {
+		t.Errorf("second resume state dir = %q, want project A's bucket %q", second.stateDir, home.bucketA)
+	}
+	if second.workingDir != home.projectA {
+		t.Errorf("second resume working dir = %q, want recorded project home %q", second.workingDir, home.projectA)
+	}
+	if second.project.ID != home.projectAID {
+		t.Errorf("second resume project = %q, want %q", second.project.ID, home.projectAID)
 	}
 }
 

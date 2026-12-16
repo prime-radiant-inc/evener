@@ -510,6 +510,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			DisableMemory:               cfg.disableMemory,
 			LifetimeContext:             ctx,
 			StateDir:                    stateDir,
+			ExplicitWorkingDir:          explicitWorkDir != "",
 			Project:                     project,
 			ResolveProfile:              baseSessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,

@@ -699,6 +699,7 @@ func (s *Session) enterWorktree(path string, managed bool) error {
 		}
 		s.worktreeCurrentPath = path
 		s.worktreeCurrentManaged = managed
+		s.clearRetainedWorktreeLocked()
 	}
 	if err := s.swapEnvAndRefresh(next, record); err != nil {
 		return err
@@ -740,6 +741,7 @@ func (s *Session) adoptWorktreeLane(env execenv.ExecutionEnvironment, lane Workt
 	s.worktreeCurrentPath = canonical
 	s.worktreeCurrentManaged = lane.Managed
 	s.worktreeRestoreEnv = restore
+	s.clearRetainedWorktreeLocked()
 	s.mu.Unlock()
 	return nil
 }
@@ -754,11 +756,24 @@ func (s *Session) WorktreeLane() WorktreeLane {
 	if s.worktreeRestoreEnv != nil {
 		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
 	}
+	path, managed := s.worktreeCurrentPath, s.worktreeCurrentManaged
+	if path == "" {
+		path, managed, restoreRoot = s.worktreeRetainedPath, s.worktreeRetainedManaged, s.worktreeRetainedRestoreRoot
+	}
 	return WorktreeLane{
-		Path:        s.worktreeCurrentPath,
-		Managed:     s.worktreeCurrentManaged,
+		Path:        path,
+		Managed:     managed,
 		RestoreRoot: restoreRoot,
 	}
+}
+
+// clearRetainedWorktreeLocked drops a resumed session's retained lane record
+// once active occupancy owns the worktree fields. Callers hold s.mu or are
+// still constructing the session before publication.
+func (s *Session) clearRetainedWorktreeLocked() {
+	s.worktreeRetainedPath = ""
+	s.worktreeRetainedManaged = false
+	s.worktreeRetainedRestoreRoot = ""
 }
 
 // TransferWorktreeLaneTo rewrites this session's managed-lane occupancy marker
@@ -853,6 +868,7 @@ func (s *Session) exitWorktree() (string, bool, error) {
 		s.worktreeRestoreEnv = nil
 		s.worktreeCurrentPath = ""
 		s.worktreeCurrentManaged = false
+		s.clearRetainedWorktreeLocked()
 	}
 	if err := s.swapEnvAndRefresh(restore, record); err != nil {
 		return "", false, err

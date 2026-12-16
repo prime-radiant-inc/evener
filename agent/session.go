@@ -283,7 +283,12 @@ type Session struct {
 	parentSharedEnv execenv.ExecutionEnvironment
 	clock           clock.Clock
 	stateDir        string
-	installID       string
+	// projectDir is the session's original project/home directory, separate
+	// from the environment's runtime working directory. It is set once before
+	// publication (from the initial environment on a new session or the
+	// recorded metadata on restore) and persisted as SessionMeta.ProjectDir.
+	projectDir string
+	installID  string
 	// origin round-trips saved legacy launch metadata; new sessions leave it empty.
 	origin string
 	// strictTranscriptMaxLineBytes caps a child transcript line during resumability
@@ -527,9 +532,17 @@ type Session struct {
 	// path immediately before prune releases a stranded own marker, so a test can
 	// change who holds the lane at the one moment between deciding to release
 	// and releasing. Nil in production.
-	worktreeRestoreEnv                  *execenv.LocalExecutionEnvironment
-	worktreeCurrentPath                 string
-	worktreeCurrentManaged              bool
+	worktreeRestoreEnv     *execenv.LocalExecutionEnvironment
+	worktreeCurrentPath    string
+	worktreeCurrentManaged bool
+	// worktreeRetainedPath, worktreeRetainedManaged, and
+	// worktreeRetainedRestoreRoot preserve a resumed session's persisted lane
+	// record when an explicit --dir keeps the session out of worktree
+	// re-entry. Active occupancy fields take precedence once the session
+	// enters a lane; Meta writes the retained record while they are empty.
+	worktreeRetainedPath                string
+	worktreeRetainedManaged             bool
+	worktreeRetainedRestoreRoot         string
 	worktreeGitVersionOK                bool
 	worktreeLiveWorkStub                func(path string) []string
 	worktreeDisposeBeforeRemove         func(lanePath string)

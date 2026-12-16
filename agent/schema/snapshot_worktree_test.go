@@ -15,6 +15,7 @@ import (
 func TestSessionMeta_WorktreeFieldsJSONRoundTrip(t *testing.T) {
 	meta := SessionMeta{
 		ID:                  "01WORKTREEMETAROUNDTRIP001",
+		ProjectDir:          "/repo",
 		WorktreePath:        "/repo/.worktrees/proj/lane-a",
 		WorktreeManaged:     true,
 		WorktreeRestoreRoot: "/repo",
@@ -29,6 +30,9 @@ func TestSessionMeta_WorktreeFieldsJSONRoundTrip(t *testing.T) {
 	}
 	if got.WorktreePath != meta.WorktreePath {
 		t.Errorf("WorktreePath = %q, want %q", got.WorktreePath, meta.WorktreePath)
+	}
+	if got.ProjectDir != meta.ProjectDir {
+		t.Errorf("ProjectDir = %q, want %q", got.ProjectDir, meta.ProjectDir)
 	}
 	if got.WorktreeManaged != meta.WorktreeManaged {
 		t.Errorf("WorktreeManaged = %v, want %v", got.WorktreeManaged, meta.WorktreeManaged)
@@ -49,10 +53,53 @@ func TestSessionMeta_WorktreeFieldsJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(zeroData, &raw); err != nil {
 		t.Fatalf("unmarshal zero raw: %v", err)
 	}
-	for _, key := range []string{"worktree_path", "worktree_managed", "worktree_restore_root"} {
+	for _, key := range []string{"project_dir", "worktree_path", "worktree_managed", "worktree_restore_root"} {
 		if _, present := raw[key]; present {
 			t.Errorf("zero-value SessionMeta JSON unexpectedly has key %q: %s", key, zeroData)
 		}
+	}
+}
+
+// TestSessionMeta_HomeDirPrefersProjectDir pins the split between the
+// session's project/home directory and its runtime working directory: a
+// resume --dir or a worktree entry moves EnvInfo.WorkingDir, never ProjectDir.
+func TestSessionMeta_HomeDirPrefersProjectDir(t *testing.T) {
+	cases := []struct {
+		name string
+		meta SessionMeta
+		want string
+	}{
+		{
+			name: "project dir wins over runtime and worktree paths",
+			meta: SessionMeta{
+				ProjectDir:          "/projects/a",
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/projects/b"},
+				WorktreePath:        "/state/worktrees/a/lane",
+				WorktreeRestoreRoot: "/projects/b",
+			},
+			want: "/projects/a",
+		},
+		{
+			name: "legacy worktree record falls back to restore root",
+			meta: SessionMeta{
+				EnvInfo:             EnvironmentInfo{WorkingDir: "/state/worktrees/a/lane"},
+				WorktreePath:        "/state/worktrees/a/lane",
+				WorktreeRestoreRoot: "/projects/a",
+			},
+			want: "/projects/a",
+		},
+		{
+			name: "legacy non-worktree record falls back to working dir",
+			meta: SessionMeta{EnvInfo: EnvironmentInfo{WorkingDir: "/projects/a"}},
+			want: "/projects/a",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.meta.HomeDir(); got != tc.want {
+				t.Fatalf("HomeDir() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

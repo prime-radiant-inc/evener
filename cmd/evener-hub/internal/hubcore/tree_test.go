@@ -852,6 +852,44 @@ func fuzzScenarioBuildTree_PathEnteredNonManagedWorktreeAlsoGroupsByRestoreRoot(
 	}
 }
 
+// TestBuildTree_GroupsByProjectDirOverRuntimeWorkingDir pins the split between
+// a session's recorded project home and its runtime working directory: a
+// resume --dir changes where tools run, not the project the hub lists it under
+// or prefills the spawn form with.
+func TestBuildTree_GroupsByProjectDirOverRuntimeWorkingDir(t *testing.T) {
+	now := time.Now()
+	root := t.TempDir()
+	projectA := filepath.Join(root, "project-a")
+	projectB := filepath.Join(root, "project-b")
+	for _, dir := range []string{projectA, projectB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canonicalA, err := identifier.ResolveProject(projectA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metas := []schema.SessionMeta{
+		{ID: "01RESUMEDIR", UpdatedAt: now, OriginalPrompt: "work in project a from a chosen dir",
+			EnvInfo:    schema.EnvironmentInfo{WorkingDir: projectB},
+			ProjectDir: projectA},
+	}
+
+	tree := buildTree(metas, nil)
+
+	if len(tree.Projects) != 1 {
+		t.Fatalf("projects: %d, want the session grouped only under its project dir", len(tree.Projects))
+	}
+	proj := tree.Projects[0]
+	if proj.Name != "project-a" {
+		t.Errorf("name: %q, want project dir basename %q", proj.Name, "project-a")
+	}
+	if proj.WorkingDir != canonicalA.CanonicalPath {
+		t.Errorf("workingDir: %q, want canonical project dir %q", proj.WorkingDir, canonicalA.CanonicalPath)
+	}
+}
+
 // buildTree is the test convenience wrapper around buildTreeResolved for the
 // cases that don't exercise archive decisions: it passes an empty decision map.
 func buildTree(metas []schema.SessionMeta, live []LiveEntry) Tree {

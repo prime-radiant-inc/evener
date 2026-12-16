@@ -318,7 +318,11 @@ What happens to the lane depends on whether the delegate did anything:
 - If the delegate is later revived (a follow-up `delegate_send` on a kept lane), it
   re-locks its lane before resuming work in it — so a revived delegate is protected
   the same way a fresh one is. A resumed session likewise re-locks its own still-kept
-  lanes at startup, so they aren't swept out from under it as foreign residue.
+  lanes at startup, including when an explicit `--dir` chooses another directory
+  instead of re-entering the lane, so they aren't swept out from under it as foreign
+  residue. The persisted lane record survives that resume, and tools run in the
+  chosen directory while the recorded project home, state bucket, and hub grouping
+  stay with the project the session was created in.
 
 ## Limitations
 

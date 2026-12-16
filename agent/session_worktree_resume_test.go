@@ -224,6 +224,123 @@ func TestResumeWorktreeReentry_ManagedUnlocked_LocksAndRootsEnv(t *testing.T) {
 	}
 }
 
+// TestResumeWorktreeReentry_ExplicitDirWinsAndKeepsLane pins the precedence
+// for a session resumed with --dir while its kept managed lane still exists:
+// tools run in the chosen directory, while the lane is still locked for this
+// session and its persisted record survives autosave.
+func TestResumeWorktreeReentry_ExplicitDirWinsAndKeepsLane(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	path := sr.addManagedLane(t, "lane")
+	chosenDir := scriptedCanonicalDir(t, t.TempDir())
+	id := "01RESUMEEXPLICITDIRKEEP0001"
+	meta := schema.SessionMeta{
+		ID:                  id,
+		ProfileID:           "openai",
+		Model:               "gpt-5.2",
+		WorktreePath:        path,
+		WorktreeManaged:     true,
+		WorktreeRestoreRoot: sr.mainRoot,
+	}
+	cfg := sr.restoreConfig()
+	cfg.ExplicitWorkingDir = true
+	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(chosenDir), meta, cfg)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	if got := sess.currentEnv().WorkingDirectory(); got != chosenDir {
+		t.Fatalf("currentEnv WorkingDirectory = %q, want explicit --dir %q", got, chosenDir)
+	}
+	_, locked, reason := sr.laneLocked(t, path)
+	wantMarker := worktree.FormatSessionMarker(id)
+	if !locked || reason != wantMarker {
+		t.Errorf("lane lock = (%v,%q), want locked with %q", locked, reason, wantMarker)
+	}
+	got := sess.Meta()
+	if got.WorktreePath != path || !got.WorktreeManaged {
+		t.Errorf("Meta worktree = (%q,%v), want (%q,true)", got.WorktreePath, got.WorktreeManaged, path)
+	}
+	if got.WorktreeRestoreRoot != sr.mainRoot {
+		t.Errorf("Meta().WorktreeRestoreRoot = %q, want %q", got.WorktreeRestoreRoot, sr.mainRoot)
+	}
+	if got.HomeDir() != sr.mainRoot {
+		t.Errorf("Meta().HomeDir() = %q, want recorded restore root %q", got.HomeDir(), sr.mainRoot)
+	}
+	if err := sess.autoSaveMeta(); err != nil {
+		t.Fatalf("autoSaveMeta: %v", err)
+	}
+	persisted, err := schema.LoadSessionMeta(sr.stateDir, id)
+	if err != nil {
+		t.Fatalf("load autosaved meta: %v", err)
+	}
+	if persisted.WorktreePath != path || !persisted.WorktreeManaged || persisted.WorktreeRestoreRoot != sr.mainRoot {
+		t.Fatalf("persisted worktree fields = (%q,%v,%q), want lane record kept", persisted.WorktreePath, persisted.WorktreeManaged, persisted.WorktreeRestoreRoot)
+	}
+}
+
+// TestResumeWorktreeReentry_ExplicitDirWithGoneWorktreeStaysChosen covers the
+// missing-worktree fallback: an explicit --dir must not be replaced by the
+// recorded restore root.
+func TestResumeWorktreeReentry_ExplicitDirWithGoneWorktreeStaysChosen(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	ghost := filepath.Join(sr.stateDir, "worktrees", "ghost-project", "ghost-lane")
+	chosenDir := scriptedCanonicalDir(t, t.TempDir())
+	meta := schema.SessionMeta{
+		ID:                  "01RESUMEEXPLICITDIRGONE0001",
+		ProfileID:           "openai",
+		Model:               "gpt-5.2",
+		WorktreePath:        ghost,
+		WorktreeManaged:     true,
+		WorktreeRestoreRoot: sr.mainRoot,
+	}
+	cfg := sr.restoreConfig()
+	cfg.ExplicitWorkingDir = true
+	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(chosenDir), meta, cfg)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	if got := sess.currentEnv().WorkingDirectory(); got != chosenDir {
+		t.Fatalf("currentEnv WorkingDirectory = %q, want explicit --dir %q (not restore root %q)", got, chosenDir, sr.mainRoot)
+	}
+}
+
+// TestResumeWorktreeReentry_ExplicitProjectHomeReentersWorktree keeps the
+// hub-driven resume contract: the hub passes the recorded project home as
+// --dir, which still re-enters the session's live worktree.
+func TestResumeWorktreeReentry_ExplicitProjectHomeReentersWorktree(t *testing.T) {
+	t.Parallel()
+	sr := newScriptedLaneRepo(t)
+	path := sr.addManagedLane(t, "lane")
+	meta := schema.SessionMeta{
+		ID:                  "01RESUMEEXPLICITPROJECTHOME1",
+		ProfileID:           "openai",
+		Model:               "gpt-5.2",
+		WorktreePath:        path,
+		WorktreeManaged:     true,
+		WorktreeRestoreRoot: sr.mainRoot,
+		ProjectDir:          sr.mainRoot,
+	}
+	cfg := sr.restoreConfig()
+	cfg.ExplicitWorkingDir = true
+	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(sr.mainRoot), meta, cfg)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	if got := sess.currentEnv().WorkingDirectory(); got != path {
+		t.Fatalf("currentEnv WorkingDirectory = %q, want re-entered worktree %q", got, path)
+	}
+	if got := sess.Meta().WorktreePath; got != path {
+		t.Errorf("Meta().WorktreePath = %q, want %q", got, path)
+	}
+}
+
 func TestResumeWorktreeReentry_ManagedOwnMarkerStale_Adopts(t *testing.T) {
 	t.Parallel()
 	sr := newScriptedLaneRepo(t)
@@ -319,7 +436,7 @@ func TestResumeWorktreeReentry_RefusesUnconfinedSandboxReroot(t *testing.T) {
 		WorktreeManaged:     true,
 		WorktreeRestoreRoot: sr.mainRoot,
 	}
-	if err := sr.s.resumeWorktreeReentry(meta); err == nil {
+	if err := sr.s.resumeWorktreeReentry(meta, false); err == nil {
 		t.Fatal("re-entry accepted an environment whose sandbox could not be re-rooted")
 	}
 	active, ok := sr.s.currentEnv().(*execenv.LocalExecutionEnvironment)
@@ -360,7 +477,7 @@ func TestResumeWorktreeReentry_RefusedEntryDoesNotLandOnUnconfinedRestoreRoot(t 
 		WorktreeManaged:     true,
 		WorktreeRestoreRoot: sr.mainRoot,
 	}
-	if err := sr.s.resumeWorktreeReentry(meta); err != nil {
+	if err := sr.s.resumeWorktreeReentry(meta, false); err != nil {
 		t.Fatalf("refused re-entry returned %v, want the restore-root notice path", err)
 	}
 	active, ok := sr.s.currentEnv().(*execenv.LocalExecutionEnvironment)
@@ -438,7 +555,7 @@ func TestResumeWorktreeReentry_RefusedParkedRerootOmitsTheRestoreEnv(t *testing.
 		WorktreeManaged:     true,
 		WorktreeRestoreRoot: badRoot,
 	}
-	if err := sr.s.resumeWorktreeReentry(meta); err != nil {
+	if err := sr.s.resumeWorktreeReentry(meta, false); err != nil {
 		t.Fatalf("re-entry returned %v, want a successful re-entry with the parked env omitted", err)
 	}
 
@@ -740,7 +857,7 @@ func TestResumeWorktreeReentry_NonLocalEnvNoOp(t *testing.T) {
 	r.s.mu.Unlock()
 
 	meta := schema.SessionMeta{WorktreePath: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	if _, ok := r.s.currentEnv().(*timeoutEnv); !ok {
 		t.Error("env replaced despite a non-local execution environment")
@@ -771,7 +888,7 @@ func TestResumeWorktreeReentry_UnresolvableMainRootNoticesAndRestoresRoot(t *tes
 	restore := hideGitInRepo(t, r.mainRoot)
 
 	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	restore()
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
@@ -803,7 +920,7 @@ func TestResumeWorktreeReentry_WorktreeListFailsNoticesAndRestoresRoot(t *testin
 	})
 
 	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Fatalf("currentEnv WorkingDirectory = %q, want restore root %q", got, r.mainRoot)
@@ -838,7 +955,7 @@ func TestResumeWorktreeReentry_NotRegisteredAtPathNoticesAndRestoresRoot(t *test
 	}
 
 	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Fatalf("currentEnv WorkingDirectory = %q, want restore root %q", got, r.mainRoot)
@@ -865,7 +982,7 @@ func TestResumeWorktreeReentry_ManagedRelockFailsNoticesAndRestoresRoot(t *testi
 	fail.Store(true)
 
 	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Fatalf("currentEnv WorkingDirectory = %q, want restore root %q", got, r.mainRoot)
@@ -895,7 +1012,7 @@ func TestResumeWorktreeReentry_ManagedForeignBareLockUnknownOwnerNotice(t *testi
 	wtGit(t, r.mainRoot, "worktree", "lock", path) // bare lock: no --reason
 
 	meta := schema.SessionMeta{WorktreePath: path, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot}
-	r.s.resumeWorktreeReentry(meta)
+	r.s.resumeWorktreeReentry(meta, false)
 
 	if got := r.s.currentEnv().WorkingDirectory(); got != r.mainRoot {
 		t.Fatalf("currentEnv WorkingDirectory = %q, want restore root %q", got, r.mainRoot)
