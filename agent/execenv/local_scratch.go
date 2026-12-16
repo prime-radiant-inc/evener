@@ -52,6 +52,7 @@ func (e *LocalExecutionEnvironment) sandbox() *sandboxFS {
 	}
 	if e.sbfs == nil {
 		e.sbfs = newSandboxFS(e.Sandbox, scratch)
+		e.sbfs.apps = e.apps
 		e.sbfs.grant = e.sandboxGrant
 		e.sbfsScratch = scratch
 	}

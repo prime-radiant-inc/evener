@@ -1,6 +1,8 @@
 package cmdutil
 
 import (
+	"path/filepath"
+
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -41,4 +43,14 @@ func ResolveStateKeyDir(workDir string) string {
 // EVENER_STATE_DIR override is set: $XDG_STATE_HOME/evener/projects/<Project.ID>/.
 func DefaultProjectStateDir(workDir string) (identifier.Project, string, error) {
 	return agent.RuntimeDir(workDir, "")
+}
+
+// ProjectForExplicitStateDir preserves project ownership when a launcher passes
+// the same bucket that implicit discovery would select. Custom state remains unbound.
+func ProjectForExplicitStateDir(workDir, stateDir string) identifier.Project {
+	project, bucket, err := DefaultProjectStateDir(workDir)
+	if err == nil && filepath.IsAbs(stateDir) && filepath.Clean(stateDir) == bucket {
+		return project
+	}
+	return identifier.Project{}
 }

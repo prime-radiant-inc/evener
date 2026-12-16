@@ -1,3 +1,4 @@
+import type { SnapshotParams } from "../panes/doc/openDoc";
 import { markCacheSessionsDeleted } from "../stores/threads";
 import { navigate, paneToURL, refParam, urlToPane } from "./routing";
 import { workspaceStore } from "./workspace";
@@ -34,7 +35,11 @@ export function closePanesForDeletedSessions(deletedIDs: string[]): void {
   const workspace = workspaceStore.getState();
   for (const pane of workspace.panes) {
     const paneRef = refParam(pane.params);
-    if (paneRef !== null && goneRefs.has(paneRef)) workspace.closePane(pane.id);
+    // A snapshot document names its session and serving owner instead of a ref.
+    const params = pane.params as SnapshotParams | null;
+    const refs: (string | null)[] = [paneRef];
+    if (pane.type === "doc" && params?.kind === "snapshot") refs.push(params.session, params.owner);
+    if (refs.some((ref) => typeof ref === "string" && goneRefs.has(ref))) workspace.closePane(pane.id);
   }
   leaveDeadRoute(goneRefs);
 }

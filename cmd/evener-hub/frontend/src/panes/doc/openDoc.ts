@@ -53,6 +53,19 @@ export interface DocumentOpenRequest {
   readonly sourcePaneId: string;
 }
 
+/** The published HTML artifact a conversation is showing. It carries the
+ * resolved owning session and display ID rather than a URL, so a restored tab
+ * rebuilds the same authorized read instead of trusting a stale address. */
+export interface SnapshotParams {
+  readonly kind: "snapshot";
+  readonly session: string;
+  readonly owner: string;
+  readonly displayID: string;
+  readonly path: string;
+}
+
+export type DocPaneParams = DocParams | SnapshotParams;
+
 function paneOwnsSession(pane: OpenPaneRecord, session: string): boolean {
   // An embedded cascade column has no pane of its own: the zoom pane
   // hosting the conversation owns the request when its cascade covers the
@@ -62,8 +75,17 @@ function paneOwnsSession(pane: OpenPaneRecord, session: string): boolean {
   return sourcePaneSessionRef(pane) === session;
 }
 
-function isRequestedDocument(pane: OpenPaneRecord, params: DocParams): boolean {
+function isRequestedDocument(pane: OpenPaneRecord, params: DocPaneParams): boolean {
   if (pane.type !== "doc") return false;
+  if (params.kind === "snapshot") {
+    const candidate = pane.params as Partial<SnapshotParams>;
+    return (
+      candidate.kind === "snapshot" &&
+      candidate.session === params.session &&
+      candidate.owner === params.owner &&
+      candidate.displayID === params.displayID
+    );
+  }
   const candidate = pane.params as Partial<DocParams>;
   return (
     candidate.session === params.session &&
@@ -112,13 +134,23 @@ export function openDocBeside(request: DocumentOpenRequest): void {
     ...(root === "attached" && reference.forceFile === true ? { forceFile: true } : {}),
     kind: reference.forceFile === true ? "file" : isImagePath(reference.path) ? "image" : "file",
   };
+  openBesideInPlace(params, request.sourcePaneId, reference);
+}
+
+export function openSnapshotBeside(params: SnapshotParams, sourcePaneId: string): void {
+  openBesideInPlace(params, sourcePaneId, undefined);
+}
+
+// Origin resolution, promotion, deduplication and Back are one rule for every
+// document producer; only the file binder and the retained reference differ.
+function openBesideInPlace(params: DocPaneParams, sourcePaneId: string, reference: FileReference | undefined): void {
   const workspace = workspaceStore.getState();
   const presented = presentedPanes(workspace.panes);
-  const requestedOrigin = presented.find((pane) => pane.id === request.sourcePaneId);
+  const requestedOrigin = presented.find((pane) => pane.id === sourcePaneId);
   const origin =
-    (requestedOrigin && paneOwnsSession(requestedOrigin, request.session) ? requestedOrigin : undefined) ??
-    presented.find((pane) => pane.type === "session" && paneOwnsSession(pane, request.session)) ??
-    presented.find((pane) => pane.type === "transcript" && paneOwnsSession(pane, request.session));
+    (requestedOrigin && paneOwnsSession(requestedOrigin, params.session) ? requestedOrigin : undefined) ??
+    presented.find((pane) => pane.type === "session" && paneOwnsSession(pane, params.session)) ??
+    presented.find((pane) => pane.type === "transcript" && paneOwnsSession(pane, params.session));
   const existingDocument = presented.find((pane) => isRequestedDocument(pane, params));
   if (existingDocument) {
     const previous = documentPaneState(existingDocument);
@@ -136,7 +168,9 @@ export function openDocBeside(request: DocumentOpenRequest): void {
   // cascade. The document opens beside the zoom either way; conversation
   // origins still take main so the document lands beside its source.
   if (origin && origin.type !== "sessionZoom") workspace.promotePane(origin.id);
-  paneActions.openBeside({ type: "doc", params });
+  // A snapshot is the same document when owner and display ID match, whatever
+  // label its params carry, so focus the matched pane with the params it has.
+  paneActions.openBeside({ type: "doc", params: existingDocument ? existingDocument.params : params });
   if (existingDocument) return;
   const document = presentedPanes(workspaceStore.getState().panes).find((pane) => isRequestedDocument(pane, params));
   if (!document) return;

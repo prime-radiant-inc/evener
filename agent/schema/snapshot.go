@@ -220,6 +220,7 @@ type SessionMeta struct {
 	// before the field existed; a delegate or disabled session is still
 	// identified by IsSubagent and Config.DisableMemory.
 	MemorySaveUnavailable bool `json:"memory_save_unavailable,omitempty"`
+	DisplayHTMLAvailable  bool `json:"display_html_available,omitempty"`
 	// Origin is saved legacy launch metadata, kept readable; it no longer classifies projects.
 	Origin string `json:"origin,omitempty"`
 	// Goal holds the persisted goal state so the objective survives daemon

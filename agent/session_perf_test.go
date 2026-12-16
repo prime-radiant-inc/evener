@@ -427,9 +427,11 @@ func (a *afterActionCapture) AfterAction(ctx context.Context, history []schema.T
 func TestCachedSystemPromptComponents_SkillList(t *testing.T) {
 	t.Parallel()
 	// Verify that prompt data reflects the discovered skills. Memory is bound
-	// and save-capable here so nothing is filtered: a session without the save
-	// tools legitimately drops the gardening-memory entry (see
-	// TestMemoryGardeningSkillGatedBySaveCapability).
+	// and save-capable here, and the fixture has no display_html tool, so
+	// building-html-apps is the one skill production would drop; this
+	// projectless fixture excludes it by identifier instead of re-deriving
+	// that availability. A session without the save tools would likewise drop
+	// gardening-memory (see TestMemoryGardeningSkillGatedBySaveCapability).
 	dir := t.TempDir()
 	c := llm.NewClient()
 	f := &fakeAdapter{name: "openai"}
@@ -443,7 +445,7 @@ func TestCachedSystemPromptComponents_SkillList(t *testing.T) {
 	}
 	want := 0
 	for _, d := range sess.skills.ModelEntries() {
-		if !skill.IsAutoDisclosedGuideSkill(d) {
+		if !skill.IsAutoDisclosedGuideSkill(d) && d.CatalogName != "building-html-apps" {
 			want++
 		}
 	}

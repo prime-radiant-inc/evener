@@ -9,7 +9,7 @@ import {
   resetWorkspaceStoreForTests,
   workspaceStore,
 } from "../../shell/workspace";
-import { openDocBeside } from "./openDoc";
+import { openDocBeside, openSnapshotBeside, type SnapshotParams } from "./openDoc";
 
 beforeEach(() => {
   resetWorkspaceStoreForTests();
@@ -224,4 +224,101 @@ test("openDocBeside keeps two attached uploads of the same name at different tar
     "/scratch/uploads/one/notes.txt",
     "/scratch/uploads/two/notes.txt",
   ]);
+});
+
+const snapshot = (overrides: Partial<SnapshotParams> = {}): SnapshotParams => ({
+  kind: "snapshot",
+  session: "remote:sess_s",
+  owner: "remote:sess_s",
+  displayID: "a".repeat(64),
+  path: "report.html",
+  ...overrides,
+});
+
+test("openSnapshotBeside opens one real snapshot tab owned by its source", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+  if (!source) throw new Error("fixture did not create a source");
+
+  openSnapshotBeside(snapshot(), sourceId);
+  openSnapshotBeside(snapshot(), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(1);
+  expect(docs[0]?.params).toEqual({
+    kind: "snapshot",
+    session: "remote:sess_s",
+    owner: "remote:sess_s",
+    displayID: "a".repeat(64),
+    path: "report.html",
+  });
+  expect(documentPaneState(docs[0]!)?.origin).toBe(source);
+  expect(documentPaneState(docs[0]!)?.reference).toBeUndefined();
+  expect(docs[0]?.id).toBe(workspaceStore.getState().focusedPaneId);
+});
+
+test("openSnapshotBeside keeps distinct owners and displays apart", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  openSnapshotBeside(snapshot(), sourceId);
+  openSnapshotBeside(snapshot({ displayID: "b".repeat(64) }), sourceId);
+  openSnapshotBeside(snapshot({ owner: "remote:next" }), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(3);
+  expect(docs.map((pane) => (pane.params as SnapshotParams).displayID)).toEqual([
+    "a".repeat(64),
+    "b".repeat(64),
+    "a".repeat(64),
+  ]);
+});
+
+test("openSnapshotBeside keeps the exact source pane for Back beside a competing same-session pane", () => {
+  const competitorId = workspaceStore.getState().openPane("session", { ref: "remote:sess_s" });
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+  const competitor = workspaceStore.getState().panes.find((pane) => pane.id === competitorId);
+  if (!source || !competitor) throw new Error("fixture did not create both same-session panes");
+
+  openSnapshotBeside(snapshot(), sourceId);
+  openSnapshotBeside(snapshot(), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(1);
+  expect(documentPaneState(docs[0]!)?.origin).toBe(source);
+  expect(documentPaneState(docs[0]!)?.origin).not.toBe(competitor);
+  expect(documentPaneState(docs[0]!)?.reopen).toBe(1);
+});
+
+test("openSnapshotBeside keeps two owners of one session apart without a file binding", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  openSnapshotBeside(snapshot({ owner: "remote:old" }), sourceId);
+  openSnapshotBeside(snapshot({ owner: "remote:new" }), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs).toHaveLength(2);
+  expect(docs.map((pane) => documentPaneState(pane!)?.reference)).toEqual([undefined, undefined]);
+});
+
+// A restored tab still names the document by the path it was opened with,
+// while a cached outline that dropped its tool payload only knows the display
+// ID, so its header falls back to a short ID. Both are the same published
+// snapshot: reopening it must refocus the restored tab, not start a second copy.
+test("openSnapshotBeside refocuses a restored snapshot tab whose label changed", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+  if (!source) throw new Error("fixture did not create a source");
+  // Only a descriptor over the 2 KiB outline limit loses its path, and that
+  // takes a deep path whose segments are each valid.
+  const segments = Array.from({ length: 240 }, (_, index) => `release-${index}`);
+  const deepPath = ["reports", ...segments, "counter.html"].join("/");
+  const restoredId = workspaceStore.getState().openPane("doc", snapshot({ path: deepPath }));
+  workspaceStore.getState().focusPane(sourceId);
+  expect(workspaceStore.getState().focusedPaneId).toBe(sourceId);
+
+  openSnapshotBeside(snapshot({ path: "a".repeat(12) }), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs.map((pane) => pane.id)).toEqual([restoredId]);
+  expect(workspaceStore.getState().focusedPaneId).toBe(restoredId);
+  expect(documentPaneState(docs[0]!)?.origin).toBe(source);
 });

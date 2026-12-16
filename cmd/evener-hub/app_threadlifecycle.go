@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1963,7 +1964,7 @@ func forkStateDir(cfg hubcore.WebConfig, entry hubcore.PastEntry) (string, error
 	if stateDir == "" {
 		return "", appwire.Unavailable("state dir not resolvable for parent thread")
 	}
-	return stateDir, nil
+	return filepath.Abs(stateDir)
 }
 
 // forkThreadResponse is the response naming the new child thread.

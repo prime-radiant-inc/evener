@@ -10,11 +10,11 @@ import { flushSync } from "react-dom";
 
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
-import { openDocBeside } from "../panes/doc/openDoc";
+import { openDocBeside, openSnapshotBeside } from "../panes/doc/openDoc";
 import { askDockStore } from "../panes/session/composer/askDock/askDockStore";
 import { askPendingStatusChanged } from "../panes/session/composer/askDock/askDockTestUtils";
 import { pendingAskTurns } from "../panes/session/composer/composerTestUtils";
-import { versionedReadResponse } from "../panes/session/sessionTestUtils";
+import { readResponse, turnFixture, versionedReadResponse } from "../panes/session/sessionTestUtils";
 import { AgentMarkdown } from "../panes/session/transcript/messages/AgentMarkdown";
 import { enterAgentCascade, returnFromAgentCascade } from "../panes/zoom/actions";
 import { cascadeClient, cascadeContext } from "../panes/zoom/cascadeTestUtils";
@@ -46,6 +46,7 @@ import {
   warmRoute,
 } from "./appShellTestUtils";
 import { openAttentionSession } from "./attentionHistory";
+import { chromeStore } from "./chromeStore";
 import { DockHost } from "./DockHost";
 import { paletteStore } from "./palette/paletteController";
 import { conversationPaneLifetime } from "./paneLifetime";
@@ -164,6 +165,223 @@ async function saveRealSessionLayout(): Promise<void> {
   expect(localStorage.getItem(LAYOUT_KEY)).not.toBeNull();
   resetWorkspaceStoreForTests();
 }
+
+const snapshotDisplayID = "c".repeat(64);
+const snapshotParams = {
+  kind: "snapshot",
+  session: "local:session-a",
+  owner: "remote:owner",
+  displayID: snapshotDisplayID,
+  path: "report.html",
+} as const;
+
+test("a snapshot opened beside its source keeps the focused companion route and reads its display", async () => {
+  await settledDocumentRoute("local:session-a");
+  const source = workspaceStore.getState().mainPane();
+  if (!source) throw new Error("routed source missing");
+  const fetch = vi.fn(async () => new Response("<p>restored</p>", { headers: { "Content-Type": "text/plain" } }));
+  vi.stubGlobal("fetch", fetch);
+  act(() => openSnapshotBeside(snapshotParams, source.id));
+  const doc = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!doc) throw new Error("snapshot document missing");
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(doc.id));
+  expect(doc.params).toEqual(snapshotParams);
+  expect(documentPaneState(doc)?.origin).toBe(source);
+  expect(documentPaneState(doc)?.reference).toBeUndefined();
+  expect(workspaceStore.getState().mainPane()).toBe(source);
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      `/api/html-displays/${encodeURIComponent("remote:owner")}/${snapshotDisplayID}`,
+      expect.objectContaining({ credentials: "same-origin" }),
+    ),
+  );
+  expect(window.location.pathname).toBe("/s/local:session-a");
+});
+
+const phoneDisplayID = "d".repeat(64);
+const phoneSiblingID = "e".repeat(64);
+const displayRow = (id: string, displayID: string) => ({
+  ...turnFixture(id, ""),
+  items: [
+    {
+      id,
+      turnId: id,
+      type: "commandExecution",
+      text: "",
+      toolName: "display_html",
+      status: "completed",
+      raw: { version: 1, display_id: displayID },
+    },
+  ],
+});
+
+// jsdom has no atomic move; the renderer's own suite stands in the same way.
+function stubAtomicMoves(): () => void {
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  Object.defineProperty(Element.prototype, "moveBefore", {
+    configurable: true,
+    value: function moveBefore(this: Element, node: Node, child: Node | null) {
+      if (!node.isConnected) throw new DOMException("invalid hierarchy", "HierarchyRequestError");
+      return child ? this.insertBefore(node, child) : this.appendChild(node);
+    },
+  });
+  return () => {
+    if (prior) Object.defineProperty(Element.prototype, "moveBefore", prior);
+    else Reflect.deleteProperty(Element.prototype, "moveBefore");
+  };
+}
+
+// A frame the phone host must never hide behind an inert ancestor: the reader's
+// Retained pane is inert, so a floating copy inside it would take no taps.
+function stubPopover(): { inertShows: () => number; restore: () => void } {
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "showPopover");
+  const inert = new Set<Element>();
+  Object.defineProperty(Element.prototype, "showPopover", {
+    configurable: true,
+    value: function showPopover(this: Element) {
+      if (this.closest("[inert]")) inert.add(this);
+    },
+  });
+  return {
+    inertShows: () => inert.size,
+    restore: () => {
+      if (prior) Object.defineProperty(Element.prototype, "showPopover", prior);
+      else Reflect.deleteProperty(Element.prototype, "showPopover");
+    },
+  };
+}
+
+async function openPhoneReaderApp(onRead?: (params: unknown) => void) {
+  const ref = "local:session-a";
+  window.history.pushState({}, "", `/s/${ref}`);
+  installLocationForRoute(ref);
+  const client = new FakeClient("ready");
+  client.on("thread/read", (params) => {
+    onRead?.(params);
+    return readResponse(ref, {
+      turns: [displayRow("first", phoneDisplayID), displayRow("sibling", phoneSiblingID)],
+    });
+  });
+  const fetch = vi.fn(async () => new Response("", { headers: { "X-Evener-HTML-Interactive": "1" } }));
+  vi.stubGlobal("fetch", fetch);
+  render(<AppShell client={client} />);
+  const frame = await waitFor(() => {
+    const found = document.querySelector(`iframe[src*="${phoneDisplayID}"]`);
+    if (!found) throw new Error("waiting for the live app");
+    return found;
+  });
+  const sibling = document.querySelector(`iframe[src*="${phoneSiblingID}"]`);
+  if (!sibling) throw new Error("waiting for the sibling app");
+  const reader = await screen.findByTestId("transcript-virtual-list");
+  const origin = workspaceStore.getState().focusedPaneId;
+  if (origin === null) throw new Error("missing origin pane");
+  const originScaffold = reader.closest("[data-pane-scaffold-root]");
+  if (!originScaffold) throw new Error("missing origin scaffold");
+  const port = reader.firstElementChild as HTMLElement;
+  const open = originScaffold.querySelector("[data-open-shell] button");
+  if (!open) throw new Error("missing open control");
+  return { fetch, frame, sibling, reader, origin, originScaffold, port, open: open as HTMLElement };
+}
+
+// The phone host must keep the reader's own pane mounted under its published
+// app's document: the live frame and the reader's place belong to that pane.
+test("a phone snapshot document keeps the reader's live app and place through Back", async () => {
+  installMobileViewport();
+  const restoreMoves = stubAtomicMoves();
+  const restoreHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  try {
+    const { fetch, frame, sibling, reader, origin, originScaffold, port, open } = await openPhoneReaderApp();
+    port.scrollTop = 220;
+    const title = chromeStore.getState().paneTitle;
+    expect(title).not.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    act(() => open.click());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).not.toBe(origin));
+    const doc = workspaceStore.getState().focusedPaneId;
+    if (doc === null) throw new Error("missing document pane");
+    await waitFor(() => expect(originScaffold.contains(frame)).toBe(false));
+    expect(document.querySelector(`[data-stack-pane="${doc}"]`)?.contains(frame)).toBe(true);
+    expect(frame.closest("[inert]")).toBeNull();
+    expect(sibling.isConnected).toBe(true);
+    expect(document.querySelectorAll("iframe")).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    // The retained reader is neither shown nor named while its document owns
+    // the pane.
+    expect(originScaffold.closest("[inert]")).not.toBeNull();
+    expect(chromeStore.getState().paneTitle).not.toBe(title);
+
+    act(() => (screen.getByRole("button", { name: "Back" }) as HTMLElement).click());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(origin));
+    expect(workspaceStore.getState().panes.some((pane) => pane.id === doc)).toBe(false);
+    expect(originScaffold.closest("[inert]")).toBeNull();
+    expect(document.querySelector(`iframe[src*="${phoneDisplayID}"]`)).toBe(frame);
+    expect(document.querySelector(`iframe[src*="${phoneSiblingID}"]`)).toBe(sibling);
+    expect(originScaffold.contains(frame)).toBe(true);
+    expect(screen.getByTestId("transcript-virtual-list")).toBe(reader);
+    expect(port.scrollTop).toBe(220);
+    expect(document.activeElement?.closest("[data-stack-pane]")?.getAttribute("data-stack-pane")).toBe(origin);
+    expect(chromeStore.getState().paneTitle).toBe(title);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    // Reopening is a new document, not the retired one coming back.
+    act(() => open.click());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).not.toBe(origin));
+    const reopened = workspaceStore.getState().focusedPaneId;
+    if (reopened === null) throw new Error("missing reopened document");
+    expect(reopened).not.toBe(doc);
+    expect(document.querySelector(`iframe[src*="${phoneDisplayID}"]`)).toBe(frame);
+    act(() => (screen.getByRole("button", { name: "Back" }) as HTMLElement).click());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(origin));
+    expect(workspaceStore.getState().panes.some((pane) => pane.id === reopened)).toBe(false);
+    expect(document.querySelector(`iframe[src*="${phoneDisplayID}"]`)).toBe(frame);
+    expect(port.scrollTop).toBe(220);
+    expect(chromeStore.getState().paneTitle).toBe(title);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    restoreMoves();
+    restoreHeight.mockRestore();
+  }
+});
+
+// Older browsers cannot move a frame without reloading it, so the document
+// reloads the app. The reader and its place still survive, and the app must
+// stay outside the inert origin that a floating copy would be trapped under.
+test("a phone snapshot document without atomic moves keeps the reader and place", async () => {
+  installMobileViewport();
+  const restoreHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+  const popover = stubPopover();
+  try {
+    const { fetch, reader, origin, originScaffold, port, open } = await openPhoneReaderApp();
+    port.scrollTop = 220;
+    const title = chromeStore.getState().paneTitle;
+    expect(title).not.toBeNull();
+
+    act(() => open.click());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).not.toBe(origin));
+    const doc = workspaceStore.getState().focusedPaneId;
+    if (doc === null) throw new Error("missing document pane");
+    await waitFor(() => {
+      const shown = document.querySelector(`iframe[src*="${phoneDisplayID}"]`);
+      expect(document.querySelector(`[data-stack-pane="${doc}"]`)?.contains(shown)).toBe(true);
+    });
+    expect(popover.inertShows()).toBe(0);
+    expect(document.querySelector(`iframe[src*="${phoneDisplayID}"]`)?.closest("[inert]")).toBeNull();
+
+    act(() => (screen.getByRole("button", { name: "Back" }) as HTMLElement).click());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(origin));
+    expect(workspaceStore.getState().panes.some((pane) => pane.id === doc)).toBe(false);
+    expect(originScaffold.closest("[inert]")).toBeNull();
+    expect(screen.getByTestId("transcript-virtual-list")).toBe(reader);
+    expect(port.scrollTop).toBe(220);
+    expect(document.activeElement?.closest("[data-stack-pane]")?.getAttribute("data-stack-pane")).toBe(origin);
+    expect(chromeStore.getState().paneTitle).toBe(title);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    popover.restore();
+    restoreHeight.mockRestore();
+  }
+});
 
 async function saveRealSessionPanelLayout(): Promise<void> {
   window.history.pushState({}, "", "/s/local:session-a");

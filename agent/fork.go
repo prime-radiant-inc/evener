@@ -403,6 +403,9 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 	defer func() {
 		_ = tw.Close()
 		if !published {
+			if _, local := fs.(*afero.OsFs); local {
+				_ = RemoveSessionArtifacts(stateDir, childID)
+			}
 			_ = fs.Remove(childTranscriptPath)
 			if copiedWorkspaceDir != "" {
 				_ = os.RemoveAll(copiedWorkspaceDir)
@@ -495,11 +498,16 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		DivergenceTurn:        divergenceTurn,
 		ForkLabel:             "", // child carries no fork label; parent gets it
 		MemorySaveUnavailable: memorySaveUnavailable,
+		// --resume-with publishes an explicit config before applying its one-shot flags.
+		DisplayHTMLAvailable: config == nil && inheritsPrompt && parentMeta.DisplayHTMLAvailable,
 	}
 	if childHeader.SystemPrompt != "" { // an inheriting child replays onto the parent's baseline
 		childMeta.LaunchEnvBaseline = parentMeta.LaunchEnvBaseline
 	}
 
+	if err := inheritHTMLDisplays(stateDir, parentID, childID, prefixEntries, config == nil); err != nil {
+		return "", fmt.Errorf("inherit HTML displays: %w", err)
+	}
 	if err := deps.saveMeta(fs, stateDir, childMeta); err != nil {
 		return "", fmt.Errorf("save child session meta: %w", err)
 	}

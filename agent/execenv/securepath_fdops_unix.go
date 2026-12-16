@@ -155,7 +155,13 @@ func (s *sandboxFS) rootFd(root string) (int, error) {
 	if carveOut && !s.policy.CarveOutIntact(root) {
 		return -1, errEscapesRoot
 	}
-	fd, err := openRootDir(root)
+	var fd int
+	var err error
+	if s.apps != nil && root == s.apps.Name() {
+		fd, err = openRelativeToFile(s.apps, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+	} else {
+		fd, err = openRootDir(root)
+	}
 	if err != nil {
 		return -1, err
 	}

@@ -175,6 +175,22 @@ func (s ThreadContentSelection) HasItems() bool {
 	return s&content != content
 }
 
+// IsHTMLDisplay identifies a published conversation artifact, not its tool invocation.
+func (item ThreadItem) IsHTMLDisplay() bool {
+	return item.Type == "commandExecution" && item.ToolName == "display_html" && item.Status == TurnStatusCompleted && item.Error == "" && len(item.Raw) > 0
+}
+
+// IncludesItem matches exact wire types or the source-aware messages alias.
+func (p ThreadWindowParams) IncludesItem(item ThreadItem) bool {
+	if len(p.ItemTypes) == 0 || slices.Contains(p.ItemTypes, item.Type) {
+		return true
+	}
+	if !slices.Contains(p.ItemTypes, "messages") {
+		return false
+	}
+	return item.Type == "userMessage" || item.Type == "agentMessage" || (item.Type == "steering" && item.Source == "user")
+}
+
 // Item projects a value copy. Kept payloads share immutable slices with the
 // source; no shared transcript or another subscriber's view is mutated.
 func (s ThreadContentSelection) Item(item ThreadItem) (ThreadItem, bool) {
@@ -190,18 +206,26 @@ func (s ThreadContentSelection) Item(item ThreadItem) (ThreadItem, bool) {
 		return item, s&excludeThinking == 0
 	case "commandExecution":
 		if s&excludeToolCalls != 0 {
-			if s&excludeToolCallIntents != 0 || item.Description == "" {
+			display := item.IsHTMLDisplay() && s&excludeConversation == 0
+			if !display && (s&excludeToolCallIntents != 0 || item.Description == "") {
 				return ThreadItem{}, false
 			}
 			// Construct the small form explicitly so newly added tool payload
 			// fields cannot accidentally become part of an intent-only view.
-			return ThreadItem{
+			projected := ThreadItem{
 				Type: item.Type, ID: item.ID, TranscriptKey: item.TranscriptKey,
 				Position: item.Position, TurnID: item.TurnID, TranscriptEntryIndex: item.TranscriptEntryIndex,
 				ToolName: item.ToolName, CallID: item.CallID, Description: item.Description,
 				Status: item.Status, StartedAt: item.StartedAt, CompletedAt: item.CompletedAt,
 				Version: item.Version, RoundID: item.RoundID, CompletedAtEntry: item.CompletedAtEntry,
-			}, true
+			}
+			if display {
+				projected.Raw = item.Raw
+			}
+			if s&excludeToolCallIntents != 0 {
+				projected.Description = ""
+			}
+			return projected, true
 		}
 		if s&excludeToolCallIntents != 0 {
 			item.Description = ""

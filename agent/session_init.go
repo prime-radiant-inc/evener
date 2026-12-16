@@ -415,6 +415,12 @@ func (s *Session) installContextStrategy() error {
 	return nil
 }
 
+func releaseConstructorApps(env execenv.ExecutionEnvironment, complete *bool) {
+	if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && !*complete {
+		local.CloseAppsDir()
+	}
+}
+
 // NewSession creates a new Session from the given client, provider profile,
 // execution environment, and config. It validates the inputs, initializes the
 // environment, applies config defaults, performs the shared session-state setup
@@ -510,6 +516,11 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	if cfg.spawn.parentSessionID == "" {
 		nameRootScratch(env, sessionID, sessionID)
 	}
+	env, err = bindSessionApps(env, cfg, sessionID, false, false)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
@@ -726,10 +737,17 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 				inheritedContext[i].Turn.Stored = &schema.TurnStored{Offset: rec.Offset, Length: rec.Length}
 			}
 		}
+		// The recorded displays must stay readable as this child's: pin them
+		// without seeding drafts, which only eligible authoring roots get.
+		if err := inheritHTMLDisplays(s.stateDir, s.fork.parentID, s.id, inheritedContext, false); err != nil {
+			_ = tw.Close()
+			return nil, fmt.Errorf("pin inherited HTML displays: %w", err)
+		}
 		// Build the model-facing inherited prefix once, from the entries the
 		// seed writes recorded, then append the synthetic boundary. The
 		// boundary carries no range, so the sweep leaves it resident.
 		s.history = escapeInheritedHistoryWithLimits(inheritedContext, s.cfg.ToolOutputLimits, s.artifactStore)
+		projectRetainedAppsHistory(s.env, s.history) // an inherited prefix must not disclose the parent's surface
 		s.history = append(s.history, inheritedBoundary)
 		s.restoreMemoryProjection(s.history)
 	}
@@ -908,6 +926,9 @@ type RestoreSessionConfig struct {
 	// exists so a CHILD session inherits its parent's answer (children are built
 	// from the parent's own toSnapshot), which is a different question.
 	TurnEndsProcess bool
+
+	// NonInteractiveLaunch restricts HTML app authoring for this run only.
+	NonInteractiveLaunch bool
 
 	// ExportATIFPath and ExportATIFProviderHandles carry the restoring
 	// invocation's --export-atif choice. They are json:"-" on SessionConfig and
@@ -1293,6 +1314,11 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		}
 	}
 
+	env, err = bindSessionApps(env, cfg, meta.ID, meta.IsSubagent, restoreCfg.NonInteractiveLaunch)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseConstructorApps(env, &restoreComplete)
 	owner := cfg.LifetimeContext
 	if owner == nil {
 		owner = context.Background()
@@ -1388,6 +1414,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	persistFallbackPrompt := schema.ValidSavedSystemPrompt(restoredTranscriptHeader.SystemPrompt) == "" || schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt) != "" || ignoreLaunchBaseline
 	s.envTracker = envctx.NewTracker(envctx.State{})
 	s.envContextState = nil
+	scrubbed := promptWithoutAppsDisclosure(restoredPrompt, sandboxPromptLine(env))
+	scrubbedAppsDisclosure := scrubbed != restoredPrompt
+	restoredPrompt = scrubbed
 	if !ignoreLaunchBaseline {
 		s.launchEnvBaseline = meta.LaunchEnvBaseline // seed before replaying retained deltas
 		if restoredPrompt != "" {
@@ -1406,11 +1435,16 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if restoredPrompt != "" && s.needsFullInventoryBaseline() {
 		s.envTracker.RequireFullInventory()
 	}
+	// Replay the projected text so the tracker never ingests stale surface rows.
+	scrubbedAppsDisclosure = projectRetainedAppsHistory(env, resumeHistory) || scrubbedAppsDisclosure
 	for _, turn := range resumeHistory {
 		if turn.Kind == schema.TurnEnvironment && s.envTracker.ReplayBlock(turn.Message.Text()) {
 			state := s.envTracker.State()
 			s.envContextState = &state
 		}
+	}
+	if scrubbedAppsDisclosure { // after ReplayBlock: a replayed baseline still lists the removed surface
+		s.envTracker.RequireFullInventory()
 	}
 	if !s.envTracker.State().HasSent && len(resumeHistory) > 0 { // resumed into a moved worktree
 		s.armEnvContext()
@@ -1574,6 +1608,12 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if meta.Skills != nil {
 		s.skillLifecycle = meta.Skills.Clone()
 		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
+		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
+			// Retrying a pending delivery would announce the unavailable guide.
+			s.skillLifecycle.Obligations = slices.DeleteFunc(s.skillLifecycle.Obligations, func(obligation schema.SkillDeliveryObligation) bool {
+				return obligation.Identity.Name == appsSkillName
+			})
+		}
 	}
 	// Resume a persisted compaction operation: an unpublished forced operation
 	// re-arms its round-tail trigger; automatic state restores its elicitation
@@ -1642,6 +1682,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// meta is the only place a header that carries no prompt can record the one
 	// this session renders, so a later restore does not re-render from live inputs.
 	s.persistFallbackPrompt = persistFallbackPrompt
+	s.savedFallbackPrompt = schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt)
 	// A resume that starts the session on a different model than it persisted
 	// re-decides the saved fallback list the way a mid-session switch does:
 	// entries that no longer validate against the picked profile drop per

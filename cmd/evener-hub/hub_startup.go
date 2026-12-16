@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -1108,6 +1109,11 @@ func (r *hubRuntime) startBackground(web *WebServer) (context.Context, func()) {
 	// existing and resumable sessions. `evener plugin gc`, also run once here,
 	// cleans unused marketplace clones without reclaiming published packages.
 	startHubPluginMaintenance(ctx, cfg, web, goBackground)
+	goBackground(func() {
+		if err := htmlapps.Collect(ctx, r.stateGlob); err != nil && ctx.Err() == nil {
+			r.logf("html-apps collection: %v", err)
+		}
+	})
 	// Remote-thread cache refresher: refreshRemoteThreadSnapshot (web_api_tree.go)
 	// walks every configured remote source's ListThreads, a synchronous
 	// network hop that used to run inline on every navigation read. Move it

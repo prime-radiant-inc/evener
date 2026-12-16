@@ -69,7 +69,7 @@ test("clicking a staged file opens its attached target and keeps image sizing be
     readTarget: file.path,
     root: "attached",
   });
-  expect(documentPaneState(document)?.reference.forceFile).toBeUndefined();
+  expect(documentPaneState(document)?.reference?.forceFile).toBeUndefined();
 });
 
 test("a staged image over the inline limit opens as a file so the pane reads its bytes", async () => {
@@ -93,7 +93,7 @@ test("a staged image over the inline limit opens as a file so the pane reads its
     forceFile: true,
     kind: "file",
   });
-  expect(documentPaneState(document)?.reference.forceFile).toBe(true);
+  expect(documentPaneState(document)?.reference?.forceFile).toBe(true);
 });
 
 test("an inherited row's staged file renders a non-opening marker, in place of a control that would read the ancestor's scratch", async () => {

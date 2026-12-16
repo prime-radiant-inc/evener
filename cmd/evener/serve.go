@@ -775,6 +775,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			StateDir:                    sd,
 			RendezvousDir:               runDir,
 			Project:                     project,
+			NonInteractiveLaunch:        *nonInteractive,
 			ResolveProfile:              sessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,
 			AcquireSessionOwnership:     reserveSession,

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -12,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/skill"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/launchconfig"
 )
@@ -108,7 +111,9 @@ func hubSpawnSlashCatalog(ctx context.Context, cfg hubcore.WebConfig, params app
 		ExtraDirs:     preview.resolved.Effective.SkillsDirs,
 		Plugins:       sources,
 	})
-	entries := catalog.UserEntriesForSession(freshSpawnSkillAvailability(preview.resolved.Effective))
+	availability := freshSpawnSkillAvailability(preview.resolved.Effective)
+	availability.DisplayHTMLAvailable = freshSpawnDisplayHTMLAvailable(preview.resolved)
+	entries := catalog.UserEntriesForSession(availability)
 	skills := make([]appwire.EvenerSkillInfo, 0, len(entries))
 	for _, entry := range entries {
 		skills = append(skills, appwire.EvenerSkillInfo{
@@ -129,4 +134,36 @@ func hubSpawnSlashCatalog(ctx context.Context, cfg hubcore.WebConfig, params app
 // register unless the launch disables memory (memory_enabled unset or true).
 func freshSpawnSkillAvailability(eff launchconfig.Layer) skill.SessionAvailability {
 	return skill.SessionAvailability{MemorySaveAvailable: eff.MemoryEnabled == nil || *eff.MemoryEnabled}
+}
+
+// freshSpawnDisplayHTMLAvailable reports whether the root session a spawn
+// catalog describes would have the HTML authoring tools. Only an interactive,
+// project-bound launch binds them, following the child's own normalization
+// rule: a state directory that is not the project's default bucket starts
+// unbound, even though the catalog resolved a project for the directory.
+func freshSpawnDisplayHTMLAvailable(resolved launchconfig.Resolved) bool {
+	eff := resolved.Effective
+	if resolved.Project.ID == "" || (eff.NonInteractive != nil && *eff.NonInteractive) {
+		return false
+	}
+	stateDir, err := resolveStateDirForProject(resolved.Project, "", eff.Env)
+	if err != nil {
+		return false
+	}
+	stateDir, err = filepath.Abs(stateDir)
+	if err != nil {
+		return false
+	}
+	// The child applies the launch overlay to the hub's environment before resolving its state root.
+	lookup := func(name string) (string, bool) {
+		if value, ok := eff.Env[name]; ok {
+			return value, true
+		}
+		return os.LookupEnv(name)
+	}
+	root, err := cmdutil.StateRootFromLookup(runtime.GOOS, lookup)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(stateDir) == filepath.Join(root, "projects", resolved.Project.ID)
 }

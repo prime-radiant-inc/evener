@@ -297,10 +297,11 @@ func sessionStateDir(ctx context.Context, cfg hubcore.WebConfig, session string)
 		return ""
 	}
 	entry, ok := cfg.Past.Find(session)
-	if !ok {
+	root, err := filepath.Abs(strings.TrimSpace(entry.StateDir))
+	if !ok || strings.TrimSpace(entry.StateDir) == "" || err != nil {
 		return ""
 	}
-	return strings.TrimSpace(entry.StateDir)
+	return root
 }
 
 // The representations /doc/file serves: the capped head a pane renders, and

@@ -243,7 +243,7 @@ func TestRunMainRoutesRemainingDiagnosticsToTheGivenStderr(t *testing.T) {
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	var stderr bytes.Buffer
+	var stderr lockedBuffer
 	if err := runMain([]string{"-addr", cfg.Addr}, &stderr, deps); err != nil {
 		t.Fatalf("runMain: %v, stderr=%s", err, stderr.String())
 	}

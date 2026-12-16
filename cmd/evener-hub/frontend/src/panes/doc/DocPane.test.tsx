@@ -31,7 +31,7 @@ import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { installMobileViewport } from "../session/testing/mobileViewport";
 import DocPane from "./DocPane";
 import docpaneStyles from "./docpane.module.css";
-import { type DocParams, openDocBeside } from "./openDoc";
+import { type DocPaneParams, type DocParams, openDocBeside } from "./openDoc";
 import "./index";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 
@@ -364,7 +364,7 @@ test("restored document hydrates its exact serialized session, not focused navig
     client.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
   ).toEqual([ref]);
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
-  expect(documentPaneState(pane)?.reference.cwd).toBe("/work/a");
+  expect(documentPaneState(pane)?.reference?.cwd).toBe("/work/a");
   view.unmount();
   await waitFor(() => expect(client.calls.some((call) => call.method === "thread/unsubscribe")).toBe(true));
   expect(threadsStore.getState().threads.has(ref)).toBe(false);
@@ -653,6 +653,29 @@ test("a restored artifacts document reads the same retained file again", async (
   expect(read).toEqual([`${artifactsDir}/${relativePath}`]);
 });
 
+test("a restored snapshot document reads its display instead of the file renderer", async () => {
+  respond("snapshot body");
+  const displayID = "c".repeat(64);
+  workspaceStore.getState().openPane("doc", {
+    session: ref,
+    kind: "snapshot",
+    owner: "remote:owner",
+    displayID,
+    path: "report.html",
+  });
+  const pane = workspaceStore.getState().panes.find((candidate) => candidate.type === "doc");
+  if (!pane) throw new Error("expected a document pane");
+  render(
+    <PaneVisibilityContext value={true}>
+      <DocPane params={pane.params as DocPaneParams} paneId={pane.id} focused={false} />
+    </PaneVisibilityContext>,
+  );
+  expect(await screen.findByText("snapshot body")).toBeTruthy();
+  expect(requests.map((url) => url.pathname)).toEqual([
+    `/api/html-displays/${encodeURIComponent("remote:owner")}/${displayID}`,
+  ]);
+});
+
 // A saved artifacts pane records the concrete file it opened. A stable ref can
 // outlive the session it named (Clear moves the ref to a new session), and
 // that session may hold a different report of the same name. Restoring must
@@ -763,7 +786,7 @@ test("same-named reports in different artifact directories are different documen
   // The first pane keeps the document it opened. Matching on session, name and
   // root alone would have reused that pane and overwritten its saved target.
   expect((firstDocument.params as DocParams).artifactTarget).toBe("/state/a/sessions/s1/artifacts/report.md");
-  expect(documentPaneState(firstDocument)?.reference.readTarget).toBe("/state/a/sessions/s1/artifacts/report.md");
+  expect(documentPaneState(firstDocument)?.reference?.readTarget).toBe("/state/a/sessions/s1/artifacts/report.md");
   const targets = workspaceStore
     .getState()
     .panes.filter((candidate) => candidate.type === "doc")

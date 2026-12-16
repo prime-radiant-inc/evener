@@ -126,6 +126,7 @@ func (s *Session) skillAvailability() skill.SessionAvailability {
 		MemorySaveAvailable:  s.memorySaveInstructionsEnabled(),
 		RunningJobsAvailable: s.canInstructTool("delegate") || s.canInstructTool("job_watch") || s.canInstructTool("job_list"),
 		WorktreeAvailable:    s.canInstructTool("manage_worktree") && !s.worktreeDisposeOnlySurface(),
+		DisplayHTMLAvailable: s.canInstructTool("display_html"),
 		TranscriptsAvailable: s.canInstructTool("read_transcript") || s.canInstructTool("find_session_transcripts"),
 		CodeModeAvailable:    s.canInstructTool("run_code"),
 	}

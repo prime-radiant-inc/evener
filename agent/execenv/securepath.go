@@ -46,6 +46,7 @@ var (
 // and the layer closes itself once retired AND drained, whichever of the two
 // comes last (retire, release).
 type sandboxFS struct {
+	apps   *os.File // Borrowed pinned root, kept live while this layer is in use.
 	policy *sandbox.ResolvedPolicy
 
 	// grant, when its path is non-empty, is a single per-invocation grant (M7

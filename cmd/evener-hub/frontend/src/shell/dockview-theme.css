@@ -192,7 +192,9 @@
   --collapsed-overview-inset: 0px;
 }
 
-.dockview-theme-evener .dv-render-overlay:not(.dv-render-overlay-float) {
+/* A popout root appends its overlay host before the grid, so keep dockview's
+ * own stacking there or the grid covers a plain pane's frame. */
+.dockview-theme-evener:not(.dv-popout-window) .dv-render-overlay:not(.dv-render-overlay-float) {
   z-index: 0;
 }
 

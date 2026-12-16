@@ -534,6 +534,11 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerFileTools(reg, deps); err != nil {
 		return err
 	}
+	if local, ok := s.env.(*execenv.LocalExecutionEnvironment); ok && local.AppsDir() != "" && s.cfg.Project.ID != "" && s.stateDir != "" {
+		if err := register(displayHTMLTool(s.stateDir, s.id)); err != nil {
+			return err
+		}
+	}
 	if err := registerMemoryTools(reg, s); err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import type {
   ThreadItemPosition,
 } from "@evener/appwire-client";
 import {
+  htmlDisplayID,
   itemIsIdentityOnly,
   itemTextPresence,
   markItemIdentityOnly,
@@ -554,6 +555,64 @@ describe("normalizeItemToOutline", () => {
     expect(outline.output).toBe("");
     expect(outline.bodyOmitted).toBe(true);
     expect(item.argumentsJSON).toBe(args);
+  });
+
+  test.each([
+    { label: "a short path", path: "reports/status.html", beyondRawLimit: false },
+    { label: "a long path beyond the raw limit", path: `${"reports/".repeat(300)}status.html`, beyondRawLimit: true },
+  ])("keeps a completed HTML display descriptor with $label on an on-demand outline", ({ path, beyondRawLimit }) => {
+    const displayID = "c".repeat(64);
+    const descriptor = {
+      version: 1,
+      display_id: displayID,
+      snapshot_ref: `html:${displayID}`,
+      path,
+      blob_oid: "d".repeat(40),
+      size_bytes: 1024,
+    };
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "display_html",
+        status: "completed",
+        argumentsJson: JSON.stringify({ path }),
+        output: "published",
+        raw: descriptor,
+      }),
+    );
+    if (beyondRawLimit) {
+      expect(new TextEncoder().encode(JSON.stringify(descriptor)).byteLength).toBeGreaterThan(2 << 10);
+    }
+    const outline = normalizeItemToOutline(item, "on-demand");
+
+    expect(htmlDisplayID(outline)).toBe(displayID);
+    expect(outline.raw).toEqual(beyondRawLimit ? { version: 1, display_id: displayID } : descriptor);
+    expect(outline.argumentsJSON).toBe("");
+    expect(outline.output).toBe("");
+    if (beyondRawLimit) {
+      const renorm = normalizeItemToOutline(outline, "on-demand");
+      expect(htmlDisplayID(renorm)).toBe(displayID);
+      expect(renorm.raw).toEqual({ version: 1, display_id: displayID });
+    }
+  });
+
+  test("strips ordinary tool payloads on an on-demand outline", () => {
+    const ordinary = bodyOf(
+      wireItem(2, "", {
+        type: "commandExecution",
+        toolName: "read_file",
+        status: "completed",
+        argumentsJson: JSON.stringify({ path: "a.go" }),
+        output: "file contents",
+        raw: { result: "payload" },
+      }),
+    );
+    const ordinaryOutline = normalizeItemToOutline(ordinary, "on-demand");
+    expect(htmlDisplayID(ordinaryOutline)).toBeUndefined();
+    expect(ordinaryOutline.raw).toBeUndefined();
+    expect(ordinaryOutline.argumentsJSON).toBe("");
+    expect(ordinaryOutline.output).toBe("");
+    expect(ordinaryOutline.bodyOmitted).toBe(true);
   });
 
   test.each([

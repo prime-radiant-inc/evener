@@ -20,6 +20,7 @@ import type {
 } from "@evener/appwire-client";
 import {
   copyItemTextPresence,
+  htmlDisplayID,
   itemIsIdentityOnly,
   liveCodeCallRaw,
   markItemIdentityOnly,
@@ -310,6 +311,7 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
       break;
     }
     case "commandExecution": {
+      const display = htmlDisplayID(item);
       const argsBytes = byteLength(item.argumentsJSON ?? "");
       const outputBytes = byteLength(item.output ?? "");
       const rawBytes = jsonByteLength(item.raw);
@@ -361,8 +363,8 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         outline.output = "";
         stripped = true;
       }
-      if (rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) {
-        outline.raw = undefined;
+      if (rawBytes > (toolDetail === "on-demand" && !display ? 0 : COMMAND_RAW_LIMIT)) {
+        outline.raw = display ? { version: 1, display_id: display } : undefined;
         stripped = true;
       }
       // A pruned skeleton reaches this function with its body already gone;

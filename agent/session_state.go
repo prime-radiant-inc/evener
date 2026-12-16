@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -376,6 +377,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	// s.cfg and the tool registry, and every meta save must persist the current
 	// answer rather than a value cached at construction.
 	memorySaveUnavailable := !s.memorySaveInstructionsEnabled()
+	displayHTMLAvailable := s.canInstructTool("display_html")
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -451,7 +453,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	contextWindow, contextWindowSource := budgetingWindow(s.profile)
 	fallbackPrompt := ""
 	if s.persistFallbackPrompt && s.systemPromptFrozen {
-		fallbackPrompt = s.cachedSystemPrompt
+		fallbackPrompt = cmp.Or(s.savedFallbackPrompt, s.cachedSystemPrompt)
 	}
 	lastInputTokens, lastInputMeasuredLen, lastInputAnchor, lastInputTarget := s.contextMgr.LastInputMeasurement(s.profile)
 	var lastInputLenPtr *int
@@ -487,6 +489,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		ForkLabel:                s.fork.label,
 		IsSubagent:               isSubagent,
 		MemorySaveUnavailable:    memorySaveUnavailable,
+		DisplayHTMLAvailable:     displayHTMLAvailable,
 		Origin:                   s.origin,
 		Goal:                     s.goalSnapshotForMeta(),
 		PinnedNote:               s.pinnedNoteText,

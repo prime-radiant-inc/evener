@@ -2,6 +2,78 @@
 
 import Foundation
 
+public struct HTMLDisplayReadParams: Codable, Hashable, Sendable {
+    public var sessionId: String
+    public var displayId: String
+
+    public init(
+        sessionId: String = "",
+        displayId: String = ""
+    ) {
+        self.sessionId = sessionId
+        self.displayId = displayId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId
+        case displayId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDisplayReadParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.displayId = try container.decodeIfPresent(String.self, forKey: .displayId) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.sessionId, forKey: .sessionId)
+        try container.encode(self.displayId, forKey: .displayId)
+    }
+}
+
+public struct HTMLDisplayReadResponse: Codable, Hashable, Sendable {
+    public var displayId: String
+    public var data: Data
+
+    public init(
+        displayId: String = "",
+        data: Data = Data()
+    ) {
+        self.displayId = displayId
+        self.data = data
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case displayId
+        case data
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HTMLDisplayReadResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.displayId = try container.decodeIfPresent(String.self, forKey: .displayId) ?? ""
+        self.data = try container.decodeIfPresent(Data.self, forKey: .data) ?? Data()
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.displayId, forKey: .displayId)
+        if self.data.isEmpty {
+            try container.encodeNil(forKey: .data)
+        } else {
+            try container.encode(self.data, forKey: .data)
+        }
+    }
+}
+
 public struct HarnessActionParams: Codable, Hashable, Sendable {
     public var id: String
     public var action: String

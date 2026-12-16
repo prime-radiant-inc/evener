@@ -1556,6 +1556,16 @@ export interface GoalUpdatedParams {
   goal: GoalState | null;
 }
 
+export interface HTMLDisplayReadParams {
+  sessionId: string;
+  displayId: string;
+}
+
+export interface HTMLDisplayReadResponse {
+  displayId: string;
+  data: string;
+}
+
 export interface HarnessActionParams {
   id: string;
   action: string;
@@ -7163,6 +7173,7 @@ export const METHOD_NAMES = [
   "evener/host/provision/run",
   "evener/session/image",
   "evener/session/document",
+  "evener/htmlDisplay/read",
   "evener/session/documentDownloadChunk",
 ] as const;
 
@@ -7875,6 +7886,7 @@ export interface MethodTypes {
   "evener/host/provision/run": { params: HostProvisionRunParams; result: HostProvisionRunResponse };
   "evener/session/image": { params: SessionImageParams; result: SessionImageResponse };
   "evener/session/document": { params: SessionDocumentParams; result: SessionDocumentResponse };
+  "evener/htmlDisplay/read": { params: HTMLDisplayReadParams; result: HTMLDisplayReadResponse };
   "evener/session/documentDownloadChunk": { params: SessionDocumentChunkParams; result: SessionDocumentChunkResponse };
 }
 

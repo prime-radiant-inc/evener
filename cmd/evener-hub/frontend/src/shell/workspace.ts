@@ -73,7 +73,9 @@ const transcriptOpenOrigins = new Map<OpenPaneRecord, OpenPaneRecord>();
 const conversationOpenParentRefs = new Map<OpenPaneRecord, string>();
 
 export interface DocumentPaneState {
-  readonly reference: FileReference;
+  /** A file binding; absent for a snapshot tab, which reads its published
+   * artifact from structured params instead of a retained file reference. */
+  readonly reference: FileReference | undefined;
   readonly origin: OpenPaneRecord | undefined;
   readonly reopen: number;
 }

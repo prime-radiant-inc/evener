@@ -1,0 +1,38 @@
+/* Only inert source stays bounded; the live frame sizes to its author. */
+.source:not(:has(.preview)) {
+  max-block-size: min(32rem, 60vh);
+  max-inline-size: 100%;
+  overflow: auto;
+}
+.transparent {
+  display: contents;
+}
+.expandedSource {
+  overflow: auto;
+  inline-size: 100%;
+  min-block-size: 0;
+}
+.preview {
+  --snapshot-height: min(28rem, 55vh);
+  inline-size: 100%;
+  /* --snapshot-height is the author extent; 200dvh caps one long app. */
+  block-size: min(var(--snapshot-height), 200dvh);
+  border: 0;
+}
+.floating {
+  position: fixed;
+  inset: auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: var(--surface-0);
+  color: inherit;
+  overflow: auto;
+}
+.expandedSource,
+.expandedSource > div,
+.expandedSource .preview,
+.floating .preview {
+  display: block;
+  block-size: 100%;
+}

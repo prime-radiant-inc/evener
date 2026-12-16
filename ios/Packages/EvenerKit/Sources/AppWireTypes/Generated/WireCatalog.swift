@@ -944,6 +944,11 @@ extension WireMethod where Params == SessionDocumentParams, Result == SessionDoc
     public static var evenerSessionDocument: WireMethod<SessionDocumentParams, SessionDocumentResponse> { WireMethod<SessionDocumentParams, SessionDocumentResponse>("evener/session/document") }
 }
 
+extension WireMethod where Params == HTMLDisplayReadParams, Result == HTMLDisplayReadResponse {
+    /// Reads immutable HTML source only when the recipient owns a matching successful display in the named local session.
+    public static var evenerHtmlDisplayRead: WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse> { WireMethod<HTMLDisplayReadParams, HTMLDisplayReadResponse>("evener/htmlDisplay/read") }
+}
+
 extension WireMethod where Params == SessionDocumentChunkParams, Result == SessionDocumentChunkResponse {
     /// Serves one bounded window of a document out of the recipient hub's own local session state for the controller's host-qualified format=download route: the path is resolved by the local route's rule and refused as pathOutsideSession when it leads out; each answer names its offset, the file's size, a version token that changes when the file does, and at most 512 KiB of bytes, and an owner that cannot read the whole window refuses instead of answering short. Never an HTTP route.
     public static var evenerSessionDocumentDownloadChunk: WireMethod<SessionDocumentChunkParams, SessionDocumentChunkResponse> { WireMethod<SessionDocumentChunkParams, SessionDocumentChunkResponse>("evener/session/documentDownloadChunk") }

@@ -1081,7 +1081,6 @@ func installedServeStatus(t *testing.T, repoRoot string, baseEnv []string, evene
 	t.Helper()
 
 	runDir := t.TempDir()
-	stateDir := t.TempDir()
 	workDir := t.TempDir()
 	providersPath := filepath.Join(t.TempDir(), "providers.toml")
 	if err := os.WriteFile(providersPath, []byte(`
@@ -1097,6 +1096,10 @@ api_key = "sk-install-test"
 	env := overlayEnv(baseEnv, map[string]string{
 		"EVENER_PROVIDERS_CONFIG": providersPath,
 		"EVENER_HUB_TOKEN":        "",
+		// The ambient session's EVENER_STATE_DIR names a foreign bucket and
+		// would defeat the serve's default per-project discovery under the
+		// test's XDG_STATE_HOME.
+		"EVENER_STATE_DIR": "",
 	})
 
 	var stdout, stderr bytes.Buffer
@@ -1106,7 +1109,6 @@ api_key = "sk-install-test"
 		"--addr", "127.0.0.1:0",
 		"--dir", workDir,
 		"--run-dir", runDir,
-		"--state-dir", stateDir,
 	)
 	cmd.Dir = repoRoot
 	cmd.Env = env

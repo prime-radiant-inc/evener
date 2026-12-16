@@ -10,6 +10,8 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/launchconfig"
 )
 
@@ -126,4 +128,118 @@ func assertCatalogHidesGardeningMemory(t *testing.T, resp appwire.SpawnSlashCata
 	if !hasSkill(resp.Skills, "project-skill") {
 		t.Fatalf("memory-disabled catalog dropped the project skill: %+v", resp.Skills)
 	}
+}
+
+// TestHubSpawnSlashCatalogOffersHTMLGuideForInteractiveProjectLaunch pins the
+// pre-session side of the HTML authoring boundary: a fresh interactive root in
+// a project would load the guide, so its composer must offer it alongside the
+// user-defined and memory skills. Naming the project's own default bucket
+// explicitly is still a project-bound launch, because the child normalizes the
+// path before binding.
+func TestHubSpawnSlashCatalogOffersHTMLGuideForInteractiveProjectLaunch(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, tc := range []struct {
+		name string
+		env  func(t *testing.T, cwd string) map[string]string
+	}{
+		{"implicit default", func(*testing.T, string) map[string]string { return nil }},
+		{"default bucket with a trailing separator", func(t *testing.T, cwd string) map[string]string {
+			_, bucket, err := cmdutil.DefaultProjectStateDir(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return map[string]string{envvars.EVENERStateDir.Name: bucket + string(os.PathSeparator)}
+		}},
+		{"launch state home", func(t *testing.T, cwd string) map[string]string {
+			return map[string]string{envvars.XDGStateHome.Name: t.TempDir()}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := t.TempDir()
+			writeSlashCatalogSkill(t, filepath.Join(cwd, "skills"), "project-skill", "project-skill", "Project skill")
+			resp, err := hubSpawnSlashCatalog(context.Background(), hubcore.WebConfig{}, appwire.SpawnSlashCatalogParams{
+				CWD:             cwd,
+				LaunchOverrides: &appwire.LaunchConfigLayer{Env: tc.env(t, cwd)},
+			})
+			if err != nil {
+				t.Fatalf("hubSpawnSlashCatalog: %v", err)
+			}
+			guide, ok := slashCatalogSkill(resp, "building-html-apps")
+			if !ok || !guide.Available || !guide.UserInvocable {
+				t.Fatalf("interactive project catalog does not offer building-html-apps: %+v", resp.Skills)
+			}
+			if !hasSkill(resp.Skills, "gardening-memory") || !hasSkill(resp.Skills, "project-skill") {
+				t.Fatalf("catalog dropped memory or user-defined skills: %+v", resp.Skills)
+			}
+		})
+	}
+}
+
+// TestHubSpawnSlashCatalogHidesHTMLGuideForIneligibleLaunches pins the other
+// side: an unattended launch and a launch on a custom state directory both
+// start without HTML authoring, so the catalog must not offer the guide. The
+// unrelated skills stay, proving only the capability-gated guide changes.
+func TestHubSpawnSlashCatalogHidesHTMLGuideForIneligibleLaunches(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, tc := range []struct {
+		name      string
+		overrides func(t *testing.T, cwd string) *appwire.LaunchConfigLayer
+	}{
+		{"unattended", func(*testing.T, string) *appwire.LaunchConfigLayer {
+			return &appwire.LaunchConfigLayer{NonInteractive: new(true)}
+		}},
+		{"custom state directory", func(t *testing.T, cwd string) *appwire.LaunchConfigLayer {
+			return &appwire.LaunchConfigLayer{Env: map[string]string{envvars.EVENERStateDir.Name: t.TempDir()}}
+		}},
+		{"launch state home with the hub default bucket", func(t *testing.T, cwd string) *appwire.LaunchConfigLayer {
+			_, bucket, err := cmdutil.DefaultProjectStateDir(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &appwire.LaunchConfigLayer{Env: map[string]string{
+				envvars.XDGStateHome.Name:   t.TempDir(),
+				envvars.EVENERStateDir.Name: bucket,
+			}}
+		}},
+		{"launch home fallback with the hub default bucket", func(t *testing.T, cwd string) *appwire.LaunchConfigLayer {
+			_, bucket, err := cmdutil.DefaultProjectStateDir(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &appwire.LaunchConfigLayer{Env: map[string]string{
+				envvars.XDGStateHome.Name:   "",
+				"HOME":                      t.TempDir(),
+				envvars.EVENERStateDir.Name: bucket,
+			}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := t.TempDir()
+			writeSlashCatalogSkill(t, filepath.Join(cwd, "skills"), "project-skill", "project-skill", "Project skill")
+			resp, err := hubSpawnSlashCatalog(context.Background(), hubcore.WebConfig{}, appwire.SpawnSlashCatalogParams{
+				CWD:             cwd,
+				LaunchOverrides: tc.overrides(t, cwd),
+			})
+			if err != nil {
+				t.Fatalf("hubSpawnSlashCatalog: %v", err)
+			}
+			if hasSkill(resp.Skills, "building-html-apps") {
+				t.Fatalf("ineligible launch catalog offers building-html-apps: %+v", resp.Skills)
+			}
+			if !hasSkill(resp.Skills, "gardening-memory") || !hasSkill(resp.Skills, "project-skill") {
+				t.Fatalf("catalog dropped memory or user-defined skills: %+v", resp.Skills)
+			}
+		})
+	}
+}
+
+func slashCatalogSkill(resp appwire.SpawnSlashCatalogResponse, name string) (appwire.EvenerSkillInfo, bool) {
+	for _, entry := range resp.Skills {
+		if entry.Name == name {
+			return entry, true
+		}
+	}
+	return appwire.EvenerSkillInfo{}, false
 }

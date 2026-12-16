@@ -98,6 +98,7 @@ import {
   transcriptSourceTurnRowIndexesForRows,
 } from "./transcript/TranscriptBody";
 import { TranscriptDetailControl } from "./transcript/TranscriptDetailControl";
+import { SnapshotSession } from "./transcript/tools/SnapshotWorkspace";
 import { SandboxEscalationOwner, SandboxEscalationRail } from "./transcript/tools/sandboxEscalation";
 import type { TranscriptReadView } from "./transcript/transcriptReadView";
 import { isDormantTranscript } from "./transcript/transcriptVisibility";
@@ -713,10 +714,14 @@ function LiveConversationBody({
 
   const showColdStartSkeleton = useColdStartSkeleton(ref, model);
 
-  // A deleted ref never hydrates a fresh model and its cached snapshot is
-  // stale: the seat's deleted face outranks anything this body could render.
-  if (deletedRef) return render({ state: "deleted", content: null, footer: null, cadence: null });
-  if (!model) return render({ state: "loading", content: null, footer: null, cadence: null });
+  // A deleted ref outranks this body and retires its documents; loading has no
+  // owner yet. One keyed provider keeps the seat's identity through the swap.
+  if (deletedRef || !model)
+    return (
+      <SnapshotSession key={ref} sessionRef={deletedRef ? ref : undefined} retire={Boolean(deletedRef)}>
+        {render({ state: deletedRef ? "deleted" : "loading", content: null, footer: null, cadence: null })}
+      </SnapshotSession>
+    );
 
   // A pending row is mounted content even on a turnless transcript: the
   // dormant empty surface yields to the transcript subtree so the pending
@@ -915,7 +920,11 @@ function LiveConversationBody({
     </div>
   );
 
-  return render({ state: "live", content, footer, cadence });
+  return (
+    <SnapshotSession key={ref} sessionRef={ref} serving={model.imageSessionId}>
+      {render({ state: "live", content, footer, cadence })}
+    </SnapshotSession>
+  );
 }
 
 function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {

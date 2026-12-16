@@ -47,6 +47,7 @@ var notShownMetaFields = []string{
 	"TurnBudgetWarningEmitted", "LastInputTokens", "LastInputMeasuredLen", "LastInputAnchor", "LastInputTarget",
 	"ContextWindow", "ContextWindowSource", "NameSource", "NameUpdatedAt",
 	"DivergenceTurn", "Goal", "PinnedNote", "Skills", "MemorySaveUnavailable", "HumanNote", "AgentNote",
+	"DisplayHTMLAvailable",
 	"SessionURLs", "EnvContext", "CumulativeUsage",
 	"WorkMillis", "JobTreeRevision", "ScratchTempDir", "ScratchTreeRootID",
 	"ScratchDirSessionID", "LaunchEnvBaseline",

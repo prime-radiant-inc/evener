@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,13 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/htmlapps"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/providers/tokenauth"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -34,6 +38,137 @@ func mustDeleteSession(t *testing.T, web *WebServer, id string) appwire.SessionD
 		t.Fatalf("delete session: %v", err)
 	}
 	return response
+}
+
+func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
+	version := tokenauth.ClientVersion
+	t.Cleanup(func() { tokenauth.ClientVersion = version })
+	for _, kind := range []string{"absolute", "relative", "literal-cwd", "relative-pattern"} {
+		t.Run(kind, func(t *testing.T) {
+			root := testfs.CanonicalTempDir(t)
+			siblingID := projectDeleteCanonicalSessionIDs[1]
+			glob := "projects/*"
+			switch kind {
+			case "absolute":
+				glob = filepath.Join(root, glob)
+			case "literal-cwd":
+				sibling := filepath.Join(root, "hub1", "projects", "sibling-0123456789")
+				writeSession(t, sibling, siblingID, filepath.Join(root, "hub1"))
+				writeRelFile(t, sibling, "html-apps.git", "sentinel")
+				root = filepath.Join(root, "hub[1]")
+			case "relative-pattern":
+				glob = "./projects/*"
+				if err := os.Mkdir(filepath.Join(root, "buckets"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("buckets", filepath.Join(root, "projects")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("HOME", root)
+			configDir := filepath.Join(root, "config")
+			t.Setenv("XDG_CONFIG_HOME", configDir)
+			t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+			t.Setenv("TMPDIR", root)
+			id := projectDeleteCanonicalSessionIDs[0]
+			stateDir := filepath.Join(root, "projects", "session-delete-0123456789")
+			writeSession(t, stateDir, id, root)
+			t.Chdir(root)
+
+			writeRelFile(t, configDir, "hub.toml", fmt.Sprintf("state_glob = %q\nrun_dir = %q\n", glob, filepath.Join(root, "run")))
+			var stderr strings.Builder
+			opts, err := parseHubOptions([]string{"--config", filepath.Join(configDir, "hub.toml")}, &stderr)
+			if err != nil {
+				t.Fatal(err, stderr.String())
+			}
+			r, err := loadHubRuntime(opts, &stderr, defaultMainDeps())
+			if err != nil {
+				t.Fatal(err, stderr.String())
+			}
+			closeStores, err := r.openStores()
+			if err != nil {
+				t.Fatal(err, stderr.String())
+			}
+			t.Cleanup(closeStores)
+			entry, ok := r.past.FindIndexed(id)
+			if kind == "literal-cwd" {
+				other, found := r.past.Find(siblingID)
+				if err := htmlapps.Collect(t.Context(), r.stateGlob); err != nil || found {
+					t.Fatalf("glob %q: indexed sibling=%q, collection error=%v", r.stateGlob, other.StateDir, err)
+				}
+				projects := filepath.Dir(stateDir)
+				if err := os.Chmod(projects, 0); err != nil {
+					t.Fatal(err)
+				}
+				_, readErr := os.ReadDir(projects)
+				absent := os.IsPermission(readErr) && r.past.ConfirmAbsent(id)
+				if err := os.Chmod(projects, 0o700); err != nil || absent {
+					t.Fatalf("unreadable projects: confirmed absent=%t, restore=%v", absent, err)
+				}
+			}
+			if !ok || stderr.Len() != 0 {
+				t.Fatalf("indexed=%t, startup diagnostics=%q", ok, stderr.String())
+			}
+			if r.stateGlob != glob || r.past.StateGlob() != glob {
+				t.Errorf("collection glob=%q, index glob=%q, want %q", r.stateGlob, r.past.StateGlob(), glob)
+			}
+			if matched, err := filepath.Abs(entry.StateDir); err != nil || matched != stateDir {
+				t.Errorf("index matched=%q, err=%v, want %q", matched, err, stateDir)
+			}
+			store, err := hubcore.NewDeletionStore(r.hubStateRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := hubcore.WebConfig{
+				StateDir: r.stateDir, RunDir: r.runDir, Past: r.past, Roster: r.roster,
+				Archive: r.archive, Favorite: r.favorite, DeletionStore: store,
+			}
+			if fork, err := forkStateDir(cfg, entry); err != nil || fork != stateDir {
+				t.Errorf("fork dir=%q, err=%v, want %q", fork, err, stateDir)
+			}
+			if fallback, err := forkStateDir(cfg, hubcore.PastEntry{}); err != nil || fallback != root {
+				t.Errorf("fork fallback=%q, err=%v, want %q", fallback, err, root)
+			}
+			if _, err := os.Lstat(filepath.Join(stateDir, "html-apps.git")); !os.IsNotExist(err) {
+				t.Fatalf("expected absent HTML store: %v", err)
+			}
+			web := NewWebServer(cfg)
+			writeSession(t, root, siblingID, root)
+			missing := mustDeleteSession(t, web, siblingID)
+			if _, err := os.Stat(schema.SessionTranscriptPath(root, siblingID)); err != nil || len(missing.Deleted) != 0 || len(missing.Skipped) != 0 {
+				t.Fatalf("unindexed CWD transcript: %v, response=%+v", err, missing)
+			}
+			resp := mustDeleteSession(t, web, id)
+			for _, file := range []string{schema.SessionTranscriptPath(stateDir, id), schema.SessionMetaPath(stateDir, id)} {
+				if _, err := os.Stat(file); !os.IsNotExist(err) {
+					t.Fatalf("expected %q removed: %v, response=%+v", file, err, resp)
+				}
+			}
+			state, ok := store.TargetState(localAppRef(id), id)
+			if !ok || state != hubcore.DeletionStateDeleted || len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
+				t.Errorf("deleting %s: fence=%q deleted=%v skipped=%+v", id, state, resp.Deleted, resp.Skipped)
+			}
+
+			reader := projectDeleteCanonicalSessionIDs[2]
+			const source = "<p>preview</p>"
+			writeRelFile(t, root, "chart.html", source)
+			display, err := htmlapps.Publish(t.Context(), stateDir, reader, "chart", "chart.html", os.Open)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(display)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := llm.ToolResultData{Name: "display_html", ToolCallID: "chart", ToolState: raw}
+			turn := schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &result}}})
+			seedPastJournal(t, stateDir, reader, "", schema.SessionMeta{}, turn)
+			got, err := localHTMLDisplay(t.Context(), cfg, appwire.HTMLDisplayReadParams{SessionID: reader, DisplayID: display.DisplayID})
+			if err != nil || got.DisplayID != display.DisplayID || string(got.Data) != source {
+				t.Fatalf("read preview=%+v, err=%v", got, err)
+			}
+		})
+	}
 }
 
 // TestSessionDeleteRemovesOnlyTarget covers n15j's verification #1: deleting
@@ -1056,5 +1191,84 @@ func TestSessionDeleteRetainedDelegateAfterParentDeletion(t *testing.T) {
 	response, err = dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(childID)})
 	if err != nil || len(response.Deleted) != 1 {
 		t.Fatalf("delete child: %+v %v", response, err)
+	}
+}
+
+// TestSessionDeleteSucceedsDespiteUnreadableHTMLStore covers both shapes of a
+// completed deletion while the shared preview store cannot be read: the target
+// has its own pinned preview, or it has none and only a sibling does. The
+// response must report the target deleted, the tombstone must fence it, and the
+// retained sibling preview must survive startup collection, which releases the
+// deleted session's pin once the store is readable again.
+func TestSessionDeleteSucceedsDespiteUnreadableHTMLStore(t *testing.T) {
+	for _, pinned := range []bool{true, false} {
+		name := "target-without-app"
+		if pinned {
+			name = "target-with-app"
+		}
+		t.Run(name, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, entry, journal := seedIndexedPastSession(t,
+				execution("turn_1", schema.NewTurn(schema.TurnUserInput, llm.User("q"))),
+				execution("turn_1", schema.NewTurn(schema.TurnAssistant, llm.Assistant("a"))), completedExecution("turn_1"))
+			id, dir, sibling := entry.Row().ID, entry.StateDir, hubtest.SessionID(t)
+			cfg.StateDir = filepath.Dir(filepath.Dir(dir))
+			cfg.HubStateRoot, cfg.RunDir = t.TempDir(), t.TempDir()
+			cfg.Roster = hubcore.NewRoster(cfg.RunDir, nil)
+			cfg.Log = silentLogger() // the deferred pin release logs an expected line
+			t.Chdir(cfg.StateDir)
+			writeRelFile(t, cfg.StateDir, "chart.html", "<p>42</p>")
+			siblingDisplay, err := htmlapps.Publish(t.Context(), dir, sibling, "chart", "chart.html", os.Open)
+			must(err)
+			var targetDisplay htmlapps.Display
+			if pinned {
+				targetDisplay, err = htmlapps.Publish(t.Context(), dir, id, "chart", "chart.html", os.Open)
+				must(err)
+			}
+			web := NewWebServer(cfg)
+			store := filepath.Join(dir, "html-apps.git")
+			testperm.RequireUnreadablePathEnforced(t)
+			t.Cleanup(func() { must(os.Chmod(store, 0o700)) })
+			must(os.Chmod(store, 0))
+			if _, err := os.ReadDir(store); !os.IsPermission(err) {
+				t.Fatalf("store permission probe: %v", err)
+			}
+
+			resp := mustDeleteSession(t, web, id)
+			if len(resp.Deleted) != 1 || resp.Deleted[0] != id || len(resp.Skipped) != 0 {
+				t.Fatalf("delete = %+v, want the target deleted", resp)
+			}
+			for _, path := range []string{schema.SessionMetaPath(dir, id), journal} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("%s: %v", path, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(schema.SessionsDir(dir), id+schema.SessionMetaTombstoneSuffix)); err != nil {
+				t.Fatalf("completed deletion lost its tombstone: %v", err)
+			}
+			disk, err := hubcore.NewDeletionStore(cfg.HubStateRoot)
+			must(err)
+			if state, ok := disk.TargetState(localAppRef(id), id); !ok || state != hubcore.DeletionStateDeleted {
+				t.Fatalf("deletion state = %q, %v, want durable deleted", state, ok)
+			}
+
+			must(os.Chmod(store, 0o700))
+			if err := htmlapps.Collect(t.Context(), filepath.Join(cfg.StateDir, "projects", "*")); err != nil {
+				t.Fatalf("startup collection: %v", err)
+			}
+			if _, _, err := htmlapps.Read(t.Context(), dir, sibling, siblingDisplay.DisplayID); err != nil {
+				t.Fatalf("retained sibling preview: %v", err)
+			}
+			if pinned {
+				if _, _, err := htmlapps.Read(t.Context(), dir, id, targetDisplay.DisplayID); !errors.Is(err, htmlapps.ErrStorage) {
+					t.Fatalf("deleted session's pin survived collection: %v", err)
+				}
+			}
+		})
 	}
 }

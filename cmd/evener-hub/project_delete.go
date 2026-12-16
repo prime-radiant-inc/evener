@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/htmlapps"
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
 
 	"primeradiant.com/evener/agent"
@@ -932,6 +933,10 @@ func (s *WebServer) recordedScratchTempDir(sessionID string) []string {
 }
 
 func (s *WebServer) cleanupProjectDeletionTarget(stateDir, sessionID string) error {
+	stateDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return err
+	}
 	// Tombstone first, under the metadata writers' lock: an in-flight
 	// out-of-process autosave holding or waiting on that lock would otherwise
 	// recreate the meta after the sweep. The tombstone makes every later write
@@ -1016,6 +1021,15 @@ func (s *WebServer) removeProjectDeletionArtifacts(stateDir, sessionID string) e
 	apiLogPath := schema.SessionAPILogPath(stateDir, sessionID)
 	if err := removeProjectSessionFile(apiLogPath); err != nil && !os.IsNotExist(err) {
 		return err
+	}
+	if err := htmlapps.ReleaseSession(context.Background(), stateDir, sessionID); err != nil {
+		// Pin cleanup is retryable startup maintenance, not part of the
+		// committed removal: the metadata is already gone, so reporting the
+		// session skipped would leave a completed deletion reading as
+		// in-progress forever. The startup collection releases these refs
+		// once the tombstoned session's store is readable again.
+		hubLogFor(s.cfg).Info(fmt.Sprintf(
+			"removeProjectDeletionArtifacts(%s): defer preview pin release: %v", sessionID, err))
 	}
 	// Last and best-effort, as on archive: the session is already gone, and an
 	// entry the scratch removal cannot take must not leave it half-deleted.

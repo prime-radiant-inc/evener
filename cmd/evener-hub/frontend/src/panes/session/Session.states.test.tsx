@@ -1,5 +1,6 @@
 import type { AnyNotification, ThreadReadResponse } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig, WireError } from "@evener/appwire-client";
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -7,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } fr
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
+import { presentedPanes, resetWorkspaceStoreForTests, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -22,9 +23,13 @@ import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/fl
 import { RECOVERY_HINT_DELAY_MS } from "./Session";
 import { installMobileViewport } from "./testing/mobileViewport";
 import "./index";
+import type { SnapshotParams } from "../doc/openDoc";
 import { CommittedSession as Session } from "./testing/CommittedSession";
+import { SnapshotPane } from "./transcript/tools/displayHtml";
+import { SnapshotWorkspace } from "./transcript/tools/SnapshotWorkspace";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
+import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { answerActivityRead } from "../../stores/sessionActivityTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
@@ -41,6 +46,13 @@ import {
 import { writeSeenWatermark } from "./transcript/flow/seenWatermark";
 
 stubSessionSlots();
+
+const snapshotDocs = () => presentedPanes(workspaceStore.getState().panes).filter((pane) => pane.type === "doc");
+function DocTab() {
+  const panes = useWorkspaceStore((state) => state.panes);
+  const doc = presentedPanes(panes).find((pane) => pane.type === "doc");
+  return <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>;
+}
 
 // flushUntil drains microtask turns until `done()` reports true - same
 // contract/name as stores/threads.test.ts's own helper (duplicated here:
@@ -354,6 +366,119 @@ test("a deletion fence after hydration replaces a cached transcript with the del
   expect(screen.queryByText("Soon gone")).toBeNull();
   expect(screen.getByTestId("pane-edge-footer")).toBeTruthy();
   expect(threadsStore.getState().threads.has("ref_gone")).toBe(true);
+});
+
+test.each(["resync", "late503", "reopen", "remount", "live"])("retained remote preview: %s", async (action) => {
+  const sessionId = "02wMz5Txv1C3Hut0M8GCeB";
+  const ref = `studio:${sessionId}`;
+  const raw = { version: 1, display_id: "a".repeat(64) };
+  const item = { id: "display", type: "commandExecution", toolName: "display_html", status: "completed", raw };
+  const turns = [{ ...turnFixture("t", ""), items: [{ ...item, turnId: "t" }] }];
+  const client = connectReadyFakeClient();
+  client.on("thread/read", () => versionedReadResponse(ref, { id: sessionId, sessionId, source: "studio", turns }));
+  await threadsStore.getState().ensureThread(ref);
+  onTestFinished(() => threadsStore.getState().releaseThread(ref));
+  const late = deferred<void>();
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(url);
+    if (action === "live") return new Response(null, { headers: { "X-Evener-HTML-Interactive": "1" } });
+    if (requests.length > 1) return new Response("SNAPSHOT_123");
+    if (action === "late503") await late.promise;
+    return new Response(null, { status: 503 });
+  });
+  const session = <Session params={{ ref }} paneId="p1" focused={true} />;
+  const pane = <ClientProvider client={client}>{session}</ClientProvider>;
+  const view = await act(async () => render(pane));
+  const toggle = within(screen.getByTestId("transcript-row")).getByRole("button", { expanded: true });
+  const url = `/api/html-displays/studio%3A${sessionId}/${raw.display_id}`;
+  expect(requests).toEqual([url]);
+  const frame = document.querySelector(`iframe[src="${url}?viewer=1"]`);
+  if (action === "reopen" || action === "live") {
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(requests).toEqual([url]);
+    fireEvent.click(toggle);
+  }
+  if (action === "remount") {
+    view.unmount();
+    render(pane);
+  } else if (action !== "reopen") {
+    act(() => client.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: sessionId } }));
+    await waitFor(() => expect(threadsStore.getState().hydrations.get(ref)).toBe(2));
+    if (action === "late503") expect(requests).toEqual([url]);
+    await act(async () => late.resolve());
+  }
+  if (action !== "remount") expect(toggle.isConnected).toBe(true);
+  await waitFor(() => expect(requests).toEqual(action === "live" ? [url] : [url, url]));
+  if (action === "live") expect(frame?.isConnected).toBe(true);
+  else expect(await screen.findByText("SNAPSHOT_123")).toBeTruthy();
+});
+
+test("a deleted ref unmounts its expanded app preview with the workspace", async () => {
+  const displayID = "b".repeat(64);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response("<p>app</p>", { headers: { "X-Evener-HTML-Interactive": "1" } })),
+  );
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  const fake = connectReadyFakeClient();
+  fake.on(
+    "thread/read",
+    () =>
+      readResponse("ref_gone", {
+        turns: [
+          {
+            id: "turn_1",
+            status: "completed",
+            itemsView: "full",
+            items: [
+              {
+                id: "display",
+                turnId: "turn_1",
+                type: "commandExecution",
+                text: "",
+                toolName: "display_html",
+                description: "App",
+                output: "",
+                status: "completed",
+                raw: { version: 1, display_id: displayID },
+              },
+            ],
+          },
+        ],
+      }) as unknown as ThreadReadResponse,
+  );
+  render(
+    <SnapshotWorkspace>
+      <ClientProvider client={fake}>
+        <Session params={{ ref: "ref_gone" }} paneId="p1" focused={true} />
+      </ClientProvider>
+      <DocTab />
+    </SnapshotWorkspace>,
+  );
+  await waitFor(() => expect(document.querySelector("iframe")).toBeTruthy());
+  fireEvent.click(document.querySelector("[data-open-shell] button")!);
+  expect(snapshotDocs()).toHaveLength(1);
+  expect(screen.getByTestId("doc-tab").querySelector("iframe")).toBeTruthy();
+
+  fake.on("thread/read", () => {
+    throw new WireError("target has been deleted: local:ref_gone", -32001, {
+      evenerErrorInfo: "actionUnavailable",
+      mutationOutcome: "targetDeleted",
+      retryDisposition: "none",
+    });
+  });
+  await act(async () => {
+    await threadsStore
+      .getState()
+      .refreshThread("ref_gone")
+      .catch(() => undefined);
+  });
+
+  await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["deleted"]));
+  await waitFor(() => expect(snapshotDocs()).toHaveLength(0));
+  expect(document.querySelector("iframe")).toBeNull();
 });
 
 test("shows the thread's live name once hydrated, not the raw ref", async () => {
