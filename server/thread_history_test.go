@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -848,4 +849,53 @@ func slotForCall(snapshot []appwire.OverlayItem, callID string) bool {
 		}
 	}
 	return false
+}
+
+// A recorded display_html result reaches a live subscriber as exactly one
+// settled item carrying the six snapshot fields: neither the tool output nor
+// the private source crosses the publication boundary.
+func TestThreadHistoryPublishesDisplayHTMLSnapshotMetadataOnly(t *testing.T) {
+	hx := newHistoryHarness(t)
+	state := json.RawMessage(`{"version":1,"display_id":"id","snapshot_ref":"html:id","path":"a.html","blob_oid":"oid","size_bytes":0,"source":"private"}`)
+	rec := hx.recordTurn(t, schema.Turn{
+		Kind:   schema.TurnToolResults,
+		TurnID: "t1",
+		Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{ToolCallID: "c", Name: "display_html", ToolState: state},
+		}}},
+	})
+	updates := hx.updatesThrough(t, rec.Offset+rec.Length)
+
+	// Collect what subscribers were actually sent, not what a direct
+	// projection call would produce.
+	var published []appwire.ThreadItem
+	for _, params := range updates {
+		for _, item := range params.Items {
+			if item.CallID == "c" {
+				published = append(published, item)
+			}
+		}
+	}
+	if len(published) != 1 {
+		t.Fatalf("call c published %d items, want exactly one: %+v", len(published), published)
+	}
+	item := published[0]
+	if len(item.Raw) == 0 {
+		t.Fatal("the published display item carries no snapshot handle")
+	}
+	if item.Output != "" {
+		t.Fatalf("the published display item carries output %q", item.Output)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(item.Raw, &got); err != nil {
+		t.Fatalf("decode published snapshot handle: %v", err)
+	}
+	want := map[string]any{
+		"version": float64(1), "display_id": "id", "snapshot_ref": "html:id",
+		"path": "a.html", "blob_oid": "oid", "size_bytes": float64(0),
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("published snapshot handle = %v, want exactly %v", got, want)
+	}
 }
