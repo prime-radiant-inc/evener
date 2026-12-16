@@ -25,16 +25,17 @@ func ApplyAgentNote(target *string, note string) (stored string, changed bool) {
 }
 
 // ApplySessionURLAdd validates rawURL and label, canonicalizes the URL against
-// cwd, and appends the entry to urls with a fresh id, addedBy "agent" and
-// addedAt. A re-add of an existing canonical URL updates that entry's label
-// and returns it with its id, addedBy and addedAt unchanged.
+// cwd and the session's additional served roots (its retained artifacts and
+// scratch directories), and appends the entry to urls with a fresh id, addedBy
+// "agent" and addedAt. A re-add of an existing canonical URL updates that
+// entry's label and returns it with its id, addedBy and addedAt unchanged.
 //
 // The list is replaced rather than edited in place: a caller that holds a
 // shallow copy of the list (acpbridge.Store.UpdateMeta compares the loaded
 // meta to its mutated copy) would otherwise see its own in-place edit in both
 // sides and skip the save.
-func ApplySessionURLAdd(urls *[]schema.SessionURL, rawURL, label, cwd string, addedAt int64) (schema.SessionURL, error) {
-	canonical, err := canonicalSessionURL(rawURL, cwd)
+func ApplySessionURLAdd(urls *[]schema.SessionURL, rawURL, label, cwd string, extraRoots []string, addedAt int64) (schema.SessionURL, error) {
+	canonical, err := canonicalSessionURL(rawURL, cwd, extraRoots...)
 	if err != nil {
 		return schema.SessionURL{}, err
 	}

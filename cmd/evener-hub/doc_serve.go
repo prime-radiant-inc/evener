@@ -330,7 +330,7 @@ func parseDocFormat(w http.ResponseWriter, r *http.Request) (string, bool) {
 //   - download: the whole file, as an attachment, streamed through
 //     http.ServeContent so Range and HEAD work and a large file resumes.
 //
-// Both modes share one guard chain: session/path presence, then cwd
+// Both modes share one guard chain: session/path presence, then served-root
 // containment, so an unknown session or an escaping path is refused identically
 // whatever the format. Containment runs before the format gate for exactly that
 // reason; the gate then runs before the file is opened or hashed.
@@ -342,11 +342,13 @@ func parseDocFormat(w http.ResponseWriter, r *http.Request) (string, bool) {
 // id reads this hub's own filesystem.
 //
 // Security: the only file paths we serve are ones that resolve to a location
-// inside the session's cwd. We clean the request path, reject any residual
-// traversal, and confirm the symlink-resolved absolute path is contained by
-// the symlink-resolved cwd. Anything that escapes the cwd is refused. The
-// read itself opens through an os.Root at the cwd (openDocInRoot), so a
-// symlink swapped in after the check cannot lead it out either.
+// inside the session's served roots (its working directory, its retained
+// artifacts directory, and its named scratch directory). We clean the request
+// path, reject any residual traversal, and confirm the symlink-resolved
+// absolute path is contained by the symlink-resolved accepting root. Anything
+// that escapes every root is refused. The read itself opens through an os.Root
+// at that root (openDocInRoot), so a symlink swapped in after the check cannot
+// lead it out either.
 func (s *WebServer) handleDocFile(w http.ResponseWriter, r *http.Request) {
 	// HEAD is the download representation answering its own metadata; raw keeps
 	// GET, checked once the representation is known.

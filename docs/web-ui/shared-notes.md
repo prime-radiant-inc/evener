@@ -42,6 +42,12 @@ changes, or it is blocked, and brings it up to date before its final report.
 When the session can add links, the agent also adds each GitHub pull request
 it opens, updates, reviews or merges, and other links you should look at,
 to the Overview sidebar's Links tab, each with a short label.
+A link may be an `http(s)` URL or a file inside the session's served roots:
+its working directory, its retained artifacts directory, and its scratch
+directory. The Links tab, `urls_add` rows and transcript prose open those file
+links in the document pane through the hub's document route, because browsers
+refuse top-level navigation from an `http(s)` page to `file://`; a file link
+outside those roots is refused.
 
 Editing your note changes a shared draft for that session. Multiple open panels show the same draft. Leaving the editor schedules a save **10 seconds later**; focusing any editor for the same session cancels that delay. Saving also notifies the agent and may wake an idle agent.
 

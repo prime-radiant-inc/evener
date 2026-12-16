@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -335,6 +337,59 @@ func TestCanonicalSessionURLFileScope(t *testing.T) {
 	}
 	if _, err := canonicalSessionURL("file:///etc/passwd", "/tmp/proj"); err == nil {
 		t.Fatalf("out-of-scope file URL accepted")
+	}
+}
+
+// A live session's URL add accepts file links in the retained artifacts and
+// scratch roots the hub serves beside its working directory, and refuses a
+// symlink that leaves those roots.
+func TestSessionURLAddAcceptsServedRoots(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	outside := t.TempDir()
+	s := newTestNotesSession(t, cwd)
+	s.stateDir = t.TempDir()
+	s.id = "034MXwo6BpPH0QQCgdICSf"
+	artifacts, err := schema.SessionArtifactsDir(s.stateDir, s.id)
+	if err != nil {
+		t.Fatalf("SessionArtifactsDir: %v", err)
+	}
+	scratch := sessionScratchDir(t, s)
+	t.Cleanup(func() {
+		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
+			_ = le.EndSessionScratch()
+		}
+	})
+	artifactPath := filepath.Join(artifacts, "report.md")
+	scratchPath := filepath.Join(scratch, "shot.png")
+	outsidePath := filepath.Join(outside, "secret.md")
+	for _, p := range []string{artifactPath, scratchPath, outsidePath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	escape := filepath.Join(artifacts, "escape.md")
+	if err := os.Symlink(outsidePath, escape); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := func(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
+
+	for _, raw := range []string{fileURL(artifactPath), fileURL(scratchPath)} {
+		entry, err := s.addSessionURL(raw, "")
+		if err != nil {
+			t.Fatalf("add %q: %v", raw, err)
+		}
+		if entry.URL != raw {
+			t.Fatalf("add %q stored %q, want %q", raw, entry.URL, raw)
+		}
+	}
+	for _, raw := range []string{fileURL(outsidePath), fileURL(escape)} {
+		if got, err := s.addSessionURL(raw, ""); err == nil {
+			t.Fatalf("add %q = %q; want refusal", raw, got.URL)
+		}
 	}
 }
 

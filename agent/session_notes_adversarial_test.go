@@ -79,6 +79,99 @@ func TestCanonicalURLEncodedTraversalControls(t *testing.T) {
 	}
 }
 
+// The hub's document routes serve three roots: the session working directory,
+// its retained artifacts directory, and its named scratch directory. A file
+// link inside any of them registers, while a path outside every root — even
+// one reached through .. or a symlink — is refused.
+func TestCanonicalSessionURLServedRoots(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	cwd := filepath.Join(base, "work")
+	artifacts := filepath.Join(base, "artifacts")
+	scratch := filepath.Join(base, "scratch")
+	outside := filepath.Join(base, "outside")
+	for _, dir := range []string{cwd, artifacts, scratch, outside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(cwd, "work.md"),
+		filepath.Join(cwd, "docs", "plan.md"),
+		filepath.Join(artifacts, "report.md"),
+		filepath.Join(scratch, "shot.png"),
+		filepath.Join(outside, "secret.md"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, link := range []string{
+		filepath.Join(cwd, "escape.md"),
+		filepath.Join(artifacts, "escape.md"),
+		filepath.Join(scratch, "escape.md"),
+	} {
+		if err := os.Symlink(filepath.Join(outside, "secret.md"), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insideArtifactsLink := filepath.Join(artifacts, "latest.md")
+	if err := os.Symlink(filepath.Join(artifacts, "report.md"), insideArtifactsLink); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := func(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
+
+	accepted := []struct {
+		name, input, want string
+	}{
+		{"cwd file URL", fileURL(filepath.Join(cwd, "work.md")), fileURL(filepath.Join(cwd, "work.md"))},
+		{"cwd bare path", "docs/plan.md", fileURL(filepath.Join(cwd, "docs", "plan.md"))},
+		{"artifacts file URL", fileURL(filepath.Join(artifacts, "report.md")), fileURL(filepath.Join(artifacts, "report.md"))},
+		{"artifacts absolute bare path", filepath.Join(artifacts, "report.md"), fileURL(filepath.Join(artifacts, "report.md"))},
+		{"scratch file URL", fileURL(filepath.Join(scratch, "shot.png")), fileURL(filepath.Join(scratch, "shot.png"))},
+		{"symlink staying inside artifacts", fileURL(insideArtifactsLink), fileURL(insideArtifactsLink)},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := canonicalSessionURL(tc.input, cwd, artifacts, scratch)
+			if err != nil {
+				t.Fatalf("canonicalSessionURL(%q) = %q, %v; want success", tc.input, got, err)
+			}
+			if got != tc.want {
+				t.Fatalf("canonicalSessionURL(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+
+	refused := []struct {
+		name, input string
+	}{
+		{"outside every root", fileURL(filepath.Join(outside, "secret.md"))},
+		{"sibling path sharing an artifacts prefix", fileURL(filepath.Join(base, "artifacts-evil", "report.md"))},
+		{"dotdot from cwd", fileURL(cwd) + "/../outside/secret.md"},
+		{"dotdot from artifacts", fileURL(artifacts) + "/../outside/secret.md"},
+		{"encoded dotdot from artifacts", fileURL(artifacts) + "/%2e%2e/outside/secret.md"},
+		{"dotdot from scratch", fileURL(scratch) + "/../outside/secret.md"},
+		{"symlink escape from cwd", fileURL(filepath.Join(cwd, "escape.md"))},
+		{"symlink escape from artifacts", fileURL(filepath.Join(artifacts, "escape.md"))},
+		{"symlink escape from scratch", fileURL(filepath.Join(scratch, "escape.md"))},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := canonicalSessionURL(tc.input, cwd, artifacts, scratch)
+			if err == nil || !strings.Contains(err.Error(), "outside the session scope") {
+				t.Fatalf("canonicalSessionURL(%q) = %q, %v; want an out-of-scope refusal", tc.input, got, err)
+			}
+		})
+	}
+	if got, err := canonicalSessionURL("docs/plan.md", "", artifacts, scratch); err == nil {
+		t.Fatalf("relative path without cwd = %q; want refusal", got)
+	}
+}
+
 // notesRenameFailureFS fails only the mutation's metadata rename. All reads,
 // temp writes, the concurrent autosave rename, and reload use the real disk.
 // before, when set, runs ahead of every rename decision: the save holds no
