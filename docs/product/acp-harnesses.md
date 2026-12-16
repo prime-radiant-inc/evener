@@ -239,7 +239,9 @@ budget. A worker restart keeps a resumable child re-enterable: the resumed owner
 reaps the child's recorded vendor process group before reopening its archive,
 and a follow-up re-establishes the vendor session only when the child advertised
 resume. A child with a durable deletion tombstone stays deleted: reconciliation
-ends any vendor group it still claims and recreates no archive or metadata. A
+ends any vendor group it still claims and recreates no archive or metadata.
+Reopening a root or child archive whose tombstone remains refuses with the
+deletion marker before creating a session directory. A
 child a crash left inside a run settles as failed/unavailable instead, and
 closes when its harness cannot resume.
 
@@ -281,3 +283,5 @@ The detached owner can keep running while a hub reconnects. You can read a saved
 Resuming leaves a parked message unsent. Once the owner can accept a new turn, choose **Retry** on that message in the web workspace (including iPhone), or **Send now** in the retained native client. You can also leave the message parked and compose a new one.
 
 If the owner process is gone, only an advertised, successful stable ACP `session/resume` can restore the vendor session. History records what Evener observed; it cannot reconstruct the vendor's model context. When a resume cannot restore, the conversation shows the harness's own explanation in the composer's place and stays read-only; nothing in that thread can reach the failed generation. On an opted-in root, saved notes, links and tasks stay visible, and a human can still edit the notes or remove a saved link. If a send reached disk but delivery or its outcome is uncertain, Evener never replays it automatically. Evener ends the harness's process group when it learns the owner died without teardown, so a crashed worker does not leave harness processes running in the workspace. Read the thread, inspect any workspace side effects, and start a distinct thread when the old session cannot resume.
+
+Evener's rename and fork actions refuse a saved ACP thread so its history stays read-only. If its owner journal is missing or unreadable, the refusal says the history is read-only because of that journal and carries the journal diagnostic for the operator; the saved history remains readable, and starting a new thread is the recovery when the owner cannot restore the session.

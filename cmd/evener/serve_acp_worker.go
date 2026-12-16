@@ -360,6 +360,17 @@ func (w *acpWorker) close() {
 	w.wg.Wait()
 }
 
+// closeAndReleaseStore drains the worker and releases the store's session
+// ownership before shutdown releases the listener dial lock, so a replacement
+// launched as the lock clears can mint the session livelock.
+func (w *acpWorker) closeAndReleaseStore() error {
+	w.close()
+	if w.store == nil {
+		return nil
+	}
+	return w.store.Close()
+}
+
 // drainDelegates closes every resident delegated child before the worker
 // returns. A requested shutdown also durably closes each child, so a later
 // worker finds nothing to resume; the driver can confirm an exit the

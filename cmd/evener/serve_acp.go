@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpprofile"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/reviewmcp"
 	"primeradiant.com/evener/server"
 )
@@ -350,6 +351,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if err != nil {
 		return err
 	}
+	listenerLifetime, err := daemonprocess.PrepareListenerLifetime(stateDir, id)
+	if err != nil {
+		return fmt.Errorf("prepare listener lifetime: %w", err)
+	}
 	mcpToolsEnabled := surfaceEver
 	mcpDelegationEnabled := delegationEver
 	if !mcpToolsEnabled && !mcpDelegationEnabled && resume != "" && profileID != "pi" {
@@ -577,7 +582,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if child != nil {
 		w.observeExit(child)
 	}
-	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, w.close)
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
 
 // validateLaunchConfigRoot refuses a relative EVENER_LAUNCH_CONFIG_ROOT before

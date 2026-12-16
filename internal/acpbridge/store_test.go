@@ -547,3 +547,28 @@ func TestOpenNamesSessionWhoseLivelockIsHeld(t *testing.T) {
 		t.Fatalf("refusal hides the underlying lock contention: %v", err)
 	}
 }
+
+func TestOpenRefusesTombstonedSessionWithoutCreatingArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	id := "tombstoned-thread"
+	if err := os.MkdirAll(schema.SessionsDir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.TombstoneSessionMeta(dir, id); err != nil {
+		t.Fatalf("tombstone session: %v", err)
+	}
+	if _, err := Open(dir, id, "pi", "/work"); !errors.Is(err, schema.ErrSessionDeleted) {
+		t.Fatalf("Open of tombstoned session = %v, want ErrSessionDeleted", err)
+	}
+	sessionDir, err := schema.SessionDir(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sessionDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Open recreated tombstoned session dir: %v", err)
+	}
+	// The refused Open must not leave the session's ownership lock held.
+	if _, err := Open(dir, id, "pi", "/work"); !errors.Is(err, schema.ErrSessionDeleted) {
+		t.Fatalf("second Open of tombstoned session = %v, want ErrSessionDeleted", err)
+	}
+}

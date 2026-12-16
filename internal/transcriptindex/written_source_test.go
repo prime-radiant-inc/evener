@@ -318,6 +318,46 @@ func TestOldWriteSummaryTargetOutlineIsNeverServed(t *testing.T) {
 	}
 }
 
+func TestV22ProjectionSidecarRebuildsSkillOutlineTarget(t *testing.T) {
+	args := `{"skill_name":"test-skill","doc":"checks.md","intent":"` + strings.Repeat("i", 2200) + `"}`
+	fx := fixture{
+		name:   "v22-skill-target",
+		header: transcript.Header{SessionID: "v22-skill-target", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"},
+		lines: []fixtureLine{
+			entryLine(opens("turn_s", schema.TurnSpanExecution, user("activate skill"))),
+			entryLine(inTurn("turn_s", assistant(callRaw("skill_1", "use_skill", args)))),
+			entryLine(inTurn("turn_s", results(result("skill_1", "use_skill", "ok")))),
+		},
+	}
+	path := writeFixture(t, fx)
+	dir := t.TempDir()
+	x := openIndex(t, path, dir)
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v22:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	reopened := openIndex(t, path, dir)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the v22 sidecar rebuilt, not served", reopened.rebuilds)
+	}
+	window, err := reopened.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item appwire.ThreadItem
+	for _, candidate := range window.Candidates {
+		if candidate.Item.CallID == "skill_1" {
+			item = candidate.Item
+			break
+		}
+	}
+	if item.OutlineMeta == nil || item.OutlineMeta.SummaryTarget != "test-skill" || item.OutlineMeta.SummaryDetail != "checks.md" {
+		t.Fatalf("rebuilt skill outline = %+v, want test-skill/checks.md", item.OutlineMeta)
+	}
+}
+
 func assertWatchDeliveryWarning(t *testing.T, label string, meta *appwire.ThreadItemOutlineMeta) {
 	t.Helper()
 	if meta == nil || len(meta.NotificationHeaders) != 1 {

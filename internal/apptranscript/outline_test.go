@@ -352,6 +352,46 @@ func TestStripToOutlineCommandArgumentsAndOutput(t *testing.T) {
 	}
 }
 
+func TestStripToOutlineShortSkillAndMemoryTargets(t *testing.T) {
+	request := func(fields map[string]any) string {
+		fields["intent"] = strings.Repeat("i", 2200)
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	for _, tc := range []struct {
+		name       string
+		tool       string
+		args       string
+		wantTarget string
+		wantDetail string
+	}{
+		{"read file control", "read_file", request(map[string]any{"file_path": "note.md"}), "note.md", ""},
+		{"skill activation", "use_skill", request(map[string]any{"skill_name": "test-skill", "doc": "checks.md"}), "test-skill", "checks.md"},
+		{"memory read", "memory_read", request(map[string]any{"scope": "project", "file_path": "note.md"}), "project/note.md", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := StripToOutline(appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      tc.tool,
+				ArgumentsJSON: tc.args,
+				Status:        appwire.TurnStatusCompleted,
+			})
+			if !got.BodyOmitted || got.ArgumentsJSON != "" {
+				t.Fatalf("outline stripped=%t args=%d, want body omitted and arguments cleared", got.BodyOmitted, len(got.ArgumentsJSON))
+			}
+			if got.OutlineMeta == nil {
+				t.Fatal("OutlineMeta = nil")
+			}
+			if got.OutlineMeta.SummaryTarget != tc.wantTarget || got.OutlineMeta.SummaryDetail != tc.wantDetail {
+				t.Fatalf("outline target/detail = %q/%q, want %q/%q", got.OutlineMeta.SummaryTarget, got.OutlineMeta.SummaryDetail, tc.wantTarget, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestStripToOutlineAskUserKeepsLargerArguments(t *testing.T) {
 	questions := make([]map[string]any, 0, 2)
 	questions = append(questions,

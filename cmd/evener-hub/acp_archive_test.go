@@ -164,42 +164,81 @@ func setSavedACPLaunchLayers(t *testing.T, cfg *hubcore.WebConfig, cwd string, h
 }
 
 func TestSavedACPHistoryIsReadOnly(t *testing.T) {
-	cfg, id, cwd := savedACPThread(t)
-	setSavedACPLaunchLayers(t, &cfg, cwd, launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{})
-	ref := localAppRef(id)
-	hub := newHubRPCTestServer(t, cfg)
-	defer hub.Close()
-	client := dialHubRPCInitialized(t, hub)
-	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
-	if err != nil {
-		t.Fatal(err)
+	for _, journal := range []string{"intact", "missing", "damaged"} {
+		t.Run(journal, func(t *testing.T) {
+			cfg, id, cwd := savedACPThread(t)
+			setSavedACPLaunchLayers(t, &cfg, cwd, launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{})
+			if journal == "missing" {
+				if err := os.Remove(acpMarkerPath(t, cfg, id)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if journal == "damaged" {
+				if err := os.WriteFile(acpMarkerPath(t, cfg, id), []byte("{"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref := localAppRef(id)
+			hub := newHubRPCTestServer(t, cfg)
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Data) != 1 || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
+				t.Fatalf("history turns=%+v list=%+v", read.Thread.Turns, list.Data)
+			}
+			// The turns read is served from the hub's own saved index, so it carries
+			// WindowRead like any paged saved history; the list row is built without it.
+			for _, check := range []struct {
+				row    string
+				thread appwire.Thread
+				want   appwire.ThreadCapabilities
+			}{
+				{"read", read.Thread, appwire.ThreadCapabilities{PageBefore: true, WindowRead: true}},
+				{"list", list.Data[0], appwire.ThreadCapabilities{PageBefore: true}},
+			} {
+				if check.thread.Evener.Harness != "fixture" || check.thread.Evener.Profile != "" || check.thread.Evener.Capabilities != check.want || !check.thread.Evener.ResumeRequired || check.thread.Evener.ResumeOnlyFoldable {
+					t.Errorf("saved %s owner=%+v", check.row, check.thread.Evener)
+				}
+			}
+			renameErr := client.ThreadNameSet(t.Context(), appwire.ThreadNameSetParams{Ref: ref, Name: "rewrite"})
+			requireArchiveRefusal(t, "rename", renameErr, journal == "intact")
+			forkErr := client.Request(t.Context(), appwire.MethodThreadFork, appwire.ThreadForkParams{Ref: ref, Aside: true}, &appwire.ThreadForkResponse{})
+			requireArchiveRefusal(t, "fork", forkErr, journal == "intact")
+		})
 	}
-	list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
-	if err != nil {
-		t.Fatal(err)
+}
+
+func requireArchiveRefusal(t *testing.T, operation string, err error, intact bool) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("archive %s succeeded", operation)
 	}
-	if len(list.Data) != 1 || len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 || read.Thread.Turns[0].Items[0].Text != "one observation" {
-		t.Fatalf("history turns=%+v list=%+v", read.Thread.Turns, list.Data)
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		t.Fatalf("archive %s error = %T (%v), want a typed WireError", operation, err, err)
 	}
-	// The turns read is served from the hub's own saved index, so it carries
-	// WindowRead like any paged saved history; the list row is built without it.
-	for _, check := range []struct {
-		row    string
-		thread appwire.Thread
-		want   appwire.ThreadCapabilities
-	}{
-		{"read", read.Thread, appwire.ThreadCapabilities{PageBefore: true, WindowRead: true}},
-		{"list", list.Data[0], appwire.ThreadCapabilities{PageBefore: true}},
-	} {
-		if check.thread.Evener.Harness != "fixture" || check.thread.Evener.Profile != "" || check.thread.Evener.Capabilities != check.want || !check.thread.Evener.ResumeRequired || check.thread.Evener.ResumeOnlyFoldable {
-			t.Errorf("saved %s owner=%+v", check.row, check.thread.Evener)
+	if wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("archive %s code = %d (%v), want CodeUnavailable", operation, wire.Code, err)
+	}
+	data, ok := appwire.DecodedErrorData(wire.Data)
+	if !ok || data.EvenerErrorInfo != appwire.ErrorActionUnavailable {
+		t.Fatalf("archive %s data = %#v, want action unavailable", operation, wire.Data)
+	}
+	if intact {
+		if data.Cause != "" {
+			t.Fatalf("intact archive %s cause = %q, want empty", operation, data.Cause)
 		}
+		return
 	}
-	if err := client.ThreadNameSet(t.Context(), appwire.ThreadNameSetParams{Ref: ref, Name: "rewrite"}); err == nil {
-		t.Error("archive renamed")
-	}
-	if err := client.Request(t.Context(), appwire.MethodThreadFork, appwire.ThreadForkParams{Ref: ref, Aside: true}, &appwire.ThreadForkResponse{}); err == nil {
-		t.Error("archive forked into native session")
+	if data.Cause == "" || data.Cause == wire.Message {
+		t.Fatalf("damaged archive %s carries no separate diagnostic: message=%q cause=%q", operation, wire.Message, data.Cause)
 	}
 }
 

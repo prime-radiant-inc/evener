@@ -858,6 +858,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
 		return err
 	}
+	listenerLifetime, err := daemonprocess.PrepareListenerLifetime(sd, sess.ID())
+	if err != nil {
+		sess.Close()
+		listener.Close() //nolint:errcheck // returning the preparation failure; the close error is not actionable
+		return fmt.Errorf("prepare listener lifetime: %w", err)
+	}
 	srv := deps.newServer(server.ServerConfig{
 		AppReplaySize: *appReplaySize,
 		HubToken:      hubToken,
@@ -1088,7 +1094,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
 	var retirementLoopDone chan struct{}
-	drain := func() {
+	drain := func() error {
 		<-inputLoopDone
 		// The idle-retirement loop is not part of the HTTP server or the input
 		// loop, so nothing above waits for it. Join it here: a serve that
@@ -1098,14 +1104,15 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			<-retirementLoopDone
 		}
 		live.closeForShutdown()
+		return nil
 	}
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)
 		if strings.TrimSpace(configuredHubToken) == "" {
 			cancel()
-			drain()
+			drainErr := drain()
 			listener.Close() //nolint:errcheck // returning the publication failure; the close error is not actionable
-			return fmt.Errorf("publish rendezvous entry: %w", err)
+			return errors.Join(fmt.Errorf("publish rendezvous entry: %w", err), drainErr)
 		}
 	} else {
 		reclaimStaleSessionEntries(runDir, rvEntry, diagOut)
@@ -1136,7 +1143,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}()
 	}
 
-	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, drain)
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, drain)
 }
 
 // removeRendezvousAtShutdown spends rendezvousRemovalAttempts on remove,
