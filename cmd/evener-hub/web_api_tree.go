@@ -591,11 +591,30 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		}
 	}
 	projects, projectIdentities, projectConflicts := selectNavigationProjects(projectCandidates)
+	// Stamp each live entry with the project identity its session groups
+	// under: local sessions use their indexed home, remote rows keep their
+	// owning hub's advertised identity, and WorkingDir is the fallback.
+	localHomes := make(map[string]string, len(pastEntries))
+	for _, entry := range pastEntries {
+		row := entry.Row()
+		if home := hubcore.EffectiveWorkingDir(row.Meta()); home != "" {
+			localHomes[row.ID] = home
+		}
+	}
 	resolvedLive := live
 	live = slices.Clone(live)
 	for i := range live {
-		if project, ok := projects[live[i].WorkingDir]; ok {
-			live[i].Project = project
+		entry := &live[i]
+		if hubcore.NormalizeDecisionSource(entry.SourceID) != "" {
+			if entry.Project.ID != "" {
+				continue
+			}
+		} else if home, ok := indexedLocalHome(*entry, localHomes); ok {
+			entry.Project = projects[home]
+			continue
+		}
+		if project, ok := projects[entry.WorkingDir]; ok {
+			entry.Project = project
 		}
 	}
 	incompleteIDs := make(map[string]struct{})
@@ -624,6 +643,21 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		remoteGeneration:    fetch.generation,
 		resolveDuration:     resolveDuration,
 	}
+}
+
+// indexedLocalHome finds the recorded home directory for a local live entry,
+// including a clear replacement whose workspace ref still names the indexed
+// thread instance.
+func indexedLocalHome(entry hubcore.LiveEntry, homes map[string]string) (string, bool) {
+	if home, ok := homes[entry.SessionID]; ok {
+		return home, true
+	}
+	ref, err := appwire.ParseRef(strings.TrimSpace(entry.WorkspaceRef))
+	if err != nil || ref.SourceID != appwire.LocalSourceID {
+		return "", false
+	}
+	home, ok := homes[ref.ThreadID]
+	return home, ok
 }
 
 // verifiedLocalNavigationMetas clears a local row's runtime Git origin for

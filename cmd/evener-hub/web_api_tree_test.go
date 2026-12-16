@@ -383,6 +383,14 @@ func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectPath(t *testing.T) {
 			if !foundMeta {
 				t.Fatal("remote row missing from navigation metas")
 			}
+			if tc.wantLive == 1 {
+				if got := snapshot.live[0].Project; got != homeProject {
+					t.Errorf("remote live project = %+v, want advertised %+v", got, homeProject)
+				}
+				if got := snapshot.live[0].WorkingDir; got != runtimeDir {
+					t.Errorf("remote live WorkingDir = %q, want runtime CWD %q", got, runtimeDir)
+				}
+			}
 			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
 			if len(tree.Projects) != 1 {
 				t.Fatalf("tree projects = %d, want only the advertised project", len(tree.Projects))
@@ -433,6 +441,18 @@ func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
 
 	snapshot := web.navigationSnapshot(t.Context())
+	remoteLive := slices.IndexFunc(snapshot.live, func(entry hubcore.LiveEntry) bool {
+		return entry.SessionID == "remote:remote-alpha"
+	})
+	if remoteLive < 0 {
+		t.Fatalf("remote live entries = %+v, want remote:remote-alpha", snapshot.live)
+	}
+	if got := snapshot.live[remoteLive].Project; got != alphaProject {
+		t.Errorf("remote live project = %+v, want advertised %+v", got, alphaProject)
+	}
+	if got := snapshot.live[remoteLive].WorkingDir; got != betaDir {
+		t.Errorf("remote live WorkingDir = %q, want runtime CWD %q", got, betaDir)
+	}
 	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
 	byKey := map[string]hubcore.TreeProject{}
 	for _, project := range tree.Projects {
@@ -448,6 +468,86 @@ func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
 	}
 	if len(beta.Current) != 1 || beta.Current[0].ID != localBetaSession {
 		t.Fatalf("beta sessions = %+v, want only the ordinary beta session %q", beta.Current, localBetaSession)
+	}
+}
+
+// TestNavigationLiveEntryStampsIndexedHomeProject pins that a local session
+// resumed from project A with --dir B keeps its live entry stamped with A's
+// project identity, so archiving A removes it from Live and Needs you while
+// WorkingDir remains B for runtime display.
+func TestNavigationLiveEntryStampsIndexedHomeProject(t *testing.T) {
+	now := time.Now().UTC()
+	root := t.TempDir()
+	projectADir := filepath.Join(root, "project-a")
+	projectBDir := filepath.Join(root, "project-b")
+	for _, dir := range []string{projectADir, projectBDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectA, err := identifier.ResolveProject(projectADir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectB, err := identifier.ResolveProject(projectBDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projectA.ID == projectB.ID {
+		t.Fatalf("fixture projects share ID %q", projectA.ID)
+	}
+	sessionID := identifier.MustNewSessionID()
+	past, _, stateDir := seedPastProjectState(t, "resumed", sessionID, schema.SessionMeta{
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		OriginalPrompt: "resumed session",
+		ProjectDir:     projectA.CanonicalPath,
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: projectB.CanonicalPath},
+	}, func(string, string) {})
+	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		Entry: rendezvous.Entry{
+			PID:          42,
+			SourceID:     appwire.LocalSourceID,
+			ThreadID:     sessionID,
+			SessionID:    sessionID,
+			WorkspaceRef: appwire.LocalRef(sessionID).String(),
+			WorkingDir:   projectB.CanonicalPath,
+			StateDir:     stateDir,
+		},
+		SessionID:  sessionID,
+		Status:     appwire.ThreadStatusAwaiting,
+		PendingAsk: true,
+	})
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, Roster: roster})
+
+	snapshot := web.navigationSnapshot(t.Context())
+	if len(snapshot.live) != 1 {
+		t.Fatalf("live entries = %d, want 1", len(snapshot.live))
+	}
+	if got := snapshot.live[0].Project; got != projectA {
+		t.Errorf("live project = %+v, want indexed home %+v", got, projectA)
+	}
+	if got := snapshot.live[0].WorkingDir; got != projectB.CanonicalPath {
+		t.Errorf("live WorkingDir = %q, want runtime dir %q", got, projectB.CanonicalPath)
+	}
+
+	activeTree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
+	if len(activeTree.Live) != 1 || len(activeTree.NeedsYou) != 1 {
+		t.Fatalf("active tree = live %d needs-you %d, want 1 and 1 before archiving A", len(activeTree.Live), len(activeTree.NeedsYou))
+	}
+	decisions := map[hubcore.ArchiveKey]bool{{Kind: "project", ID: projectA.ID}: true}
+	archivedTree := hubBuildNavigationTree(snapshot.metas, snapshot.live, decisions, snapshot.projects)
+	if len(archivedTree.Live) != 0 {
+		t.Fatalf("archived tree Live = %+v, want none for archived project A", archivedTree.Live)
+	}
+	if len(archivedTree.NeedsYou) != 0 {
+		t.Fatalf("archived tree NeedsYou = %+v, want none for archived project A", archivedTree.NeedsYou)
+	}
+	foundArchived := slices.ContainsFunc(archivedTree.ArchivedProjects, func(p hubcore.TreeProject) bool {
+		return p.Key == projectA.ID
+	})
+	if !foundArchived {
+		t.Fatalf("ArchivedProjects = %+v, want project A %q", archivedTree.ArchivedProjects, projectA.ID)
 	}
 }
 
