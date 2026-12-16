@@ -174,6 +174,65 @@ func TestModelSwitchVertexUnsupportedModelCarriesTypedRefusal(t *testing.T) {
 	}
 }
 
+// TestGoogleMigrationTargetErrorCarriesTypedRefusal pins that retired or
+// unsupported migration targets use the typed model refusal, preserving the
+// migration cause.
+func TestGoogleMigrationTargetErrorCarriesTypedRefusal(t *testing.T) {
+	t.Parallel()
+	r, err := registry.Load(
+		registry.WithOffline(true), registry.WithoutCache(), registry.WithNoUserLayer(),
+		registry.WithStateRoot(t.TempDir()),
+		registry.WithEnv(func(k string) (string, bool) {
+			switch k {
+			case "GOOGLE_VERTEX_PROJECT":
+				return "p", true
+			case "GOOGLE_VERTEX_LOCATION":
+				return "global", true
+			}
+			return "", false
+		}),
+	)
+	if err != nil {
+		t.Fatalf("registry.Load: %v", err)
+	}
+	client := llm.NewClient(llm.WithRegistry(r))
+
+	for _, tc := range []struct {
+		name     string
+		provider string
+		model    string
+		wantErr  bool
+	}{
+		{name: "retired google-vertex-express", provider: "google-vertex-express", model: "gemini-2.5-flash", wantErr: true},
+		{name: "unsupported Vertex Gemini", provider: "google-vertex", model: "gemini-2.5-flash", wantErr: true},
+		{name: "served Vertex Gemini", provider: "google-vertex", model: "gemini-3.8-flash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := googleMigrationTargetError(client, r, tc.provider, tc.model)
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("googleMigrationTargetError = %v, want nil", err)
+				}
+				return
+			}
+			var notAvailable *llm.ModelNotAvailableError
+			if !errors.As(err, &notAvailable) {
+				t.Fatalf("error = %T, want the typed model refusal", err)
+			}
+			if notAvailable.Instance != tc.provider || notAvailable.Model != tc.model {
+				t.Fatalf("refusal = %s/%s, want %s/%s", notAvailable.Instance, notAvailable.Model, tc.provider, tc.model)
+			}
+			if notAvailable.Cause == nil {
+				t.Fatal("refusal has no cause, want the migration explanation preserved")
+			}
+			if want := notAvailable.Cause.Error(); !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want the cause %q kept in the message", err.Error(), want)
+			}
+		})
+	}
+}
+
 // TestModelSwitchCodexRosterMissNamesAlternatives pins the other refusal shape:
 // an id off the Codex allowlist keeps the registry's sentinel and names the
 // other configured, credentialed instance that serves it, without an HTTP

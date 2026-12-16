@@ -218,15 +218,23 @@ func googleMigrationTargetError(client *llm.Client, reg *registry.Registry, targ
 	if client.ServesOverride(targetProvider) {
 		return nil
 	}
+	var cause error
 	if strings.EqualFold(targetProvider, "google-vertex-express") && (reg == nil || !reg.HasInstance("google-vertex-express")) {
-		return fmt.Errorf("provider %q is retired", targetProvider)
-	}
-	if reg != nil {
+		cause = fmt.Errorf("provider %q is retired", targetProvider)
+	} else if reg != nil {
 		if res, err := reg.ResolveInstanceModelFacts(targetProvider, targetModel); err == nil {
-			return validateVertexInteractionsResolved(res, targetModel, targetProvider)
+			cause = validateVertexInteractionsResolved(res, targetModel, targetProvider)
 		}
 	}
-	return nil
+	if cause == nil {
+		return nil
+	}
+	return &llm.ModelNotAvailableError{
+		Instance:     targetProvider,
+		Model:        targetModel,
+		Alternatives: client.AlternativeInstancesForModel(targetModel, targetProvider),
+		Cause:        cause,
+	}
 }
 
 // googleMigrationCheapModelError checks a persisted SessionMeta.CheapModel

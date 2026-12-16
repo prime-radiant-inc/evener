@@ -84,3 +84,42 @@ func TestPrepareLocalSpawnRefusesAmbientHubOffDefault(t *testing.T) {
 		t.Fatalf("explicit draft opt-in must remain launchable: %v", err)
 	}
 }
+
+func TestPrepareLocalSpawnKeepsFullIDFallbackServedByPrimary(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "providers.toml")
+	config := "[providers.openrouter]\nbase = \"openai\"\napi_key = \"sk\"\n" +
+		"[providers.openrouter.models.\"anthropic/claude-opus-5\"]\ncontext_window = 200000\n" +
+		"[providers.anthropic]\nbase = \"anthropic\"\napi_key = \"sk\"\ndisabled = true\n"
+	if err := os.WriteFile(tomlPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launchRoot := filepath.Join(dir, "launch")
+	if err := os.MkdirAll(launchRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launch := "model = \"openrouter/anthropic/claude-opus-5\"\n" +
+		"model_fallbacks = [\"anthropic/claude-opus-5\", \"anthropic/claude-sonnet-4-5\"]\n"
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{
+		Registry: newTestRegistry(t, t.TempDir(), tomlPath, nil, nil),
+		Spawner: &fakeRPCSpawner{launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
+			return []appwire.ModelDescriptor{
+				{Provider: "openrouter", Model: "anthropic/claude-opus-5"},
+				{Provider: "anthropic", Model: "claude-opus-5", InstanceDisabled: true},
+			}, nil
+		}},
+		LaunchConfigRoot: launchRoot,
+	}
+	params := appwire.ThreadStartParams{CWD: dir}
+	plan, err := prepareLocalSpawn(t.Context(), cfg, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallbacks := plan.resolved.Effective.ModelFallbacks
+	if fallbacks == nil || len(*fallbacks) != 1 || (*fallbacks)[0] != "anthropic/claude-opus-5" {
+		t.Fatalf("ModelFallbacks = %v, want only the full ID served by the primary instance", fallbacks)
+	}
+}

@@ -54,3 +54,57 @@ func TestModelIDs_EmptyLiveListingFallsBackToBaseCatalog(t *testing.T) {
 		}
 	}
 }
+
+func TestModelIDs_AppliesListingVisibility(t *testing.T) {
+	t.Parallel()
+	noTools := false
+	r := cutoverRegistry(t, nil, map[string]Provider{
+		"work": {
+			Base: "openai", APIKey: "k", InheritModels: new(false),
+			Models: map[string]Model{
+				"visible":  {},
+				"hidden":   {Hidden: true},
+				"disabled": {Disabled: new(true)},
+			},
+		},
+		"tools": {
+			Base: "openai", APIKey: "k", InheritModels: new(false),
+			Models: map[string]Model{"no-tools": {}},
+		},
+	})
+	r.ApplyLive("tools", []Model{{ID: "no-tools", Caps: Caps{Tools: &noTools}}})
+
+	work, err := r.ModelIDs("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"visible"}; !slices.Equal(work, want) {
+		t.Fatalf("ModelIDs(work) = %v, want %v", work, want)
+	}
+	tools, err := r.ModelIDs("tools")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 0 {
+		t.Fatalf("ModelIDs(tools) = %v, want no-tools hidden by the live listing", tools)
+	}
+}
+
+func TestModelIDs_AuthoritativeRosterHidesUnlistedRows(t *testing.T) {
+	t.Parallel()
+	r := cutoverRegistry(t, nil, map[string]Provider{
+		"work": {Base: "github-copilot", Models: map[string]Model{"unlisted": {}}},
+	})
+	if !r.LiveListingAuthoritative("work") {
+		t.Fatal("fixture precondition: the Copilot account owns its roster")
+	}
+	r.ApplyLive("work", []Model{{ID: "listed"}})
+
+	got, err := r.ModelIDs("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"listed"}; !slices.Equal(got, want) {
+		t.Fatalf("ModelIDs(work) = %v, want only the authoritative roster id %v", got, want)
+	}
+}

@@ -121,8 +121,10 @@ import {
 import {
   filterSessionModels,
   resolveSessionLaunchModel,
+  sessionCatalogServesRef,
   sessionDefaultOptedIn,
   sessionHasDraftExclusions,
+  sessionPrimaryInstance,
   sessionProviderEnabled,
   updateSessionInstance,
 } from "./instanceAvailability";
@@ -2678,14 +2680,6 @@ function SpawnForm({
       ? resolvedOverride.effective?.modelFallbacks
       : latestLaunch.modelFallbacks;
     const latestCatalog = latestLaunch.scopeMismatch ? null : latestLaunch.catalog;
-    const providerAllowed = (ref: string) =>
-      sessionProviderEnabled(
-        ref,
-        latestLaunch.instances,
-        latestSessionInstances,
-        submittedSource,
-        latestLaunch.settled,
-      );
     const latestDecisionInput = {
       slashModel: null,
       overrides: latestAdvancedOverrides,
@@ -2734,6 +2728,17 @@ function SpawnForm({
       ...latestDecisionInput,
       slashModel: slashLaunchModel,
     });
+    const primaryInstance = sessionPrimaryInstance(submittedDecision.primary);
+    const providerAllowed = (ref: string) =>
+      sessionProviderEnabled(
+        ref,
+        latestLaunch.instances,
+        latestSessionInstances,
+        submittedSource,
+        latestLaunch.settled,
+        primaryInstance,
+        latestCatalog,
+      );
     let overrides = pluginSelectionSupported
       ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
       : withPluginSelection(latestAdvancedOverrides, { mode: "default" });
@@ -2781,7 +2786,8 @@ function SpawnForm({
       if (!instance) return true;
       const override =
         latestSessionInstances?.source === submittedSource ? latestSessionInstances.enabled[instance.name] : undefined;
-      return !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
+      const configured = !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
+      return configured || sessionCatalogServesRef(latestCatalog, primaryInstance, ref);
     };
     const draftExclusions = sessionHasDraftExclusions(latestLaunch.instances, latestSessionInstances, submittedSource);
     const unresolvedExclusions = effectiveDefaultStatus !== "ready" && draftExclusions;

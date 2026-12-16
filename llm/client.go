@@ -217,7 +217,7 @@ func (c *Client) AlternativeInstancesForModel(model, excludeInstance string) []s
 		// The candidate's own row decides whether the instance offers it: a
 		// catalog row the provider hides, or one the live layer says has no
 		// tools, is not a route the caller could launch.
-		if err != nil || row.Model.Hidden || LiveSaysNoTools(row) {
+		if err != nil || !registry.ModelVisible(row) {
 			continue
 		}
 		if reg.LiveListingAuthoritative(ref.Instance) && !c.liveRosterLists(ref.Instance, model) {
@@ -877,8 +877,11 @@ func (c *Client) listLive(ctx context.Context, instance string) ([]registry.Mode
 // under a mismatched key. Rows resolve at facts depth, so displaying the roster
 // runs no credential command (spec §10.1).
 func (c *Client) resolveListing(instance string) (ModelListing, error) {
-	ids, err := c.Registry().ModelIDs(instance)
-	return c.resolveListingIDs(instance, true, true, ids, err, c.Registry().ResolveListing)
+	models, err := c.Registry().ListedModels(instance)
+	if err != nil {
+		return ModelListing{}, &ConfigurationError{Message: err.Error()}
+	}
+	return ModelListing{Live: true, Usable: true, Models: models}, nil
 }
 
 func (c *Client) resolveFallbackListing(instance string, live bool) (ModelListing, error) {
@@ -893,7 +896,7 @@ func (c *Client) resolveListingIDs(instance string, live, usable bool, ids []str
 	out := make([]registry.Resolved, 0, len(ids))
 	for _, id := range ids {
 		row, err := resolveModel(instance + "/" + id)
-		if err != nil || row.Model.Hidden || LiveSaysNoTools(row) {
+		if err != nil || !registry.ModelVisible(row) {
 			continue
 		}
 		out = append(out, row)
@@ -908,7 +911,7 @@ func (c *Client) resolveListingIDs(instance string, live, usable bool, ids []str
 // command-credentialed fallback resolves registry rows through the same
 // filter the child's own listing applies.
 func LiveSaysNoTools(row registry.Resolved) bool {
-	return row.Caps.Tools != nil && !*row.Caps.Tools && row.Provenance["Tools"] == registry.LayerLive
+	return registry.LiveSaysNoTools(row)
 }
 
 // standaloneRows turns a listing that has no registry record behind it into

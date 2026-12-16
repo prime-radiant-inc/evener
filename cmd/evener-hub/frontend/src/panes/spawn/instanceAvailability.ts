@@ -81,12 +81,34 @@ export function sessionProviderEnabled(
   selection: SessionInstanceSelection | null,
   source: string,
   settled: boolean,
+  primaryInstance?: string,
+  catalog?: ModelCatalog | null,
 ): boolean {
-  const slash = ref.indexOf("/");
+  const trimmed = ref.trim();
+  const slash = trimmed.indexOf("/");
   if (slash <= 0 || !settled) return true;
-  const provider = ref.slice(0, slash).trim().toLowerCase();
+  const provider = trimmed.slice(0, slash).trim().toLowerCase();
   const instance = instances.find((candidate) => candidate.name.trim().toLowerCase() === provider);
-  return instance === undefined || sessionInstanceEnabled(instance, selection, source);
+  if (instance === undefined || sessionInstanceEnabled(instance, selection, source)) return true;
+  return sessionCatalogServesRef(catalog ?? null, primaryInstance, trimmed);
+}
+
+/** The instance prefix of a qualified primary model ref, or "" for a bare model. */
+export function sessionPrimaryInstance(primary: string): string {
+  const slash = primary.indexOf("/");
+  return slash > 0 ? primary.slice(0, slash).trim() : "";
+}
+
+/** Whether the scoped catalog shows instance serving the whole model ref as a model id. */
+export function sessionCatalogServesRef(
+  catalog: ModelCatalog | null,
+  instance: string | undefined,
+  ref: string,
+): boolean {
+  const target = instance?.trim().toLowerCase() ?? "";
+  const model = ref.trim();
+  if (!catalog || target === "" || model === "") return false;
+  return catalog.models.some((entry) => entry.provider.trim().toLowerCase() === target && entry.model.trim() === model);
 }
 
 export function sessionDefaultOptedIn(
@@ -156,9 +178,6 @@ export function resolveSessionLaunchModel(input: {
     input.catalog === null
       ? null
       : filterSessionModels(input.catalog.models, input.instances, input.selection, input.source, input.settled);
-  const secondaryExcluded = secondaryModelRefs(input.overrides).some(
-    (ref) => !sessionProviderEnabled(ref, input.instances, input.selection, input.source, input.settled),
-  );
   const advanced = typeof input.overrides.model === "string" ? input.overrides.model.trim() : "";
   const explicit = input.slashModel?.trim() || advanced || input.model.trim();
   let entry = sessionCatalogEntry(input.catalog, explicit);
@@ -220,5 +239,18 @@ export function resolveSessionLaunchModel(input: {
       }
     }
   }
+  const primaryInstance = sessionPrimaryInstance(primary);
+  const secondaryExcluded = secondaryModelRefs(input.overrides).some(
+    (ref) =>
+      !sessionProviderEnabled(
+        ref,
+        input.instances,
+        input.selection,
+        input.source,
+        input.settled,
+        primaryInstance,
+        input.catalog,
+      ),
+  );
   return { primary, entry, automatic, fallback, submit, excluded, secondaryExcluded, pending, availableModels };
 }

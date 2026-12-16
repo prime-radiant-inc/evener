@@ -172,7 +172,7 @@ func launchCheckModelsWithClient(client *llm.Client) ([]appwire.ModelDescriptor,
 					continue
 				}
 				res, err := client.Registry().ResolveInstanceModelFacts(inst.Name, row.ID)
-				if err != nil || res.Model.Hidden || llm.LiveSaysNoTools(res) {
+				if err != nil || !registry.ModelVisible(res) {
 					continue
 				}
 				results[i].models = append(results[i].models, launchCheckModelRow(inst.Name, row.ID, res, false))
