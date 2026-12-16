@@ -958,6 +958,17 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         }
         return;
       }
+      // A snapshot tab restored from a saved layout has no in-memory opener,
+      // and its pane never records one. Its serialized params still name the
+      // source session, so Back returns there instead of falling through to
+      // the stack and stranding the tab behind Welcome.
+      const params = focusedPane.params as { kind?: unknown; session?: unknown };
+      if (params.kind === "snapshot" && typeof params.session === "string" && params.session !== "") {
+        wentBackRef.current = true;
+        workspaceStore.getState().closePane(focusedPane.id);
+        openSessionByRef(params.session);
+        return;
+      }
     }
     // Cascade dismissal takes precedence in the phone toolbar because Back is
     // the inspector's sole dismissal control on mobile; browser Back still

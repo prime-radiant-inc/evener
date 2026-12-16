@@ -1596,6 +1596,41 @@ test("restored document Back cannot follow a source id reused from the retired l
   expect(state.panes.find((pane) => pane.id === state.focusedPaneId)?.type).toBe("welcome");
 });
 
+// A snapshot tab rebuilt from its serialized params (as a page reload does)
+// has no in-memory opener or source pane. Back must close that tab and select
+// its source session, returning the app inline beside it.
+test.each([
+  ["its source pane restored", true],
+  ["its source pane gone", false],
+])("restored snapshot document Back closes the tab and selects its source session (%s)", async (_label, keepSource) => {
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const workspace = workspaceStore.getState();
+  const sourceId = keepSource ? workspace.openPane("session", { ref: session }) : undefined;
+  const documentId = workspace.openPane("doc", {
+    kind: "snapshot",
+    session,
+    owner: "remote:owner",
+    displayID: "c".repeat(64),
+    path: "report.html",
+  });
+  const snapshotPane = workspaceStore.getState().panes.find((pane) => pane.id === documentId);
+  if (!snapshotPane) throw new Error("snapshot document did not open");
+  expect(documentPaneState(snapshotPane)).toBeUndefined();
+
+  render(<StackHost />);
+  await waitFor(() => expect(document.querySelector('[data-stacked-pane-type="doc"]')).not.toBeNull());
+  await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(document.querySelector('[data-stacked-pane-type="doc"]')).toBeNull());
+
+  const state = workspaceStore.getState();
+  expect(state.panes.some((pane) => pane.id === documentId)).toBe(false);
+  const focused = state.panes.find((pane) => pane.id === state.focusedPaneId);
+  expect(focused?.type).toBe("session");
+  expect(focused && (focused.params as { ref?: string }).ref).toBe(session);
+  if (keepSource) expect(state.focusedPaneId).toBe(sourceId);
+  else expect(state.panes.filter((pane) => pane.type === "session")).toHaveLength(1);
+});
+
 test("back falls all the way to welcome when this component never observed an earlier pane", async () => {
   // StackHost mounts with ref_a already focused (simulating AppShell
   // having pre-seeded it via routing, same as the real integration) - this
