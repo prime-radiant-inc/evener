@@ -5679,6 +5679,45 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
+  test("collapsed archive date folds pause archived overflow auto-loading until a fold opens", async () => {
+    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
+    try {
+      const client = new FakeClient("ready");
+      const cursors: Array<string | undefined> = [];
+      client.on("evener/archived/list", (params) => {
+        cursors.push(params.cursor);
+        return { sessions: [archivedRow(2)], total: 3 };
+      });
+      connectionStore.getState().connect(client);
+      const foldId = railNodeExports.archiveDateFoldId("archivedgroup:p", "unknown");
+      localStorage.setItem(
+        EXPANSION_STORAGE_KEY,
+        JSON.stringify({ "section:archived": true, "archivedgroup:p": true, [foldId]: false }),
+      );
+      installState([archivedCatalog(3), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+      installList([archivedRow(0), archivedRow(1)], 3, "cursor-1");
+      render(<Rail />, client);
+
+      expect(screen.getByTestId("rail-row-overflow")).toBeTruthy();
+      const overflowObservers = () =>
+        RailBoundaryObserver.observers.filter((observer) => observer.options?.rootMargin === "200px");
+      expect(overflowObservers()).toHaveLength(0);
+      expect(cursors).toEqual([]);
+
+      fireEvent.keyDown(screen.getByTestId("rail-row-archive-date").closest('[role="treeitem"]') as HTMLElement, {
+        key: "Enter",
+      });
+      await waitFor(() => expect(overflowObservers().length).toBeGreaterThan(0));
+      await act(async () => {
+        overflowObservers().at(-1)?.emit(true);
+      });
+      await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
+    } finally {
+      vi.unstubAllGlobals();
+      RailBoundaryObserver.observers = [];
+    }
+  });
+
   test("a failing archived overflow auto-load does not retry in a loop while the row stays visible", async () => {
     vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
     try {
@@ -6010,7 +6049,15 @@ describe("archived rows come from evener/archived/list", () => {
               {
                 generation_id: "g1",
                 revision: 1,
-                projects: [{ key: "delta", name: "Delta", default_expanded: false, session_count: 2 }],
+                projects: [
+                  {
+                    key: "delta",
+                    name: "Delta",
+                    default_expanded: false,
+                    session_count: 2,
+                    members: [{ key: "delta-remote", source: "build-host", working_dir: "/srv/delta-mirror" }],
+                  },
+                ],
                 remaining: 0,
               },
             ),
@@ -6041,6 +6088,50 @@ describe("archived rows come from evener/archived/list", () => {
 
         fireEvent.click(within(unloadedProject).getByText("Delta"));
         expect(unloadedProject.getAttribute("aria-expanded")).toBe("true");
+        expect(loadProject).toHaveBeenCalledWith("delta");
+      } finally {
+        restoreViewport();
+      }
+    });
+
+    test("keeps an unloaded coalesced project visible when the filter matches a member working directory", () => {
+      const restoreViewport = installMobileViewport([MOBILE_QUERY, TABLET_QUERY]);
+      resetMobileViewportForTests();
+      try {
+        installState(
+          [
+            resource(
+              { kind: "catalog", catalog: "projects", offset: 0, limit: 100 },
+              {
+                generation_id: "g1",
+                revision: 1,
+                projects: [
+                  {
+                    key: "delta",
+                    name: "Delta",
+                    default_expanded: false,
+                    session_count: 2,
+                    members: [{ key: "delta-remote", source: "build-host", working_dir: "/srv/delta-mirror" }],
+                  },
+                ],
+                remaining: 0,
+              },
+            ),
+          ],
+          manifest({
+            sections: { live: { count: 0 }, needs_you: { count: 0 }, pin_sections: { count: 0 } },
+            catalogs: { projects: { count: 1 }, archived_projects: { count: 0 }, test_runs: { count: 0 } },
+          }),
+        );
+        const loadProject = vi.fn().mockResolvedValue(undefined);
+        navigationStore.setState({ loadProject });
+        render(<Rail />);
+
+        fireEvent.change(screen.getByRole("searchbox"), { target: { value: "delta-mirror" } });
+        const memberMatched = screen.getByRole("treeitem", { name: /^Delta$/i });
+        expect(memberMatched.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(within(memberMatched).getByText("Delta"));
+        expect(memberMatched.getAttribute("aria-expanded")).toBe("true");
         expect(loadProject).toHaveBeenCalledWith("delta");
       } finally {
         restoreViewport();

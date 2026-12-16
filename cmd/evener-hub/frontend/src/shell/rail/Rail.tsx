@@ -348,6 +348,7 @@ function OverflowNavigationRailRow({
 }) {
   const pagesArchive =
     node.inArchive || node.pages.some((page) => page.tier === "archived" || page.catalog === "archived_projects");
+  const autoLoadsArchivePages = pagesArchive && node.archiveFoldsCollapsed !== true;
   const pageKey = pagesArchive ? JSON.stringify(node.pages) : "";
   const activateRef = useRef(info.activate);
   activateRef.current = info.activate;
@@ -355,7 +356,7 @@ function OverflowNavigationRailRow({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: pageKey re-arms observation after a loaded page advances the descriptor so a row still in view loads the next page while one pushed off-screen waits for scroll
   useEffect(() => {
-    if (!pagesArchive || typeof IntersectionObserver !== "function") return;
+    if (!autoLoadsArchivePages || typeof IntersectionObserver !== "function") return;
     const target = element.current;
     if (target === null) return;
     let active = true;
@@ -378,9 +379,9 @@ function OverflowNavigationRailRow({
       active = false;
       observer.disconnect();
     };
-  }, [pagesArchive, pageKey]);
+  }, [autoLoadsArchivePages, pageKey]);
 
-  if (!pagesArchive) return <RailRow node={node} info={info} actions={actions} />;
+  if (!autoLoadsArchivePages) return <RailRow node={node} info={info} actions={actions} />;
   return (
     <span ref={element} className={CLASS.archiveOverflowObserver}>
       <RailRow node={node} info={info} actions={actions} />

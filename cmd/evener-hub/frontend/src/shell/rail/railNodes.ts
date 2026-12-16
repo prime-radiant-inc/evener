@@ -222,6 +222,9 @@ export interface OverflowRailNode extends WidgetTreeNode {
   pages: OverflowPage[];
   /** An older hub's mixed catalog can continue in Archived. */
   inArchive?: boolean;
+  /** Set when this archived row's date folds are all collapsed, so automatic
+   * scroll paging pauses until the row is activated explicitly or a fold opens. */
+  archiveFoldsCollapsed?: boolean;
   /** The live band whose tier this row pages, set only where the row renders
    * away from that band's fold. Two capped lists can end their rows side by
    * side - the Needs-you band's own page row renders after the bands when
@@ -321,6 +324,12 @@ function tierOverflowPages(p: RailProject, tiers: readonly TreeTier[]): Overflow
 
 function projectOverflowNode(id: string, p: RailProject, tiers: readonly TreeTier[]): OverflowRailNode[] {
   return overflowNode(id, tierOverflow(p, tiers), tierOverflowPages(p, tiers));
+}
+
+function archiveFoldChildren(folds: RailNode[], overflow: OverflowRailNode[]): RailNode[] {
+  const dateFolds = folds.filter((node): node is ArchiveDateRailNode => node.kind === "archive-date");
+  const collapsed = dateFolds.length > 0 && !dateFolds.some((fold) => fold.expanded);
+  return [...folds, ...overflow.map((node) => (collapsed ? { ...node, archiveFoldsCollapsed: true } : node))];
 }
 
 // Resolves one node's expanded state: an explicit user toggle (tracked by
@@ -1163,10 +1172,12 @@ export function archivedSessionGroups(
     const displayName = labels.get(p.key);
     const expanded = isExpanded(id, false);
     const spawnHost = projectLaunchHost(p, sources);
-    const children = projectChildren(p, isExpanded, `archived-group:${dayKey}`, () => [
-      ...archiveDateNodes(archived, id, p.key, isExpanded, now),
-      ...projectOverflowNode(id, p, ["archived"]),
-    ]);
+    const children = projectChildren(p, isExpanded, `archived-group:${dayKey}`, () =>
+      archiveFoldChildren(
+        archiveDateNodes(archived, id, p.key, isExpanded, now),
+        projectOverflowNode(id, p, ["archived"]),
+      ),
+    );
     // The launch host rides the node cache's key, so a manifest that
     // reorders or renames sources rebuilds the row instead of serving a
     // stale host (the same reason host-branches' variant carries a
@@ -1257,10 +1268,12 @@ export function archivedProjectNodes(
     if (detail) {
       // The hydrated detail is the authority on both the rows and what was
       // capped away from them - the stub carried neither.
-      children = projectChildren(detail, isExpanded, `archived-detail:${dayKey}`, () => [
-        ...archiveDateNodes(detail.sessions, id, detail.key, isExpanded, now),
-        ...projectOverflowNode(id, detail, ["current", "recent", "archived"]),
-      ]);
+      children = projectChildren(detail, isExpanded, `archived-detail:${dayKey}`, () =>
+        archiveFoldChildren(
+          archiveDateNodes(detail.sessions, id, detail.key, isExpanded, now),
+          projectOverflowNode(id, detail, ["current", "recent", "archived"]),
+        ),
+      );
     } else if ((p.session_count ?? 0) > 0) {
       children = projectChildren(p, isExpanded, "archived-loading", () => [{ id: `${id}:loading`, kind: "loading" }]);
     } else {

@@ -891,6 +891,25 @@ describe("archived date folds", () => {
 
     const sibling = node?.children.at(-1);
     expect(sibling).toMatchObject({ id: "archivedgroup:p1:overflow", kind: "overflow", count: 3 });
+    const foldIds = folds.map((fold) => fold.id);
+    const collapsed = archivedSessionGroups(
+      [project({ key: "p1", sessions: rows, more_archived: 3 })],
+      overrideLookup(new Map(foldIds.map((id) => [id, false]))),
+      NO_SOURCES,
+      NOW,
+    )[0];
+    expect(collapsed?.children.at(-1)).toMatchObject({
+      id: "archivedgroup:p1:overflow",
+      kind: "overflow",
+      archiveFoldsCollapsed: true,
+    });
+    const oneOpen = archivedSessionGroups(
+      [project({ key: "p1", sessions: rows, more_archived: 3 })],
+      overrideLookup(new Map(foldIds.map((id, index) => [id, index === 0]))),
+      NO_SOURCES,
+      NOW,
+    )[0];
+    expect(oneOpen?.children.at(-1)).not.toHaveProperty("archiveFoldsCollapsed");
     expect(node?.children.map((child) => child.kind)).toEqual([
       "archive-date",
       "archive-date",

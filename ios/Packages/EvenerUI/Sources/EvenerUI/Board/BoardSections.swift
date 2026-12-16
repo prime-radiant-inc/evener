@@ -233,7 +233,7 @@ private extension NavigationCatalog {
     }
 }
 
-private struct BoardHostLabel: View {
+struct BoardHostLabel: View {
     let id: String
     let hub: HubScope
 
@@ -304,7 +304,8 @@ struct BoardProjectRows: View {
             let catalog = board.sourceCatalog(for: project)
             if project.isArchived {
                 BoardArchivedSessions(
-                    hub: hub, project: project, catalog: catalog, host: host, projectRows: sessions
+                    hub: hub, project: project, catalog: catalog, host: host, projectRows: sessions,
+                    showHosts: showHosts
                 )
                 .id(catalog)
             } else {

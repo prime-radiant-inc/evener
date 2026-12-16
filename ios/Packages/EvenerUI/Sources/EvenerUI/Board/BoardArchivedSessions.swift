@@ -8,6 +8,7 @@ struct BoardArchivedSessions: View {
     let project: NavigationProjectSummary
     let host: String?
     let projectRows: [BoardRow]
+    let showHosts: Bool
 
     @Environment(AppModel.self) private var app
     @State private var archive: ArchivedSessionList
@@ -16,21 +17,24 @@ struct BoardArchivedSessions: View {
 
     init(
         hub: HubScope, project: NavigationProjectSummary, catalog: NavigationCatalog, host: String?,
-        projectRows: [BoardRow] = []
+        projectRows: [BoardRow] = [], showHosts: Bool = false
     ) {
         self.hub = hub
         self.project = project
         self.host = host
         self.projectRows = projectRows
+        self.showHosts = showHosts
         _archive = State(
             initialValue: ArchivedSessionList(
                 organization: hub.organization, project: hub.board.wireProjectKey(project.key), catalog: catalog))
     }
 
+    private var projectRefs: Set<String> {
+        Set(projectRows.filter { host == nil || $0.hostId == host }.map(\.ref))
+    }
+
     var body: some View {
         let rows = ArchivedSessionRows.combined(projectRows: projectRows, archivedRows: archive.rows, host: host)
-        let projectRefs = Set(
-            projectRows.filter { host == nil || $0.hostId == host }.map(\.ref))
         TimelineView(.everyMinute) { timeline in
             let groups = Dictionary(grouping: rows) {
                 ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)
@@ -67,21 +71,20 @@ struct BoardArchivedSessions: View {
                         .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
                         .padding(.top, 8)
                         if !collapsed {
-                            let lastRef = bucketRows.last?.ref
-                            ForEach(bucketRows) { row in
-                                if projectRefs.contains(row.ref) {
-                                    BoardSessionRow(
-                                        hub: hub, row: row, isSelected: row.ref == app.router.selectedSession,
-                                        isNested: true, isLast: row.ref == lastRef)
-                                } else {
-                                    Button {
-                                        app.router.open(row.ref)
-                                    } label: {
-                                        BoardSessionRowLabel(row: row, isNested: true)
+                            if showHosts {
+                                let byHost = Dictionary(grouping: bucketRows, by: \.hostId)
+                                ForEach(byHost.keys.sorted(), id: \.self) { id in
+                                    BoardHostLabel(id: id, hub: hub)
+                                    let hostRows = byHost[id] ?? []
+                                    let lastRef = hostRows.last?.ref
+                                    ForEach(hostRows) { row in
+                                        archivedRow(row, isLast: row.ref == lastRef)
                                     }
-                                    .buttonStyle(BoardRowButtonStyle(isSelected: false))
-                                    .contextMenu { restoreButton(row) }
-                                    .accessibilityIdentifier("board.archive.row.\(row.ref)")
+                                }
+                            } else {
+                                let lastRef = bucketRows.last?.ref
+                                ForEach(bucketRows) { row in
+                                    archivedRow(row, isLast: row.ref == lastRef)
                                 }
                             }
                         }
@@ -116,6 +119,23 @@ struct BoardArchivedSessions: View {
                 if !archive.busy { await archive.read(more: false) }
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
+        }
+    }
+
+    @ViewBuilder private func archivedRow(_ row: BoardRow, isLast: Bool) -> some View {
+        if projectRefs.contains(row.ref) {
+            BoardSessionRow(
+                hub: hub, row: row, isSelected: row.ref == app.router.selectedSession,
+                isNested: true, isLast: isLast)
+        } else {
+            Button {
+                app.router.open(row.ref)
+            } label: {
+                BoardSessionRowLabel(row: row, isNested: true)
+            }
+            .buttonStyle(BoardRowButtonStyle(isSelected: false))
+            .contextMenu { restoreButton(row) }
+            .accessibilityIdentifier("board.archive.row.\(row.ref)")
         }
     }
 
