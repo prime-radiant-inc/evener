@@ -41,7 +41,7 @@ func normalizeRepositoryURL(raw string) string {
 		return ""
 	}
 	hostname := strings.ToLower(parsed.Hostname())
-	if hostname == "" {
+	if hostname == "" || isLocalRepositoryHost(hostname) {
 		return ""
 	}
 	host := hostname
@@ -89,7 +89,7 @@ func normalizeRepositorySCP(raw string) string {
 		return ""
 	}
 	host := strings.ToLower(hostPart)
-	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@") {
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@") || isLocalRepositoryHost(host) {
 		return ""
 	}
 	return normalizeSSHRepositoryIdentity(user, host, host, raw[colon+1:])
@@ -104,6 +104,18 @@ func RepositoryPathFoldsCase(host string) bool {
 	default:
 		return false
 	}
+}
+
+// isLocalRepositoryHost rejects names and addresses whose meaning is local to
+// the machine reporting them (SSH tunnels can route the same localhost port to
+// different servers), so they never coalesce projects across hosts.
+func isLocalRepositoryHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	parsed := net.ParseIP(host)
+	return parsed != nil && parsed.IsLoopback()
 }
 
 func normalizeSSHRepositoryIdentity(user, host, hostname, rawPath string) string {

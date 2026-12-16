@@ -596,7 +596,7 @@ func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generati
 	// Probe with the largest valid wire revision so the temporary snapshot
 	// validates and conservatively includes the longest metadata digits, even
 	// while the projection itself is built at revision 0.
-	probeRevision := uint64(maxNavigationSafeInteger)
+	probeRevision := maxNavigationSafeInteger
 	key := navigationResourceKey{Kind: catalog, Offset: 0, Limit: maxNavigationCatalogRows}
 	page := hubapi.NavigationProjectCatalog{
 		GenerationID: generationID, Revision: probeRevision,

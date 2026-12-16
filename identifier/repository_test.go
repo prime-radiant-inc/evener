@@ -47,6 +47,11 @@ func TestNormalizeRepository(t *testing.T) {
 		{"invalid port", "ssh://git@github.com:group/repo.git", ""},
 		{"scp with too few path segments", "git@github.com:repo", ""},
 		{"host only", "https://github.com/", ""},
+		{"localhost ssh url", "ssh://git@localhost:2222/srv/git/project.git", ""},
+		{"localhost scp", "git@localhost:repos/tool.git", ""},
+		{"loopback ipv4 https", "https://127.0.0.1/owner/repo.git", ""},
+		{"loopback ipv4 scp", "git@127.0.0.1:/srv/git/tool.git", ""},
+		{"loopback ipv6 ssh", "ssh://git@[::1]/owner/repo.git", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -136,5 +141,8 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 	}
 	if got := scoped(NormalizeRepository("not a repository")); got != "" {
 		t.Fatalf("RepositoryProjectIDForScope(invalid identity) = %q, want empty", got)
+	}
+	if got := scopedRaw("ssh://git@localhost:2222/srv/git/project.git"); got != "" {
+		t.Fatalf("loopback repository identity = %q, want empty", got)
 	}
 }
