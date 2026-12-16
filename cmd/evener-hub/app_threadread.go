@@ -2097,6 +2097,27 @@ func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
 	return ref, parentRef, kind
 }
 
+// pastRowInstanceID names the serving instance a saved row advertises. A
+// standalone past session has no live instance of its own, so it falls back to
+// its thread id. A parent-managed delegate whose owner still lists it uses the
+// owner's serving instance, matching the live alias and keeping the parent
+// handoff distinct from an own-daemon delegate.
+func pastRowInstanceID(ctx context.Context, cfg hubcore.WebConfig, row hubcore.PastRow) string {
+	if owner, ok := hubThreadFactsFor(ctx, cfg).subagentOwner(row.ID); ok {
+		for _, candidate := range []string{
+			owner.InstanceID,
+			owner.SessionID,
+			owner.Entry.SessionID,
+			owner.ThreadID,
+		} {
+			if candidate = strings.TrimSpace(candidate); candidate != "" {
+				return candidate
+			}
+		}
+	}
+	return row.ID
+}
+
 // pastRowThreadBase is the saved row's merge-visible projection: identity,
 // title, ordering timestamps, turn-history evidence, and project fields.
 // pastEntryThreadSummary builds the served row on top of it (status, notes,
@@ -2192,10 +2213,9 @@ func pastEntryThreadSkeleton(ctx context.Context, cfg hubcore.WebConfig, entry h
 	status, discoveryFailure, statusErr := pastRowThreadStatus(ctx, cfg, row)
 	thread := pastRowThreadBase(row)
 	thread.Status = appwire.ThreadStatus{Type: status}
-	// A past session has no live daemon, so it has no instance id of its own;
-	// InstanceID falls back to the thread id, the same rule the daemon-backed
-	// read and the full summary use.
-	thread.Evener.InstanceID = row.ID
+	// A past session has no live daemon, so it names its thread id; a live
+	// parent-managed delegate names its owner's serving instance instead.
+	thread.Evener.InstanceID = pastRowInstanceID(ctx, cfg, row)
 	thread.Evener.Capabilities = pastThreadCapabilities()
 	harness, markerErr := listedACPHarnessForRow(row, entry)
 	applyArchiveHarnessIdentity(harness, markerErr, &thread)
@@ -2292,12 +2312,12 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	reasoningEffort, reasoningEffortLevels, supportsReasoning, defaultReasoningEffort := pastEntryReasoningFacts(cfg, entry, meta)
 	thread := pastRowThreadBase(row)
 	thread.Status = appwire.ThreadStatus{Type: status}
-	// A past session has no live daemon, so it has no instance id of its own;
-	// InstanceID falls back to the thread id, the same rule the daemon-backed
-	// read uses. Frontends key their fork/queue affordances on instanceId, and
-	// the hub advertises forkFromTurn on these sessions, so the wire must carry
-	// one. AskPending stays false: a past session has no live ask to be pending.
-	thread.Evener.InstanceID = row.ID
+	// A standalone past session names its thread id; a parent-managed delegate
+	// still listed by a live owner names that owner's serving instance. Frontends
+	// key their fork/queue affordances on instanceId, and the hub advertises
+	// forkFromTurn on these sessions, so the wire must carry one. AskPending
+	// stays false: a past session has no live ask to be pending.
+	thread.Evener.InstanceID = pastRowInstanceID(ctx, cfg, row)
 	thread.Evener.Manager = row.Manager
 	thread.Evener.Goal = persistedGoalState(meta.Goal)
 	thread = stampPastHumanNote(entry, thread)

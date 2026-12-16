@@ -676,6 +676,52 @@ func TestPastEntryThreadStampsInstanceID(t *testing.T) {
 	}
 }
 
+func TestPastEntryThreadUsesOwnerInstanceForManagedDelegate(t *testing.T) {
+	stateDir := t.TempDir()
+	parentID := "parent-session"
+	childID := "child-session"
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID: os.Getpid(), SourceID: "local", ThreadID: parentID, SessionID: parentID,
+		InstanceID: "owner-instance", WorkspaceRef: "local:" + parentID, StateDir: stateDir,
+	})
+	roster := hubcore.NewRoster(runDir, liveSubagentProber{
+		sessionID: parentID, runningSubagentIDs: []string{childID},
+		runningSubagentState: map[string]string{childID: appwire.ThreadStatusActive},
+	})
+	roster.Refresh()
+	cfg := hubcore.WebConfig{StateDir: stateDir, Roster: roster}
+	now := time.Unix(1700000000, 0).UTC()
+	entry := pastEntryWithDetail(t, stateDir, schema.SessionMeta{
+		ID: childID, IsSubagent: true, ParentSessionID: parentID,
+		ProfileID: "openai", Model: "gpt-5",
+		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/project"},
+		CreatedAt: now, UpdatedAt: now,
+	})
+	meta := pastThreadMeta(t, entry)
+	for _, tc := range []struct {
+		name string
+		read func() (appwire.Thread, error)
+	}{
+		{"read", func() (appwire.Thread, error) { return pastEntryThread(t.Context(), cfg, entry, meta, false) }},
+		{"degraded", func() (appwire.Thread, error) { return pastEntryThreadForDegradedRead(t.Context(), cfg, entry) }},
+		{"skeleton", func() (appwire.Thread, error) { return pastEntryThreadSkeleton(t.Context(), cfg, entry) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			thread, err := tc.read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if thread.Evener.InstanceID != "owner-instance" {
+				t.Fatalf("instanceId = %q, want owner instance", thread.Evener.InstanceID)
+			}
+			if thread.Status.Type != appwire.ThreadStatusActive {
+				t.Fatalf("status = %q, want owner-reported active", thread.Status.Type)
+			}
+		})
+	}
+}
+
 func TestPastThreadReadDoesNotReconcileDelegateFromActivationJob(t *testing.T) {
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "project-repo-0000000000")

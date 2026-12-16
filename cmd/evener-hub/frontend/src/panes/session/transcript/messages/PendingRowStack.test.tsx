@@ -252,20 +252,22 @@ test("renders the daemon's queued rows with their actions", async () => {
   expect(screen.getByRole("button", { name: "Steer now" })).toBeTruthy();
 });
 
-test("hides pending Edit while another agent manages the session, and restores it when released", async () => {
+test("hides pending Edit while another agent manages the session and keeps it for own-daemon delegates", async () => {
   const fake = connectFakeClient();
-  const response = (managed: boolean) =>
+  const response = (mode: "managed" | "own-daemon" | "released") =>
     readResponse("ref_a", {
       status: { type: "idle" },
       evener: {
         ref: "ref_a",
-        ...(managed ? { kind: "subagent", parentRef: "local:parent" } : {}),
-        mutationStateAuthoritative: !managed,
+        ...(mode === "released" ? {} : { kind: "subagent", parentRef: "local:parent" }),
+        ...(mode === "managed" ? { instanceId: "parent-instance" } : {}),
+        ...(mode === "own-daemon" ? { instanceId: "thr_ref_a" } : {}),
+        mutationStateAuthoritative: mode === "released",
         capabilities: CAPABILITIES,
         queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
       },
     });
-  let snapshot = response(true);
+  let snapshot = response("managed");
   fake.on("thread/read", () => snapshot);
   await threadsStore.getState().ensureThread("ref_a");
   render(<PendingRowStack ref="ref_a" />);
@@ -275,7 +277,15 @@ test("hides pending Edit while another agent manages the session, and restores i
   expect(within(rows[0]!).queryByRole("button", { name: "Edit message" })).toBeNull();
   expect(within(rows[0]!).getByRole("button", { name: "Remove from queue" })).toBeTruthy();
 
-  snapshot = response(false);
+  snapshot = response("own-daemon");
+  await act(async () => {
+    await threadsStore.getState().refreshThread("ref_a");
+  });
+  await flushPendingTurnsProjectionForTests();
+  rows = screen.getAllByTestId("user-message-item");
+  expect(within(rows[0]!).getByRole("button", { name: "Edit message" })).toBeTruthy();
+
+  snapshot = response("released");
   await act(async () => {
     await threadsStore.getState().refreshThread("ref_a");
   });
