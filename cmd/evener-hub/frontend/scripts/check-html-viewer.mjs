@@ -400,14 +400,47 @@ for (const engine of engines) {
       await resizeSeat(1500);
       await hintSettles(1200);
 
+      // A growth the viewer applied arms a correction that must not outlive the
+      // measurement where the applied hint settled: the app grows to the size
+      // its first measurement reported, the viewer applies that hint, and a
+      // later genuine shrink at another height must still report.
+      await page.goto(`${origin}/chat?viewer=/app-stale-grew?viewer=1&frame=400`);
+      const settledGrowth = page.frameLocator("#seat iframe");
+      await settle(settledGrowth, true);
+      await hintSettles(500);
+      await resizeSeat(500);
+      await hintSettles(600);
+      await page.locator("#seat iframe").evaluate((el) => el.style.removeProperty("height"));
+      await heightSettles(600);
+      // The tracking measure for the applied height runs before the author's
+      // next animation frame, so wait for that frame before resizing again.
+      await settledGrowth
+        .frameLocator("iframe")
+        .locator("body")
+        .evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+      await resizeSeat(700);
+      await hintSettles(450);
+      assert.equal(
+        await settledGrowth
+          .frameLocator("iframe")
+          .locator("body")
+          .evaluate(() => document.body.scrollHeight),
+        450,
+        `${engine.name} settled growth reported a height the author did not reach`,
+      );
+
       // A handler that sets a block to the frame height adds the toolbar to
       // each measurement; repeated matching deltas must not ratchet to the cap.
-      await openApp("app-ratchet");
-      const ratchet = await height();
-      assert.ok(
-        ratchet < 2 * (await page.viewportSize()).height,
-        `${engine.name} height-following handler ratcheted to the ceiling: ${ratchet}`,
-      );
+      // A viewport-relative block grows by more than the viewport delta, so a
+      // differing delta must not ratchet either.
+      for (const path of ["app-ratchet", "app-ratio", "app-ratio-fractional"]) {
+        await openApp(path);
+        const ratchet = await height();
+        assert.ok(
+          ratchet < 2 * (await page.viewportSize()).height,
+          `${engine.name} ${path} ratcheted to the ceiling: ${ratchet}`,
+        );
+      }
 
       // A width change is reflow even when the author content height follows it.
       await openApp("app-reflow");
