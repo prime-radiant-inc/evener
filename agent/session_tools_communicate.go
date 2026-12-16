@@ -591,40 +591,63 @@ func notDeliveredUpdate(err error) *delegateUpdateDelivery {
 }
 
 // runningJobsEndTurnWarning builds the send_and_end_turn warning naming this
-// session's still-running managed jobs or detached processes. Warn-first (2026-08-06 ruling): the
-// communicate call still succeeds, there is no refusal path.
+// session's still-running managed jobs, detached processes, or live stable
+// delegates. Warn-first (2026-08-06 ruling): the communicate call still
+// succeeds, there is no refusal path.
 //
-// The promise the warning can make depends on whether the session outlives the
-// turn. Where it does, the warning complements docs/job-control.md's
-// notification contract rather than duplicating it — those jobs remain
-// notification-armed and report on their own when they finish.
+// The promise the warning can make about managed jobs depends on whether the
+// session outlives the turn. Where it does, the warning complements
+// docs/job-control.md's notification contract rather than duplicating it —
+// those jobs remain notification-armed and report on their own when they
+// finish.
 //
 // Where turnEndsProcess holds, that promise is false: a one-shot `evener run`
 // exits once the turn's work is drained, so a job that keeps running is killed
 // rather than reported on. The drain gives such a job a further turn to be
 // disposed of (see undisposedBackgroundJobsMessage), which is a remedy, not a
-// reprieve — so this warning must not imply the job is safe.
+// reprieve — so this warning must not imply the job is safe. That shell-job
+// guidance is reserved for warnings that list a managed job; a delegate-only
+// warning leaves it out.
 func runningJobsEndTurnWarning(jobIDs []string, turnEndsProcess bool) string {
+	hasJob := false
 	detached := false
+	delegate := false
 	for _, id := range jobIDs {
-		if strings.HasPrefix(id, "detached process ") {
+		switch {
+		case strings.HasPrefix(id, "detached process "):
 			detached = true
-			break
+		case strings.HasPrefix(id, "delegate "):
+			delegate = true
+		default:
+			hasJob = true
 		}
 	}
-	noun := "job(s)"
-	if detached {
-		noun = "job(s) or detached process(es)"
-	}
-	outcome := "each job remains notification-armed and will report separately on completion."
-	if turnEndsProcess {
-		outcome = "a job that finishes is reported in a further turn, but this run's process exits once that work is drained, so a job that keeps running is killed at exit rather than reported on later."
+	var nouns []string
+	if hasJob {
+		nouns = append(nouns, "job(s)")
 	}
 	if detached {
+		nouns = append(nouns, "detached process(es)")
+	}
+	if delegate {
+		nouns = append(nouns, "delegate(s)")
+	}
+	noun := strings.Join(nouns, " or ")
+	outcome := ""
+	switch {
+	case detached:
 		outcome = "a detached process has no completion notification, so its result is not collected by this run."
+	case hasJob && turnEndsProcess:
+		outcome = "a job that finishes is reported in a further turn, but this run's process exits once that work is drained, so a job that keeps running is killed at exit rather than reported on later."
+	case hasJob:
+		outcome = "each job remains notification-armed and will report separately on completion."
 	}
-	return fmt.Sprintf("ending turn while %d %s are still running: %s. The call still succeeds; %s",
-		len(jobIDs), noun, strings.Join(jobIDs, ", "), outcome)
+	warning := fmt.Sprintf("ending turn while %d %s are still running: %s. The call still succeeds",
+		len(jobIDs), noun, strings.Join(jobIDs, ", "))
+	if outcome != "" {
+		warning += "; " + outcome
+	}
+	return warning + "."
 }
 
 func registerSkillTool(reg *tool.Registry, deps *toolDeps) {
