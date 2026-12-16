@@ -31,7 +31,7 @@ import {
   threadsStore,
 } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
-import { Toast } from "../../widgets";
+import { PaneScaffold, Toast } from "../../widgets";
 import ReadOnlyTranscript from "../transcript/testing/CommittedTranscript";
 import { resumeCascadeScope } from "../zoom/actions";
 import { ConversationBody, type ConversationSeat } from "./ConversationBody";
@@ -747,8 +747,22 @@ test("Open parent focuses an existing parent pane while the address bar already 
   const parentURL = paneToURL("session", { ref: "local:parent" });
   if (parentURL === null) throw new Error("missing parent route");
   window.history.replaceState({}, "", parentURL);
+  function ParentPane() {
+    const focused = useSyncExternalStore(
+      workspaceStore.subscribe,
+      () => workspaceStore.getState().focusedPaneId === parentPane,
+    );
+    return (
+      <div data-testid="parent-pane-root">
+        <PaneScaffold paneId={parentPane} focused={focused} title="Parent">
+          <div>Parent content</div>
+        </PaneScaffold>
+      </div>
+    );
+  }
   render(
     <ClientProvider client={fake}>
+      <ParentPane />
       <Session params={{ ref: "local:quiet-child" }} paneId={childPane} focused={true} />
     </ClientProvider>,
   );
@@ -758,6 +772,7 @@ test("Open parent focuses an existing parent pane while the address bar already 
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Open parent" }));
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parentPane));
+  await waitFor(() => expect(screen.getByTestId("parent-pane-root").contains(document.activeElement)).toBe(true));
 });
 
 test("an independent fork keeps its composer when disconnect clears mutation authority", async () => {

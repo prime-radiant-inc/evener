@@ -28,7 +28,7 @@ import { navigate, paneToURL, refParam } from "../../shell/routing";
 import { openSessionByRef } from "../../shell/sessionPlacement";
 import { cadenceStateFor } from "../../shell/sessionStatus";
 import { useIsMobile } from "../../shell/useIsMobile";
-import { workspaceStore } from "../../shell/workspace";
+import { requestPaneFocus, workspaceStore } from "../../shell/workspace";
 import { controlsFor } from "../../stores/liveControls";
 import { navigationStore } from "../../stores/navigation/store";
 import {
@@ -1023,12 +1023,13 @@ function RestartRequiredNotice() {
 // next step in the composer's place rather than offering a field that cannot
 // accept a message.
 function OwnerHandoff({ ownerRef }: { ownerRef: string }) {
+  const openParent = () => {
+    openSessionByRef(ownerRef);
+    const paneId = workspaceStore.getState().focusedPaneId;
+    if (paneId !== null) requestPaneFocus(paneId);
+  };
   return (
-    <InlineNotice
-      tone="neutral"
-      live="off"
-      action={<Button onClick={() => openSessionByRef(ownerRef)}>Open parent</Button>}
-    >
+    <InlineNotice tone="neutral" live="off" action={<Button onClick={openParent}>Open parent</Button>}>
       This session is managed by another agent.
     </InlineNotice>
   );
