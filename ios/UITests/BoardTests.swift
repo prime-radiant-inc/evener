@@ -106,7 +106,8 @@ final class BoardTests: EvenerUITestCase {
         tap("overview.info.pin")
         tap("overview.info.pin.new")
         let name = "Review " + String(UUID().uuidString.prefix(6))
-        type(name, into: "overview.info.section.editor")
+        // Return clears the keyboard that covers the submit button on the Duo cover.
+        type(name + "\n", into: "overview.info.section.editor")
         tap("overview.info.section.submit")
         waitFor(element("overview.info.pin", holding: name))
         tap("overview.info.pin")
@@ -155,13 +156,12 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertFalse(element("board.card.deny").exists)
         shot("board-approval")
         summary.tap()
-        waitUntil("the approval decision is in view") { self.element("transcript.approval.allow").isHittable }
+        let allow = element("transcript.approval.allow")
+        let jump = element("transcript.jumpToApproval")
+        waitUntil("the approval decision is in view") { allow.isHittable && !jump.exists }
         shot("board-approval-opened")
-        XCTAssertFalse(element("transcript.row.user").isHittable,
-                       "the whole conversation fits on screen, so nothing can scroll its decision away")
-        let transcript = waitFor("transcript")
-        transcript.swipeDown()
-        waitFor("transcript.jumpToApproval")
+        waitFor("transcript").swipeDown()
+        waitUntil("the decision has scrolled out of reach") { !allow.isHittable && jump.isHittable }
 
         pressShortcut("k", modifiers: .command)
         waitFor("palette.query").typeText("board")
@@ -171,8 +171,7 @@ final class BoardTests: EvenerUITestCase {
         waitFor(summary)
         summary.tap()
         waitUntil("the pending decision is immediately reachable") {
-            self.element("transcript.approval.allow").isHittable
-                && !self.element("transcript.jumpToApproval").exists
+            allow.isHittable && !jump.exists
         }
         tap("conversation.overview")
         tap("conversation.overview.details")
