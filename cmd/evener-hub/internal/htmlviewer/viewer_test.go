@@ -161,6 +161,17 @@ func dataImage(height int) string {
 var imageApp = `<style>html,body{margin:0;height:100%}button{position:absolute;top:0;height:30px;margin:0}</style>` + counter +
 	`<picture><source media="(prefers-color-scheme: dark)" srcset="` + dataImage(640) + `"><img src="` + dataImage(10) + `" alt=""></picture>`
 
+// The dashboard root fills the frame and reserves its scrollbar gutter, so a
+// delayed class-driven height transition changes the body without resizing the
+// root. The body's final size is only available when the transition ends.
+const dashboardStyle = `<style>html{height:100%;scrollbar-gutter:stable}body{margin:0}button{display:block;height:30px;margin:0}#panel{height:120px;transition:height 120ms ease 100ms}html.open #panel{height:900px}</style>` +
+	counter +
+	`<button id="toggle" onclick="document.documentElement.classList.toggle('open')">toggle</button>` +
+	`<div id="panel"></div>`
+
+const dashboardGrowApp = dashboardStyle
+const dashboardShrinkApp = `<script>document.documentElement.classList.add("open")</script>` + dashboardStyle
+
 func TestBrowserPolicies(t *testing.T) {
 	if os.Getenv("EVENER_HTML_VIEWER_BROWSER_TESTS") != "1" {
 		t.Skip("opt-in Playwright engine checks")
@@ -244,6 +255,8 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-ratio-fractional", []byte(fractionalRatioApp)},
 		{"/app-stale-growth", []byte(staleGrowthApp)},
 		{"/app-stale-grew", []byte(staleGrewApp)},
+		{"/app-dashboard-grow", []byte(dashboardGrowApp)},
+		{"/app-dashboard-shrink", []byte(dashboardShrinkApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}

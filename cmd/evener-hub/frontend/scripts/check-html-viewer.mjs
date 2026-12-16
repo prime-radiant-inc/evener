@@ -180,22 +180,10 @@ for (const engine of engines) {
           target,
           { timeout: 5000 },
         );
-      const openRaw = async (path) => {
-        await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
-        const app = page.frameLocator("#seat iframe");
-        await settle(app, true);
-        return app;
-      };
-      const openApp = async (path) => {
-        const app = await openRaw(path);
-        await page.waitForFunction(
-          () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
-          null,
-          { timeout: 5000 },
-        );
-        // Viewport-dependent apps settle on one fixed point; sample only once
-        // the size stops moving, so an app that never settles still fails.
-        await page.waitForFunction(
+      // Viewport-dependent apps settle on one fixed point; sample only once the
+      // size stops moving, so an app that never settles still fails.
+      const sizeSettles = () =>
+        page.waitForFunction(
           () =>
             new Promise((resolve) => {
               const el = document.querySelector("#seat iframe");
@@ -213,6 +201,20 @@ for (const engine of engines) {
           null,
           { timeout: 5000 },
         );
+      const openRaw = async (path) => {
+        await page.goto(`${origin}/chat?viewer=/${path}?viewer=1`);
+        const app = page.frameLocator("#seat iframe");
+        await settle(app, true);
+        return app;
+      };
+      const openApp = async (path) => {
+        const app = await openRaw(path);
+        await page.waitForFunction(
+          () => document.querySelector("#seat iframe").style.getPropertyValue("--snapshot-height") !== "",
+          null,
+          { timeout: 5000 },
+        );
+        await sizeSettles();
         return app;
       };
       const flow = await openApp("app-flow");
@@ -246,6 +248,46 @@ for (const engine of engines) {
         Math.abs((await height()) - shrunk) <= 3,
         `${engine.name} a valid hint from an unrelated window changed the size`,
       );
+
+      // The dashboard root fills the frame and reserves its scrollbar gutter, so
+      // a delayed class-driven height transition never resizes the root. Only
+      // the transition's end reports the final size, and the frame must follow
+      // the author's settled extent.
+      const dashboardFailures = [];
+      for (const [path, grew] of [
+        ["app-dashboard-grow", true],
+        ["app-dashboard-shrink", false],
+      ]) {
+        const dashboard = await openApp(path);
+        const author = dashboard.frameLocator("iframe");
+        const extent = () =>
+          author
+            .locator("body")
+            .evaluate(() => Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight));
+        const before = await height();
+        const beforeExtent = await extent();
+        const transitioned = author.locator("#panel").evaluate(
+          (el) =>
+            new Promise((resolve) => el.addEventListener("transitionend", () => resolve(true), { once: true })),
+        );
+        await author.locator("#toggle").click();
+        await transitioned;
+        const afterExtent = await extent();
+        await sizeSettles();
+        const after = await height();
+        const hint = await page
+          .locator("#seat iframe")
+          .evaluate((el) => el.style.getPropertyValue("--snapshot-height"));
+        assert.ok(
+          grew ? afterExtent > beforeExtent + 500 : afterExtent < beforeExtent - 500,
+          `${engine.name} ${path} transition did not move the author extent: ${beforeExtent}px`,
+        );
+        if (Math.abs(after - afterExtent) > 3)
+          dashboardFailures.push(
+            `${engine.name} ${path} frame stayed at ${after}px (before ${before}px, hint ${hint}) while the author extent settled at ${afterExtent}px`,
+          );
+      }
+      assert.deepEqual(dashboardFailures, []);
 
       // A late image load grows the author overflow without a mutation or root
       // resize, so only the load can report it. The scheme switch selects the
