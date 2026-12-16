@@ -82,29 +82,19 @@ func sanitizeGitRemote(raw string) string {
 		if cut := strings.IndexAny(trimmed, "?#"); cut >= 0 {
 			trimmed = trimmed[:cut]
 		}
+		if looksLikeScpRemote(trimmed) {
+			return trimmed
+		}
+		if looksLikeUserlessScpRemote(trimmed) {
+			return userlessScpRemoteURL(trimmed)
+		}
+		// A scheme with no authority (https:token@host/path) is a shape this
+		// function cannot parse: there is no way to tell which part of it is a
+		// credential, so it fails closed exactly like an unparseable scheme URL.
 		if hasOpaqueScheme(trimmed) {
-			// A scheme with no authority (https:token@host/path) is a shape this
-			// function cannot parse: there is no way to tell which part of it is a
-			// credential, so it fails closed exactly like an unparseable scheme
-			// URL. A dotted-host userless scp spelling parses as a scheme-shaped
-			// prefix too, so recognize that exact shape and emit an ssh://
-			// authority; everything else stays refused.
-			if looksLikeUserlessScpRemote(trimmed) {
-				host, repoPath, _ := strings.Cut(trimmed, ":")
-				if identifier.RepositoryPathFoldsCase(host) {
-					return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
-				}
-				if strings.HasPrefix(repoPath, "/") || strings.HasPrefix(repoPath, "~/") {
-					return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
-				}
-				return "ssh://" + host + "/~/" + repoPath
-			}
 			return ""
 		}
-		if !looksLikeScpRemote(trimmed) {
-			return ""
-		}
-		return trimmed
+		return ""
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
@@ -148,7 +138,7 @@ func sanitizeGitRemote(raw string) string {
 func looksLikeScpRemote(value string) bool {
 	const separatorOrSpace = "/ \t\n\v\f\r"
 	user, rest, found := strings.Cut(value, "@")
-	if !found || user == "" || strings.ContainsAny(user, separatorOrSpace) {
+	if !found || user == "" || strings.ContainsAny(user, separatorOrSpace) || strings.Contains(user, ":") {
 		return false
 	}
 	host, path, found := strings.Cut(rest, ":")
@@ -200,6 +190,17 @@ func looksLikeUserlessScpRemote(value string) bool {
 		return segments >= 2
 	}
 	return segments >= 1
+}
+
+func userlessScpRemoteURL(value string) string {
+	host, repoPath, _ := strings.Cut(value, ":")
+	if identifier.RepositoryPathFoldsCase(host) {
+		return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
+	}
+	if strings.HasPrefix(repoPath, "/") || strings.HasPrefix(repoPath, "~/") {
+		return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
+	}
+	return "ssh://" + host + "/~/" + repoPath
 }
 
 // hasOpaqueScheme reports whether value starts with a URL scheme (RFC 3986:

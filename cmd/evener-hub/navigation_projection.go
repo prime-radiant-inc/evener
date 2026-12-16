@@ -186,8 +186,8 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 		p.pinSectionIDs[section.ID] = true
 	}
 
-	buckets, err := navigationMergeProjectBucketsWithFitContext(ctx, navigationProjectBuckets(p.inputs.Tree), func(project hubcore.TreeProject) bool {
-		return navigationProjectRowFitsCatalog(p.inputs.GenerationID, p.inputs.Revision, p.projectSummary(project))
+	buckets, err := navigationMergeProjectBucketsWithFitContext(ctx, navigationProjectBuckets(p.inputs.Tree), func(catalog navigationResourceKind, project hubcore.TreeProject) bool {
+		return navigationProjectRowFitsV3Snapshot(catalog, p.inputs.GenerationID, p.inputs.Revision, p.projectSummary(project))
 	})
 	if err != nil {
 		return navigationProjection{}, err
@@ -346,7 +346,7 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 	return navigationMergeProjectBucketsWithFitContext(ctx, buckets, nil)
 }
 
-func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets navigationProjectBucket, fits func(hubcore.TreeProject) bool) (navigationProjectBucket, error) {
+func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets navigationProjectBucket, fits func(navigationResourceKind, hubcore.TreeProject) bool) (navigationProjectBucket, error) {
 	if err := ctx.Err(); err != nil {
 		return navigationProjectBucket{}, err
 	}
@@ -589,17 +589,33 @@ func navigationTierOverflow(n, capacity int) int {
 	return n - capacity
 }
 
-// navigationProjectRowFitsCatalog reports whether one project summary fits
-// alone in a catalog page under the same wire budget the catalog fitter uses.
-func navigationProjectRowFitsCatalog(generationID string, revision uint64, summary hubapi.NavigationProjectSummary) bool {
-	rows := []hubapi.NavigationProjectSummary{summary}
-	emptyPage := func(kept int) any {
-		return hubapi.NavigationProjectCatalog{
-			GenerationID: generationID, Revision: revision,
-			Projects: hubapi.NavigationArray[hubapi.NavigationProjectSummary]{}, Remaining: 1 - kept,
-		}
+// navigationProjectRowFitsV3Snapshot reports whether one project summary fits
+// alone in the full v3 snapshot response for its catalog, including the
+// normalized graph and response envelope the wire carries.
+func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generationID string, revision uint64, summary hubapi.NavigationProjectSummary) bool {
+	key := navigationResourceKey{Kind: catalog, Offset: 0, Limit: maxNavigationCatalogRows}
+	page := hubapi.NavigationProjectCatalog{
+		GenerationID: generationID, Revision: revision,
+		Projects: hubapi.NavigationArray[hubapi.NavigationProjectSummary]{summary}, Remaining: 0,
 	}
-	return navigationCatalogRowsThatFit(rows, emptyPage) == 1
+	snapshot, err := normalizeNavigationResource(key, page)
+	if err != nil {
+		return false
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return false
+	}
+	response := appwire.NavigationReadResponse{
+		Status: "ok", Representation: appwire.NavigationRepresentationSnapshot,
+		GenerationID: generationID, Revision: revision, ETag: navigationETag(key, generationID, revision),
+		Data: data,
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		return false
+	}
+	return len(encoded) <= navigationV3ResponseLimit(catalog)
 }
 
 // navigationCoalesceRepositoryProjectsContext merges projects in one bucket
@@ -611,7 +627,7 @@ func navigationProjectRowFitsCatalog(generationID string, revision uint64, summa
 // member list would exceed maxNavigationProjectMembers. The unresolved
 // "no-project" catch-all is never coalesced: its key cannot address a
 // project mutation, so it stays browseable under its existing row.
-func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind, fits func(hubcore.TreeProject) bool) ([]hubcore.TreeProject, error) {
+func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind, fits func(navigationResourceKind, hubcore.TreeProject) bool) ([]hubcore.TreeProject, error) {
 	byRepository := make(map[string][]int)
 	for index := range projects {
 		if err := ctx.Err(); err != nil {
@@ -669,7 +685,7 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 		merged.Name = identity.Name
 		merged.WorkingDir = identity.WorkingDir
 		merged.Members = members
-		if fits != nil && !fits(merged) {
+		if fits != nil && !fits(catalog, merged) {
 			continue
 		}
 		replaced[indices[0]] = merged

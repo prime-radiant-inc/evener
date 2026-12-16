@@ -176,6 +176,39 @@ func TestThreadListPreservesGenericSSHAccountForRepositoryIdentity(t *testing.T)
 	}
 }
 
+func TestThreadListIPv4ScpOriginReachesTreeMetadata(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rawOrigin = "192.168.1.20:/srv/git/tool.git"
+	meta.EnvInfo.GitOriginURL = rawOrigin
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].GitInfo == nil {
+		t.Fatalf("thread list = %+v, want a row carrying the IPv4 origin", response.Data)
+	}
+	if got, want := response.Data[0].GitInfo.OriginURL, "ssh://192.168.1.20/srv/git/tool.git"; got != want {
+		t.Fatalf("listed origin = %q, want %q", got, want)
+	}
+	treeMeta, _, ok := appThreadTreeEntries(response.Data[0])
+	if !ok {
+		t.Fatal("appThreadTreeEntries rejected the listed thread")
+	}
+	if got, want := identifier.NormalizeRepository(treeMeta.EnvInfo.GitOriginURL), identifier.NormalizeRepository(rawOrigin); got == "" || got != want {
+		t.Fatalf("listed IPv4 origin normalized to %q, want local origin identity %q", got, want)
+	}
+}
+
 func TestThreadListUserlessScpOriginReachesTreeMetadata(t *testing.T) {
 	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
 	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
