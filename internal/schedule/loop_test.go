@@ -949,6 +949,162 @@ func TestTickSupersededPendingAdoptsAcceptedStartAfterDefinitionEdit(t *testing.
 	}
 }
 
+func TestTickSupersededPendingReceiptUnavailableExpiresIntoEditedSlot(t *testing.T) {
+	def := testDef("job")
+	def.Session = "remote:s1"
+	def.Cron = "* * * * *"
+	def.Grace = 30 * time.Minute
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.targets["remote:s1"] = Target{Exists: true, InstanceID: "i1"}
+	var dispatchedID string
+	startCalls := 0
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		startCalls++
+		if startCalls == 1 {
+			dispatchedID = in.ClientMutationID
+			return TurnResult{}, errors.New("connection reset after accept")
+		}
+		return TurnResult{SessionID: "s2", InstanceID: "i2", TurnID: "t-new"}, nil
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Ref != "remote:s1" || js.Pending.StartMutationID != dispatchedID {
+		t.Fatalf("pending = %+v, want persisted remote target and mutation ID %q", js.Pending, dispatchedID)
+	}
+
+	edited := def
+	edited.Session = "local:healthy"
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, edited); err != nil {
+		t.Fatal(err)
+	}
+	editTime := baseNow.Add(5 * time.Second)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.targets["remote:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true}
+	h.ad.targets["local:healthy"] = Target{Exists: true, InstanceID: "i2"}
+	var lookedUpRefs []string
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		lookedUpRefs = append(lookedUpRefs, ref)
+		if ref == "remote:s1" && slices.Contains(ids, dispatchedID) {
+			return TurnResult{}, false, errors.New("remote host unavailable")
+		}
+		return TurnResult{}, false, nil
+	}
+
+	h.ad.setNow(baseNow.Add(10 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending == nil || !js.Pending.Slot.Equal(baseNow) || js.ActiveRun != nil {
+		t.Fatalf("state inside grace = %+v, want unresolved pending attempt for original slot", js)
+	}
+	if len(lookedUpRefs) == 0 || lookedUpRefs[0] != "remote:s1" {
+		t.Fatalf("accepted-start lookups = %v, want original target", lookedUpRefs)
+	}
+	if startCalls != 1 {
+		t.Fatalf("start calls inside grace = %d, want 1", startCalls)
+	}
+
+	h.ad.setNow(baseNow.Add(31 * time.Minute))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after grace expiry = %+v, want nil", js.Pending)
+	}
+	if len(lookedUpRefs) < 2 || !slices.Equal(lookedUpRefs[:2], []string{"remote:s1", "remote:s1"}) {
+		t.Fatalf("accepted-start lookups = %v, want retries against original target", lookedUpRefs)
+	}
+	var oldRun *Run
+	for i := range js.Runs {
+		if js.Runs[i].Slot.Equal(baseNow) {
+			oldRun = &js.Runs[i]
+			break
+		}
+	}
+	if oldRun == nil || oldRun.Status != StatusMissed || oldRun.Reason != ReasonGraceExpired || oldRun.Error == "" {
+		t.Fatalf("runs = %+v, want unresolved missed outcome for original slot", js.Runs)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonTargetUnavailable) {
+		t.Fatalf("notices = %+v, want blocked target_unavailable outcome", js.Notices)
+	}
+	if startCalls != 2 || h.ad.starts[1].Ref != "local:healthy" {
+		t.Fatalf("starts = %+v, want edited target start after grace expiry", h.ad.starts)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Ref != "local:healthy" || js.ActiveRun.TurnID != "t-new" {
+		t.Fatalf("active run after grace expiry = %+v, want edited target run", js.ActiveRun)
+	}
+}
+
+func TestTickSupersededPendingStickyEditPreservesBinding(t *testing.T) {
+	def := testDef("job")
+	def.Session = "local:s1"
+	def.Cron = "* * * * *"
+	def.Grace = time.Hour
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	var dispatchedID string
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		dispatchedID = in.ClientMutationID
+		return TurnResult{}, errors.New("connection reset after accept")
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Ref != "local:s1" || js.Pending.StartMutationID != dispatchedID || js.TargetSession != "" {
+		t.Fatalf("state after lost explicit start = %+v, want pending local:s1 without sticky binding", js)
+	}
+
+	edited := def
+	edited.Session = SessionSticky
+	edited.Model = "new-model"
+	edited.Prompt = "new prompt"
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, edited); err != nil {
+		t.Fatal(err)
+	}
+	editTime := baseNow.Add(5 * time.Second)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		if ref == "local:s1" && slices.Contains(ids, dispatchedID) {
+			return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t-accepted"}, true, nil
+		}
+		return TurnResult{}, false, nil
+	}
+	h.ad.setNow(baseNow.Add(10 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.Ref != "local:s1" || js.ActiveRun.TurnID != "t-accepted" {
+		t.Fatalf("state after superseded adoption = %+v, want accepted run on original explicit session", js)
+	}
+	if js.TargetSession != "" {
+		t.Fatalf("sticky binding after superseded adoption = %q, want previous empty binding", js.TargetSession)
+	}
+
+	h.ad.setNow(baseNow.Add(70 * time.Second))
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.createFn = func(LaunchInput) (LaunchResult, error) {
+		return LaunchResult{Ref: "local:s2", SessionID: "s2", InstanceID: "i2", TurnID: "t2"}, nil
+	}
+	mustTick(t, h)
+	js = h.state(t)
+	if len(h.ad.creates) != 1 {
+		t.Fatalf("create calls = %d, want one fresh sticky session for the edited definition", len(h.ad.creates))
+	}
+	created := h.ad.creates[0]
+	if created.Model != "new-model" || created.Input != "new prompt" {
+		t.Fatalf("launch input = %+v, want edited sticky launch settings", created)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Ref != "local:s2" || js.ActiveRun.TurnID != "t2" || js.TargetSession != "local:s2" {
+		t.Fatalf("state after edited sticky fire = %+v, want new sticky session binding", js)
+	}
+	if len(h.ad.starts) != 1 {
+		t.Fatalf("starts = %d, want only the original explicit dispatch", len(h.ad.starts))
+	}
+}
+
 func TestTickPendingActiveUsesUnusedStartIDAfterInterrupt(t *testing.T) {
 	def := testDef("job")
 	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})

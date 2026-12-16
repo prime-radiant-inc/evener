@@ -124,12 +124,21 @@ Each job has at most one `active_run` (always `running` when present):
 2. **Evaluate due slot:** For enabled, unpaused jobs, compute
    `slot = LatestSlot(last_slot, now, loc)`:
    - A persisted `pending` attempt is reconciled against the current
-     definition before it is retried. If the TOML is now disabled, or a TOML
+     definition before it is retried. If the TOML is now disabled, the stale
+     attempt finishes as `cancelled` (`disabled`), emits a `blocked` notice
+     with that reason, clears `pending`, and advances `last_slot`. If a TOML
      edit moved the definition-mtime/created-at anchor to or past the pending
-     slot, the stale attempt finishes as `cancelled` (`disabled` or
-     `superseded`), emits a `blocked` notice with that reason, clears
-     `pending`, and advances `last_slot`; a valid edited definition still
-     evaluates its own new slots. An unchanged enabled pending attempt holds
+     slot, an attempt that already dispatched first looks up its accepted-start
+     receipt on the original ref using the persisted mutation ID; when found it
+     adopts the turn on that session without changing the sticky target
+     binding. A receipt lookup error keeps the attempt pending inside `grace`;
+     if the receipt still cannot be read when `grace` expires, the attempt
+     finishes as `missed` (`grace_expired`) with a `blocked` notice carrying
+     `target_unavailable`, and the edited definition evaluates its own new
+     slots. A superseded attempt that never started cancels as `cancelled`
+     (`superseded`) with a `blocked` notice, clears `pending`, and advances
+     `last_slot`; a valid edited definition still evaluates its own new slots.
+     An unchanged enabled pending attempt holds
      its slot and is retried on every tick inside `grace`. When the slot
      passes `grace`, the pending attempt finishes as `missed`
      (`grace_expired`), emits a `blocked` notice carrying the pending reason,

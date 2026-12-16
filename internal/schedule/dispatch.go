@@ -54,7 +54,7 @@ func (l *Loop) dispatchManual(ctx context.Context, def Definition, js *JobState,
 	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, "")
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-		return l.adopt(def, run, landed, startedAt, nil)
+		return l.adopt(def, run, landed, startedAt, nil, true)
 	}
 	return Run{}, err
 }
@@ -67,6 +67,7 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 	} else {
 		pending = nil
 	}
+	retryingPending := pending != nil
 	queuedBehindAsk := pending != nil && pending.Reason == ReasonQueuedBehindAsk
 	targetRef, isSticky := resolveDispatchTarget(def.Session, js.TargetSession)
 	if pending != nil && pending.Ref != "" {
@@ -176,7 +177,8 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, startMutationID)
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-		return l.adopt(def, run, landed, startedAt, &delivered)
+		updateStickyTarget := !retryingPending || landed.ref != pending.Ref
+		return l.adopt(def, run, landed, startedAt, &delivered, updateStickyTarget)
 	}
 	if ctx.Err() != nil {
 		return Run{}, ctx.Err()
@@ -246,7 +248,7 @@ func (l *Loop) adoptAcceptedPending(def Definition, pending *PendingAttempt, slo
 	}
 	delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: pending.RunID, Reason: pendingDeliveryReason(pending)}
 	startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-	return l.adopt(def, run, landed, startedAt, &delivered)
+	return l.adopt(def, run, landed, startedAt, &delivered, false)
 }
 
 func (l *Loop) supersedePendingJob(ctx context.Context, def Definition, js *JobState, now time.Time) (*JobState, error) {
@@ -261,7 +263,16 @@ func (l *Loop) supersedePendingJob(ctx context.Context, def Definition, js *JobS
 		}
 		switch {
 		case lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing):
-			return js, lookupErr
+			if now.Sub(pending.Slot) > def.Grace {
+				unresolved := *pending
+				unresolved.Reason = ReasonTargetUnavailable
+				if err := l.recordTerminalOutcome(def, &unresolved, pending.Slot, StatusMissed, ReasonGraceExpired, lookupErr.Error(), now); err != nil {
+					return js, err
+				}
+				return l.loadJobState(def.ID)
+			}
+			_, err := l.persistPending(def, pending.RunID, pending.Slot, ReasonTargetUnavailable, lookupErr.Error(), pending.InterruptedTurnID, pending.Ref, nil, now)
+			return js, err
 		case lookupErr == nil && found:
 			if _, err := l.adoptAcceptedPending(def, pending, pending.Slot, pending.Ref, "", accepted); err != nil {
 				return js, err
@@ -491,7 +502,7 @@ func (l *Loop) dispatch(ctx context.Context, def Definition, run Run, targetRef,
 
 type landedTurn struct{ ref, sessionID, instanceID, turnID string }
 
-func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, notice *Notice) (Run, error) {
+func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, notice *Notice, updateStickyTarget bool) (Run, error) {
 	run.Ref, run.SessionID = res.ref, cmp.Or(res.sessionID, sessionIDFromRef(res.ref))
 	run.InstanceID, run.TurnID, run.StartedAt = res.instanceID, strings.TrimSpace(res.turnID), now
 	adopted, changed := run, false
@@ -504,7 +515,7 @@ func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, not
 		if !run.Manual {
 			advanceLastSlot(cur, run.Slot)
 		}
-		if def.Session == SessionSticky && run.Ref != "" {
+		if updateStickyTarget && def.Session == SessionSticky && run.Ref != "" {
 			cur.TargetSession = run.Ref
 		}
 		if notice != nil {
