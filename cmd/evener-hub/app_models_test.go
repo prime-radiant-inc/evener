@@ -174,14 +174,14 @@ func TestFetchLiveModelsSkipsCommandCredentialedInstances(t *testing.T) {
 	// The rows the child's own listing would hide, for the assertion
 	// below: resolved at the facts depth the picker itself resolves,
 	// so the fixture mints nothing either.
-	ids, err := r.ModelIDs("gw")
+	rows, err := r.InstanceModels("gw")
 	if err != nil {
 		t.Fatalf("model ids: %v", err)
 	}
 	hidden := make(map[string]bool)
-	for _, id := range ids {
-		if row, err := r.ResolveInstanceModelFacts("gw", id); err == nil && row.Model.Hidden {
-			hidden[id] = true
+	for _, row := range rows {
+		if facts, err := r.ResolveInstanceModelFacts("gw", row.ID); err == nil && facts.Model.Hidden {
+			hidden[row.ID] = true
 		}
 	}
 	if len(hidden) == 0 {

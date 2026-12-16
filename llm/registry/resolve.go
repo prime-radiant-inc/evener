@@ -346,15 +346,19 @@ func (r *Registry) liveRowMap(instance string) map[string]Model {
 	return r.live[instance].rows
 }
 
-// liveListingState reports the instance's cached rows and whether an
-// authoritative listing was recorded at all. Authority hides static rows only
-// once the account has answered: an instance that has never been listed keeps
-// its bundled catalog.
+// liveListingState reports the instance's cached rows and whether the stored
+// listing was authoritative. Authority hides static rows only when the
+// recorded answer succeeded; a failed refresh stores non-authoritative empty
+// rows that restore the bundled catalog.
 func (r *Registry) liveListingState(instance string) (map[string]Model, bool) {
 	r.liveMu.RLock()
-	defer r.liveMu.RUnlock()
 	listing, ok := r.live[instance]
-	return listing.rows, ok && listing.authoritative
+	rows, storedAuthoritative := listing.rows, listing.authoritative
+	r.liveMu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return rows, storedAuthoritative
 }
 
 type lookupHit struct {
@@ -2272,25 +2276,66 @@ func (r *Registry) modelSummary(rec *record, ref Ref, hit lookupHit, live map[st
 	}
 }
 
-// instanceRecordIDs resolves an instance to its record plus its visible model
-// ids — the prologue InstanceModels and ModelIDs share.
-func (r *Registry) instanceRecordIDs(instance string) (*record, []string, error) {
-	rec, err := r.requireRecord(instance)
-	if err != nil {
-		return nil, nil, err
-	}
-	live, authoritative := r.liveListingState(instance)
-	return rec, modelIDsFromMap(rec, live, authoritative), nil
+// LiveSaysNoTools reports the §5 visibility rule: a row is hidden when the
+// live layer is the one that set Tools = false.
+func LiveSaysNoTools(row Resolved) bool {
+	return row.Caps.Tools != nil && !*row.Caps.Tools && row.Provenance["Tools"] == LayerLive
 }
 
-// ModelIDs lists an instance's visible model ids, sorted. A usable live
-// listing hides snapshot/cache-only ids while curated overlay and user rows
-// remain additive; an authoritative account roster is the whole catalog, so
-// only its ids are visible. Without live rows, the exact catalog rows are the
-// fallback.
+// ModelVisible reports the §5 listing visibility rule for a resolved row:
+// hidden rows and rows whose live layer says Tools = false are not offered.
+func ModelVisible(row Resolved) bool {
+	return !row.Model.Hidden && !LiveSaysNoTools(row)
+}
+
+// ListedModels lists an instance's visible models, sorted by id, applying the
+// same §5 visibility rule as the model listing. A usable live listing hides
+// snapshot/cache-only ids while curated overlay and user rows remain additive;
+// an authoritative account roster is the whole catalog, so only its ids are
+// visible. Without live rows, the exact catalog rows are the fallback.
+func (r *Registry) ListedModels(instance string) ([]Resolved, error) {
+	rec, err := r.requireRecord(instance)
+	if err != nil {
+		return nil, err
+	}
+	live, authoritative := r.liveListingState(rec.name)
+	ids := modelIDsFromMap(rec, live, authoritative)
+	out := make([]Resolved, 0, len(ids))
+	for _, id := range ids {
+		row, err := r.resolveOnMode(rec, Ref{Instance: rec.name, Model: id}, nil, resolveFacts, true, false)
+		if err != nil || !ModelVisible(row) {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+// ModelIDs lists an instance's visible model ids, sorted. It applies the same
+// §5 visibility rule as ListedModels: hidden rows, disabled rows, and rows
+// whose live layer says Tools = false are omitted.
 func (r *Registry) ModelIDs(instance string) ([]string, error) {
-	_, ids, err := r.instanceRecordIDs(instance)
-	return ids, err
+	rows, err := r.ListedModels(instance)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ModelID
+	}
+	return ids, nil
+}
+
+// AllModelIDs lists every candidate model id for the instance, sorted,
+// including hidden and disabled rows. Diagnostics such as `models list --all`
+// use it to report those rows; callers offering selectable models use ModelIDs.
+func (r *Registry) AllModelIDs(instance string) ([]string, error) {
+	rec, err := r.requireRecord(instance)
+	if err != nil {
+		return nil, err
+	}
+	live, authoritative := r.liveListingState(rec.name)
+	return modelIDsFromMap(rec, live, authoritative), nil
 }
 
 // FallbackModelIDs lists an instance's exact non-live rows, sorted. Callers use

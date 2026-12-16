@@ -660,17 +660,54 @@ func parseHostSandboxFloorMode(name string) (agentsandbox.Mode, bool) {
 }
 
 // hubModelInstanceDisabled reports only a known hub-off provider. Invalid or
-// unqualified refs remain for the launch config's existing validation paths.
-func hubModelInstanceDisabled(cfg hubcore.WebConfig, raw string) bool {
-	if strings.TrimSpace(raw) == "" {
+// unqualified refs remain for the launch config's existing validation paths;
+// a full model id the primary instance serves stays on that instance even when
+// its prefix names a hub-off provider.
+func hubModelInstanceDisabled(cfg hubcore.WebConfig, primaryInstance, raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || cfg.Registry == nil {
+		return false
+	}
+	reg := cfg.Registry.Get()
+	if reg == nil {
+		return false
+	}
+	if primaryInstance != "" && reg.ServesModel(primaryInstance, raw) {
 		return false
 	}
 	ref, err := hubParseModelRef(raw)
 	if err != nil || ref.Provider == "" {
 		return false
 	}
-	disabled, ok := cfg.Registry.Get().InstanceDisabled(ref.Provider)
+	disabled, ok := reg.InstanceDisabled(ref.Provider)
 	return ok && disabled
+}
+
+// hubQualifyFastCheapModel keeps an inherited fast-cheap ref on the primary
+// instance when its disabled provider prefix is bypassed by a full model ID
+// the primary serves. Genuine cross-instance refs keep their provider; disabled
+// refs the primary does not serve are cleared.
+func hubQualifyFastCheapModel(cfg hubcore.WebConfig, primaryInstance, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || cfg.Registry == nil {
+		return raw
+	}
+	reg := cfg.Registry.Get()
+	if reg == nil {
+		return raw
+	}
+	ref, err := hubParseModelRef(raw)
+	if err != nil || ref.Provider == "" {
+		return raw
+	}
+	disabled, ok := reg.InstanceDisabled(ref.Provider)
+	if !ok || !disabled {
+		return raw
+	}
+	if primaryInstance != "" && reg.ServesModel(primaryInstance, raw) {
+		return primaryInstance + "/" + raw
+	}
+	return ""
 }
 
 // prepareLocalSpawn runs every check a local thread/start makes before it
@@ -781,13 +818,13 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	// Inherited secondary models follow the same availability boundary. Explicit
 	// per-launch secondary choices are intentional opt-ins and stay untouched.
 	if cfg.Registry != nil {
-		if overrides.FastCheapModel == "" && hubModelInstanceDisabled(cfg, spawnResolved.Effective.FastCheapModel) {
-			spawnResolved.Effective.FastCheapModel = ""
+		if overrides.FastCheapModel == "" {
+			spawnResolved.Effective.FastCheapModel = hubQualifyFastCheapModel(cfg, modelRef.Provider, spawnResolved.Effective.FastCheapModel)
 		}
 		if overrides.ModelFallbacks == nil && spawnResolved.Effective.ModelFallbacks != nil {
 			filtered := make([]string, 0, len(*spawnResolved.Effective.ModelFallbacks))
 			for _, fallback := range *spawnResolved.Effective.ModelFallbacks {
-				if !hubModelInstanceDisabled(cfg, fallback) {
+				if !hubModelInstanceDisabled(cfg, modelRef.Provider, fallback) {
 					filtered = append(filtered, fallback)
 				}
 			}

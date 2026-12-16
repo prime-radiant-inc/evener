@@ -123,7 +123,9 @@ import {
   resolveSessionLaunchModel,
   sessionDefaultOptedIn,
   sessionHasDraftExclusions,
+  sessionPrimaryInstance,
   sessionProviderEnabled,
+  sessionQualifyFastCheapModel,
   updateSessionInstance,
 } from "./instanceAvailability";
 import { MobileSettingRows } from "./MobileSettingRows";
@@ -2678,14 +2680,6 @@ function SpawnForm({
       ? resolvedOverride.effective?.modelFallbacks
       : latestLaunch.modelFallbacks;
     const latestCatalog = latestLaunch.scopeMismatch ? null : latestLaunch.catalog;
-    const providerAllowed = (ref: string) =>
-      sessionProviderEnabled(
-        ref,
-        latestLaunch.instances,
-        latestSessionInstances,
-        submittedSource,
-        latestLaunch.settled,
-      );
     const latestDecisionInput = {
       slashModel: null,
       overrides: latestAdvancedOverrides,
@@ -2734,12 +2728,37 @@ function SpawnForm({
       ...latestDecisionInput,
       slashModel: slashLaunchModel,
     });
+    const primaryInstance = sessionPrimaryInstance(submittedDecision.primary);
+    const providerAllowed = (ref: string) =>
+      sessionProviderEnabled(
+        ref,
+        latestLaunch.instances,
+        latestSessionInstances,
+        submittedSource,
+        latestLaunch.settled,
+        primaryInstance,
+        latestCatalog,
+      );
     let overrides = pluginSelectionSupported
       ? withPluginSelection(latestAdvancedOverrides, latestFields.pluginSelection)
       : withPluginSelection(latestAdvancedOverrides, { mode: "default" });
     // The decision already carries Advanced model precedence and canonical identity.
     overrides = { ...overrides };
     delete overrides.model;
+    if (typeof overrides.fastCheapModel === "string" && overrides.fastCheapModel.trim() !== "") {
+      overrides = {
+        ...overrides,
+        fastCheapModel: sessionQualifyFastCheapModel(
+          overrides.fastCheapModel,
+          latestLaunch.instances,
+          latestSessionInstances,
+          submittedSource,
+          latestLaunch.settled,
+          primaryInstance,
+          latestCatalog,
+        ),
+      };
+    }
     if (latestAdvancedOverrides.modelFallbacks === undefined && effectiveModelFallbacks !== undefined) {
       overrides = {
         ...overrides,
@@ -2788,7 +2807,18 @@ function SpawnForm({
     const defaultSubmit = !scalars.modelProvider && !scalars.model && effectiveDefaultModel === "" && draftExclusions;
     if (!latestAdvancedOverrides.fastCheapModel && effectiveFastCheapModel) {
       const inherited = effectiveFastCheapModel;
-      if (
+      const qualified = sessionQualifyFastCheapModel(
+        inherited,
+        latestLaunch.instances,
+        latestSessionInstances,
+        submittedSource,
+        latestLaunch.settled,
+        primaryInstance,
+        latestCatalog,
+      );
+      if (qualified !== inherited) {
+        overrides = { ...overrides, fastCheapModel: qualified };
+      } else if (
         sessionDefaultOptedIn(inherited, latestLaunch.instances, latestSessionInstances, submittedSource) &&
         inheritedProviderConfigured(inherited)
       ) {

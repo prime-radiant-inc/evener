@@ -126,6 +126,23 @@ describe("resolveSessionLaunchModel", () => {
     expect(resolved.excluded).toBe(true);
     expect(resolved.primary).not.toBe("anthropic/claude");
   });
+
+  test("a full model ID fallback stays available when the primary instance serves it", () => {
+    const input = decisionInput({
+      model: "openrouter/anthropic/claude-opus-5",
+      overrides: { modelFallbacks: ["anthropic/claude-opus-5"] },
+      catalog: catalog({ provider: "openrouter", model: "anthropic/claude-opus-5" }),
+      instances: [instance("openrouter"), instance("anthropic", { disabled: true })],
+      selection: null,
+    });
+    expect(resolveSessionLaunchModel(input).secondaryExcluded).toBe(false);
+    expect(
+      resolveSessionLaunchModel({
+        ...input,
+        overrides: { modelFallbacks: ["anthropic/claude-sonnet-4-5"] },
+      }).secondaryExcluded,
+    ).toBe(true);
+  });
 });
 
 describe("session instance availability", () => {

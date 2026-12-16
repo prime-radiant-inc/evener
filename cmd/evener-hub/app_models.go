@@ -679,7 +679,7 @@ func (s *WebServer) fetchLiveModels(ctx context.Context) []appwire.ModelDescript
 					continue
 				}
 				res, err := client.Registry().ResolveInstanceModelFacts(inst.Name, row.ID)
-				if err != nil || res.Model.Hidden || llm.LiveSaysNoTools(res) {
+				if err != nil || !registry.ModelVisible(res) {
 					// The same §5 visibility filter the child's own
 					// listing applies (resolveListing): a hidden row
 					// never reaches the picker either.
