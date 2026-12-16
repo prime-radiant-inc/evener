@@ -156,8 +156,10 @@ The [dispatcher](../internal/appserver/dispatch.go) takes a snapshot on each
 connection's first slot wait, first high-water refusal and first full-queue
 refusal. `refused` names the incoming method. `worker` names the serial request
 or shows `idle`. `worker_phase` distinguishes handling (`handler`), waiting for
-a read slot (`slot`) and queuing a response (`reply`). `worker_ms` measures the
-whole request so far. A refusal can occur with `reads=0`.
+a read slot (`slot`, once the bounded off-worker wait backlog is full) and
+queuing a response (`reply`). A slow read arriving while the 16 slots are
+occupied waits off the worker, so later ordered requests keep dispatching.
+`worker_ms` measures the whole request so far. A refusal can occur with `reads=0`.
 
 Each slot wait that reaches 30 seconds gets one more snapshot with its wait
 time (`stall_ms`). Snapshots count active reads by method and current phase,

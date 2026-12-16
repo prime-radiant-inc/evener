@@ -537,6 +537,29 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 				admission = c.beginSubscriptionAdmission(requestIDKey(msg.Request.ID), resolvedKey)
 			}
 		}
+		if c.trySlowReadSlot() {
+			if !c.confirmSlowReadSlot(ctx) {
+				c.finishSubscriptionAdmission(admission)
+				return
+			}
+			c.startSlowRead(ctx, msg, admission, method)
+			return
+		}
+		if !c.capSaturationAdvised {
+			c.capSaturationAdvised = true
+			c.server.logf("appserver: connection %s slow-read dispatch cap is full (%d in flight); %s", c.id, cap(c.slowReadSlots), c.dispatchSnapshot())
+		}
+		if c.trySlowReadWaiter() {
+			go func() {
+				defer c.releaseSlowReadWaiter()
+				if !c.awaitSlowReadSlot(ctx, method) {
+					c.finishSubscriptionAdmission(admission)
+					return
+				}
+				c.startSlowRead(ctx, msg, admission, method)
+			}()
+			return
+		}
 		if !c.acquireSlowReadSlot(ctx, method) {
 			c.finishSubscriptionAdmission(admission)
 			// Canceled while dequeued-awaiting-dispatch-capacity; the worker
@@ -544,16 +567,7 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 			// exits without executing anything further.
 			return
 		}
-		now := time.Now()
-		read := &slowRead{conn: c, method: method, phase: "handler", started: now, phaseSince: now}
-		c.slowReadMu.Lock()
-		c.slowReadInflight[read] = struct{}{}
-		c.slowReadMu.Unlock()
-		go func() {
-			defer c.finishSubscriptionAdmission(admission)
-			defer c.releaseSlowReadSlot(read)
-			c.handleAndEnqueue(context.WithValue(ctx, slowReadKey{}, read), msg)
-		}()
+		c.startSlowRead(ctx, msg, admission, method)
 		return
 	}
 	reply := func(resp appwire.Message) {
@@ -598,53 +612,33 @@ func threadReadAdmissionEligible(raw json.RawMessage) bool {
 	return appwire.ValidateThreadReadParams(params) == nil
 }
 
-// acquireSlowReadSlot takes one slowReadDispatchCap slot on behalf of the
-// worker before it spawns a slow read — the request's third lifecycle state,
-// dequeued awaiting dispatch capacity. A full cap parks the worker here, so
-// the blocked slow read and every request queued behind it wait for one of
-// the in-flight reads to finish: the design's second deliberate scheduling
-// change (ping bypass is the first), blocking backpressure like the request
-// queue and explicitly not the dead 128-slot limiter's wire error. The
-// acquire gets the same cancellation discipline as the dequeue: it selects on
-// ctx.Done so teardown is never held, and because select chooses randomly
-// when a slot release and cancellation are simultaneously ready, it re-checks
-// ctx.Err after acquiring — releasing the slot and reporting false on cancel,
-// so no slow read starts after cancellation is observable here.
-//
-// Saturation is observable like queue saturation: the first blocked acquire
-// per connection reports through Server.logf. And because the ping bypass
-// keeps the connection's heartbeat answering while the serial lane is dead
-// behind a saturated cap — a wedge PR #667 would have surfaced as a stalled
-// heartbeat — a single acquire parked past the stall threshold reports again,
-// naming the wait duration and the in-flight methods, so a wedged lane has an
-// operational signature even though the connection looks healthy.
-func (c *Connection) acquireSlowReadSlot(ctx context.Context, method string) bool {
-	acquired := false
+// trySlowReadSlot takes one slowReadDispatchCap slot without waiting.
+func (c *Connection) trySlowReadSlot() bool {
 	select {
 	case c.slowReadSlots <- struct{}{}:
-		acquired = true
+		return true
 	default:
+		return false
 	}
-	if !acquired {
-		c.markWorker(method, "slot")
-		if !c.capSaturationAdvised {
-			c.capSaturationAdvised = true
-			c.server.logf("appserver: connection %s slow-read dispatch cap is full (%d in flight); %s", c.id, cap(c.slowReadSlots), c.dispatchSnapshot())
-		}
-		start := time.Now()
-		stall := time.NewTimer(c.server.slowReadStallThreshold)
-		defer stall.Stop()
-		for !acquired {
-			select {
-			case c.slowReadSlots <- struct{}{}:
-				acquired = true
-			case <-stall.C:
-				c.server.logf("appserver: connection %s slow-read acquire for %s parked behind in-flight reads (stall_ms=%d; %s)", c.id, method, time.Since(start).Milliseconds(), c.dispatchSnapshot())
-			case <-ctx.Done():
-				return false
-			}
-		}
+}
+
+// trySlowReadWaiter reserves one off-worker slow-read wait slot, bounding
+// waiters without parking the ordered worker.
+func (c *Connection) trySlowReadWaiter() bool {
+	select {
+	case c.slowReadWaiters <- struct{}{}:
+		return true
+	default:
+		return false
 	}
+}
+
+func (c *Connection) releaseSlowReadWaiter() { <-c.slowReadWaiters }
+
+// confirmSlowReadSlot runs the post-acquire hook and cancellation re-check for
+// a caller that just took a slot. A canceled acquire releases the slot so no
+// slow read starts after cancellation is observable here.
+func (c *Connection) confirmSlowReadSlot(ctx context.Context) bool {
 	if c.server.afterSlowReadAcquire != nil {
 		c.server.afterSlowReadAcquire()
 	}
@@ -653,6 +647,62 @@ func (c *Connection) acquireSlowReadSlot(ctx context.Context, method string) boo
 		return false
 	}
 	return true
+}
+
+// startSlowRead registers one slow read and runs its handler on its own
+// goroutine. The caller holds a slowReadSlots slot; the goroutine releases it
+// when handleAndEnqueue returns.
+func (c *Connection) startSlowRead(ctx context.Context, msg appwire.Message, admission *subscriptionAdmission, method string) {
+	now := time.Now()
+	read := &slowRead{conn: c, method: method, phase: "handler", started: now, phaseSince: now}
+	c.slowReadMu.Lock()
+	c.slowReadInflight[read] = struct{}{}
+	c.slowReadMu.Unlock()
+	go func() {
+		defer c.finishSubscriptionAdmission(admission)
+		defer c.releaseSlowReadSlot(read)
+		c.handleAndEnqueue(context.WithValue(ctx, slowReadKey{}, read), msg)
+	}()
+}
+
+// acquireSlowReadSlot takes one slowReadDispatchCap slot on behalf of the
+// worker when the off-worker wait slots are full, parking the worker in the
+// bounded backpressure path. Saturation warnings share the one-shot cap
+// advisory executeOrdered already logged; a single acquire parked past the
+// stall threshold reports naming the wait duration and in-flight reads.
+func (c *Connection) acquireSlowReadSlot(ctx context.Context, method string) bool {
+	if c.trySlowReadSlot() {
+		return c.confirmSlowReadSlot(ctx)
+	}
+	c.markWorker(method, "slot")
+	return c.waitSlowReadSlot(ctx, method)
+}
+
+// awaitSlowReadSlot waits for a slot off the ordered worker, with the same
+// stall advisory and cancellation discipline as acquireSlowReadSlot. It never
+// changes the worker's diagnostic phase: the worker is free to run ordered
+// requests while this read waits.
+func (c *Connection) awaitSlowReadSlot(ctx context.Context, method string) bool {
+	if c.trySlowReadSlot() {
+		return c.confirmSlowReadSlot(ctx)
+	}
+	return c.waitSlowReadSlot(ctx, method)
+}
+
+func (c *Connection) waitSlowReadSlot(ctx context.Context, method string) bool {
+	start := time.Now()
+	stall := time.NewTimer(c.server.slowReadStallThreshold)
+	defer stall.Stop()
+	for {
+		select {
+		case c.slowReadSlots <- struct{}{}:
+			return c.confirmSlowReadSlot(ctx)
+		case <-stall.C:
+			c.server.logf("appserver: connection %s slow-read acquire for %s parked behind in-flight reads (stall_ms=%d; %s)", c.id, method, time.Since(start).Milliseconds(), c.dispatchSnapshot())
+		case <-ctx.Done():
+			return false
+		}
+	}
 }
 
 // tryRequestSlot takes one of pool's slots for a request the server's

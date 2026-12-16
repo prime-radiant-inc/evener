@@ -49,6 +49,10 @@ type Connection struct {
 	// before spawning a slow read; the slow-read goroutine releases it when
 	// handleAndEnqueue returns.
 	slowReadSlots chan struct{}
+	// slowReadWaiters bounds slow reads waiting off the ordered worker for a
+	// slowReadSlots slot (slowReadWaitCap). A waiter token is held only while
+	// the request waits, not while its handler runs.
+	slowReadWaiters chan struct{}
 	// requestPools counts, by the pool ConcurrentRequest named, the admitted
 	// requests in flight; each pool holds at most concurrentRequestCap, and
 	// requestsInFlight, their sum, at most concurrentRequestTotalCap.
