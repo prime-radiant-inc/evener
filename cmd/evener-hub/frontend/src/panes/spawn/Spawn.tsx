@@ -205,6 +205,10 @@ interface ProviderCompletionAttempt {
   generation: number;
 }
 
+/** A launch resolution computed synchronously for a pending start, so the
+ * decision does not wait for the draft preview state to commit. */
+type LaunchResolution = { status: "ready"; effective: LaunchConfigLayer } | { status: "error"; effective: null };
+
 // How long the working-directory field must be quiet before the pane reloads
 // the model catalog behind the Effort ladder. Long enough to collapse a typed
 // path into one load, short enough that the ladder is right by the time anyone
@@ -2581,10 +2585,7 @@ function SpawnForm({
     if (files.length > 0) attachments.ingestFiles(files, (message) => toasts.push("error", message));
   }
 
-  const unresolvedDraftExclusions =
-    resolveStatus !== "ready" && sessionHasDraftExclusions(providerSetup.instances, sessionInstances, submittedSource);
-  const sessionModelExcluded =
-    usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded || unresolvedDraftExclusions);
+  const sessionModelExcluded = usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded);
 
   function captureLaunchPrompt() {
     const { promptRevision, pendingShares } = draft.fields.getState();
@@ -2609,6 +2610,7 @@ function SpawnForm({
   async function doSpawn(
     submission: ReturnType<typeof captureLaunchPrompt>,
     ownsLaunchView: () => boolean,
+    resolvedOverride?: LaunchResolution,
   ): Promise<void> {
     if (pluginSelectionBlocked) {
       finishBusy();
@@ -2665,6 +2667,16 @@ function SpawnForm({
       finishBusy();
       return;
     }
+    const effectiveDefaultStatus = resolvedOverride ? resolvedOverride.status : latestLaunch.defaultStatus;
+    const effectiveDefaultModel = resolvedOverride
+      ? (resolvedOverride.effective?.model ?? "").trim()
+      : latestLaunch.defaultModel;
+    const effectiveFastCheapModel = resolvedOverride
+      ? resolvedOverride.effective?.fastCheapModel
+      : latestLaunch.fastCheapModel;
+    const effectiveModelFallbacks = resolvedOverride
+      ? resolvedOverride.effective?.modelFallbacks
+      : latestLaunch.modelFallbacks;
     const latestCatalog = latestLaunch.scopeMismatch ? null : latestLaunch.catalog;
     const providerAllowed = (ref: string) =>
       sessionProviderEnabled(
@@ -2678,8 +2690,8 @@ function SpawnForm({
       slashModel: null,
       overrides: latestAdvancedOverrides,
       model: latestFields.model,
-      defaultModel: latestLaunch.defaultModel,
-      defaultStatus: latestLaunch.defaultStatus,
+      defaultModel: effectiveDefaultModel,
+      defaultStatus: effectiveDefaultStatus,
       catalog: latestCatalog,
       instances: latestLaunch.instances,
       selection: latestSessionInstances,
@@ -2700,7 +2712,7 @@ function SpawnForm({
         modelCatalogScopeMismatch: latestLaunch.scopeMismatch,
         effortModel: slashEffortValidationModel({
           requested: builtinMatch.command.id === "reasoning-effort" ? builtinMatch.argsText.trim() : "",
-          originalModel: latestFields.model || latestLaunch.defaultModel,
+          originalModel: latestFields.model || effectiveDefaultModel,
           selectedModel: beforeSlash.primary,
           catalog: latestCatalog,
         }),
@@ -2728,10 +2740,10 @@ function SpawnForm({
     // The decision already carries Advanced model precedence and canonical identity.
     overrides = { ...overrides };
     delete overrides.model;
-    if (latestAdvancedOverrides.modelFallbacks === undefined && latestLaunch.modelFallbacks !== undefined) {
+    if (latestAdvancedOverrides.modelFallbacks === undefined && effectiveModelFallbacks !== undefined) {
       overrides = {
         ...overrides,
-        modelFallbacks: latestLaunch.modelFallbacks.filter(providerAllowed),
+        modelFallbacks: effectiveModelFallbacks.filter(providerAllowed),
       };
     }
     const resolved = resolveScalars(
@@ -2772,11 +2784,10 @@ function SpawnForm({
       return !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
     };
     const draftExclusions = sessionHasDraftExclusions(latestLaunch.instances, latestSessionInstances, submittedSource);
-    const unresolvedExclusions = latestLaunch.defaultStatus !== "ready" && draftExclusions;
-    const defaultSubmit =
-      !scalars.modelProvider && !scalars.model && latestLaunch.defaultModel === "" && draftExclusions;
-    if (!latestAdvancedOverrides.fastCheapModel && latestLaunch.fastCheapModel) {
-      const inherited = latestLaunch.fastCheapModel;
+    const unresolvedExclusions = effectiveDefaultStatus !== "ready" && draftExclusions;
+    const defaultSubmit = !scalars.modelProvider && !scalars.model && effectiveDefaultModel === "" && draftExclusions;
+    if (!latestAdvancedOverrides.fastCheapModel && effectiveFastCheapModel) {
+      const inherited = effectiveFastCheapModel;
       if (
         sessionDefaultOptedIn(inherited, latestLaunch.instances, latestSessionInstances, submittedSource) &&
         inheritedProviderConfigured(inherited)
@@ -3030,7 +3041,26 @@ function SpawnForm({
     const ownsLaunchView = captureLaunchView();
     try {
       await withLaunchConfig(submittedSource, (config) => config.createDirectory(path));
-      await doSpawn(submission, ownsLaunchView);
+      let resolvedOverride: LaunchResolution | undefined;
+      if (nativeSettings) {
+        const latestFields = draft.fields.getState();
+        const resolveOverrides = mergeAccessModeSandbox(latestFields.advancedOverrides, latestFields.accessMode) ?? {};
+        try {
+          const result = await resolveConfig(resolveOverrides);
+          if (ownsLaunchView()) {
+            setDefaultPreview({ draft, host: submittedSource, effective: result.effective });
+            setResolveStatus("ready");
+          }
+          resolvedOverride = { status: "ready", effective: result.effective };
+        } catch {
+          if (ownsLaunchView()) {
+            setDefaultPreview(null);
+            setResolveStatus("error");
+          }
+          resolvedOverride = { status: "error", effective: null };
+        }
+      }
+      await doSpawn(submission, ownsLaunchView, resolvedOverride);
     } catch (err) {
       reportStartFailure(err, { startDispatched: false, retryablePendingStart: false });
     } finally {

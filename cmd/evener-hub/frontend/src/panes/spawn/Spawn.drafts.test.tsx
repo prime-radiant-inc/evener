@@ -273,7 +273,7 @@ test("completion ownership: late missing-directory preflight cannot open a dialo
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(window.location.pathname).toBe("/settings");
   await completionNavigate("/new");
-  await user.click(await screen.findByRole("button", { name: "Create & start" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
 });
 
@@ -944,7 +944,7 @@ test("late missing-directory preflight keeps Create and start with its originati
   await act(async () => validation.resolve({ path: "/tmp/draft-a", valid: false }));
   expect(screen.queryByRole("dialog")).toBeNull();
   await visitSpawnURL("/new?dir=/tmp/draft-a");
-  await user.click(await screen.findByRole("button", { name: "Create & start" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
   expect(fake.calls.find((call) => call.method === "evener/dirs/create")?.params).toEqual({ path: "/tmp/draft-a" });
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({

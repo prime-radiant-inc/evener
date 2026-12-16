@@ -2539,7 +2539,7 @@ test("a create confirmation waits for the selected host's catalogs before creati
   act(() => releaseHarnesses({ data: [{ id: "evener", label: "evener", kind: "evener" }] }));
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
 
-  await user.click(screen.getByRole("button", { name: "Create & start" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   // The create and the launch both still name the host the path was preflighted
   // on, with the draft that host offered.
