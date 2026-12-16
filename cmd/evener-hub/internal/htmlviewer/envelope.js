@@ -96,10 +96,10 @@
         rect.top + scrollY + document.body.scrollHeight,
       );
       const resized = innerWidth === previous.width && innerHeight !== previous.height;
-      // A height-only resize into the height the viewer applied answers that
-      // hint; the first response may correct the size, and a later resize into
-      // the same height is feedback.
-      const applied = resized && innerHeight === previous.extent;
+      // A height-only resize into a height the viewer applied answers that
+      // hint; the first response may correct the size, and a later applied
+      // height is feedback once that correction is made.
+      const applied = resized && Math.abs(innerHeight - previous.extent) < 1;
       // A height-only resize is feedback when it shrinks the extent or repeats
       // the viewport delta; a mutation counts only after a growth the viewer applied.
       const echo = resized &&

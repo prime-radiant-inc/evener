@@ -131,6 +131,11 @@ const ratchetApp = `<style>html,body{margin:0}button{display:block;height:30px;m
 const ratioApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:110vh}</style>` +
 	counter + `<div id="box"></div>`
 
+// The fractional block makes the posted extent differ from the frame's integer
+// viewport, so an applied height must match within a sub-pixel.
+const fractionalRatioApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:calc(200vh + 0.25px)}</style>` +
+	counter + `<div id="box"></div>`
+
 // The author grows its content as the seat height changes and shrinks it at a
 // later height, so a guard armed by the growth would drop the real shrink.
 const staleGrowthApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:1970px}</style>` +
@@ -236,6 +241,7 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-carried", []byte(carriedApp)},
 		{"/app-ratchet", []byte(ratchetApp)},
 		{"/app-ratio", []byte(ratioApp)},
+		{"/app-ratio-fractional", []byte(fractionalRatioApp)},
 		{"/app-stale-growth", []byte(staleGrowthApp)},
 		{"/app-stale-grew", []byte(staleGrewApp)},
 	} {

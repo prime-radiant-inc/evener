@@ -433,7 +433,7 @@ for (const engine of engines) {
       // each measurement; repeated matching deltas must not ratchet to the cap.
       // A viewport-relative block grows by more than the viewport delta, so a
       // differing delta must not ratchet either.
-      for (const path of ["app-ratchet", "app-ratio"]) {
+      for (const path of ["app-ratchet", "app-ratio", "app-ratio-fractional"]) {
         await openApp(path);
         const ratchet = await height();
         assert.ok(
