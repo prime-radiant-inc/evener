@@ -101,7 +101,11 @@ summary the collapsed row needs (`summaryTarget`, `summaryDetail`, watch
 records, first substantive line). A file tool's `summaryTarget` is a workspace
 path only when the call named one; a call whose arguments the daemon could not
 read leaves it unset rather than naming the tool, so a collapsed row never
-offers to open a file the call never named.
+offers to open a file the call never named. A stripped `use_skill` call keeps
+the skill name in `summaryTarget` and its optional document in
+`summaryDetail`; a stripped `memory_read` call keeps its scoped page path
+(`scope/file_path` for a known scope, otherwise the bare path) in
+`summaryTarget`.
 
 `evener/thread/history/items/fetch` returns the bodies of the rows the view
 stripped. A successful fetch reports a row the snapshot no longer holds in

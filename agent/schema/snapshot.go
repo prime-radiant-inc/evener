@@ -590,6 +590,21 @@ func SaveSessionMetaWithFS(fs afero.Fs, dir string, meta SessionMeta) error {
 	return saveSessionMetaLocked(fs, dir, meta)
 }
 
+// WithSessionMetaWriteLock runs fn while holding the same in-process and
+// cross-process locks TombstoneSessionMeta and SaveSessionMeta take. It is for
+// a caller that must check the deletion marker and create the session's
+// directory as one step against a concurrent tombstone. fn must not call a
+// session-meta write entry point for the same session.
+func WithSessionMetaWriteLock(dir, id string, fn func() error) error {
+	if err := ValidateSessionID(id); err != nil {
+		return err
+	}
+	lock := sessionMetaWriteLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	return withSessionMetaCrossProcessLock(sessionMetaFS, dir, id, fn)
+}
+
 // AppendSessionObservedBy records a deduplicated observer UI relationship
 // without changing other persisted session metadata.
 func AppendSessionObservedBy(dir, workerSessionID, observerSessionID string) error {

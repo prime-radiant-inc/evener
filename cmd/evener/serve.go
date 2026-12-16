@@ -857,6 +857,12 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
 		return err
 	}
+	listenerLifetime, err := daemonprocess.PrepareListenerLifetime(sd, sess.ID())
+	if err != nil {
+		sess.Close()
+		listener.Close() //nolint:errcheck // returning the preparation failure; the close error is not actionable
+		return fmt.Errorf("prepare listener lifetime: %w", err)
+	}
 	srv := deps.newServer(server.ServerConfig{
 		AppReplaySize: *appReplaySize,
 		HubToken:      hubToken,
@@ -1135,7 +1141,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}()
 	}
 
-	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, drain)
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, drain)
 }
 
 // removeRendezvousAtShutdown spends rendezvousRemovalAttempts on remove,

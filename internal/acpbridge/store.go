@@ -219,6 +219,13 @@ func Open(stateDir, threadID, profile, cwd string, options ...Option) (*Store, e
 		return nil, errors.New("ACP ownership lock unavailable")
 	}
 	s := &Store{path: schema.SessionTranscriptPath(stateDir, threadID), journalPath: journalPath(dir), stateDir: stateDir, release: release, child: opts.child}
+	tombstoned, err := schema.SessionMetaTombstoned(stateDir, threadID)
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	if tombstoned {
+		return nil, errors.Join(schema.ErrSessionDeleted, s.Close())
+	}
 	if err := s.open(stateDir, threadID, profile, cwd); err != nil {
 		return nil, errors.Join(err, s.Close())
 	}
@@ -242,7 +249,16 @@ func (s *Store) open(stateDir, id, profile, cwd string) error {
 				}
 			}
 		}
-		if err := os.MkdirAll(filepath.Dir(s.journalPath), 0700); err != nil {
+		if err := schema.WithSessionMetaWriteLock(stateDir, id, func() error {
+			tombstoned, err := schema.SessionMetaTombstoned(stateDir, id)
+			if err != nil {
+				return err
+			}
+			if tombstoned {
+				return schema.ErrSessionDeleted
+			}
+			return os.MkdirAll(filepath.Dir(s.journalPath), 0700)
+		}); err != nil {
 			return err
 		}
 		for _, d := range []string{schema.SessionsDir(stateDir), stateDir} {

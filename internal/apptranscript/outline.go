@@ -168,6 +168,11 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 			meta.SummaryTarget = `"` + clipBytes(query, outlineSummaryTargetClip) + `"`
 			meta.SummaryDetail = searchResultCount(item.Output, "results")
 		}
+	case "use_skill":
+		meta.SummaryTarget = envvars.FirstNonEmpty(stringArg(args, "skill_name"), stringArg(args, "name"))
+		meta.SummaryDetail = strings.TrimSpace(stringArg(args, "doc"))
+	case "memory_read":
+		meta.SummaryTarget = memoryFileTarget(args)
 	case "run_code":
 		targetMayBeEmpty = true
 		var envelope struct {
@@ -681,6 +686,21 @@ func numberArg(args map[string]any, key string) (float64, bool) {
 
 func filePathArg(args map[string]any) string {
 	return envvars.FirstNonEmpty(stringArg(args, "file_path"), stringArg(args, "path"))
+}
+
+// memoryFileTarget mirrors appwire-client's memoryFileTarget: carry the
+// scope only when it is one of the tool's scopes, and keep historical bare
+// paths readable when the request carried none.
+func memoryFileTarget(args map[string]any) string {
+	path := filePathArg(args)
+	if path == "" {
+		return ""
+	}
+	switch scope := stringArg(args, "scope"); scope {
+	case "personal", "project", "session":
+		return scope + "/" + path
+	}
+	return path
 }
 
 func patchTargets(args map[string]any) string {

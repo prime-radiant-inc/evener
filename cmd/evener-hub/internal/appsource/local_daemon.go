@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -483,7 +484,7 @@ func (s *LocalDaemonSource) AcquireRelaySession(ref appwire.Ref) (RelaySessionRo
 				if resolveErr != nil {
 					return nil, nil, resolveErr
 				}
-				transport, dialErr := s.dial(ctx, currentEntry.Endpoint, s.client, daemonAuthHeader(currentEntry.HubToken))
+				transport, dialErr := s.dialDaemon(ctx, currentEntry)
 				if dialErr != nil {
 					if callerErr := ctx.Err(); callerErr != nil {
 						return nil, nil, callerErr
@@ -1796,7 +1797,7 @@ func (s *LocalDaemonSource) withClientCallMapper(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	transport, err := s.dial(ctx, entry.Endpoint, s.client, daemonAuthHeader(entry.HubToken))
+	transport, err := s.dialDaemon(ctx, entry)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -1820,6 +1821,21 @@ func (s *LocalDaemonSource) withClientCallMapper(
 		return mapCallError(err)
 	}
 	return nil
+}
+
+// dialDaemon dials one local daemon endpoint while holding the listener
+// lifetime lease, so a daemon shutdown cannot close and replace the listener
+// between dial admission and connection establishment.
+func (s *LocalDaemonSource) dialDaemon(ctx context.Context, entry rendezvous.Entry) (appwire.Transport, error) {
+	release, err := daemonprocess.AcquireListenerDial(ctx, entry)
+	if err != nil {
+		if callerErr := ctx.Err(); callerErr != nil {
+			return nil, callerErr
+		}
+		return nil, appwire.RetryableSessionUnavailable("local daemon listener lifetime unavailable: " + err.Error())
+	}
+	defer release()
+	return s.dial(ctx, entry.Endpoint, s.client, daemonAuthHeader(entry.HubToken))
 }
 
 // localDaemonDialError maps transport-level failures observed during the

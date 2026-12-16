@@ -38,10 +38,18 @@ func listedACPHarnessForRow(row hubcore.PastRow, entry hubcore.PastEntry) (strin
 
 func refuseACPArchiveMutation(entry hubcore.PastEntry) error {
 	profile, err := savedACPHarness(entry)
-	if err != nil {
+	if err != nil && profile == "" {
 		return appwire.Unavailable(err.Error())
 	}
 	if profile != "" {
+		if err != nil {
+			wire := appwire.Unavailable("saved ACP history is read-only because its owner journal is missing or unreadable; inspect the saved history or start a new thread if the owner cannot restore this one")
+			if data, ok := appwire.ErrorDataOf(wire.Data); ok {
+				data.Cause = err.Error()
+				wire.Data = data
+			}
+			return wire
+		}
 		return appwire.Unavailable("saved ACP history is read-only; explicitly resume the owning harness to continue")
 	}
 	return nil

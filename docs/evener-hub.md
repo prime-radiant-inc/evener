@@ -47,6 +47,13 @@ further, put it behind an SSH tunnel, VPN or private-network firewall, or an
 authenticated reverse proxy — the token is a bearer capability, not a per-user
 login system.
 
+A daemon's shutdown takes its listener's exclusive dial lock before closing the
+listener and holds it until the session's ownership proof is released, so no
+dial can verify the old owner and reach a replacement listener. The hub holds
+the same lock shared across an admitted daemon dial; a concurrent shutdown and
+connection therefore either reaches the daemon that owns the listener or waits
+until shutdown releases it and returns a retryable session-unavailable result.
+
 ### Rotate a leaked token or revoke a lost device
 
 Rotate the shared hub credential, not just the pairing invitation. Every browser,
