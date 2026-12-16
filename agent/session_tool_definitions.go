@@ -448,8 +448,9 @@ func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap ma
 // isPreloadedToolLocked reports whether canonicalName is sent with its full
 // schema upfront rather than deferred as a minimal stub. Built-in tools in
 // defaultPreloadedTools, non-built-in tools (MCP, plugin, custom), configured
-// PreloadTools, the configured result tool, and role-required tools for Manager
-// and parent-observer sessions are preloaded in full.
+// PreloadTools, the configured result tool, URL tools and (when memory is
+// enabled) native memory tools in interactive root sessions, and role-required
+// tools for Manager and parent-observer sessions are preloaded in full.
 func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
 	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() || s.isCodeModeOnlySurfaceLocked() {
 		return true
@@ -459,6 +460,15 @@ func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string
 	}
 	if defaultPreloadedTools[canonicalName] || s.isConfiguredPreloadToolLocked(canonicalName, nameMap) {
 		return true
+	}
+	if s.isInteractiveRoot() {
+		switch canonicalName {
+		case "urls_add", "urls_remove":
+			return true
+		}
+		if !memoryNamespaceUnavailable(s.cfg) && slices.Contains(nativeMemoryToolNames, canonicalName) {
+			return true
+		}
 	}
 	if s.hubEnabled || s.cfg.spawn.parentWatchGranted {
 		switch canonicalName {

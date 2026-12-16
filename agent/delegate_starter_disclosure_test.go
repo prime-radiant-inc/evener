@@ -38,7 +38,7 @@ func starterDisclosureTurns(sess *Session) []schema.Turn {
 
 func TestDelegateStarterKitDisclosurePreloadsBriefNamedAndKitTools(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t, withStateDir(t.TempDir()), withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}))
+	sess := newSession(t, withStateDir(t.TempDir()), withConfig(SessionConfig{MemoryStateRoot: t.TempDir(), spawn: spawnConfig{parentSessionID: "parent-session", depth: 1}}))
 	brief := "Search the archive with memory_search, review old runs with read_transcript, and close with notes_agent_set."
 	sess.appendDelegateStarterKitDisclosure(brief)
 	turns := starterDisclosureTurns(sess)

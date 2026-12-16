@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm"
 )
 
@@ -323,5 +325,131 @@ func TestResumeOfOptedOutSessionWithoutStateHomeDoesNotWarn(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("warned about memory for an opted-out session: %s", stderr.String())
+	}
+}
+
+// TestServeHubLaunchMemoryPreloadDefault drives the real hub spawn argv
+// (launchconfig.ToArgs -> runServeWithDeps -> agent.NewSession) and verifies
+// that interactive hub sessions advertise full URL tool schemas upfront,
+// advertise full memory tool schemas upfront when memory is enabled (omitting
+// them when memory is disabled), and non-interactive hub sessions keep both
+// deferred behind tool_search.
+func TestServeHubLaunchMemoryPreloadDefault(t *testing.T) {
+	memoryTools := []string{"memory_read", "memory_write", "memory_edit", "memory_search", "memory_delete"}
+	urlTools := []string{"urls_add", "urls_remove"}
+	cases := []struct {
+		name             string
+		layer            launchconfig.Layer
+		wantMemPreloaded bool
+		wantMemDeferred  bool
+		wantURLPreloaded bool
+		wantURLDeferred  bool
+	}{
+		{
+			name:             "interactive_default_memory",
+			layer:            launchconfig.Layer{Model: "openai/gpt-test"},
+			wantMemPreloaded: true,
+			wantURLPreloaded: true,
+		},
+		{
+			name:             "interactive_explicit_memory_on",
+			layer:            launchconfig.Layer{Model: "openai/gpt-test", MemoryEnabled: new(true)},
+			wantMemPreloaded: true,
+			wantURLPreloaded: true,
+		},
+		{
+			name:             "interactive_memory_disabled",
+			layer:            launchconfig.Layer{Model: "openai/gpt-test", MemoryEnabled: new(false)},
+			wantURLPreloaded: true,
+		},
+		{
+			name:            "non_interactive_memory_enabled",
+			layer:           launchconfig.Layer{Model: "openai/gpt-test", NonInteractive: new(true)},
+			wantMemDeferred: true,
+			wantURLDeferred: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := memoryLaunchFixture(t)
+			installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+			stop := errors.New("session inspected")
+			var defs []llm.ToolDefinition
+			deps := defaultServeDeps()
+			deps.newSession = func(client *llm.Client, profile *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+				sess, err := agent.NewSession(client, profile, env, cfg)
+				if err != nil {
+					return nil, err
+				}
+				defs = sess.ToolDefinitions()
+				sess.Close()
+				return nil, stop
+			}
+			args := append(
+				[]string{"--dir", dir, "--state-dir", t.TempDir(), "--run-dir", t.TempDir()},
+				launchconfig.ToArgs(launchconfig.Resolved{Effective: tc.layer})...,
+			)
+			if err := runServeWithDeps(args, deps); !errors.Is(err, stop) {
+				t.Fatalf("runServeWithDeps = %v, want %v", err, stop)
+			}
+			byName := make(map[string]llm.ToolDefinition, len(defs))
+			for _, td := range defs {
+				byName[td.Name] = td
+			}
+			for _, name := range memoryTools {
+				td, ok := byName[name]
+				switch {
+				case tc.wantMemPreloaded:
+					if !ok {
+						t.Fatalf("ToolDefinitions missing preloaded %q", name)
+					}
+					props, _ := td.Parameters["properties"].(map[string]any)
+					if _, hasScope := props["scope"]; !hasScope {
+						t.Fatalf("preloaded %q missing scope property: %#v", name, td.Parameters)
+					}
+					req, _ := td.Parameters["required"].([]string)
+					if !slices.Contains(req, "scope") || !slices.Contains(req, "intent") {
+						t.Fatalf("preloaded %q required = %v, want scope and intent", name, req)
+					}
+				case tc.wantMemDeferred:
+					if !ok {
+						t.Fatalf("ToolDefinitions missing deferred %q", name)
+					}
+					props, _ := td.Parameters["properties"].(map[string]any)
+					if len(props) != 0 || td.Description != "" {
+						t.Fatalf("deferred %q unexpectedly had full schema: desc=%q params=%#v", name, td.Description, td.Parameters)
+					}
+				default:
+					if ok {
+						t.Fatalf("memory-disabled ToolDefinitions unexpectedly advertised %q", name)
+					}
+				}
+			}
+			for _, name := range urlTools {
+				td, ok := byName[name]
+				switch {
+				case tc.wantURLPreloaded:
+					if !ok {
+						t.Fatalf("ToolDefinitions missing preloaded %q", name)
+					}
+					wantKey := "url"
+					if name == "urls_remove" {
+						wantKey = "id"
+					}
+					req, _ := td.Parameters["required"].([]string)
+					if !slices.Contains(req, wantKey) || !slices.Contains(req, "intent") {
+						t.Fatalf("preloaded %q required = %v, want %s and intent", name, req, wantKey)
+					}
+				case tc.wantURLDeferred:
+					if !ok {
+						t.Fatalf("ToolDefinitions missing deferred %q", name)
+					}
+					props, _ := td.Parameters["properties"].(map[string]any)
+					if len(props) != 0 || td.Description != "" {
+						t.Fatalf("deferred %q unexpectedly had full schema: desc=%q params=%#v", name, td.Description, td.Parameters)
+					}
+				}
+			}
+		})
 	}
 }

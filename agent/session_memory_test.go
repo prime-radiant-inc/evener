@@ -3445,37 +3445,48 @@ func TestMemoryWarningDeliveryRestricted(t *testing.T) {
 func TestMemorySchemaAndOutputAliases(t *testing.T) {
 	t.Parallel()
 	pairs := map[string]string{"memory_read": "read_file", "memory_write": "write_file", "memory_edit": "edit_file", "memory_search": "grep", "memory_delete": "write_file"}
-	var sess *Session
+	checkRequired := func(t *testing.T, def llm.ToolDefinition) {
+		t.Helper()
+		required, _ := def.Parameters["required"].([]string)
+		for _, field := range []string{"scope", "intent"} {
+			if !slices.Contains(required, field) {
+				t.Fatalf("advertised %s does not require %s: %v", def.Name, field, required)
+			}
+		}
+	}
 	s := newSession(t, withConfig(SessionConfig{MemoryStateRoot: t.TempDir()}), withSteps(func(req llm.Request) llm.Response {
 		if !hasToolDef(req.Tools, "memory_read") || !hasToolDef(req.Tools, "tool_search") {
-			t.Fatal("request missing deferred memory_read stub or tool_search")
+			t.Fatal("request missing preloaded memory_read or tool_search")
+		}
+		byName := make(map[string]llm.ToolDefinition, len(req.Tools))
+		for _, td := range req.Tools {
+			byName[td.Name] = td
 		}
 		seen := 0
-		sess.mu.Lock()
-		defs := make([]llm.ToolDefinition, 0, len(pairs))
 		for name := range pairs {
-			def, ok := sess.deferredToolDefinitionLocked(name)
+			def, ok := byName[name]
 			if !ok {
 				continue
 			}
-			defs = append(defs, def)
-		}
-		sess.mu.Unlock()
-		for _, def := range defs {
 			seen++
-			required, _ := def.Parameters["required"].([]string)
-			for _, field := range []string{"scope", "intent"} {
-				if !slices.Contains(required, field) {
-					t.Fatalf("advertised %s does not require %s: %v", def.Name, field, required)
-				}
-			}
+			checkRequired(t, def)
 		}
 		if seen != len(pairs) {
-			t.Fatalf("deferred memory tools=%d want=%d", seen, len(pairs))
+			t.Fatalf("preloaded memory tools=%d want=%d", seen, len(pairs))
 		}
 		return agenttest.FinalResponse("schemas checked")
 	}))
-	sess = s
+	nonInteractive := newSession(t, withConfig(SessionConfig{MemoryStateRoot: t.TempDir(), NonInteractive: true}))
+	nonInteractive.mu.Lock()
+	for name := range pairs {
+		def, ok := nonInteractive.deferredToolDefinitionLocked(name)
+		if !ok {
+			nonInteractive.mu.Unlock()
+			t.Fatalf("non-interactive session missing deferred %s", name)
+		}
+		checkRequired(t, def)
+	}
+	nonInteractive.mu.Unlock()
 	for name, base := range pairs {
 		memory, ordinary := s.reg.Get(name), s.reg.Get(base)
 		if memory == nil || ordinary == nil || memory.Limit != ordinary.Limit {
