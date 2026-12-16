@@ -253,6 +253,140 @@ func TestRunServeClearAfterExplicitDirResumeStaysInRuntimeDir(t *testing.T) {
 	}
 }
 
+// TestRunServeClearResumedSubdirInsideManagedLaneTransfersRootLock pins that a
+// resumed session whose --dir is a subdirectory inside its saved managed
+// worktree re-enters the lane root, so thread/clear transfers the root's
+// occupancy marker to the replacement instead of leaving it in an unlocked
+// managed worktree.
+func TestRunServeClearResumedSubdirInsideManagedLaneTransfersRootLock(t *testing.T) {
+	repo := newClearLaneRepo(t)
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("canonicalize repo: %v", err)
+	}
+	stateDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("canonicalize state dir: %v", err)
+	}
+	runDir := t.TempDir()
+	project, err := identifier.ResolveProject(repo)
+	if err != nil {
+		t.Fatalf("resolve project: %v", err)
+	}
+	lane := filepath.Join(stateDir, "worktrees", project.ID, "lane")
+	if err := os.MkdirAll(filepath.Dir(lane), 0o755); err != nil {
+		t.Fatalf("create lane parent: %v", err)
+	}
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	gitRun("worktree", "add", "-q", "-b", "lane", "--", lane, "HEAD")
+	chosenDir := filepath.Join(lane, "subdir")
+	if err := os.MkdirAll(chosenDir, 0o755); err != nil {
+		t.Fatalf("create chosen subdir: %v", err)
+	}
+	chosenDir, err = filepath.EvalSymlinks(chosenDir)
+	if err != nil {
+		t.Fatalf("canonicalize chosen subdir: %v", err)
+	}
+
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	seedResumableSession(t, stateDir, sessionID, sessionID)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("load seeded meta: %v", err)
+	}
+	meta.ProjectDir = repo
+	meta.EnvInfo = schema.EnvironmentInfo{WorkingDir: repo}
+	meta.WorktreePath = lane
+	meta.WorktreeManaged = true
+	meta.WorktreeRestoreRoot = repo
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("save session meta: %v", err)
+	}
+
+	deps, state, _ := newClearServeDeps(t)
+	innerClearSession := deps.newClearSession
+	var clearEnvDir string
+	deps.newClearSession = func(client *llm.Client, profile *agentprovider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+		clearEnvDir = env.WorkingDirectory()
+		return innerClearSession(client, profile, env, cfg)
+	}
+	innerRestore := deps.restoreSession
+	var oldSess *agent.Session
+	deps.restoreSession = func(client *llm.Client, profile *agentprovider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		sess, err := innerRestore(client, profile, env, meta, cfg)
+		oldSess = sess
+		return sess, err
+	}
+
+	var clearErr error
+	var liveLane agent.WorktreeLane
+	var liveLockReason, afterClearLockReason string
+	var newMeta schema.SessionMeta
+	deps.serveHTTP = func(*http.Server, net.Listener) error {
+		if oldSess == nil {
+			t.Error("resumed session was not restored")
+		} else {
+			liveLane = oldSess.WorktreeLane()
+			liveLockReason = clearLaneLockReason(t, lane)
+			if err := state.srv.clear(context.Background(), appwire.ThreadClearParams{
+				Ref:                "local:" + sessionID,
+				ClientMutationID:   "clear-resumed-subdir",
+				ExpectedInstanceID: sessionID,
+			}); err != nil {
+				clearErr = err
+			}
+			if replacement := state.session(0); replacement != nil {
+				newMeta = replacement.Meta()
+			}
+			afterClearLockReason = clearLaneLockReason(t, lane)
+		}
+		state.srv.shutdown()
+		return http.ErrServerClosed
+	}
+	args := []string{
+		"--model", "openai/gpt-test",
+		"--addr", "127.0.0.1:0",
+		"--resume", sessionID,
+		"--dir", chosenDir,
+		"--state-dir", stateDir,
+		"--run-dir", runDir,
+	}
+	if err := runServeWithDeps(args, deps); err != nil {
+		t.Fatalf("serve resumed session and clear: %v", err)
+	}
+	if clearErr != nil {
+		t.Fatalf("thread/clear: %v", clearErr)
+	}
+	if liveLane.Path != lane || !liveLane.Managed {
+		t.Errorf("live WorktreeLane = %+v, want active managed lane root %q", liveLane, lane)
+	}
+	if !strings.Contains(liveLockReason, sessionID) {
+		t.Errorf("live lane lock = %q, want this session's marker", liveLockReason)
+	}
+	if clearEnvDir != lane {
+		t.Errorf("replacement environment = %q, want lane root %q", clearEnvDir, lane)
+	}
+	if newMeta.ID == "" {
+		t.Fatal("clear installed no replacement metadata")
+	}
+	if newMeta.WorktreePath != lane || !newMeta.WorktreeManaged {
+		t.Errorf("replacement worktree = (%q,%v), want managed lane %q", newMeta.WorktreePath, newMeta.WorktreeManaged, lane)
+	}
+	if newMeta.WorktreeRestoreRoot != repo || newMeta.HomeDir() != repo {
+		t.Errorf("replacement restore root = %q home = %q, want %q", newMeta.WorktreeRestoreRoot, newMeta.HomeDir(), repo)
+	}
+	if !strings.Contains(afterClearLockReason, newMeta.ID) || afterClearLockReason == liveLockReason {
+		t.Errorf("lane lock after clear = %q, want transferred marker for replacement %q (was %q)", afterClearLockReason, newMeta.ID, liveLockReason)
+	}
+}
+
 func clearLaneLockReason(t *testing.T, lane string) string {
 	t.Helper()
 	pointer, err := os.ReadFile(filepath.Join(lane, ".git"))

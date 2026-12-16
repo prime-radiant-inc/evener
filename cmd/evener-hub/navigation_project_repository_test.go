@@ -249,6 +249,156 @@ func TestNavigationProjectionUsesRuntimeOriginOnlyForRecordedHome(t *testing.T) 
 	})
 }
 
+// TestRemovedManagedWorktreeKeepsOriginByRecordedLaneProject covers a clean
+// session whose managed worktree was removed while the main checkout remains:
+// the missing lane still proves the saved runtime origin belongs to the
+// recorded home when the lane path names that project. Missing or mismatched
+// runtime directories outside such a lane keep their origin excluded.
+func TestRemovedManagedWorktreeKeepsOriginByRecordedLaneProject(t *testing.T) {
+	t.Parallel()
+	const originB = "git@github.com:owner/runtime-repo.git"
+	now := time.Now().UTC()
+	root := t.TempDir()
+	main := filepath.Join(root, "project-a")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainInfo, err := identifier.ResolveProject(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findListed := func(t *testing.T, listed appwire.ThreadListResponse, id string) appwire.Thread {
+		t.Helper()
+		for _, row := range listed.Data {
+			if row.ID == id {
+				return row
+			}
+		}
+		t.Fatalf("thread list omitted %q: %+v", id, listed.Data)
+		return appwire.Thread{}
+	}
+
+	t.Run("missing managed lane keeps origin", func(t *testing.T) {
+		lane := filepath.Join(root, "state", "worktrees", mainInfo.ID, "lane")
+		localSession := identifier.MustNewSessionID()
+		past, _, _ := seedPastProjectState(t, "removed-lane-origin", localSession, schema.SessionMeta{
+			CreatedAt: now, UpdatedAt: now,
+			OriginalPrompt:      "work in a managed lane that was later removed",
+			ProjectDir:          main,
+			WorktreePath:        lane,
+			WorktreeManaged:     true,
+			WorktreeRestoreRoot: main,
+			EnvInfo: schema.EnvironmentInfo{
+				WorkingDir:   lane,
+				GitBranch:    "main",
+				GitOriginURL: originB,
+			},
+		}, func(string, string) {})
+		owningCfg := hubcore.WebConfig{Past: past}
+		listed, err := hubThreadList(t.Context(), owningCfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+		if err != nil {
+			t.Fatalf("owning hub list: %v", err)
+		}
+		row := findListed(t, listed, localSession)
+		if row.GitInfo == nil || row.GitInfo.OriginURL == "" {
+			t.Fatalf("listed git info = %+v, want origin kept for removed managed lane", row.GitInfo)
+		}
+
+		remoteProject := identifier.ProjectFromCanonicalPath("/remote/project-a")
+		cache := &hubcore.RemoteThreadCache{}
+		cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+			ID:          "remote-thread",
+			Source:      "remote",
+			CWD:         "/remote/project-a",
+			ProjectID:   remoteProject.ID,
+			ProjectPath: remoteProject.CanonicalPath,
+			CreatedAt:   now.Unix(),
+			UpdatedAt:   now.Unix(),
+			Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+			GitInfo:     &appwire.GitInfo{OriginURL: originB},
+			Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
+		}}, true), nil)
+		web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
+		snapshot := web.navigationSnapshot(t.Context())
+		tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+		projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+			GenerationID: "00112233445566778899aabbccddeeff",
+			Revision:     0,
+			Tree:         tree,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey := identifier.RepositoryProjectIDForScope("github.com/owner/runtime-repo", string(navigationResourceProjects))
+		if len(catalog.Projects) != 1 || catalog.Projects[0].Key != wantKey {
+			t.Fatalf("coalesced projects = %+v, want one repository project %q", catalog.Projects, wantKey)
+		}
+	})
+
+	unmatched := []struct {
+		name string
+		meta schema.SessionMeta
+	}{
+		{
+			name: "unrelated missing runtime",
+			meta: schema.SessionMeta{
+				ProjectDir: main,
+				EnvInfo: schema.EnvironmentInfo{
+					WorkingDir:   filepath.Join(root, "removed-unrelated"),
+					GitBranch:    "main",
+					GitOriginURL: originB,
+				},
+			},
+		},
+		{
+			name: "mismatched managed lane project",
+			meta: func() schema.SessionMeta {
+				otherProject := identifier.ProjectFromCanonicalPath("/remote/other-project")
+				lane := filepath.Join(root, "state", "worktrees", otherProject.ID, "lane")
+				return schema.SessionMeta{
+					ProjectDir:      main,
+					WorktreePath:    lane,
+					WorktreeManaged: true,
+					EnvInfo: schema.EnvironmentInfo{
+						WorkingDir:   lane,
+						GitBranch:    "main",
+						GitOriginURL: originB,
+					},
+				}
+			}(),
+		},
+	}
+	for _, tc := range unmatched {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := tc.meta
+			meta.CreatedAt, meta.UpdatedAt = now, now
+			meta.OriginalPrompt = "runtime origin should stay excluded"
+			localSession := identifier.MustNewSessionID()
+			past, _, _ := seedPastProjectState(t, "removed-lane-mismatch", localSession, meta, func(string, string) {})
+			listed, err := hubThreadList(t.Context(), hubcore.WebConfig{Past: past}, appsource.NewRegistry(), appwire.ThreadListParams{})
+			if err != nil {
+				t.Fatalf("owning hub list: %v", err)
+			}
+			row := findListed(t, listed, localSession)
+			if row.GitInfo == nil || row.GitInfo.Branch != "main" || row.GitInfo.OriginURL != "" {
+				t.Fatalf("listed git info = %+v, want branch preserved and origin excluded", row.GitInfo)
+			}
+			web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past})
+			snapshot := web.navigationSnapshot(t.Context())
+			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
+			for _, project := range tree.Projects {
+				if project.Key == mainInfo.ID && project.Repository != "" {
+					t.Fatalf("project repository = %q, want runtime origin excluded", project.Repository)
+				}
+			}
+		})
+	}
+}
+
 // TestFleetGroupingIgnoresOwningHubRuntimeOriginForResumedDir covers two
 // connected hubs: the owning hub lists a project A session resumed into a
 // checkout of repo B, and the connected hub has its own project B session.

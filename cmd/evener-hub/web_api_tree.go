@@ -687,7 +687,13 @@ func (s *WebServer) verifiedLocalNavigationMetas(metas []schema.SessionMeta, loc
 }
 
 func (s *WebServer) runtimeOriginBelongsToHome(meta schema.SessionMeta) bool {
-	return runtimeDirMatchesRecordedHome(s.cfg.ProjectMapCache.ResolveProject, meta.HomeDir(), meta.EnvInfo.WorkingDir)
+	return runtimeDirMatchesRecordedHome(
+		s.cfg.ProjectMapCache.ResolveProject,
+		meta.HomeDir(),
+		meta.EnvInfo.WorkingDir,
+		meta.WorktreePath,
+		meta.WorktreeManaged,
+	)
 }
 
 // deletedSessionChildIDs names the ACP roots whose single-session delete expands

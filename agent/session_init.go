@@ -1671,7 +1671,9 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	if explicitDir && s.projectDir != "" && chosen == canonicalOrClean(s.projectDir) {
 		explicitDir = false
 	}
-	if explicitDir && meta.WorktreePath != "" && chosen == canonicalOrClean(meta.WorktreePath) {
+	// A chosen directory inside the saved worktree re-enters it: only the root
+	// carries the lane's occupancy lock and registered worktree identity.
+	if explicitDir && meta.WorktreePath != "" && identifier.PathUnder(chosen, canonicalOrClean(meta.WorktreePath)) {
 		explicitDir = false
 	}
 	if err := s.resumeWorktreeReentry(meta, explicitDir); err != nil {

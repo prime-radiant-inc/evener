@@ -476,20 +476,28 @@ func annotateThreadProjectsWithHome(threads []appwire.Thread, resolve func(strin
 
 // indexedThreadHome returns a local thread's indexed recorded project home.
 func indexedThreadHome(cfg hubcore.WebConfig, thread appwire.Thread) string {
+	home, _, _ := indexedThreadHomeAndWorktree(cfg, thread)
+	return home
+}
+
+// indexedThreadHomeAndWorktree returns a local thread's indexed recorded home
+// and saved managed worktree record.
+func indexedThreadHomeAndWorktree(cfg hubcore.WebConfig, thread appwire.Thread) (string, string, bool) {
 	if cfg.Past == nil || threadListSourceID("local", thread) != "local" {
-		return ""
+		return "", "", false
 	}
 	for _, id := range threadListIDs("local", thread) {
 		if id == "" {
 			continue
 		}
 		if entry, ok := cfg.Past.Find(id); ok {
-			if home := strings.TrimSpace(entry.Row().Meta().HomeDir()); home != "" {
-				return home
+			meta := entry.Row().Meta()
+			if home := strings.TrimSpace(meta.HomeDir()); home != "" {
+				return home, meta.WorktreePath, meta.WorktreeManaged
 			}
 		}
 	}
-	return ""
+	return "", "", false
 }
 
 // verifyThreadListGitOrigins omits a local row's runtime Git origin from the
@@ -505,8 +513,8 @@ func verifyThreadListGitOrigins(cfg hubcore.WebConfig, threads []appwire.Thread)
 			strings.TrimSpace(thread.GitInfo.OriginURL) == "" {
 			continue
 		}
-		home := indexedThreadHome(cfg, *thread)
-		if runtimeDirMatchesRecordedHome(resolve, home, thread.CWD) {
+		home, worktreePath, worktreeManaged := indexedThreadHomeAndWorktree(cfg, *thread)
+		if runtimeDirMatchesRecordedHome(resolve, home, thread.CWD, worktreePath, worktreeManaged) {
 			continue
 		}
 		thread.GitInfo.OriginURL = ""
@@ -517,9 +525,12 @@ func verifyThreadListGitOrigins(cfg hubcore.WebConfig, threads []appwire.Thread)
 }
 
 // runtimeDirMatchesRecordedHome reports whether runtime resolves to the same
-// project as the recorded home. Missing paths or differing project identities
-// are not evidence that a runtime origin describes the recorded home.
-func runtimeDirMatchesRecordedHome(resolve func(string) (identifier.Project, error), home, runtime string) bool {
+// project as the recorded home. Differing resolved project identities are not
+// evidence that a runtime origin describes the recorded home. When a saved
+// managed worktree has been removed, its lane path's project segment is
+// fallback evidence only if the saved CWD names that lane and the segment
+// matches the resolved home project.
+func runtimeDirMatchesRecordedHome(resolve func(string) (identifier.Project, error), home, runtime, worktreePath string, worktreeManaged bool) bool {
 	home = strings.TrimSpace(home)
 	runtime = strings.TrimSpace(runtime)
 	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
@@ -530,7 +541,36 @@ func runtimeDirMatchesRecordedHome(resolve func(string) (identifier.Project, err
 		return false
 	}
 	runtimeProject, err := resolve(runtime)
-	return err == nil && runtimeProject.ID == homeProject.ID
+	if err == nil {
+		return runtimeProject.ID == homeProject.ID
+	}
+	return missingManagedWorktreeMatchesHome(worktreePath, worktreeManaged, runtime, homeProject.ID)
+}
+
+func missingManagedWorktreeMatchesHome(worktreePath string, worktreeManaged bool, runtime, homeProjectID string) bool {
+	if !worktreeManaged || homeProjectID == "" {
+		return false
+	}
+	lane := strings.TrimSpace(worktreePath)
+	if lane == "" || !identifier.PathUnder(runtime, lane) {
+		return false
+	}
+	return managedLaneProjectID(lane) == homeProjectID
+}
+
+// managedLaneProjectID extracts the project segment from a managed lane path
+// laid out as <stateDir>/worktrees/<projectID>/<lane>.
+func managedLaneProjectID(lanePath string) string {
+	parts := strings.Split(filepath.Clean(strings.TrimSpace(lanePath)), string(filepath.Separator))
+	for i := len(parts) - 1; i >= 1; i-- {
+		if parts[i] != "worktrees" || i+2 >= len(parts) {
+			continue
+		}
+		if identifier.ValidateProjectID(parts[i+1]) == nil {
+			return parts[i+1]
+		}
+	}
+	return ""
 }
 
 // annotateThreadProjectForConfig applies the hub's canonical project identity
