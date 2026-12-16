@@ -200,8 +200,8 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			_, err = l.cancelPendingJob(job.def, now, ReasonDisabled)
 			return err
 		}
-		anchor := jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now)
-		if !js.Pending.Slot.After(anchor) {
+		anchor := definitionSlotAnchor(job.def.CreatedAt, job.fileMtime)
+		if !anchor.IsZero() && !js.Pending.Slot.After(anchor) {
 			if js, err = l.cancelPendingJob(job.def, now, ReasonSuperseded); err != nil {
 				return err
 			}
@@ -214,6 +214,12 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 		return err
 	}
 	if js.Pending != nil {
+		slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
+		if !slot.IsZero() && slot.After(js.Pending.Slot) {
+			if err := l.recordTerminalOutcome(job.def, nil, slot, StatusSkipped, ReasonOverlapSkip, "", now); err != nil {
+				return err
+			}
+		}
 		if js.ActiveRun != nil {
 			return nil
 		}
@@ -473,20 +479,27 @@ func mutateStoreJob(store *Store, jobID string, keepRuns int, fn func(js *JobSta
 }
 
 func jobSlotAnchor(createdAt, fileMtime time.Time, js *JobState, fallback time.Time) time.Time {
-	var anchor time.Time
+	anchor := definitionSlotAnchor(createdAt, fileMtime)
 	if js != nil && !js.LastSlot.IsZero() {
-		anchor = js.LastSlot
+		if js.LastSlot.After(anchor) {
+			anchor = js.LastSlot
+		}
 	}
+	if !anchor.IsZero() {
+		return anchor.UTC()
+	}
+	return fallback
+}
+
+func definitionSlotAnchor(createdAt, fileMtime time.Time) time.Time {
+	var anchor time.Time
 	if fileMtime.After(anchor) {
 		anchor = fileMtime
 	}
 	if createdAt.After(anchor) {
 		anchor = createdAt
 	}
-	if !anchor.IsZero() {
-		return anchor.UTC()
-	}
-	return fallback
+	return anchor
 }
 
 func nextFireTime(def Definition, js *JobState, now time.Time) time.Time {
@@ -515,7 +528,7 @@ func cancelPendingAttempt(cur *JobState, now time.Time, reason string) bool {
 	run := Run{RunID: pending.RunID, Slot: pending.Slot, Status: StatusCancelled, Reason: reason, EndedAt: now}
 	notice := Notice{Kind: NoticeKindBlocked, Slot: pending.Slot, At: now, Reason: reason, RunID: pending.RunID}
 	cur.Runs = append([]Run{run}, cur.Runs...)
-	cur.LastSlot = pending.Slot
+	advanceLastSlot(cur, pending.Slot)
 	cur.Pending = nil
 	addNotice(cur, notice)
 	return true

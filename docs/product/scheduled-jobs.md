@@ -134,6 +134,11 @@ Each job has at most one `active_run` (always `running` when present):
      passes `grace`, the pending attempt finishes as `missed`
      (`grace_expired`), emits a `blocked` notice carrying the pending reason,
      clears `pending`, and advances `last_slot`.
+     While a pending attempt retries, each new cron occurrence after the
+     pending slot is recorded as a `skipped` (`overlap_skip`) run and
+     `blocked` notice, advancing the `last_slot` watermark without canceling
+     the pending attempt. Settling the older pending slot never rewinds
+     `last_slot` behind later recorded occurrences.
    - If `active_run != nil`, record `skipped` (`overlap_skip`) and advance
      `last_slot`, emitting a `blocked` notice.
    - If `now.Sub(slot) > def.Grace`, record `missed` (`grace_expired`), emit a
@@ -155,13 +160,14 @@ Each job has at most one `active_run` (always `running` when present):
        persist `pending` (`target_busy`) and retry each tick inside grace
        without interrupting the turn that is waiting for the human. Active
        turns with no pending human decision still use the interrupt path.
-     - **Nonempty input queue:** queued user messages drain as user turns, and
-       interrupting would park that queue behind the interrupt fence and keep
-       `RequireIdle` refused. A target with queued input is therefore a
-       transient busy blocker ahead of the interrupt decision, using queue
-       depth even when an active turn ID is present; the scheduled prompt
-       waits inside grace and active turns with no queued input still use the
-       interrupt path.
+     - **Nonempty input queue or pending steering:** queued user messages and
+       unincorporated pending steering mutations (such as an accepted steer)
+       drain as user turns, and interrupting would park them behind the
+       interrupt fence and keep `RequireIdle` refused. A target with queued
+       input or unincorporated steering is therefore a transient busy blocker
+       ahead of the interrupt decision, even when an active turn ID is
+       present; the scheduled prompt waits inside grace and active turns with
+       no waiting input still use the interrupt path.
      - **Active turn:** interrupt the active turn with a deterministic
        interrupt mutation ID, emit an `interrupted_active_turn` notice, then
        start the scheduled turn once the interrupt fence clears. If the start
@@ -180,7 +186,9 @@ Each job has at most one `active_run` (always `running` when present):
      - **Permanent blockers:** an explicit target that is missing
        (`interrupted`, `target_missing`), a target requiring explicit resume
        (`failed`, `resume_required`), and launch rejection finish immediately
-       with a `blocked` notice and no retry. A sticky target that is missing
+       with a `blocked` notice carrying the terminal reason and no retry; only
+       grace expiry carries the pending wait reason on the notice. A sticky
+       target that is missing
        still creates its replacement session. If a target disappears between
        the target read and the interrupt call, an explicit target finalizes
        once as `target_missing` (no second start attempt or duplicate failure
@@ -261,14 +269,14 @@ turn-start, history-read, and interrupt paths:
   - Scheduled dispatch classifies the target before starting: a pending
     `ask_user`/awaiting-answer hold queues behind the question without
     clearing it, a pending sandbox escalation or ACP permission blocks
-    transiently inside grace without interrupting, a nonempty input queue
-    blocks transiently so queued messages drain without an interrupt fence, a
-    running turn with no pending human decision or queued input is
-    interrupted and started after its fence clears, and other `RequireIdle`
-    refusals become retried pending attempts inside grace rather than
-    terminal `target_busy` skips. A retry after an uncertain start replays
-    its idempotent mutation ID and adopts an already-accepted turn before
-    considering an interrupt.
+    transiently inside grace without interrupting, a nonempty input queue or
+    unincorporated pending steering blocks transiently so waiting input
+    drains without an interrupt fence, a running turn with no pending human
+    decision or pending steering is interrupted and started after its fence
+    clears, and other `RequireIdle` refusals become retried pending attempts
+    inside grace rather than terminal `target_busy` skips. A retry after an
+    uncertain start replays its idempotent mutation ID and adopts an
+    already-accepted turn before considering an interrupt.
 - **Connection detachment:** `CreateSession` and `StartTurn` strip any caller
   WebSocket via `appserver.WithoutConnection(ctx)` ([`internal/appserver/connection.go`](../../internal/appserver/connection.go))
   so browser or Manager `run_now` calls never subscribe the caller's socket to

@@ -78,6 +78,10 @@ type Target struct {
 	// drain. Scheduled delivery waits for them instead of interrupting or
 	// holding the queue behind an interrupt fence.
 	QueuedInput bool
+	// WaitingInput is true while the target has unincorporated pending steering
+	// mutations waiting to drain. Scheduled delivery waits for them instead of
+	// interrupting and parking them behind a fence.
+	WaitingInput bool
 }
 
 type LaunchInput struct {

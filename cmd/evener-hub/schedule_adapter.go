@@ -110,6 +110,7 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
 		AwaitingApproval: scheduleThreadApprovalPending(resp.Thread),
 		QueuedInput:      resp.Thread.Evener.Queue.Depth > 0,
+		WaitingInput:     hasPendingScheduleSteering(resp.Thread.Evener.PendingMutations),
 	}
 }
 
@@ -293,9 +294,9 @@ func scheduleThreadSignals(thread appwire.Thread) (busy, awaitingHuman, activeTu
 		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != ""
 	awaitingApproval := scheduleThreadApprovalPending(thread)
 	queuedInput := ev.Queue.Depth > 0
-	activeTurn = !awaitingHuman && !awaitingApproval && !queuedInput &&
-		(strings.TrimSpace(ev.ActiveTurnID) != "" ||
-			(thread.Status.Type == appwire.ThreadStatusActive && !hasPendingScheduleMutation(ev.PendingMutations)))
+	waitingInput := hasPendingScheduleSteering(ev.PendingMutations)
+	activeTurn = !awaitingHuman && !awaitingApproval && !queuedInput && !waitingInput &&
+		(strings.TrimSpace(ev.ActiveTurnID) != "" || thread.Status.Type == appwire.ThreadStatusActive)
 	return busy, awaitingHuman, activeTurn
 }
 
@@ -307,6 +308,18 @@ func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
 	for _, mutation := range pending {
 		switch mutation.Method {
 		case appwire.MethodTurnStart, appwire.MethodTurnQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
+			if mutation.ExecutionState != "incorporated" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasPendingScheduleSteering(pending []appwire.PendingMutation) bool {
+	for _, mutation := range pending {
+		switch mutation.Method {
+		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer:
 			if mutation.ExecutionState != "incorporated" {
 				return true
 			}

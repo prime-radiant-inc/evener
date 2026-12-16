@@ -104,10 +104,11 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 			}
 			_, err := l.persistPending(def, runID, slot, reason, "", "", false, nil, now)
 			return Run{}, err
-		case target.QueuedInput:
-			// A nonempty input queue drains as user messages. Interrupting would
-			// hold that queue behind the interrupt fence and keep RequireIdle
-			// start refused, so wait inside grace instead.
+		case target.QueuedInput || target.WaitingInput:
+			// Queued messages and unincorporated pending input (for example a
+			// steer) drain as user turns. Interrupting would park them behind
+			// the interrupt fence and keep RequireIdle start refused, so wait
+			// inside grace instead.
 			reason := ReasonTargetBusy
 			if queuedBehindAsk {
 				reason = ReasonQueuedBehindAsk
@@ -343,7 +344,7 @@ func (l *Loop) recordTerminalOutcome(def Definition, pending *PendingAttempt, sl
 	noticeReason := reason
 	if pending != nil {
 		runID = pending.RunID
-		if pending.Reason != "" {
+		if reason == ReasonGraceExpired && pending.Reason != "" {
 			noticeReason = pending.Reason
 		}
 	}
@@ -353,9 +354,11 @@ func (l *Loop) recordTerminalOutcome(def Definition, pending *PendingAttempt, sl
 	run := Run{RunID: runID, Slot: slot, Status: status, Reason: reason, EndedAt: now, Error: errText}
 	notice := Notice{Kind: NoticeKindBlocked, Slot: slot, At: now, Reason: noticeReason, RunID: runID, Error: errText}
 	_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
-		cur.Pending = nil
+		if pending != nil {
+			cur.Pending = nil
+		}
 		cur.Runs = append([]Run{run}, cur.Runs...)
-		cur.LastSlot = slot
+		advanceLastSlot(cur, slot)
 		addNotice(cur, notice)
 		applyRunOutcomeStreak(cur, status, def.Enabled)
 		return true
@@ -422,7 +425,7 @@ func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, not
 		cp := run
 		cur.ActiveRun = &cp
 		if !run.Manual {
-			cur.LastSlot = run.Slot
+			advanceLastSlot(cur, run.Slot)
 		}
 		if def.Session == SessionSticky && run.Ref != "" {
 			cur.TargetSession = run.Ref
@@ -446,6 +449,12 @@ func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, not
 		return Run{}, ErrActiveRun
 	}
 	return adopted, nil
+}
+
+func advanceLastSlot(cur *JobState, slot time.Time) {
+	if cur.LastSlot.Before(slot) {
+		cur.LastSlot = slot
+	}
 }
 
 func (l *Loop) settleRunning(ctx context.Context, job loadedJob, js *JobState, now time.Time) (*JobState, error) {
