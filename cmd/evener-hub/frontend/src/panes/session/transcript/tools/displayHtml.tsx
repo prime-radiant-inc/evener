@@ -1,5 +1,6 @@
 import { htmlDisplayID } from "@evener/appwire-client";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePaneDocument } from "../../../../shell/paneDocument";
 import { usePaneVisible } from "../../../../shell/paneVisibility";
 import { useThreadsStore } from "../../../../stores/threads";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
@@ -37,6 +38,7 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
 type Slot = { field: "slot" | "tab"; params: SnapshotParams; reopen?: number; hidden?: boolean };
 function SnapshotSlot({ field, params: { owner, displayID, session: threadRef }, reopen = 0, hidden }: Slot) {
   const register = useSnapshotWorkspace()?.register;
+  const paneDocument = usePaneDocument();
   const visible = usePaneVisible();
   const slot = useRef<HTMLDivElement>(null);
   const url = `/api/html-displays/${encodeURIComponent(owner)}/${displayID}`;
@@ -44,11 +46,15 @@ function SnapshotSlot({ field, params: { owner, displayID, session: threadRef },
     () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
     [url, threadRef, reopen],
   );
+  // Dockview moves a panel's DOM into a popout window without re-rendering the
+  // pane, so the pane document is the signal that its target moved. Registering
+  // again lets the workspace place a frame that stayed in the opener.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: paneDocument is a deliberate trigger-only dep for Dockview's popout DOM move
   useLayoutEffect(() => {
     const node = slot.current;
     if (!register || !node) return;
     return register({ key: url, owner, [field]: node });
-  }, [register, url, owner, field]);
+  }, [register, url, owner, field, paneDocument]);
   // Merge a retried source without re-registering, so reopening a row never parks the live frame.
   useLayoutEffect(() => {
     if (register) register({ key: url, source });

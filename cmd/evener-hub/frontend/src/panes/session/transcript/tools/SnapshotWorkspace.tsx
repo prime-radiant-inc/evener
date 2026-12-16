@@ -64,27 +64,41 @@ function Surface({ seat, target, parking }: { seat: SnapshotSeat; target: HTMLEl
     const api = getDockviewApi();
     const park = parking.current;
     if (!api || !park || typeof park.moveBefore !== "function") return;
-    const parkFrame = api.onWillMutateLayout(() => container.isConnected && park.moveBefore(container, null));
-    const restoreFrame = api.onDidMutateLayout(() => target.isConnected && target.moveBefore(container, null));
+    // moveBefore rejects a node from another document, so park and restore only
+    // while the frame shares the destination's document.
+    const parkFrame = api.onWillMutateLayout(() => {
+      if (container.isConnected && container.ownerDocument === park.ownerDocument) park.moveBefore(container, null);
+    });
+    const restoreFrame = api.onDidMutateLayout(() => {
+      if (target.isConnected && container.ownerDocument === target.ownerDocument) target.moveBefore(container, null);
+    });
     return () => [parkFrame, restoreFrame].forEach((event) => void event.dispose());
   }, [container, target, parking]);
   useLayoutEffect(() => {
     container.style.visibility = seat.tab === target && seat.visible === false ? "hidden" : "";
   }, [container, target, seat.tab, seat.visible]);
-  // A returning frame releases the held row and focuses its opener; a first mount has no connected frame.
+  // A returning frame releases the held row and focuses its opener; a mount
+  // against the slot has no earlier target to return from.
+  const previousTarget = useRef(target);
   useLayoutEffect(() => {
-    if (seat.slot !== target || !container.isConnected || seat.pending) return;
-    seat.slot.style.removeProperty("min-block-size");
-    seat.slot.parentElement?.querySelector<HTMLElement>("[data-open-shell] button")?.focus({ preventScroll: true });
-  }, [container, seat.slot, seat.pending, target]);
+    const returning = previousTarget.current !== target && seat.slot === target;
+    previousTarget.current = target;
+    if (!returning || seat.pending) return;
+    target.style.removeProperty("min-block-size");
+    target.parentElement?.querySelector<HTMLElement>("[data-open-shell] button")?.focus({ preventScroll: true });
+  }, [seat.slot, seat.pending, target]);
   useLayoutEffect(() => {
     if (!target.isConnected || target === container.parentElement) return;
     // Measure the inline row before the move so it keeps its reader's place.
     if (seat.slot && target !== seat.slot && container.parentElement === seat.slot)
       seat.slot.style.minBlockSize = `${container.getBoundingClientRect().height}px`;
-    if (container.isConnected && typeof target.moveBefore === "function") {
+    // A frame moves atomically only inside its own document. A target in
+    // another document adopts it instead, which reloads the app there.
+    const sameDocument = container.ownerDocument === target.ownerDocument;
+    if (sameDocument && container.isConnected && typeof target.moveBefore === "function") {
       target.moveBefore(container, null);
     } else if (
+      sameDocument &&
       container.isConnected &&
       !container.parentElement?.hasAttribute("hidden") &&
       // A retained origin is inert, and an inert ancestor would swallow every tap
@@ -121,10 +135,13 @@ export function SnapshotWorkspace({ children }: WorkspaceProps) {
       const node = seat.slot ?? seat.tab;
       const field = seat.slot ? "slot" : "tab";
       // Park the departing target's frame so its browsing context survives.
+      // Only a frame in the parking node's document can move here; a frame
+      // Dockview adopted into a popout window returns through the append.
+      const park = parking.current;
       const container = node?.firstElementChild;
-      if (container?.isConnected && parking.current) {
-        if (typeof parking.current.moveBefore === "function") parking.current.moveBefore(container, null);
-        else parking.current.appendChild(container);
+      if (container?.isConnected && park && container.ownerDocument === park.ownerDocument) {
+        if (typeof park.moveBefore === "function") park.moveBefore(container, null);
+        else park.appendChild(container);
       }
       setSeats((old) => {
         const entry = old.get(seat.key);
