@@ -862,7 +862,7 @@ func TestThreadHistoryPublishesDisplayHTMLSnapshotMetadataOnly(t *testing.T) {
 		TurnID: "t1",
 		Message: llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{
 			Kind:       llm.ContentToolResult,
-			ToolResult: &llm.ToolResultData{ToolCallID: "c", Name: "display_html", ToolState: state},
+			ToolResult: &llm.ToolResultData{ToolCallID: "c", Name: "display_html", Content: "private", ToolState: state},
 		}}},
 	})
 	updates := hx.updatesThrough(t, rec.Offset+rec.Length)
