@@ -81,20 +81,20 @@ describe("watchName", () => {
 });
 
 describe("watchMeta", () => {
-  test("scheduled with deliveries carries the cadence, delivery count, and armed state", () => {
+  test("scheduled with deliveries carries the armed state, cadence, and delivery count", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3 });
-    expect(watchMeta(w)).toBe("every 10m · 3 deliveries · armed");
+    expect(watchMeta(w)).toBe("armed · every 10m · 3 deliveries");
   });
 
   test("scheduled with no deliveries carries the armed state", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 0, active: true });
-    expect(watchMeta(w)).toBe("every 10m · armed");
-    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("every 10m · ended");
+    expect(watchMeta(w)).toBe("armed · every 10m");
+    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("ended · every 10m");
   });
 
   test("a single delivery is singular", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 1 });
-    expect(watchMeta(w)).toBe("every 10m · 1 delivery · armed");
+    expect(watchMeta(w)).toBe("armed · every 10m · 1 delivery");
   });
 
   test("a spent watch keeps its count and says it ended", () => {
@@ -102,7 +102,7 @@ describe("watchMeta", () => {
     // delivery it already made. The count alone would read exactly like a watch
     // still waiting, which is the one thing the collapsed line must not do.
     const w = watch({ cadence: [{ kind: "after", seconds: 600 }], deliveries: 1, active: false });
-    expect(watchMeta(w)).toBe("after 10m · 1 delivery · ended");
+    expect(watchMeta(w)).toBe("ended · after 10m · 1 delivery");
   });
 
   test("an ended watch names its end reason beside its historical count", () => {
@@ -113,6 +113,9 @@ describe("watchMeta", () => {
       endReason: "cleared",
     });
     const meta = watchMeta(w);
+    // The collapsed meta slot truncates the right end; the state and its
+    // reason must lead so they stay visible at any width.
+    expect(meta.startsWith("ended: cleared")).toBe(true);
     expect(meta).toContain("ended");
     expect(meta).toContain("cleared");
     expect(meta).toContain("3 deliveries");
@@ -125,13 +128,13 @@ describe("watchMeta", () => {
 
   test("output watches read on output plus armed state", () => {
     const w = watch({ outputMatch: "/DONE/", cadence: [{ kind: "output" }], active: true });
-    expect(watchMeta(w)).toBe("on output · armed");
-    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("on output · ended");
+    expect(watchMeta(w)).toBe("armed · on output");
+    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("ended · on output");
   });
 
   test("event watches read on events plus armed state", () => {
     const w = watch({ events: ["job.completed"], cadence: [{ kind: "events" }], active: true });
-    expect(watchMeta(w)).toBe("on events · armed");
+    expect(watchMeta(w)).toBe("armed · on events");
   });
 
   test("an event watch's throttle and filter ride along with the event condition", () => {
@@ -141,7 +144,7 @@ describe("watchMeta", () => {
       active: true,
     });
     // Without the cadence detail this reads as if it fires on every match.
-    expect(watchMeta(w)).toBe("on events every 3 where status=error · armed");
+    expect(watchMeta(w)).toBe("armed · on events every 3 where status=error");
   });
 
   test("a watch with an output match and a clock cadence names both", () => {
@@ -153,7 +156,7 @@ describe("watchMeta", () => {
     });
     // Collapsing to watchKind's first condition used to drop the cadence here,
     // reporting an output-only watch for one that also fires every 10s.
-    expect(watchMeta(w)).toBe("on output · every 10s · armed");
+    expect(watchMeta(w)).toBe("armed · on output · every 10s");
   });
 
   test("a watch carrying both an output match and an event trigger names both conditions", () => {
@@ -167,7 +170,7 @@ describe("watchMeta", () => {
       cadence: [{ kind: "output" }, { kind: "events" }],
       active: true,
     });
-    expect(watchMeta(w)).toBe("on output · on events · armed");
+    expect(watchMeta(w)).toBe("armed · on output · on events");
   });
 
   test("a clock cadence with a derived next fire renders it with a tilde", () => {
@@ -176,7 +179,7 @@ describe("watchMeta", () => {
       deliveries: 0,
     });
     // 15:04:12 minus the pinned NOW (15:00:12) is four minutes, worded with "~".
-    expect(watchMeta(w, NOW)).toBe("every 10m · next ~4m · armed");
+    expect(watchMeta(w, NOW)).toBe("armed · every 10m · next ~4m");
   });
 
   test("an output or event watch renders no next fire even when the field is present", () => {
@@ -196,7 +199,7 @@ describe("watchMeta", () => {
 
   test("a clock cadence with no derivable instant renders nothing misleading", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 0 });
-    expect(watchMeta(w, NOW)).toBe("every 10m · armed");
+    expect(watchMeta(w, NOW)).toBe("armed · every 10m");
   });
 
   test("a derived instant already in the past renders no next fire", () => {
@@ -204,7 +207,7 @@ describe("watchMeta", () => {
       cadence: [{ kind: "every", seconds: 600, derivedNextFireAt: "2026-08-05T14:00:00Z" }],
       deliveries: 0,
     });
-    expect(watchMeta(w, NOW)).toBe("every 10m · armed");
+    expect(watchMeta(w, NOW)).toBe("armed · every 10m");
   });
 
   test("a cadence kind this build does not know still names its trigger", () => {
@@ -215,7 +218,7 @@ describe("watchMeta", () => {
     // The kind is named through the label's own fallback, and it gets no
     // countdown even though the wire carried an instant: only the recognized
     // clock kinds derive a next fire.
-    expect(watchMeta(w, NOW)).toBe("solar_flare · armed");
+    expect(watchMeta(w, NOW)).toBe("armed · solar_flare");
   });
 });
 
