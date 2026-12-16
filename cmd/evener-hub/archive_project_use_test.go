@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -258,9 +259,9 @@ func TestLiveEntrySourceKeysTheUnarchive(t *testing.T) {
 }
 
 // A remote thread's project identity comes from the host that reported it.
-// Two hosts can name the same working directory, and the snapshot's
-// path-keyed project map picks one of their projects; reconciliation must
-// not use that pick for the other host's session.
+// The snapshot's path-keyed project map can name a different project for the
+// same working path; reconciliation must not use that pick for the remote
+// session.
 func TestRemoteSessionUnarchivesItsReportedProject(t *testing.T) {
 	decided := time.Date(2026, 8, 19, 16, 51, 56, 0, time.UTC)
 	zID := identifier.ProjectFromCanonicalPath("/work/z").ID
@@ -281,7 +282,22 @@ func TestRemoteSessionUnarchivesItsReportedProject(t *testing.T) {
 		},
 	}}, nil)
 	store := newArchiveDecisionStore(t)
-	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{Archive: store, RemoteThreadCache: cache}))
+	localRoot := t.TempDir()
+	localStateDir := filepath.Join(localRoot, "projects", decoyID)
+	if err := os.MkdirAll(filepath.Join(localStateDir, "sessions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.SaveSessionMeta(localStateDir, schema.SessionMeta{
+		ID:             identifier.MustNewSessionID(),
+		OriginalPrompt: "local session at the shared path",
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/task"},
+		CreatedAt:      decided.Add(time.Hour),
+		UpdatedAt:      decided.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(localRoot, "projects", "*"))
+	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{Archive: store, RemoteThreadCache: cache, Past: past}))
 	snapshot := web.navigationSnapshot(t.Context())
 	if got := snapshot.projects["/work/task"].ID; got != decoyID {
 		t.Fatalf("path-keyed project = %q, want the other host's %q so the test can tell the two apart", got, decoyID)

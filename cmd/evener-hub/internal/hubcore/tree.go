@@ -759,26 +759,30 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, st
 		}
 	}
 	for _, le := range inputs.Live {
-		path := le.WorkingDir
-		if path == "" {
-			continue
-		}
-		if _, ok := projects[path]; ok {
-			continue
-		}
 		if le.Project.ID != "" {
-			projects[path] = le.Project
-			// A remote row advertises both its runtime working directory and
-			// its project path. When the project path is one of the metadata
-			// effective directories and local resolution failed, carry the
-			// advertised identity there too so grouping uses the project path.
 			if canonical := strings.TrimSpace(le.Project.CanonicalPath); canonical != "" {
 				if _, listed := dirs[canonical]; listed {
 					if _, resolved := projects[canonical]; !resolved {
 						projects[canonical] = le.Project
 					}
+					continue
 				}
 			}
+			path := le.WorkingDir
+			if path == "" {
+				continue
+			}
+			if _, ok := projects[path]; ok {
+				continue
+			}
+			projects[path] = le.Project
+			continue
+		}
+		path := le.WorkingDir
+		if path == "" {
+			continue
+		}
+		if _, ok := projects[path]; ok {
 			continue
 		}
 		if err := resolve(path); err != nil {

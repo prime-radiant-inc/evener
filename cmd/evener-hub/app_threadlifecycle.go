@@ -1700,7 +1700,13 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			// into the worktree, honoring the lock/validation rules there
 			// (native worktree tools spec §7 "Hub consumers").
 			row := pe.Row()
-			req.WorkingDir = hubcore.EffectiveWorkingDir(row.Meta())
+			meta := row.Meta()
+			req.WorkingDir = hubcore.EffectiveWorkingDir(meta)
+			if meta.WorktreePath == "" && meta.ParentSessionID != "" && !meta.IsSubagent {
+				if inherited := strings.TrimSpace(meta.EnvInfo.WorkingDir); inherited != "" {
+					req.WorkingDir = inherited
+				}
+			}
 			req.StateDir = pe.StateDir
 			provider := strings.TrimSpace(row.ProfileID)
 			if provider == "" {

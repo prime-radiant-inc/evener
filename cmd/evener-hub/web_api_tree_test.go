@@ -395,6 +395,62 @@ func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectPath(t *testing.T) {
 	}
 }
 
+// TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD pins that a remote row
+// resumed from project A with --dir in ordinary project B groups under A and
+// does not steal B's ordinary local session when A's ID sorts first.
+func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
+	now := time.Now()
+	root := t.TempDir()
+	alphaPath := filepath.Join(root, "remote-alpha")
+	betaDir := filepath.Join(root, "beta-checkout")
+	if err := os.MkdirAll(betaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	betaProject, err := identifier.ResolveProject(betaDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alphaProject := identifier.Project{ID: "aaa-alpha-0000000000", CanonicalPath: alphaPath}
+	localBetaSession := identifier.MustNewSessionID()
+	past, _, _ := seedPastProjectState(t, "beta", localBetaSession, schema.SessionMeta{
+		CreatedAt: now, UpdatedAt: now,
+		OriginalPrompt: "ordinary beta session",
+		ProjectDir:     betaDir,
+		EnvInfo:        schema.EnvironmentInfo{WorkingDir: betaDir},
+	}, func(string, string) {})
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+		ID:          "remote-alpha",
+		Source:      "remote",
+		CWD:         betaDir,
+		ProjectID:   alphaProject.ID,
+		ProjectPath: alphaProject.CanonicalPath,
+		CreatedAt:   now.Unix(),
+		UpdatedAt:   now.Unix(),
+		Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+		Evener:      appwire.EvenerThread{Ref: "remote:remote-alpha"},
+	}}, true), nil)
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
+
+	snapshot := web.navigationSnapshot(t.Context())
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+	byKey := map[string]hubcore.TreeProject{}
+	for _, project := range tree.Projects {
+		byKey[project.Key] = project
+	}
+	alpha, alphaOK := byKey[alphaProject.ID]
+	beta, betaOK := byKey[betaProject.ID]
+	if !alphaOK || !betaOK {
+		t.Fatalf("tree projects = %+v, want alpha %q and beta %q", tree.Projects, alphaProject.ID, betaProject.ID)
+	}
+	if len(alpha.Current) != 1 || alpha.Current[0].ID != "remote:remote-alpha" {
+		t.Fatalf("alpha sessions = %+v, want only the remote alpha row", alpha.Current)
+	}
+	if len(beta.Current) != 1 || beta.Current[0].ID != localBetaSession {
+		t.Fatalf("beta sessions = %+v, want only the ordinary beta session %q", beta.Current, localBetaSession)
+	}
+}
+
 func TestRemoteIdleNavigationPreservesWhetherSessionHasRun(t *testing.T) {
 	root := t.TempDir()
 	stateDir := filepath.Join(root, "projects", "remote-history-0000000000")

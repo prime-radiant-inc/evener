@@ -510,11 +510,14 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		if entry.Project.ID != "" {
 			reportedProjects[meta.ID] = entry.Project
 		}
-		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil && entry.WorkingDir != "" {
-			addNavigationProjectCandidate(carriedProjectCandidates, entry.WorkingDir, entry.Project)
-		}
-		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil && entry.Project.CanonicalPath != "" {
-			addNavigationProjectCandidate(carriedProjectCandidates, entry.Project.CanonicalPath, entry.Project)
+		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil {
+			target := strings.TrimSpace(entry.Project.CanonicalPath)
+			if target == "" {
+				target = strings.TrimSpace(entry.WorkingDir)
+			}
+			if target != "" {
+				addNavigationProjectCandidate(carriedProjectCandidates, target, entry.Project)
+			}
 		}
 		// An offline source keeps its last-known rows visible in metas, but
 		// they are not live. apiTreeSources below carries each source's Online
@@ -650,17 +653,7 @@ func (s *WebServer) verifiedLocalNavigationMetas(metas []schema.SessionMeta, loc
 }
 
 func (s *WebServer) runtimeOriginBelongsToHome(meta schema.SessionMeta) bool {
-	home := strings.TrimSpace(meta.HomeDir())
-	runtime := strings.TrimSpace(meta.EnvInfo.WorkingDir)
-	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
-		return true
-	}
-	homeProject, err := s.cfg.ProjectMapCache.ResolveProject(home)
-	if err != nil || homeProject.ID == "" {
-		return false
-	}
-	runtimeProject, err := s.cfg.ProjectMapCache.ResolveProject(runtime)
-	return err == nil && runtimeProject.ID == homeProject.ID
+	return runtimeDirMatchesRecordedHome(s.cfg.ProjectMapCache.ResolveProject, meta.HomeDir(), meta.EnvInfo.WorkingDir)
 }
 
 // deletedSessionChildIDs names the ACP roots whose single-session delete expands

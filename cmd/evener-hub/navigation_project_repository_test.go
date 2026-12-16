@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/hubapi"
@@ -246,6 +247,115 @@ func TestNavigationProjectionUsesRuntimeOriginOnlyForRecordedHome(t *testing.T) 
 			t.Fatalf("coalesced projects = %+v, want one repository project %q", catalog.Projects, wantKey)
 		}
 	})
+}
+
+// TestFleetGroupingIgnoresOwningHubRuntimeOriginForResumedDir covers two
+// connected hubs: the owning hub lists a project A session resumed into a
+// checkout of repo B, and the connected hub has its own project B session.
+// The list must omit the runtime B origin so A does not coalesce into B, while
+// thread reads keep the runtime Git details.
+func TestFleetGroupingIgnoresOwningHubRuntimeOriginForResumedDir(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	projectA := filepath.Join(root, "project-a")
+	projectB := filepath.Join(root, "project-b")
+	for _, dir := range []string{projectA, projectB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const originB = "git@github.com:owner/runtime-repo-b.git"
+	now := time.Now().UTC()
+	owningPast, ownedSessionID, _ := seedPastProjectState(t, "owning-a", "", schema.SessionMeta{
+		CreatedAt: now, UpdatedAt: now,
+		OriginalPrompt: "resumed project A in B",
+		ProjectDir:     projectA,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   projectB,
+			GitBranch:    "main",
+			GitOriginURL: originB,
+		},
+	}, func(string, string) {})
+	owningCfg := hubcore.WebConfig{Past: owningPast}
+	listed, err := hubThreadList(t.Context(), owningCfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("owning hub list: %v", err)
+	}
+	var listedRow appwire.Thread
+	for _, row := range listed.Data {
+		if row.ID == ownedSessionID {
+			listedRow = row
+			break
+		}
+	}
+	if listedRow.ID == "" {
+		t.Fatalf("owning hub list omitted project A session %q", ownedSessionID)
+	}
+	if listedRow.CWD != projectB {
+		t.Fatalf("listed CWD = %q, want runtime %q", listedRow.CWD, projectB)
+	}
+	if listedRow.GitInfo == nil || listedRow.GitInfo.Branch != "main" || listedRow.GitInfo.OriginURL != "" {
+		t.Fatalf("listed git info = %+v, want branch preserved and mismatched runtime origin omitted", listedRow.GitInfo)
+	}
+	read, ok, err := pastThreadForRead(t.Context(), owningCfg, appwire.ThreadReadParams{Ref: "local:" + ownedSessionID})
+	if err != nil || !ok {
+		t.Fatalf("owning hub read = (%t, %v), want saved thread", ok, err)
+	}
+	if read.GitInfo == nil || read.GitInfo.OriginURL != originB {
+		t.Fatalf("read git info = %+v, want runtime origin %q preserved", read.GitInfo, originB)
+	}
+
+	controllerPast, localBSessionID, _ := seedPastProjectState(t, "local-b", "", schema.SessionMeta{
+		CreatedAt: now, UpdatedAt: now,
+		OriginalPrompt: "ordinary project B",
+		ProjectDir:     projectB,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   projectB,
+			GitOriginURL: originB,
+		},
+	}, func(string, string) {})
+	remoteRow := listedRow
+	remoteRow.Source = "host"
+	remoteRow.Evener.Ref = "host:" + ownedSessionID
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{remoteRow}, true), nil)
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: controllerPast, RemoteThreadCache: cache})
+	snapshot := web.navigationSnapshot(t.Context())
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+	projectAInfo, err := identifier.ResolveProject(projectA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectBInfo, err := identifier.ResolveProject(projectB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "00112233445566778899aabbccddeeff",
+		Revision:     0,
+		Tree:         tree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, project := range catalog.Projects {
+		keys[project.Key] = true
+	}
+	if len(keys) != 2 || !keys[projectAInfo.ID] || !keys[projectBInfo.ID] {
+		t.Fatalf("projection keys = %v, want project A %q and project B %q uncoalesced", keys, projectAInfo.ID, projectBInfo.ID)
+	}
+	if len(catalog.Projects) == 2 {
+		for _, project := range catalog.Projects {
+			if project.Key == projectBInfo.ID && project.SessionCount != 1 {
+				t.Fatalf("project B sessions = %d, want only the local B session %q", project.SessionCount, localBSessionID)
+			}
+		}
+	}
 }
 
 func TestNavigationProjectionKeepsUnrelatedSameRepositoryProjectsSeparate(t *testing.T) {

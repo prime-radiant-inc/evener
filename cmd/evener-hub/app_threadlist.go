@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -351,6 +352,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			return appwire.ThreadListResponse{}, nil, nil, err
 		}
 	}
+	verifyThreadListGitOrigins(cfg, threads)
 	annotateThreadProjectsForConfig(cfg, threads, threadProjectResolver(cfg))
 	if fillDetail {
 		stampLocalThreadRoots(rowCtx, cfg, threads, pastPending)
@@ -488,6 +490,47 @@ func indexedThreadHome(cfg hubcore.WebConfig, thread appwire.Thread) string {
 		}
 	}
 	return ""
+}
+
+// verifyThreadListGitOrigins omits a local row's runtime Git origin from the
+// thread list used for fleet grouping when the runtime working directory does
+// not resolve to the recorded home project. Thread reads keep the runtime Git
+// details; the list keeps the branch and other non-origin facts.
+func verifyThreadListGitOrigins(cfg hubcore.WebConfig, threads []appwire.Thread) {
+	resolve := threadProjectResolver(cfg)
+	for i := range threads {
+		thread := &threads[i]
+		if threadListSourceID("local", *thread) != "local" ||
+			thread.GitInfo == nil ||
+			strings.TrimSpace(thread.GitInfo.OriginURL) == "" {
+			continue
+		}
+		home := indexedThreadHome(cfg, *thread)
+		if runtimeDirMatchesRecordedHome(resolve, home, thread.CWD) {
+			continue
+		}
+		thread.GitInfo.OriginURL = ""
+		if thread.GitInfo.Branch == "" && thread.GitInfo.SHA == "" {
+			thread.GitInfo = nil
+		}
+	}
+}
+
+// runtimeDirMatchesRecordedHome reports whether runtime resolves to the same
+// project as the recorded home. Missing paths or differing project identities
+// are not evidence that a runtime origin describes the recorded home.
+func runtimeDirMatchesRecordedHome(resolve func(string) (identifier.Project, error), home, runtime string) bool {
+	home = strings.TrimSpace(home)
+	runtime = strings.TrimSpace(runtime)
+	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
+		return true
+	}
+	homeProject, err := resolve(home)
+	if err != nil || homeProject.ID == "" {
+		return false
+	}
+	runtimeProject, err := resolve(runtime)
+	return err == nil && runtimeProject.ID == homeProject.ID
 }
 
 // annotateThreadProjectForConfig applies the hub's canonical project identity

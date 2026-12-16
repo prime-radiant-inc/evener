@@ -33,6 +33,32 @@ func TestResolveProjectMapStrictRejectsAnUnresolvableLivePath(t *testing.T) {
 	}
 }
 
+// TestResolveProjectMapKeysCarriedIdentityByProjectPath pins that a live row's
+// advertised project identity resolves its project path rather than overriding
+// an ordinary session at the same runtime CWD.
+func TestResolveProjectMapKeysCarriedIdentityByProjectPath(t *testing.T) {
+	betaDir := t.TempDir()
+	betaProject, err := identifier.ResolveProject(betaDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alphaPath := filepath.Join(t.TempDir(), "remote-alpha")
+	alphaProject := identifier.Project{ID: "aaa-alpha-0000000000", CanonicalPath: alphaPath}
+	metas := []schema.SessionMeta{
+		{ID: "local-beta", EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir}},
+		{ID: "remote-alpha", ProjectDir: alphaPath, EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir}},
+	}
+	live := []LiveEntry{{SessionID: "remote-alpha", WorkingDir: betaDir, Project: alphaProject}}
+
+	projects := ResolveProjectMap(metas, live)
+	if projects[alphaPath] != alphaProject {
+		t.Fatalf("alpha project path = %+v, want advertised %+v", projects[alphaPath], alphaProject)
+	}
+	if projects[betaDir] != betaProject {
+		t.Fatalf("ordinary beta path = %+v, want %+v", projects[betaDir], betaProject)
+	}
+}
+
 // TestResolveProjectMapRepeatedMissingPathsBoundAllocations proves that
 // repeating the same unresolvable path across metadata and live entries costs
 // constant allocation work per capture. It measures allocation work, not an
