@@ -45,7 +45,6 @@ import { getWiredClient } from "../../stores/wiredClient";
 import {
   Button,
   Cadence,
-  Chevron,
   EmptyState,
   InlineNotice,
   useToasts,
@@ -913,11 +912,7 @@ function LiveConversationBody({
             message renderings. */}
         {recoveryOwnerRef ? (
           <>
-            {seat.sessionMenu && (
-              <div className={styles.handoffInspection}>
-                <UnavailablePresentationControl />
-              </div>
-            )}
+            {seat.sessionMenu && <SessionChrome ref={ref} paneId={seat.viewFallbackId} placement="menu" />}
             <OwnerHandoff ownerRef={recoveryOwnerRef} />
           </>
         ) : (
@@ -1029,15 +1024,13 @@ function RestartRequiredNotice() {
 // accept a message.
 function OwnerHandoff({ ownerRef }: { ownerRef: string }) {
   return (
-    <div className={styles.ownerHandoff}>
-      <span className={styles.ownerHandoffMark} aria-hidden="true">
-        <Chevron direction="right" size={14} />
-      </span>
-      <span className={styles.ownerHandoffText}>This session is managed by another agent.</span>
-      <Button variant="primary" size="sm" onClick={() => openSessionByRef(ownerRef)}>
-        Open parent
-      </Button>
-    </div>
+    <InlineNotice
+      tone="neutral"
+      live="off"
+      action={<Button onClick={() => openSessionByRef(ownerRef)}>Open parent</Button>}
+    >
+      This session is managed by another agent.
+    </InlineNotice>
   );
 }
 

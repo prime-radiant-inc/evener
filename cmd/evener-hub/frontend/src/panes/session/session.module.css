@@ -188,47 +188,6 @@
   gap: var(--space-2);
 }
 
-/* The footer substitute for a session its parent agent manages: it keeps the
- * next action where the composer would be, without offering a dead input. */
-/* The retained child still needs its transcript presentation control while the
- * handoff replaces the composer menu; keep it inline rather than stretching. */
-.handoffInspection {
-  display: flex;
-  justify-content: flex-start;
-}
-
-.ownerHandoff {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border: 1px solid var(--accent-edge);
-  border-radius: var(--radius-panel);
-  background: var(--accent-bg);
-  color: var(--accent-ink);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  line-height: var(--line-height-ui);
-}
-
-.ownerHandoffMark {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.ownerHandoffText {
-  flex: 1 1 12rem;
-  min-width: 0;
-  font-weight: var(--font-weight-semibold);
-}
-
 @media (min-width: 440px) and (max-width: 500px) and (max-aspect-ratio: 3 / 4) {
   .footer,
   .measure {

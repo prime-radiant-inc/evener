@@ -640,7 +640,6 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   });
   render(
     <ClientProvider client={fake}>
-      <SessionChromeModule.SessionChrome ref="local:retained-child" />
       <Session params={{ ref: "local:retained-child" }} paneId="p1" focused={true} />
     </ClientProvider>,
   );
@@ -695,6 +694,7 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
 });
 
 test("a retained child keeps Verbosity reachable while the handoff replaces its composer", async () => {
+  vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () =>
@@ -719,7 +719,9 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
   await flushPendingTurnsProjectionForTests();
   expect(screen.queryByTestId("composer-form")).toBeNull();
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Verbosity" }));
+  await user.click(screen.getByRole("button", { name: /session actions/i }));
+  expect(screen.getByRole("menuitem", { name: /Find in session/ })).toBeTruthy();
+  await user.click(screen.getByRole("menuitem", { name: /Verbosity/ }));
   expect(screen.getByRole("dialog", { name: "Verbosity" })).toBeTruthy();
 });
 
