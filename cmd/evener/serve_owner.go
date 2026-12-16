@@ -75,9 +75,10 @@ func serveOwnerHTTP(ctx context.Context, cancel context.CancelFunc, deps serveDe
 	go func() {
 		<-ctx.Done()
 		release := lifetime.BeginShutdown()
-		defer release()
 		_ = srv.Close()
-		done <- drain()
+		drainErr := drain()
+		release()
+		done <- drainErr
 	}()
 	err := deps.serveHTTP(srv, listener)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {

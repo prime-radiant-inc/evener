@@ -43,11 +43,10 @@ func PrepareListenerLifetime(stateDir, sessionID string) (*ListenerLifetime, err
 	return &ListenerLifetime{stateDir: stateDir, sessionID: sessionID}, nil
 }
 
-// BeginShutdown takes the exclusive listener lock: new dials wait, and the call
-// blocks until every admitted dial has established its connection and released
-// its shared lease. The returned release must run after the listener closes and
-// the session's ownership proof is released, so a waiting dial wakes to a
-// closed listener and a retryable session-unavailable answer.
+// BeginShutdown takes the exclusive listener lock: the call blocks until every
+// admitted dial has released its shared lease, and dials arriving while it is
+// held refuse with ErrListenerShuttingDown. The returned release must run after
+// the listener closes and the session's ownership proof is released.
 func (l *ListenerLifetime) BeginShutdown() func() {
 	if l == nil {
 		return func() {}
