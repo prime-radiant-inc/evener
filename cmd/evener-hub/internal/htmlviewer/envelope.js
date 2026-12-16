@@ -131,7 +131,6 @@
     document.addEventListener("load", content, true);
     // A CSS transition moves layout without a mutation, resize, or load.
     document.addEventListener("transitionend", content, true);
-    document.addEventListener("transitioncancel", content, true);
     schedule();
   };
   sentinelProvesBoundary().then((proven) => {

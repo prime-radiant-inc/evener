@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chromium, firefox, webkit } from "@playwright/test";
+import { chromium, expect, firefox, webkit } from "@playwright/test";
 
 const origin = process.argv[2];
 // The installed Chrome joins the pinned engines as its own build so one run
@@ -254,9 +254,9 @@ for (const engine of engines) {
       // the transition's end reports the final size, and the frame must follow
       // the author's settled extent.
       const dashboardFailures = [];
-      for (const [path, grew] of [
-        ["app-dashboard-grow", true],
-        ["app-dashboard-shrink", false],
+      for (const [path, grew, panelHeight] of [
+        ["app-dashboard-grow", true, 900],
+        ["app-dashboard-shrink", false, 120],
       ]) {
         const dashboard = await openApp(path);
         const author = dashboard.frameLocator("iframe");
@@ -266,14 +266,12 @@ for (const engine of engines) {
             .evaluate(() => Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight));
         const before = await height();
         const beforeExtent = await extent();
-        const transitioned = author.locator("#panel").evaluate(
-          (el) =>
-            new Promise((resolve) => el.addEventListener("transitionend", () => resolve(true), { once: true })),
-        );
         await author.locator("#toggle").click();
-        await transitioned;
-        const afterExtent = await extent();
+        // Wait for the real transition to reach its final geometry; the viewer
+        // remeasures when it ends.
+        await expect(author.locator("#panel")).toHaveCSS("height", `${panelHeight}px`, { timeout: 5000 });
         await sizeSettles();
+        const afterExtent = await extent();
         const after = await height();
         const hint = await page
           .locator("#seat iframe")
