@@ -51,8 +51,8 @@ A daemon's shutdown takes its listener's exclusive dial lock before closing the
 listener and holds it until the session's ownership proof is released, so no
 dial can verify the old owner and reach a replacement listener. The hub holds
 the same lock shared across an admitted daemon dial; a concurrent shutdown and
-connection therefore either reaches the daemon that owns the listener or waits
-until shutdown releases it and returns a retryable session-unavailable result.
+connection therefore either reaches the daemon that owns the listener or
+receives a retryable session-unavailable result while shutdown holds the lock.
 
 ### Rotate a leaked token or revoke a lost device
 

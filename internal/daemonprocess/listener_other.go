@@ -4,9 +4,12 @@ package daemonprocess
 
 import (
 	"context"
+	"errors"
 
 	"primeradiant.com/evener/rendezvous"
 )
+
+var ErrListenerShuttingDown = errors.New("local daemon listener is shutting down")
 
 // ListenerLifetime is a no-op off the supported platforms, where no listener
 // dial lock is applied.

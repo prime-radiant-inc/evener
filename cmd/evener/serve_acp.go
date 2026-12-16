@@ -582,7 +582,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if child != nil {
 		w.observeExit(child)
 	}
-	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.close)
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
 
 // validateLaunchConfigRoot refuses a relative EVENER_LAUNCH_CONFIG_ROOT before

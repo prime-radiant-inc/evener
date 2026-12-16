@@ -69,23 +69,20 @@ func serveOwnerEntry(listener net.Listener, id, ref, cwd, stateDir, hubToken str
 	return rendezvous.Entry{PID: os.Getpid(), Address: addr, Protocol: appwire.ProtocolVersion, Endpoint: "ws://" + addr + "/rpc", SourceID: "local", ThreadID: id, SessionID: id, WorkspaceRef: ref, InstanceID: id, WorkingDir: cwd, StateDir: stateDir, HubToken: hubToken, StartedAt: time.Now().UTC(), SpawnedBy: spawnedBy}
 }
 
-func serveOwnerHTTP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, handler http.Handler, listener net.Listener, lifetime *daemonprocess.ListenerLifetime, drain func()) error {
+func serveOwnerHTTP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, handler http.Handler, listener net.Listener, lifetime *daemonprocess.ListenerLifetime, drain func() error) error {
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: daemonHTTPReadHeaderTimeout, IdleTimeout: daemonHTTPIdleTimeout}
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
 		<-ctx.Done()
 		release := lifetime.BeginShutdown()
 		defer release()
 		_ = srv.Close()
-		drain()
+		done <- drain()
 	}()
 	err := deps.serveHTTP(srv, listener)
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		cancel()
-		<-done
-		return err
+		return errors.Join(err, <-done)
 	}
-	<-done
-	return nil
+	return <-done
 }

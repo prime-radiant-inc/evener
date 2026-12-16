@@ -22,6 +22,10 @@ import (
 // the session's files.
 const ListenerDialsSuffix = ".listener.lock"
 
+// ErrListenerShuttingDown reports a dial that arrived while the daemon holds
+// its listener's exclusive shutdown lock.
+var ErrListenerShuttingDown = errors.New("local daemon listener is shutting down")
+
 // ListenerLifetime is one daemon listener's coordination handle. The daemon
 // creates the lock file before publishing its rendezvous entry and closes the
 // listener only while holding the exclusive shutdown lock.
@@ -89,8 +93,15 @@ func listenerEntrySessionID(entry rendezvous.Entry) string {
 // AcquireListenerDial takes the shared lifetime lease for one dial. The lease
 // spans process identity verification and connection establishment. A missing
 // coordination file belongs to a daemon from before this guarantee or to a
-// synthetic entry, so it dials without one.
+// synthetic entry, so it dials without one. A shutdown holding the exclusive
+// lock refuses immediately instead of waiting to dial an endpoint that may
+// belong to a replacement listener.
 func AcquireListenerDial(ctx context.Context, entry rendezvous.Entry) (func(), error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	path := listenerDialLockPath(entry.StateDir, listenerEntrySessionID(entry))
 	if path == "" {
 		return func() {}, nil
@@ -102,9 +113,10 @@ func AcquireListenerDial(ctx context.Context, entry rendezvous.Entry) (func(), e
 	if err != nil {
 		return nil, err
 	}
-	if err := flockShared(ctx, f); err != nil {
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			_ = f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, ErrListenerShuttingDown
 		}
 		return nil, err
 	}
@@ -112,29 +124,6 @@ func AcquireListenerDial(ctx context.Context, entry rendezvous.Entry) (func(), e
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
 	}, nil
-}
-
-// flockShared takes a shared flock, honoring ctx while waiting. On context
-// cancellation the returned cleanup goroutine owns f until the pending flock
-// returns, then unlocks and closes it.
-func flockShared(ctx context.Context, f *os.File) error {
-	if ctx == nil || ctx.Done() == nil {
-		return syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
-	}
-	done := make(chan error, 1)
-	go func() { done <- syscall.Flock(int(f.Fd()), syscall.LOCK_SH) }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		go func() {
-			if err := <-done; err == nil {
-				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-			}
-			_ = f.Close()
-		}()
-		return ctx.Err()
-	}
 }
 
 // BeginListenerShutdown takes the exclusive listener lock and returns its

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -84,18 +85,30 @@ func TestLocalDaemonDialDuringListenerShutdownIsRetryableUnavailable(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := listenerLifetimeEntry(stateDir, sessionID, "ws://"+listener.Addr().String()+"/rpc")
+	addr := listener.Addr().String()
+	entry := listenerLifetimeEntry(stateDir, sessionID, "ws://"+addr+"/rpc")
 	source := NewLocalDaemonSourceWithEntries("local", func() []LocalDaemonEntry {
 		return []LocalDaemonEntry{{Entry: entry, Status: appwire.ThreadStatusIdle}}
 	}, nil)
+	var dials atomic.Int32
+	source.dial = func(context.Context, string, *http.Client, http.Header) (appwire.Transport, error) {
+		dials.Add(1)
+		return nil, errors.New("dial must not run while listener shutdown is held")
+	}
 
 	releaseShutdown := daemonprocess.BeginListenerShutdown(stateDir, sessionID)
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	releaseShutdown()
+	replacement, err := net.Listen("tcp", addr)
+	if err != nil {
+		releaseShutdown()
+		t.Fatalf("bind replacement listener: %v", err)
+	}
+	defer func() { _ = replacement.Close() }()
 
 	_, err = source.ReadThread(t.Context(), appwire.ThreadReadParams{Ref: "local:" + sessionID})
+	releaseShutdown()
 	if err == nil {
 		t.Fatal("ReadThread during closed listener succeeded")
 	}
@@ -106,5 +119,8 @@ func TestLocalDaemonDialDuringListenerShutdownIsRetryableUnavailable(t *testing.
 	data, ok := appwire.ErrorDataOf(wire.Data)
 	if !ok || wire.Code != appwire.CodeUnavailable || data.EvenerErrorInfo != appwire.ErrorSessionUnavailable || data.RetryDisposition != appwire.RetryDispositionAutomatic {
 		t.Fatalf("ReadThread refusal = %+v data=%#v, want retryable session unavailable", wire, wire.Data)
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("dialed stale endpoint %d time(s) while shutdown held", dials.Load())
 	}
 }

@@ -117,31 +117,18 @@ func TestListenerDialLifetimeCoordinatesShutdownWithReconnect(t *testing.T) {
 	releaseReconnect()
 }
 
-func TestListenerDialWaitsForShutdownAndHonorsCancellation(t *testing.T) {
-	const sessionID = "listener-cancel-thread"
+func TestListenerDialRefusesDuringShutdownAndRecovers(t *testing.T) {
+	const sessionID = "listener-shutdown-thread"
 	dir := t.TempDir()
 	if err := PrepareListenerDialLock(dir, sessionID); err != nil {
 		t.Fatal(err)
 	}
 	entry := listenerDialEntry(dir, sessionID, "ws://127.0.0.1:1/rpc")
 	releaseShutdown := BeginListenerShutdown(dir, sessionID)
-	ctx, cancel := context.WithCancel(t.Context())
-	result := make(chan error, 1)
-	go func() {
-		release, err := AcquireListenerDial(ctx, entry)
-		if release != nil {
-			release()
-		}
-		result <- err
-	}()
-	cancel()
-	if err := <-result; !errors.Is(err, context.Canceled) {
-		t.Fatalf("dial waiting for shutdown = %v, want context.Canceled", err)
+	if _, err := AcquireListenerDial(context.Background(), entry); !errors.Is(err, ErrListenerShuttingDown) {
+		t.Fatalf("dial during shutdown = %v, want ErrListenerShuttingDown", err)
 	}
 	releaseShutdown()
-
-	// The cancelled dial releases its pending lock, so the next dial gets a
-	// clean lease instead of blocking behind an abandoned one.
 	release, err := AcquireListenerDial(context.Background(), entry)
 	if err != nil {
 		t.Fatalf("dial after shutdown: %v", err)

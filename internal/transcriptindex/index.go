@@ -48,7 +48,10 @@ const (
 	// A task_list row's stored outline now carries resolved card visibility
 	// and folded summary computed before stripping, so a v21 outline would
 	// keep the request-shape bit and lose the resolved detail.
-	projectionID = "transcript-read-model-v22"
+	// A use_skill row's stored outline now carries the skill name and optional
+	// doc, and a memory_read row carries its scoped page path, so a v22
+	// outline would lose them to the tool-name fallback.
+	projectionID = "transcript-read-model-v23"
 
 	// tailBytes is how much of the covered prefix's end validation compares,
 	// the check the attention fold cursor uses (agent/session_attention.go).

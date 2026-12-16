@@ -1832,6 +1832,9 @@ func (s *LocalDaemonSource) dialDaemon(ctx context.Context, entry rendezvous.Ent
 		if callerErr := ctx.Err(); callerErr != nil {
 			return nil, callerErr
 		}
+		if errors.Is(err, daemonprocess.ErrListenerShuttingDown) {
+			return nil, appwire.RetryableSessionUnavailable("local daemon listener is shutting down")
+		}
 		return nil, appwire.RetryableSessionUnavailable("local daemon listener lifetime unavailable: " + err.Error())
 	}
 	defer release()
