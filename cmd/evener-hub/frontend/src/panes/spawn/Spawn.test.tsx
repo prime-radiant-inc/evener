@@ -736,7 +736,7 @@ test("offers to create a missing directory, then creates it and spawns", async (
   await fillPrompt(user, "go");
   await user.click(screen.getByTestId("spawn-submit"));
 
-  await user.click(await screen.findByRole("button", { name: "Create & start" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
 
   await waitFor(() =>
     expect(fake.calls).toContainEqual({ method: "evener/dirs/create", params: { path: "/tmp/new" } }),

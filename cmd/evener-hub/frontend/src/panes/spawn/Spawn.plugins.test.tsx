@@ -7,7 +7,7 @@ import type {
   ThreadStartParams,
   ThreadStartResponse,
 } from "@evener/appwire-client";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
 import { connectionStore } from "../../stores/connection";
@@ -431,7 +431,7 @@ test("a missing working directory still exposes plugin selection before Create &
   );
 
   await user.click(screen.getByTestId("spawn-submit"));
-  await user.click(await screen.findByRole("button", { name: "Create & start" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     cwd: "/tmp/new",
@@ -743,7 +743,7 @@ test("clearing an invalid selection after preview failure reaches Create & start
   await user.click(screen.getByRole("button", { name: "None" }));
   await waitFor(() => expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false));
   await user.click(screen.getByTestId("spawn-submit"));
-  await user.click(await screen.findByRole("button", { name: "Create & start" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
 
   await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({

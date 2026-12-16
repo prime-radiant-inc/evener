@@ -1221,3 +1221,107 @@ test("a global refresh preserves a model enabled only for this draft", async () 
   await settled();
   expect(completionDraft("/tmp/project").fields.getState().model).toBe("openai/gpt-5");
 });
+
+type CreateFlowResolution = { model: string; fastCheapModel?: string; modelFallbacks?: string[] };
+
+function createFlowClient(resolveAfterCreate: CreateFlowResolution) {
+  let created = false;
+  return readyClient((client) => {
+    client.on("evener/instance/list", () => ({
+      instances: [
+        { ...hubInstance("openai"), disabled: false },
+        { ...hubInstance("anthropic"), disabled: false },
+      ] satisfies InstanceEntry[],
+      availableProviders: [],
+    }));
+    client.on("model/list", () => ({
+      data: [
+        { provider: "openai", model: "gpt-5", displayName: "openai/gpt-5" },
+        { provider: "anthropic", model: "claude-sonnet-4-5", displayName: "anthropic/claude-sonnet-4-5" },
+      ],
+    }));
+    client.on("evener/path/validate", (params) =>
+      created
+        ? { path: params.path, valid: true }
+        : { path: params.path, valid: false, error: "stat: no such file or directory" },
+    );
+    client.on("evener/dirs/create", (params) => {
+      created = true;
+      return { path: params.path, created: true };
+    });
+    client.on("evener/launch/resolve", () => {
+      if (!created) throw new Error("directory does not exist");
+      return { effective: resolveAfterCreate, layers: {}, provenance: {} };
+    });
+  });
+}
+
+test("Create & start recomputes resolution and applies the draft exclusion before thread/start", async () => {
+  const user = setupUser();
+  const fake = createFlowClient({
+    model: "openai/gpt-5",
+    fastCheapModel: "openai/gpt-5-mini",
+    modelFallbacks: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/new-availability");
+  renderSpawn(fake);
+  await settled();
+
+  await user.click(screen.getByText("Advanced"));
+  const openai = await screen.findByRole("switch", { name: "openai" });
+  expect(openai.getAttribute("aria-checked")).toBe("true");
+  await user.click(openai);
+  expect(openai.getAttribute("aria-checked")).toBe("false");
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
+
+  const createIndex = fake.calls.findIndex((call) => call.method === "evener/dirs/create");
+  expect(createIndex).toBeGreaterThanOrEqual(0);
+  const resolveIndex = fake.calls.findIndex(
+    (call, index) => index > createIndex && call.method === "evener/launch/resolve",
+  );
+  expect(resolveIndex).toBeGreaterThan(createIndex);
+  const startIndex = fake.calls.findIndex((call) => call.method === "thread/start");
+  expect(startIndex).toBeGreaterThan(resolveIndex);
+  expect(fake.calls[startIndex]?.params).toMatchObject({
+    cwd: "/tmp/new-availability",
+    model: "anthropic/claude-sonnet-4-5",
+    launchOverrides: {
+      fastCheapModel: "anthropic/claude-sonnet-4-5",
+      modelFallbacks: ["anthropic/claude-sonnet-4-5"],
+    },
+  });
+});
+
+test("Create & start still blocks thread/start when every provider is excluded", async () => {
+  const user = setupUser();
+  const fake = createFlowClient({ model: "openai/gpt-5" });
+  window.history.pushState({}, "", "/new?dir=/tmp/new-all-excluded");
+  renderSpawn(fake);
+  await settled();
+
+  await user.click(screen.getByText("Advanced"));
+  for (const name of ["openai", "anthropic"]) {
+    const toggle = await screen.findByRole("switch", { name });
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  }
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await settled();
+
+  await waitForStartReady();
+  await user.click(screen.getByTestId("spawn-submit"));
+  fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
+  await waitFor(() => expect(completionDraft("/tmp/new-all-excluded").fields.getState().busy).toBe(false));
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  const createIndex = fake.calls.findIndex((call) => call.method === "evener/dirs/create");
+  expect(createIndex).toBeGreaterThanOrEqual(0);
+  expect(fake.calls.some((call, index) => index > createIndex && call.method === "evener/launch/resolve")).toBe(true);
+  expect(fake.calls.filter((call) => call.method === "thread/start")).toEqual([]);
+});
