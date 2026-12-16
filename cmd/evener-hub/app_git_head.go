@@ -55,12 +55,12 @@ func hubGitHead(ctx context.Context, cfg hubcore.WebConfig, params appwire.GitHe
 
 // sanitizeGitRemote strips credentials from a remote URL before it crosses
 // AppWire. `git remote get-url origin` returns the configured URL verbatim, and
-// a remote can carry a secret in more than one place: userinfo
+// a remote can carry a secret in more than one place: a password in userinfo
 // (https://user:token@host/owner/repo.git), a query string
-// (https://host/owner/repo.git?token=secret), or a fragment. The browser needs
-// only scheme, host and path to build a forge link, so every other part is
-// dropped here rather than left for the caller to ignore when it draws the
-// link.
+// (https://host/owner/repo.git?token=secret), or a fragment. HTTP(S) userinfo
+// and every password are dropped; the scheme, host and path build a forge
+// link. A generic SSH home-relative origin also keeps its SSH username because
+// that account selects the home directory repository coalescing compares.
 //
 // A scheme-less, scp-like remote (git@host:owner/repo.git) is returned
 // unchanged: its leading `user@` is part of the address rather than a
@@ -117,7 +117,21 @@ func sanitizeGitRemote(raw string) string {
 	if parsed.Host == "" {
 		return ""
 	}
-	parsed.User = nil
+	// A generic SSH home-relative origin resolves under the account's home
+	// directory, so keep its username while still stripping any password. Every
+	// other URL drops userinfo: absolute paths and hosted forges do not depend
+	// on the login, and HTTP userinfo is a credential.
+	preserveSSHUser := strings.EqualFold(parsed.Scheme, "ssh") && strings.HasPrefix(parsed.Path, "/~/") &&
+		!identifier.RepositoryPathFoldsCase(strings.ToLower(parsed.Hostname()))
+	if preserveSSHUser && parsed.User != nil {
+		if username := parsed.User.Username(); username != "" {
+			parsed.User = url.User(username)
+		} else {
+			parsed.User = nil
+		}
+	} else {
+		parsed.User = nil
+	}
 	parsed.RawQuery = ""
 	parsed.ForceQuery = false
 	parsed.Fragment = ""

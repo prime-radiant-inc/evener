@@ -175,6 +175,8 @@ func TestSanitizeGitRemote(t *testing.T) {
 		{name: "userinfo and query", in: "https://user:tok@github.com/owner/repo.git?token=supersecret", want: "https://github.com/owner/repo.git"},
 		{name: "https clean", in: "https://github.com/owner/repo.git", want: "https://github.com/owner/repo.git"},
 		{name: "ssh userinfo", in: "ssh://git@github.com/owner/repo.git", want: "ssh://github.com/owner/repo.git"},
+		{name: "generic ssh home path keeps account", in: "ssh://alice:secret@code.example.com/~/repos/tool.git?token=supersecret", want: "ssh://alice@code.example.com/~/repos/tool.git"},
+		{name: "generic ssh absolute path strips account", in: "ssh://alice@code.example.com/repos/tool.git", want: "ssh://code.example.com/repos/tool.git"},
 		{name: "scp-like unchanged", in: "git@github.com:owner/repo.git", want: "git@github.com:owner/repo.git"},
 		{name: "scp-like query token", in: "git@github.com:owner/repo.git?token=supersecret", want: "git@github.com:owner/repo.git"},
 		{name: "scp-like fragment token", in: "git@github.com:owner/repo.git#token=supersecret", want: "git@github.com:owner/repo.git"},

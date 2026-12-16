@@ -29,6 +29,8 @@ struct BoardArchivedSessions: View {
 
     var body: some View {
         let rows = ArchivedSessionRows.combined(projectRows: projectRows, archivedRows: archive.rows, host: host)
+        let projectRefs = Set(
+            projectRows.filter { host == nil || $0.hostId == host }.map(\.ref))
         TimelineView(.everyMinute) { timeline in
             let groups = Dictionary(grouping: rows) {
                 ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)
@@ -65,15 +67,22 @@ struct BoardArchivedSessions: View {
                         .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
                         .padding(.top, 8)
                         if !collapsed {
+                            let lastRef = bucketRows.last?.ref
                             ForEach(bucketRows) { row in
-                                Button {
-                                    app.router.open(row.ref)
-                                } label: {
-                                    BoardSessionRowLabel(row: row, isNested: true)
+                                if projectRefs.contains(row.ref) {
+                                    BoardSessionRow(
+                                        hub: hub, row: row, isSelected: row.ref == app.router.selectedSession,
+                                        isNested: true, isLast: row.ref == lastRef)
+                                } else {
+                                    Button {
+                                        app.router.open(row.ref)
+                                    } label: {
+                                        BoardSessionRowLabel(row: row, isNested: true)
+                                    }
+                                    .buttonStyle(BoardRowButtonStyle(isSelected: false))
+                                    .contextMenu { restoreButton(row) }
+                                    .accessibilityIdentifier("board.archive.row.\(row.ref)")
                                 }
-                                .buttonStyle(BoardRowButtonStyle(isSelected: false))
-                                .contextMenu { restoreButton(row) }
-                                .accessibilityIdentifier("board.archive.row.\(row.ref)")
                             }
                         }
                     }

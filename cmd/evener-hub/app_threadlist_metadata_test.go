@@ -136,6 +136,46 @@ func TestThreadListCarriesSanitizedGitOriginForNavigation(t *testing.T) {
 	}
 }
 
+func TestThreadListPreservesGenericSSHAccountForRepositoryIdentity(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.EnvInfo.GitBranch = "main"
+	meta.EnvInfo.GitOriginURL = "ssh://alice:secret@gitbox.example/~/repos/tool.git"
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].GitInfo == nil {
+		t.Fatalf("thread list = %+v, want a row carrying the SSH account", response.Data)
+	}
+	if got, want := response.Data[0].GitInfo.OriginURL, "ssh://alice@gitbox.example/~/repos/tool.git"; got != want {
+		t.Fatalf("listed origin = %q, want %q", got, want)
+	}
+	treeMeta, _, ok := appThreadTreeEntries(response.Data[0])
+	if !ok {
+		t.Fatal("appThreadTreeEntries rejected the listed thread")
+	}
+	alice := identifier.NormalizeRepository(treeMeta.EnvInfo.GitOriginURL)
+	if alice != "alice@gitbox.example/~/repos/tool" {
+		t.Fatalf("alice origin normalized to %q", alice)
+	}
+	if bob := identifier.NormalizeRepository(sanitizeGitRemote("ssh://bob@gitbox.example/~/repos/tool.git")); bob == alice {
+		t.Fatalf("bob and alice shared repository identity %q", bob)
+	}
+	if same := identifier.NormalizeRepository(sanitizeGitRemote("alice@gitbox.example:repos/tool.git")); same != alice {
+		t.Fatalf("same account scp origin normalized to %q, want %q", same, alice)
+	}
+}
+
 func TestThreadListUserlessScpOriginReachesTreeMetadata(t *testing.T) {
 	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
 	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
