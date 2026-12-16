@@ -490,17 +490,6 @@ func indexedThreadHome(cfg hubcore.WebConfig, thread appwire.Thread) string {
 	return ""
 }
 
-// annotateThreadProject applies the hub's canonical project identity to one
-// thread and returns it. annotateThreadProjects updates a slice in place, so a
-// singleton response must keep this return value. Local authority matches the
-// list projection: a resolvable local CWD replaces the source's identity. An
-// empty or unresolvable CWD, or a remote thread, keeps what the source sent.
-func annotateThreadProject(thread appwire.Thread) appwire.Thread {
-	threads := []appwire.Thread{thread}
-	annotateThreadProjects(threads, resolveThreadProject)
-	return threads[0]
-}
-
 // annotateThreadProjectForConfig applies the hub's canonical project identity
 // using the session's indexed recorded home when present.
 func annotateThreadProjectForConfig(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {

@@ -324,46 +324,74 @@ func TestNavigationTreeInputsUsesRemoteCarriedProject(t *testing.T) {
 // row whose CWD is a different local directory still groups under the project
 // path its owning hub advertised.
 func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectPath(t *testing.T) {
-	root := t.TempDir()
-	homeDir := filepath.Join(root, "remote-project-a")
-	runtimeDir := filepath.Join(root, "project-b")
-	if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name     string
+		status   string
+		wantLive int
+	}{
+		{name: "active row", status: appwire.ThreadStatusActive, wantLive: 1},
+		{name: "saved notLoaded row", status: appwire.ThreadStatusNotLoaded, wantLive: 0},
 	}
-	homeProject := identifier.ProjectFromCanonicalPath(homeDir)
-	runtimeProject, err := identifier.ResolveProject(runtimeDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if homeProject.ID == runtimeProject.ID {
-		t.Fatalf("fixture projects share ID %q", homeProject.ID)
-	}
-	cache := &hubcore.RemoteThreadCache{}
-	now := time.Now().Unix()
-	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
-		ID:          "remote-thread",
-		Source:      "remote",
-		CWD:         runtimeDir,
-		ProjectID:   homeProject.ID,
-		ProjectPath: homeProject.CanonicalPath,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-		Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-		Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
-	}}, true), nil)
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{RemoteThreadCache: cache})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			homeDir := filepath.Join(root, "remote-project-a")
+			runtimeDir := filepath.Join(root, "project-b")
+			if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			homeProject := identifier.ProjectFromCanonicalPath(homeDir)
+			runtimeProject, err := identifier.ResolveProject(runtimeDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if homeProject.ID == runtimeProject.ID {
+				t.Fatalf("fixture projects share ID %q", homeProject.ID)
+			}
+			cache := &hubcore.RemoteThreadCache{}
+			now := time.Now().Unix()
+			cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+				ID:          "remote-thread",
+				Source:      "remote",
+				CWD:         runtimeDir,
+				ProjectID:   homeProject.ID,
+				ProjectPath: homeProject.CanonicalPath,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+				Status:      appwire.ThreadStatus{Type: tc.status},
+				Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
+			}}, true), nil)
+			web := newTestWebServerWithConfig(t, hubcore.WebConfig{RemoteThreadCache: cache})
 
-	snapshot := web.navigationSnapshot(t.Context())
-	if len(snapshot.live) != 1 || snapshot.live[0].WorkingDir != runtimeDir {
-		t.Fatalf("remote live entry = %+v, want runtime working dir %q", snapshot.live, runtimeDir)
-	}
-	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
-	if len(tree.Projects) != 1 {
-		t.Fatalf("tree projects = %d, want only the advertised project", len(tree.Projects))
-	}
-	if tree.Projects[0].Key != homeProject.ID || tree.Projects[0].WorkingDir != homeProject.CanonicalPath {
-		t.Fatalf("tree project = (%q,%q), want advertised (%q,%q)",
-			tree.Projects[0].Key, tree.Projects[0].WorkingDir, homeProject.ID, homeProject.CanonicalPath)
+			snapshot := web.navigationSnapshot(t.Context())
+			if len(snapshot.live) != tc.wantLive {
+				t.Fatalf("remote live entries = %+v, want %d", snapshot.live, tc.wantLive)
+			}
+			foundMeta := false
+			for _, meta := range snapshot.metas {
+				if meta.ID != "remote:remote-thread" {
+					continue
+				}
+				foundMeta = true
+				if meta.ProjectDir != homeProject.CanonicalPath {
+					t.Fatalf("remote meta project path = %q, want advertised %q", meta.ProjectDir, homeProject.CanonicalPath)
+				}
+				if meta.EnvInfo.WorkingDir != runtimeDir {
+					t.Fatalf("remote meta runtime dir = %q, want CWD %q", meta.EnvInfo.WorkingDir, runtimeDir)
+				}
+			}
+			if !foundMeta {
+				t.Fatal("remote row missing from navigation metas")
+			}
+			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+			if len(tree.Projects) != 1 {
+				t.Fatalf("tree projects = %d, want only the advertised project", len(tree.Projects))
+			}
+			if tree.Projects[0].Key != homeProject.ID || tree.Projects[0].WorkingDir != homeProject.CanonicalPath {
+				t.Fatalf("tree project = (%q,%q), want advertised (%q,%q)",
+					tree.Projects[0].Key, tree.Projects[0].WorkingDir, homeProject.ID, homeProject.CanonicalPath)
+			}
+		})
 	}
 }
 

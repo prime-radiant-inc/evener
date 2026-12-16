@@ -513,6 +513,9 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil && entry.WorkingDir != "" {
 			addNavigationProjectCandidate(carriedProjectCandidates, entry.WorkingDir, entry.Project)
 		}
+		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil && entry.Project.CanonicalPath != "" {
+			addNavigationProjectCandidate(carriedProjectCandidates, entry.Project.CanonicalPath, entry.Project)
+		}
 		// An offline source keeps its last-known rows visible in metas, but
 		// they are not live. apiTreeSources below carries each source's Online
 		// flag for the fleet-view UI to derive the offline affordance; that
@@ -547,6 +550,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			s.navigationMetas.publish(pastGen, fetch.generation, metas)
 		}
 	}
+	metas = s.verifiedLocalNavigationMetas(metas, len(pastEntries))
 	// Resolve live working directories once at ingestion. BuildTree and the
 	// orphan-live projection reuse this carried identity rather than resolving
 	// in grouping or rendering loops.
@@ -617,6 +621,46 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		remoteGeneration:    fetch.generation,
 		resolveDuration:     resolveDuration,
 	}
+}
+
+// verifiedLocalNavigationMetas clears a local row's runtime Git origin for
+// navigation grouping when the runtime working directory does not resolve to
+// the session's recorded home project. The cached metas slice is never mutated:
+// runtime Git details remain available to workspace readers, and same-repo
+// worktrees keep their origin for cross-host repository coalescing.
+func (s *WebServer) verifiedLocalNavigationMetas(metas []schema.SessionMeta, localCount int) []schema.SessionMeta {
+	if localCount > len(metas) {
+		localCount = len(metas)
+	}
+	var verified []schema.SessionMeta
+	for i := 0; i < localCount; i++ {
+		meta := metas[i]
+		if strings.TrimSpace(meta.EnvInfo.GitOriginURL) == "" || s.runtimeOriginBelongsToHome(meta) {
+			continue
+		}
+		if verified == nil {
+			verified = slices.Clone(metas)
+		}
+		verified[i].EnvInfo.GitOriginURL = ""
+	}
+	if verified != nil {
+		return verified
+	}
+	return metas
+}
+
+func (s *WebServer) runtimeOriginBelongsToHome(meta schema.SessionMeta) bool {
+	home := strings.TrimSpace(meta.HomeDir())
+	runtime := strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
+		return true
+	}
+	homeProject, err := s.cfg.ProjectMapCache.ResolveProject(home)
+	if err != nil || homeProject.ID == "" {
+		return false
+	}
+	runtimeProject, err := s.cfg.ProjectMapCache.ResolveProject(runtime)
+	return err == nil && runtimeProject.ID == homeProject.ID
 }
 
 // deletedSessionChildIDs names the ACP roots whose single-session delete expands

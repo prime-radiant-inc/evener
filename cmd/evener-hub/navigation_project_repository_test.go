@@ -2,13 +2,17 @@ package hub
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/identifier"
 )
@@ -104,6 +108,144 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 	if location.ProjectKey != wantKey || location.Catalog != string(navigationResourceProjects) {
 		t.Fatalf("remote location = key %q catalog %q, want coalesced key in projects", location.ProjectKey, location.Catalog)
 	}
+}
+
+// TestNavigationProjectionUsesRuntimeOriginOnlyForRecordedHome pins that a
+// local session resumed with --dir in another repository keeps its recorded
+// project's identity: the runtime origin B must not coalesce project A with a
+// remote project B, while a same-repo worktree still coalesces by origin.
+func TestNavigationProjectionUsesRuntimeOriginOnlyForRecordedHome(t *testing.T) {
+	t.Parallel()
+	const originB = "git@github.com:owner/runtime-repo.git"
+	now := time.Now().UTC()
+
+	t.Run("explicit dir in another repo", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		projectA := filepath.Join(root, "project-a")
+		projectB := filepath.Join(root, "project-b")
+		for _, dir := range []string{projectA, projectB} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		projectAInfo, err := identifier.ResolveProject(projectA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projectBInfo, err := identifier.ResolveProject(projectB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		localSession := identifier.MustNewSessionID()
+		past, _, _ := seedPastProjectState(t, "resumed-dir", localSession, schema.SessionMeta{
+			CreatedAt: now, UpdatedAt: now,
+			OriginalPrompt: "work in A from B",
+			ProjectDir:     projectA,
+			EnvInfo: schema.EnvironmentInfo{
+				WorkingDir:   projectB,
+				GitOriginURL: originB,
+			},
+		}, func(string, string) {})
+		remoteProject := identifier.ProjectFromCanonicalPath("/remote/project-b")
+		cache := &hubcore.RemoteThreadCache{}
+		cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+			ID:          "remote-thread",
+			Source:      "remote",
+			CWD:         "/remote/project-b",
+			ProjectID:   remoteProject.ID,
+			ProjectPath: remoteProject.CanonicalPath,
+			CreatedAt:   now.Unix(),
+			UpdatedAt:   now.Unix(),
+			Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+			GitInfo:     &appwire.GitInfo{OriginURL: originB},
+			Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
+		}}, true), nil)
+		web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
+		snapshot := web.navigationSnapshot(t.Context())
+		tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+		for _, project := range tree.Projects {
+			if project.Key == projectAInfo.ID && project.Repository != "" {
+				t.Fatalf("project A repository = %q, want runtime B origin ignored", project.Repository)
+			}
+		}
+		if len(tree.Projects) != 2 {
+			t.Fatalf("tree projects = %+v, want project A and project B separate", tree.Projects)
+		}
+		if tree.Projects[0].Key == projectBInfo.ID || tree.Projects[1].Key == projectBInfo.ID {
+			t.Fatalf("unexpected local project B key in tree: %+v", tree.Projects)
+		}
+		projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+			GenerationID: "00112233445566778899aabbccddeeff",
+			Revision:     0,
+			Tree:         tree,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]bool{}
+		for _, project := range catalog.Projects {
+			keys[project.Key] = true
+		}
+		if len(keys) != 2 || !keys[projectAInfo.ID] || !keys[remoteProject.ID] {
+			t.Fatalf("projection keys = %v, want A %q and remote B %q uncoalesced", keys, projectAInfo.ID, remoteProject.ID)
+		}
+	})
+
+	t.Run("same repo worktree keeps origin", func(t *testing.T) {
+		t.Parallel()
+		main, worktree := gittest.NewLinkedWorktree(t)
+		localSession := identifier.MustNewSessionID()
+		past, _, _ := seedPastProjectState(t, "worktree-origin", localSession, schema.SessionMeta{
+			CreatedAt: now, UpdatedAt: now,
+			OriginalPrompt:      "work in a linked worktree",
+			ProjectDir:          main,
+			WorktreePath:        worktree,
+			WorktreeManaged:     true,
+			WorktreeRestoreRoot: main,
+			EnvInfo: schema.EnvironmentInfo{
+				WorkingDir:   worktree,
+				GitOriginURL: originB,
+			},
+		}, func(string, string) {})
+		remoteProject := identifier.ProjectFromCanonicalPath("/remote/worktree-owner")
+		cache := &hubcore.RemoteThreadCache{}
+		cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+			ID:          "remote-thread",
+			Source:      "remote",
+			CWD:         "/remote/worktree-owner",
+			ProjectID:   remoteProject.ID,
+			ProjectPath: remoteProject.CanonicalPath,
+			CreatedAt:   now.Unix(),
+			UpdatedAt:   now.Unix(),
+			Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+			GitInfo:     &appwire.GitInfo{OriginURL: originB},
+			Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
+		}}, true), nil)
+		web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
+		snapshot := web.navigationSnapshot(t.Context())
+		tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+		projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+			GenerationID: "00112233445566778899aabbccddeeff",
+			Revision:     0,
+			Tree:         tree,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey := identifier.RepositoryProjectIDForScope("github.com/owner/runtime-repo", string(navigationResourceProjects))
+		if len(catalog.Projects) != 1 || catalog.Projects[0].Key != wantKey {
+			t.Fatalf("coalesced projects = %+v, want one repository project %q", catalog.Projects, wantKey)
+		}
+	})
 }
 
 func TestNavigationProjectionKeepsUnrelatedSameRepositoryProjectsSeparate(t *testing.T) {
