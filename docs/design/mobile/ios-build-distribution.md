@@ -18,6 +18,12 @@ root, run `ios/scripts/test-kit.sh` and `ios/scripts/ui-test.sh` for local
 qualification. The [iOS development guide](../../../ios/README.md) covers
 device builds and simulator setup.
 
+The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
+runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,
+pull requests and merge queue builds keep the share and open-and-send smoke
+tests. To run the Board suite locally, use
+`ios/scripts/ui-test.sh --simulator "Evener Native Duo" --only BoardTests`.
+
 The [TestFlight workflow](../../../.github/workflows/ios-testflight.yml)
 accepts a numeric release tag on main, or a manual dispatch from main.
 The tag sets the marketing version. On a manual dispatch, specify

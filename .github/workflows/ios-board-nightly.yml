@@ -1,0 +1,30 @@
+name: Nightly iPhone Board tests
+
+on:
+  schedule:
+    - cron: "23 10 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  board:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Select the distribution toolchain
+        run: sudo xcode-select --switch /Applications/Xcode_27.2.app
+      - uses: ./.github/actions/ios-swift-project
+      - name: Run the Board suite on iPhone Duo
+        run: ios/scripts/test-ci-simulator.sh BoardTests -only-testing:EvenerUITests/BoardTests
+      - name: Save failed Board test diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-board-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ios/build/logs/BoardTests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
