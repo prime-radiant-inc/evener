@@ -1445,7 +1445,9 @@ session's own sandbox and network access, loaded plugins, and the tools it can
 call (directly or through `run_code`), including MCP server tools under their
 namespaced names and provider-native web search when the model request admits
 it. A session whose daemon reports no tool inventory shows no Tools row, and
-the disclosure stays omitted when access, plugins, and tools are all unknown. Overview's
+the disclosure stays omitted when access, plugins, and tools are all unknown.
+When an MCP server reconnects after session start, the recovered tools refresh
+the Tools row in open About panes. Overview's
 category choices use the same per-session persistence without changing another
 category's disclosure or scroll intent.
 

@@ -156,11 +156,7 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	// session on read, so its start carries the child's own tool inventory.
 	// Roots read the envelope instead.
 	if s.isSubagentSession() {
-		tools := s.registeredToolInfos(s.mcpServerInfos())
-		start.Tools = make([]appwire.EvenerToolInfo, len(tools))
-		for i, tool := range tools {
-			start.Tools[i] = appwire.EvenerToolInfo{Name: tool.Name, Source: tool.Source}
-		}
+		start.Tools = s.sessionToolInfos()
 	}
 	// Construction (including restored worktree re-entry) has installed the
 	// environment before this seed. Do not use the cached launch directory.
@@ -223,6 +219,17 @@ func (s *Session) emitSessionStartEnvelope(start events.SessionStartData, prompt
 	for _, src := range promptSources {
 		s.emit(events.PromptLoadedData{Label: src.Label, Size: src.Size})
 	}
+}
+
+// sessionToolInfos maps the session's current callable tool inventory into
+// the wire diagnostics shape carried by SessionStart and inventory updates.
+func (s *Session) sessionToolInfos() []appwire.EvenerToolInfo {
+	tools := s.registeredToolInfos(s.mcpServerInfos())
+	out := make([]appwire.EvenerToolInfo, len(tools))
+	for i, tool := range tools {
+		out[i] = appwire.EvenerToolInfo{Name: tool.Name, Source: tool.Source}
+	}
+	return out
 }
 
 // currentWorkSeedData captures the self-contained task and structured goal

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent"
@@ -16,6 +17,25 @@ func (s *Server) AppNotificationsAfter(cursor uint64, threadID string) []appserv
 
 func (s *Server) AppSubscriberCount(threadID string) int {
 	return s.appServer.SubscriberCount(s.appNotificationTarget(threadID))
+}
+
+// appResyncNotificationLocked builds the thread resync that asks open panes to
+// re-read a thread after a hub-owned change. Caller holds s.mu.
+func (s *Server) appResyncNotificationLocked(threadID, ref string, history *threadHistory) pendingAppNotification {
+	resync := appwire.ThreadResyncParams{
+		ThreadID:       threadID,
+		Ref:            ref,
+		BootGeneration: s.appBootGeneration,
+	}
+	if history != nil {
+		resync.Epoch = history.Epoch()
+	}
+	return pendingAppNotification{
+		threadID: threadID,
+		ref:      ref,
+		method:   appwire.NotifyEvenerThreadResync,
+		params:   resync,
+	}
 }
 
 // AppResumeSeed is the persisted state a resumed root seeds into the
@@ -139,20 +159,9 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 		if changed, ok := event.Data.(events.EnvironmentChangedData); ok && event.Kind == events.EventEnvironmentChanged {
 			s.appEnvelope.WorkingDir = changed.WorkingDir
 			s.appEnvelope.cwdCarrierGeneration++
-			resync := appwire.ThreadResyncParams{
-				ThreadID:       threadID,
-				Ref:            ref,
-				BootGeneration: s.appBootGeneration,
-			}
-			if history != nil {
-				resync.Epoch = history.Epoch()
-			}
-			pending = append(pending, pendingAppNotification{
-				threadID: threadID,
-				ref:      ref,
-				method:   appwire.NotifyEvenerThreadResync,
-				params:   resync,
-			})
+		}
+		if event.Kind == events.EventEnvironmentChanged || event.Kind == events.EventToolInventoryChanged {
+			pending = append(pending, s.appResyncNotificationLocked(threadID, ref, history))
 		}
 		for _, item := range projected {
 			// The root's running execution is published by SetProcessingTurn
@@ -551,6 +560,12 @@ func (s *Server) RecordDescendantAppEvent(ownerThreadID string, event events.Ses
 		start, _ := event.Data.(events.SessionStartData)
 		pending := make([]pendingAppNotification, 0, len(projected))
 		pending = append(pending, s.activityChangeNotificationLocked(event)...)
+		if data, ok := event.Data.(events.ToolInventoryData); ok && event.Kind == events.EventToolInventoryChanged {
+			if projection.thread.Evener.Diagnostics == nil {
+				projection.thread.Evener.Diagnostics = &appwire.EvenerDiagnostics{}
+			}
+			projection.thread.Evener.Diagnostics.Tools = slices.Clone(data.Tools)
+		}
 		for _, item := range projected {
 			switch params := item.Params.(type) {
 			case appwire.ThreadStartedParams:
@@ -634,20 +649,9 @@ func (s *Server) RecordDescendantAppEvent(ownerThreadID string, event events.Ses
 		}
 		if changed, ok := event.Data.(events.EnvironmentChangedData); ok && event.Kind == events.EventEnvironmentChanged {
 			projection.thread.CWD = changed.WorkingDir
-			resync := appwire.ThreadResyncParams{
-				ThreadID:       threadID,
-				Ref:            ref,
-				BootGeneration: s.appBootGeneration,
-			}
-			if history != nil {
-				resync.Epoch = history.Epoch()
-			}
-			pending = append(pending, pendingAppNotification{
-				threadID: threadID,
-				ref:      ref,
-				method:   appwire.NotifyEvenerThreadResync,
-				params:   resync,
-			})
+		}
+		if event.Kind == events.EventEnvironmentChanged || event.Kind == events.EventToolInventoryChanged {
+			pending = append(pending, s.appResyncNotificationLocked(threadID, ref, history))
 		}
 		for i := range pending {
 			if pending[i].ref == "" {

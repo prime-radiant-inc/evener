@@ -80,6 +80,7 @@ func (JobStartedData) eventKind() EventKind         { return EventJobStarted }
 func (JobFinishedData) eventKind() EventKind        { return EventJobFinished }
 func (DelegateUpdatedData) eventKind() EventKind    { return EventDelegateUpdated }
 func (PluginLoadedData) eventKind() EventKind       { return EventPluginLoaded }
+func (ToolInventoryData) eventKind() EventKind      { return EventToolInventoryChanged }
 func (HookStartData) eventKind() EventKind          { return EventHookStart }
 func (HookEndData) eventKind() EventKind            { return EventHookEnd }
 func (ForkSummaryData) eventKind() EventKind        { return EventForkSummary }
@@ -147,6 +148,7 @@ var (
 	_ EventData = JobFinishedData{}
 	_ EventData = DelegateUpdatedData{}
 	_ EventData = PluginLoadedData{}
+	_ EventData = ToolInventoryData{}
 	_ EventData = HookStartData{}
 	_ EventData = HookEndData{}
 	_ EventData = ForkSummaryData{}

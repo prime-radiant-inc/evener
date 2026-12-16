@@ -3464,6 +3464,9 @@ func (s *Session) retryFailedMCP(ctx context.Context) {
 	for _, notice := range notices {
 		s.emitDiagnosticWarning(notice)
 	}
+	if len(notices) > 0 {
+		s.emit(events.ToolInventoryData{Tools: s.sessionToolInfos()})
+	}
 }
 
 // firstConnectRecoveryWarning announces a server whose retry connected after its
