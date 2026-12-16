@@ -9,7 +9,7 @@ import type { DockviewApi } from "dockview-core";
 import { lazy, useEffect, useRef, useState } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { MotionProvider } from "../../motion";
-import { openDocBeside } from "../../panes/doc/openDoc";
+import { openDocBeside, openSnapshotBeside } from "../../panes/doc/openDoc";
 import { requestFindInSession } from "../../panes/session/find/findRequest";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { useTranscriptScroll } from "../../panes/session/transcript/flow/useTranscriptScroll";
@@ -1594,6 +1594,112 @@ test("restored document Back cannot follow a source id reused from the retired l
   const state = workspaceStore.getState();
   expect(state.focusedPaneId).not.toBe(restoredSource.id);
   expect(state.panes.find((pane) => pane.id === state.focusedPaneId)?.type).toBe("welcome");
+});
+
+// A snapshot tab restored from a saved layout has no in-memory opener: its
+// source pane and documentPaneState both died with the previous page. Its
+// serialized params still name the source session, so Back must return there
+// instead of landing on Welcome with the tab stranded behind it.
+test("restored snapshot document Back reopens its serialized source session", async () => {
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const workspace = workspaceStore.getState();
+  const sourceId = workspace.openPane("session", { ref: session });
+  openSnapshotBeside(
+    { kind: "snapshot", session, owner: "remote:owner", displayID: "c".repeat(64), path: "report.html" },
+    sourceId,
+  );
+  const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!document) throw new Error("snapshot document did not open");
+
+  const saved = {
+    grid: { root: { type: "branch", data: [] } },
+    panels: {
+      [document.id]: {
+        id: document.id,
+        contentComponent: "default",
+        params: { paneType: "doc", paneParams: document.params },
+      },
+    },
+    activeGroup: "group-2",
+  };
+  const fake = new RestoreDockviewApi(
+    saved,
+    [{ id: document.id, params: { paneType: "doc", paneParams: document.params } }],
+    { id: document.id },
+  );
+  registerDockviewApi(asDockviewApi(fake));
+
+  expect(workspace.restoreLayout(workspace.layoutJSON())).toBe(true);
+  const restoredDocument = workspaceStore.getState().panes.find((pane) => pane.id === document.id);
+  if (!restoredDocument) throw new Error("layout did not restore the snapshot document");
+  expect(documentPaneState(restoredDocument)).toBeUndefined();
+  expect(
+    workspaceStore
+      .getState()
+      .panes.some((pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === session),
+  ).toBe(false);
+
+  render(<StackHost />);
+  await screen.findByText(/doc pane: report\.html/);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+
+  const state = workspaceStore.getState();
+  const focused = state.panes.find((pane) => pane.id === state.focusedPaneId);
+  expect(focused?.type).toBe("session");
+  expect(focused && (focused.params as { ref?: string }).ref).toBe(session);
+});
+
+test("restored snapshot document Back focuses its restored source pane", async () => {
+  const session = "local:02wMz5TxvEMoJEDTDGOTil";
+  const workspace = workspaceStore.getState();
+  const sourceId = workspace.openPane("session", { ref: session });
+  openSnapshotBeside(
+    { kind: "snapshot", session, owner: "remote:owner", displayID: "c".repeat(64), path: "report.html" },
+    sourceId,
+  );
+  const document = workspaceStore.getState().panes.find((pane) => pane.type === "doc");
+  if (!document) throw new Error("snapshot document did not open");
+
+  const saved = {
+    grid: { root: { type: "branch", data: [] } },
+    panels: {
+      [sourceId]: {
+        id: sourceId,
+        contentComponent: "default",
+        params: { paneType: "session", paneParams: { ref: session } },
+      },
+      [document.id]: {
+        id: document.id,
+        contentComponent: "default",
+        params: { paneType: "doc", paneParams: document.params },
+      },
+    },
+    activeGroup: "group-2",
+  };
+  const fake = new RestoreDockviewApi(
+    saved,
+    [
+      { id: sourceId, params: { paneType: "session", paneParams: { ref: session } } },
+      { id: document.id, params: { paneType: "doc", paneParams: document.params } },
+    ],
+    { id: document.id },
+  );
+  registerDockviewApi(asDockviewApi(fake));
+
+  expect(workspace.restoreLayout(workspace.layoutJSON())).toBe(true);
+  const restoredDocument = workspaceStore.getState().panes.find((pane) => pane.id === document.id);
+  if (!restoredDocument) throw new Error("layout did not restore the snapshot document");
+  expect(documentPaneState(restoredDocument)).toBeUndefined();
+
+  render(<StackHost />);
+  await screen.findByText(/doc pane: report\.html/);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Back" }));
+
+  const state = workspaceStore.getState();
+  expect(state.focusedPaneId).toBe(sourceId);
+  expect(
+    state.panes.filter((pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === session),
+  ).toHaveLength(1);
 });
 
 test("back falls all the way to welcome when this component never observed an earlier pane", async () => {
