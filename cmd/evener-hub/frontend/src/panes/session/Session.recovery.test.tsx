@@ -613,6 +613,33 @@ test.each(["active", "idle"])(
   },
 );
 
+test("a parent-served delegate without instanceId keeps the handoff", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("local:legacy-child", {
+      status: { type: "active" },
+      evener: {
+        ref: "local:legacy-child",
+        capabilities: CAPABILITIES,
+        kind: "subagent",
+        parentRef: "local:parent",
+        mutationStateAuthoritative: false,
+        queue: { revision: 1 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "local:legacy-child" }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.has("local:legacy-child")).toBe(true));
+  await flushPendingTurnsProjectionForTests();
+  expect(screen.queryByTestId("composer-form")).toBeNull();
+  expect(screen.getByRole("button", { name: "Open parent" })).toBeTruthy();
+});
+
 test.each(["active", "idle"])("retained %s child preserves uncertainty until its owner releases it", async (status) => {
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();

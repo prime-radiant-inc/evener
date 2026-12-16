@@ -118,13 +118,14 @@ export function ownerRetainedRef(
 // carries the parent's serving instance in instanceId while threadId names the
 // child; an own-daemon delegate has its own thread and instance identity.
 // Independent forks and own-daemon delegates keep their composer when a
-// disconnect clears mutation authority.
+// disconnect clears mutation authority. Older daemons omit instanceId, so an
+// absent value still uses the retained check rather than dropping the handoff.
 export function ownerHandoffRef(
   model: Pick<ThreadModel, "status" | "parentRef" | "kind" | "threadId" | "instanceId">,
   mutationStateAuthoritative: boolean,
 ): string | undefined {
   if (model.kind === "fork") return undefined;
-  if (!model.instanceId || model.instanceId === model.threadId) return undefined;
+  if (model.instanceId && model.instanceId === model.threadId) return undefined;
   return ownerRetainedRef(model, mutationStateAuthoritative);
 }
 
