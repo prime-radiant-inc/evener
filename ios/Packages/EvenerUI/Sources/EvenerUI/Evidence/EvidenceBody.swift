@@ -129,7 +129,16 @@ struct EvidenceBody: View {
         let payload = ToolPayload(activity.item)
         let parts = payload.resultsFollowingAgentRows(in: scope, item: activity.item)
         if let input = payload.input, input != .object([:]) {
-            if showsAssignmentRequest, case .object(let fields) = input,
+            if !payload.outgoingMessage.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    if agents.isEmpty, case .message(let to?) = activity.summary {
+                        Text("To \(to)").textStyle(.rowTitle).textSelection(.enabled)
+                    }
+                    ToolResultContent(parts: payload.outgoingMessage, scope: scope)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("evidence.outgoingMessage")
+            } else if showsAssignmentRequest, case .object(let fields) = input,
                let prompt = fields["prompt"]?.stringValue, !prompt.isEmpty {
                 EvidenceMarkdown(title: Text("Assignment"), source: prompt)
                     .accessibilityElement(children: .contain)
@@ -155,10 +164,14 @@ struct EvidenceBody: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("evidence.output")
-        } else if payload.result.isEmpty && activity.state != .running && activity.item.error?.isEmpty != false && activity.images.isEmpty {
+        } else if payload.outgoingMessage.isEmpty && payload.result.isEmpty && activity.state != .running && activity.item.error?.isEmpty != false && activity.images.isEmpty {
             EvidenceNote(Text("No output"))
         }
         EvidenceImages(scope: scope, images: Self.uniqueImages((activity.item.outputImages ?? []) + activity.images.map(\.image)))
+        if !payload.outgoingMessage.isEmpty, let input = payload.input {
+            DisclosureGroup("Arguments") { ToolValueContent(value: input) }
+                .accessibilityIdentifier("evidence.arguments")
+        }
         if jobs == nil, !payload.metadata.isEmpty {
             DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
         }
@@ -183,11 +196,16 @@ struct EvidenceBody: View {
         switch fields.change {
         case .note(let note):
             if let note {
-                EvidenceMarkdown(title: Text("Agent note"), source: note)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("evidence.agentNote")
-            }
-            else { EvidenceNote(Text("Agent note cleared")) }
+                Group {
+                    if let progress = WhiteboardProgress(note) {
+                        WhiteboardRows(progress: progress, compact: false)
+                    } else {
+                        EvidenceMarkdown(title: Text("Agent note"), source: note)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("evidence.agentNote")
+            } else { EvidenceNote(Text("Whiteboard cleared")) }
         case .addedURL(let destination, let label, let id):
             EvidenceSection(Text("Added link")) {
                 if let label { Text(verbatim: label).textStyle(.rowTitle) }

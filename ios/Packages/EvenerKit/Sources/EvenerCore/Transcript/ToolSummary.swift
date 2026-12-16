@@ -157,6 +157,7 @@ public enum ToolSummary: Hashable, Sendable {
     case job(toolName: String, operation: String?)
     /// A delegate call reads as the model's own intent for it.
     case delegate(intent: String?)
+    case message(to: String?)
     case mcp(MCPToolName)
     case housekeeping(HousekeepingAction, target: String?)
     /// A tool no summary covers, by name.
@@ -247,6 +248,8 @@ extension ToolSummary {
             }
         case "delegate":
             self = .delegate(intent: item.description?.trimmed.nonEmpty)
+        case "delegate_send":
+            self = .message(to: item.raw?["name"]?.stringValue?.nonEmpty ?? args.string("to")?.nonEmpty)
         default:
             if name.hasPrefix("job_") {
                 self = .job(toolName: name, operation: args.string("operation")?.nonEmpty)

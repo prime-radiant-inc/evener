@@ -80,3 +80,26 @@ public struct HousekeepingEvidence: Equatable, Sendable {
     /// Markdown presentation is bounded. The stored value remains available to Find and Copy.
     public static func preview(_ text: String) -> String { clip(text, 8_000) }
 }
+
+/// Only the complete whiteboard format can be laid out as progress. Other notes stay Markdown.
+public struct WhiteboardProgress: Sendable {
+    public let summary: String
+    public let now: String
+    public let next: [String]
+
+    public init?(_ note: String) {
+        let lines = note.trimmingCharacters(in: .newlines)
+            .split(maxSplits: 4, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        func value(_ line: Substring, after prefix: String) -> String? {
+            guard line.hasPrefix(prefix) else { return nil }
+            return String(line.dropFirst(prefix.count)).trimmed.nonEmpty
+        }
+        guard (3...4).contains(lines.count), let summary = String(lines[0]).trimmed.nonEmpty,
+              let now = value(lines[1], after: "Now:") else { return nil }
+        let steps = lines.dropFirst(2).compactMap { value($0, after: "Next:") }
+        guard steps.count == lines.count - 2 else { return nil }
+        self.summary = summary
+        self.now = now
+        next = steps
+    }
+}

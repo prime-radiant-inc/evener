@@ -12,6 +12,21 @@ struct InlineToolPreview: View {
     var body: some View {
         let details = InlineToolDetails(activity.item, summary: activity.summary,
                                         intent: activity.intent, completed: activity.state == .completed, scope: scope)
+        if !details.outgoingMessage.isEmpty {
+            ToolPreviewSection(title: nil, identifier: "transcript.outgoingMessage") {
+                ToolResultContent(parts: details.outgoingMessage, compact: true, scope: scope)
+            }
+            .contentShape(.accessibility, Rectangle())
+        }
+        if let note = details.whiteboard {
+            ToolPreviewSection(title: nil, identifier: "transcript.agentNote") {
+                if let progress = WhiteboardProgress(note) {
+                    WhiteboardRows(progress: progress, compact: true)
+                } else {
+                    ToolProse(source: note, compact: true)
+                }
+            }
+        }
         if let input = details.arguments {
             ToolPreviewSection(title: Text("Arguments"), identifier: "transcript.toolInput") {
                 ToolValueContent(value: input, compact: true)
@@ -54,8 +69,38 @@ struct InlineToolPreview: View {
     }
 }
 
+struct WhiteboardRows: View {
+    let progress: WhiteboardProgress
+    let compact: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+            SessionMarkdownText(progress.summary, style: compact ? .rowTitle : .message)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                GridRow(alignment: .firstTextBaseline) {
+                    Text("Now").textStyle(.caption).fontWeight(.semibold).foregroundStyle(Theme.accentInk)
+                    SessionMarkdownText(progress.now, style: compact ? .supporting : .message)
+                        .accessibilityIdentifier("whiteboard.now")
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    Text("Next").textStyle(.caption).fontWeight(.semibold).foregroundStyle(Theme.inkSecondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(progress.next.indices, id: \.self) { index in
+                            SessionMarkdownText(progress.next[index], style: compact ? .supporting : .message)
+                                .accessibilityIdentifier("whiteboard.next.\(index)")
+                        }
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct InlineToolDetails {
     let arguments: JSONValue?
+    let outgoingMessage: [ToolPayload.Part]
+    let whiteboard: String?
     let submittedSource: String?
     private let changedLines: UnifiedDiff?
     var changes: String? { changedLines?.patchText }
@@ -67,7 +112,13 @@ struct InlineToolDetails {
 
     @MainActor init(_ item: ItemModel, summary: ToolSummary?, intent: String?, completed: Bool, scope: SessionScope? = nil) {
         let payload = ToolPayload(item)
-        arguments = Self.extraInput(payload.input, summary: summary, intent: intent)
+        outgoingMessage = payload.outgoingMessage
+        whiteboard = payload.whiteboard
+        if case .message = summary, outgoingMessage.isEmpty {
+            arguments = payload.input
+        } else {
+            arguments = Self.extraInput(payload.input, summary: summary, intent: intent)
+        }
         let evidence = Self.evidence(item, completed: completed, isError: payload.isError)
         read = Self.sourcePreview(evidence)
         (changedLines, diff) = Self.fileChanges(evidence)

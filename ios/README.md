@@ -303,6 +303,11 @@ A recorded job list preserves the order and status returned by the tool.
 Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
+Expand a message to see who it was for, what the agent wrote and any replies.
+Tap a linked recipient to open its conversation. Open full details for the
+arguments and delivery receipt. Expand a whiteboard update to read the saved
+note, with **Now** and **Next** on separate lines.
+
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens
 its own conversation and draft. **Technical details** in Session info includes
@@ -565,6 +570,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `settings.hub`, `settings.hub.reach`, `settings.hub.address`, `settings.hub.version`, `settings.appVersion` | Settings: the hub in use, and this app's version |
 | `settings.acknowledgements`, `settings.acknowledgements.list`, `settings.acknowledgement.<name>`, `settings.license`, `settings.license.end` | Settings: the third-party code and its licenses |
 | `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |
+| `transcript.outgoingMessage`, `evidence.outgoingMessage`, `transcript.agentNote`, `evidence.agentNote`, `whiteboard.now`, `whiteboard.next.<index>` | Agent messages and whiteboard updates in the conversation and full details |
 | `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
 | `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage` | The edit diff, each file in a patch, tool output and evidence actions |
 | `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |

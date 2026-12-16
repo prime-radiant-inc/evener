@@ -297,6 +297,9 @@ struct LivenessWords {
         case .delegate(let intent):
             if let intent { return Text(verbatim: intent) }
             return Text("starting an agent", comment: comment)
+        case .message(let to):
+            if let to { return Text("messaging \(to)", comment: comment) }
+            return Text("sending a message", comment: comment)
         case .mcp(let name):
             return Text("using \(name.tool)", comment: comment)
         case .other(let toolName):

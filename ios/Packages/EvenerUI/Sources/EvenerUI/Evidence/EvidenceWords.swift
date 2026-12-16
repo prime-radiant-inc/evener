@@ -50,6 +50,10 @@ extension ToolSummary {
             return Text(verbatim: toolName)
         case .delegate:
             return Text("Started a delegate", comment: "Evidence title: the agent handed work to a delegate.")
+        case .message:
+            return Text("Message")
+        case .housekeeping(.updateNote, _), .housekeeping(.clearNote, _):
+            return Text("Whiteboard")
         case .mcp(let name):
             return Text("\(name.tool) on \(name.server)", comment: "Evidence title: the agent called a tool of a connected server. The variables are the tool and the server.")
         case .other(let toolName):

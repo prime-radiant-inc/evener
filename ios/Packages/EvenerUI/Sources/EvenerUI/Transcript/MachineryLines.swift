@@ -74,7 +74,11 @@ struct StepLine: View, Equatable {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         let input = StepInput(activity: activity, words: words)
-                        if let file, isOpen {
+                        if isOpen, case .message = activity.summary, let agent = agents.first {
+                            DestinationRow(kind: .agent, event: Text("Message to"), name: agent.name,
+                                           identifier: DestinationKind.agent.identifier("transcript", agent.id),
+                                           go: { openAgent(agent) })
+                        } else if let file, isOpen {
                             Button { openFile(file) } label: {
                                 input.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle())
                             }
@@ -114,7 +118,9 @@ struct StepLine: View, Equatable {
 
     @ViewBuilder private func result(_ activity: Activity) -> some View {
         let status = scope.recordedJobStatus(for: activity.item)
-        if let list = scope.recordedJobList(for: activity.item) {
+        if case .message = activity.summary {
+            InlineToolPreview(activity: activity, scope: scope)
+        } else if let list = scope.recordedJobList(for: activity.item) {
             RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
         } else if let job = status, let destination = job.destination, case .log = destination {
             RecordedJobRow(job: job, area: "transcript") {
@@ -195,6 +201,8 @@ private struct StepInput: View {
         case .grep, .glob: Text("Search")
         case .listDir: Text("List")
         case .shell: Text("Shell")
+        case .message(.some): Text("Message to")
+        case .housekeeping(.clearNote, _): Text("Cleared whiteboard")
         default: activity.summary?.evidenceTitle ?? Text(verbatim: activity.toolName.map(toolNameWords) ?? activity.item.type)
         }
     }

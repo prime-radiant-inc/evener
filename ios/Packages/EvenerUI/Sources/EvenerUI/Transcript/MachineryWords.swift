@@ -73,7 +73,7 @@ struct StepWords: Equatable {
             return watchId
         case .mcp(let name):
             return name.server
-        case .housekeeping(_, let target): return target
+        case .housekeeping(_, let target), .message(let target): return target
         case .job(let toolName, _):
             return toolName.isEmpty ? nil : toolName
         case .taskList, .askUser, .jobList, .delegate, .other:
@@ -105,7 +105,11 @@ struct StepWords: Equatable {
         case .jobStatus, .jobList, .job: return String(localized: "Checked a job", comment: "A tool call with no stated intent: it looked at a background job.")
         case .jobStop: return String(localized: "Stopped a job", comment: "A tool call with no stated intent: it stopped a background job.")
         case .delegate: return String(localized: "Started an agent", comment: "A tool call with no stated intent: it started a delegate agent.")
+        case .message(let to):
+            if let to { return String(localized: "Message to \(to)") }
+            return String(localized: "Agent message")
         case .mcp(let name): return name.tool
+        case .housekeeping(.updateNote, _) where activity.state != .completed: return String(localized: "Whiteboard")
         case .housekeeping(let action, _): return String(localized: action.words.settled)
         case .other(let toolName): return toolName.isEmpty ? unnamed(activity) : toolNameWords(toolName)
         case nil: return unnamed(activity)

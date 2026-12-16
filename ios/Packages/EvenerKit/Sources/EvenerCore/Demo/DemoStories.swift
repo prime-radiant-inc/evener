@@ -83,6 +83,22 @@ extension DemoWorld {
                             output: roster.map { ($0["name"]?.stringValue ?? $0["description"]?.stringValue ?? "") + " · " + ($0["status"]?.stringValue ?? "") }
                                 .joined(separator: "\n"),
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
+        let recipient = session.delegates[1].row
+        let message = "Check all **40 endpoints**. Does any receiver use up another receiver’s retry budget?"
+        let send = DemoTool(name: "delegate_send",
+                            arguments: String(decoding: DemoWire.encode(["to": recipient.delegateId, "content": message]), as: UTF8.self),
+                            intent: "Check that each receiver has its own budget",
+                            output: "[delegate_id \(recipient.delegateId) · steered · running in background]",
+                            raw: ["delegate_id": .string(recipient.delegateId), "name": .string(recipient.name),
+                                  "type": "delegate", "action": "steered", "running_in_background": true])
+        let progress = """
+        The retry budget is in place for each receiver.
+        Now: Testing how the dispatcher handles a failing receiver.
+        Next: Check the retry count for each endpoint.
+        Next: Document the ten-minute window.
+        """
+        let note = DemoTool(name: "notes_agent_set", arguments: String(decoding: DemoWire.encode(["content": progress]), as: UTF8.self),
+                            intent: "Record the load test plan", output: "Updated the whiteboard.", raw: ["agentNote": .string(progress)])
         addHistory(session, [DemoTurnScript(input: .user("""
         Add a per-endpoint retry budget to the dispatcher so one failing receiver can't use up all our retry \
         capacity. The [delivery runbook](https://docs.harbor.example/delivery) explains the retry envelope.
@@ -136,7 +152,7 @@ extension DemoWorld {
                       The [retry survey](session:\(survey.ref)) is ready. The [receiver signing guide](session:\(DemoHub.ref(of: .ended)))
                       covers the envelope these retries ride in. Next I'll add a `Budget` type keyed by endpoint
                       and [load test the budget](task:4) with a sliding ten-minute window.
-                      """, tools: (live ? [] : [list]) + [
+                      """, tools: (live ? [] : [list, send, note]) + [
                         DemoTool(name: "write_file", arguments: DemoToolArguments.writeFile("docs/retry-budget.md",
                             content: "# Retry budget\n\nDefault window: 10 minutes.\n"),
                             intent: "Record the retry window", output: "Wrote docs/retry-budget.md."),

@@ -128,6 +128,74 @@ struct ToolPayloadTests {
         #expect(ToolPayload(sent).result == [.message(role: "agent", text: "[diagnostic]\n[unrelated footer]")])
     }
 
+    @Test func jobArgumentsDoNotAlsoBecomeAnOutgoingMessage() {
+        let item = tool("job_send_message", input: #"{"content":"md-1"}"#, output: "reply-1")
+        let payload = ToolPayload(item)
+        #expect(payload.input?["content"] == "md-1")
+        #expect(payload.outgoingMessage.isEmpty)
+        #expect(payload.result == [.message(role: "agent", text: "reply-1")])
+    }
+
+    @Test func aManagerInputReceiptIsNotAReply() throws {
+        let input: JSONValue = ["to": "local:worker", "input_mode": "queue", "input": [
+            ["type": "text", "text": "part-1"], ["type": "image", "mediaType": "image/png", "data": "AQID"],
+            ["type": "text", "text": "part-2"],
+        ]]
+        let receipt: JSONValue = ["queue": ["receipt": ["clientMutationId": "m1"]]]
+        let item = tool("delegate_send", input: try encoded(input), output: try encoded(receipt))
+        let payload = ToolPayload(item)
+        #expect(payload.input == input)
+        #expect(ToolSummary(item) == .message(to: "local:worker"))
+        #expect(payload.outgoingMessage == [.text("part-1"), .attachment(kind: "image", mimeType: "image/png", uri: nil), .text("part-2")])
+        #expect(payload.result.isEmpty)
+        #expect(payload.metadata["queue"] == receipt["queue"])
+    }
+
+    @Test func aBackgroundHandoffKeepsWarningsOutOfTheAgentsVoice() {
+        let footer = "[delegate_id dlg_1 · steered · running in background]\nwarning: diagnostic-1"
+        var item = tool("delegate_send", input: #"{"to":"dlg_1","content":"md-1"}"#, output: footer)
+        item.raw = ["delegate_id": "dlg_1", "name": "survey", "running_in_background": true, "action": "steered", "warnings": ["diagnostic-1"]]
+        let payload = ToolPayload(item)
+        #expect(ToolSummary(item) == .message(to: "survey"))
+        #expect(payload.outgoingMessage == [.text("md-1")])
+        #expect(payload.result.isEmpty)
+        #expect(payload.metadata["warnings"] == ["diagnostic-1"])
+        item.error = "diagnostic-2"
+        item.output = nil
+        #expect(ToolPayload(item).outgoingMessage == [.text("md-1")])
+        #expect(ToolPayload(item).result == [.text("diagnostic-2")])
+    }
+
+    @Test func aWhiteboardWriteKeepsOnlyTheDiagnosticAfterItsReceipt() {
+        var item = tool("notes_agent_set", input: #"{"content":"attempt-1"}"#, output: "receipt-1\n\ndiagnostic-1")
+        item.raw = ["agentNote": "stored-1"]
+        #expect(ToolPayload(item).whiteboard == "stored-1")
+        #expect(ToolPayload(item).result == [.text("diagnostic-1")])
+        item.raw = ["agentNote": ""]
+        item.output = "receipt-2"
+        #expect(ToolPayload(item).whiteboard == nil)
+        #expect(ToolSummary(item) == .housekeeping(.clearNote, target: nil))
+        #expect(ToolPayload(item).result.isEmpty)
+        item.raw = nil
+        item.error = "diagnostic-2"
+        item.output = nil
+        #expect(ToolPayload(item).whiteboard == nil)
+        #expect(ToolPayload(item).result == [.text("diagnostic-2")])
+    }
+
+    @Test func onlyCompleteWhiteboardProgressGetsSplitIntoRows() throws {
+        let long = String(repeating: "a", count: 340)
+        let note = "**m1**\nNow: \(long)\nNext: n1"
+        let progress = try #require(WhiteboardProgress(note + "\nNext: n2"))
+        #expect(progress.summary == "**m1**")
+        #expect(progress.now == long)
+        #expect(progress.next == ["n1", "n2"])
+        #expect(WhiteboardProgress(note)?.next == ["n1"])
+        for other in ["# abc\n\n* item", "m\nNow: x", note + "\nmore", "m\nNow: \nNext: n"] {
+            #expect(WhiteboardProgress(other) == nil)
+        }
+    }
+
     @Test func searchResultsKeepStructureAndWatchStateDoesNotRepeatItsFormattedOutput() throws {
         let rows: JSONValue = [["title": "Guide", "url": "https://example.test/guide"]]
         #expect(ToolPayload(tool("web_search", output: try encoded(rows))).result == [.value(rows)])
