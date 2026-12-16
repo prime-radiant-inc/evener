@@ -7,23 +7,28 @@ struct BoardArchivedSessions: View {
     let hub: HubScope
     let project: NavigationProjectSummary
     let host: String?
+    let projectRows: [BoardRow]
 
     @Environment(AppModel.self) private var app
     @State private var archive: ArchivedSessionList
     @State private var restoreError: String?
     @State private var collapsedBuckets: Set<ArchiveRecency> = []
 
-    init(hub: HubScope, project: NavigationProjectSummary, catalog: NavigationCatalog, host: String?) {
+    init(
+        hub: HubScope, project: NavigationProjectSummary, catalog: NavigationCatalog, host: String?,
+        projectRows: [BoardRow] = []
+    ) {
         self.hub = hub
         self.project = project
         self.host = host
+        self.projectRows = projectRows
         _archive = State(
             initialValue: ArchivedSessionList(
                 organization: hub.organization, project: hub.board.wireProjectKey(project.key), catalog: catalog))
     }
 
     var body: some View {
-        let rows = archive.rows.filter { host == nil || $0.hostId == host }
+        let rows = ArchivedSessionRows.combined(projectRows: projectRows, archivedRows: archive.rows, host: host)
         TimelineView(.everyMinute) { timeline in
             let groups = Dictionary(grouping: rows) {
                 ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)

@@ -634,6 +634,23 @@ struct BoardManagementTests {
         #expect(archive.pages == 1)
     }
 
+    @Test func archivedSessionRowsMergeProjectAndArchivePagesOnce() {
+        let classifier = BoardClassifier()
+        func row(_ ref: String, host: String = "local") -> BoardRow {
+            classifier.row(NavigationSessionSummary(ref: ref, hostId: host))
+        }
+        let localCurrent = row("local:current")
+        let remoteCurrent = row("host-a:current", host: "host-a")
+        let duplicate = row("host-a:current", host: "host-a")
+        let archived = row("host-a:archived", host: "host-a")
+        let all = ArchivedSessionRows.combined(
+            projectRows: [localCurrent, remoteCurrent], archivedRows: [duplicate, archived], host: nil)
+        #expect(all.map(\.ref) == ["local:current", "host-a:current", "host-a:archived"])
+        let hostOnly = ArchivedSessionRows.combined(
+            projectRows: [localCurrent, remoteCurrent], archivedRows: [duplicate, archived], host: "host-a")
+        #expect(hostOnly.map(\.ref) == ["host-a:current", "host-a:archived"])
+    }
+
     @Test func archiveBucketsUseCalendarBoundaries() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))

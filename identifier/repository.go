@@ -8,14 +8,16 @@ import (
 	"strings"
 )
 
-// NormalizeRepository returns the stable identity of a raw git origin remote:
-// "host[:port]/path" with credentials, query, fragment, default scheme ports
-// and a trailing ".git" removed. Host names are lowercased; repository paths
-// are lowercased only on forges whose paths are case-insensitive. Generic SSH
-// and scp paths keep the distinction between absolute ("//path") and
-// home-relative ("~/path") locations. It returns "" for local paths and
-// remotes that are not an allowlisted network repository URL or scp-like form,
-// so unrelated working directories never coalesce by accident.
+// NormalizeRepository parses a raw git origin remote once and returns its
+// stable identity:
+//   - "host[:port]/path" for web URLs and hosted forges whose paths are
+//     case-insensitive;
+//   - "host[:port]//path" for absolute paths on generic SSH/scp servers;
+//   - "[user@]host[:port]/~/path" for home-relative paths on generic SSH/scp
+//     servers, keeping distinct login accounts apart.
+//
+// Credentials, query strings, fragments, default scheme ports and a trailing
+// ".git" are removed. Local paths and unsupported remote shapes return "".
 func NormalizeRepository(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -43,15 +45,22 @@ func normalizeRepositoryURL(raw string) string {
 		return ""
 	}
 	host := hostname
-	if port := parsed.Port(); port != "" && port != defaultPort {
-		host = net.JoinHostPort(hostname, port)
+	if port := parsed.Port(); port != "" {
+		if !validRepositoryPort(port) {
+			return ""
+		}
+		if port != defaultPort {
+			host = net.JoinHostPort(hostname, port)
+		}
 	}
-	var repoPath string
 	if scheme == "ssh" {
-		repoPath = normalizeRepositorySSHPath(parsed.Path, hostname)
-	} else {
-		repoPath = normalizeRepositoryPath(parsed.Path, RepositoryPathFoldsCase(hostname))
+		user := ""
+		if parsed.User != nil {
+			user = parsed.User.Username()
+		}
+		return normalizeSSHRepositoryIdentity(user, host, hostname, parsed.Path)
 	}
+	repoPath := normalizeRepositoryPath(parsed.Path, RepositoryPathFoldsCase(hostname))
 	if repoPath == "" {
 		return ""
 	}
@@ -64,8 +73,10 @@ func normalizeRepositorySCP(raw string) string {
 		return ""
 	}
 	hostPart := raw[:colon]
+	user := ""
 	if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
-		if at == len(hostPart)-1 {
+		user = hostPart[:at]
+		if user == "" || strings.ContainsAny(user, " \t\r\n/\\@") {
 			return ""
 		}
 		hostPart = hostPart[at+1:]
@@ -78,20 +89,16 @@ func normalizeRepositorySCP(raw string) string {
 		return ""
 	}
 	host := strings.ToLower(hostPart)
-	if host == "" || strings.ContainsAny(host, " \t\r\n/\\") {
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@") {
 		return ""
 	}
-	repoPath := normalizeRepositorySSHPath(raw[colon+1:], host)
-	if repoPath == "" {
-		return ""
-	}
-	return host + "/" + repoPath
+	return normalizeSSHRepositoryIdentity(user, host, host, raw[colon+1:])
 }
 
 // RepositoryPathFoldsCase reports whether a git host's repository paths are
 // case-insensitive and safe to fold when comparing origins.
 func RepositoryPathFoldsCase(host string) bool {
-	switch strings.ToLower(host) {
+	switch host {
 	case "github.com", "gitlab.com", "bitbucket.org", "codeberg.org":
 		return true
 	default:
@@ -99,36 +106,40 @@ func RepositoryPathFoldsCase(host string) bool {
 	}
 }
 
-func normalizeRepositorySSHPath(raw, host string) string {
-	trimmed := strings.TrimSpace(raw)
-	foldCase := RepositoryPathFoldsCase(host)
+func normalizeSSHRepositoryIdentity(user, host, hostname, rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	foldCase := RepositoryPathFoldsCase(hostname)
 	switch {
 	case strings.HasPrefix(trimmed, "/~/"):
-		return formatSSHRepositoryPath(cleanRepositoryPath(trimmed[3:]), foldCase, true)
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[3:]), foldCase)
 	case strings.HasPrefix(trimmed, "/"):
-		return formatSSHRepositoryPath(cleanRepositoryPath(trimmed), foldCase, false)
+		cleaned := cleanRepositoryPath(trimmed)
+		if cleaned == "" {
+			return ""
+		}
+		if foldCase {
+			return host + "/" + strings.ToLower(strings.TrimPrefix(cleaned, "/"))
+		}
+		return host + "/" + cleaned
 	case strings.HasPrefix(trimmed, "~/"):
-		return formatSSHRepositoryPath(cleanRepositoryPath(trimmed[2:]), foldCase, true)
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[2:]), foldCase)
 	default:
-		return formatSSHRepositoryPath(cleanRepositoryPath(trimmed), foldCase, true)
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed), foldCase)
 	}
 }
 
-func formatSSHRepositoryPath(cleaned string, foldCase, homeRelative bool) string {
+func formatHomeRelativeSSHIdentity(user, host, cleaned string, foldCase bool) string {
 	if cleaned == "" {
 		return ""
 	}
 	bare := strings.TrimPrefix(cleaned, "/")
 	if foldCase {
-		return strings.ToLower(bare)
+		return host + "/" + strings.ToLower(bare)
 	}
-	if homeRelative {
-		return "~/" + bare
+	if user != "" {
+		return user + "@" + host + "/~/" + bare
 	}
-	if strings.HasPrefix(cleaned, "/") {
-		return cleaned
-	}
-	return "/" + bare
+	return host + "/~/" + bare
 }
 
 func normalizeRepositoryPath(raw string, foldCase bool) string {
@@ -170,66 +181,18 @@ func cleanRepositoryPath(raw string) string {
 }
 
 // RepositoryProjectIDForScope is the navigation key for a repository
-// coalesced across hosts within one navigation catalog. A normalized identity
-// is accepted directly, without re-parsing it as a raw remote, so single-label
-// SSH hosts keep their identity; scope keeps active and archived rows from
-// sharing a key.
+// coalesced across hosts within one navigation catalog. It hashes the exact
+// normalized identity produced by NormalizeRepository with the catalog scope,
+// so active and archived rows cannot share a key.
 func RepositoryProjectIDForScope(repository, scope string) string {
-	return repositoryProjectID(repository, scope)
-}
-
-func repositoryProjectID(repository, scope string) string {
-	normalized := normalizeRepositoryIdentity(repository)
-	if normalized == "" {
-		normalized = NormalizeRepository(repository)
-	}
-	if normalized == "" {
+	if repository == "" {
 		return ""
 	}
-	seed := "repository\x00" + normalized
+	seed := "repository\x00" + repository
 	if scope != "" {
-		seed = "repository\x00" + scope + "\x00" + normalized
+		seed = "repository\x00" + scope + "\x00" + repository
 	}
-	return projectIDFromReadable(readableProjectPath(normalized), seed)
-}
-
-// normalizeRepositoryIdentity accepts the canonical host[:port]/path form
-// NormalizeRepository produces, so callers holding an already-normalized
-// identity can key it directly.
-func normalizeRepositoryIdentity(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	slash := strings.IndexByte(trimmed, '/')
-	if slash <= 0 {
-		return ""
-	}
-	host := strings.ToLower(trimmed[:slash])
-	if host == "" || host == "." || host == ".." || strings.HasPrefix(host, ".") || strings.ContainsAny(host, " \t\r\n@\\") {
-		return ""
-	}
-	hostname := host
-	if strings.Contains(host, ":") {
-		var port string
-		var err error
-		hostname, port, err = net.SplitHostPort(host)
-		if err != nil || hostname == "" || !validRepositoryPort(port) {
-			return ""
-		}
-	}
-	rest := trimmed[slash+1:]
-	foldCase := RepositoryPathFoldsCase(hostname)
-	var repoPath string
-	switch {
-	case strings.HasPrefix(rest, "/"):
-		repoPath = formatSSHRepositoryPath(cleanRepositoryPath(rest), foldCase, false)
-	case strings.HasPrefix(rest, "~/"):
-		repoPath = formatSSHRepositoryPath(cleanRepositoryPath(rest[2:]), foldCase, true)
-	default:
-		repoPath = normalizeRepositoryPath(rest, foldCase)
-	}
-	if repoPath == "" {
-		return ""
-	}
-	return host + "/" + repoPath
+	return projectIDFromReadable(readableProjectPath(repository), seed)
 }
 
 func validRepositoryPort(port string) bool {

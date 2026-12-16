@@ -40,6 +40,17 @@ public enum ArchiveRecency: Hashable, Sendable {
     }
 }
 
+/// Merges a whole archived project's current/recent rows with its archived-list
+/// rows for one date-folded list, filtering by host and keeping each session
+/// once.
+public enum ArchivedSessionRows {
+    public static func combined(projectRows: [BoardRow], archivedRows: [BoardRow], host: String?) -> [BoardRow] {
+        let all = (projectRows + archivedRows).filter { host == nil || $0.hostId == host }
+        var seen: Set<String> = []
+        return all.filter { seen.insert($0.ref).inserted }
+    }
+}
+
 @MainActor
 @Observable
 public final class ArchivedSessionList {

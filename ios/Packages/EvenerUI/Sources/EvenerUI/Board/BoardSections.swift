@@ -301,28 +301,35 @@ struct BoardProjectRows: View {
 
         if isOpen, let group {
             let sessions = group.sessions.filter { host == nil || $0.hostId == host }
-            if showHosts {
-                let byHost = Dictionary(grouping: sessions, by: \.hostId)
-                ForEach(byHost.keys.sorted(), id: \.self) { id in
-                    BoardHostLabel(id: id, hub: hub)
-                    BoardRowList(hub: hub, rows: byHost[id] ?? [], isNested: true)
+            let catalog = board.sourceCatalog(for: project)
+            if project.isArchived {
+                BoardArchivedSessions(
+                    hub: hub, project: project, catalog: catalog, host: host, projectRows: sessions
+                )
+                .id(catalog)
+            } else {
+                if showHosts {
+                    let byHost = Dictionary(grouping: sessions, by: \.hostId)
+                    ForEach(byHost.keys.sorted(), id: \.self) { id in
+                        BoardHostLabel(id: id, hub: hub)
+                        BoardRowList(hub: hub, rows: byHost[id] ?? [], isNested: true)
+                    }
+                } else { BoardRowList(hub: hub, rows: sessions, isNested: true) }
+                if project.moreArchived > 0 {
+                    Button("Archived sessions", systemImage: showingArchive ? "chevron.down" : "chevron.right") {
+                        showingArchive.toggle()
+                    }
+                        .textStyle(.supporting).frame(minHeight: Metrics.minimumTarget)
+                        .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                        .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
+                        .accessibilityIdentifier("board.project.archive")
+                    if showingArchive {
+                        BoardArchivedSessions(hub: hub, project: project, catalog: catalog, host: host)
+                            .id(catalog)
+                    }
+                } else if sessions.isEmpty {
+                    BoardProjectNote(group: group)
                 }
-            } else { BoardRowList(hub: hub, rows: sessions, isNested: true) }
-            if project.moreArchived > 0 || project.isArchived {
-                Button("Archived sessions", systemImage: showingArchive ? "chevron.down" : "chevron.right") {
-                    showingArchive.toggle()
-                }
-                    .textStyle(.supporting).frame(minHeight: Metrics.minimumTarget)
-                    .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
-                    .accessibilityValue(showingArchive ? Text("Expanded") : Text("Collapsed"))
-                    .accessibilityIdentifier("board.project.archive")
-                if showingArchive {
-                    let catalog = board.sourceCatalog(for: project)
-                    BoardArchivedSessions(hub: hub, project: project, catalog: catalog, host: host)
-                        .id(catalog)
-                }
-            } else if sessions.isEmpty {
-                BoardProjectNote(group: group)
             }
             if group.current.loaded, group.current.remaining > 0 {
                 BoardPageEnd(progress: group.current.rows.count) {
