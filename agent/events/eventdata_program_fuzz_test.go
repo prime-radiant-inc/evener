@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/appwire"
 )
 
 // FuzzEventDataProgram runs every member of the sealed event payload set
@@ -85,6 +87,7 @@ func eventDataProgramCases(text string, n int, flag bool) []eventDataProgramCase
 		{JobFinishedData{JobID: text, JobType: text, Status: text, Reason: text, ExitCode: &exitCode, ParentDelegateID: text}, EventJobFinished},
 		{DelegateUpdatedData{DelegateID: text, OwnerSessionID: text, RootSessionID: text, ChildSessionID: text, TranscriptRef: text, Type: "delegate", Lifecycle: text, Phase: text, Status: text, Resumable: flag, ProjectionRevision: uint64(n), Message: json.RawMessage("null"), StructuredResult: json.RawMessage("null")}, EventDelegateUpdated},
 		{PluginLoadedData{Name: text, Dir: text, SkillCount: n}, EventPluginLoaded},
+		{ToolInventoryData{Tools: []appwire.EvenerToolInfo{{Name: text, Source: text}}}, EventToolInventoryChanged},
 		{HookStartData{Event: text, HookType: text, Matcher: text, PluginName: text}, EventHookStart},
 		{HookEndData{Event: text, HookType: text, Matcher: text, PluginName: text, ExitCode: n, DurationMS: int64(n)}, EventHookEnd},
 		{ForkSummaryData{Turn: n}, EventForkSummary},
