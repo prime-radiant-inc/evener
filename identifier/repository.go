@@ -1,0 +1,225 @@
+package identifier
+
+import (
+	"net"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// NormalizeRepository parses a raw git origin remote once and returns its
+// stable identity:
+//   - "host[:port]/path" for web URLs and hosted forges whose paths are
+//     case-insensitive;
+//   - "host[:port]//path" for absolute paths on generic SSH/scp servers;
+//   - "[user@]host[:port]/~/path" for home-relative paths on generic SSH/scp
+//     servers, keeping distinct login accounts apart.
+//
+// Credentials, query strings, fragments, default scheme ports and a trailing
+// ".git" are removed. Local paths and unsupported remote shapes return "".
+func NormalizeRepository(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "://") {
+		return normalizeRepositoryURL(trimmed)
+	}
+	return normalizeRepositorySCP(trimmed)
+}
+
+func normalizeRepositoryURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Opaque != "" {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	defaultPorts := map[string]string{"http": "80", "https": "443", "ssh": "22", "git": "9418"}
+	defaultPort, allowed := defaultPorts[scheme]
+	if !allowed {
+		return ""
+	}
+	hostname := strings.ToLower(parsed.Hostname())
+	if hostname == "" || isLocalRepositoryHost(hostname) {
+		return ""
+	}
+	host := hostname
+	if port := parsed.Port(); port != "" {
+		if !validRepositoryPort(port) {
+			return ""
+		}
+		if port != defaultPort {
+			host = net.JoinHostPort(hostname, port)
+		}
+	}
+	if scheme == "ssh" {
+		user := ""
+		if parsed.User != nil {
+			user = parsed.User.Username()
+		}
+		return normalizeSSHRepositoryIdentity(user, host, hostname, parsed.Path)
+	}
+	repoPath := normalizeRepositoryPath(parsed.Path, RepositoryPathFoldsCase(hostname))
+	if repoPath == "" {
+		return ""
+	}
+	return host + "/" + repoPath
+}
+
+func normalizeRepositorySCP(raw string) string {
+	colon := strings.IndexByte(raw, ':')
+	if colon <= 0 || strings.ContainsAny(raw[:colon], "/\\") {
+		return ""
+	}
+	hostPart := raw[:colon]
+	user := ""
+	if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
+		user = hostPart[:at]
+		if user == "" || strings.ContainsAny(user, " \t\r\n/\\@") {
+			return ""
+		}
+		hostPart = hostPart[at+1:]
+	}
+	hostPart = strings.TrimSpace(hostPart)
+	if len(hostPart) == 1 && isASCIIAlphaNumeric(hostPart[0]) {
+		return ""
+	}
+	if hostPart == "." || hostPart == ".." || strings.HasPrefix(hostPart, ".") {
+		return ""
+	}
+	host := strings.ToLower(hostPart)
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\@") || isLocalRepositoryHost(host) {
+		return ""
+	}
+	return normalizeSSHRepositoryIdentity(user, host, host, raw[colon+1:])
+}
+
+// RepositoryPathFoldsCase reports whether a git host's repository paths are
+// case-insensitive and safe to fold when comparing origins.
+func RepositoryPathFoldsCase(host string) bool {
+	switch host {
+	case "github.com", "gitlab.com", "bitbucket.org", "codeberg.org":
+		return true
+	default:
+		return false
+	}
+}
+
+// isLocalRepositoryHost rejects names and addresses whose meaning is local to
+// the machine reporting them (SSH tunnels can route the same localhost port to
+// different servers), so they never coalesce projects across hosts.
+func isLocalRepositoryHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	parsed := net.ParseIP(host)
+	return parsed != nil && parsed.IsLoopback()
+}
+
+func normalizeSSHRepositoryIdentity(user, host, hostname, rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	foldCase := RepositoryPathFoldsCase(hostname)
+	minSegments := 1
+	if foldCase {
+		minSegments = 2
+	}
+	switch {
+	case strings.HasPrefix(trimmed, "/~/"):
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[3:], minSegments), foldCase)
+	case strings.HasPrefix(trimmed, "/"):
+		cleaned := cleanRepositoryPath(trimmed, minSegments)
+		if cleaned == "" {
+			return ""
+		}
+		if foldCase {
+			return host + "/" + strings.ToLower(strings.TrimPrefix(cleaned, "/"))
+		}
+		return host + "/" + cleaned
+	case strings.HasPrefix(trimmed, "~/"):
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[2:], minSegments), foldCase)
+	default:
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed, minSegments), foldCase)
+	}
+}
+
+func formatHomeRelativeSSHIdentity(user, host, cleaned string, foldCase bool) string {
+	if cleaned == "" {
+		return ""
+	}
+	bare := strings.TrimPrefix(cleaned, "/")
+	if foldCase {
+		return host + "/" + strings.ToLower(bare)
+	}
+	if user != "" {
+		return user + "@" + host + "/~/" + bare
+	}
+	return host + "/~/" + bare
+}
+
+func normalizeRepositoryPath(raw string, foldCase bool) string {
+	cleaned := strings.TrimPrefix(cleanRepositoryPath(raw, 2), "/")
+	if cleaned == "" {
+		return ""
+	}
+	if foldCase {
+		cleaned = strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func cleanRepositoryPath(raw string, minSegments int) string {
+	cleaned := path.Clean(strings.TrimSpace(raw))
+	if cleaned == "" || cleaned == "." || cleaned == "/" {
+		return ""
+	}
+	if strings.HasSuffix(strings.ToLower(cleaned), ".git") {
+		cleaned = strings.TrimSuffix(cleaned[:len(cleaned)-len(".git")], "/")
+	}
+	if cleaned == "" || cleaned == "." || cleaned == "/" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(cleaned, "/"), "/")
+	if len(parts) < minSegments {
+		return ""
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+	}
+	joined := strings.Join(parts, "/")
+	if strings.HasPrefix(cleaned, "/") {
+		return "/" + joined
+	}
+	return joined
+}
+
+// RepositoryProjectIDForScope is the navigation key for a repository
+// coalesced across hosts within one navigation catalog. It hashes the exact
+// normalized identity produced by NormalizeRepository with the catalog scope,
+// so active and archived rows cannot share a key.
+func RepositoryProjectIDForScope(repository, scope string) string {
+	if repository == "" {
+		return ""
+	}
+	seed := "repository\x00" + repository
+	if scope != "" {
+		seed = "repository\x00" + scope + "\x00" + repository
+	}
+	return projectIDFromReadable(readableProjectPath(repository), seed)
+}
+
+func validRepositoryPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	value, err := strconv.Atoi(port)
+	return err == nil && value > 0 && value <= 65535
+}

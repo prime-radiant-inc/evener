@@ -17,6 +17,7 @@ import { navigationStore } from "../../stores/navigation/store";
 import { liveBandFoldOf, type RailLiveBands } from "./liveBands";
 import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
 import { pinSectionDisclosureID, type RailGroupingMode, type RailProject, revealExpansionIds } from "./railNodes";
+import { useRailArchiveDay } from "./railNow";
 import type { RailResources } from "./railPending";
 import { allRailProjects, projectRootKey, resourceData, resourceState } from "./railResources";
 
@@ -69,6 +70,7 @@ export function useRailReveal({
   // The reveal is a scroll the reader asked for across a short distance, so it
   // may glide; under reduced motion it lands at once (docs/web-ui/motion.md).
   const scrollBehavior: ScrollBehavior = useReducedMotion() ? "instant" : "smooth";
+  const archiveDay = useRailArchiveDay();
   const revealLookupInFlight = useRef<RevealRequestGuard | null>(null);
   const revealResourceRequests = useRef(new Map<string, RevealRequestGuard>());
   const revealCompletedTarget = useRef<string | null>(null);
@@ -152,9 +154,10 @@ export function useRailReveal({
     // node instead.
     const liveFoldOf = (ref: string) => liveBandFoldOf(liveBands, ref);
     const revealChainFor = (ref: string) => [
-      ...revealExpansionIds(resources.projects, liveFoldOf, ref, groupingMode),
+      ...revealExpansionIds(resources.projects, liveFoldOf, ref, groupingMode, { now: archiveDay }),
       ...revealExpansionIds(resources.archivedProjects, noLiveFold, ref, "flat", {
         rowsUnderProjectNode: true,
+        now: archiveDay,
       }),
     ];
     const row = findRowBySessionRef(revealTarget);
@@ -317,5 +320,6 @@ export function useRailReveal({
     bodyRef,
     scrollBehavior,
     projectSortKey,
+    archiveDay,
   ]);
 }

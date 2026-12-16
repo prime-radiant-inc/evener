@@ -581,6 +581,138 @@ describe("source-qualified project mutations", () => {
   });
 });
 
+describe("coalesced project member mutations", () => {
+  const response = { ok: true as const, navigation: { generation_id: "g1", targets: [] } };
+
+  test("a coalesced project favorite addresses every member key under its own source", async () => {
+    const client = new FakeClient();
+    client.on("evener/favorite/set", () => response);
+
+    const result = await setFavorite(
+      client,
+      "project",
+      "synthetic-key",
+      true,
+      ["local", "host-a", "host-b"],
+      { favoritedBefore: false },
+      [
+        { key: "local-project", source: "local" },
+        { key: "host-a-project", source: "host-a" },
+        { key: "host-b-project", source: "host-b" },
+      ],
+    );
+
+    expect(result.favorite).toBe(true);
+    expect(result.failedSources).toEqual([]);
+    expect(client.calls.map((call) => call.params)).toEqual([
+      { kind: "project", id: "local-project", favorited: true },
+      { kind: "project", id: "host-a-project", favorited: true, source: "host-a" },
+      { kind: "project", id: "host-b-project", favorited: true, source: "host-b" },
+    ]);
+  });
+
+  test("a coalesced project archive uses member keys and sends the local working_dir only on the local member", async () => {
+    const client = new FakeClient();
+    client.on("evener/archive/set", () => response);
+    connectionStore.getState().connect(client);
+
+    await setArchived(
+      "project",
+      "synthetic-key",
+      true,
+      "/project/fallback",
+      ["local", "host-a"],
+      [
+        { key: "local-project", source: "local", working_dir: "/local/repo" },
+        { key: "host-a-project", source: "host-a", working_dir: "/host/a/repo" },
+      ],
+    );
+
+    expect(client.calls.map((call) => call.params)).toEqual([
+      { kind: "project", id: "local-project", archived: true, workingDir: "/local/repo" },
+      { kind: "project", id: "host-a-project", archived: true, source: "host-a" },
+    ]);
+  });
+
+  test("a coalesced project archive falls back to the project working_dir when the local member has none", async () => {
+    const client = new FakeClient();
+    client.on("evener/archive/set", () => response);
+    connectionStore.getState().connect(client);
+
+    await setArchived(
+      "project",
+      "synthetic-key",
+      false,
+      "/project/fallback",
+      ["local", "host-a"],
+      [
+        { key: "local-project", source: "local" },
+        { key: "host-a-project", source: "host-a", working_dir: "/host/a/repo" },
+      ],
+    );
+
+    expect(client.calls.map((call) => call.params)).toEqual([
+      { kind: "project", id: "local-project", archived: false, workingDir: "/project/fallback" },
+      { kind: "project", id: "host-a-project", archived: false, source: "host-a" },
+    ]);
+  });
+
+  test("a coalesced favorite clear that misses one member keeps the presented favorite", async () => {
+    const client = new FakeClient();
+    client.on("evener/favorite/set", (params) => {
+      if (params.id === "host-a-project") throw new Error("host-a favorite store unreachable");
+      return response;
+    });
+
+    const result = await setFavorite(
+      client,
+      "project",
+      "synthetic-key",
+      false,
+      ["local", "host-a"],
+      { favoritedBefore: true },
+      [
+        { key: "local-project", source: "local" },
+        { key: "host-a-project", source: "host-a" },
+      ],
+    );
+
+    expect(result.favorite).toBe(true);
+    expect(result.failedSources).toEqual(["host-a"]);
+    expect(client.calls.map((call) => call.params)).toEqual([
+      { kind: "project", id: "local-project", favorited: false },
+      { kind: "project", id: "host-a-project", favorited: false, source: "host-a" },
+    ]);
+  });
+
+  test("failed member source names deduplicate in first-failure order", async () => {
+    const client = new FakeClient();
+    client.on("evener/favorite/set", (params) => {
+      if (params.id === "local-project") return response;
+      throw new Error("member favorite store unreachable");
+    });
+
+    const result = await setFavorite(
+      client,
+      "project",
+      "synthetic-key",
+      true,
+      ["local", "host-a", "host-b"],
+      { favoritedBefore: false },
+      [
+        { key: "local-project", source: "local" },
+        { key: "host-a-first", source: "host-a" },
+        { key: "host-b-first", source: "host-b" },
+        { key: "host-a-second", source: "host-a" },
+      ],
+    );
+
+    expect(result.favorite).toBe(true);
+    expect(result.failedSources).toEqual(["host-a", "host-b"]);
+    expect(client.calls).toHaveLength(4);
+  });
+});
+
 // Every owner of a merged project has to be asked, and a rejection is not a
 // reason to stop asking the rest: a resolved-looking remote owner that never
 // received the request stays on its old decision, and the read side presents a

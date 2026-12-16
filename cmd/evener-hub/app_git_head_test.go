@@ -175,7 +175,12 @@ func TestSanitizeGitRemote(t *testing.T) {
 		{name: "userinfo and query", in: "https://user:tok@github.com/owner/repo.git?token=supersecret", want: "https://github.com/owner/repo.git"},
 		{name: "https clean", in: "https://github.com/owner/repo.git", want: "https://github.com/owner/repo.git"},
 		{name: "ssh userinfo", in: "ssh://git@github.com/owner/repo.git", want: "ssh://github.com/owner/repo.git"},
+		{name: "generic ssh home path keeps account", in: "ssh://alice:secret@code.example.com/~/repos/tool.git?token=supersecret", want: "ssh://alice@code.example.com/~/repos/tool.git"},
+		{name: "generic ssh absolute path strips account", in: "ssh://alice@code.example.com/repos/tool.git", want: "ssh://code.example.com/repos/tool.git"},
 		{name: "scp-like unchanged", in: "git@github.com:owner/repo.git", want: "git@github.com:owner/repo.git"},
+		{name: "generic scp single segment unchanged", in: "git@git.example:tool.git", want: "git@git.example:tool.git"},
+		{name: "generic scp home marker not doubled", in: "gitbox.example:~/repos/tool.git", want: "ssh://gitbox.example/~/repos/tool.git"},
+		{name: "generic userless scp single segment", in: "git.example:tool.git", want: "ssh://git.example/~/tool.git"},
 		{name: "scp-like query token", in: "git@github.com:owner/repo.git?token=supersecret", want: "git@github.com:owner/repo.git"},
 		{name: "scp-like fragment token", in: "git@github.com:owner/repo.git#token=supersecret", want: "git@github.com:owner/repo.git"},
 		// The query is cut before the shape is judged, so a remote whose only
@@ -195,7 +200,17 @@ func TestSanitizeGitRemote(t *testing.T) {
 		// The frontend needs owner AND repository to build a link, so a
 		// single-segment path is not a remote worth putting on the wire.
 		{name: "scp-like single segment", in: "git@github.com:repo.git", want: ""},
-		{name: "scp-like without a user", in: "github.com:owner/repo.git", want: ""},
+		{name: "scp-like without a user", in: "github.com:owner/repo.git", want: "ssh://github.com/owner/repo.git"},
+		{name: "userless scp-like query", in: "github.com:owner/repo.git?token=secret", want: "ssh://github.com/owner/repo.git"},
+		{name: "userless scp-like relative generic path", in: "code.example.com:repos/tool.git", want: "ssh://code.example.com/~/repos/tool.git"},
+		{name: "userless scp-like absolute generic path", in: "code.example.com:/repos/tool.git", want: "ssh://code.example.com/repos/tool.git"},
+		{name: "userless ipv4 scp-like absolute", in: "192.168.1.20:/srv/git/tool.git", want: "ssh://192.168.1.20/srv/git/tool.git"},
+		{name: "userless ipv4 scp-like home-relative", in: "192.168.1.20:repos/tool.git", want: "ssh://192.168.1.20/~/repos/tool.git"},
+		{name: "userless short-host absolute scp", in: "gitbox:/srv/git/tool.git", want: "ssh://gitbox/srv/git/tool.git"},
+		{name: "userless short-host relative scp", in: "gitbox:repos/tool.git", want: ""},
+		{name: "opaque https absolute path", in: "https:/srv/git/repo.git", want: ""},
+		{name: "userless scp-like with password in path", in: "github.com:token@host/owner/repo.git", want: ""},
+		{name: "userless single-label scheme", in: "https:owner/repo.git", want: ""},
 		// A scheme with no authority cannot be parsed for which part is a
 		// credential, so it fails closed. Neither shape is renderable by the
 		// frontend's parser (it needs `user@host:path` or an authority).

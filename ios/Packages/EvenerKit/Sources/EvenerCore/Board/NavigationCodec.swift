@@ -160,6 +160,7 @@ enum NavigationCodec {
     static let maxGraphEntities = maxSessionEntities + 1
     static let maxGraphContainers = maxSessionEntities + 3
     static let maxProjectSources = 65
+    static let maxProjectMembers = 256
 
     private static func graph(_ key: NavigationResourceKey, _ version: NavigationReadBase, _ data: JSONValue)
         throws(NavigationCodecError) -> NavigationGraph
@@ -424,6 +425,11 @@ enum NavigationCodec {
             && [row.rollupLive, row.rollupAttn, row.moreCurrent, row.moreRecent, row.moreArchived, row.worktrees]
                 .allSatisfy { $0 >= 0 }
             && row.sources.count <= maxProjectSources && row.sources.allSatisfy { identity($0) }
+            && row.members.count <= maxProjectMembers
+            && row.members.allSatisfy { member in
+                identity(member.key) && identity(member.source) && member.workingDir.utf8.count <= 4096
+            }
+            && Set(row.members.map { "\($0.source)\u{0}\($0.key)" }).count == row.members.count
     }
 
     private static func pinSectionValid(_ row: NavigationPinSectionDescriptor) -> Bool {

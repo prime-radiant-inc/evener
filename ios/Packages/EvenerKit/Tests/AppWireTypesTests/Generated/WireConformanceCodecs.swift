@@ -607,6 +607,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(NavigationProjectCatalog.self, from: json)
     case "NavigationProjectCatalogMetadata":
         return try reencode(NavigationProjectCatalogMetadata.self, from: json)
+    case "NavigationProjectMember":
+        return try reencode(NavigationProjectMember.self, from: json)
     case "NavigationProjectMetadata":
         return try reencode(NavigationProjectMetadata.self, from: json)
     case "NavigationProjectPage":
@@ -2456,6 +2458,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: NavigationPinSectionDescriptor? = nil
     let _: NavigationProjectCatalog? = nil
     let _: NavigationProjectCatalogMetadata? = nil
+    let _: NavigationProjectMember? = nil
     let _: NavigationProjectMetadata? = nil
     let _: NavigationProjectPage? = nil
     let _: NavigationProjectPageMetadata? = nil

@@ -1,5 +1,6 @@
 import type {
   NavigationManifest,
+  NavigationProjectMember,
   NavigationProjectResource,
   NavigationReadParams,
   NavigationSessionLocation,
@@ -270,6 +271,7 @@ function catalogResource(
     default_expanded?: boolean;
     is_archived?: boolean;
     sources?: string[];
+    members?: NavigationProjectMember[];
     working_dir?: string;
   }>,
 ) {
@@ -1239,6 +1241,113 @@ describe("resource-backed Rail", () => {
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
     expect(loadCatalog).toHaveBeenCalledWith("archived_projects");
     expect(loadProject).toHaveBeenCalledWith("old");
+  });
+
+  test("archived project rows fold by local date and each fold toggles its own rows", () => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9).toISOString();
+    const older = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 200, 9).toISOString();
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ [ARCHIVED_SECTION_KEY]: true, "projectnode:old": true }),
+    );
+    installState([
+      resource(
+        { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+        {
+          generation_id: "g1",
+          revision: 1,
+          projects: [{ key: "old", name: "Old project", session_count: 2 }],
+          remaining: 0,
+        },
+      ),
+      projectResource("old", [
+        summary({ ref: "local:today", session_id: "today", title: "Today row", updated_at: today }),
+        summary({ ref: "local:older", session_id: "older", title: "Old row", updated_at: older }),
+      ]),
+    ]);
+    render(<Rail />);
+    const folds = () => screen.getAllByTestId("rail-row-archive-date");
+    expect(folds().map((fold) => fold.dataset.archiveDate)).toEqual(["today", "older"]);
+    expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
+    expect(document.querySelector('[data-session-ref="local:older"]')).toBeTruthy();
+
+    fireEvent.keyDown(folds()[0]?.closest('[role="treeitem"]') as HTMLElement, { key: "Enter" });
+    expect(document.querySelector('[data-session-ref="local:today"]')).toBeNull();
+    expect(document.querySelector('[data-session-ref="local:older"]')).toBeTruthy();
+    fireEvent.keyDown(folds()[0]?.closest('[role="treeitem"]') as HTMLElement, { key: "Enter" });
+    expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
+  });
+
+  test("archived date folds move to Yesterday when the rail clock crosses midnight", () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date(2026, 11, 15, 23, 59, 30).getTime();
+      vi.setSystemTime(start);
+      const today = new Date(2026, 11, 15, 9).toISOString();
+      localStorage.setItem(
+        EXPANSION_STORAGE_KEY,
+        JSON.stringify({ [ARCHIVED_SECTION_KEY]: true, "projectnode:old": true }),
+      );
+      installState([
+        resource(
+          { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            projects: [{ key: "old", name: "Old project", session_count: 1 }],
+            remaining: 0,
+          },
+        ),
+        projectResource("old", [
+          summary({ ref: "local:today", session_id: "today", title: "Today row", updated_at: today }),
+        ]),
+      ]);
+      render(<Rail />);
+      const foldBucket = () => screen.getAllByTestId("rail-row-archive-date")[0]?.dataset.archiveDate;
+      expect(foldBucket()).toBe("today");
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(foldBucket()).toBe("yesterday");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a reveal opens a collapsed archived date fold on the way to its row", async () => {
+    const restoreScroll = stubScrollIntoView();
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9).toISOString();
+    const foldId = railNodeExports.archiveDateFoldId("projectnode:old", "today");
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ [ARCHIVED_SECTION_KEY]: true, "projectnode:old": true, [foldId]: false }),
+    );
+    installState([
+      resource(
+        { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+        {
+          generation_id: "g1",
+          revision: 1,
+          projects: [{ key: "old", name: "Old project", session_count: 1 }],
+          remaining: 0,
+        },
+      ),
+      projectResource("old", [
+        summary({ ref: "local:today", session_id: "today", title: "Today row", updated_at: today }),
+      ]),
+    ]);
+    const consumed = vi.fn();
+    try {
+      render(<Rail revealTarget="local:today" onRevealConsumed={consumed} />);
+      await act(async () => undefined);
+      expect(navigationStore.getState().expanded.get(foldId)).toBe(true);
+      expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
+      expect(consumed).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreScroll();
+    }
   });
 
   // An older hub can return active and archived projects together in the
@@ -3645,6 +3754,43 @@ describe("resource-backed Rail", () => {
       getToasts().some((toast) => /Archive state not updated everywhere: host-a did not answer/.test(toast.text)),
     ).toBe(true);
   });
+  test("a coalesced project row favorites and archives each member key with its own source", async () => {
+    installState([
+      catalogResource([
+        {
+          key: "synthetic",
+          name: "Coalesced",
+          session_count: 1,
+          working_dir: "/repo/fallback",
+          sources: ["local", "host-a"],
+          members: [
+            { key: "local-key", source: "local", working_dir: "/local/repo" },
+            { key: "host-a-key", source: "host-a", working_dir: "/host/a/repo" },
+          ],
+        },
+      ]),
+    ]);
+    navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+    const client = new FakeClient();
+    client.on("evener/favorite/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    render(<Rail />, client);
+
+    fireEvent.click(screen.getByRole("button", { name: /actions for coalesced/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add to pinned" }));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: /actions for coalesced/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive project" }));
+    await act(async () => undefined);
+
+    expect(client.calls.map((call) => call.params)).toEqual([
+      { kind: "project", id: "local-key", favorited: true },
+      { kind: "project", id: "host-a-key", favorited: true, source: "host-a" },
+      { kind: "project", id: "local-key", archived: true, workingDir: "/local/repo" },
+      { kind: "project", id: "host-a-key", archived: true, source: "host-a" },
+    ]);
+  });
   test("refuses to delete a project row that a remote host also owns", async () => {
     installState([catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }])]);
     const client = new FakeClient();
@@ -4261,6 +4407,41 @@ describe("host grouping (organize by)", () => {
     render(<Rail />);
     fireEvent.click(screen.getByRole("button", { name: "New session in Project" }));
     expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=local");
+    window.history.replaceState({}, "", "/");
+  });
+
+  test("a coalesced project's host copies launch with their own member working_dir", () => {
+    prefsStore.setState({ sidebarGrouping: "host-project" });
+    installState(
+      [
+        catalogResource([
+          {
+            key: "p",
+            name: "Project",
+            session_count: 2,
+            working_dir: "/repo/fallback",
+            sources: ["local", "devbox"],
+            members: [
+              { key: "local-p", source: "local", working_dir: "/repo/local" },
+              { key: "devbox-p", source: "devbox", working_dir: "/repo/devbox" },
+            ],
+          },
+        ]),
+        projectResource("p", [
+          summary({ ref: "local:p1", title: "Local project run" }),
+          summary({ ref: "devbox:p1", title: "Devbox project run", host_id: "devbox" }),
+        ]),
+      ],
+      remoteManifest(),
+    );
+    render(<Rail />);
+    const buttons = screen.getAllByRole("button", { name: "New session in Project" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1] as HTMLElement);
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
+    window.history.replaceState({}, "", "/");
+    fireEvent.click(buttons[0] as HTMLElement);
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Flocal&host=local");
     window.history.replaceState({}, "", "/");
   });
 
@@ -5498,6 +5679,45 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
+  test("collapsed archive date folds pause archived overflow auto-loading until a fold opens", async () => {
+    vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
+    try {
+      const client = new FakeClient("ready");
+      const cursors: Array<string | undefined> = [];
+      client.on("evener/archived/list", (params) => {
+        cursors.push(params.cursor);
+        return { sessions: [archivedRow(2)], total: 3 };
+      });
+      connectionStore.getState().connect(client);
+      const foldId = railNodeExports.archiveDateFoldId("archivedgroup:p", "unknown");
+      localStorage.setItem(
+        EXPANSION_STORAGE_KEY,
+        JSON.stringify({ "section:archived": true, "archivedgroup:p": true, [foldId]: false }),
+      );
+      installState([archivedCatalog(3), projectResource("p", [summary({ ref: "local:now", title: "Now" })])]);
+      installList([archivedRow(0), archivedRow(1)], 3, "cursor-1");
+      render(<Rail />, client);
+
+      expect(screen.getByTestId("rail-row-overflow")).toBeTruthy();
+      const overflowObservers = () =>
+        RailBoundaryObserver.observers.filter((observer) => observer.options?.rootMargin === "200px");
+      expect(overflowObservers()).toHaveLength(0);
+      expect(cursors).toEqual([]);
+
+      fireEvent.keyDown(screen.getByTestId("rail-row-archive-date").closest('[role="treeitem"]') as HTMLElement, {
+        key: "Enter",
+      });
+      await waitFor(() => expect(overflowObservers().length).toBeGreaterThan(0));
+      await act(async () => {
+        overflowObservers().at(-1)?.emit(true);
+      });
+      await waitFor(() => expect(cursors).toEqual(["cursor-1"]));
+    } finally {
+      vi.unstubAllGlobals();
+      RailBoundaryObserver.observers = [];
+    }
+  });
+
   test("a failing archived overflow auto-load does not retry in a loop while the row stays visible", async () => {
     vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
     try {
@@ -5829,7 +6049,15 @@ describe("archived rows come from evener/archived/list", () => {
               {
                 generation_id: "g1",
                 revision: 1,
-                projects: [{ key: "delta", name: "Delta", default_expanded: false, session_count: 2 }],
+                projects: [
+                  {
+                    key: "delta",
+                    name: "Delta",
+                    default_expanded: false,
+                    session_count: 2,
+                    members: [{ key: "delta-remote", source: "build-host", working_dir: "/srv/delta-mirror" }],
+                  },
+                ],
                 remaining: 0,
               },
             ),
@@ -5860,6 +6088,50 @@ describe("archived rows come from evener/archived/list", () => {
 
         fireEvent.click(within(unloadedProject).getByText("Delta"));
         expect(unloadedProject.getAttribute("aria-expanded")).toBe("true");
+        expect(loadProject).toHaveBeenCalledWith("delta");
+      } finally {
+        restoreViewport();
+      }
+    });
+
+    test("keeps an unloaded coalesced project visible when the filter matches a member working directory", () => {
+      const restoreViewport = installMobileViewport([MOBILE_QUERY, TABLET_QUERY]);
+      resetMobileViewportForTests();
+      try {
+        installState(
+          [
+            resource(
+              { kind: "catalog", catalog: "projects", offset: 0, limit: 100 },
+              {
+                generation_id: "g1",
+                revision: 1,
+                projects: [
+                  {
+                    key: "delta",
+                    name: "Delta",
+                    default_expanded: false,
+                    session_count: 2,
+                    members: [{ key: "delta-remote", source: "build-host", working_dir: "/srv/delta-mirror" }],
+                  },
+                ],
+                remaining: 0,
+              },
+            ),
+          ],
+          manifest({
+            sections: { live: { count: 0 }, needs_you: { count: 0 }, pin_sections: { count: 0 } },
+            catalogs: { projects: { count: 1 }, archived_projects: { count: 0 }, test_runs: { count: 0 } },
+          }),
+        );
+        const loadProject = vi.fn().mockResolvedValue(undefined);
+        navigationStore.setState({ loadProject });
+        render(<Rail />);
+
+        fireEvent.change(screen.getByRole("searchbox"), { target: { value: "delta-mirror" } });
+        const memberMatched = screen.getByRole("treeitem", { name: /^Delta$/i });
+        expect(memberMatched.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(within(memberMatched).getByText("Delta"));
+        expect(memberMatched.getAttribute("aria-expanded")).toBe("true");
         expect(loadProject).toHaveBeenCalledWith("delta");
       } finally {
         restoreViewport();

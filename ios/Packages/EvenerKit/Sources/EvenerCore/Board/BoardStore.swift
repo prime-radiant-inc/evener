@@ -320,21 +320,48 @@ public final class BoardStore {
     /// A host-grouped project targets its own host. A merged project uses
     /// the same owner order as the web rail, with this hub first.
     public func launchHost(for project: NavigationProjectSummary, on host: String?) -> String? {
-        guard !project.isArchived, wireProjectKey(project.key) != "no-project", !project.workingDir.isEmpty
+        let hasDirectory = project.members.isEmpty
+            ? !project.workingDir.isEmpty
+            : project.members.contains { !$0.workingDir.isEmpty }
+        guard !project.isArchived, wireProjectKey(project.key) != "no-project", hasDirectory
         else { return nil }
         let owners = project.sources.isEmpty ? [LaunchHost.local] : project.sources
         let sources = manifest?.sources ?? []
         if let host {
             guard owners.contains(host),
-                LaunchHost.isLocal(host) || sources.contains(where: { $0.id == host && $0.online })
+                LaunchHost.isLocal(host) || sources.contains(where: { $0.id == host && $0.online }),
+                launchWorkingDir(for: project, on: host) != nil
             else { return nil }
             return host
         }
-        if owners.contains(LaunchHost.local) { return LaunchHost.local }
-        return sources.filter { $0.online && owners.contains($0.id) }.min {
+        if owners.contains(LaunchHost.local) {
+            return launchWorkingDir(for: project, on: LaunchHost.local) == nil ? nil : LaunchHost.local
+        }
+        return sources.filter {
+            $0.online && owners.contains($0.id) && launchWorkingDir(for: project, on: $0.id) != nil
+        }.min {
             let order = $0.label.localizedCompare($1.label)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }?.id
+    }
+
+    /// The directory a new session starts in for `project` on `host`. A
+    /// project coalesced across hosts has a working directory per member;
+    /// an ordinary project has only its own.
+    public func launchWorkingDir(for project: NavigationProjectSummary, on host: String) -> String? {
+        let local = LaunchHost.isLocal(host)
+        if !project.members.isEmpty {
+            let candidates = project.members.filter {
+                local ? LaunchHost.isLocal($0.source) : $0.source == host
+            }
+            if let representative = candidates.first(where: {
+                !$0.workingDir.isEmpty && $0.workingDir == project.workingDir
+            }) {
+                return representative.workingDir
+            }
+            return candidates.first(where: { !$0.workingDir.isEmpty })?.workingDir
+        }
+        return project.workingDir.isEmpty ? nil : project.workingDir
     }
 
     /// Projects is on screen: read the catalog, once per connection.

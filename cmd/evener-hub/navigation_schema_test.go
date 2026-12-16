@@ -1104,6 +1104,28 @@ func TestNavigationManifestValuesAndProjectSummaryBounds(t *testing.T) {
 	if navigationProjectSummaryValid(negativeCount) {
 		t.Error("a negative session count was accepted")
 	}
+	withMembers := summary
+	withMembers.Sources = hubapi.NavigationArray[string]{"local", "host-a"}
+	withMembers.Members = hubapi.NavigationArray[hubapi.NavigationProjectMember]{
+		{Key: "local-project-0123456789", Source: "local", WorkingDir: "/local/repo"},
+		{Key: "remote-project-0123456789", Source: "host-a", WorkingDir: "/remote/repo"},
+	}
+	if !navigationProjectSummaryValid(withMembers) {
+		t.Fatal("a valid coalesced project's members were refused")
+	}
+	tooManyMembers := withMembers
+	tooManyMembers.Members = make(hubapi.NavigationArray[hubapi.NavigationProjectMember], maxNavigationProjectMembers+1)
+	if navigationProjectSummaryValid(tooManyMembers) {
+		t.Error("more members than the bound were accepted")
+	}
+	duplicateMembers := withMembers
+	duplicateMembers.Members = hubapi.NavigationArray[hubapi.NavigationProjectMember]{
+		{Key: "same-project-0123456789", Source: "host-a"},
+		{Key: "same-project-0123456789", Source: "host-a"},
+	}
+	if navigationProjectSummaryValid(duplicateMembers) {
+		t.Error("duplicate source/project members were accepted")
+	}
 }
 
 // Entity key syntax accepts only the view's scope prefix and lowercase hex,

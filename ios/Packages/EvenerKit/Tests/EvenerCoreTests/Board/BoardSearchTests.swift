@@ -380,6 +380,26 @@ struct BoardSearchTests {
         calls.drain()
     }
 
+    @Test func matchesCoalescedProjectMemberDirectories() async {
+        let search = makeSearch()
+        let project = NavigationProjectSummary(
+            key: "repo", name: "evener", workingDir: "/local/evener",
+            members: [
+                NavigationProjectMember(key: "repo-local", source: "local", workingDir: "/local/evener"),
+                NavigationProjectMember(key: "repo-host", source: "build-host", workingDir: "/srv/work/evener"),
+            ])
+        let decoy = NavigationProjectSummary(key: "decoy", name: "other", workingDir: "/src/evener")
+        for query in ["/srv/work/evener", "/SRV/WORK/EVENER"] {
+            search.setQuery(query)
+            #expect(search.projectResults(in: [decoy, project]).map(\.key) == ["repo"])
+            #expect(search.isExactMatch(project))
+        }
+        search.setQuery("/srv/work")
+        #expect(search.projectResults(in: [decoy, project]).map(\.key) == ["repo"])
+        #expect(!search.isExactMatch(project))
+        calls.drain()
+    }
+
     @Test func aResultsStateFollowsTheBoardsPrecedence() {
         #expect(BoardSearch.state(of: SearchResult(state: "errored", askPending: true, approvalPending: true)) == .failed)
         #expect(BoardSearch.state(of: SearchResult(state: "awaiting", askPending: true, approvalPending: true)) == .question)

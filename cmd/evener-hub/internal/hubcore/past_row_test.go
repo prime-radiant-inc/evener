@@ -35,7 +35,7 @@ func shownFieldMeta(id string, updated time.Time) schema.SessionMeta {
 		WorktreePath:         "/worktree/" + id,
 		WorktreeManaged:      true,
 		WorktreeRestoreRoot:  "/root/" + id,
-		EnvInfo:              schema.EnvironmentInfo{WorkingDir: "/work/" + id, GitBranch: "branch-" + id},
+		EnvInfo:              schema.EnvironmentInfo{WorkingDir: "/work/" + id, GitBranch: "branch-" + id, GitOriginURL: "git@github.com:owner/repo.git"},
 		JobTreeRootSessionID: "02wMz5Txv3JgQc9Xb1LmNp4",
 	}
 }
@@ -121,7 +121,7 @@ func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 		"PromptPrefix", "ForkLabel", "IsSubagent", "ParentSessionID",
 		"JobTreeRootSessionID", "Origin", "Model", "ProfileID", "ACPHarness",
 		"Manager", "MCPToolsEnabled", "LastMessage", "LastTurnEndedAt", "TurnCount",
-		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "GitBranch",
+		"AcceptedInputTurns", "ObservedBy", "WorkingDir", "GitBranch", "GitOriginURL",
 		"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot", "ScratchTempDir",
 		"ScratchTreeRootID", "ScratchDirSessionID",
 	}

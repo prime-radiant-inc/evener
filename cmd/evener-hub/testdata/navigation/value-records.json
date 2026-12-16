@@ -83,6 +83,18 @@
       "local",
       "paradise-park"
     ],
+    "members": [
+      {
+        "key": "evener-0123456789",
+        "source": "local",
+        "working_dir": "/Users/jesse/git/evener"
+      },
+      {
+        "key": "evener-9876543210",
+        "source": "paradise-park",
+        "working_dir": "/remote/evener"
+      }
+    ],
     "session_count": 7
   },
   "pin_section": {

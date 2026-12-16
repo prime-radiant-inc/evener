@@ -72,6 +72,10 @@ export function filterRailNodes(nodes: readonly RailNode[], ctx: RailFilterConte
       continue;
     }
     const projectName = node.kind === "project" ? (node.displayName ?? node.project.name) : undefined;
+    const projectMatches =
+      node.kind === "project" &&
+      (hasMatch(ctx.query, projectName) ||
+        node.project.members?.some((member) => hasMatch(ctx.query, member.working_dir)) === true);
     const nextCtx =
       projectName !== undefined
         ? { ...ctx, projectName }
@@ -81,7 +85,7 @@ export function filterRailNodes(nodes: readonly RailNode[], ctx: RailFilterConte
     const children = filterRailNodes(node.children, nextCtx);
     if (children.length > 0) {
       result.push({ ...node, expanded: ctx.expanded.get(node.id) ?? true, children });
-    } else if (node.kind === "project" && hasMatch(ctx.query, projectName)) {
+    } else if (node.kind === "project" && projectMatches) {
       const kept = node.children.filter((child) => child.kind !== "overflow");
       result.push({ ...node, expanded: ctx.expanded.get(node.id) ?? false, children: kept });
     }

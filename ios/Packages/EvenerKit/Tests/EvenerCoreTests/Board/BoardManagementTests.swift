@@ -634,6 +634,32 @@ struct BoardManagementTests {
         #expect(archive.pages == 1)
     }
 
+    @Test func archivedSessionRowsMergeProjectAndArchivePagesOnce() {
+        let classifier = BoardClassifier()
+        func row(_ ref: String, host: String = "local") -> BoardRow {
+            classifier.row(NavigationSessionSummary(ref: ref, hostId: host))
+        }
+        let localCurrent = row("local:current")
+        let remoteCurrent = row("host-a:current", host: "host-a")
+        let duplicate = row("host-a:current", host: "host-a")
+        let archived = row("host-a:archived", host: "host-a")
+        let all = ArchivedSessionRows.combined(
+            projectRows: [localCurrent, remoteCurrent], archivedRows: [duplicate, archived], host: nil)
+        #expect(all.map(\.ref) == ["local:current", "host-a:current", "host-a:archived"])
+        let hostOnly = ArchivedSessionRows.combined(
+            projectRows: [localCurrent, remoteCurrent], archivedRows: [duplicate, archived], host: "host-a")
+        #expect(hostOnly.map(\.ref) == ["host-a:current", "host-a:archived"])
+        let nine = classifier.row(NavigationSessionSummary(ref: "local:nine", updatedAt: "2026-12-15T09:00:00Z"))
+        let noon = classifier.row(NavigationSessionSummary(ref: "local:noon", updatedAt: "2026-12-15T12:00:00Z"))
+        let createdTen = classifier.row(NavigationSessionSummary(ref: "local:created", createdAt: "2026-12-15T10:00:00Z"))
+        let merged = ArchivedSessionRows.combined(
+            projectRows: [nine], archivedRows: [noon, createdTen], host: nil, orderedByActivity: true)
+        #expect(merged.map(\.ref) == ["local:noon", "local:created", "local:nine"])
+        let creationOrder = ArchivedSessionRows.combined(
+            projectRows: [nine], archivedRows: [noon, createdTen], host: nil, orderedByActivity: false)
+        #expect(creationOrder.map(\.ref) == ["local:nine", "local:noon", "local:created"])
+    }
+
     @Test func archiveBucketsUseCalendarBoundaries() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
@@ -641,16 +667,173 @@ struct BoardManagementTests {
         func date(_ month: Int, _ day: Int) throws -> Date {
             try #require(calendar.date(from: DateComponents(year: 2026, month: month, day: day)))
         }
-        let now = try date(12, 18)
+        let now = try date(12, 16)
         let cases: [(Date?, ArchiveRecency)] = [
-            (try date(12, 18), .today), (try date(12, 17), .yesterday),
-            (try date(12, 11), .pastWeek), (try date(12, 10), .pastMonth),
-            (try date(11, 18), .pastMonth), (try date(11, 17), .month(try date(11, 1))),
-            (try date(10, 31), .month(try date(10, 1))), (nil, .undated),
+            (try date(12, 16), .today),
+            (try date(12, 17), .today),
+            (try date(12, 15), .yesterday),
+            (try date(12, 14), .thisWeek),
+            (try date(12, 1), .thisMonth),
+            (try date(11, 30), .lastMonth),
+            (try date(11, 1), .lastMonth),
+            (try date(10, 31), .older),
+            (nil, .undated),
         ]
         for (day, bucket) in cases {
             #expect(ArchiveRecency(date: day, now: now, calendar: calendar) == bucket)
         }
+
+        // The first days of December belong to the week that began in November.
+        let earlyDecember = try date(12, 2)
+        let acrossMonth: [(Date, ArchiveRecency)] = [
+            (try date(12, 2), .today),
+            (try date(12, 1), .yesterday),
+            (try date(11, 30), .thisWeek),
+        ]
+        for (day, bucket) in acrossMonth {
+            #expect(ArchiveRecency(date: day, now: earlyDecember, calendar: calendar) == bucket)
+        }
+        #expect(
+            ArchiveRecency.ordered([.undated, .older, .lastMonth, .thisMonth, .thisWeek, .yesterday, .today])
+                == [.today, .yesterday, .thisWeek, .thisMonth, .lastMonth, .older, .undated])
+
+        var havana = Calendar(identifier: .gregorian)
+        havana.timeZone = try #require(TimeZone(identifier: "America/Havana"))
+        havana.firstWeekday = 1
+        let transitionDay = try #require(
+            havana.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 12)))
+        let beforeMidnight = try #require(
+            havana.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 0, minute: 30)))
+        #expect(ArchiveRecency(date: beforeMidnight, now: transitionDay, calendar: havana) == .yesterday)
+    }
+
+    @Test func coalescedProjectFavoriteAndArchiveAddressEachMember() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let organization = BoardOrganization(session: harness.session)
+        let project = NavigationProjectSummary(
+            key: "repo-synthetic", name: "evener", workingDir: "/fallback/evener",
+            sources: ["local", "build-host"],
+            members: [
+                NavigationProjectMember(key: "evener-local", source: "local", workingDir: "/local/evener"),
+                NavigationProjectMember(key: "evener-remote", source: "build-host", workingDir: "/srv/evener"),
+            ])
+
+        let favorite = Task { try await organization.setProject(project, favorite: true) }
+        let localFavorite = try #require(await harness.next(WireMethod.evenerFavoriteSet.name))
+        #expect(
+            try localFavorite.params(as: FavoriteSetParams.self)
+                == FavoriteSetParams(kind: "project", id: "evener-local", favorited: true, source: ""))
+        harness.reply(localFavorite, FavoriteSetResponse(ok: true))
+        let remoteFavorite = try #require(await harness.next(WireMethod.evenerFavoriteSet.name))
+        #expect(
+            try remoteFavorite.params(as: FavoriteSetParams.self)
+                == FavoriteSetParams(kind: "project", id: "evener-remote", favorited: true, source: "build-host"))
+        harness.reply(remoteFavorite, FavoriteSetResponse(ok: true))
+        try await favorite.value
+
+        let archived = Task { try await organization.setProject(project, archived: true) }
+        let localArchive = try #require(await harness.next(WireMethod.evenerArchiveSet.name))
+        #expect(
+            try localArchive.params(as: ArchiveParams.self)
+                == ArchiveParams(
+                    kind: .project, id: "evener-local", workingDir: "/local/evener", archived: true, source: ""))
+        harness.reply(localArchive, ArchiveResponse(ok: true))
+        let remoteArchive = try #require(await harness.next(WireMethod.evenerArchiveSet.name))
+        #expect(
+            try remoteArchive.params(as: ArchiveParams.self)
+                == ArchiveParams(
+                    kind: .project, id: "evener-remote", workingDir: "", archived: true, source: "build-host"))
+        harness.reply(remoteArchive, ArchiveResponse(ok: true))
+        try await archived.value
+
+        var fallback = project
+        fallback.members[0].workingDir = ""
+        let archivedFallback = Task { try await organization.setProject(fallback, archived: true) }
+        let fallbackLocal = try #require(await harness.next(WireMethod.evenerArchiveSet.name))
+        #expect(
+            try fallbackLocal.params(as: ArchiveParams.self)
+                == ArchiveParams(
+                    kind: .project, id: "evener-local", workingDir: "/fallback/evener", archived: true, source: ""))
+        harness.reply(fallbackLocal, ArchiveResponse(ok: true))
+        let fallbackRemote = try #require(await harness.next(WireMethod.evenerArchiveSet.name))
+        #expect(try fallbackRemote.params(as: ArchiveParams.self).id == "evener-remote")
+        harness.reply(fallbackRemote, ArchiveResponse(ok: true))
+        try await archivedFallback.value
+        await harness.close()
+    }
+
+    @Test func coalescedProjectOwnerFailuresDedupeAndAllowOthersToSettle() async throws {
+        let harness = try BoardHarness()
+        try await harness.connect()
+        let organization = BoardOrganization(session: harness.session)
+        let project = NavigationProjectSummary(
+            key: "repo-synthetic", name: "repo", workingDir: "/local/a",
+            sources: ["local", "build-host"],
+            members: [
+                NavigationProjectMember(key: "repo-local-a", source: "local", workingDir: "/local/a"),
+                NavigationProjectMember(key: "repo-build", source: "build-host", workingDir: "/srv/repo"),
+                NavigationProjectMember(key: "repo-local-b", source: "local", workingDir: "/local/b"),
+            ])
+
+        let pending = Task { try await organization.setProject(project, favorite: false) }
+        let first = try #require(await harness.next(WireMethod.evenerFavoriteSet.name))
+        #expect(try first.params(as: FavoriteSetParams.self).id == "repo-local-a")
+        harness.fail(first)
+        let second = try #require(await harness.next(WireMethod.evenerFavoriteSet.name))
+        #expect(
+            try second.params(as: FavoriteSetParams.self)
+                == FavoriteSetParams(kind: "project", id: "repo-build", favorited: false, source: "build-host"))
+        harness.fail(second)
+        let third = try #require(await harness.next(WireMethod.evenerFavoriteSet.name))
+        #expect(
+            try third.params(as: FavoriteSetParams.self)
+                == FavoriteSetParams(kind: "project", id: "repo-local-b", favorited: false, source: ""))
+        harness.reply(third, FavoriteSetResponse(ok: true))
+        do {
+            try await pending.value
+            Issue.record("expected owner failure")
+        } catch BoardOrganization.Failure.owners(let names) {
+            #expect(names == ["local", "build-host"])
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+        await harness.close()
+    }
+
+    @Test func coalescedProjectLaunchUsesTheSelectedHostsWorkingDir() throws {
+        let harness = try BoardHarness()
+        let board = BoardStore(session: harness.session)
+        let project = NavigationProjectSummary(
+            key: "repo-synthetic", name: "evener", workingDir: "/fallback/evener",
+            sources: ["local", "build-host"],
+            members: [
+                NavigationProjectMember(key: "evener-local", source: "local", workingDir: "/local/evener"),
+                NavigationProjectMember(key: "evener-remote", source: "build-host", workingDir: "/srv/evener"),
+            ])
+        #expect(board.launchWorkingDir(for: project, on: LaunchHost.local) == "/local/evener")
+        #expect(board.launchWorkingDir(for: project, on: "build-host") == "/srv/evener")
+        #expect(board.launchWorkingDir(for: project, on: "missing-host") == nil)
+        let ordinary = NavigationProjectSummary(key: "ordinary", name: "ordinary", workingDir: "/ordinary")
+        #expect(board.launchWorkingDir(for: ordinary, on: LaunchHost.local) == "/ordinary")
+        #expect(board.launchWorkingDir(for: ordinary, on: "build-host") == "/ordinary")
+        let emptyLocal = NavigationProjectSummary(
+            key: "repo-synthetic", name: "evener", workingDir: "/fallback/evener",
+            sources: ["local", "build-host"],
+            members: [
+                NavigationProjectMember(key: "evener-local", source: "local"),
+                NavigationProjectMember(key: "evener-remote", source: "build-host", workingDir: "/srv/evener"),
+            ])
+        #expect(board.launchWorkingDir(for: emptyLocal, on: LaunchHost.local) == nil)
+        #expect(board.launchHost(for: emptyLocal, on: nil) == nil)
+        let twoLocal = NavigationProjectSummary(
+            key: "repo-synthetic", name: "evener", workingDir: "/local/z",
+            sources: ["local"],
+            members: [
+                NavigationProjectMember(key: "evener-local-a", source: "local", workingDir: "/local/a"),
+                NavigationProjectMember(key: "evener-local-z", source: "local", workingDir: "/local/z"),
+            ])
+        #expect(board.launchWorkingDir(for: twoLocal, on: LaunchHost.local) == "/local/z")
     }
 
     @Test func permanentDeletionRequiresTheRightLocalOwnerAndAStoppedOrCrashedSession() {
@@ -668,6 +851,15 @@ struct BoardManagementTests {
         #expect(!BoardOrganization.canDelete(row))
         #expect(!BoardOrganization.canForceShutdown(row))
         #expect(!BoardOrganization.canDelete(NavigationProjectSummary(workingDir: "/src", sources: ["local", "build-host"])))
+        #expect(!BoardOrganization.canDelete(
+            NavigationProjectSummary(
+                key: "repo", name: "repo", workingDir: "/src", sources: ["local"],
+                members: [
+                    NavigationProjectMember(key: "repo-local-a", source: "local", workingDir: "/src/a"),
+                    NavigationProjectMember(key: "repo-local-b", source: "local", workingDir: "/src/b"),
+                ])))
+        #expect(BoardOrganization.canDelete(
+            NavigationProjectSummary(key: "project", name: "project", workingDir: "/src", sources: ["local"])))
     }
 
     private func project(_ key: String, archived: Bool = false) -> NavigationProjectSummary {

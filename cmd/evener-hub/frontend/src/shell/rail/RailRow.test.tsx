@@ -2514,6 +2514,16 @@ describe("project row", () => {
       (node: ProjectRailNode) => ({ ...node, project: { ...node.project, working_dir: "/repo/next" } }),
     ],
     [
+      "project members",
+      (node: ProjectRailNode) => ({
+        ...node,
+        project: {
+          ...node.project,
+          members: [{ key: "p1", source: "local", working_dir: "/repo/local" }],
+        },
+      }),
+    ],
+    [
       "project rollup state",
       (node: ProjectRailNode) => ({ ...node, project: { ...node.project, rollup_state: "active" } }),
     ],
@@ -2638,6 +2648,138 @@ describe("project row", () => {
     const user = await openMenu(/actions for/i);
     await user.click(screen.getByRole("menuitem", { name: "New session" }));
     expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=devbox");
+    window.history.replaceState({}, "", "/");
+  });
+
+  test.each([undefined, "local"])(
+    "a coalesced project's local launch (host %s) uses the local member's working_dir",
+    async (host) => {
+      seedSources([
+        { id: "local", label: "this host", kind: "local", online: true },
+        { id: "devbox", label: "devbox", kind: "appwire", online: true },
+      ]);
+      const base = projectRailNode(
+        apiProject({
+          working_dir: "/repo/fallback",
+          members: [
+            { key: "local-key", source: "local", working_dir: "/repo/local" },
+            { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
+          ],
+        }),
+      );
+      render(
+        <RailRow
+          node={(host === undefined ? base : { ...base, spawnHost: host }) as ProjectRailNode}
+          info={info({ hasChildren: true })}
+          actions={actions()}
+        />,
+      );
+      await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        host === undefined ? "/new?dir=%2Frepo%2Flocal" : "/new?dir=%2Frepo%2Flocal&host=local",
+      );
+      window.history.replaceState({}, "", "/");
+    },
+  );
+
+  test("a coalesced project's remote host copy launches with that member's working_dir", async () => {
+    seedSources([
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ]);
+    render(
+      <RailRow
+        node={
+          {
+            ...projectRailNode(
+              apiProject({
+                working_dir: "/repo/fallback",
+                members: [
+                  { key: "local-key", source: "local", working_dir: "/repo/local" },
+                  { key: "devbox-key", source: "devbox", working_dir: "/repo/devbox" },
+                ],
+              }),
+            ),
+            id: "projectnode:p1@devbox",
+            spawnHost: "devbox",
+          } as ProjectRailNode
+        }
+        info={info({ hasChildren: true })}
+        actions={actions()}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
+    window.history.replaceState({}, "", "/");
+
+    const user = await openMenu(/actions for/i);
+    await user.click(screen.getByRole("menuitem", { name: "New session" }));
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
+    window.history.replaceState({}, "", "/");
+
+    const settings = await openMenu(/actions for/i);
+    await settings.click(screen.getByRole("menuitem", { name: "Project settings" }));
+    expect(window.location.pathname).toBe("/settings/project");
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("cwd")).toBe("/repo/devbox");
+    expect(params.get("host")).toBe("devbox");
+    window.history.replaceState({}, "", "/");
+  });
+
+  test("a coalesced project's local launch uses the member matching the row's working_dir", async () => {
+    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
+    render(
+      <RailRow
+        node={
+          {
+            ...projectRailNode(
+              apiProject({
+                working_dir: "/repo/local-z",
+                members: [
+                  { key: "local-a", source: "local", working_dir: "/repo/local-a" },
+                  { key: "local-z", source: "local", working_dir: "/repo/local-z" },
+                ],
+              }),
+            ),
+            spawnHost: "local",
+          } as ProjectRailNode
+        }
+        info={info({ hasChildren: true })}
+        actions={actions()}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Flocal-z&host=local");
+    window.history.replaceState({}, "", "/");
+  });
+
+  test("a coalesced project does not borrow another host's working_dir when its selected member has none", async () => {
+    seedSources([
+      { id: "local", label: "this host", kind: "local", online: true },
+      { id: "devbox", label: "devbox", kind: "appwire", online: true },
+    ]);
+    render(
+      <RailRow
+        node={
+          {
+            ...projectRailNode(
+              apiProject({
+                working_dir: "/repo/local",
+                members: [
+                  { key: "local-key", source: "local", working_dir: "/repo/local" },
+                  { key: "devbox-key", source: "devbox" },
+                ],
+              }),
+            ),
+            spawnHost: "devbox",
+          } as ProjectRailNode
+        }
+        info={info({ hasChildren: true })}
+        actions={actions()}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?host=devbox");
     window.history.replaceState({}, "", "/");
   });
 

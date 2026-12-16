@@ -13,6 +13,7 @@
 // another subtree would couple two independent clocks.
 import { createContext, type ReactNode, useContext } from "react";
 import { NOW_TICK_MS, useNowTick } from "../../panes/session/liveness";
+import { archiveDateDayStart } from "./archiveDate";
 
 // The rail's stamps are minute-granular and share the session pane's liveness
 // cadence, so one interval value governs both surfaces.
@@ -24,6 +25,11 @@ export const RAIL_NOW_TICK_MS = NOW_TICK_MS;
 // deterministic, the same contract SessionNowContext documents.
 export const RailNowContext = createContext<number | null>(null);
 
+// The archived-session folds change only when the local day changes. Keeping
+// this value at local midnight makes consumers re-render at rollover rather
+// than on every minute tick.
+export const RailArchiveDayContext = createContext<number | null>(null);
+
 // useRailNow reads the rail's ticking clock. A component that calls it
 // re-renders on every tick, so callers must be the smallest leaf that actually
 // renders a clock-derived value - never a whole row.
@@ -31,7 +37,18 @@ export function useRailNow(): number {
   return useContext(RailNowContext) ?? Date.now();
 }
 
+// useRailArchiveDay reads the local calendar day the archived-session folds
+// are built against. It re-renders only when the rail's clock crosses into a
+// new local day.
+export function useRailArchiveDay(): number {
+  return useContext(RailArchiveDayContext) ?? archiveDateDayStart(Date.now());
+}
+
 export function RailTickProvider({ children }: { children: ReactNode }): ReactNode {
   const now = useNowTick(RAIL_NOW_TICK_MS);
-  return <RailNowContext.Provider value={now}>{children}</RailNowContext.Provider>;
+  return (
+    <RailNowContext.Provider value={now}>
+      <RailArchiveDayContext.Provider value={archiveDateDayStart(now)}>{children}</RailArchiveDayContext.Provider>
+    </RailNowContext.Provider>
+  );
 }

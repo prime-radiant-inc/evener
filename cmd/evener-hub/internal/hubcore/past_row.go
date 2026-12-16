@@ -49,6 +49,7 @@ type PastRow struct {
 	// Project.
 	WorkingDir          string
 	GitBranch           string
+	GitOriginURL        string
 	WorktreePath        string
 	WorktreeManaged     bool
 	WorktreeRestoreRoot string
@@ -89,6 +90,7 @@ func rowFromMeta(meta schema.SessionMeta) PastRow {
 		ObservedBy:           meta.ObservedBy,
 		WorkingDir:           meta.EnvInfo.WorkingDir,
 		GitBranch:            meta.EnvInfo.GitBranch,
+		GitOriginURL:         meta.EnvInfo.GitOriginURL,
 		WorktreePath:         meta.WorktreePath,
 		WorktreeManaged:      meta.WorktreeManaged,
 		WorktreeRestoreRoot:  meta.WorktreeRestoreRoot,
@@ -126,7 +128,7 @@ func (r PastRow) Meta() schema.SessionMeta {
 		TurnCount:            r.TurnCount,
 		AcceptedInputTurns:   r.AcceptedInputTurns,
 		ObservedBy:           r.ObservedBy,
-		EnvInfo:              schema.EnvironmentInfo{WorkingDir: r.WorkingDir, GitBranch: r.GitBranch},
+		EnvInfo:              schema.EnvironmentInfo{WorkingDir: r.WorkingDir, GitBranch: r.GitBranch, GitOriginURL: r.GitOriginURL},
 		WorktreePath:         r.WorktreePath,
 		WorktreeManaged:      r.WorktreeManaged,
 		WorktreeRestoreRoot:  r.WorktreeRestoreRoot,

@@ -7,22 +7,36 @@ struct BoardArchivedSessions: View {
     let hub: HubScope
     let project: NavigationProjectSummary
     let host: String?
+    let projectRows: [BoardRow]
+    let showHosts: Bool
 
     @Environment(AppModel.self) private var app
     @State private var archive: ArchivedSessionList
     @State private var restoreError: String?
+    @State private var collapsedBuckets: Set<ArchiveRecency> = []
 
-    init(hub: HubScope, project: NavigationProjectSummary, catalog: NavigationCatalog, host: String?) {
+    init(
+        hub: HubScope, project: NavigationProjectSummary, catalog: NavigationCatalog, host: String?,
+        projectRows: [BoardRow] = [], showHosts: Bool = false
+    ) {
         self.hub = hub
         self.project = project
         self.host = host
+        self.projectRows = projectRows
+        self.showHosts = showHosts
         _archive = State(
             initialValue: ArchivedSessionList(
                 organization: hub.organization, project: hub.board.wireProjectKey(project.key), catalog: catalog))
     }
 
+    private var projectRefs: Set<String> {
+        Set(projectRows.filter { host == nil || $0.hostId == host }.map(\.ref))
+    }
+
     var body: some View {
-        let rows = archive.rows.filter { host == nil || $0.hostId == host }
+        let rows = ArchivedSessionRows.combined(
+            projectRows: projectRows, archivedRows: archive.rows, host: host,
+            orderedByActivity: archive.orderedByActivity)
         TimelineView(.everyMinute) { timeline in
             let groups = Dictionary(grouping: rows) {
                 ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)
@@ -36,22 +50,45 @@ struct BoardArchivedSessions: View {
                 }
                 ForEach(ArchiveRecency.ordered(groups.keys), id: \.self) { bucket in
                     if let bucketRows = groups[bucket] {
-                        bucket.title
-                            .textStyle(.caption)
-                            .foregroundStyle(Theme.inkSecondary)
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("board.archive.bucket")
-                            .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
-                            .padding(.top, 8)
-                        ForEach(bucketRows) { row in
-                            Button {
-                                app.router.open(row.ref)
-                            } label: {
-                                BoardSessionRowLabel(row: row, isNested: true)
+                        let collapsed = collapsedBuckets.contains(bucket)
+                        Button {
+                            if collapsed {
+                                collapsedBuckets.remove(bucket)
+                            } else {
+                                collapsedBuckets.insert(bucket)
                             }
-                            .buttonStyle(BoardRowButtonStyle(isSelected: false))
-                            .contextMenu { restoreButton(row) }
-                            .accessibilityIdentifier("board.archive.row.\(row.ref)")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                    .font(.caption2)
+                                bucket.title.textStyle(.caption)
+                            }
+                            .foregroundStyle(Theme.inkSecondary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("board.archive.bucket")
+                        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+                        .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                        .padding(.top, 8)
+                        if !collapsed {
+                            if showHosts {
+                                let byHost = Dictionary(grouping: bucketRows, by: \.hostId)
+                                ForEach(byHost.keys.sorted(), id: \.self) { id in
+                                    BoardHostLabel(id: id, hub: hub)
+                                    let hostRows = byHost[id] ?? []
+                                    let lastRef = hostRows.last?.ref
+                                    ForEach(hostRows) { row in
+                                        archivedRow(row, isLast: row.ref == lastRef)
+                                    }
+                                }
+                            } else {
+                                let lastRef = bucketRows.last?.ref
+                                ForEach(bucketRows) { row in
+                                    archivedRow(row, isLast: row.ref == lastRef)
+                                }
+                            }
                         }
                     }
                 }
@@ -87,6 +124,23 @@ struct BoardArchivedSessions: View {
         }
     }
 
+    @ViewBuilder private func archivedRow(_ row: BoardRow, isLast: Bool) -> some View {
+        if projectRefs.contains(row.ref) {
+            BoardSessionRow(
+                hub: hub, row: row, isSelected: row.ref == app.router.selectedSession,
+                isNested: true, isLast: isLast)
+        } else {
+            Button {
+                app.router.open(row.ref)
+            } label: {
+                BoardSessionRowLabel(row: row, isNested: true)
+            }
+            .buttonStyle(BoardRowButtonStyle(isSelected: false))
+            .contextMenu { restoreButton(row) }
+            .accessibilityIdentifier("board.archive.row.\(row.ref)")
+        }
+    }
+
     @ViewBuilder private func restoreButton(_ row: BoardRow) -> some View {
         if hub.board.canArchive(row), !project.isArchived {
             Button("Restore session", systemImage: "tray.and.arrow.up") {
@@ -113,9 +167,10 @@ private extension ArchiveRecency {
         switch self {
         case .today: Text("Today")
         case .yesterday: Text("Yesterday")
-        case .pastWeek: Text("Past week")
-        case .pastMonth: Text("Past month")
-        case .month(let date): Text(date, format: .dateTime.month(.wide).year())
+        case .thisWeek: Text("This week")
+        case .thisMonth: Text("This month")
+        case .lastMonth: Text("Last month")
+        case .older: Text("Older")
         case .undated: Text("Date unknown")
         }
     }

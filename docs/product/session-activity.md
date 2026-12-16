@@ -1711,6 +1711,18 @@ key and source catalog for an archived folder’s root and pages. The same rule
 applies to `test_runs` until the minimum supported hub no longer sends projects
 there. A location without a catalog uses an unscoped project read.
 
+Projects whose sessions record the same normalized git origin remote coalesce
+across hosts when they span more than one source, even when their working
+paths differ. The coalesced catalog row carries a catalog-scoped repository-derived
+key, the union of its owning sources and a member list naming each host project's
+key, source and working directory; its tiers, project detail, paging, archived
+list and session locations use that key. Each member keeps its own (source, project
+key) favorite and archive decisions, so clients address mutations to the
+member for each host and launch with the member's working directory. Projects
+without a usable network origin and single-host projects stay separate, and
+coalescing is per catalog so active and archived rows never merge across the
+Projects and Archived catalogs.
+
 Navigation carries own-session running-job and watch counts plus bounded running
 command text for rail status lines. It carries no job or watch detail arrays and no
 separate `subagents` resource. Session activity reads supply those details.

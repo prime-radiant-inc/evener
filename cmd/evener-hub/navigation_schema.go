@@ -533,6 +533,21 @@ func navigationProjectSummaryValid(value hubapi.NavigationProjectSummary) bool {
 			return false
 		}
 	}
+	if len(value.Members) > maxNavigationProjectMembers {
+		return false
+	}
+	seenMembers := make(map[string]bool, len(value.Members))
+	for _, member := range value.Members {
+		if !navigationSchemaIdentity(member.Key, false) || !navigationSchemaIdentity(member.Source, false) ||
+			len(member.WorkingDir) > maxNavigationWorkingDirBytes || !utf8.ValidString(member.WorkingDir) {
+			return false
+		}
+		identity := member.Source + "\x00" + member.Key
+		if seenMembers[identity] {
+			return false
+		}
+		seenMembers[identity] = true
+	}
 	for _, count := range counts {
 		if !navigationIntCount(count) {
 			return false

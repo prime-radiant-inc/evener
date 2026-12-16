@@ -2,26 +2,67 @@ import Foundation
 import Observation
 
 public enum ArchiveRecency: Hashable, Sendable {
-    case today, yesterday, pastWeek, pastMonth, month(Date), undated
+    case today, yesterday, thisWeek, thisMonth, lastMonth, older, undated
 
     public init(date: Date?, now: Date, calendar: Calendar = .autoupdatingCurrent) {
         guard let date else { self = .undated; return }
+        let day = calendar.startOfDay(for: date)
         let today = calendar.startOfDay(for: now)
-        let age = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: today).day ?? 0
-        switch age {
-        case ...0: self = .today
-        case 1: self = .yesterday
-        case 2...7: self = .pastWeek
-        case 8...30: self = .pastMonth
-        default: self = calendar.dateInterval(of: .month, for: date).map { .month($0.start) } ?? .undated
+        if day >= today {
+            self = .today
+            return
         }
+        if let previousDay = calendar.date(byAdding: .day, value: -1, to: today) {
+            let yesterday = calendar.startOfDay(for: previousDay)
+            if day >= yesterday {
+                self = .yesterday
+                return
+            }
+        }
+        if let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start, day >= weekStart {
+            self = .thisWeek
+            return
+        }
+        if let monthStart = calendar.dateInterval(of: .month, for: now)?.start {
+            if day >= monthStart {
+                self = .thisMonth
+                return
+            }
+            if let previousMonth = calendar.date(byAdding: .month, value: -1, to: monthStart) {
+                let previousMonthStart = calendar.startOfDay(for: previousMonth)
+                if day >= previousMonthStart {
+                    self = .lastMonth
+                    return
+                }
+            }
+        }
+        self = .older
     }
 
     public static func ordered(_ buckets: some Collection<Self>) -> [Self] {
-        let months = buckets.compactMap { bucket -> Date? in
-            if case .month(let date) = bucket { date } else { nil }
-        }.sorted(by: >)
-        return [.today, .yesterday, .pastWeek, .pastMonth] + months.map(Self.month) + [.undated]
+        [.today, .yesterday, .thisWeek, .thisMonth, .lastMonth, .older, .undated]
+    }
+}
+
+/// Merges a whole archived project's current/recent rows with its archived-list
+/// rows for one date-folded list, filtering by host and keeping each session
+/// once. When the hub confirms last-activity archive ordering, the merged rows
+/// are ordered by last activity (creation time when no activity stamp exists)
+/// without reordering ties.
+public enum ArchivedSessionRows {
+    public static func combined(
+        projectRows: [BoardRow], archivedRows: [BoardRow], host: String?, orderedByActivity: Bool = false
+    ) -> [BoardRow] {
+        let all = (projectRows + archivedRows).filter { host == nil || $0.hostId == host }
+        var seen: Set<String> = []
+        let rows = all.filter { seen.insert($0.ref).inserted }
+        guard orderedByActivity else { return rows }
+        return rows.enumerated().sorted { left, right in
+            let leftStamp = left.element.updatedAt ?? left.element.createdAt ?? .distantPast
+            let rightStamp = right.element.updatedAt ?? right.element.createdAt ?? .distantPast
+            if leftStamp != rightStamp { return leftStamp > rightStamp }
+            return left.offset < right.offset
+        }.map(\.element)
     }
 }
 

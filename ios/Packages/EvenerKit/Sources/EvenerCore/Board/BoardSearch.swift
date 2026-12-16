@@ -201,16 +201,28 @@ public final class BoardSearch {
         for project in projects {
             if isExactMatch(project) {
                 exact.append(project)
-            } else if project.name.lowercased().contains(needle) || project.workingDir.lowercased().contains(needle) {
+            } else if project.name.lowercased().contains(needle) || matchesWorkingDir(project, needle) {
                 partial.append(project)
             }
         }
         return exact + partial
     }
 
+    private func matchesWorkingDir(_ project: NavigationProjectSummary, _ needle: String) -> Bool {
+        project.workingDir.lowercased().contains(needle)
+            || project.members.contains { !$0.workingDir.isEmpty && $0.workingDir.lowercased().contains(needle) }
+    }
+
     public func isExactMatch(_ project: NavigationProjectSummary) -> Bool {
-        !query.isEmpty && (project.name.caseInsensitiveCompare(query) == .orderedSame
-            || project.workingDir.caseInsensitiveCompare(query) == .orderedSame)
+        guard !query.isEmpty else { return false }
+        if project.name.caseInsensitiveCompare(query) == .orderedSame
+            || project.workingDir.caseInsensitiveCompare(query) == .orderedSame
+        {
+            return true
+        }
+        return project.members.contains {
+            !$0.workingDir.isEmpty && $0.workingDir.caseInsensitiveCompare(query) == .orderedSame
+        }
     }
 
     /// A result's state, in the Board's precedence. A result carries no
