@@ -1,8 +1,12 @@
 package evener_test
 
 import (
+	"os"
 	"reflect"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // TestFlight uploads are expensive and land in a real Apple distribution
@@ -101,4 +105,44 @@ func TestIOSWorkflowRecoveryHandlesTagPushRuns(t *testing.T) {
 	if !workflowRuns(job.Steps, "git merge-base --is-ancestor") {
 		t.Error("verify-upload does not confirm a tag-push run's commit is on main")
 	}
+}
+
+// A scheduled workflow never runs on the PR that changes it. Read all event
+// keys, including bare triggers such as workflow_dispatch with a null value.
+func TestIOSBoardRunsOnlyNightly(t *testing.T) {
+	data, err := os.ReadFile(".github/workflows/ios-board-nightly.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nightly struct {
+		On   map[string][]map[string]string `yaml:"on"`
+		Jobs map[string]githubActionsJob    `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &nightly); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]map[string]string{"schedule": {{"cron": "23 10 * * *"}}}
+	if !reflect.DeepEqual(nightly.On, want) {
+		t.Errorf("Board triggers = %v, want %v", nightly.On, want)
+	}
+	checkSelectors := func(jobs map[string]githubActionsJob, want ...string) {
+		t.Helper()
+		var got []string
+		for _, job := range jobs {
+			for _, step := range job.Steps {
+				for arg := range strings.FieldsSeq(step.Run) {
+					if strings.HasPrefix(arg, "-only-testing") || strings.HasPrefix(arg, "-skip-testing") {
+						got = append(got, arg)
+					}
+				}
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("simulator selectors = %v, want %v", got, want)
+		}
+	}
+	checkSelectors(nightly.Jobs, "-only-testing:EvenerUITests/BoardTests")
+	swift := readWorkflow(t, ".github/workflows/ios-swift.yml")
+	checkSelectors(swift.Jobs, "-only-testing:EvenerShareTests",
+		"-only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine")
 }
