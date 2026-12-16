@@ -561,10 +561,12 @@ func (s *Server) RecordDescendantAppEvent(ownerThreadID string, event events.Ses
 		pending := make([]pendingAppNotification, 0, len(projected))
 		pending = append(pending, s.activityChangeNotificationLocked(event)...)
 		if data, ok := event.Data.(events.ToolInventoryData); ok && event.Kind == events.EventToolInventoryChanged {
-			if projection.thread.Evener.Diagnostics == nil {
-				projection.thread.Evener.Diagnostics = &appwire.EvenerDiagnostics{}
+			diagnostics := appwire.EvenerDiagnostics{}
+			if projection.thread.Evener.Diagnostics != nil {
+				diagnostics = *projection.thread.Evener.Diagnostics
 			}
-			projection.thread.Evener.Diagnostics.Tools = slices.Clone(data.Tools)
+			diagnostics.Tools = slices.Clone(data.Tools)
+			projection.thread.Evener.Diagnostics = &diagnostics
 		}
 		for _, item := range projected {
 			switch params := item.Params.(type) {

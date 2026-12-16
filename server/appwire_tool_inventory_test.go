@@ -97,3 +97,42 @@ func TestMCPRecoveryRefreshesDescendantAboutToolsAndResyncs(t *testing.T) {
 		t.Fatalf("descendant resync = %+v, want the child thread resync", resync)
 	}
 }
+
+func TestMCPRecoveryReplacesDescendantDiagnosticsSnapshot(t *testing.T) {
+	srv := NewServer(ServerConfig{})
+	t.Cleanup(srv.Close)
+	prepared, err := PrepareAppIdentityForRef("local", "root", "local:workspace", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.ReplaceAppIdentity(prepared.WithBootGeneration("1"), nil)
+
+	start := events.New(events.SessionStartData{
+		Profile: "child",
+		Tools:   []appwire.EvenerToolInfo{{Name: "read_file", Source: "core"}},
+	})
+	start.SessionID = "child"
+	srv.RecordDescendantAppEvent("root", start)
+	before, ok := srv.appThreadForID("child")
+	if !ok {
+		t.Fatal("child thread not found before recovery")
+	}
+
+	update := events.New(events.ToolInventoryData{Tools: []appwire.EvenerToolInfo{
+		{Name: "read_file", Source: "core"},
+		{Name: "svc__echo", Source: "mcp:svc"},
+	}})
+	update.SessionID = "child"
+	srv.RecordDescendantAppEvent("root", update)
+
+	if before.Evener.Diagnostics == nil || !slices.Equal(toolNames(before.Evener.Diagnostics.Tools), []string{"read_file"}) {
+		t.Fatalf("captured child diagnostics tools = %+v, want pre-recovery inventory", before.Evener.Diagnostics)
+	}
+	after, ok := srv.appThreadForID("child")
+	if !ok {
+		t.Fatal("child thread not found after recovery")
+	}
+	if after.Evener.Diagnostics == nil || !slices.Equal(toolNames(after.Evener.Diagnostics.Tools), []string{"read_file", "svc__echo"}) {
+		t.Fatalf("current child diagnostics tools = %+v, want recovered inventory", after.Evener.Diagnostics)
+	}
+}
