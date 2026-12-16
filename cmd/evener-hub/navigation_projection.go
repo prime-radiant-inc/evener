@@ -491,7 +491,6 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 			repository = group.Repository
 		}
 	}
-	members := navigationMergedProjectMembers(first, next)
 	current, err := navigationMergeProjectTierContext(ctx, first, next, "current")
 	if err != nil {
 		return hubcore.TreeProject{}, err
@@ -509,7 +508,6 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 		Key:          first.Key,
 		WorkingDir:   first.WorkingDir,
 		Repository:   repository,
-		Members:      members,
 		Current:      current,
 		Recent:       recent,
 		Archived:     archived,
@@ -591,14 +589,17 @@ func navigationTierOverflow(n, capacity int) int {
 // key and were folded by navigationMergeProjectGroupsContext; different paths
 // on different hosts arrive as separate keys and become one repository row.
 // A repository with only one host's projects is left alone, as is one whose
-// member list would exceed maxNavigationProjectMembers.
+// member list would exceed maxNavigationProjectMembers. The unresolved
+// "no-project" catch-all is never coalesced: its key cannot address a
+// project mutation, so it stays browseable under its existing row.
 func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind) ([]hubcore.TreeProject, error) {
 	byRepository := make(map[string][]int)
 	for index := range projects {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if repository := projects[index].Repository; repository != "" {
+		project := projects[index]
+		if repository := project.Repository; repository != "" && project.Key != "no-project" {
 			byRepository[repository] = append(byRepository[repository], index)
 		}
 	}
@@ -688,28 +689,10 @@ func navigationProjectHasLocalOwner(project hubcore.TreeProject) bool {
 	return false
 }
 
-// navigationMergedProjectMembers carries member metadata only when at least
-// one merged group already had it; ordinary key-collision merges stay plain.
-func navigationMergedProjectMembers(first hubcore.TreeProject, next []hubcore.TreeProject) []hubcore.TreeProjectMember {
-	hasMembers := len(first.Members) > 0
-	for _, group := range next {
-		if len(group.Members) > 0 {
-			hasMembers = true
-			break
-		}
-	}
-	if !hasMembers {
-		return nil
-	}
-	groups := make([]hubcore.TreeProject, 0, len(next)+1)
-	groups = append(groups, first)
-	groups = append(groups, next...)
-	return navigationCollectProjectMembers(groups)
-}
-
-// navigationCollectProjectMembers flattens projects to their addressable
+// navigationCollectProjectMembers flattens tree projects to their addressable
 // (source, key, working directory) members, deduplicated and ordered local
-// first, then by source, key and directory.
+// first, then by source, key and directory. It runs on the pre-coalescing
+// inputs, whose member metadata is derived from their owning sources.
 func navigationCollectProjectMembers(projects []hubcore.TreeProject) []hubcore.TreeProjectMember {
 	seen := make(map[string]bool)
 	members := make([]hubcore.TreeProjectMember, 0)
@@ -722,12 +705,6 @@ func navigationCollectProjectMembers(projects []hubcore.TreeProject) []hubcore.T
 		members = append(members, member)
 	}
 	for _, project := range projects {
-		if len(project.Members) > 0 {
-			for _, member := range project.Members {
-				add(member)
-			}
-			continue
-		}
 		sources := project.Sources
 		if len(sources) == 0 {
 			sources = []string{""}

@@ -220,6 +220,46 @@ func TestNavigationRepositoryKeysStaySeparateAcrossProjectsAndArchivedCatalogs(t
 	}
 }
 
+func TestNavigationProjectionDoesNotCoalesceNoProjectRepository(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	const origin = "https://github.com/owner/shared.git"
+	metas := []schema.SessionMeta{
+		{
+			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/local/resolved", GitOriginURL: origin},
+		},
+		{
+			ID: "host-a:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/remote/unresolved", GitOriginURL: origin},
+		},
+	}
+	resolved := map[string]identifier.Project{
+		"/local/resolved": {ID: "local-resolved-0123456789", CanonicalPath: "/local/resolved"},
+	}
+	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "00112233445566778899aabbccddeeff",
+		Revision:     1,
+		Tree:         tree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Projects) != 2 {
+		t.Fatalf("active project count = %d, want resolved and no-project rows kept separate", len(catalog.Projects))
+	}
+	for _, summary := range catalog.Projects {
+		if len(summary.Members) != 0 {
+			t.Fatalf("project %q coalesced no-project members: %+v", summary.Key, summary.Members)
+		}
+	}
+}
+
 func TestNavigationArchivedListServesCoalescedRepositoryMembers(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)

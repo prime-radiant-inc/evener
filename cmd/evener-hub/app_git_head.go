@@ -63,22 +63,16 @@ func hubGitHead(ctx context.Context, cfg hubcore.WebConfig, params appwire.GitHe
 //
 // A scheme-less, scp-like remote (git@host:owner/repo.git) is returned
 // unchanged: its leading `user@` is part of the address rather than a
-// credential, and the frontend's parser needs it. Anything else yields "" - a
-// URL this function cannot inspect is one it cannot promise is credential-free,
-// and a local path is a remote the frontend cannot turn into a link anyway.
-// The net contract is an allowlist: only an authority-bearing URL (sanitized)
-// or an scp-like remote leaves here.
+// credential, and the frontend's parser needs it. A userless scp-like remote
+// (host:owner/repo.git) is emitted with an ssh:// authority so it stays
+// credential-free and linkable. Anything else yields "" - a URL this function
+// cannot inspect is one it cannot promise is credential-free, and a local path
+// is a remote the frontend cannot turn into a link anyway. The net contract is
+// an allowlist: only an authority-bearing URL (sanitized) or an scp-like
+// remote leaves here.
 func sanitizeGitRemote(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.Contains(trimmed, "://") {
-		// A scheme with no authority (https:token@host/path) is a shape this
-		// function cannot parse: there is no way to tell which part of it is a
-		// credential, so it fails closed exactly like an unparseable scheme
-		// URL. Nothing renderable is lost - the frontend's parser only
-		// recognizes `user@host:path` or a scheme URL with an authority.
-		if hasOpaqueScheme(trimmed) {
-			return ""
-		}
 		// A query or fragment is not part of a git remote address, and a
 		// `?token=...` there would otherwise cross AppWire untouched: the
 		// scheme-less branch cannot rely on url.Parse to drop it. Cutting first
@@ -87,8 +81,19 @@ func sanitizeGitRemote(raw string) string {
 		if cut := strings.IndexAny(trimmed, "?#"); cut >= 0 {
 			trimmed = trimmed[:cut]
 		}
-		// Local paths and bare hostnames are not remotes the frontend can link;
-		// putting them on the wire buys nothing.
+		if hasOpaqueScheme(trimmed) {
+			// A scheme with no authority (https:token@host/path) is a shape this
+			// function cannot parse: there is no way to tell which part of it is a
+			// credential, so it fails closed exactly like an unparseable scheme
+			// URL. A dotted-host userless scp spelling parses as a scheme-shaped
+			// prefix too, so recognize that exact shape and emit an ssh://
+			// authority; everything else stays refused.
+			if looksLikeUserlessScpRemote(trimmed) {
+				host, repoPath, _ := strings.Cut(trimmed, ":")
+				return "ssh://" + host + "/" + repoPath
+			}
+			return ""
+		}
 		if !looksLikeScpRemote(trimmed) {
 			return ""
 		}
@@ -132,6 +137,35 @@ func looksLikeScpRemote(value string) bool {
 	// A repo page needs an owner and a repository; `host:repo.git` is not one.
 	segments := 0
 	for segment := range strings.SplitSeq(path, "/") {
+		if segment != "" {
+			segments++
+		}
+	}
+	return segments >= 2
+}
+
+// looksLikeUserlessScpRemote reports whether value is git's userless
+// scheme-less scp spelling, `host:owner/repo.git`. Only a dotted host (or
+// localhost) is accepted so a scheme with no authority and a credential in its
+// path still fails closed, and a drive-like single-letter host stays a local
+// path.
+func looksLikeUserlessScpRemote(value string) bool {
+	host, repoPath, found := strings.Cut(value, ":")
+	if !found || host == "" || host == "." || host == ".." || strings.HasPrefix(host, ".") ||
+		strings.ContainsAny(host, "/\\ \t\n\v\f\r@") {
+		return false
+	}
+	if len(host) == 1 && ((host[0] >= 'a' && host[0] <= 'z') || (host[0] >= 'A' && host[0] <= 'Z')) {
+		return false
+	}
+	if !strings.Contains(host, ".") && host != "localhost" {
+		return false
+	}
+	if strings.ContainsAny(repoPath, "@") {
+		return false
+	}
+	segments := 0
+	for segment := range strings.SplitSeq(repoPath, "/") {
 		if segment != "" {
 			segments++
 		}

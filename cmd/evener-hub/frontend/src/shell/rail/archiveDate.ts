@@ -85,3 +85,11 @@ export function archiveDateDayKey(now: number | Date = Date.now()): string {
   const current = localDate(now);
   return `${current.getFullYear()}-${current.getMonth() + 1}-${current.getDate()}`;
 }
+
+/** Local midnight of the calendar day containing `now`. Context providers use
+ * this stable instant so consumers re-render when the day changes, not every
+ * clock tick. */
+export function archiveDateDayStart(now: number | Date = Date.now()): number {
+  const current = localDate(now);
+  return new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime();
+}

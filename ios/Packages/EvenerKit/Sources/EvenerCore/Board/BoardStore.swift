@@ -351,10 +351,15 @@ public final class BoardStore {
     public func launchWorkingDir(for project: NavigationProjectSummary, on host: String) -> String? {
         let local = LaunchHost.isLocal(host)
         if !project.members.isEmpty {
-            guard let member = project.members.first(where: {
+            let candidates = project.members.filter {
                 local ? LaunchHost.isLocal($0.source) : $0.source == host
-            }), !member.workingDir.isEmpty else { return nil }
-            return member.workingDir
+            }
+            if let representative = candidates.first(where: {
+                !$0.workingDir.isEmpty && $0.workingDir == project.workingDir
+            }) {
+                return representative.workingDir
+            }
+            return candidates.first(where: { !$0.workingDir.isEmpty })?.workingDir
         }
         return project.workingDir.isEmpty ? nil : project.workingDir
     }

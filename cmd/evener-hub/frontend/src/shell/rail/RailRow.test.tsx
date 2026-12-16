@@ -2720,6 +2720,33 @@ describe("project row", () => {
     window.history.replaceState({}, "", "/");
   });
 
+  test("a coalesced project's local launch uses the member matching the row's working_dir", async () => {
+    seedSources([{ id: "local", label: "this host", kind: "local", online: true }]);
+    render(
+      <RailRow
+        node={
+          {
+            ...projectRailNode(
+              apiProject({
+                working_dir: "/repo/local-z",
+                members: [
+                  { key: "local-a", source: "local", working_dir: "/repo/local-a" },
+                  { key: "local-z", source: "local", working_dir: "/repo/local-z" },
+                ],
+              }),
+            ),
+            spawnHost: "local",
+          } as ProjectRailNode
+        }
+        info={info({ hasChildren: true })}
+        actions={actions()}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: "New session in Proj" }));
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Flocal-z&host=local");
+    window.history.replaceState({}, "", "/");
+  });
+
   test("a coalesced project does not borrow another host's working_dir when its selected member has none", async () => {
     seedSources([
       { id: "local", label: "this host", kind: "local", online: true },

@@ -195,7 +195,10 @@ func TestSanitizeGitRemote(t *testing.T) {
 		// The frontend needs owner AND repository to build a link, so a
 		// single-segment path is not a remote worth putting on the wire.
 		{name: "scp-like single segment", in: "git@github.com:repo.git", want: ""},
-		{name: "scp-like without a user", in: "github.com:owner/repo.git", want: ""},
+		{name: "scp-like without a user", in: "github.com:owner/repo.git", want: "ssh://github.com/owner/repo.git"},
+		{name: "userless scp-like query", in: "github.com:owner/repo.git?token=secret", want: "ssh://github.com/owner/repo.git"},
+		{name: "userless scp-like with password in path", in: "github.com:token@host/owner/repo.git", want: ""},
+		{name: "userless single-label scheme", in: "https:owner/repo.git", want: ""},
 		// A scheme with no authority cannot be parsed for which part is a
 		// credential, so it fails closed. Neither shape is renderable by the
 		// frontend's parser (it needs `user@host:path` or an authority).

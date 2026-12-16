@@ -791,6 +791,14 @@ struct BoardManagementTests {
             ])
         #expect(board.launchWorkingDir(for: emptyLocal, on: LaunchHost.local) == nil)
         #expect(board.launchHost(for: emptyLocal, on: nil) == nil)
+        let twoLocal = NavigationProjectSummary(
+            key: "repo-synthetic", name: "evener", workingDir: "/local/z",
+            sources: ["local"],
+            members: [
+                NavigationProjectMember(key: "evener-local-a", source: "local", workingDir: "/local/a"),
+                NavigationProjectMember(key: "evener-local-z", source: "local", workingDir: "/local/z"),
+            ])
+        #expect(board.launchWorkingDir(for: twoLocal, on: LaunchHost.local) == "/local/z")
     }
 
     @Test func permanentDeletionRequiresTheRightLocalOwnerAndAStoppedOrCrashedSession() {

@@ -116,22 +116,20 @@ func normalizeRepositoryPath(raw string) string {
 	return cleaned
 }
 
-// RepositoryProjectID is the navigation key for a repository coalesced across
-// hosts. It has the same readable-plus-digest shape as a path-derived project
-// ID, with a domain-separated digest so it cannot collide with one.
-func RepositoryProjectID(repository string) string {
-	return repositoryProjectID(repository, "")
-}
-
-// RepositoryProjectIDForScope scopes a coalesced repository key to one
-// navigation catalog so the same repository can have independent active and
-// archived rows without sharing a key.
+// RepositoryProjectIDForScope is the navigation key for a repository
+// coalesced across hosts within one navigation catalog. The normalized
+// identity is accepted directly, without re-parsing it as a raw remote, so
+// single-label SSH hosts keep their identity; scope keeps active and archived
+// rows from sharing a key.
 func RepositoryProjectIDForScope(repository, scope string) string {
 	return repositoryProjectID(repository, scope)
 }
 
 func repositoryProjectID(repository, scope string) string {
-	normalized := NormalizeRepository(repository)
+	normalized := normalizeRepositoryIdentity(repository)
+	if normalized == "" {
+		normalized = NormalizeRepository(repository)
+	}
 	if normalized == "" {
 		return ""
 	}
@@ -155,7 +153,11 @@ func normalizeRepositoryIdentity(raw string) string {
 	if host == "" || host == "." || host == ".." || strings.HasPrefix(host, ".") || strings.ContainsAny(host, " \t\r\n@\\") {
 		return ""
 	}
-	if _, _, err := net.SplitHostPort(host); err != nil && strings.Contains(host, ":") {
+	if hostname, port, err := net.SplitHostPort(host); err != nil {
+		if strings.Contains(host, ":") {
+			return ""
+		}
+	} else if hostname == "" || port == "" {
 		return ""
 	}
 	repoPath := normalizeRepositoryPath(trimmed[slash+1:])

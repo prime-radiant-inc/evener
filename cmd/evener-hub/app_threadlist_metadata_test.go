@@ -135,3 +135,39 @@ func TestThreadListCarriesSanitizedGitOriginForNavigation(t *testing.T) {
 		t.Fatalf("merged live row git info = %+v, want %+v", merged.GitInfo, want)
 	}
 }
+
+func TestThreadListUserlessScpOriginReachesTreeMetadata(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.EnvInfo.GitBranch = "main"
+	meta.EnvInfo.GitOriginURL = "github.com:owner/repo.git"
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].GitInfo == nil {
+		t.Fatalf("thread list = %+v, want a row carrying the userless scp origin", response.Data)
+	}
+	if got, want := response.Data[0].GitInfo.OriginURL, "ssh://github.com/owner/repo.git"; got != want {
+		t.Fatalf("listed origin = %q, want %q", got, want)
+	}
+	treeMeta, _, ok := appThreadTreeEntries(response.Data[0])
+	if !ok {
+		t.Fatal("appThreadTreeEntries rejected the listed thread")
+	}
+	if normalized := identifier.NormalizeRepository(treeMeta.EnvInfo.GitOriginURL); normalized != "github.com/owner/repo" {
+		t.Fatalf("tree meta origin normalized to %q, want the controller HTTPS identity", normalized)
+	}
+	if normalized := identifier.NormalizeRepository("https://github.com/owner/repo.git"); normalized != "github.com/owner/repo" {
+		t.Fatalf("controller HTTPS origin normalized to %q", normalized)
+	}
+}

@@ -11,6 +11,7 @@ struct BoardArchivedSessions: View {
     @Environment(AppModel.self) private var app
     @State private var archive: ArchivedSessionList
     @State private var restoreError: String?
+    @State private var collapsedBuckets: Set<ArchiveRecency> = []
 
     init(hub: HubScope, project: NavigationProjectSummary, catalog: NavigationCatalog, host: String?) {
         self.hub = hub
@@ -36,22 +37,39 @@ struct BoardArchivedSessions: View {
                 }
                 ForEach(ArchiveRecency.ordered(groups.keys), id: \.self) { bucket in
                     if let bucketRows = groups[bucket] {
-                        bucket.title
-                            .textStyle(.caption)
-                            .foregroundStyle(Theme.inkSecondary)
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("board.archive.bucket")
-                            .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
-                            .padding(.top, 8)
-                        ForEach(bucketRows) { row in
-                            Button {
-                                app.router.open(row.ref)
-                            } label: {
-                                BoardSessionRowLabel(row: row, isNested: true)
+                        let collapsed = collapsedBuckets.contains(bucket)
+                        Button {
+                            if collapsed {
+                                collapsedBuckets.remove(bucket)
+                            } else {
+                                collapsedBuckets.insert(bucket)
                             }
-                            .buttonStyle(BoardRowButtonStyle(isSelected: false))
-                            .contextMenu { restoreButton(row) }
-                            .accessibilityIdentifier("board.archive.row.\(row.ref)")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                    .font(.caption2)
+                                bucket.title.textStyle(.caption)
+                            }
+                            .foregroundStyle(Theme.inkSecondary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("board.archive.bucket")
+                        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+                        .padding(.leading, Metrics.rowTextInset + BoardMetrics.nestedIndent)
+                        .padding(.top, 8)
+                        if !collapsed {
+                            ForEach(bucketRows) { row in
+                                Button {
+                                    app.router.open(row.ref)
+                                } label: {
+                                    BoardSessionRowLabel(row: row, isNested: true)
+                                }
+                                .buttonStyle(BoardRowButtonStyle(isSelected: false))
+                                .contextMenu { restoreButton(row) }
+                                .accessibilityIdentifier("board.archive.row.\(row.ref)")
+                            }
                         }
                     }
                 }

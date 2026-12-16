@@ -90,9 +90,6 @@ func cloneTreeProjectsContext(ctx context.Context, projects []TreeProject) ([]Tr
 			copy(sources, project.Sources)
 			out[index].Sources = sources
 		}
-		if project.Members != nil {
-			out[index].Members = append([]TreeProjectMember(nil), project.Members...)
-		}
 		if out[index].Current, err = cloneTreeNodesContext(ctx, project.Current); err != nil {
 			return nil, err
 		}

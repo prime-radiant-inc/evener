@@ -1279,6 +1279,42 @@ describe("resource-backed Rail", () => {
     expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
   });
 
+  test("archived date folds move to Yesterday when the rail clock crosses midnight", () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date(2026, 11, 15, 23, 59, 30).getTime();
+      vi.setSystemTime(start);
+      const today = new Date(2026, 11, 15, 9).toISOString();
+      localStorage.setItem(
+        EXPANSION_STORAGE_KEY,
+        JSON.stringify({ [ARCHIVED_SECTION_KEY]: true, "projectnode:old": true }),
+      );
+      installState([
+        resource(
+          { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+          {
+            generation_id: "g1",
+            revision: 1,
+            projects: [{ key: "old", name: "Old project", session_count: 1 }],
+            remaining: 0,
+          },
+        ),
+        projectResource("old", [
+          summary({ ref: "local:today", session_id: "today", title: "Today row", updated_at: today }),
+        ]),
+      ]);
+      render(<Rail />);
+      const foldBucket = () => screen.getAllByTestId("rail-row-archive-date")[0]?.dataset.archiveDate;
+      expect(foldBucket()).toBe("today");
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(foldBucket()).toBe("yesterday");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a reveal opens a collapsed archived date fold on the way to its row", async () => {
     const restoreScroll = stubScrollIntoView();
     const now = new Date();

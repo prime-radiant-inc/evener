@@ -342,10 +342,13 @@ function projectLaunchDir(project: RailProject, host?: string): string | undefin
   const members = project.members;
   if (members && members.length > 0) {
     const local = host === undefined || host === "" || host === LOCAL_HOST;
-    const member = local
-      ? members.find((candidate) => candidate.source === "" || candidate.source === "local")
-      : members.find((candidate) => candidate.source === host);
-    return member?.working_dir || undefined;
+    const candidates = local
+      ? members.filter((candidate) => candidate.source === "" || candidate.source === "local")
+      : members.filter((candidate) => candidate.source === host);
+    const representative = candidates.find(
+      (candidate) => candidate.working_dir !== undefined && candidate.working_dir === project.working_dir,
+    );
+    return (representative ?? candidates.find((candidate) => candidate.working_dir))?.working_dir || undefined;
   }
   return project.working_dir;
 }
