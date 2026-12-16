@@ -304,9 +304,10 @@ Tap a shell job to read its log or an agent to read its transcript. Watch
 previews show the recorded condition and note.
 
 Expand a message to see who it was for, what the agent wrote and any replies.
-Tap a linked recipient to open its conversation. Open full details for the
-arguments and delivery receipt. Expand a whiteboard update to read the saved
-note, with **Now** and **Next** on separate lines.
+Sent images appear inline, files show their names, and remote images stay
+links. Tap a linked recipient to open its conversation. Open full details for
+the arguments and delivery receipt. Expand a whiteboard update to read the
+saved note, with **Now** and **Next** on separate lines.
 
 Tap a task to read its dependencies, prompt and progress notes, or a watch
 to see its recipient, schedule and recent deliveries. A live delegate opens

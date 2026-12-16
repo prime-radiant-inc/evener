@@ -61,9 +61,9 @@ struct ToolResultContent: View {
                     ToolValueContent(value: value, compact: compact)
                 case .image(let image):
                     EvidenceImages(scope: scope, images: [image])
-                case .attachment(let kind, let mimeType, let uri):
+                case .attachment(let kind, let mimeType, let uri, let name):
                     VStack(alignment: .leading, spacing: 3) {
-                        Label { Text(verbatim: mimeType ?? kind.capitalized) } icon: { Image(systemName: "paperclip") }
+                        Label { Text(verbatim: name ?? mimeType ?? kind.capitalized) } icon: { Image(systemName: "paperclip") }
                         if let uri, !uri.hasPrefix("data:") {
                             if let url = URL(string: uri), MarkdownLinks.isExternal(url) {
                                 Link(destination: url) { Text(verbatim: uri) }

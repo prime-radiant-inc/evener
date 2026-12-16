@@ -39,8 +39,11 @@ public struct HousekeepingEvidence: Equatable, Sendable {
         case "notes_agent_set":
             let content = takeString("content")
             let legacyNote = takeString("note")
-            guard item.error == nil, !hasItemFailure(item), let stored = item.raw?["agentNote"]?.stringValue ?? content ?? legacyNote else { return nil }
-            change = .note(nonblank(stored))
+            let stored = item.raw?["agentNote"]?.stringValue
+            guard item.error == nil, !hasItemFailure(item), let text = stored ?? content ?? legacyNote else { return nil }
+            let note = nonblank(text)
+            guard note != nil || stored != nil || item.status == "completed" || confirmation != nil else { return nil }
+            change = .note(note)
             confirmation = diagnostic()
         case "urls_add":
             let requestedURL = takeString("url")
@@ -88,6 +91,7 @@ public struct WhiteboardProgress: Sendable {
     public let next: [String]
 
     public init?(_ note: String) {
+        guard HousekeepingEvidence.preview(note) == note else { return nil }
         let lines = note.trimmingCharacters(in: .newlines)
             .split(maxSplits: 4, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         func value(_ line: Substring, after prefix: String) -> String? {

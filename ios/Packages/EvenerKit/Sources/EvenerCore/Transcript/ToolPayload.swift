@@ -10,7 +10,7 @@ public struct ToolPayload: Equatable, Sendable {
         case completionReceipt(String)
         case message(role: String, text: String)
         case value(JSONValue)
-        case attachment(kind: String, mimeType: String?, uri: String?)
+        case attachment(kind: String, mimeType: String?, uri: String?, name: String? = nil)
         case image(ItemImage)
     }
 
@@ -64,7 +64,15 @@ public struct ToolPayload: Equatable, Sendable {
                 outgoingMessage = blocks.compactMap { block in
                     guard let type = block["type"]?.stringValue else { return nil }
                     if type == "text" { return block["text"]?.stringValue.map(Part.text) }
-                    return .attachment(kind: type, mimeType: block["mediaType"]?.stringValue, uri: block["url"]?.stringValue)
+                    let mime = block["mediaType"]?.stringValue
+                    let uri = block["url"]?.stringValue
+                    let name = block["name"]?.stringValue?.nonEmpty
+                    let path = block["path"]?.stringValue?.nonEmpty
+                    let data = block["data"]?.stringValue?.nonEmpty
+                    if type == "image", let src = Self.inlineImageSource(kind: type, mime: mime, data: data, uri: uri) {
+                        return .image(ItemImage(src: src, name: name, path: path))
+                    }
+                    return .attachment(kind: type, mimeType: mime, uri: uri, name: name ?? path)
                 }
             }
             // Manager input returns an admission receipt, never a reply from the recipient.
@@ -218,6 +226,12 @@ public struct ToolPayload: Equatable, Sendable {
         }
     }
 
+    private static func inlineImageSource(kind: String?, mime: String?, data: String?, uri: String?) -> String? {
+        if let mime, mime.hasPrefix("image/"), let data { return "data:\(mime);base64,\(data)" }
+        if ["image", "image_url", "input_image"].contains(kind), let uri, uri.hasPrefix("data:image/") { return uri }
+        return nil
+    }
+
     private mutating func append(_ value: JSONValue, hasImages: Bool, depth: Int = 0) {
         guard depth < 20 else { result.append(.value(value)); return }
         if let text = value.stringValue {
@@ -252,10 +266,9 @@ public struct ToolPayload: Equatable, Sendable {
                     ?? fields[kind ?? ""]?.objectMembers ?? fields
                 let mime = resource.string("mimeType") ?? resource.string("media_type")
                 let uri = resource.string("uri") ?? resource.string("url") ?? fields.string("image_url") ?? fields["image_url"]?["url"]?.stringValue
-                if let mime, mime.hasPrefix("image/"), let data = resource.string("data") ?? resource.string("blob") {
-                    if !hasImages { result.append(.image(ItemImage(src: "data:\(mime);base64,\(data)"))) }
-                } else if ["image", "image_url", "input_image"].contains(kind), let uri, uri.hasPrefix("data:image/") {
-                    if !hasImages { result.append(.image(ItemImage(src: uri))) }
+                let data = resource.string("data") ?? resource.string("blob")
+                if let src = Self.inlineImageSource(kind: kind, mime: mime, data: data, uri: uri) {
+                    if !hasImages { result.append(.image(ItemImage(src: src))) }
                 } else {
                     result.append(.attachment(kind: kind ?? "resource", mimeType: mime, uri: uri))
                     if let text = resource.string("text") { result.append(.text(text)) }
