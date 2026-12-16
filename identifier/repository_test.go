@@ -17,9 +17,14 @@ func TestNormalizeRepository(t *testing.T) {
 		{"https credentials and query", "https://user:secret@github.com/owner/repo.git?token=hidden#fragment", "github.com/owner/repo"},
 		{"ssh default port", "ssh://git@github.com:22/Owner/Repo.git/", "github.com/owner/repo"},
 		{"ssh custom port", "ssh://git@github.com:2222/owner/repo.git", "github.com:2222/owner/repo"},
-		{"ssh single label host", "ssh://git@gitbox/team/repo.git", "gitbox/team/repo"},
-		{"custom host preserves path case", "ssh://git@git.example.com/Team/Repo.git", "git.example.com/Team/Repo"},
-		{"custom scp preserves path case", "git.example.com:Team/Repo.git", "git.example.com/Team/Repo"},
+		{"ssh single label host", "ssh://git@gitbox/team/repo.git", "gitbox//team/repo"},
+		{"custom host preserves path case", "ssh://git@git.example.com/Team/Repo.git", "git.example.com//Team/Repo"},
+		{"custom scp preserves path case", "git.example.com:Team/Repo.git", "git.example.com/~/Team/Repo"},
+		{"generic absolute scp", "git@code.example.com:/repos/tool.git", "code.example.com//repos/tool"},
+		{"generic home-relative scp", "git@code.example.com:repos/tool.git", "code.example.com/~/repos/tool"},
+		{"generic absolute ssh url", "ssh://git@code.example.com/repos/tool.git", "code.example.com//repos/tool"},
+		{"generic home-relative ssh url", "ssh://git@code.example.com/~/repos/tool.git", "code.example.com/~/repos/tool"},
+		{"hosted forge absolute scp folds", "git@github.com:/Owner/Repo.git", "github.com/owner/repo"},
 		{"git protocol", "git://github.com/owner/sub/repo.git", "github.com/owner/sub/repo"},
 		{"http", "http://example.com/owner/repo", "example.com/owner/repo"},
 		{"empty", "   ", ""},
@@ -74,7 +79,7 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 		t.Fatalf("repository on port 2222 collided with a path under user 2222: %q", collision)
 	}
 	singleLabel := NormalizeRepository("ssh://git@gitbox/team/repo.git")
-	if singleLabel != "gitbox/team/repo" {
+	if singleLabel != "gitbox//team/repo" {
 		t.Fatalf("single-label repository normalized to %q", singleLabel)
 	}
 	if got, want := scoped(singleLabel), scoped("ssh://git@gitbox/team/repo.git"); got == "" || got != want {
@@ -82,6 +87,20 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 	}
 	if scoped("git.example.com/Team/Repo") == scoped("git.example.com/team/repo") {
 		t.Fatal("case-sensitive server paths differing only by case must not share a key")
+	}
+	absolutePath := NormalizeRepository("git@code.example.com:/repos/tool.git")
+	relativePath := NormalizeRepository("git@code.example.com:repos/tool.git")
+	if absolutePath == "" || relativePath == "" || scoped(absolutePath) == scoped(relativePath) {
+		t.Fatalf("absolute %q and home-relative %q generic SSH paths must stay distinct", absolutePath, relativePath)
+	}
+	if scoped(absolutePath) != scoped("ssh://git@code.example.com/repos/tool.git") {
+		t.Fatal("absolute scp and ssh URL spellings must share a key on generic servers")
+	}
+	if scoped(relativePath) != scoped("ssh://git@code.example.com/~/repos/tool.git") {
+		t.Fatal("home-relative scp and ssh URL spellings must share a key on generic servers")
+	}
+	if scoped("git@github.com:/Owner/Repo.git") != scoped("https://github.com/owner/repo.git") {
+		t.Fatal("absolute scp and HTTPS spellings must share a key on hosted forges")
 	}
 	if err := ValidateProjectID(RepositoryProjectIDForScope("github.com/owner/repo", "archived_projects")); err != nil {
 		t.Fatalf("scoped RepositoryProjectIDForScope produced an invalid project ID: %v", err)

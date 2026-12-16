@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -329,6 +331,44 @@ func TestNavigationCoalescingPreservesNoProjectRowBeforeResolvedRepositoryProjec
 	}
 	if page.Total != 1 || len(page.Sessions) != 1 || page.Sessions[0].Ref != noProjectSession {
 		t.Fatalf("no-project archived page = %+v, want its saved session", page)
+	}
+}
+
+func TestNavigationProjectionLeavesOversizeRepositoryCoalescingSeparate(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	const count = 200
+	projects := make([]hubcore.TreeProject, 0, count)
+	for i := range count {
+		sources := []string{""}
+		if i%2 == 1 {
+			sources = []string{"host-a"}
+		}
+		projects = append(projects, hubcore.TreeProject{
+			Key: fmt.Sprintf("big-%010d", i), Name: "big", Repository: "github.com/owner/big",
+			WorkingDir: "/repo/" + strings.Repeat("a", 4000), Sources: sources,
+			Current: []hubcore.TreeNode{{
+				ID: fmt.Sprintf("local:s%03d", i), Title: "s", Project: "big", Kind: "session", State: "idle", UpdatedAt: now,
+			}},
+		})
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "00112233445566778899aabbccddeeff",
+		Revision:     1,
+		Tree:         hubcore.Tree{Projects: projects},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(projection.catalogs[navigationResourceProjects]); got != count {
+		t.Fatalf("active project count = %d, want %d separate rows when the merged row exceeds the catalog budget", got, count)
+	}
+	page, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Projects) == 0 || page.Remaining == 0 {
+		t.Fatalf("first catalog page = %d rows, remaining %d; want rows and paging progress", len(page.Projects), page.Remaining)
 	}
 }
 

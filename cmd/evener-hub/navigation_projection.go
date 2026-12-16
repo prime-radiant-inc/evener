@@ -186,7 +186,9 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 		p.pinSectionIDs[section.ID] = true
 	}
 
-	buckets, err := navigationMergeProjectBucketsContext(ctx, navigationProjectBuckets(p.inputs.Tree))
+	buckets, err := navigationMergeProjectBucketsWithFitContext(ctx, navigationProjectBuckets(p.inputs.Tree), func(project hubcore.TreeProject) bool {
+		return navigationProjectRowFitsCatalog(p.inputs.GenerationID, p.inputs.Revision, p.projectSummary(project))
+	})
 	if err != nil {
 		return navigationProjection{}, err
 	}
@@ -341,6 +343,10 @@ func cloneNavigationLiveEntries(in []hubcore.LiveEntry) []hubcore.LiveEntry {
 // walks checks ctx, so a canceled build stops inside the merge instead of
 // folding a large duplicate-Key tree to completion.
 func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigationProjectBucket) (navigationProjectBucket, error) {
+	return navigationMergeProjectBucketsWithFitContext(ctx, buckets, nil)
+}
+
+func navigationMergeProjectBucketsWithFitContext(ctx context.Context, buckets navigationProjectBucket, fits func(hubcore.TreeProject) bool) (navigationProjectBucket, error) {
 	if err := ctx.Err(); err != nil {
 		return navigationProjectBucket{}, err
 	}
@@ -352,11 +358,11 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
-	active, err = navigationCoalesceRepositoryProjectsContext(ctx, active, navigationResourceProjects)
+	active, err = navigationCoalesceRepositoryProjectsContext(ctx, active, navigationResourceProjects, fits)
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
-	archived, err = navigationCoalesceRepositoryProjectsContext(ctx, archived, navigationResourceArchivedProjects)
+	archived, err = navigationCoalesceRepositoryProjectsContext(ctx, archived, navigationResourceArchivedProjects, fits)
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
@@ -583,6 +589,19 @@ func navigationTierOverflow(n, capacity int) int {
 	return n - capacity
 }
 
+// navigationProjectRowFitsCatalog reports whether one project summary fits
+// alone in a catalog page under the same wire budget the catalog fitter uses.
+func navigationProjectRowFitsCatalog(generationID string, revision uint64, summary hubapi.NavigationProjectSummary) bool {
+	rows := []hubapi.NavigationProjectSummary{summary}
+	emptyPage := func(kept int) any {
+		return hubapi.NavigationProjectCatalog{
+			GenerationID: generationID, Revision: revision,
+			Projects: hubapi.NavigationArray[hubapi.NavigationProjectSummary]{}, Remaining: 1 - kept,
+		}
+	}
+	return navigationCatalogRowsThatFit(rows, emptyPage) == 1
+}
+
 // navigationCoalesceRepositoryProjectsContext merges projects in one bucket
 // whose sessions recorded the same normalized git repository when their owners
 // span more than one host. Projects in one directory already share a canonical
@@ -592,7 +611,7 @@ func navigationTierOverflow(n, capacity int) int {
 // member list would exceed maxNavigationProjectMembers. The unresolved
 // "no-project" catch-all is never coalesced: its key cannot address a
 // project mutation, so it stays browseable under its existing row.
-func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind) ([]hubcore.TreeProject, error) {
+func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind, fits func(hubcore.TreeProject) bool) ([]hubcore.TreeProject, error) {
 	byRepository := make(map[string][]int)
 	for index := range projects {
 		if err := ctx.Err(); err != nil {
@@ -650,6 +669,9 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 		merged.Name = identity.Name
 		merged.WorkingDir = identity.WorkingDir
 		merged.Members = members
+		if fits != nil && !fits(merged) {
+			continue
+		}
 		replaced[indices[0]] = merged
 		for _, other := range indices[1:] {
 			skipped[other] = true

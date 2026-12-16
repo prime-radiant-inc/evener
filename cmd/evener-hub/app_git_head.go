@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 )
 
 var gitCommand = exec.CommandContext
@@ -90,7 +91,13 @@ func sanitizeGitRemote(raw string) string {
 			// authority; everything else stays refused.
 			if looksLikeUserlessScpRemote(trimmed) {
 				host, repoPath, _ := strings.Cut(trimmed, ":")
-				return "ssh://" + host + "/" + repoPath
+				if identifier.RepositoryPathFoldsCase(host) {
+					return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
+				}
+				if strings.HasPrefix(repoPath, "/") {
+					return "ssh://" + host + repoPath
+				}
+				return "ssh://" + host + "/~/" + repoPath
 			}
 			return ""
 		}
