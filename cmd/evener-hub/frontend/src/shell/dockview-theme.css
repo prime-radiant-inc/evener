@@ -192,14 +192,10 @@
   --collapsed-overview-inset: 0px;
 }
 
-.dockview-theme-evener .dv-render-overlay:not(.dv-render-overlay-float) {
+/* A popout root appends its overlay host before the grid, so keep dockview's
+ * own stacking there or the grid covers a plain pane's frame. */
+.dockview-theme-evener:not(.dv-popout-window) .dv-render-overlay:not(.dv-render-overlay-float) {
   z-index: 0;
-}
-
-/* Dockview's popout root appends its overlay host before the grid, so the grid
- * would cover a plain pane's frame at z-index 0; keep dockview's own stacking. */
-.dockview-theme-evener.dv-popout-window .dv-render-overlay:not(.dv-render-overlay-float) {
-  z-index: 1;
 }
 
 .dockview-theme-evener .dv-render-overlay:not([style*="left: 0px"]) {
