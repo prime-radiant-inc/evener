@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/identifier"
 )
 
 // isolationLane names one stable worktree-isolated delegate lane.
@@ -623,6 +624,10 @@ func (s *Session) unlockLaneIfOwn(run worktree.GitRunner, ev worktree.LockEvent,
 // child keeps the full manage_worktree tool (session init strips it only for a
 // worktree-isolated child and for a zero delegation allowance), so it does take
 // an evener:<child-sid> marker of its own on a lane it creates or switches into.
+// A resume with an explicit --dir retains a managed lane from the session's
+// original project while the runtime environment is in another project, so the
+// pass resolves that retained lane's main root and sweeps its project too under
+// the same own-marker rule.
 //
 // The pass runs on a release budget of its own, never on the close cascade's
 // context. Releasing our own locks is tail work of the same kind as the P0
@@ -634,26 +639,63 @@ func (s *Session) unlockLaneIfOwn(run worktree.GitRunner, ev worktree.LockEvent,
 // independent budget from amplifying across a subtree — see its doc comment for
 // the bound.
 func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
+	type releaseTarget struct {
+		mainRoot   string
+		projectDir string
+	}
+	var targets []releaseTarget
+	seen := map[string]bool{}
+	addTarget := func(mainRoot, projectDir string) {
+		if mainRoot == "" || projectDir == "" || seen[projectDir] {
+			return
+		}
+		seen[projectDir] = true
+		targets = append(targets, releaseTarget{mainRoot: mainRoot, projectDir: projectDir})
+	}
 	st := s.worktreeStateSnapshot()
-	if st.env == nil || st.mainRepoRoot == "" || st.worktreeRoot == "" {
+	if st.env != nil && st.mainRepoRoot != "" && st.worktreeRoot != "" && st.project.ID != "" {
+		addTarget(st.mainRepoRoot, filepath.Join(st.worktreeRoot, st.project.ID))
+	}
+	if retained := s.retainedManagedWorktreePath(); retained != "" {
+		project, err := identifier.ResolveProject(retained)
+		if err == nil && project.CanonicalPath != "" && project.ID != "" {
+			if worktreeRoot, rootErr := s.worktreeRootForProject(s.currentStateDir(), project); rootErr == nil {
+				addTarget(project.CanonicalPath, filepath.Join(worktreeRoot, project.ID))
+			}
+		}
+	}
+	if len(targets) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), laneCloseReleaseBudget(closeCtx))
 	defer cancel()
-	run, done, err := s.worktreeControlRun(ctx, st.mainRepoRoot)
-	if err != nil {
-		return
-	}
-	defer done()
-	projectDir := filepath.Join(st.worktreeRoot, st.project.ID)
-	porcelain, err := readWorktreePorcelain(run)
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", projectDir, err)})
-		return
-	}
-	for _, e := range managedPorcelainEntries(porcelain, projectDir) {
-		if err := s.releaseOwnWorktreeLock(run, e.Path, e.Locked, e.LockReason); err != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree %s at close failed: %v", e.Path, err)})
+	for _, target := range targets {
+		run, done, err := s.worktreeControlRun(ctx, target.mainRoot)
+		if err != nil {
+			continue
 		}
+		porcelain, err := readWorktreePorcelain(run)
+		if err != nil {
+			done()
+			s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree locks under %s at close failed: %v", target.projectDir, err)})
+			continue
+		}
+		for _, e := range managedPorcelainEntries(porcelain, target.projectDir) {
+			if err := s.releaseOwnWorktreeLock(run, e.Path, e.Locked, e.LockReason); err != nil {
+				s.emit(events.WarningData{Message: fmt.Sprintf("unlocking own worktree %s at close failed: %v", e.Path, err)})
+			}
+		}
+		done()
 	}
+}
+
+// retainedManagedWorktreePath returns the managed lane recorded for a resume
+// that kept the session out of worktree re-entry (explicit --dir), if any.
+func (s *Session) retainedManagedWorktreePath() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.worktreeRetainedManaged {
+		return ""
+	}
+	return strings.TrimSpace(s.worktreeRetainedPath)
 }

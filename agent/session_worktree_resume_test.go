@@ -341,6 +341,69 @@ func TestResumeWorktreeReentry_ExplicitProjectHomeReentersWorktree(t *testing.T)
 	}
 }
 
+// TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume pins the
+// clean-close counterpart of explicit --dir resume: the kept lane in the
+// session's original project is locked while live and released on close, even
+// when the runtime working directory is a different project. A foreign marker
+// on the retained lane stays untouched.
+func TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		foreign    string
+		wantLocked bool
+		wantReason string
+	}{
+		{name: "own marker released"},
+		{name: "foreign marker untouched", foreign: "evener:someone-else-session", wantLocked: true, wantReason: "evener:someone-else-session"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			lane := sr.addManagedLane(t, "lane")
+			chosenDir := scriptedCanonicalDir(t, t.TempDir())
+			if err := os.MkdirAll(filepath.Join(chosenDir, ".git"), 0o755); err != nil {
+				t.Fatalf("create runtime project .git: %v", err)
+			}
+			id := "01RESUMEEXPLICITCLOSELOCK1"
+			meta := schema.SessionMeta{
+				ID:                  id,
+				ProfileID:           "openai",
+				Model:               "gpt-5.2",
+				ProjectDir:          sr.mainRoot,
+				WorktreePath:        lane,
+				WorktreeManaged:     true,
+				WorktreeRestoreRoot: sr.mainRoot,
+			}
+			cfg := sr.restoreConfig()
+			cfg.ExplicitWorkingDir = true
+			sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(chosenDir), meta, cfg)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			_, locked, reason := sr.laneLocked(t, lane)
+			wantLive := worktree.FormatSessionMarker(id)
+			if tc.foreign != "" {
+				sr.setLaneLock(t, lane, tc.foreign)
+				_, locked, reason = sr.laneLocked(t, lane)
+				wantLive = tc.foreign
+			}
+			if !locked || reason != wantLive {
+				t.Fatalf("live lane lock = (%v,%q), want (%v,%q)", locked, reason, true, wantLive)
+			}
+			sess.Close()
+			_, locked, reason = sr.laneLocked(t, lane)
+			if locked != tc.wantLocked || reason != tc.wantReason {
+				t.Fatalf("close lane lock = (%v,%q), want (%v,%q)", locked, reason, tc.wantLocked, tc.wantReason)
+			}
+			if !sr.lanePresent(lane) {
+				t.Fatal("clean close removed the kept managed lane")
+			}
+		})
+	}
+}
+
 func TestResumeWorktreeReentry_ManagedOwnMarkerStale_Adopts(t *testing.T) {
 	t.Parallel()
 	sr := newScriptedLaneRepo(t)
