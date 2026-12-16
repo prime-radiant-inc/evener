@@ -589,6 +589,7 @@ test.each(["active", "idle"])(
           capabilities: CAPABILITIES,
           kind: "subagent",
           parentRef: "local:parent",
+          instanceId: "parent-instance",
           mutationStateAuthoritative: false,
           queue: { revision: 1 },
         },
@@ -628,6 +629,7 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
         capabilities: CAPABILITIES,
         kind: "subagent",
         parentRef: "local:parent",
+        instanceId: "parent-instance",
         mutationStateAuthoritative: resumed,
         queue: { revision: 1, clientMutationIds: resumed ? [mutationId] : [] },
       },
@@ -705,6 +707,7 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
         capabilities: CAPABILITIES,
         kind: "subagent",
         parentRef: "local:parent",
+        instanceId: "parent-instance",
         mutationStateAuthoritative: false,
         queue: { revision: 1 },
       },
@@ -736,6 +739,7 @@ test("Open parent focuses an existing parent pane while the address bar already 
         capabilities: CAPABILITIES,
         kind: "subagent",
         parentRef: "local:parent",
+        instanceId: "parent-instance",
         mutationStateAuthoritative: false,
         queue: { revision: 1 },
       },
@@ -786,6 +790,38 @@ test("an independent fork keeps its composer when disconnect clears mutation aut
         ref,
         capabilities: CAPABILITIES,
         kind: "fork",
+        parentRef: "local:parent",
+        mutationStateAuthoritative: true,
+        queue: { revision: 1 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+  expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(true);
+  expect(screen.getByTestId("composer-form")).toBeTruthy();
+  act(() => threadsStore.setState({ mutationAuthorityRefs: new Set() }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Open parent" })).toBeNull());
+  expect(screen.getByTestId("composer-form")).toBeTruthy();
+});
+
+test("a released delegate in its own daemon keeps its composer when disconnect clears authority", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  const ref = "local:released-delegate";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      id: "delegate-instance",
+      status: { type: "active" },
+      evener: {
+        ref,
+        instanceId: "delegate-instance",
+        capabilities: CAPABILITIES,
+        kind: "subagent",
         parentRef: "local:parent",
         mutationStateAuthoritative: true,
         queue: { revision: 1 },

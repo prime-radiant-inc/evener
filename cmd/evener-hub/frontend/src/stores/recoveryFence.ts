@@ -114,13 +114,18 @@ export function ownerRetainedRef(
 }
 
 // The parent ref for a child session another agent manages and whose composer
-// the footer replaces with the parent handoff. Independent forks keep their
-// composer even when a disconnect clears mutation authority.
+// the footer replaces with the parent handoff. A child served by its parent
+// carries the parent's serving instance in instanceId while threadId names the
+// child; an own-daemon delegate has its own thread and instance identity.
+// Independent forks and own-daemon delegates keep their composer when a
+// disconnect clears mutation authority.
 export function ownerHandoffRef(
-  model: Pick<ThreadModel, "status" | "parentRef" | "kind">,
+  model: Pick<ThreadModel, "status" | "parentRef" | "kind" | "threadId" | "instanceId">,
   mutationStateAuthoritative: boolean,
 ): string | undefined {
-  return model.kind === "fork" ? undefined : ownerRetainedRef(model, mutationStateAuthoritative);
+  if (model.kind === "fork") return undefined;
+  if (!model.instanceId || model.instanceId === model.threadId) return undefined;
+  return ownerRetainedRef(model, mutationStateAuthoritative);
 }
 
 // The recovery fence's Send-driven face: any session carrying a

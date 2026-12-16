@@ -2266,6 +2266,7 @@ test("a managed child's command handoff is unavailable until its composer return
   focusSession("ref_a", {
     kind: "subagent",
     parentRef: "local:parent",
+    instanceId: "parent-instance",
     diagnostics: { plugins: [{ name: "p" }] },
   });
   render(
