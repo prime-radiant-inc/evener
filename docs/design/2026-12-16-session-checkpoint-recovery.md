@@ -58,11 +58,13 @@ retry-safe creation contracts rather than a new checkpoint or recovery store.
   session's own persisted provider-observed latch. An unknown row still
   dispatches and learns from the provider.
 - **Restrictions happen at the earliest honest point.** When the target and
-  input are both known at admission, a refusal is synchronous, pre-journal and
-  preserves the exact composition. When a model changes after an input was
-  accepted, delivery cannot answer an RPC; the input is not discarded and no
-  provider call is made. It becomes a typed failed turn with the same recovery
-  actions.
+  input are both known at admission, a refusal is synchronous and preserves the
+  exact composition; turn-mutation refusals are journaled under the existing
+  client-mutation identity (section 4) so outboxes treat them as certain
+  not-accepted and a delayed duplicate cannot apply. When a model changes after
+  an input was accepted, delivery cannot answer an RPC; the input is not
+  discarded and no provider call is made. It becomes a typed failed turn with
+  the same recovery actions.
 - **Make restrictions earn their cost.** A refusal names the target model and
   the exact incompatible attachment, leaves the transcript and draft intact,
   and points at actions that restore the person's work. A persisted latch can
@@ -91,7 +93,9 @@ object: the boundary after the first `k` recorded entries (`transcript.Entry`,
 message, assistant message, tool call, tool result, attachment metadata, model
 switch marker and failure diagnostic with stable entry ordinals; fork already
 replays an entry prefix through `writeForkChildWithConfig` in `agent/fork.go`.
-No checkpoint files, journals or new persisted records are added.
+No checkpoint files, checkpoint journals or new checkpoint records are added.
+The existing client-mutation journal records section 4 refusals as ordinary
+journaled rejections.
 
 **Boundaries.** A checkpoint boundary sits between completed model rounds, so
 the inherited prefix is valid conversation history:
@@ -119,9 +123,11 @@ typed invalid-position error family as an out-of-range fork position.
 usually go through `communicate`. `deliverCommunicate` writes
 `TurnCommunicate` during tool execution (`agent/session_execution.go`), before
 `persistToolResults` writes `TurnToolResults` (`agent/session_tool_round.go`).
-The visible reply item's `TranscriptKey` points at `TurnCommunicate`
-(`internal/apptranscript/apptranscript.go`, `internal/transcriptindex/build.go`).
-Cutting at that entry would leave an `ASSISTANT` tool call with no
+The visible reply item's `TranscriptKey` points at `TurnCommunicate`, except
+that an echo of assistant text anchors the visible `agentMessage` item on the
+`ASSISTANT` entry carrying the `communicate` tool call
+(`internal/apptranscript/apptranscript.go`, `internal/transcriptindex/build.go:532-556`).
+Cutting at either entry would leave an `ASSISTANT` tool call with no
 `TOOL_RESULTS`. A reply checkpoint therefore resolves forward, past the round's
 paired `TOOL_RESULTS` and any immediately following `TurnCompletion`, to the
 first completed-round boundary after the reply. The resolver stops before the
@@ -156,6 +162,10 @@ arithmetic:
   the legacy side-less request is the existing user-input cut without running
   a replacement.
 
+The forward rule applies equally to `after` on an `ASSISTANT` item that echoes
+a `communicate` reply: the resolver advances past its paired `TurnToolResults`
+(and immediate `TurnCompletion`) instead of cutting at the echo anchor.
+
 A side that does not resolve to a completed round returns the typed
 invalid-position error and creates no child.
 
@@ -169,10 +179,18 @@ existing fork writer:
 - the prefix's committed `code_workspace` generation (the existing fork copy);
 - attachment records as recorded in the copied entries. Inline image bytes
   travel inside the transcript entries themselves and remain servable by their
-  content address. Materialized uploads named by inherited `schema.AttachedFile`
-  records are copied or hard-linked from the parent session's scratch uploads
-  into the child's own scratch uploads, and the copied prefix's attachment
-  paths and generated attachment-manifest path references are rewritten to the
+  content address. Materialized uploads are copied or hard-linked from the
+  parent session's scratch uploads into the child's own scratch uploads:
+  inherited `schema.AttachedFile` records and inline images persisted by
+  `persistInputImages` (`agent/attachment_persist.go:89-134`), whose stored
+  message content carries a generated path note (`persistedAttachmentNote`,
+  `agent/input_message.go:139-172`). The child scratch directory is allocated
+  through `agentsandbox.SessionScratchDirPath` and its base persisted in
+  `childMeta.ScratchTempDir` (`agent/schema/snapshot.go:294-301`), which
+  `/doc/file` (`cmd/evener-hub/scratch_serve.go:70-86`) and a resumed child
+  daemon under a different `TMPDIR` resolve instead of their own temp dir. The
+  copied prefix's attachment paths, `schema.AttachedFile` manifest references
+  and inline-image path notes in stored message content are rewritten to the
   child paths. The source entries are never modified. This makes the child
   self-contained for hub `/doc/file` reads (`cmd/evener-hub/doc_serve.go`,
   `scratch_serve.go`) and sandboxed `fileToolsCanRead`
@@ -192,12 +210,19 @@ the parent's active working directory (its persisted `WorktreePath`, otherwise
 its own `WorktreePath` names that directory, `WorktreeManaged` is false, and it
 retains the parent's restore root as its own leave-worktree target. The child
 never inherits or acquires the parent's managed-lane lock, never rewrites the
-parent's lane metadata, and cannot release or rename that lane. Resuming the
-child while the directory exists keeps that working directory; if the parent
-later removes the lane, the existing missing-worktree resume path returns the
-child to its restore root with a notice. If the directory is already missing
-at fork time, the child starts at the restore root or launch directory with a
-notice.
+parent's lane metadata, and cannot release or rename that lane. A
+`manage_worktree remove` issued from a non-owning occupant seated in the target
+is refused before directory removal even after the parent exits cleanly and
+unlocks the lane: the existing lock guard
+(`agent/session_tools_worktree_remove.go:159-189`) checks only the lock, so
+ownership is an explicit gate. The refusal preserves the parent's shared
+directory and lane metadata and points to the owning session, which can remove
+through the existing path; a session outside the unlocked lane can also remove
+it once the owner releases it. Resuming the child while the directory exists
+keeps that working directory; if the lane is removed from outside or by its
+owner, the existing missing-worktree resume path returns the child to its
+restore root with a notice. If the directory is already missing at fork time,
+the child starts at the restore root or launch directory with a notice.
 
 **What a checkpoint does not carry.** A source branch's live state stays with
 the source branch: running execution, delegates and their child sessions,
@@ -254,7 +279,9 @@ the LLM boundary and assert state and structure rather than error copy:
   parallel results.
 - `communicate` reply: assert `after` advances past its paired
   `TurnToolResults` and immediate `TurnCompletion`; cutting at the
-  `TurnCommunicate` entry itself never happens.
+  `TurnCommunicate` entry itself never happens. Cover both a standalone
+  `TurnCommunicate` item and an echoed reply anchored on its `ASSISTANT` entry
+  (`internal/transcriptindex/build.go:532-556`).
 - Attempt invalid sides and cuts inside a tool round. Assert typed refusals,
   no child created, no source bytes changed.
 - Fork after a tool result that sits inside an unfinished execution turn, and
@@ -263,18 +290,22 @@ the LLM boundary and assert state and structure rather than error copy:
   awaited answer is resurrected, and its next user turn executes once. Include
   an `aside` fork at the same prefix and assert it also starts idle; a normal
   resumed session without divergence keeps its prior restore behavior.
-- Fork a prefix carrying an inline image and a materialized file attachment.
-  Assert the child's copied transcript carries the image bytes, its content
-  address resolves through the child, the upload is copied into the child's
-  scratch, `/doc/file` and a sandboxed `read_file` can read the rewritten child
-  path and manifest reference, and the source path and source entries are
+- Fork a prefix carrying an inline image and a materialized file attachment,
+  including an inline image persisted with a scratch path note. Assert the
+  child's copied transcript carries the image bytes, its content address
+  resolves through the child, the upload is copied into the child's scratch,
+  `childMeta.ScratchTempDir` records the child scratch base, `/doc/file` and a
+  sandboxed `read_file` can read the rewritten child path and manifest note
+  under a different `TMPDIR`, and the source path and source entries are
   unchanged. Remove the source upload before forking and assert the child
   preserves the attachment record as unavailable rather than dropping it.
 - Managed-worktree parent: fork while the parent is in a managed lane and
   assert the child starts in the parent's active directory, records
   `WorktreeManaged=false`, has its own restore root, does not hold or disturb
   the parent's lock/meta, resumes in that directory while it exists, and
-  falls back to its restore root with a notice after the lane is removed.
+  refuses `manage_worktree remove` from the child even after the parent exits
+  and unlocks the lane; assert an outside session can remove the unlocked lane
+  and the child then falls back to its restore root with a notice.
 - Extend `agent/fork_at_test.go`, `agent/fork_test.go`,
   `agent/fork_turn_sequence_test.go`, `agent/attachment_persist_test.go`,
   `agent/session_tools_ask_covtest_test.go` and
@@ -321,11 +352,16 @@ unchanged.
 
 A fork may carry an optional `clientMutationId`. With it, the hub records the
 fork creation in its keyed creation store (the same state machine as
-`thread/start` creation, extended to snapshot a fork response): a repeated
-request with the same ID and payload hash returns the same child and receipt,
-and a different payload conflicts. The hub persists the child identity before
-returning so an uncertain reply can be reconciled without creating a second
-child. Without an ID, the request keeps today's non-keyed behavior.
+`thread/start` creation, extended to snapshot a fork response's child identity
+and receipt): a repeated request with the same ID and payload hash returns the
+same child and receipt, and a different payload conflicts. Per the creation
+store's existing prompt hygiene
+(`cmd/evener-hub/internal/hubcore/creation_store.go:41-42`), the snapshot stores
+no prompt text or image bytes; on a replay the hub re-derives the deferred
+composition descriptors from the immutable source transcript using the stored
+child ID and checkpoint. The hub persists the child identity before returning
+so an uncertain reply can be reconciled without creating a second child.
+Without an ID, the request keeps today's non-keyed behavior.
 
 **Capabilities.** A new `forkFromCheckpoint` bit on `FeatureSet` and
 `ThreadCapabilities` advertises checkpoint positions, structured deferred input,
@@ -428,8 +464,10 @@ not need that machinery.
   invalid sides and incomplete rounds return the typed position error and
   create no child; structured deferred input preserves text, image/file order
   and markers without auto-running; model override writes a `MODEL_SWITCH`
-  marker; the same `clientMutationId` returns the same child and a changed
-  payload conflicts; existing fences still refuse.
+  marker; the same `clientMutationId` returns the same child, receipt and
+  re-derived composition descriptors without storing prompt text or image bytes
+  in the creation snapshot; a changed payload conflicts; existing fences still
+  refuse.
 - Capability tests: old hub/daemon responses without `forkFromCheckpoint` hide
   new affordances and keep existing fork behavior; capability parity tests
   include the new bit; remote forwarding and capability masking cover it
@@ -514,10 +552,12 @@ this bypass.
   invalidates evidence gathered from the previous target;
 - when a refusal rests only on the provider-observed latch (never on a
   positively declared image-free modality list), the pre-dispatch refusal
-  includes an explicit "Send anyway" probe. It is a new mutation, bypasses the
-  latch for that request, and either succeeds (clearing the latch) or is
-  rejected by the provider (keeping it). A target whose row positively
-  declares image-free modalities never offers this bypass.
+  includes an explicit "Send anyway" probe. It is a fresh mutation carrying the
+  optional one-shot `probeImageSupport` flag on that admission request; it
+  bypasses the latch for that request only and either succeeds (clearing the
+  latch) or is rejected by the provider (keeping it). A target whose row
+  positively declares image-free modalities never offers this bypass, and the
+  flag does not override a declared image-free list.
 
 Switching away from and back to a model keeps its recorded evidence until one
 of those events occurs.
@@ -715,17 +755,20 @@ launch is validated against the resolved launch model after the launch plan
 resolves that model and before creation or spawn. If the resolved row
 positively declares an input modality list excluding a native media item,
 `thread/start` refuses with the typed refusal below, creates no session and
-records no creation. Unknown capability still launches and learns from the
-provider. The ACP harness gate continues to reject non-text input before
-launch (`checkHarnessInput`); its broader launch validation is not expanded
-here. A forwarded remote launch is validated by the owning hub with the same
-rule.
+records no creation. This creation-time refusal is non-journaled: `CreationStore`
+rolls back pre-spawn refusals as `notAccepted`. Unknown capability still
+launches and learns from the provider. The ACP harness gate continues to reject
+non-text input before launch (`checkHarnessInput`); its broader launch
+validation is not expanded here. A forwarded remote launch is validated by the
+owning hub with the same rule.
 
 **Turn admissions.** `turn/start`, `turn/queue`, `turn/steer`,
 `turn/drainAsSteer` and `turn/promoteQueuedAsSteer` validate native media
-against the model that will actually process the input before accepting it,
-before reserving a turn, before journaling an accepted/rejected mutation and
-before recording a transcript entry. Validation uses the resolved target's
+against the model that will actually process the input inside their atomic
+mutation acceptance, before accepting it and before reserving a turn, queue
+entry or live execution. An incompatible input is refused through
+`rejectClientMutation` (below), which journals the rejection and leaves no turn
+or queue entry and no transcript entry. Validation uses the resolved target's
 declared input modalities (`InputModalities`, exposed by model catalog/live
 facts and instance overrides) and the session's persisted provider-observed
 latch:
@@ -735,7 +778,8 @@ latch:
   `RowRulesOutImages`), refuse the input;
 - when the target is image-blind from its own recorded provider rejection,
   refuse image inputs on that target unless the person explicitly chooses the
-  latch-only probe;
+  latch-only probe, carried as the optional `probeImageSupport` flag on that
+  admission request;
 - when capability facts are absent or do not state support either way, allow
   dispatch and rely on the provider-rejection latch and recovery actions.
   Missing metadata never becomes a refusal.
@@ -755,35 +799,63 @@ first run on; admission must not check only `s.profile`:
 - `turn/drainAsSteer` and `turn/promoteQueuedAsSteer` apply the steer target
   rule to every input they move into steering.
 
-**Refusal shape and transport.** A synchronous refusal is a typed AppWire error
-with a new `ErrorInfo` and an extended data shape embedding standard
-`ErrorData` (`MutationOutcomeNotAccepted`, `RetryDispositionNone`). The data
-names the target provider/model, each incompatible attachment (marker, name,
-media type, reason) and available actions (`changeModel`, `removeAttachment`,
-`cancel`, plus `tryAnyway` only for a latch-only refusal). It is not a provider
-error and not a recorded failed turn.
+**Refusal shape and transport.** A refusal is a typed AppWire error whose data
+is a struct embedding standard `ErrorData` (a new `ErrorInfo`,
+`MutationOutcomeNotAccepted`, `RetryDispositionNone`) plus the target
+provider/model, each incompatible attachment (marker, name, media type, reason)
+and available actions (`changeModel`, `removeAttachment`, `cancel`, plus
+`tryAnyway` only for a latch-only refusal). It is not a provider error and not
+a recorded failed turn.
 
-The admission closure returns this refusal directly on the non-journaling path
-`RequireIdle` already uses (`agent/session_client_mutation.go`), not through
-`rejectClientMutation`: that helper unwraps to bare `ErrorData` and overwrites
-`Cause` with `JournaledRejectionCause`, which would strip the attachment and
-action fields. No accepted or rejected mutation record is written, no queue
-entry or turn is reserved, no transcript entry is recorded and no provider
-call is made. A client resubmitting after a model change uses a new mutation
-identity.
+Turn-mutation refusals are journaled. Validation runs in the atomic admission's
+`prepare` step (`agent/session_client_mutation.go:446-467`) and refuses by
+calling `rejectClientMutation(record, refusal)`
+(`agent/session_client_mutation_queue.go:584-641`) rather than returning a
+transient `RequireIdle` error. That helper marks the mutation rejected, stamps
+`Cause: appwire.JournaledRejectionCause`, and clears the accepted payload as it
+records the rejection. Extend `clientMutationRejection`
+(`agent/session_client_mutation.go:122-126`) with an optional structured detail
+payload retaining the attachment/model/action fields alongside `ErrorData`
+(today `rejectClientMutation` keeps only the standard fields extracted by
+`ErrorDataOf`), persist it through the rejection JSON codec
+(`agent/session_client_mutation_persist.go:241-291`), and have
+`clientMutationRejectionError` (`agent/session_client_mutation_queue.go:611-641`)
+render it alongside `ErrorData` for both the in-band response and every journal
+replay. The rejected record creates no turn ID, queue entry, live execution
+reservation, transcript entry or provider call, but it durably fences that
+`clientMutationId`.
+
+Both shipping outboxes treat a `notAccepted` error lacking
+`cause == "journaledRejection"` as delivery-uncertain
+(`appwire-client/typescript/state/mutation/dispatcher.ts:643-658`;
+`ios/Packages/EvenerKit/Sources/EvenerCore/Mutation/MutationDispatcher.swift:151-162`).
+With the journaled stamp they classify this refusal as certainly not accepted,
+preserve its structured attachment/model/action fields and the exact draft, and
+do not enter the delivery-uncertain recovery flow. Resubmitting after
+`thread/model/set` uses a fresh mutation identity; a delayed duplicate of the
+rejected identity replays the stored refusal and cannot apply after the model
+switch.
+
+The existing `RequireIdle` transient busy returns
+(`agent/session_client_mutation.go:455-464, 774-778`; pinned non-journaled by
+`TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled`) stay
+unchanged for automated callers; capability refusal never uses that path.
+`thread/start` stays pre-creation and non-journaled because `CreationStore`
+rolls back pre-spawn refusals as `notAccepted`.
 
 The client keeps the exact draft and outbox composition, including text,
 images, file attachments, order and inline markers; the session transcript,
 active turn state and last good checkpoint are unchanged. The pre-dispatch
 choices are choose a capable model through the existing model chooser /
 `thread/model/set` (a visible session model change recorded by the existing
-model-switch marker), remove the incompatible attachment in the composer, or
-cancel with the composition still in the draft. A latch-only refusal also
-offers the explicit probe described in section 3. On the client, a positively
-known image-free model row can show an advisory hint as soon as an image is
-staged, using existing catalog facts; server admission remains authoritative
-because catalog rows can lag, a remote host owns its model facts, and a latch
-may add evidence the catalog does not carry.
+model-switch marker) and resubmit with a fresh mutation identity, remove the
+incompatible attachment in the composer, or cancel with the composition still
+in the draft. A latch-only refusal also offers the explicit probe described in
+section 3. On the client, a positively known image-free model row can show an
+advisory hint as soon as an image is staged, using existing catalog facts;
+server admission remains authoritative because catalog rows can lag, a remote
+host owns its model facts, and a latch may add evidence the catalog does not
+carry.
 
 **After acceptance: model divergence at delivery.** A queued, steered, drained
 or promoted input accepted while its target was capable can later reach a
@@ -833,14 +905,17 @@ turn burns, without new queue state or queue-editing UI.
   `server/appwire_turns_images_test.go`, `agent/session_client_mutation*_test.go`
   and `agent/session_model_switch_images_test.go`): a declared image-free target
   refuses `turn/start`, `turn/queue`, `turn/steer`, `turn/drainAsSteer` and
-  `turn/promoteQueuedAsSteer` carrying an image before any transcript entry,
-  turn ID, queue entry or mutation record exists; the refusal carries intact
-  extended data, not-accepted outcome, retry disposition and attachment/model
-  facts; no provider call is made. A declared image-capable target and an
-  unknown-capability target both accept the image and reach the scripted
-  provider. A prose-only or file-only input on an image-free target is
-  accepted. A mixed input names every incompatible attachment and keeps
-  compatible text and files.
+  `turn/promoteQueuedAsSteer` carrying an image with a journaled rejection:
+  assert no transcript entry, turn ID, queue entry or live execution exists, no
+  provider call is made, the rejected record carries the journaled-rejection
+  cause, and the refusal retains intact extended data, not-accepted outcome,
+  retry disposition and attachment/model facts. Replaying the same identity
+  returns the same structured refusal; a delayed duplicate remains fenced after
+  `thread/model/set` makes the target capable, while a fresh identity succeeds.
+  A declared image-capable target and an unknown-capability target both accept
+  the image and reach the scripted provider. A prose-only or file-only input on
+  an image-free target is accepted. A mixed input names every incompatible
+  attachment and keeps compatible text and files.
 - Target-resolution and mid-turn switch tests: announce an image-blind next
   model with `thread/model/set` while a turn runs, then queue an image; assert
   admission validates against the announced next model, not the outgoing
@@ -855,25 +930,28 @@ turn burns, without new queue state or queue-editing UI.
   recorded failure.
 - Latch: after a scripted unsupported-image rejection on an unknown row, a new
   image input on that same provider/model is refused before dispatch; a
-  different provider/model without the latch still dispatches; the latch-only
-  probe bypasses, succeeds and clears it, while a declared image-free target
-  offers no probe.
+  different provider/model without the latch still dispatches; a request
+  carrying `probeImageSupport` bypasses, succeeds and clears it, while a
+  declared image-free target offers no probe and refuses the flag.
 - Native session launch: `thread/start` with an initial image against a
-  positively declared text-only model refuses before creation with the typed
-  refusal and preserves the launch draft; an unknown row launches and learns
-  from the provider; a text/file launch still succeeds; ACP harness non-text
-  refusal is unchanged. Forwarding preserves the typed refusal from the owning
-  hub.
+  positively declared text-only model refuses before creation, non-journaled,
+  with the typed refusal and preserves the launch draft; an unknown row launches
+  and learns from the provider; a text/file launch still succeeds; ACP harness
+  non-text refusal is unchanged. Forwarding preserves the typed refusal from
+  the owning hub.
 - Hub forwarding and compatibility: typed refusal reaches the caller through
-  the hub for local and remote sessions; older daemon/hub/remote without the
-  new fields leaves today's dispatch-and-provider-refusal path intact. Assert
-  structured error fields and resulting state, not message strings.
+  the hub for local and remote sessions with journaled cause and structured
+  fields intact; older daemon/hub/remote without the new fields leaves today's
+  dispatch-and-provider-refusal path intact. Assert structured error fields and
+  resulting state, not message strings.
 - Client behavior tests (web composer and Swift composer/mutation recovery
-  tests): a refusal preserves draft text, staged images, files and markers;
-  each offered action produces its effect (model change and resend with new
-  mutation identity, remove-attachment edit and send, cancel leaving draft,
-  latch-only probe with new identity); stale answers do not act; restored
-  image-bearing compositions are editable and survive reload as described.
+  tests): a refusal preserves draft text, staged images, files, markers and
+  structured fields across replay; both outboxes classify the journaled refusal
+  as certainly not accepted rather than delivery-uncertain; each offered action
+  produces its effect (model change and resend with a fresh mutation identity,
+  remove-attachment edit and send, cancel leaving draft, latch-only probe with
+  a fresh identity); stale answers do not act; restored image-bearing
+  compositions are editable and survive reload as described.
 - Update the existing image-capability tests that currently assert a newly
   submitted image reaches a positively image-free target for provider refusal
   (`TestImageBlindTargetKeepsNewUserImage`,
@@ -889,13 +967,17 @@ No breaking transcript, meta or attachment format change is required.
 Additions are optional wire/schema fields: `ThreadForkParams` `checkpointSide`,
 `clientMutationId`, structured deferred input and
 `omitIncompatibleAttachments`; `ThreadForkResponse` structured composition and
-receipt fields; extended
+receipt fields; optional one-shot `probeImageSupport` on `TurnStartParams`,
+`TurnQueueParams`, `TurnSteerParams`, `TurnDrainAsSteerParams` and
+`TurnPromoteQueuedAsSteerParams`; extended
 `TurnFailureCause`/`DiagnosticCause` attachment fields; the typed refusal
-`ErrorInfo`/data shape; and optional persisted session-meta capability
-evidence. Fork still uses existing entry ordinals, `transcriptindex` positions,
-`DivergenceTurn` and `ParentSessionID` lineage. Materialized upload copies are
-child-local files, not a format change. A model override on fork uses the
-existing `TurnModelSwitch` entry shape.
+`ErrorInfo`/data shape and its retained structured detail in
+`clientMutationRejection` (optional in the client-mutation journal); and
+optional persisted session-meta capability evidence. Fork still uses existing
+entry ordinals, `transcriptindex` positions, `DivergenceTurn` and
+`ParentSessionID` lineage. Materialized upload copies are child-local files,
+not a format change. A model override on fork uses the existing
+`TurnModelSwitch` entry shape.
 
 `thread/start` creation and extended `thread/fork` creation share the hub's
 keyed creation store; no new recovery RPC or recovery record is added. New
@@ -936,7 +1018,7 @@ keeps working without the new surfaces.
 - **Latch persistence and clearing:** persist provider-observed evidence in
   session meta, inherit only for the same target, invalidate on declared
   capability/configuration change or successful probe, and offer a latch-only
-  probe to avoid a dead end.
+  probe carried by the optional `probeImageSupport` flag to avoid a dead end.
 - **Session launch validation:** native `thread/start` validates initial native
   media against the resolved launch model before creation; ACP keeps its
   existing non-text gate and no checkpoint recovery.
