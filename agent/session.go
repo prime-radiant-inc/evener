@@ -540,9 +540,13 @@ type Session struct {
 	// record when an explicit --dir keeps the session out of worktree
 	// re-entry. Active occupancy fields take precedence once the session
 	// enters a lane; Meta writes the retained record while they are empty.
-	worktreeRetainedPath                string
-	worktreeRetainedManaged             bool
-	worktreeRetainedRestoreRoot         string
+	worktreeRetainedPath        string
+	worktreeRetainedManaged     bool
+	worktreeRetainedRestoreRoot string
+	// worktreeRetiredManagedPaths keeps managed lanes whose retained record was
+	// superseded by active occupancy, so clean close still releases this
+	// session's own markers on them.
+	worktreeRetiredManagedPaths         []string
 	worktreeGitVersionOK                bool
 	worktreeLiveWorkStub                func(path string) []string
 	worktreeDisposeBeforeRemove         func(lanePath string)

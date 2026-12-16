@@ -232,7 +232,10 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// home; the live session owns the lane (#2957).
 		oldLane := oldSess.WorktreeLane()
 		lane := strings.TrimSpace(oldLane.Path)
-		clearWd := wd
+		clearWd := strings.TrimSpace(oldEnv.WorkingDirectory())
+		if clearWd == "" {
+			clearWd = wd
+		}
 		if lane != "" {
 			info, err := os.Stat(lane)
 			if err != nil {
@@ -267,6 +270,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// session is a new session and picks its own.
 		clearCfg.SessionID = ""
 		clearCfg.SessionStartKind = plugin.SessionStartKindClear
+		clearCfg.ProjectDir = oldMeta.HomeDir()
 		if lane != "" {
 			clearCfg.AdoptWorktreeLane = &agent.WorktreeLane{
 				Path:        lane,

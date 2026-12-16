@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/identifier"
 )
 
 // These cover worktree SessionMeta persistence, resume re-entry, and the
@@ -268,6 +270,9 @@ func TestResumeWorktreeReentry_ExplicitDirWinsAndKeepsLane(t *testing.T) {
 	if got.HomeDir() != sr.mainRoot {
 		t.Errorf("Meta().HomeDir() = %q, want recorded restore root %q", got.HomeDir(), sr.mainRoot)
 	}
+	if got := sess.WorktreeLane(); got != (WorktreeLane{}) {
+		t.Errorf("WorktreeLane() = %+v, want no active lane occupancy for a retained lane", got)
+	}
 	if err := sess.autoSaveMeta(); err != nil {
 		t.Fatalf("autoSaveMeta: %v", err)
 	}
@@ -399,6 +404,123 @@ func TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
 			}
 			if !sr.lanePresent(lane) {
 				t.Fatal("clean close removed the kept managed lane")
+			}
+		})
+	}
+}
+
+// TestWorktreePrune_KeepsRetainedManagedLaneAfterExplicitDirResume pins that a
+// lane retained by an explicit --dir resume is still occupied by this session:
+// model-facing prune must not treat the session's own marker as stranded and
+// collect the lane a later bare resume depends on.
+func TestWorktreePrune_KeepsRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	lane := r.addManagedWorktreeFixture(t, "lane")
+	chosen := filepath.Join(r.mainRoot, "runtime-dir")
+	if err := os.MkdirAll(chosen, 0o755); err != nil {
+		t.Fatalf("create runtime dir: %v", err)
+	}
+	id := "01RESUMEPRUNEKEEPSLANE001"
+	meta := schema.SessionMeta{
+		ID:                  id,
+		ProfileID:           "openai",
+		Model:               "gpt-5.2",
+		ProjectDir:          r.mainRoot,
+		WorktreePath:        lane,
+		WorktreeManaged:     true,
+		WorktreeRestoreRoot: r.mainRoot,
+		EnvInfo:             schema.EnvironmentInfo{WorkingDir: r.mainRoot},
+	}
+	sess, err := RestoreSessionFromMetaWithConfig(
+		w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(chosen), meta,
+		RestoreSessionConfig{StateDir: r.stateDir, ExplicitWorkingDir: true, testOnly: testConfig{
+			skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true,
+		}},
+	)
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	if _, err := sess.worktreePrune(context.Background(), 0); err != nil {
+		t.Fatalf("worktreePrune: %v", err)
+	}
+	entry := r.porcelainEntry(t, lane)
+	if !entry.Locked || entry.LockReason != worktree.FormatSessionMarker(id) {
+		t.Fatalf("lane lock after prune = (%v,%q), want own marker %q", entry.Locked, entry.LockReason, worktree.FormatSessionMarker(id))
+	}
+}
+
+// TestClose_ReleasesSupersededRetainedManagedLaneAfterEnteringNewLane covers
+// a one-shot resume that retained lane A, then entered a managed lane B in a
+// different project: closing must still release this session's marker on A,
+// while a foreign marker on A stays untouched.
+func TestClose_ReleasesSupersededRetainedManagedLaneAfterEnteringNewLane(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		foreign    string
+		wantLocked bool
+		wantReason string
+	}{
+		{name: "own marker released"},
+		{name: "foreign marker untouched", foreign: "evener:someone-else-session", wantLocked: true, wantReason: "evener:someone-else-session"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			laneA := r.addManagedWorktreeFixture(t, "lane-a")
+			repoB := newNamedCheckout(t, "runtime-project-b")
+			projectB, err := identifier.ResolveProject(repoB)
+			if err != nil {
+				t.Fatalf("resolve runtime project: %v", err)
+			}
+			laneB := filepath.Join(r.stateDir, "worktrees", projectB.ID, "lane-b")
+			if err := os.MkdirAll(filepath.Dir(laneB), 0o755); err != nil {
+				t.Fatalf("create lane B parent: %v", err)
+			}
+			wtGit(t, repoB, "worktree", "add", "-q", "-b", "lane-b", "--", laneB, "HEAD")
+
+			id := "01RESUMESUPERSEDEDLANE0001"
+			meta := schema.SessionMeta{
+				ID:                  id,
+				ProfileID:           "openai",
+				Model:               "gpt-5.2",
+				ProjectDir:          r.mainRoot,
+				WorktreePath:        laneA,
+				WorktreeManaged:     true,
+				WorktreeRestoreRoot: r.mainRoot,
+				EnvInfo:             schema.EnvironmentInfo{WorkingDir: r.mainRoot},
+			}
+			sess, err := RestoreSessionFromMetaWithConfig(
+				w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
+				execenv.NewLocalExecutionEnvironment(repoB), meta,
+				RestoreSessionConfig{StateDir: r.stateDir, ExplicitWorkingDir: true, testOnly: testConfig{
+					skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true,
+				}},
+			)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			entryA := r.porcelainEntry(t, laneA)
+			if !entryA.Locked || entryA.LockReason != worktree.FormatSessionMarker(id) {
+				t.Fatalf("live lane A lock = (%v,%q), want own marker %q", entryA.Locked, entryA.LockReason, worktree.FormatSessionMarker(id))
+			}
+			if tc.foreign != "" {
+				wtGit(t, r.mainRoot, "worktree", "unlock", laneA)
+				wtGit(t, r.mainRoot, "worktree", "lock", "--reason", tc.foreign, laneA)
+			}
+			if err := sess.enterWorktree(laneB, true); err != nil {
+				sess.Close()
+				t.Fatalf("enter worktree lane B: %v", err)
+			}
+			sess.Close()
+			entryA = r.porcelainEntry(t, laneA)
+			if entryA.Locked != tc.wantLocked || entryA.LockReason != tc.wantReason {
+				t.Fatalf("lane A lock after close = (%v,%q), want (%v,%q)", entryA.Locked, entryA.LockReason, tc.wantLocked, tc.wantReason)
 			}
 		})
 	}

@@ -322,7 +322,11 @@ What happens to the lane depends on whether the delegate did anything:
   instead of re-entering the lane, so they aren't swept out from under it as foreign
   residue. The persisted lane record survives that resume, and tools run in the
   chosen directory while the recorded project home, state bucket, and hub grouping
-  stay with the project the session was created in.
+  stay with the project the session was created in. The retained lane is protected
+  from that session's own `prune`, and clean close releases the session's marker on
+  it even if the session later enters another lane. `thread/clear` keeps the
+  replacement in the chosen runtime directory and preserves the recorded project
+  home instead of moving it into a retained lane the predecessor was not occupying.
 
 ## Limitations
 

@@ -113,19 +113,27 @@ func (s *Session) releaseOwnWorktreeLock(run worktree.GitRunner, path string, lo
 // occupiesManagedLane reports whether path is the managed lane this session is
 // standing in: the lane create/switch recorded as current, or the lane the
 // active environment is rooted in or beneath (a session launched or resumed
-// directly inside a managed worktree never went through create/switch). A session legitimately
-// holds its own occupancy marker on that lane; the identical marker on any other
-// lane is crash residue (spec §5: "a worktree found locked with the session's
-// own marker while the session is not occupying it ... is the session's to
-// release"). The comparison canonicalizes both sides, so a persisted symlink
-// alias of the occupied lane is not mistaken for residue.
+// directly inside a managed worktree never went through create/switch), or a
+// managed lane retained by an explicit --dir resume for a later bare resume. A
+// session legitimately holds its own occupancy marker on that lane; the identical
+// marker on any other lane is crash residue (spec §5: "a worktree found locked
+// with the session's own marker while the session is not occupying it ... is the
+// session's to release"). The comparison canonicalizes both sides, so a persisted
+// symlink alias of the occupied lane is not mistaken for residue.
 func (s *Session) occupiesManagedLane(path string) bool {
 	s.mu.Lock()
 	current := s.worktreeCurrentPath
+	retained := ""
+	if s.worktreeRetainedManaged {
+		retained = s.worktreeRetainedPath
+	}
 	local, _ := s.env.(*execenv.LocalExecutionEnvironment)
 	s.mu.Unlock()
 	target := canonicalOrClean(path)
 	if current != "" && canonicalOrClean(current) == target {
+		return true
+	}
+	if retained != "" && canonicalOrClean(retained) == target {
 		return true
 	}
 	return local != nil && identifier.PathUnder(canonicalOrClean(local.WorkingDirectory()), target)
@@ -756,21 +764,21 @@ func (s *Session) WorktreeLane() WorktreeLane {
 	if s.worktreeRestoreEnv != nil {
 		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
 	}
-	path, managed := s.worktreeCurrentPath, s.worktreeCurrentManaged
-	if path == "" {
-		path, managed, restoreRoot = s.worktreeRetainedPath, s.worktreeRetainedManaged, s.worktreeRetainedRestoreRoot
-	}
 	return WorktreeLane{
-		Path:        path,
-		Managed:     managed,
+		Path:        s.worktreeCurrentPath,
+		Managed:     s.worktreeCurrentManaged,
 		RestoreRoot: restoreRoot,
 	}
 }
 
 // clearRetainedWorktreeLocked drops a resumed session's retained lane record
-// once active occupancy owns the worktree fields. Callers hold s.mu or are
+// once active occupancy owns the worktree fields, keeping the lane path for
+// close-time release of this session's own marker. Callers hold s.mu or are
 // still constructing the session before publication.
 func (s *Session) clearRetainedWorktreeLocked() {
+	if s.worktreeRetainedManaged && strings.TrimSpace(s.worktreeRetainedPath) != "" {
+		s.worktreeRetiredManagedPaths = append(s.worktreeRetiredManagedPaths, s.worktreeRetainedPath)
+	}
 	s.worktreeRetainedPath = ""
 	s.worktreeRetainedManaged = false
 	s.worktreeRetainedRestoreRoot = ""

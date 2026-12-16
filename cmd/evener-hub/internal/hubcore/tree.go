@@ -720,6 +720,10 @@ func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live 
 // resolveProjectMapInputs is the one resolution walk every form shares.
 func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, strict bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
+	dirs := make(map[string]struct{}, len(inputs.Dirs))
+	for _, path := range inputs.Dirs {
+		dirs[path] = struct{}{}
+	}
 	// failedPaths records paths whose non-strict resolution failed earlier in
 	// this call, so a missing path repeated across many entries costs one
 	// resolution attempt. Successful paths are already represented by projects.
@@ -764,6 +768,17 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, st
 		}
 		if le.Project.ID != "" {
 			projects[path] = le.Project
+			// A remote row advertises both its runtime working directory and
+			// its project path. When the project path is one of the metadata
+			// effective directories and local resolution failed, carry the
+			// advertised identity there too so grouping uses the project path.
+			if canonical := strings.TrimSpace(le.Project.CanonicalPath); canonical != "" {
+				if _, listed := dirs[canonical]; listed {
+					if _, resolved := projects[canonical]; !resolved {
+						projects[canonical] = le.Project
+					}
+				}
+			}
 			continue
 		}
 		if err := resolve(path); err != nil {

@@ -798,8 +798,9 @@ func sessionKind(m schema.SessionMeta) string {
 }
 
 // projectName is the display project string: basename of EnvInfo.GitOriginURL
-// when present, else derived from the main repository root (for git worktrees or
-// checkouts) or bucket metadata, falling back to WorkingDir basename.
+// when it describes the session's recorded home repository, else derived from
+// the main repository root (for git worktrees or checkouts) or bucket metadata,
+// falling back to WorkingDir basename.
 // A trailing ".git" is stripped so "…/evener.git" displays as "evener".
 func projectName(m schema.SessionMeta, bucketDir ...string) string {
 	bDir := ""
@@ -988,15 +989,17 @@ func newProjectNameResolver(bucketMetas ...map[string][]schema.SessionMeta) *pro
 // the row has no project of its own to contradict. A row-specific source that
 // can be verified always beats a bucket-wide source that cannot.
 func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string) string {
+	wd := strings.TrimSpace(m.HomeDir())
 	// An origin whose last segment is empty once ".git" is stripped names no
 	// repository, so it is no evidence. Returning it would answer the row with an
-	// empty name and skip every field after it that still can.
+	// empty name and skip every field after it that still can. The saved origin
+	// is runtime workspace metadata, so it labels the row only when it describes
+	// the recorded home repository.
 	if origin := strings.TrimSpace(m.EnvInfo.GitOriginURL); origin != "" {
-		if name := repoBasename(origin); name != "" {
+		if name := repoBasename(origin); name != "" && r.originDescribesRecordedHome(m, bucketDir) {
 			return name
 		}
 	}
-	wd := strings.TrimSpace(m.HomeDir())
 	if wd == "" {
 		wd = strings.TrimSpace(m.EnvInfo.WorkingDir)
 	}
@@ -1040,7 +1043,12 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 	laneSeen := false
 	lanePath := ""
 	laneProjectID := ""
+	runtimeWD := strings.TrimSpace(m.EnvInfo.WorkingDir)
+	projectHome := strings.TrimSpace(m.ProjectDir)
 	for _, recorded := range recordPaths(m) {
+		if projectHome != "" && recorded == runtimeWD && recorded != projectHome {
+			continue
+		}
 		if !filepath.IsAbs(recorded) {
 			continue
 		}
@@ -1152,6 +1160,27 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 		return ""
 	}
 	return filepath.Base(wd)
+}
+
+// originDescribesRecordedHome reports whether the saved runtime Git origin
+// can name this session's recorded home project. When the runtime working
+// directory is the recorded home (or no runtime path is recorded), the origin
+// describes it directly. Otherwise the two paths must resolve to the same
+// project: a same-repo worktree or subdirectory keeps its origin label, while
+// an explicit --dir in another repository does not leak its origin onto the
+// recorded home.
+func (r *projectNameResolver) originDescribesRecordedHome(m schema.SessionMeta, bucketDir string) bool {
+	home := strings.TrimSpace(m.HomeDir())
+	runtime := strings.TrimSpace(m.EnvInfo.WorkingDir)
+	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
+		return true
+	}
+	_, homeID, homeOK, _, _ := r.projectAt(home, bucketDir)
+	if !homeOK || homeID == "" {
+		return false
+	}
+	_, runtimeID, runtimeOK, _, _ := r.projectAt(runtime, bucketDir)
+	return runtimeOK && runtimeID == homeID
 }
 
 // inRepoWorktreeProject answers the label an IN-REPOSITORY worktree path spells.

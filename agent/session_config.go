@@ -106,6 +106,10 @@ type SessionConfig struct {
 	// separate from the execution environment's active working directory, which
 	// may be a linked worktree.
 	Project identifier.Project `json:"-"`
+	// ProjectDir overrides the session's recorded project/home directory for a
+	// fresh session built on behalf of an existing one (thread/clear). Empty
+	// records the initial environment's working directory.
+	ProjectDir string `json:"-"`
 	// AdoptWorktreeLane, when set, tells a fresh session its environment is
 	// already rooted in a lane a predecessor occupied. Init records the lane
 	// metadata and restore root instead of running the launch-inside occupancy

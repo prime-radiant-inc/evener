@@ -627,7 +627,8 @@ func (s *Session) unlockLaneIfOwn(run worktree.GitRunner, ev worktree.LockEvent,
 // A resume with an explicit --dir retains a managed lane from the session's
 // original project while the runtime environment is in another project, so the
 // pass resolves that retained lane's main root and sweeps its project too under
-// the same own-marker rule.
+// the same own-marker rule. The same applies to a retained lane later superseded
+// by active occupancy in another lane.
 //
 // The pass runs on a release budget of its own, never on the close cascade's
 // context. Releasing our own locks is tail work of the same kind as the P0
@@ -656,7 +657,7 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 	if st.env != nil && st.mainRepoRoot != "" && st.worktreeRoot != "" && st.project.ID != "" {
 		addTarget(st.mainRepoRoot, filepath.Join(st.worktreeRoot, st.project.ID))
 	}
-	if retained := s.retainedManagedWorktreePath(); retained != "" {
+	for _, retained := range s.retainedManagedWorktreePaths() {
 		project, err := identifier.ResolveProject(retained)
 		if err == nil && project.CanonicalPath != "" && project.ID != "" {
 			if worktreeRoot, rootErr := s.worktreeRootForProject(s.currentStateDir(), project); rootErr == nil {
@@ -689,13 +690,20 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 	}
 }
 
-// retainedManagedWorktreePath returns the managed lane recorded for a resume
-// that kept the session out of worktree re-entry (explicit --dir), if any.
-func (s *Session) retainedManagedWorktreePath() string {
+// retainedManagedWorktreePaths returns the managed lanes recorded for a resume
+// that kept the session out of worktree re-entry (explicit --dir), including
+// lanes whose retained record was later superseded by active occupancy.
+func (s *Session) retainedManagedWorktreePaths() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.worktreeRetainedManaged {
-		return ""
+	var paths []string
+	if s.worktreeRetainedManaged && strings.TrimSpace(s.worktreeRetainedPath) != "" {
+		paths = append(paths, strings.TrimSpace(s.worktreeRetainedPath))
 	}
-	return strings.TrimSpace(s.worktreeRetainedPath)
+	for _, path := range s.worktreeRetiredManagedPaths {
+		if path = strings.TrimSpace(path); path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }

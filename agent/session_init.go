@@ -1667,9 +1667,13 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// belongs to.
 	s.projectDir = meta.HomeDir()
 	chosen := canonicalOrClean(env.WorkingDirectory())
-	explicitDir := restoreCfg.ExplicitWorkingDir &&
-		!(s.projectDir != "" && chosen == canonicalOrClean(s.projectDir)) &&
-		!(meta.WorktreePath != "" && chosen == canonicalOrClean(meta.WorktreePath))
+	explicitDir := restoreCfg.ExplicitWorkingDir
+	if explicitDir && s.projectDir != "" && chosen == canonicalOrClean(s.projectDir) {
+		explicitDir = false
+	}
+	if explicitDir && meta.WorktreePath != "" && chosen == canonicalOrClean(meta.WorktreePath) {
+		explicitDir = false
+	}
 	if err := s.resumeWorktreeReentry(meta, explicitDir); err != nil {
 		return nil, err
 	}
@@ -1999,6 +2003,9 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		}
 	}
 	s.envInfo = ei
+	if s.projectDir == "" {
+		s.projectDir = strings.TrimSpace(s.cfg.ProjectDir)
+	}
 	if s.projectDir == "" {
 		s.projectDir = ei.WorkingDir
 	}

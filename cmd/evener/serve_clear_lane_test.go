@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +19,9 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	agentprovider "primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/server"
@@ -123,6 +127,153 @@ func TestRunServeClearKeepsTheWorktreeLane(t *testing.T) {
 		t.Errorf("rendezvous = session %q dir %q, want session %q dir %q", updatedEntry.SessionID, updatedEntry.WorkingDir, newMeta.ID, lane)
 	}
 
+}
+
+// TestRunServeClearAfterExplicitDirResumeStaysInRuntimeDir keeps thread/clear
+// on the resumed session's chosen runtime working directory and recorded
+// project home. The retained managed lane is not active occupancy, so clear
+// must not build the replacement inside it; the predecessor's clean close
+// releases its own lane lock.
+func TestRunServeClearAfterExplicitDirResumeStaysInRuntimeDir(t *testing.T) {
+	repo := newClearLaneRepo(t)
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("canonicalize repo: %v", err)
+	}
+	stateDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("canonicalize state dir: %v", err)
+	}
+	chosenDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("canonicalize chosen dir: %v", err)
+	}
+	runDir := t.TempDir()
+	project, err := identifier.ResolveProject(repo)
+	if err != nil {
+		t.Fatalf("resolve project: %v", err)
+	}
+	lane := filepath.Join(stateDir, "worktrees", project.ID, "lane")
+	if err := os.MkdirAll(filepath.Dir(lane), 0o755); err != nil {
+		t.Fatalf("create lane parent: %v", err)
+	}
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	gitRun("worktree", "add", "-q", "-b", "lane", "--", lane, "HEAD")
+
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
+	seedResumableSession(t, stateDir, sessionID, sessionID)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("load seeded meta: %v", err)
+	}
+	meta.ProjectDir = repo
+	meta.EnvInfo = schema.EnvironmentInfo{WorkingDir: repo}
+	meta.WorktreePath = lane
+	meta.WorktreeManaged = true
+	meta.WorktreeRestoreRoot = repo
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("save session meta: %v", err)
+	}
+
+	deps, state, _ := newClearServeDeps(t)
+	innerClearSession := deps.newClearSession
+	var clearEnvDir string
+	deps.newClearSession = func(client *llm.Client, profile *agentprovider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+		clearEnvDir = env.WorkingDirectory()
+		return innerClearSession(client, profile, env, cfg)
+	}
+	innerRestore := deps.restoreSession
+	var oldSess *agent.Session
+	deps.restoreSession = func(client *llm.Client, profile *agentprovider.Profile, env execenv.ExecutionEnvironment, meta schema.SessionMeta, cfg agent.RestoreSessionConfig) (*agent.Session, error) {
+		sess, err := innerRestore(client, profile, env, meta, cfg)
+		oldSess = sess
+		return sess, err
+	}
+
+	var clearErr error
+	var newMeta schema.SessionMeta
+	var liveLockReason string
+	deps.serveHTTP = func(*http.Server, net.Listener) error {
+		if oldSess == nil {
+			t.Error("resumed session was not restored")
+		} else {
+			liveLockReason = clearLaneLockReason(t, lane)
+			if err := state.srv.clear(context.Background(), appwire.ThreadClearParams{
+				Ref:                "local:" + sessionID,
+				ClientMutationID:   "clear-resumed-dir",
+				ExpectedInstanceID: sessionID,
+			}); err != nil {
+				clearErr = err
+			}
+			if replacement := state.session(0); replacement != nil {
+				newMeta = replacement.Meta()
+			}
+		}
+		state.srv.shutdown()
+		return http.ErrServerClosed
+	}
+	args := []string{
+		"--model", "openai/gpt-test",
+		"--addr", "127.0.0.1:0",
+		"--resume", sessionID,
+		"--dir", chosenDir,
+		"--state-dir", stateDir,
+		"--run-dir", runDir,
+	}
+	if err := runServeWithDeps(args, deps); err != nil {
+		t.Fatalf("serve resumed session and clear: %v", err)
+	}
+	if clearErr != nil {
+		t.Fatalf("thread/clear: %v", clearErr)
+	}
+	if liveLockReason == "" {
+		t.Fatal("retained lane was not locked while the resumed session was live")
+	}
+	if clearEnvDir != chosenDir {
+		t.Errorf("replacement environment = %q, want chosen runtime dir %q", clearEnvDir, chosenDir)
+	}
+	if newMeta.ProjectDir != repo || newMeta.HomeDir() != repo {
+		t.Errorf("replacement project dir = %q (HomeDir %q), want recorded project home %q", newMeta.ProjectDir, newMeta.HomeDir(), repo)
+	}
+	if newMeta.EnvInfo.WorkingDir != chosenDir {
+		t.Errorf("replacement working dir = %q, want chosen runtime dir %q", newMeta.EnvInfo.WorkingDir, chosenDir)
+	}
+	if newMeta.WorktreePath != "" || newMeta.WorktreeManaged {
+		t.Errorf("replacement worktree = (%q,%v), want no adopted active lane", newMeta.WorktreePath, newMeta.WorktreeManaged)
+	}
+	if reason := clearLaneLockReason(t, lane); reason != "" {
+		t.Errorf("retained lane lock after clear = %q, want released by predecessor close", reason)
+	}
+}
+
+func clearLaneLockReason(t *testing.T, lane string) string {
+	t.Helper()
+	pointer, err := os.ReadFile(filepath.Join(lane, ".git"))
+	if err != nil {
+		t.Fatalf("read lane git pointer: %v", err)
+	}
+	gitdir, ok := identifier.ParseGitdirPointer(string(pointer))
+	if !ok {
+		t.Fatalf("lane git pointer = %q, want a gitdir pointer", string(pointer))
+	}
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(lane, gitdir)
+	}
+	reason, err := os.ReadFile(filepath.Join(gitdir, "locked"))
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read lane lock: %v", err)
+	}
+	return strings.TrimSpace(string(reason))
 }
 
 // TestRunServeClearHoldsAutomaticInputAdmission pins the clear/input ordering:

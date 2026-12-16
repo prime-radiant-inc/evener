@@ -93,7 +93,7 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 	// which does not carry the canonical project identity the roster annotates
 	// before paging. Re-annotate the returned page so discovery answers the same
 	// project fields as thread/list for the same saved session.
-	annotateThreadProjects(threads.Data, threadProjectResolver(o.cfg))
+	annotateThreadProjectsForConfig(o.cfg, threads.Data, threadProjectResolver(o.cfg))
 	if params.StatusOnly {
 		trimDiscoveryRows(threads.Data)
 	}

@@ -287,7 +287,7 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 		if s, err := sourceForThread(sources, rec.CreatedRef, rec.CreatedSessionID); err == nil {
 			readResp, readErr := s.ReadThread(ctx, appwire.ThreadReadParams{Ref: rec.CreatedRef})
 			if readErr == nil {
-				thread = annotateThreadProject(applyHubCapabilities(cfg, readResp.Thread))
+				thread = annotateThreadProjectForConfig(cfg, applyHubCapabilities(cfg, readResp.Thread))
 				source = s
 			} else if live || !isDeadSessionError(readErr) {
 				return appwire.ThreadStartResponse{}, readErr
@@ -315,7 +315,7 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 				}
 				if readErr == nil {
 					if local, err := spawnedLocalDaemonSource(sources); err == nil {
-						thread = annotateThreadProject(applyHubCapabilities(cfg, readResp.Thread))
+						thread = annotateThreadProjectForConfig(cfg, applyHubCapabilities(cfg, readResp.Thread))
 						source = local
 						entryCopy := e
 						liveEntry = &entryCopy
@@ -341,7 +341,7 @@ func finishSpawnedLocalCreation(ctx context.Context, cfg hubcore.WebConfig, sour
 			if !ok {
 				return appwire.ThreadStartResponse{}, appwire.Unavailable("spawned session is not available: " + rec.CreatedRef)
 			}
-			return appwire.ThreadStartResponse{Thread: annotateThreadProject(applyHubCapabilities(cfg, pastResp.Thread))}, nil
+			return appwire.ThreadStartResponse{Thread: annotateThreadProjectForConfig(cfg, applyHubCapabilities(cfg, pastResp.Thread))}, nil
 		}
 		resumed, resumeErr := hubThreadAutoResume(ctx, cfg, sources, appwire.ThreadResumeParams{Ref: rec.CreatedRef, Session: rec.CreatedSessionID})
 		if resumeErr != nil {
@@ -461,7 +461,7 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 			Evener:        appwire.EvenerThread{Ref: ref, InstanceID: localSpawnInstanceID(entry, appwire.Thread{})},
 		}
 		thread = applyHubCapabilities(cfg, thread)
-		thread = annotateThreadProject(thread)
+		thread = annotateThreadProjectForConfig(cfg, thread)
 		return appwire.ThreadStartResponse{Thread: thread}, nil
 	}
 	startEpoch := sessionRecoveryState(cfg, ref, "").Epoch
@@ -496,7 +496,7 @@ func finishLocalThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources 
 	expectedInstanceID := localSpawnInstanceID(entry, threadResp.Thread)
 	*createdInstanceID = expectedInstanceID
 	threadResp.Thread = applyHubCapabilities(cfg, threadResp.Thread)
-	threadResp.Thread = annotateThreadProject(threadResp.Thread)
+	threadResp.Thread = annotateThreadProjectForConfig(cfg, threadResp.Thread)
 	if len(params.Input) == 0 {
 		return appwire.ThreadStartResponse{Thread: threadResp.Thread}, nil
 	}
@@ -1363,7 +1363,7 @@ func confirmResumedThread(ctx context.Context, cfg hubcore.WebConfig, sources *a
 			if err != nil {
 				return appwire.ThreadResumeResponse{}, appwire.Unavailable(errors.Join(refreshErr, err).Error())
 			}
-			read.Thread = annotateThreadProject(read.Thread)
+			read.Thread = annotateThreadProjectForConfig(cfg, read.Thread)
 			read.Thread = applyHubCapabilities(cfg, read.Thread)
 			completeSupersededRetirement(ctx, cfg, sources, sessionID, supersededOwner)
 			cfg.ResumeLocks.ClearReplacementFailure(sessionID)
@@ -1685,7 +1685,7 @@ func hubResumedThreadResponse(ctx context.Context, cfg hubcore.WebConfig, source
 	if err != nil {
 		return appwire.ThreadResumeResponse{}, err
 	}
-	threadResp.Thread = annotateThreadProject(threadResp.Thread)
+	threadResp.Thread = annotateThreadProjectForConfig(cfg, threadResp.Thread)
 	threadResp.Thread = applyHubCapabilities(cfg, threadResp.Thread)
 	return appwire.ThreadResumeResponse{Thread: threadResp.Thread}, nil
 }

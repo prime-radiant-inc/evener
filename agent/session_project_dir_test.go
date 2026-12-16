@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/gittest"
 )
 
 // TestRestoreExplicitDirKeepsProjectDirAcrossAutosave drives the real restore
@@ -54,5 +57,50 @@ func TestRestoreExplicitDirKeepsProjectDirAcrossAutosave(t *testing.T) {
 	}
 	if persisted.EnvInfo.WorkingDir != projectB {
 		t.Fatalf("persisted EnvInfo.WorkingDir = %q, want %q", persisted.EnvInfo.WorkingDir, projectB)
+	}
+}
+
+// TestProjectName_LabelsRecordedHomeNotRuntimeOrigin pins the search label for
+// a session resumed with --dir in another repository: the runtime Git origin
+// belongs to the chosen directory, while the recorded project home names the
+// session's project.
+func TestProjectName_LabelsRecordedHomeNotRuntimeOrigin(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	home := filepath.Join(root, "recorded-home")
+	runtime := filepath.Join(root, "runtime-repo")
+	for _, dir := range []string{home, runtime} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := schema.SessionMeta{
+		ProjectDir: home,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   runtime,
+			GitOriginURL: "git@github.com:owner/runtime-repo.git",
+		},
+	}
+	if got := projectName(meta); got != "recorded-home" {
+		t.Fatalf("projectName = %q, want the recorded home label %q", got, "recorded-home")
+	}
+}
+
+// TestProjectName_KeepsRuntimeOriginForSameRepoWorktree keeps origin-based
+// labeling for a worktree that belongs to the recorded home repository.
+func TestProjectName_KeepsRuntimeOriginForSameRepoWorktree(t *testing.T) {
+	t.Parallel()
+	home, linked := gittest.NewLinkedWorktree(t)
+	meta := schema.SessionMeta{
+		ProjectDir:          home,
+		WorktreePath:        linked,
+		WorktreeRestoreRoot: home,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   linked,
+			GitOriginURL: "git@github.com:owner/origin-label.git",
+		},
+	}
+	if got := projectName(meta); got != "origin-label" {
+		t.Fatalf("projectName = %q, want the same-repo origin label %q", got, "origin-label")
 	}
 }

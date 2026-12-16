@@ -1104,6 +1104,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		EnvInfo: schema.EnvironmentInfo{
 			WorkingDir: thread.CWD,
 		},
+		ProjectDir:      project.CanonicalPath,
 		ParentSessionID: appThreadTreeParentSessionID(thread, ref),
 		IsSubagent:      thread.Evener.Kind == "subagent",
 		ForkLabel:       thread.Evener.ForkLabel,

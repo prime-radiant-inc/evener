@@ -228,7 +228,7 @@ func unavailableThreadReadResponseOwned(
 			matches = thread.Evener.Ref == params.Ref || localAppRef(thread.ID) == params.Ref
 		}
 		if matches && thread.Status.Type == appwire.ThreadStatusRestartRequired {
-			thread = annotateThreadProject(thread)
+			thread = annotateThreadProjectForConfig(cfg, thread)
 			thread = applyHubCapabilities(cfg, thread)
 			return appwire.ThreadReadResponse{Thread: thread}, true, nil
 		}
@@ -2229,7 +2229,7 @@ func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, 
 	// read.
 	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
 	thread = stampPastHumanNote(entry, thread)
-	return annotateThreadProject(thread), nil
+	return annotateThreadProjectForConfig(cfg, thread), nil
 }
 
 func pastEntryThreadForList(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry) (appwire.Thread, error) {
@@ -2420,7 +2420,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		thread = reconcileAndEnrichPastThread(entry, thread)
 	}
 	if projection.projects {
-		thread = annotateThreadProject(thread)
+		thread = annotateThreadProjectWithPath(thread, meta.HomeDir())
 	}
 	return thread, nil
 }

@@ -1419,7 +1419,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 		if page.PendingAskPage == nil {
 			return appwire.ThreadReadResponse{}, appwire.Unavailable("the target returned no pending ask page")
 		}
-		page.Thread = annotateThreadProject(page.Thread)
+		page.Thread = annotateThreadProjectForConfig(cfg, page.Thread)
 		page.Thread = applyHubCapabilities(cfg, page.Thread)
 		page.RequestGeneration = params.RequestGeneration
 		return page, nil
@@ -1826,7 +1826,7 @@ func (o *sessionOperations) readCore(ctx context.Context, params appwire.ThreadR
 	// Canonical project identity belongs to the final response: stamping it
 	// once here covers the live item page, the saved item-page merge and the
 	// lean read, and stops the packer re-resolving it on every shrink.
-	resp.Thread = annotateThreadProject(resp.Thread)
+	resp.Thread = annotateThreadProjectForConfig(cfg, resp.Thread)
 	// Local forks copy persisted history in the hub. A live daemon's
 	// own unsupported fork flag does not describe this hub-owned action. A
 	// response merged from the saved page already carries that page's roots, so

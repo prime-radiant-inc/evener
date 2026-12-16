@@ -351,7 +351,7 @@ func hubThreadListCore(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			return appwire.ThreadListResponse{}, nil, nil, err
 		}
 	}
-	annotateThreadProjects(threads, threadProjectResolver(cfg))
+	annotateThreadProjectsForConfig(cfg, threads, threadProjectResolver(cfg))
 	if fillDetail {
 		stampLocalThreadRoots(rowCtx, cfg, threads, pastPending)
 	}
@@ -410,7 +410,20 @@ func fillPastThreadDetails(ctx context.Context, cfg hubcore.WebConfig, threads [
 // resolve is the request path's resolver, so a polling list can pass the
 // server's cache while a one-shot annotation passes direct resolution.
 func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (identifier.Project, error)) {
+	annotateThreadProjectsWithHome(threads, resolve, nil)
+}
+
+// annotateThreadProjectsForConfig resolves local project fields from a session's
+// indexed recorded home when one exists, falling back to the runtime CWD.
+func annotateThreadProjectsForConfig(cfg hubcore.WebConfig, threads []appwire.Thread, resolve func(string) (identifier.Project, error)) {
+	annotateThreadProjectsWithHome(threads, resolve, func(thread appwire.Thread) string {
+		return indexedThreadHome(cfg, thread)
+	})
+}
+
+func annotateThreadProjectsWithHome(threads []appwire.Thread, resolve func(string) (identifier.Project, error), homeFor func(appwire.Thread) string) {
 	projects := make(map[string]identifier.Project)
+	failed := make(map[string]bool)
 	for i := range threads {
 		// A remote hub source's threads name another machine's filesystem. Using
 		// this hub's ResolveProject on that CWD would stamp a controller-local
@@ -423,19 +436,33 @@ func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (iden
 		if threadListSourceID("local", threads[i]) != "local" {
 			continue
 		}
-		path := strings.TrimSpace(threads[i].CWD)
-		if path == "" {
-			continue
+		var paths []string
+		if homeFor != nil {
+			if home := strings.TrimSpace(homeFor(threads[i])); home != "" {
+				paths = append(paths, home)
+			}
 		}
-		project, ok := projects[path]
-		if !ok {
+		if cwd := strings.TrimSpace(threads[i].CWD); cwd != "" && (len(paths) == 0 || paths[0] != cwd) {
+			paths = append(paths, cwd)
+		}
+		var project identifier.Project
+		for _, path := range paths {
+			if cached, ok := projects[path]; ok {
+				project = cached
+				break
+			}
+			if failed[path] {
+				continue
+			}
 			var err error
 			project, err = resolve(path)
 			if err != nil {
-				projects[path] = identifier.Project{}
+				failed[path] = true
+				project = identifier.Project{}
 				continue
 			}
 			projects[path] = project
+			break
 		}
 		if project.ID == "" {
 			continue
@@ -443,6 +470,24 @@ func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (iden
 		threads[i].ProjectID = project.ID
 		threads[i].ProjectPath = project.CanonicalPath
 	}
+}
+
+// indexedThreadHome returns a local thread's indexed recorded project home.
+func indexedThreadHome(cfg hubcore.WebConfig, thread appwire.Thread) string {
+	if cfg.Past == nil || threadListSourceID("local", thread) != "local" {
+		return ""
+	}
+	for _, id := range threadListIDs("local", thread) {
+		if id == "" {
+			continue
+		}
+		if entry, ok := cfg.Past.Find(id); ok {
+			if home := strings.TrimSpace(entry.Row().Meta().HomeDir()); home != "" {
+				return home
+			}
+		}
+	}
+	return ""
 }
 
 // annotateThreadProject applies the hub's canonical project identity to one
@@ -453,6 +498,22 @@ func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (iden
 func annotateThreadProject(thread appwire.Thread) appwire.Thread {
 	threads := []appwire.Thread{thread}
 	annotateThreadProjects(threads, resolveThreadProject)
+	return threads[0]
+}
+
+// annotateThreadProjectForConfig applies the hub's canonical project identity
+// using the session's indexed recorded home when present.
+func annotateThreadProjectForConfig(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Thread {
+	threads := []appwire.Thread{thread}
+	annotateThreadProjectsForConfig(cfg, threads, resolveThreadProject)
+	return threads[0]
+}
+
+// annotateThreadProjectWithPath applies the hub's canonical project identity
+// from an explicitly known recorded home path.
+func annotateThreadProjectWithPath(thread appwire.Thread, path string) appwire.Thread {
+	threads := []appwire.Thread{thread}
+	annotateThreadProjectsWithHome(threads, resolveThreadProject, func(appwire.Thread) string { return path })
 	return threads[0]
 }
 

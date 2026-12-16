@@ -257,6 +257,79 @@ func TestLiveThreadReadReturnsProjectIdentity(t *testing.T) {
 	})
 }
 
+// TestThreadProjectIdentityUsesRecordedHome covers a session resumed with
+// --dir in another directory: the AppWire project identity comes from its
+// recorded project home, while CWD remains the runtime working directory, for
+// both the saved-row path and a live local row merged with that metadata.
+func TestThreadProjectIdentityUsesRecordedHome(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "project-home")
+	runtime := filepath.Join(root, "runtime-dir")
+	for _, dir := range []string{home, runtime} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	homeProject := wantProject(t, home)
+	const stateProject = "project-4712-home-0000000000"
+	const sessionID = "02wMz5Txv5aIxgf9yVdd0N"
+	cfg := seedPastProjectSession(t, root, runtime, stateProject, sessionID)
+	stateDir := filepath.Join(root, "state", "projects", stateProject)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.ProjectDir = home
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("saved list and read", func(t *testing.T) {
+		response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+		if err != nil {
+			t.Fatalf("hubThreadList: %v", err)
+		}
+		if len(response.Data) != 1 {
+			t.Fatalf("thread list rows = %d, want 1", len(response.Data))
+		}
+		if response.Data[0].CWD != runtime {
+			t.Fatalf("listed CWD = %q, want runtime dir %q", response.Data[0].CWD, runtime)
+		}
+		assertThreadProject(t, response.Data[0], homeProject)
+
+		detail, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+		if err != nil || !ok {
+			t.Fatalf("pastThreadForRead = (%t, %v), want saved thread", ok, err)
+		}
+		if detail.CWD != runtime {
+			t.Fatalf("read CWD = %q, want runtime dir %q", detail.CWD, runtime)
+		}
+		assertThreadProject(t, detail, homeProject)
+	})
+
+	t.Run("live row merged with recorded home", func(t *testing.T) {
+		sources := appsource.NewRegistry()
+		sources.Add(&scriptedAppSource{
+			id:     appwire.LocalSourceID,
+			thread: liveProjectThread(sessionID, runtime),
+		})
+		response, err := hubThreadList(context.Background(), cfg, sources, appwire.ThreadListParams{})
+		if err != nil {
+			t.Fatalf("hubThreadList: %v", err)
+		}
+		if len(response.Data) != 1 {
+			t.Fatalf("merged thread list rows = %d, want 1", len(response.Data))
+		}
+		if response.Data[0].CWD != runtime {
+			t.Fatalf("merged CWD = %q, want runtime dir %q", response.Data[0].CWD, runtime)
+		}
+		assertThreadProject(t, response.Data[0], homeProject)
+	})
+}
+
 // TestHubRPCThreadReadReturnsProjectIdentity proves the same projection over
 // the real appwire socket path, not just the handler.
 func TestHubRPCThreadReadReturnsProjectIdentity(t *testing.T) {
