@@ -1,10 +1,11 @@
 import {
+  Activity,
   Bookmark,
+  BookOpen,
   Check,
   ChevronsDownUp,
   FileText,
   Folder,
-  GitFork,
   Globe,
   Info,
   Lightbulb,
@@ -13,7 +14,6 @@ import {
   type LucideIcon,
   MessageCircleQuestion,
   Pencil,
-  Printer,
   ScrollText,
   Search,
   Send,
@@ -85,14 +85,15 @@ export const GLYPHS: Record<ToolIconKind, ToolIconDrawing> = {
   link: { icon: Link },
   ask: { icon: MessageCircleQuestion },
   tasks: { icon: ListChecks },
-  // A fork (work handed to a child lane): the shape reads as a branch.
-  delegate: { icon: GitFork },
+  // The AI agent, paired with User for the human.
+  delegate: { icon: Sparkles },
   // A scroll (the conversation itself): the transcript.
   transcript: { icon: ScrollText },
-  // A printer (a background lane's output): the job feed's mark.
-  job: { icon: Printer },
+  // A watched process has a pulse.
+  job: { icon: Activity },
   send: { icon: Send },
-  skill: { icon: Sparkles },
+  // The playbook the agent follows.
+  skill: { icon: BookOpen },
   fold: { icon: ChevronsDownUp },
   person: { icon: User },
   wrench: { icon: Wrench },

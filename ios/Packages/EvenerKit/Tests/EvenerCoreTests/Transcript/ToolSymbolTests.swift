@@ -16,13 +16,13 @@ import AppKit
         #expect(ToolFamily.search.symbol == "magnifyingglass")
         #expect(ToolFamily.fetch.symbol == "globe")
         #expect(ToolFamily.shell.symbol == "terminal")
-        #expect(ToolFamily.skill.symbol == "book.closed")
+        #expect(ToolFamily.skill.symbol == "book")
         #expect(ToolFamily.tasks.symbol == "checklist")
         #expect(ToolFamily.ask.symbol == "questionmark.bubble")
         #expect(ToolFamily.memory.symbol == "brain")
         #expect(ToolFamily.mcp.symbol == "puzzlepiece.extension")
         #expect(ToolFamily.tool.symbol == "wrench.and.screwdriver")
-        #expect(ToolFamily.jobs.symbol == "printer")
+        #expect(ToolFamily.jobs.symbol == "waveform.path.ecg")
         #expect(ToolFamily.message.symbol == "paperplane")
         // The same glyph where the work is the same, and its own where it is not.
         #expect(ToolFamily.fetch.symbol == ToolFamily.webSearch.symbol)
@@ -64,8 +64,8 @@ import AppKit
     }
 
     @Test func aDelegateIsAnAgentAndAWatchIsAnEye() throws {
-        // The web draws a delegate as the agent tree it starts, not as a tool.
-        #expect(try call("delegate", #"{"prompt":"review"}"#).symbol == "person.2")
+        // The web draws a delegate as the AI agent, not as a tool.
+        #expect(try call("delegate", #"{"prompt":"review"}"#).symbol == "sparkles")
         #expect(try call("job_watch", #"{"job_id":"job_1"}"#).symbol == "eye")
         #expect(try call("job_status", #"{"job_id":"job_1"}"#).symbol == ToolFamily.jobs.symbol)
     }
