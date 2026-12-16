@@ -112,6 +112,9 @@ func runModelsList(args []string, stdout, stderr io.Writer) error {
 		inst, isInstance := instances[name]
 		hidden, protocol := inst.Hidden, inst.Protocol
 		listIDs, resolve := r.ModelIDs, func(id string) (registry.Resolved, error) { return r.Resolve(name + "/" + id) }
+		if *all {
+			listIDs = r.AllModelIDs
+		}
 		if !isInstance {
 			p, ok := r.Provider(name)
 			hidden, protocol = ok && p.Hidden, p.Protocol

@@ -81,6 +81,13 @@ func TestModelIDs_AppliesListingVisibility(t *testing.T) {
 	if want := []string{"visible"}; !slices.Equal(work, want) {
 		t.Fatalf("ModelIDs(work) = %v, want %v", work, want)
 	}
+	all, err := r.AllModelIDs("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"disabled", "hidden", "visible"}; !slices.Equal(all, want) {
+		t.Fatalf("AllModelIDs(work) = %v, want every candidate id %v", all, want)
+	}
 	tools, err := r.ModelIDs("tools")
 	if err != nil {
 		t.Fatal(err)

@@ -2326,6 +2326,18 @@ func (r *Registry) ModelIDs(instance string) ([]string, error) {
 	return ids, nil
 }
 
+// AllModelIDs lists every candidate model id for the instance, sorted,
+// including hidden and disabled rows. Diagnostics such as `models list --all`
+// use it to report those rows; callers offering selectable models use ModelIDs.
+func (r *Registry) AllModelIDs(instance string) ([]string, error) {
+	rec, err := r.requireRecord(instance)
+	if err != nil {
+		return nil, err
+	}
+	live, authoritative := r.liveListingState(rec.name)
+	return modelIDsFromMap(rec, live, authoritative), nil
+}
+
 // FallbackModelIDs lists an instance's exact non-live rows, sorted. Callers use
 // this when a live endpoint answered unusably but must retain that failure as a
 // diagnostic instead of pretending the catalog itself was live.
