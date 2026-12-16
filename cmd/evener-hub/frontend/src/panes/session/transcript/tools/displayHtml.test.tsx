@@ -721,25 +721,17 @@ test("without atomic moves a hidden tab's frame does not float over the visible 
 });
 
 test.each([
-  { moves: "atomic", stub: stubAtomicMoves, tabHoldsFrame: true },
-  { moves: "no atomic", stub: stubFallbackBrowser, tabHoldsFrame: false },
+  { moves: "atomic", stub: stubAtomicMoves, tabHoldsFrame: true, chat: "open" },
+  { moves: "no atomic", stub: stubFallbackBrowser, tabHoldsFrame: false, chat: "open" },
+  { moves: "atomic", stub: stubAtomicMoves, tabHoldsFrame: true, chat: "closed" },
+  { moves: "no atomic", stub: stubFallbackBrowser, tabHoldsFrame: false, chat: "closed" },
 ])(
-  "a popped-out tab carries its live frame there and returns it with focus ($moves moves)",
-  async ({ stub, tabHoldsFrame }) => {
+  "a popped-out tab carries its live frame and returns or releases it on close ($moves moves, chat $chat)",
+  async ({ stub, tabHoldsFrame, chat }) => {
     const restore = stub();
     const popout = appendPopout();
     interactiveFetch();
-    const view = render(
-      <SnapshotWorkspace>
-        <SnapshotSession sessionRef="local:s">
-          <Button variant="quiet" data-testid="away" onClick={() => {}}>
-            elsewhere
-          </Button>
-          {rowView("local:s", item)}
-        </SnapshotSession>
-        <DocTab />
-      </SnapshotWorkspace>,
-    );
+    const view = render(rowTree(item));
     let tab: HTMLElement | undefined;
     try {
       const frame = await inlineFrame(view);
@@ -753,6 +745,10 @@ test.each([
       // Atomic moves put the frame in the tab; the desktop fallback floats it
       // over the slot until the tab crosses documents.
       expect(adopted.contains(frame)).toBe(tabHoldsFrame);
+      if (chat === "closed") {
+        view.rerender(rowTree(undefined, false));
+        expect(adopted.contains(frame)).toBe(true);
+      }
       // Dockview adopts the panel's DOM into the popout window and the shell
       // republishes the pane's document without touching the slot.
       act(() => {
@@ -765,11 +761,16 @@ test.each([
       expect(frame.isConnected).toBe(true);
       expect(frame.parentElement?.style.visibility).toBe("");
       // Moving focus away proves the return focuses the opener, not just the click.
-      screen.getByTestId("away").focus();
+      if (chat === "open") screen.getByTestId("away").focus();
       act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+      expect(popout.doc.querySelector("iframe")).toBeNull();
+      if (chat === "closed") {
+        expect(frame.isConnected).toBe(false);
+        expect(view.container.querySelector("iframe")).toBeNull();
+        return;
+      }
       await waitFor(() => expect(view.container.contains(frame)).toBe(true));
       expect(frame.ownerDocument).toBe(document);
-      expect(popout.doc.querySelector("iframe")).toBeNull();
       expect(view.container.querySelector('[style*="min-block-size"]')).toBeNull();
       expect(document.activeElement).toBe(open);
     } finally {
