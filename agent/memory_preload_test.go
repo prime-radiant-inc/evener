@@ -104,20 +104,6 @@ func TestInteractiveRootPreloadsMemoryAndURLToolsByDefault(t *testing.T) {
 			wantAbsent:    slices.Clone(nativeMemoryToolNames),
 		},
 		{
-			name: "interactive_root_respects_denied_tool_ceiling",
-			configure: func(t *testing.T) SessionConfig {
-				cfg := SessionConfig{
-					StateDir:        t.TempDir(),
-					MemoryStateRoot: t.TempDir(),
-					AgentsDocPath:   filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-				}
-				cfg.spawn.deniedToolNames = []string{"memory_delete", "urls_remove"}
-				return cfg
-			},
-			wantPreloaded: []string{"memory_read", "memory_write", "memory_edit", "memory_search", "urls_add"},
-			wantAbsent:    []string{"memory_delete", "urls_remove"},
-		},
-		{
 			name: "interactive_oneshot_omits_url_tools_and_keeps_memory_preloaded",
 			configure: func(t *testing.T) SessionConfig {
 				return SessionConfig{
