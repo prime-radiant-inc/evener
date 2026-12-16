@@ -981,9 +981,10 @@ export function revealExpansionIds(
   liveFoldOf: (ref: string) => string | undefined,
   ref: string,
   mode: RailGroupingMode,
-  options?: { rowsUnderProjectNode?: boolean; now?: number },
+  options?: { rowsUnderProjectNode?: boolean; now?: number; weekStartsOn?: number },
 ): string[] {
   const now = options?.now ?? Date.now();
+  const weekStartsOn = options?.weekStartsOn;
   for (const p of projects) {
     const pathToRef = (row: RailSession): [RailSession, ...RailSession[]] | undefined => {
       if (row.ref === ref) return [row];
@@ -1000,7 +1001,7 @@ export function revealExpansionIds(
     const carrier = path[0];
     const originalFolds = path.slice(0, -1).map((row) => projectRowId(p.key, row.ref));
     const carrierDateFold = (containerId: string) =>
-      archiveDateFoldId(containerId, archiveDateBucket(archivedSessionAnchor(carrier), now));
+      archiveDateFoldId(containerId, archiveDateBucket(archivedSessionAnchor(carrier), now, weekStartsOn));
     // An archived-tier row renders in the Archived sessions section's
     // archived-group fold (archivedSessionGroups), never under the flat or
     // grouped project branch, whatever mode the rail is in - unless these
@@ -1125,10 +1126,11 @@ function archiveDateNodes(
   projectKey: string,
   isExpanded: IsExpanded,
   now: number,
+  weekStartsOn?: number,
 ): RailNode[] {
   const byBucket = new Map<ArchiveDateBucket, RailSession[]>();
   for (const session of sessions) {
-    const bucket = archiveDateBucket(archivedSessionAnchor(session), now);
+    const bucket = archiveDateBucket(archivedSessionAnchor(session), now, weekStartsOn);
     const rows = byBucket.get(bucket);
     if (rows) rows.push(session);
     else byBucket.set(bucket, [session]);
@@ -1161,6 +1163,7 @@ export function archivedSessionGroups(
   isExpanded: IsExpanded,
   sources: readonly Source[],
   now: number = Date.now(),
+  weekStartsOn?: number,
 ): ProjectRailNode[] {
   const labels = projectDisplayLabels(projects);
   const groups: ProjectRailNode[] = [];
@@ -1174,7 +1177,7 @@ export function archivedSessionGroups(
     const spawnHost = projectLaunchHost(p, sources);
     const children = projectChildren(p, isExpanded, `archived-group:${dayKey}`, () =>
       archiveFoldChildren(
-        archiveDateNodes(archived, id, p.key, isExpanded, now),
+        archiveDateNodes(archived, id, p.key, isExpanded, now, weekStartsOn),
         projectOverflowNode(id, p, ["archived"]),
       ),
     );
@@ -1258,6 +1261,7 @@ export function archivedProjectNodes(
   isExpanded: IsExpanded,
   sources: readonly Source[],
   now: number = Date.now(),
+  weekStartsOn?: number,
 ): ProjectRailNode[] {
   const labels = projectDisplayLabels(projects);
   const dayKey = archiveDateDayKey(now);
@@ -1270,7 +1274,7 @@ export function archivedProjectNodes(
       // capped away from them - the stub carried neither.
       children = projectChildren(detail, isExpanded, `archived-detail:${dayKey}`, () =>
         archiveFoldChildren(
-          archiveDateNodes(detail.sessions, id, detail.key, isExpanded, now),
+          archiveDateNodes(detail.sessions, id, detail.key, isExpanded, now, weekStartsOn),
           projectOverflowNode(id, detail, ["current", "recent", "archived"]),
         ),
       );

@@ -812,6 +812,7 @@ describe("host grouping (organize by)", () => {
 describe("archived date folds", () => {
   // Wednesday, 16 December 2026 (local time).
   const NOW = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  const SUNDAY_FIRST = 0;
   const localTime = (year: number, monthIndex: number, day: number, hour = 12): string =>
     new Date(year, monthIndex, day, hour, 0, 0, 0).toISOString();
   const dateFolds = (node: RailNode | undefined): ArchiveDateRailNode[] =>
@@ -859,6 +860,7 @@ describe("archived date folds", () => {
       overrideLookup(new Map()),
       NO_SOURCES,
       NOW,
+      SUNDAY_FIRST,
     )[0];
     const folds = dateFolds(node);
     expect(folds.map((fold) => fold.bucket)).toEqual([
@@ -897,6 +899,7 @@ describe("archived date folds", () => {
       overrideLookup(new Map(foldIds.map((id) => [id, false]))),
       NO_SOURCES,
       NOW,
+      SUNDAY_FIRST,
     )[0];
     expect(collapsed?.children.at(-1)).toMatchObject({
       id: "archivedgroup:p1:overflow",
@@ -908,6 +911,7 @@ describe("archived date folds", () => {
       overrideLookup(new Map(foldIds.map((id, index) => [id, index === 0]))),
       NO_SOURCES,
       NOW,
+      SUNDAY_FIRST,
     )[0];
     expect(oneOpen?.children.at(-1)).not.toHaveProperty("archiveFoldsCollapsed");
     expect(node?.children.map((child) => child.kind)).toEqual([
@@ -944,7 +948,7 @@ describe("archived date folds", () => {
     });
     const collapsed = archiveDateFoldId("archivedgroup:p", "today");
     const folds = dateFolds(
-      archivedSessionGroups([p], overrideLookup(new Map([[collapsed, false]])), NO_SOURCES, NOW)[0],
+      archivedSessionGroups([p], overrideLookup(new Map([[collapsed, false]])), NO_SOURCES, NOW, SUNDAY_FIRST)[0],
     );
     expect(folds.map((fold) => [fold.bucket, fold.expanded])).toEqual([
       ["today", false],
@@ -971,7 +975,7 @@ describe("archived date folds", () => {
         }),
       ],
     });
-    const folds = dateFolds(archivedSessionGroups([p], closed, NO_SOURCES, NOW)[0]);
+    const folds = dateFolds(archivedSessionGroups([p], closed, NO_SOURCES, NOW, SUNDAY_FIRST)[0]);
     expect(folds.map((fold) => fold.bucket)).toEqual(["today", "yesterday"]);
     expect(folds[0]?.children[0]?.id).toBe(projectRowId("p", "local:updated"));
     expect(folds[1]?.children[0]?.id).toBe(projectRowId("p", "local:created"));
@@ -993,7 +997,7 @@ describe("archived date folds", () => {
     });
     const stub = project({ key: "old", name: "Old", is_archived: true, session_count: 1 });
     const detail = project({ ...stub, sessions: [detailSession], more_archived: 2 });
-    const node = archivedProjectNodes([stub], new Map([["old", detail]]), closed, NO_SOURCES, NOW)[0];
+    const node = archivedProjectNodes([stub], new Map([["old", detail]]), closed, NO_SOURCES, NOW, SUNDAY_FIRST)[0];
     const folds = dateFolds(node);
     expect(folds.map((fold) => fold.id)).toEqual([archiveDateFoldId("projectnode:old", "yesterday")]);
     expect(folds.map((fold) => fold.bucket)).toEqual(["yesterday"]);
@@ -1023,15 +1027,12 @@ describe("archived date folds", () => {
       children: [fork],
     });
     const active = project({ key: "p", sessions: [carrier] });
-    expect(revealExpansionIds([active], noLiveFold, "local:carrier", "flat", { now: NOW })).toEqual([
-      "archivedgroup:p",
-      archiveDateFoldId("archivedgroup:p", "today"),
-    ]);
-    expect(revealExpansionIds([active], noLiveFold, "local:fork", "flat", { now: NOW })).toEqual([
-      "archivedgroup:p",
-      archiveDateFoldId("archivedgroup:p", "today"),
-      projectRowId("p", "local:carrier"),
-    ]);
+    expect(
+      revealExpansionIds([active], noLiveFold, "local:carrier", "flat", { now: NOW, weekStartsOn: SUNDAY_FIRST }),
+    ).toEqual(["archivedgroup:p", archiveDateFoldId("archivedgroup:p", "today")]);
+    expect(
+      revealExpansionIds([active], noLiveFold, "local:fork", "flat", { now: NOW, weekStartsOn: SUNDAY_FIRST }),
+    ).toEqual(["archivedgroup:p", archiveDateFoldId("archivedgroup:p", "today"), projectRowId("p", "local:carrier")]);
 
     const whole = project({
       key: "old",
@@ -1048,6 +1049,7 @@ describe("archived date folds", () => {
       revealExpansionIds([whole], noLiveFold, "local:away", "flat", {
         rowsUnderProjectNode: true,
         now: NOW,
+        weekStartsOn: SUNDAY_FIRST,
       }),
     ).toEqual(["projectnode:old", archiveDateFoldId("projectnode:old", "yesterday")]);
 
@@ -1056,6 +1058,7 @@ describe("archived date folds", () => {
       revealExpansionIds([wholeWithFork], noLiveFold, "local:fork", "flat", {
         rowsUnderProjectNode: true,
         now: NOW,
+        weekStartsOn: SUNDAY_FIRST,
       }),
     ).toEqual(["projectnode:old", archiveDateFoldId("projectnode:old", "today"), projectRowId("old", "local:carrier")]);
   });
@@ -1081,7 +1084,7 @@ describe("archived date folds", () => {
         }),
       ],
     });
-    const nodes = archivedSessionGroups([p], closed, NO_SOURCES, NOW);
+    const nodes = archivedSessionGroups([p], closed, NO_SOURCES, NOW, SUNDAY_FIRST);
     const filtered = filterRailNodes(nodes, createRailFilterContext("ancient", NO_SOURCES, new Map(), NOW)!);
     expect(filtered).toHaveLength(1);
     const folds = dateFolds(filtered[0]);
