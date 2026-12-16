@@ -121,11 +121,11 @@ import {
 import {
   filterSessionModels,
   resolveSessionLaunchModel,
-  sessionCatalogServesRef,
   sessionDefaultOptedIn,
   sessionHasDraftExclusions,
   sessionPrimaryInstance,
   sessionProviderEnabled,
+  sessionQualifyFastCheapModel,
   updateSessionInstance,
 } from "./instanceAvailability";
 import { MobileSettingRows } from "./MobileSettingRows";
@@ -2745,6 +2745,20 @@ function SpawnForm({
     // The decision already carries Advanced model precedence and canonical identity.
     overrides = { ...overrides };
     delete overrides.model;
+    if (typeof overrides.fastCheapModel === "string" && overrides.fastCheapModel.trim() !== "") {
+      overrides = {
+        ...overrides,
+        fastCheapModel: sessionQualifyFastCheapModel(
+          overrides.fastCheapModel,
+          latestLaunch.instances,
+          latestSessionInstances,
+          submittedSource,
+          latestLaunch.settled,
+          primaryInstance,
+          latestCatalog,
+        ),
+      };
+    }
     if (latestAdvancedOverrides.modelFallbacks === undefined && effectiveModelFallbacks !== undefined) {
       overrides = {
         ...overrides,
@@ -2786,15 +2800,25 @@ function SpawnForm({
       if (!instance) return true;
       const override =
         latestSessionInstances?.source === submittedSource ? latestSessionInstances.enabled[instance.name] : undefined;
-      const configured = !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
-      return configured || sessionCatalogServesRef(latestCatalog, primaryInstance, ref);
+      return !instance.hidden && !instance.loadError && (override ?? !instance.disabled);
     };
     const draftExclusions = sessionHasDraftExclusions(latestLaunch.instances, latestSessionInstances, submittedSource);
     const unresolvedExclusions = effectiveDefaultStatus !== "ready" && draftExclusions;
     const defaultSubmit = !scalars.modelProvider && !scalars.model && effectiveDefaultModel === "" && draftExclusions;
     if (!latestAdvancedOverrides.fastCheapModel && effectiveFastCheapModel) {
       const inherited = effectiveFastCheapModel;
-      if (
+      const qualified = sessionQualifyFastCheapModel(
+        inherited,
+        latestLaunch.instances,
+        latestSessionInstances,
+        submittedSource,
+        latestLaunch.settled,
+        primaryInstance,
+        latestCatalog,
+      );
+      if (qualified !== inherited) {
+        overrides = { ...overrides, fastCheapModel: qualified };
+      } else if (
         sessionDefaultOptedIn(inherited, latestLaunch.instances, latestSessionInstances, submittedSource) &&
         inheritedProviderConfigured(inherited)
       ) {

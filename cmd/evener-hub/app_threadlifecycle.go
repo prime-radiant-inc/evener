@@ -683,6 +683,33 @@ func hubModelInstanceDisabled(cfg hubcore.WebConfig, primaryInstance, raw string
 	return ok && disabled
 }
 
+// hubQualifyFastCheapModel keeps an inherited fast-cheap ref on the primary
+// instance when its disabled provider prefix is bypassed by a full model ID
+// the primary serves. Genuine cross-instance refs keep their provider; disabled
+// refs the primary does not serve are cleared.
+func hubQualifyFastCheapModel(cfg hubcore.WebConfig, primaryInstance, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || cfg.Registry == nil {
+		return raw
+	}
+	reg := cfg.Registry.Get()
+	if reg == nil {
+		return raw
+	}
+	ref, err := hubParseModelRef(raw)
+	if err != nil || ref.Provider == "" {
+		return raw
+	}
+	disabled, ok := reg.InstanceDisabled(ref.Provider)
+	if !ok || !disabled {
+		return raw
+	}
+	if primaryInstance != "" && reg.ServesModel(primaryInstance, raw) {
+		return primaryInstance + "/" + raw
+	}
+	return ""
+}
+
 // prepareLocalSpawn runs every check a local thread/start makes before it
 // spawns: the working directory, the launch config, the model and plugins, and
 // a caller still waiting. Everything it refuses, it refuses before any session
@@ -791,8 +818,8 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	// Inherited secondary models follow the same availability boundary. Explicit
 	// per-launch secondary choices are intentional opt-ins and stay untouched.
 	if cfg.Registry != nil {
-		if overrides.FastCheapModel == "" && hubModelInstanceDisabled(cfg, modelRef.Provider, spawnResolved.Effective.FastCheapModel) {
-			spawnResolved.Effective.FastCheapModel = ""
+		if overrides.FastCheapModel == "" {
+			spawnResolved.Effective.FastCheapModel = hubQualifyFastCheapModel(cfg, modelRef.Provider, spawnResolved.Effective.FastCheapModel)
 		}
 		if overrides.ModelFallbacks == nil && spawnResolved.Effective.ModelFallbacks != nil {
 			filtered := make([]string, 0, len(*spawnResolved.Effective.ModelFallbacks))

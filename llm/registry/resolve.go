@@ -346,10 +346,10 @@ func (r *Registry) liveRowMap(instance string) map[string]Model {
 	return r.live[instance].rows
 }
 
-// liveListingState reports the instance's cached rows and whether an
-// authoritative listing was recorded at all. Authority hides static rows only
-// once the account has answered: an instance that has never been listed keeps
-// its bundled catalog.
+// liveListingState reports the instance's cached rows and whether the stored
+// listing was authoritative. Authority hides static rows only when the
+// recorded answer succeeded; a failed refresh stores non-authoritative empty
+// rows that restore the bundled catalog.
 func (r *Registry) liveListingState(instance string) (map[string]Model, bool) {
 	r.liveMu.RLock()
 	listing, ok := r.live[instance]
@@ -358,7 +358,7 @@ func (r *Registry) liveListingState(instance string) (map[string]Model, bool) {
 	if !ok {
 		return nil, false
 	}
-	return rows, storedAuthoritative || r.LiveListingAuthoritative(instance)
+	return rows, storedAuthoritative
 }
 
 type lookupHit struct {

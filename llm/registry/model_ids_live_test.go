@@ -92,19 +92,50 @@ func TestModelIDs_AppliesListingVisibility(t *testing.T) {
 
 func TestModelIDs_AuthoritativeRosterHidesUnlistedRows(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		rows []Model
+		want []string
+	}{
+		{name: "non-empty roster", rows: []Model{{ID: "listed"}}, want: []string{"listed"}},
+		{name: "empty roster", rows: nil, want: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := cutoverRegistry(t, nil, map[string]Provider{
+				"work": {Base: "github-copilot", Models: map[string]Model{"unlisted": {}}},
+			})
+			if !r.LiveListingAuthoritative("work") {
+				t.Fatal("fixture precondition: the Copilot account owns its roster")
+			}
+			r.ApplyLiveListing("work", LiveListing{Rows: tc.rows, Authoritative: true})
+
+			got, err := r.ModelIDs("work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ModelIDs(work) = %v, want only the authoritative roster ids %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelIDs_NonAuthoritativeListingKeepsBundledRows(t *testing.T) {
+	t.Parallel()
 	r := cutoverRegistry(t, nil, map[string]Provider{
-		"work": {Base: "github-copilot", Models: map[string]Model{"unlisted": {}}},
+		"work": {Base: "github-copilot", Models: map[string]Model{"bundled": {}}},
 	})
 	if !r.LiveListingAuthoritative("work") {
 		t.Fatal("fixture precondition: the Copilot account owns its roster")
 	}
-	r.ApplyLive("work", []Model{{ID: "listed"}})
+	r.ApplyLive("work", nil)
 
 	got, err := r.ModelIDs("work")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"listed"}; !slices.Equal(got, want) {
-		t.Fatalf("ModelIDs(work) = %v, want only the authoritative roster id %v", got, want)
+	if !slices.Contains(got, "bundled") {
+		t.Fatalf("ModelIDs(work) = %v, want bundled row kept after a non-authoritative empty listing", got)
 	}
 }

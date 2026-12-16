@@ -111,6 +111,24 @@ export function sessionCatalogServesRef(
   return catalog.models.some((entry) => entry.provider.trim().toLowerCase() === target && entry.model.trim() === model);
 }
 
+/** Keeps a full model ID on the primary instance when its excluded provider prefix is otherwise unavailable. */
+export function sessionQualifyFastCheapModel(
+  ref: string,
+  instances: InstanceEntry[],
+  selection: SessionInstanceSelection | null,
+  source: string,
+  settled: boolean,
+  primaryInstance?: string,
+  catalog?: ModelCatalog | null,
+): string {
+  const trimmed = ref.trim();
+  if (trimmed === "" || !settled) return trimmed;
+  if (sessionProviderEnabled(trimmed, instances, selection, source, settled)) return trimmed;
+  const primary = primaryInstance?.trim() ?? "";
+  if (primary === "" || !sessionCatalogServesRef(catalog ?? null, primary, trimmed)) return trimmed;
+  return `${primary}/${trimmed}`;
+}
+
 export function sessionDefaultOptedIn(
   defaultModel: string,
   instances: InstanceEntry[],

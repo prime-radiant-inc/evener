@@ -35,7 +35,9 @@ primary instance serves the whole ref as a model id: an OpenRouter full ID such
 as `anthropic/claude-opus-5` stays on OpenRouter when a separate `anthropic`
 instance is disabled or excluded for the draft. A ref whose prefix names an
 excluded instance and that the primary instance does not serve is still
-filtered.
+filtered. An inherited `fast_cheap_model` that uses this exception is qualified
+to the primary instance (`openrouter/anthropic/claude-opus-5`) so auxiliary
+calls route through it; genuine cross-instance refs keep their provider.
 
 Settings → Providers & credentials writes that flag through the instance's
 availability switch. New Session → Advanced → Instances for this session applies
