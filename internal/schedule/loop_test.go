@@ -563,6 +563,11 @@ func TestTickPendingAttemptSupersededByDefinitionEdit(t *testing.T) {
 	def := testDef("job")
 	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	lookups := 0
+	h.ad.lookupFn = func(string, []string) (TurnResult, bool, error) {
+		lookups++
+		return TurnResult{}, false, nil
+	}
 	mustTick(t, h)
 	if js := h.state(t); js.Pending == nil || !js.Pending.Slot.Equal(baseNow) {
 		t.Fatalf("pending = %+v, want slot %v", js.Pending, baseNow)
@@ -598,6 +603,9 @@ func TestTickPendingAttemptSupersededByDefinitionEdit(t *testing.T) {
 	}
 	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
 		t.Fatalf("superseded pending slot dispatched: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+	}
+	if lookups != 0 {
+		t.Fatalf("superseded never-dispatched pending looked up a start receipt %d times", lookups)
 	}
 }
 
@@ -888,47 +896,56 @@ func TestTickRetryAdoptsStartOnOriginalTargetAfterStickyTargetEdit(t *testing.T)
 	}
 }
 
-func TestTickRetryAdoptsStartOnOriginalExplicitRefAfterDefinitionEdit(t *testing.T) {
+func TestTickSupersededPendingAdoptsAcceptedStartAfterDefinitionEdit(t *testing.T) {
 	def := testDef("job")
 	def.Session = "local:s1"
 	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
-	h.ad.startFn = func(TurnInput) (TurnResult, error) {
+	var dispatchedID string
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		dispatchedID = in.ClientMutationID
 		return TurnResult{}, errors.New("connection reset after accept")
 	}
 	mustTick(t, h)
 	js := h.state(t)
-	if js.Pending == nil || js.Pending.Ref != "local:s1" {
-		t.Fatalf("pending = %+v, want persisted dispatch target local:s1", js.Pending)
+	if js.Pending == nil || js.Pending.Ref != "local:s1" || js.Pending.StartMutationID != dispatchedID {
+		t.Fatalf("pending = %+v, want persisted dispatch target and mutation ID %q", js.Pending, dispatchedID)
 	}
-	def.Session = "local:s2"
+	edited := def
+	edited.Session = "local:s2"
+	edited.Prompt = "updated prompt"
 	defPath := filepath.Join(h.dir, def.ID+".toml")
-	if err := writeDefinitionFile(defPath, def); err != nil {
+	if err := writeDefinitionFile(defPath, edited); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chtimes(defPath, def.CreatedAt, def.CreatedAt)
+	editTime := baseNow.Add(5 * time.Second)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatal(err)
+	}
 	h.ad.targets["local:s2"] = Target{Exists: true, InstanceID: "i2"}
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
-	var lookedUp []string
-	h.ad.lookupFn = func(ref string, _ []string) (TurnResult, bool, error) {
-		lookedUp = append(lookedUp, ref)
-		if ref == "local:s1" {
+	var lookedUpRefs []string
+	var lookedUpIDs [][]string
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		lookedUpRefs = append(lookedUpRefs, ref)
+		lookedUpIDs = append(lookedUpIDs, append([]string(nil), ids...))
+		if ref == "local:s1" && slices.Contains(ids, dispatchedID) {
 			return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t-accepted"}, true, nil
 		}
 		return TurnResult{}, false, nil
 	}
 	startsBefore := len(h.ad.starts)
-	h.ad.setNow(baseNow.Add(5 * time.Second))
+	h.ad.setNow(baseNow.Add(10 * time.Second))
 	mustTick(t, h)
 	js = h.state(t)
-	if !slices.Equal(lookedUp, []string{"local:s1"}) {
-		t.Fatalf("accepted-start lookups = %v, want only the dispatched target", lookedUp)
+	if !slices.Equal(lookedUpRefs, []string{"local:s1"}) || len(lookedUpIDs) != 1 || !slices.Equal(lookedUpIDs[0], []string{dispatchedID}) {
+		t.Fatalf("accepted-start lookups = refs %v ids %v, want original target with persisted ID %q", lookedUpRefs, lookedUpIDs, dispatchedID)
 	}
-	if js.ActiveRun == nil || js.ActiveRun.Ref != "local:s1" || js.ActiveRun.TurnID != "t-accepted" {
-		t.Fatalf("active run after retry = %+v, want adoption on original target", js.ActiveRun)
+	if js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.Ref != "local:s1" || js.ActiveRun.TurnID != "t-accepted" {
+		t.Fatalf("state after superseded edit = %+v, want adoption on original target", js)
 	}
 	if len(h.ad.starts) != startsBefore {
-		t.Fatalf("retry dispatched a new start after definition edit: starts=%d want %d", len(h.ad.starts), startsBefore)
+		t.Fatalf("superseded edit dispatched a new start: starts=%d want %d", len(h.ad.starts), startsBefore)
 	}
 }
 

@@ -127,14 +127,7 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 					return Run{}, err
 				}
 				if found {
-					run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
-					landed := landedTurn{
-						ref: targetRef, sessionID: cmp.Or(accepted.SessionID, pending.SessionID, sessionIDFromRef(targetRef)),
-						instanceID: cmp.Or(accepted.InstanceID, target.InstanceID), turnID: accepted.TurnID,
-					}
-					delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
-					startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-					return l.adopt(def, run, landed, startedAt, &delivered)
+					return l.adoptAcceptedPending(def, pending, slot, targetRef, target.InstanceID, accepted)
 				}
 			}
 			var (
@@ -172,14 +165,15 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 	if pending != nil {
 		pendingReason, interruptedTurnID = pending.Reason, pending.InterruptedTurnID
 	}
-	updatedPending, err := l.persistPending(def, runID, slot, pendingReason, "", interruptedTurnID, targetRef, nil, now)
+	startMutationID := scheduledStartMutationID(def, slot, pending)
+	updatedPending, err := l.persistPendingAttempt(def, runID, slot, pendingReason, "", interruptedTurnID, targetRef, startMutationID, nil, now)
 	if err != nil {
 		return Run{}, err
 	}
 	pending = updatedPending
 	run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
 	delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
-	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, scheduledStartMutationID(def, slot, pending))
+	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, startMutationID)
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
 		return l.adopt(def, run, landed, startedAt, &delivered)
@@ -212,13 +206,15 @@ func (l *Loop) settleDispatchFailure(def Definition, pending *PendingAttempt, ru
 }
 
 func pendingStartMutationIDs(def Definition, slot time.Time, pending *PendingAttempt) []string {
-	ids := []string{ClientMutationID(def.ID, slot, def.Prompt)}
-	if pending == nil || pending.InterruptedTurnID == "" {
-		return ids
+	var ids []string
+	if pending != nil && pending.InterruptedTurnID != "" {
+		ids = append(ids, RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID))
 	}
-	retryID := RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID)
-	if retryID != ids[0] {
-		ids = append([]string{retryID}, ids...)
+	if pending != nil && pending.StartMutationID != "" && !slices.Contains(ids, pending.StartMutationID) {
+		ids = append(ids, pending.StartMutationID)
+	}
+	if baseID := ClientMutationID(def.ID, slot, def.Prompt); !slices.Contains(ids, baseID) {
+		ids = append(ids, baseID)
 	}
 	return ids
 }
@@ -226,6 +222,9 @@ func pendingStartMutationIDs(def Definition, slot time.Time, pending *PendingAtt
 func scheduledStartMutationID(def Definition, slot time.Time, pending *PendingAttempt) string {
 	if pending != nil && pending.InterruptedTurnID != "" {
 		return RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID)
+	}
+	if pending != nil && pending.StartMutationID != "" {
+		return pending.StartMutationID
 	}
 	return ClientMutationID(def.ID, slot, def.Prompt)
 }
@@ -237,6 +236,40 @@ func (l *Loop) lookupAcceptedStart(ctx context.Context, ref string, mutationIDs 
 	lookupCtx, cancelLookup := l.adapterCallContext(ctx)
 	defer cancelLookup()
 	return l.adapter.LookupAcceptedStart(lookupCtx, ref, mutationIDs)
+}
+
+func (l *Loop) adoptAcceptedPending(def Definition, pending *PendingAttempt, slot time.Time, targetRef, instanceID string, accepted TurnResult) (Run, error) {
+	run := Run{RunID: pending.RunID, Slot: slot, Status: StatusRunning, Ref: targetRef}
+	landed := landedTurn{
+		ref: targetRef, sessionID: cmp.Or(accepted.SessionID, pending.SessionID, sessionIDFromRef(targetRef)),
+		instanceID: cmp.Or(accepted.InstanceID, instanceID), turnID: accepted.TurnID,
+	}
+	delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: pending.RunID, Reason: pendingDeliveryReason(pending)}
+	startedAt := l.adapter.Now().UTC().Truncate(time.Second)
+	return l.adopt(def, run, landed, startedAt, &delivered)
+}
+
+func (l *Loop) supersedePendingJob(ctx context.Context, def Definition, js *JobState, now time.Time) (*JobState, error) {
+	pending := js.Pending
+	if pending == nil {
+		return js, nil
+	}
+	if pending.StartMutationID != "" && pending.Ref != "" {
+		accepted, found, lookupErr := l.lookupAcceptedStart(ctx, pending.Ref, []string{pending.StartMutationID})
+		if ctx.Err() != nil {
+			return js, ctx.Err()
+		}
+		switch {
+		case lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing):
+			return js, lookupErr
+		case lookupErr == nil && found:
+			if _, err := l.adoptAcceptedPending(def, pending, pending.Slot, pending.Ref, "", accepted); err != nil {
+				return js, err
+			}
+			return l.loadJobState(def.ID)
+		}
+	}
+	return l.cancelPendingJob(def, now, ReasonSuperseded)
 }
 
 type scheduledInterruptResult int
@@ -313,6 +346,10 @@ func pendingDeliveryReason(pending *PendingAttempt) string {
 }
 
 func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID, ref string, notice *Notice, now time.Time) (*PendingAttempt, error) {
+	return l.persistPendingAttempt(def, runID, slot, reason, errText, interruptedTurnID, ref, "", notice, now)
+}
+
+func (l *Loop) persistPendingAttempt(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID, ref, startMutationID string, notice *Notice, now time.Time) (*PendingAttempt, error) {
 	updated := PendingAttempt{
 		RunID:             runID,
 		Slot:              slot,
@@ -321,6 +358,7 @@ func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reas
 		InterruptedTurnID: interruptedTurnID,
 		Ref:               ref,
 		SessionID:         sessionIDFromRef(ref),
+		StartMutationID:   startMutationID,
 		Error:             errText,
 	}
 	var result PendingAttempt
@@ -349,6 +387,10 @@ func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reas
 			}
 			if p.SessionID != updated.SessionID {
 				p.SessionID = updated.SessionID
+				changed = true
+			}
+			if updated.StartMutationID != "" && p.StartMutationID != updated.StartMutationID {
+				p.StartMutationID = updated.StartMutationID
 				changed = true
 			}
 			if p.Error != updated.Error {

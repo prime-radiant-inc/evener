@@ -202,7 +202,7 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 		}
 		anchor := definitionSlotAnchor(job.def.CreatedAt, job.fileMtime)
 		if !anchor.IsZero() && !js.Pending.Slot.After(anchor) {
-			if js, err = l.cancelPendingJob(job.def, now, ReasonSuperseded); err != nil {
+			if js, err = l.supersedePendingJob(ctx, job.def, js, now); err != nil {
 				return err
 			}
 		}

@@ -61,6 +61,7 @@ type PendingAttempt struct {
 	InterruptedTurnID string    `json:"interrupted_turn_id,omitempty"`
 	Ref               string    `json:"ref,omitempty"`
 	SessionID         string    `json:"session_id,omitempty"`
+	StartMutationID   string    `json:"start_mutation_id,omitempty"`
 	Error             string    `json:"error,omitempty"`
 }
 
