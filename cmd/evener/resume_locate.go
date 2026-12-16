@@ -83,6 +83,11 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 	}
 	homeDir := resolution.meta.HomeDir()
 	if explicitDir == "" {
+		if canonical, project, ok, err := adoptedForkWorkingDir(resolution, homeDir); err != nil {
+			return "", identifier.Project{}, err
+		} else if ok {
+			return canonical, project, nil
+		}
 		if homeDir == "" {
 			return "", identifier.Project{}, fmt.Errorf(
 				"resumed session %s records no working directory; pass --dir <path> to choose one", resolution.meta.ID)
@@ -136,6 +141,45 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 		project = identifier.Project{}
 	}
 	return wd, project, nil
+}
+
+// forkInheritedWorkingDir returns the runtime directory a fork child inherited
+// from its parent when the fork has no worktree re-entry record of its own.
+func forkInheritedWorkingDir(meta schema.SessionMeta) string {
+	if meta.WorktreePath != "" || meta.ParentSessionID == "" || meta.IsSubagent {
+		return ""
+	}
+	path := strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	if path == "" || !filepath.IsAbs(path) {
+		return ""
+	}
+	return path
+}
+
+// adoptedForkWorkingDir uses the inherited runtime directory for a bare
+// cross-bucket resume of a fork child, matching the hub's resume launch dir.
+// The inherited directory must still resolve into the bucket holding the
+// session; a missing directory falls back to the recorded home, while an
+// existing directory outside the bucket is refused like a repointed home.
+func adoptedForkWorkingDir(resolution resumeResolution, homeDir string) (string, identifier.Project, bool, error) {
+	inherited := forkInheritedWorkingDir(resolution.meta)
+	if inherited == "" {
+		return "", identifier.Project{}, false, nil
+	}
+	canonical, inheritedProject, err := adoptedHomeProject(resolution, inherited)
+	if err != nil {
+		if existingDirectory(inherited) {
+			return "", identifier.Project{}, false, err
+		}
+		return "", identifier.Project{}, false, nil
+	}
+	project := inheritedProject
+	if homeDir != "" && filepath.IsAbs(homeDir) {
+		if _, homeProject, homeErr := adoptedHomeProject(resolution, homeDir); homeErr == nil {
+			project = homeProject
+		}
+	}
+	return canonical, project, true, nil
 }
 
 // adoptedHomeProject canonicalizes the directory a resumed record saved and

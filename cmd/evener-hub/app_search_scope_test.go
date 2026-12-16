@@ -60,6 +60,60 @@ func TestHubSearchListsALiveSessionOnceAsLive(t *testing.T) {
 	}
 }
 
+// TestHubSearchLabelsResumedSessionByRecordedHome pins that live and past
+// search rows use the indexed project home even when the runtime directory
+// was changed with --dir, while a live row with no saved home falls back to
+// its runtime directory.
+func TestHubSearchLabelsResumedSessionByRecordedHome(t *testing.T) {
+	now := time.Now()
+	projectsRoot := filepath.Join(t.TempDir(), "projects")
+	stateDir := hubtest.ProjectDir(t, projectsRoot, "alpha")
+	home := filepath.Join(t.TempDir(), "project-home")
+	runtimeDir := filepath.Join(t.TempDir(), "runtime-dir")
+	endedID, liveID := hubtest.SessionID(t), hubtest.SessionID(t)
+	for _, meta := range []schema.SessionMeta{
+		{ID: endedID, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-time.Hour), Name: "Ended resumed session", ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir}},
+		{ID: liveID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Name: "Live resumed session", ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir}},
+	} {
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	liveOnlyID := hubtest.SessionID(t)
+	roster := hubcore.NewRosterWithEntries(
+		hubcore.LiveEntry{PID: 1, WorkingDir: runtimeDir, SessionID: liveID, Status: appwire.ThreadStatusActive},
+		hubcore.LiveEntry{PID: 2, WorkingDir: runtimeDir, SessionID: liveOnlyID, Status: appwire.ThreadStatusActive},
+	)
+	resp, err := hubSearch(context.Background(), hubcore.WebConfig{Past: past, Roster: roster}, appwire.SearchParams{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(map[string]appwire.SearchResult)
+	for _, group := range [][]appwire.SearchResult{resp.Live, resp.Past} {
+		for _, result := range group {
+			results[result.ID] = result
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+		want string
+	}{
+		{name: "live resumed", id: liveID, want: filepath.Base(home)},
+		{name: "past resumed", id: endedID, want: filepath.Base(home)},
+		{name: "live without saved home", id: liveOnlyID, want: filepath.Base(runtimeDir)},
+	} {
+		got, ok := results[tc.id]
+		if !ok {
+			t.Fatalf("%s result %q missing from search response: %+v", tc.name, tc.id, results)
+		}
+		if got.Project != tc.want {
+			t.Errorf("%s project label = %q, want %q", tc.name, got.Project, tc.want)
+		}
+	}
+}
+
 // A bounded past fetch must not crowd out a live session's own prompt match:
 // more than searchPastLimit other past-only sessions also matching the query,
 // all newer than the live session's own past-index entry, must not push that

@@ -188,6 +188,7 @@ func searchScopeAdmits(scope string, archived, live bool) bool {
 func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map[hubcore.ArchiveKey]bool, now time.Time) appwire.SearchResult {
 	// A live session with no meta yet has no last activity to age.
 	lastActivity := now
+	project := filepath.Base(le.WorkingDir)
 	// The roster never carries Project (only the Board's tree-building path
 	// resolves one, onto its own local copy search never sees), so
 	// LiveSessionArchived would always see it empty and skip the project
@@ -197,6 +198,9 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 	if cfg.Past != nil {
 		if pe, ok := cfg.Past.Find(le.SessionID); ok {
 			row := pe.Row()
+			if home := strings.TrimSpace(row.Meta().HomeDir()); home != "" {
+				project = filepath.Base(home)
+			}
 			lastActivity = hubcore.OrderUpdatedAt(row.UpdatedAt, row.CreatedAt)
 			if archiveEntry.Project.ID == "" {
 				if id, ok := stateDirProjectID(pe.StateDir); ok {
@@ -209,7 +213,7 @@ func liveSearchResult(cfg hubcore.WebConfig, le hubcore.LiveEntry, decisions map
 		ID:              le.SessionID,
 		Title:           liveTitle(le.SessionID, cfg.Past),
 		State:           hubcore.NormalizeState(le.Status),
-		Project:         filepath.Base(le.WorkingDir),
+		Project:         project,
 		Age:             "now",
 		Ref:             hubRefFromTreeNodeID(le.SessionID).String(),
 		AskPending:      le.PendingAsk,
@@ -270,11 +274,20 @@ func pastSearchResult(e hubcore.PastEntry, decisions map[hubcore.ArchiveKey]bool
 		ID:       row.ID,
 		Title:    searchPastTitle(e),
 		State:    "ended",
-		Project:  filepath.Base(row.WorkingDir),
+		Project:  searchProjectLabel(row.Meta()),
 		Age:      hubcore.AgeString(row.UpdatedAt),
 		Ref:      hubRefFromTreeNodeID(row.ID).String(),
 		Archived: pastArchived(e, decisions, now),
 	}
+}
+
+// searchProjectLabel derives the label from the indexed project home, falling
+// back to the persisted working directory for records without a home.
+func searchProjectLabel(meta schema.SessionMeta) string {
+	if home := strings.TrimSpace(meta.HomeDir()); home != "" {
+		return filepath.Base(home)
+	}
+	return filepath.Base(meta.EnvInfo.WorkingDir)
 }
 
 // pastArchived is a past entry's archived flag, the one pastSearchResult and

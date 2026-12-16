@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
@@ -438,6 +439,100 @@ func TestResumeAdoptsWorktreeRestoreRoot(t *testing.T) {
 			t.Errorf("resumed working dir = %q, want the worktree restore root %q", capture.workingDir, home.projectA)
 		}
 	})
+}
+
+// TestResumeAdoptsInheritedWorkingDirForWorktreeFork pins that a bare
+// cross-bucket resume of a fork made inside a linked worktree launches in the
+// inherited worktree directory, keeping the recorded project identity.
+func TestResumeAdoptsInheritedWorkingDirForWorktreeFork(t *testing.T) {
+	stateHome := testfs.CanonicalTempDir(t)
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("EVENER_STATE_DIR", "")
+	mainCheckout, linkedWorktree := gittest.NewLinkedWorktree(t)
+	mainProject, err := identifier.ResolveProject(mainCheckout)
+	if err != nil {
+		t.Fatalf("resolve main checkout: %v", err)
+	}
+	_, bucketA, err := agent.RuntimeDirWithStateHome(mainCheckout, "", stateHome)
+	if err != nil {
+		t.Fatalf("resolve project A bucket: %v", err)
+	}
+	projectB := testfs.CanonicalTempDir(t)
+	_, bucketB, err := agent.RuntimeDirWithStateHome(projectB, "", stateHome)
+	if err != nil {
+		t.Fatalf("resolve project B bucket: %v", err)
+	}
+	for _, bucket := range []string{bucketA, bucketB} {
+		if err := os.MkdirAll(bucket, 0o755); err != nil {
+			t.Fatalf("create bucket %s: %v", bucket, err)
+		}
+	}
+	wantWorktree, err := filepath.EvalSymlinks(linkedWorktree)
+	if err != nil {
+		t.Fatalf("canonicalize linked worktree: %v", err)
+	}
+	seedCrossBucketSession(t, bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.ParentSessionID = identifier.MustNewSessionID()
+		m.DivergenceTurn = 1
+		m.ProjectDir = mainCheckout
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: linkedWorktree}
+		m.WorktreePath = ""
+	})
+
+	assertCapture := func(t *testing.T, capture *resumeCapture) {
+		t.Helper()
+		if capture.stateDir != bucketA {
+			t.Errorf("resumed state dir = %q, want project A bucket %q", capture.stateDir, bucketA)
+		}
+		if capture.workingDir != wantWorktree {
+			t.Errorf("resumed working dir = %q, want inherited worktree %q", capture.workingDir, wantWorktree)
+		}
+		if capture.project.ID != mainProject.ID || capture.project.CanonicalPath != mainProject.CanonicalPath {
+			t.Errorf("restored project = %+v, want recorded home project %+v", capture.project, mainProject)
+		}
+	}
+	t.Run("serve", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, projectB, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("serve --resume of a worktree fork = %v, want the restore fixture", err)
+		}
+		assertCapture(t, capture)
+	})
+	t.Run("run", func(t *testing.T) {
+		capture := &resumeCapture{}
+		err := runCrossBucket(t, runConfig{resume: crossBucketSessionID}, projectB, capture)
+		if !errors.Is(err, errCrossBucketStop) {
+			t.Fatalf("run --resume of a worktree fork = %v, want the restore fixture", err)
+		}
+		assertCapture(t, capture)
+	})
+}
+
+// TestResumeForkRefusesInheritedWorkingDirOutsideBucket keeps automatic
+// cross-bucket adoption from following a fork's inherited directory outside
+// the saved project bucket.
+func TestResumeForkRefusesInheritedWorkingDirOutsideBucket(t *testing.T) {
+	home := newCrossBucketHome(t)
+	outside := filepath.Join(home.projectB, "outside-fork-dir")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("create outside directory: %v", err)
+	}
+	inherited := filepath.Join(home.projectA, "fork-dir")
+	if err := os.Symlink(outside, inherited); err != nil {
+		t.Fatalf("symlink inherited fork directory outside the project: %v", err)
+	}
+	seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+		m.ParentSessionID = identifier.MustNewSessionID()
+		m.DivergenceTurn = 1
+		m.ProjectDir = home.projectA
+		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: inherited}
+	})
+	err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, home.projectB, nil)
+	if err == nil {
+		t.Fatal("serve adopted an inherited fork directory outside its project bucket")
+	}
+	requireNames(t, err, "--dir")
 }
 
 func TestResumeAmbiguousAcrossBuckets(t *testing.T) {
