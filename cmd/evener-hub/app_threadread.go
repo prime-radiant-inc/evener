@@ -2105,10 +2105,10 @@ func pastRowThreadIdentity(row hubcore.PastRow) (ref, parentRef, kind string) {
 func pastRowInstanceID(ctx context.Context, cfg hubcore.WebConfig, row hubcore.PastRow) string {
 	if owner, ok := hubThreadFactsFor(ctx, cfg).subagentOwner(row.ID); ok {
 		for _, candidate := range []string{
-			owner.Entry.InstanceID,
+			owner.InstanceID,
 			owner.SessionID,
 			owner.Entry.SessionID,
-			owner.Entry.ThreadID,
+			owner.ThreadID,
 		} {
 			if candidate = strings.TrimSpace(candidate); candidate != "" {
 				return candidate
