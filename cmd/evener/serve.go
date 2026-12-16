@@ -467,6 +467,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	defer stopSignals()
 	ctx, cancel := deps.runContext(signalCtx)
 	defer cancel()
+	ctx = agent.WithSignalShutdown(ctx, signalCtx)
 
 	// Before anything that can create the user config root: the legacy-data
 	// guard inside EnsureUserConfigDirs reads an existing root as already
