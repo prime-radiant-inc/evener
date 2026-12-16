@@ -772,9 +772,9 @@ func (s *Session) WorktreeLane() WorktreeLane {
 }
 
 // clearRetainedWorktreeLocked drops a resumed session's retained lane record
-// once active occupancy owns the worktree fields, keeping the lane path for
-// close-time release of this session's own marker. Callers hold s.mu or are
-// still constructing the session before publication.
+// once a deliberate worktree switch or exit owns the worktree fields, keeping
+// the lane path for close-time release of this session's own marker. Callers
+// hold s.mu or are still constructing the session before publication.
 func (s *Session) clearRetainedWorktreeLocked() {
 	if s.worktreeRetainedManaged && strings.TrimSpace(s.worktreeRetainedPath) != "" {
 		s.worktreeRetiredManagedPaths = append(s.worktreeRetiredManagedPaths, s.worktreeRetainedPath)

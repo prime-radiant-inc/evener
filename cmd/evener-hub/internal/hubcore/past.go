@@ -1836,10 +1836,12 @@ func (i *PastIndex) RecentModels(limit int) []appwire.ModelDescriptor {
 // for the session creation flows' path dropdown (issue #35), ordered by
 // actual recency of use: the index's most-recently-updated-first session
 // order (session_order.go's sessionMetaLess — a session's UpdatedAt is its
-// last activity moment), not directory mtime. Entries with a blank WorkingDir
-// are skipped, as are entries whose WorkingDir no longer exists on disk
-// (issue #50) — a deleted project directory would otherwise linger in the
-// dropdown until it failed later at spawn/submit validation. Session
+// last activity moment), not directory mtime. A session with a recorded
+// project home contributes that home even when its runtime working directory
+// was changed by resume --dir. Entries with a blank directory are skipped, as
+// are entries whose directory no longer exists on disk (issue #50) — a deleted
+// project directory would otherwise linger in the dropdown until it failed
+// later at spawn/submit validation. Session
 // machinery is excluded: an evener-managed worktree lane (WorktreeManaged —
 // the delegate isolation and manage_worktree task lanes) has its WorkingDir
 // replaced by the project it was entered from (WorktreeRestoreRoot, following
@@ -1867,12 +1869,17 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 	candidates := make([]string, 0, len(i.all))
 	for _, e := range i.all {
 		row := e.row
-		dir := strings.TrimSpace(row.WorkingDir)
+		dir := strings.TrimSpace(row.ProjectDir)
 		if row.IsSubagent {
 			continue
 		}
 		if row.WorktreeManaged {
 			dir = strings.TrimSpace(row.WorktreeRestoreRoot)
+		} else if path := strings.TrimSpace(row.WorktreePath); path != "" {
+			dir = path
+		}
+		if dir == "" && !row.WorktreeManaged {
+			dir = strings.TrimSpace(row.WorkingDir)
 		}
 		if dir == "" || seen[dir] {
 			continue

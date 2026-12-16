@@ -403,14 +403,17 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 	if s.worktreeRestoreEnv != nil {
 		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
 	}
-	worktreePath := s.worktreeCurrentPath
-	worktreeManaged := s.worktreeCurrentManaged
-	if worktreePath == "" {
-		worktreePath = s.worktreeRetainedPath
-		worktreeManaged = s.worktreeRetainedManaged
-		if restoreRoot == "" {
+	worktreePath := s.worktreeRetainedPath
+	worktreeManaged := s.worktreeRetainedManaged
+	if worktreePath != "" {
+		// The retained lane is the persisted re-entry target even while startup
+		// occupancy holds a different managed lane.
+		if s.worktreeRetainedRestoreRoot != "" {
 			restoreRoot = s.worktreeRetainedRestoreRoot
 		}
+	} else {
+		worktreePath = s.worktreeCurrentPath
+		worktreeManaged = s.worktreeCurrentManaged
 	}
 	jobTreeRootSessionID := ""
 	jobTreeRevision := uint64(0)

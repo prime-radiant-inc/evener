@@ -163,12 +163,34 @@ func TestPastIndex_RecentProjectDirs_ExcludesSessionMachinery(t *testing.T) {
 		{ID: "02wMz5TxvLaneSubagentW1", UpdatedAt: now.Add(-30 * time.Second), EnvInfo: schema.EnvironmentInfo{WorkingDir: laneSubagent}, WorktreePath: laneSubagent, WorktreeManaged: true, WorktreeRestoreRoot: restoreeSub, IsSubagent: true},
 		{ID: "02wMz5TxvDelegateLaneW1", UpdatedAt: now.Add(-1 * time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: delegateLane}, IsSubagent: true},
 		{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: now.Add(-2 * time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}, WorktreePath: lane, WorktreeManaged: true},
-		{ID: "02wMz5Txv2enqVTitaig6F", UpdatedAt: now.Add(-3 * time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: unmanaged}, WorktreePath: unmanaged},
+		{ID: "02wMz5Txv2enqVTitaig6F", UpdatedAt: now.Add(-3 * time.Minute), ProjectDir: project, EnvInfo: schema.EnvironmentInfo{WorkingDir: unmanaged}, WorktreePath: unmanaged},
 		{ID: "02wMz5Txv47YP64RR3B9YJ", UpdatedAt: now.Add(-4 * time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: project}},
 	})
 	got := idx.RecentProjectDirs(15)
 	want := []string{restoree, unmanaged, project}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("RecentProjectDirs(15) = %v, want %v (machinery dirs %q, %q must be dropped; the rooted lane must surface its restore root %q)", got, want, lane, delegateLane, restoree)
+	}
+}
+
+// TestPastIndex_RecentProjectDirs_UsesRecordedHomeForResumedSession pins the
+// recents contribution of a session resumed with an explicit runtime directory:
+// its recorded project home carries recency, not the one-off runtime directory.
+func TestPastIndex_RecentProjectDirs_UsesRecordedHomeForResumedSession(t *testing.T) {
+	root := t.TempDir()
+	home := mkExistingDir(t, root, "project-home")
+	runtimeDir := mkExistingDir(t, root, "runtime-dir")
+	older := mkExistingDir(t, root, "older-project")
+
+	idx := closeOnCleanup(t, NewPastIndex(""))
+	now := time.Now().UTC()
+	idx.SeedForTest([]schema.SessionMeta{
+		{ID: "02wMz5TxvResumedHomeProject", UpdatedAt: now, ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir}},
+		{ID: "02wMz5TxvOlderProjectDir001", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: older}},
+	})
+	got := idx.RecentProjectDirs(15)
+	want := []string{home, older}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecentProjectDirs(15) = %v, want %v (recorded home %q must represent the resumed session, not runtime dir %q)", got, want, home, runtimeDir)
 	}
 }

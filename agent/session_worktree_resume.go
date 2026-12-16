@@ -399,6 +399,8 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	s.mu.Lock()
 	s.worktreeCurrentPath = activeRoot
 	s.worktreeCurrentManaged = true
-	s.clearRetainedWorktreeLocked()
+	// Startup occupancy is not a deliberate worktree switch: a resumed
+	// session's retained lane stays its persisted re-entry target while
+	// activeRoot remains the live occupancy for tools and thread/clear.
 	s.mu.Unlock()
 }

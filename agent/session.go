@@ -537,9 +537,10 @@ type Session struct {
 	worktreeCurrentManaged bool
 	// worktreeRetainedPath, worktreeRetainedManaged, and
 	// worktreeRetainedRestoreRoot preserve a resumed session's persisted lane
-	// record when an explicit --dir keeps the session out of worktree
-	// re-entry. Active occupancy fields take precedence once the session
-	// enters a lane; Meta writes the retained record while they are empty.
+	// record when an explicit --dir keeps the session out of worktree re-entry
+	// or starts it inside another managed lane. Meta writes the retained record
+	// while it exists; a deliberate worktree switch or exit clears it so active
+	// occupancy becomes the persisted target.
 	worktreeRetainedPath        string
 	worktreeRetainedManaged     bool
 	worktreeRetainedRestoreRoot string
