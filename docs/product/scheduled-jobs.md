@@ -152,8 +152,11 @@ Each job has at most one `active_run` (always `running` when present):
      `ClientMutationID` (`sha256(jobID | slot | prompt)`):
      - **Pending ask or awaiting answer:** leave the human's question open and
        queue the scheduled prompt behind it by persisting `pending`
-       (`queued_behind_ask`), emitting a `queued_behind_ask` notice, and
-       retrying each tick. The hub does not interrupt, answer, or clear the
+       (`queued_behind_ask`), emitting a `queued_behind_ask` notice only when
+       the attempt first enters that state, and retrying each tick without
+       re-emitting the queued notice (so a newer blocked overlap stays the
+       latest notice even with `keep_runs = 1`). The hub does not interrupt,
+       answer, or clear the
        pending ask. After the human answers, a `queued_behind_ask` attempt
        stays queued through the answer-processing turn, busy reads, and
        transient unavailable reads; delivery waits for the target to become
@@ -176,10 +179,12 @@ Each job has at most one `active_run` (always `running` when present):
        persist `pending` (`interrupt_pending`) and retry each tick inside
        grace; the delivered notice carries `interrupted_active_turn` as its
        reason. On a pending retry that would interrupt, the scheduler first
-       runs the existing `RequireIdle` dispatch with the same deterministic
-       mutation ID: an already-accepted journaled turn is adopted without
-       interrupting it, and only a typed busy refusal proceeds to interrupt
-       an unrelated active turn.
+       checks `evener/mutation/status` for the scheduled start IDs: an
+       already-accepted journaled turn is adopted without interrupting it.
+       Otherwise it interrupts the active turn and submits the start under an
+       unused deterministic retry ID derived from the interrupted turn, so a
+       durable busy rejection journaled by a pre-upgrade daemon under the
+       slot's original ID cannot poison the post-interrupt start.
      - **Other transient busy/unavailable target states:** persist `pending`
        (`target_busy` or `target_unavailable`) and retry each tick inside
        grace rather than recording a silent skip.

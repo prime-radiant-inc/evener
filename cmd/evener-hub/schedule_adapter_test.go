@@ -674,11 +674,12 @@ func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-cha
 // scriptedSource answers source RPCs from test-supplied functions.
 type scriptedSource struct {
 	appsource.Source
-	id          string
-	onRead      func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
-	onListTurns func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error)
-	onStart     func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
-	onInterrupt func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
+	id               string
+	onRead           func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
+	onListTurns      func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error)
+	onStart          func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
+	onInterrupt      func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
+	onMutationStatus func(context.Context, appwire.MutationStatusParams) (appwire.MutationStatusResponse, error)
 }
 
 func (s *scriptedSource) ID() string { return s.id }
@@ -718,6 +719,13 @@ func (s *scriptedSource) InterruptTurn(ctx context.Context, params appwire.TurnI
 		return s.onInterrupt(ctx, params)
 	}
 	return appwire.TurnInterruptResponse{}, errors.New("unexpected InterruptTurn")
+}
+
+func (s *scriptedSource) MutationStatus(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+	if s.onMutationStatus != nil {
+		return s.onMutationStatus(ctx, params)
+	}
+	return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{}}, nil
 }
 
 func stubThreadReadResp(bootGen, id, ref, instID, statusType string, turns ...appwire.Turn) appwire.ThreadReadResponse {
@@ -1100,6 +1108,165 @@ func TestScheduleAdapter_ClassifyTurnErrors(t *testing.T) {
 	}
 	if got := classifyScheduleTurnError(context.Canceled); !errors.Is(got, context.Canceled) {
 		t.Fatalf("classifyScheduleTurnError(context.Canceled) = %v, want context.Canceled", got)
+	}
+}
+
+func TestScheduleAdapter_LookupAcceptedStartUsesMutationStatus(t *testing.T) {
+	f := newScheduleRPCWebFixture(t, nil)
+	var got appwire.MutationStatusParams
+	f.web.sources.Add(&scriptedSource{
+		id: "peer-pre",
+		onMutationStatus: func(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+			got = params
+			return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{{
+				ClientMutationID: "sched-retry:accepted",
+				Disposition:      appwire.MutationDispositionApplied,
+				ThreadID:         "sess-1",
+				InstanceID:       "inst-1",
+				TurnID:           "turn-accepted",
+			}}}, nil
+		},
+	})
+
+	result, found, err := f.adapter.LookupAcceptedStart(t.Context(), "peer-pre:sess-1", []string{"sched-retry:accepted", "sched:base"})
+	if err != nil || !found {
+		t.Fatalf("LookupAcceptedStart = (%+v, %v, %v), want accepted start", result, found, err)
+	}
+	if result.TurnID != "turn-accepted" || result.SessionID != "sess-1" || result.InstanceID != "inst-1" {
+		t.Fatalf("LookupAcceptedStart result = %+v", result)
+	}
+	if got.Ref != "peer-pre:sess-1" || !slices.Equal(got.ClientMutationIDs, []string{"sched-retry:accepted", "sched:base"}) {
+		t.Fatalf("mutation status params = %+v", got)
+	}
+
+	result, found, err = f.adapter.LookupAcceptedStart(t.Context(), "peer-pre:sess-1", []string{"sched:missing"})
+	if err != nil || found {
+		t.Fatalf("LookupAcceptedStart(missing) = (%+v, %v, %v), want not found", result, found, err)
+	}
+}
+
+func TestSchedulePendingPreUpgradeDaemonUsesUnusedStartIDAfterInterrupt(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	f := newScheduleRPCWebFixture(t, nil)
+	clock := &scheduleIntegrationClock{now: t0}
+	f.adapter.now = clock.Now
+
+	const sessionID = "sess-1"
+	const ref = "peer-pre:" + sessionID
+	originalID := schedule.ClientMutationID("pre", t0, "PRE-UPGRADE-TOKEN")
+	var (
+		mu             sync.Mutex
+		approvalHolds  = true
+		activeTurnID   string
+		startIDs       []string
+		rejected       = map[string]bool{}
+		interruptCalls int
+	)
+	f.web.sources.Add(&scriptedSource{
+		id: "peer-pre",
+		onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			resp := stubThreadReadResp("live-boot", sessionID, ref, "inst-1", appwire.ThreadStatusActive)
+			if approvalHolds {
+				resp.Thread.Evener.PendingEscalations = []appwire.SandboxEscalationRequested{{EscalationID: "esc-1"}}
+				return resp, nil
+			}
+			if activeTurnID != "" {
+				resp.Thread.Evener.ActiveTurnID = activeTurnID
+				return resp, nil
+			}
+			resp.Thread.Status.Type = appwire.ThreadStatusIdle
+			return resp, nil
+		},
+		onInterrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			interruptCalls++
+			activeTurnID = ""
+			return appwire.TurnInterruptResponse{}, nil
+		},
+		onStart: func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			startIDs = append(startIDs, params.ClientMutationID)
+			if params.ClientMutationID == originalID || rejected[params.ClientMutationID] {
+				rejected[params.ClientMutationID] = true
+				return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy")
+			}
+			activeTurnID = "turn-scheduled"
+			return appwire.TurnStartResponse{
+				Turn:    appwire.Turn{ID: "turn-scheduled", Status: appwire.TurnStatusInProgress},
+				Receipt: appwire.MutationReceipt{ClientMutationID: params.ClientMutationID, ThreadID: sessionID, InstanceID: "inst-1"},
+			}, nil
+		},
+		onMutationStatus: func(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			// Pre-upgrade daemon journaled durable rejections; status omits
+			// rejected and unknown IDs and has no accepted start to report.
+			_ = params
+			return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{}}, nil
+		},
+	})
+
+	jobPath := filepath.Join(f.schedDir(), "pre.toml")
+	f.writeJob(t, "pre", fmt.Sprintf(`name = "Pre"
+enabled = true
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+prompt = "PRE-UPGRADE-TOKEN"
+grace = "1h"
+max_run = "45m"
+created_at = %q
+created_by = "user"
+`, ref, t0.Add(-48*time.Hour).Format(time.RFC3339)))
+	oldMtime := t0.Add(-48 * time.Hour)
+	if err := os.Chtimes(jobPath, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := t.Context()
+	if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	st, err := f.web.schedules.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Jobs["pre"] == nil || st.Jobs["pre"].Pending == nil || st.Jobs["pre"].Pending.Reason != schedule.ReasonTargetBusy {
+		t.Fatalf("state after approval wait = %+v, want pending target_busy", st.Jobs["pre"])
+	}
+
+	mu.Lock()
+	approvalHolds = false
+	activeTurnID = "turn-human"
+	mu.Unlock()
+	clock.Set(t0.Add(time.Minute))
+	if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("second tick: %v", err)
+	}
+
+	st, err = f.web.schedules.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := st.Jobs["pre"]
+	if js == nil || js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.TurnID != "turn-scheduled" {
+		t.Fatalf("state after interrupt = %+v, want delivered scheduled run", js)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if interruptCalls != 1 || len(startIDs) != 1 {
+		t.Fatalf("interrupts=%d starts=%v, want one interrupt and one post-interrupt start", interruptCalls, startIDs)
+	}
+	wantRetryID := schedule.RetryClientMutationID("pre", t0, "PRE-UPGRADE-TOKEN", "turn-human")
+	if startIDs[0] != wantRetryID || startIDs[0] == originalID {
+		t.Fatalf("start ID = %q, want unused retry ID %q", startIDs[0], wantRetryID)
+	}
+	if rejected[originalID] {
+		t.Fatalf("original start ID %q was submitted and durably rejected", originalID)
 	}
 }
 

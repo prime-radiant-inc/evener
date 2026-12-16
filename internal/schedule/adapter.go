@@ -122,6 +122,7 @@ type RunStatus struct {
 type Adapter interface {
 	Now() time.Time
 	ReadTarget(ctx context.Context, ref string) (Target, error)
+	LookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (TurnResult, bool, error)
 	CreateSession(ctx context.Context, in LaunchInput) (LaunchResult, error)
 	StartTurn(ctx context.Context, in TurnInput) (TurnResult, error)
 	PollTurn(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
@@ -134,6 +135,15 @@ type Adapter interface {
 func ClientMutationID(jobID string, slot time.Time, prompt string) string {
 	sum := sha256.Sum256([]byte(jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + prompt))
 	return "sched:" + hex.EncodeToString(sum[:12])
+}
+
+// RetryClientMutationID derives the deterministic idempotency key for a
+// scheduled start submitted after interrupting a named active turn. It stays
+// distinct from the slot's original ClientMutationID so a durable rejection
+// recorded against an earlier attempt cannot poison the retry.
+func RetryClientMutationID(jobID string, slot time.Time, prompt, interruptedTurnID string) string {
+	sum := sha256.Sum256([]byte("retry|" + jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + prompt + "|" + interruptedTurnID))
+	return "sched-retry:" + hex.EncodeToString(sum[:12])
 }
 
 // InterruptMutationID derives the deterministic idempotency key for

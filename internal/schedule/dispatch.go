@@ -51,7 +51,7 @@ func (l *Loop) dispatchManual(ctx context.Context, def Definition, js *JobState,
 		}
 	}
 	run := Run{RunID: NewRunID(), Slot: slot, Manual: true, Status: StatusRunning, Ref: targetRef}
-	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID)
+	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, "")
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
 		return l.adopt(def, run, landed, startedAt, nil)
@@ -94,27 +94,44 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 		case target.ResumeRequired:
 			return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusFailed, ReasonResumeRequired, "target session requires explicit user resume", now)
 		case target.AwaitingHuman:
-			notice := Notice{Kind: NoticeKindQueuedBehindAsk, Slot: slot, RunID: runID, Ref: targetRef, Reason: ReasonQueuedBehindAsk}
-			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", &notice, now)
+			var notice *Notice
+			if !queuedBehindAsk {
+				notice = &Notice{Kind: NoticeKindQueuedBehindAsk, Slot: slot, RunID: runID, Ref: targetRef, Reason: ReasonQueuedBehindAsk}
+			}
+			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", notice, now)
 			return Run{}, err
 		case target.ActiveTurn && !queuedBehindAsk:
 			instanceID = target.InstanceID
 			if pending != nil {
 				// A pending attempt may already have been accepted by a peer
-				// that lost the response. Replay its RequireIdle mutation first
-				// and interrupt only after a definitive busy refusal.
-				run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
-				delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
-				landed, retryErr := l.dispatch(ctx, def, run, targetRef, instanceID)
-				if retryErr == nil {
-					startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-					return l.adopt(def, run, landed, startedAt, &delivered)
-				}
+				// that lost the response. Check the durable mutation journal
+				// before interrupting so an accepted start is adopted and no
+				// busy request is submitted against a pre-upgrade daemon that
+				// would journal a durable rejection under this ID.
+				accepted, found, lookupErr := l.lookupAcceptedStart(ctx, targetRef, pendingStartMutationIDs(def, slot, pending))
 				if ctx.Err() != nil {
 					return Run{}, ctx.Err()
 				}
-				if !errors.Is(retryErr, ErrTargetBusy) {
-					return Run{}, l.settleDispatchFailure(def, pending, runID, slot, retryErr, now)
+				if lookupErr != nil {
+					if errors.Is(lookupErr, ErrTargetMissing) {
+						if isSticky {
+							targetRef, instanceID = "", ""
+							break
+						}
+						return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, lookupErr.Error(), now)
+					}
+					_, err := l.persistPending(def, runID, slot, ReasonTargetUnavailable, lookupErr.Error(), "", nil, now)
+					return Run{}, err
+				}
+				if found {
+					run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
+					landed := landedTurn{
+						ref: targetRef, sessionID: cmp.Or(accepted.SessionID, sessionIDFromRef(targetRef)),
+						instanceID: cmp.Or(accepted.InstanceID, target.InstanceID), turnID: accepted.TurnID,
+					}
+					delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
+					startedAt := l.adapter.Now().UTC().Truncate(time.Second)
+					return l.adopt(def, run, landed, startedAt, &delivered)
 				}
 			}
 			var (
@@ -147,7 +164,7 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 	}
 	run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
 	delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
-	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID)
+	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, scheduledStartMutationID(def, slot, pending))
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
 		return l.adopt(def, run, landed, startedAt, &delivered)
@@ -177,6 +194,34 @@ func (l *Loop) settleDispatchFailure(def Definition, pending *PendingAttempt, ru
 		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", nil, now)
 		return persistErr
 	}
+}
+
+func pendingStartMutationIDs(def Definition, slot time.Time, pending *PendingAttempt) []string {
+	ids := []string{ClientMutationID(def.ID, slot, def.Prompt)}
+	if pending == nil || pending.InterruptedTurnID == "" {
+		return ids
+	}
+	retryID := RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID)
+	if retryID != ids[0] {
+		ids = append([]string{retryID}, ids...)
+	}
+	return ids
+}
+
+func scheduledStartMutationID(def Definition, slot time.Time, pending *PendingAttempt) string {
+	if pending != nil && pending.InterruptedTurnID != "" {
+		return RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID)
+	}
+	return ClientMutationID(def.ID, slot, def.Prompt)
+}
+
+func (l *Loop) lookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (TurnResult, bool, error) {
+	if ref == "" || len(mutationIDs) == 0 {
+		return TurnResult{}, false, nil
+	}
+	lookupCtx, cancelLookup := l.adapterCallContext(ctx)
+	defer cancelLookup()
+	return l.adapter.LookupAcceptedStart(lookupCtx, ref, mutationIDs)
 }
 
 type scheduledInterruptResult int
@@ -346,10 +391,13 @@ func addNotice(cur *JobState, notice Notice) bool {
 	return true
 }
 
-func (l *Loop) dispatch(ctx context.Context, def Definition, run Run, targetRef, instanceID string) (landedTurn, error) {
+func (l *Loop) dispatch(ctx context.Context, def Definition, run Run, targetRef, instanceID, mutationID string) (landedTurn, error) {
 	mutID := manualMutationID(run.RunID)
 	if !run.Manual {
-		mutID = ClientMutationID(def.ID, run.Slot, def.Prompt)
+		mutID = mutationID
+		if mutID == "" {
+			mutID = ClientMutationID(def.ID, run.Slot, def.Prompt)
+		}
 	}
 	if targetRef != "" {
 		startCtx, cancelStart := l.adapterDispatchContext(ctx)

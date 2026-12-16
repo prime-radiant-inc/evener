@@ -111,6 +111,38 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 	}
 }
 
+func (a *hubScheduleAdapter) LookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (schedule.TurnResult, bool, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || len(mutationIDs) == 0 {
+		return schedule.TurnResult{}, false, nil
+	}
+	resp, err := hubMutationStatus(ctx, a.cfg, a.sources, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: mutationIDs})
+	if err != nil {
+		if isScheduleTargetMissingError(err) {
+			return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+		}
+		return schedule.TurnResult{}, false, err
+	}
+	byID := make(map[string]appwire.MutationReceipt, len(resp.Receipts))
+	for _, receipt := range resp.Receipts {
+		byID[strings.TrimSpace(receipt.ClientMutationID)] = receipt
+	}
+	for _, id := range mutationIDs {
+		receipt, ok := byID[strings.TrimSpace(id)]
+		if !ok {
+			continue
+		}
+		if turnID := strings.TrimSpace(receipt.TurnID); turnID != "" {
+			return schedule.TurnResult{
+				SessionID:  strings.TrimSpace(receipt.ThreadID),
+				InstanceID: strings.TrimSpace(receipt.InstanceID),
+				TurnID:     turnID,
+			}, true, nil
+		}
+	}
+	return schedule.TurnResult{}, false, nil
+}
+
 func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.LaunchInput) (schedule.LaunchResult, error) {
 	nonInteractive := true
 	params := appwire.ThreadStartParams{CWD: in.CWD, Model: in.Model, ReasoningEffort: in.Effort, NonInteractive: &nonInteractive, ClientMutationID: in.ClientMutationID}
