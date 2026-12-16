@@ -8,6 +8,8 @@ import { ToolCallItem } from "../ToolCallItem";
 import { toolRendererFor } from "../toolRenderers";
 import "./index";
 import { StubResizeObserver } from "../../../../resizeObserverTestUtils";
+import { chromeStore, resetChromeStoreForTests, useChromeStore } from "../../../../shell/chromeStore";
+import { PaneDocumentContext } from "../../../../shell/paneDocument";
 import { PaneVisibilityContext } from "../../../../shell/paneVisibility";
 import { useIsMobile } from "../../../../shell/useIsMobile";
 import {
@@ -21,6 +23,7 @@ import {
 import { activityDetailsThread } from "../../../../stores/sessionActivityTestUtils";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import { Button } from "../../../../widgets";
+import { appendPopout } from "../../../../widgets/internal/popoutTestUtils";
 import { SnapshotPane } from "./displayHtml";
 import { SnapshotSession, SnapshotWorkspace } from "./SnapshotWorkspace";
 
@@ -65,6 +68,7 @@ const displayUrl = (resolved: string) => `/api/html-displays/${encodeURIComponen
 const sourcePane = "pane_session_test";
 beforeEach(() => {
   resetWorkspaceStoreForTests();
+  resetChromeStoreForTests();
   workspaceStore.setState({
     panes: [{ id: sourcePane, type: "session", params: { ref: "remote:work" }, slot: "main" }],
     focusedPaneId: sourcePane,
@@ -76,10 +80,13 @@ const docs = () => presentedPanes(workspaceStore.getState().panes).filter((pane)
 function DocTab({ visible = true }: { visible?: boolean }) {
   const panes = useWorkspaceStore((state) => state.panes);
   const doc = presentedPanes(panes).find((pane) => pane.type === "doc");
+  const paneDocument = useChromeStore((state) => (doc ? (state.paneDocuments.get(doc.id) ?? document) : document));
   return (
-    <PaneVisibilityContext.Provider value={visible}>
-      <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>
-    </PaneVisibilityContext.Provider>
+    <PaneDocumentContext.Provider value={paneDocument}>
+      <PaneVisibilityContext.Provider value={visible}>
+        <div data-testid="doc-tab">{doc && <SnapshotPane params={doc.params as SnapshotParams} />}</div>
+      </PaneVisibilityContext.Provider>
+    </PaneDocumentContext.Provider>
   );
 }
 const localTree = (visible = true) => (
@@ -709,6 +716,91 @@ test("without atomic moves a hidden tab's frame does not float over the visible 
     view.rerender(localTree());
     expect(overlay.style.visibility).toBe("");
   } finally {
+    restore();
+  }
+});
+
+test("a popped-out tab carries the live frame into its window and returns it when closed", async () => {
+  const restore = stubAtomicMoves();
+  const popout = appendPopout();
+  interactiveFetch();
+  const view = render(
+    <SnapshotWorkspace>
+      <SnapshotSession sessionRef="local:s">{rowView("local:s", item)}</SnapshotSession>
+      <DocTab />
+    </SnapshotWorkspace>,
+  );
+  let tab: HTMLElement | undefined;
+  try {
+    const frame = await inlineFrame(view);
+    expect(view.container.contains(frame)).toBe(true);
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(docs()).toHaveLength(1));
+    expect(view.container.querySelector('[style*="min-block-size"]')).not.toBeNull();
+    const adopted = screen.getByTestId("doc-tab");
+    tab = adopted;
+    expect(adopted.contains(frame)).toBe(true);
+    // Dockview adopts the panel's DOM into the popout window and the shell
+    // republishes the pane's document without touching the slot.
+    act(() => {
+      popout.doc.body.append(adopted);
+      chromeStore.getState().setPaneDocumentsFor([docs()[0]!.id], popout.doc);
+    });
+    await waitFor(() => expect(popout.doc.contains(frame)).toBe(true));
+    // The one live frame follows its tab; closing there returns it to the row.
+    expect(frame.ownerDocument).toBe(popout.doc);
+    expect(frame.isConnected).toBe(true);
+    expect(frame.parentElement?.style.visibility).toBe("");
+    act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+    await waitFor(() => expect(view.container.contains(frame)).toBe(true));
+    expect(frame.ownerDocument).toBe(document);
+    expect(popout.doc.querySelector("iframe")).toBeNull();
+    expect(view.container.querySelector('[style*="min-block-size"]')).toBeNull();
+  } finally {
+    if (tab) view.container.appendChild(tab);
+    view.unmount();
+    popout.frame.remove();
+    restore();
+  }
+});
+
+test("without atomic moves a popped-out tab adopts the floating frame instead of leaving it in the opener", async () => {
+  const restore = stubFallbackBrowser();
+  const popout = appendPopout();
+  interactiveFetch();
+  const view = render(
+    <SnapshotWorkspace>
+      <SnapshotSession sessionRef="local:s">{rowView("local:s", item)}</SnapshotSession>
+      <DocTab />
+    </SnapshotWorkspace>,
+  );
+  let tab: HTMLElement | undefined;
+  try {
+    const frame = await inlineFrame(view);
+    expect(view.container.contains(frame)).toBe(true);
+    fireEvent.click(view.container.querySelector("[data-open-shell] button")!);
+    await waitFor(() => expect(docs()).toHaveLength(1));
+    const adopted = screen.getByTestId("doc-tab");
+    tab = adopted;
+    // The desktop fallback floats the frame over the tab's slot instead.
+    expect(adopted.contains(frame)).toBe(false);
+    act(() => {
+      popout.doc.body.append(adopted);
+      chromeStore.getState().setPaneDocumentsFor([docs()[0]!.id], popout.doc);
+    });
+    // A popover in the opener cannot cover a tab in a second window, so the
+    // frame is adopted into the window rather than left behind.
+    await waitFor(() => expect(popout.doc.contains(frame)).toBe(true));
+    expect(frame.ownerDocument).toBe(popout.doc);
+    expect(frame.isConnected).toBe(true);
+    act(() => workspaceStore.getState().closePane(docs()[0]!.id));
+    await waitFor(() => expect(view.container.contains(frame)).toBe(true));
+    expect(frame.ownerDocument).toBe(document);
+    expect(popout.doc.querySelector("iframe")).toBeNull();
+  } finally {
+    if (tab) view.container.appendChild(tab);
+    view.unmount();
+    popout.frame.remove();
     restore();
   }
 });
