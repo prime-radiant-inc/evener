@@ -31,6 +31,7 @@ func TestNormalizeRepository(t *testing.T) {
 		{"generic home-relative single segment", "git@git.example:tool.git", "git@git.example/~/tool"},
 		{"generic home-relative single segment ssh url", "ssh://git@git.example/~/tool.git", "git@git.example/~/tool"},
 		{"generic absolute single segment", "git@git.example:/srv.git", "git.example//srv"},
+		{"generic short host absolute scp", "gitbox:/srv/git/tool.git", "gitbox//srv/git/tool"},
 		{"generic home-relative ssh url keeps account", "ssh://alice@gitbox.example/~/repos/tool.git", "alice@gitbox.example/~/repos/tool"},
 		{"generic absolute path ignores account", "alice@code.example.com:/repos/tool.git", "code.example.com//repos/tool"},
 		{"git protocol", "git://github.com/owner/sub/repo.git", "github.com/owner/sub/repo"},

@@ -696,6 +696,15 @@ struct BoardManagementTests {
         #expect(
             ArchiveRecency.ordered([.undated, .older, .lastMonth, .thisMonth, .thisWeek, .yesterday, .today])
                 == [.today, .yesterday, .thisWeek, .thisMonth, .lastMonth, .older, .undated])
+
+        var havana = Calendar(identifier: .gregorian)
+        havana.timeZone = try #require(TimeZone(identifier: "America/Havana"))
+        havana.firstWeekday = 1
+        let transitionDay = try #require(
+            havana.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 12)))
+        let beforeMidnight = try #require(
+            havana.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 0, minute: 30)))
+        #expect(ArchiveRecency(date: beforeMidnight, now: transitionDay, calendar: havana) == .yesterday)
     }
 
     @Test func coalescedProjectFavoriteAndArchiveAddressEachMember() async throws {

@@ -175,7 +175,9 @@ func looksLikeUserlessScpRemote(value string) bool {
 		return false
 	}
 	if !strings.Contains(host, ".") && host != "localhost" {
-		return false
+		if isKnownURISchemeHost(host) || !strings.HasPrefix(repoPath, "/") {
+			return false
+		}
 	}
 	if strings.ContainsAny(repoPath, "@") {
 		return false
@@ -190,6 +192,15 @@ func looksLikeUserlessScpRemote(value string) bool {
 		return segments >= 2
 	}
 	return segments >= 1
+}
+
+func isKnownURISchemeHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "file", "http", "https", "ssh", "git", "ftp", "ftps", "sftp":
+		return true
+	default:
+		return false
+	}
 }
 
 func userlessScpRemoteURL(value string) string {

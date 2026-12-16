@@ -12,9 +12,12 @@ public enum ArchiveRecency: Hashable, Sendable {
             self = .today
             return
         }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: today), day >= yesterday {
-            self = .yesterday
-            return
+        if let previousDay = calendar.date(byAdding: .day, value: -1, to: today) {
+            let yesterday = calendar.startOfDay(for: previousDay)
+            if day >= yesterday {
+                self = .yesterday
+                return
+            }
         }
         if let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start, day >= weekStart {
             self = .thisWeek
@@ -25,11 +28,12 @@ public enum ArchiveRecency: Hashable, Sendable {
                 self = .thisMonth
                 return
             }
-            if let previousMonthStart = calendar.date(byAdding: .month, value: -1, to: monthStart),
-                day >= previousMonthStart
-            {
-                self = .lastMonth
-                return
+            if let previousMonth = calendar.date(byAdding: .month, value: -1, to: monthStart) {
+                let previousMonthStart = calendar.startOfDay(for: previousMonth)
+                if day >= previousMonthStart {
+                    self = .lastMonth
+                    return
+                }
             }
         }
         self = .older

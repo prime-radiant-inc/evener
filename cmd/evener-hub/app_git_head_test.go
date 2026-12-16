@@ -206,6 +206,9 @@ func TestSanitizeGitRemote(t *testing.T) {
 		{name: "userless scp-like absolute generic path", in: "code.example.com:/repos/tool.git", want: "ssh://code.example.com/repos/tool.git"},
 		{name: "userless ipv4 scp-like absolute", in: "192.168.1.20:/srv/git/tool.git", want: "ssh://192.168.1.20/srv/git/tool.git"},
 		{name: "userless ipv4 scp-like home-relative", in: "192.168.1.20:repos/tool.git", want: "ssh://192.168.1.20/~/repos/tool.git"},
+		{name: "userless short-host absolute scp", in: "gitbox:/srv/git/tool.git", want: "ssh://gitbox/srv/git/tool.git"},
+		{name: "userless short-host relative scp", in: "gitbox:repos/tool.git", want: ""},
+		{name: "opaque https absolute path", in: "https:/srv/git/repo.git", want: ""},
 		{name: "userless scp-like with password in path", in: "github.com:token@host/owner/repo.git", want: ""},
 		{name: "userless single-label scheme", in: "https:owner/repo.git", want: ""},
 		// A scheme with no authority cannot be parsed for which part is a
