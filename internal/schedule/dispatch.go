@@ -54,7 +54,7 @@ func (l *Loop) dispatchManual(ctx context.Context, def Definition, js *JobState,
 	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, "")
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-		return l.adopt(def, run, landed, startedAt, nil)
+		return l.adopt(def, run, landed, startedAt, nil, true)
 	}
 	return Run{}, err
 }
@@ -67,8 +67,12 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 	} else {
 		pending = nil
 	}
+	retryingPending := pending != nil
 	queuedBehindAsk := pending != nil && pending.Reason == ReasonQueuedBehindAsk
 	targetRef, isSticky := resolveDispatchTarget(def.Session, js.TargetSession)
+	if pending != nil && pending.Ref != "" {
+		targetRef = pending.Ref
+	}
 	instanceID := ""
 	if targetRef != "" {
 		readCtx, cancelRead := l.adapterCallContext(ctx)
@@ -89,7 +93,7 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 			if queuedBehindAsk {
 				reason = ReasonQueuedBehindAsk
 			}
-			_, err := l.persistPending(def, runID, slot, reason, readErr.Error(), "", nil, now)
+			_, err := l.persistPending(def, runID, slot, reason, readErr.Error(), "", targetRef, nil, now)
 			return Run{}, err
 		case target.ResumeRequired:
 			return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusFailed, ReasonResumeRequired, "target session requires explicit user resume", now)
@@ -98,7 +102,7 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 			if !queuedBehindAsk {
 				notice = &Notice{Kind: NoticeKindQueuedBehindAsk, Slot: slot, RunID: runID, Ref: targetRef, Reason: ReasonQueuedBehindAsk}
 			}
-			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", notice, now)
+			_, err := l.persistPending(def, runID, slot, ReasonQueuedBehindAsk, "", "", targetRef, notice, now)
 			return Run{}, err
 		case target.ActiveTurn && !queuedBehindAsk:
 			instanceID = target.InstanceID
@@ -120,18 +124,11 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 						}
 						return Run{}, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, lookupErr.Error(), now)
 					}
-					_, err := l.persistPending(def, runID, slot, ReasonTargetUnavailable, lookupErr.Error(), "", nil, now)
+					_, err := l.persistPending(def, runID, slot, ReasonTargetUnavailable, lookupErr.Error(), "", targetRef, nil, now)
 					return Run{}, err
 				}
 				if found {
-					run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
-					landed := landedTurn{
-						ref: targetRef, sessionID: cmp.Or(accepted.SessionID, sessionIDFromRef(targetRef)),
-						instanceID: cmp.Or(accepted.InstanceID, target.InstanceID), turnID: accepted.TurnID,
-					}
-					delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
-					startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-					return l.adopt(def, run, landed, startedAt, &delivered)
+					return l.adoptAcceptedPending(def, pending, slot, targetRef, target.InstanceID, accepted)
 				}
 			}
 			var (
@@ -156,26 +153,40 @@ func (l *Loop) dispatchScheduled(ctx context.Context, def Definition, js *JobSta
 			if queuedBehindAsk {
 				reason = ReasonQueuedBehindAsk
 			}
-			_, err := l.persistPending(def, runID, slot, reason, "", "", nil, now)
+			_, err := l.persistPending(def, runID, slot, reason, "", "", targetRef, nil, now)
 			return Run{}, err
 		default:
 			instanceID = target.InstanceID
 		}
 	}
+	// Persist the resolved dispatch target before StartTurn so a retry after a
+	// lost response adopts the turn against the session it was sent to, even
+	// if the job's target changes before the next tick.
+	pendingReason, interruptedTurnID := "", ""
+	if pending != nil {
+		pendingReason, interruptedTurnID = pending.Reason, pending.InterruptedTurnID
+	}
+	startMutationID := scheduledStartMutationID(def, slot, pending)
+	updatedPending, err := l.persistPendingAttempt(def, runID, slot, pendingReason, "", interruptedTurnID, targetRef, startMutationID, nil, now)
+	if err != nil {
+		return Run{}, err
+	}
+	pending = updatedPending
 	run := Run{RunID: runID, Slot: slot, Status: StatusRunning, Ref: targetRef}
 	delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: runID, Reason: pendingDeliveryReason(pending)}
-	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, scheduledStartMutationID(def, slot, pending))
+	landed, err := l.dispatch(ctx, def, run, targetRef, instanceID, startMutationID)
 	if err == nil {
 		startedAt := l.adapter.Now().UTC().Truncate(time.Second)
-		return l.adopt(def, run, landed, startedAt, &delivered)
+		updateStickyTarget := !retryingPending || landed.ref != pending.Ref
+		return l.adopt(def, run, landed, startedAt, &delivered, updateStickyTarget)
 	}
 	if ctx.Err() != nil {
 		return Run{}, ctx.Err()
 	}
-	return Run{}, l.settleDispatchFailure(def, pending, runID, slot, err, now)
+	return Run{}, l.settleDispatchFailure(def, pending, runID, slot, targetRef, err, now)
 }
 
-func (l *Loop) settleDispatchFailure(def Definition, pending *PendingAttempt, runID string, slot time.Time, err error, now time.Time) error {
+func (l *Loop) settleDispatchFailure(def Definition, pending *PendingAttempt, runID string, slot time.Time, targetRef string, err error, now time.Time) error {
 	reason := ReasonTargetBusy
 	if pending != nil && pending.Reason == ReasonQueuedBehindAsk {
 		reason = ReasonQueuedBehindAsk
@@ -184,26 +195,28 @@ func (l *Loop) settleDispatchFailure(def Definition, pending *PendingAttempt, ru
 	}
 	switch {
 	case errors.Is(err, ErrTargetBusy):
-		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", nil, now)
+		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", targetRef, nil, now)
 		return persistErr
 	case errors.Is(err, ErrTargetMissing):
 		return l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, err.Error(), now)
 	case errors.Is(err, ErrLaunchRejected):
 		return l.recordTerminalOutcome(def, pending, slot, StatusFailed, "", err.Error(), now)
 	default:
-		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", nil, now)
+		_, persistErr := l.persistPending(def, runID, slot, reason, err.Error(), "", targetRef, nil, now)
 		return persistErr
 	}
 }
 
 func pendingStartMutationIDs(def Definition, slot time.Time, pending *PendingAttempt) []string {
-	ids := []string{ClientMutationID(def.ID, slot, def.Prompt)}
-	if pending == nil || pending.InterruptedTurnID == "" {
-		return ids
+	var ids []string
+	if pending != nil && pending.InterruptedTurnID != "" {
+		ids = append(ids, RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID))
 	}
-	retryID := RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID)
-	if retryID != ids[0] {
-		ids = append([]string{retryID}, ids...)
+	if pending != nil && pending.StartMutationID != "" && !slices.Contains(ids, pending.StartMutationID) {
+		ids = append(ids, pending.StartMutationID)
+	}
+	if baseID := ClientMutationID(def.ID, slot, def.Prompt); !slices.Contains(ids, baseID) {
+		ids = append(ids, baseID)
 	}
 	return ids
 }
@@ -211,6 +224,9 @@ func pendingStartMutationIDs(def Definition, slot time.Time, pending *PendingAtt
 func scheduledStartMutationID(def Definition, slot time.Time, pending *PendingAttempt) string {
 	if pending != nil && pending.InterruptedTurnID != "" {
 		return RetryClientMutationID(def.ID, slot, def.Prompt, pending.InterruptedTurnID)
+	}
+	if pending != nil && pending.StartMutationID != "" {
+		return pending.StartMutationID
 	}
 	return ClientMutationID(def.ID, slot, def.Prompt)
 }
@@ -222,6 +238,49 @@ func (l *Loop) lookupAcceptedStart(ctx context.Context, ref string, mutationIDs 
 	lookupCtx, cancelLookup := l.adapterCallContext(ctx)
 	defer cancelLookup()
 	return l.adapter.LookupAcceptedStart(lookupCtx, ref, mutationIDs)
+}
+
+func (l *Loop) adoptAcceptedPending(def Definition, pending *PendingAttempt, slot time.Time, targetRef, instanceID string, accepted TurnResult) (Run, error) {
+	run := Run{RunID: pending.RunID, Slot: slot, Status: StatusRunning, Ref: targetRef}
+	landed := landedTurn{
+		ref: targetRef, sessionID: cmp.Or(accepted.SessionID, pending.SessionID, sessionIDFromRef(targetRef)),
+		instanceID: cmp.Or(accepted.InstanceID, instanceID), turnID: accepted.TurnID,
+	}
+	delivered := Notice{Kind: NoticeKindDelivered, Slot: slot, RunID: pending.RunID, Reason: pendingDeliveryReason(pending)}
+	startedAt := l.adapter.Now().UTC().Truncate(time.Second)
+	return l.adopt(def, run, landed, startedAt, &delivered, false)
+}
+
+func (l *Loop) supersedePendingJob(ctx context.Context, def Definition, js *JobState, now time.Time) (*JobState, error) {
+	pending := js.Pending
+	if pending == nil {
+		return js, nil
+	}
+	if pending.StartMutationID != "" && pending.Ref != "" {
+		accepted, found, lookupErr := l.lookupAcceptedStart(ctx, pending.Ref, []string{pending.StartMutationID})
+		if ctx.Err() != nil {
+			return js, ctx.Err()
+		}
+		switch {
+		case lookupErr != nil && !errors.Is(lookupErr, ErrTargetMissing):
+			if now.Sub(pending.Slot) > def.Grace {
+				unresolved := *pending
+				unresolved.Reason = ReasonTargetUnavailable
+				if err := l.recordTerminalOutcome(def, &unresolved, pending.Slot, StatusMissed, ReasonGraceExpired, lookupErr.Error(), now); err != nil {
+					return js, err
+				}
+				return l.loadJobState(def.ID)
+			}
+			_, err := l.persistPending(def, pending.RunID, pending.Slot, ReasonTargetUnavailable, lookupErr.Error(), pending.InterruptedTurnID, pending.Ref, nil, now)
+			return js, err
+		case lookupErr == nil && found:
+			if _, err := l.adoptAcceptedPending(def, pending, pending.Slot, pending.Ref, "", accepted); err != nil {
+				return js, err
+			}
+			return l.loadJobState(def.ID)
+		}
+	}
+	return l.cancelPendingJob(def, now, ReasonSuperseded)
 }
 
 type scheduledInterruptResult int
@@ -251,12 +310,12 @@ func (l *Loop) interruptForScheduled(ctx context.Context, def Definition, pendin
 		}
 		return pending, scheduledInterruptFinalized, l.recordTerminalOutcome(def, pending, slot, StatusInterrupted, ReasonTargetMissing, "", now)
 	case readErr != nil:
-		updated, err := l.persistPending(def, runID, slot, ReasonTargetUnavailable, readErr.Error(), "", nil, now)
+		updated, err := l.persistPending(def, runID, slot, ReasonTargetUnavailable, readErr.Error(), "", targetRef, nil, now)
 		return updated, scheduledInterruptWait, err
 	case !current.ActiveTurn || strings.TrimSpace(current.ActiveTurnID) != turnID:
 		// The target changed after the dispatch read; do not interrupt a turn
 		// the scheduler never classified as interruptible.
-		updated, err := l.persistPending(def, runID, slot, ReasonTargetBusy, "", "", nil, now)
+		updated, err := l.persistPending(def, runID, slot, ReasonTargetBusy, "", "", targetRef, nil, now)
 		return updated, scheduledInterruptWait, err
 	case current.InstanceID != "":
 		target.InstanceID = current.InstanceID
@@ -276,11 +335,11 @@ func (l *Loop) interruptForScheduled(ctx context.Context, def Definition, pendin
 	case errors.Is(intErr, ErrLaunchRejected):
 		return pending, scheduledInterruptFinalized, l.recordTerminalOutcome(def, pending, slot, StatusFailed, "", intErr.Error(), now)
 	case intErr != nil:
-		updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, intErr.Error(), "", nil, now)
+		updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, intErr.Error(), "", targetRef, nil, now)
 		return updated, scheduledInterruptContinue, err
 	}
 	notice := Notice{Kind: NoticeKindInterruptedActiveTurn, Slot: slot, RunID: runID, Ref: targetRef, TurnID: turnID}
-	updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, "", turnID, &notice, now)
+	updated, err := l.persistPending(def, runID, slot, ReasonInterruptPending, "", turnID, targetRef, &notice, now)
 	return updated, scheduledInterruptContinue, err
 }
 
@@ -297,13 +356,20 @@ func pendingDeliveryReason(pending *PendingAttempt) string {
 	return ""
 }
 
-func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID string, notice *Notice, now time.Time) (*PendingAttempt, error) {
+func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID, ref string, notice *Notice, now time.Time) (*PendingAttempt, error) {
+	return l.persistPendingAttempt(def, runID, slot, reason, errText, interruptedTurnID, ref, "", notice, now)
+}
+
+func (l *Loop) persistPendingAttempt(def Definition, runID string, slot time.Time, reason, errText, interruptedTurnID, ref, startMutationID string, notice *Notice, now time.Time) (*PendingAttempt, error) {
 	updated := PendingAttempt{
 		RunID:             runID,
 		Slot:              slot,
 		Reason:            reason,
 		StartedAt:         now,
 		InterruptedTurnID: interruptedTurnID,
+		Ref:               ref,
+		SessionID:         sessionIDFromRef(ref),
+		StartMutationID:   startMutationID,
 		Error:             errText,
 	}
 	var result PendingAttempt
@@ -324,6 +390,18 @@ func (l *Loop) persistPending(def Definition, runID string, slot time.Time, reas
 			}
 			if updated.InterruptedTurnID != "" && p.InterruptedTurnID != updated.InterruptedTurnID {
 				p.InterruptedTurnID = updated.InterruptedTurnID
+				changed = true
+			}
+			if p.Ref != updated.Ref {
+				p.Ref = updated.Ref
+				changed = true
+			}
+			if p.SessionID != updated.SessionID {
+				p.SessionID = updated.SessionID
+				changed = true
+			}
+			if updated.StartMutationID != "" && p.StartMutationID != updated.StartMutationID {
+				p.StartMutationID = updated.StartMutationID
 				changed = true
 			}
 			if p.Error != updated.Error {
@@ -424,7 +502,7 @@ func (l *Loop) dispatch(ctx context.Context, def Definition, run Run, targetRef,
 
 type landedTurn struct{ ref, sessionID, instanceID, turnID string }
 
-func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, notice *Notice) (Run, error) {
+func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, notice *Notice, updateStickyTarget bool) (Run, error) {
 	run.Ref, run.SessionID = res.ref, cmp.Or(res.sessionID, sessionIDFromRef(res.ref))
 	run.InstanceID, run.TurnID, run.StartedAt = res.instanceID, strings.TrimSpace(res.turnID), now
 	adopted, changed := run, false
@@ -437,7 +515,7 @@ func (l *Loop) adopt(def Definition, run Run, res landedTurn, now time.Time, not
 		if !run.Manual {
 			advanceLastSlot(cur, run.Slot)
 		}
-		if def.Session == SessionSticky && run.Ref != "" {
+		if updateStickyTarget && def.Session == SessionSticky && run.Ref != "" {
 			cur.TargetSession = run.Ref
 		}
 		if notice != nil {

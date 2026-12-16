@@ -1040,6 +1040,12 @@ type PluginLoadedData struct {
 	ManifestPath string `json:"manifest_path,omitempty"`
 }
 
+// ToolInventoryData is the payload for an EventToolInventoryChanged event.
+// Tools is the session's complete registered inventory after the change.
+type ToolInventoryData struct {
+	Tools []appwire.EvenerToolInfo `json:"tools,omitempty"`
+}
+
 // HookStartData is the payload for an EventHookStart event.
 type HookStartData struct {
 	Event      string `json:"event"`

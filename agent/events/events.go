@@ -121,6 +121,9 @@ const (
 	EventDelegateUpdated EventKind = "DELEGATE_UPDATED"
 	// EventPluginLoaded reports that a plugin was loaded.
 	EventPluginLoaded EventKind = "PLUGIN_LOADED"
+	// EventToolInventoryChanged reports that the session's registered tool
+	// inventory changed after startup, carrying the full current inventory.
+	EventToolInventoryChanged EventKind = "TOOL_INVENTORY_CHANGED"
 	// EventHookStart marks the start of a hook execution.
 	EventHookStart EventKind = "HOOK_START"
 	// EventHookEnd marks the end of a hook execution.

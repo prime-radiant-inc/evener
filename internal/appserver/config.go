@@ -101,10 +101,16 @@ const requestQueueCap = 64
 // thread/read watch, reconnect resync reads every tracked and watched ref at
 // once, and the TUI subscribes N+1 children on session entry — and 16 covers
 // those bursts while still closing the formerly unbounded goroutine/params
-// retention. A full cap blocks the worker's next slow-read dispatch — no wire
-// error, no Unavailable — so later requests head-of-line wait for a read to
-// finish; that wait is the design's second deliberate scheduling change.
+// retention. A full cap makes the next slow read wait off the ordered worker
+// for a slot — no wire error, no Unavailable — while ordered requests behind
+// it keep executing.
 const slowReadDispatchCap = 16
+
+// slowReadWaitCap bounds slow reads waiting off the ordered worker for a
+// dispatch slot. Up to this many wait without parking the worker; beyond it
+// the worker takes the slot acquisition itself, bounding retained frames like
+// the inbound queue rather than spawning unbounded waiters.
+const slowReadWaitCap = requestQueueCap
 
 // concurrentRequestCap bounds how many requests one connection holds in
 // flight in each pool a server's ConcurrentRequest names, apart from the slow

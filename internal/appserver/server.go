@@ -30,10 +30,9 @@ type Server struct {
 	// before the post-dequeue cancellation re-check, so a test can pin the
 	// re-check deterministically. Production leaves it nil.
 	afterWorkerDequeue func(appwire.Message)
-	// afterSlowReadAcquire runs on the worker goroutine after a slow-read
-	// cap slot is acquired and before the post-acquire cancellation
-	// re-check, so a test can pin that re-check deterministically.
-	// Production leaves it nil.
+	// afterSlowReadAcquire runs on the goroutine acquiring a slow-read cap
+	// slot, before the post-acquire cancellation re-check, so a test can pin
+	// that re-check deterministically. Production leaves it nil.
 	afterSlowReadAcquire func()
 	// slowReadStallThreshold is slowReadCapStallAdvisory, overridable by
 	// tests that drive the stall advisory without waiting 30 seconds.
@@ -212,6 +211,7 @@ func (s *Server) NewConnection(id string) *Connection {
 		send:                         make(chan appwire.Message, appwire.NotificationBufferCap),
 		requests:                     make(chan admittedRequest, s.requestQueueCapacity),
 		slowReadSlots:                make(chan struct{}, slowReadDispatchCap),
+		slowReadWaiters:              make(chan struct{}, slowReadWaitCap),
 		requestPools:                 make(map[string]int),
 		requestPoolSaturationAdvised: make(map[string]bool),
 		slowReadInflight:             map[*slowRead]struct{}{},
