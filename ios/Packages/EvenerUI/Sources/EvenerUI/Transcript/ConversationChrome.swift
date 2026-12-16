@@ -88,14 +88,46 @@ private struct ConversationChrome: ViewModifier {
 
 // MARK: - The state line
 
-/// What a session is doing, as the facts its state line is made of.
-private struct ConversationFacts: Equatable {
-    enum State: Equatable {
-        case failed, question, approval, awaitingAnswer, working, restartNeeded, warning
+/// What the header's state line says a conversation is doing.
+enum ConversationState: Equatable {
+    case failed, question, approval, awaitingAnswer, working, resumeHarness, restartNeeded, warning
+
+    /// The state of a live thread when no attention state stands in front of
+    /// it. A wire restart requirement wins: an owner on an incompatible
+    /// protocol refuses Resume until it is restarted. Otherwise a saved
+    /// installed harness asks for its own Resume; Restart belongs only to a
+    /// native session whose runtime must be restarted.
+    static func live(
+        resumeRequired: Bool, needsHarnessReconnect: Bool, restartRequired: Bool,
+        working: Bool, warning: Bool
+    ) -> Self? {
+        if restartRequired { return .restartNeeded }
+        if needsHarnessReconnect { return .resumeHarness }
+        if resumeRequired { return .restartNeeded }
+        if working { return .working }
+        if warning { return .warning }
+        return nil
     }
 
+    /// The line: "Failed", "Waiting for your answer", and so on.
+    var line: String {
+        switch self {
+        case .failed: String(localized: "Failed", comment: "State line of a conversation whose last turn failed.")
+        case .question: String(localized: "Waiting for your answer", comment: "State line of a conversation that asked the person a question.")
+        case .awaitingAnswer: String(localized: "Waiting for your reply")
+        case .approval: String(localized: "Waiting for approval", comment: "State line of a conversation that waits on an approval.")
+        case .resumeHarness: String(localized: "Resume harness", comment: "State line of a saved installed harness that waits for the person to resume it.")
+        case .restartNeeded: String(localized: "Restart needed", comment: "State line of a conversation whose session must be restarted.")
+        case .warning: String(localized: "Warning", comment: "State line of a conversation whose session raised a warning.")
+        case .working: ""
+        }
+    }
+}
+
+/// What a session is doing, as the facts its state line is made of.
+private struct ConversationFacts: Equatable {
     /// Nil for a session at rest, which carries no state line.
-    var state: State?
+    var state: ConversationState?
 
     @MainActor
     init(_ scope: SessionScope) {
@@ -110,20 +142,19 @@ private struct ConversationFacts: Equatable {
         case .awaitingAnswer: state = .awaitingAnswer
         case .nothing, nil:
             if let model {
-                if model.resumeRequired {
-                    state = .restartNeeded
-                } else if model.runningTurnId != nil || (model.awaitingAnswer && model.status.type == ThreadStatusType.active) {
-                    state = .working
-                } else if row?.state == .warning {
-                    state = .warning
-                }
+                state = ConversationState.live(
+                    resumeRequired: model.resumeRequired,
+                    needsHarnessReconnect: model.needsHarnessReconnect,
+                    restartRequired: model.status.type == ThreadStatusType.restartRequired,
+                    working: model.runningTurnId != nil || (model.awaitingAnswer && model.status.type == ThreadStatusType.active),
+                    warning: row?.state == .warning)
             } else {
                 state = Self.state(of: row?.state)
             }
         }
     }
 
-    private static func state(of board: BoardState?) -> State? {
+    private static func state(of board: BoardState?) -> ConversationState? {
         switch board {
         case .failed: .failed
         case .question: .question
@@ -134,23 +165,6 @@ private struct ConversationFacts: Equatable {
         case .working: .working
         case .waiting, .idle, .shutDown, nil: nil
         }
-    }
-
-    /// The line: "Failed", "Waiting for your answer", and so on.
-    var line: String {
-        guard let state else { return "" }
-        var parts: [String]
-        switch state {
-        case .failed: parts = [String(localized: "Failed", comment: "State line of a conversation whose last turn failed.")]
-        case .question: parts = [String(localized: "Waiting for your answer", comment: "State line of a conversation that asked the person a question.")]
-        case .awaitingAnswer: parts = [String(localized: "Waiting for your reply")]
-        case .approval: parts = [String(localized: "Waiting for approval", comment: "State line of a conversation that waits on an approval.")]
-        case .restartNeeded: parts = [String(localized: "Restart needed", comment: "State line of a conversation whose session must be restarted.")]
-        case .warning: parts = [String(localized: "Warning", comment: "State line of a conversation whose session raised a warning.")]
-        case .working:
-            return ""
-        }
-        return parts.joined(separator: " · ")
     }
 }
 
@@ -165,6 +179,6 @@ private struct TitleAndStateLine: ViewModifier {
     func body(content: Content) -> some View {
         let facts = ConversationFacts(scope)
         content
-            .conversationTitle(scope: scope, stateLine: facts.line)
+            .conversationTitle(scope: scope, stateLine: facts.state?.line ?? "")
     }
 }

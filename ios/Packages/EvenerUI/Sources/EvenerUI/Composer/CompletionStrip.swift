@@ -122,6 +122,14 @@ struct CompletionStrip: View {
             }
             .font(.caption).buttonStyle(.borderless).scrollIndicators(.hidden)
         }
+        if case .launch(let launch) = target, launch.selectionsUnsupported {
+            // The installed harness takes text only; the selection stays
+            // removable while Start waits.
+            Text("This harness accepts only text. Remove the selected skills or commands to start.",
+                 comment: "Shown under the New session selections while an installed harness holds Start.")
+                .font(.caption)
+                .foregroundStyle(Theme.inkSecondary)
+        }
         if let token {
             let query = String(token.dropFirst())
             let commands = controls.filter { matches($0.rawValue, query) }

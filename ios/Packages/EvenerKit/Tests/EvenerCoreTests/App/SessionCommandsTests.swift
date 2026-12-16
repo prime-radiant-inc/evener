@@ -73,6 +73,9 @@ struct SessionCommandsTests {
         var history = Kit.read([])
         history.thread.evener.ref = ref
         history.thread.evener.harness = "codex"
+        history.thread.evener.capabilities = ThreadCapabilities(
+            send: true, interrupt: true, shutdown: true, sharedNotes: true,
+            stopSubagent: true, pageBefore: true, windowRead: true)
         history.thread.evener.pendingAcpPermissions = [
             ACPPermission(requestId: "req-1", title: "Run the build?", options: [
                 ACPPermissionOption(optionId: "allow_once", name: "Allow once", kind: "allow_once"),
@@ -98,7 +101,9 @@ struct SessionCommandsTests {
         try await settled("the session needs the person") { scope.attention == .approval }
 
         // A slash names one of the harness's own commands, never an Evener
-        // session command: the text goes out as the prompt it is.
+        // session command: no Evener command completions are offered and the
+        // text goes out as the prompt it is.
+        #expect(SessionCommand.allCases.filter(scope.supports).isEmpty)
         try scope.composer.setText("/goal inspect the project")
         #expect(try await scope.submitComposer() == nil)
         try await settled("the prompt is on its way to the harness") {
