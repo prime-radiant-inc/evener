@@ -99,17 +99,27 @@ export function watchCadenceLabel(cadence: EvenerWatchCadence): string {
   }
 }
 
-// The armed wording, in one place so the rail's gloss and the session panel's
+// The state wording, in one place so the rail's gloss and the session panel's
 // own watch rows can never disagree about it.
 export function watchArmedLabel(state: SessionWatchState): string {
-  return state === "armed" ? "armed" : state === "ended" ? "not armed" : "unknown";
+  return state === "armed" ? "armed" : state === "ended" ? "ended" : "unknown";
 }
 
-// A watch row's second line: what it is waiting on, and whether it is still
-// armed. One line per watch, never a countdown - see watchDurationLabel.
+// A watch's state as its row reads it. An ended watch carries the reason the
+// runtime recorded so a cleared or replaced watch is distinguishable from one
+// that fired its one shot.
+export function watchStateLabel(watch: SessionWatch): string {
+  const label = watchArmedLabel(watch.state);
+  if (watch.state !== "ended") return label;
+  const reason = watch.watch.endReason?.trim();
+  return reason ? `${label}: ${reason}` : label;
+}
+
+// A watch row's second line: what it is waiting on, and its current state.
+// One line per watch, never a countdown - see watchDurationLabel.
 export function watchGloss(watch: SessionWatch): string {
   const parts = (watch.watch.cadence ?? []).map(watchCadenceLabel).filter((label) => label !== "");
-  parts.push(watchArmedLabel(watch.state));
+  parts.push(watchStateLabel(watch));
   return parts.join(" · ");
 }
 

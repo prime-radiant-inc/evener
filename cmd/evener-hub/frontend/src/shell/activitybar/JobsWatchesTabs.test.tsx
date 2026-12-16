@@ -133,8 +133,8 @@ test("watch tab reads typed receiver state and preserves cadence/delivery vocabu
   connectionStore.getState().connect(client);
   render(<WatchesTab now={NOW} scope={scope()} />);
   expect(await screen.findByText("heartbeat")).toBeTruthy();
-  expect(screen.getByText("every 5m · armed")).toBeTruthy();
-  expect(screen.getByText("after 10m · 1 delivery · not armed")).toBeTruthy();
+  expect(screen.getByText("armed · every 5m")).toBeTruthy();
+  expect(screen.getByText("ended · after 10m · 1 delivery")).toBeTruthy();
   expect(client.calls.filter((c) => c.method === "evener/thread/jobs/list")).toHaveLength(0);
 });
 
