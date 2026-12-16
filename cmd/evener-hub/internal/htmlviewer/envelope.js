@@ -129,6 +129,9 @@
     new MutationObserver(content).observe(document.documentElement, mutationOptions);
     // Late resource loads change overflow without a mutation or root resize.
     document.addEventListener("load", content, true);
+    // A CSS transition moves layout without a mutation, resize, or load.
+    document.addEventListener("transitionend", content, true);
+    document.addEventListener("transitioncancel", content, true);
     schedule();
   };
   sentinelProvesBoundary().then((proven) => {
