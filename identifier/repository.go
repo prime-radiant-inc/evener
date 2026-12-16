@@ -4,14 +4,17 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 )
 
-// NormalizeRepository returns the stable identity of a git origin remote:
-// lowercased "host[:port]/path" with credentials, query, fragment, default
-// scheme ports and a trailing ".git" removed. It returns "" for local paths
-// and remotes that are not an allowlisted network repository URL or scp-like
-// form, so unrelated working directories never coalesce by accident.
+// NormalizeRepository returns the stable identity of a raw git origin remote:
+// "host[:port]/path" with credentials, query, fragment, default scheme ports
+// and a trailing ".git" removed. Host names are lowercased; repository paths
+// are lowercased only on forges whose paths are case-insensitive. It returns
+// "" for local paths and remotes that are not an allowlisted network
+// repository URL or scp-like form, so unrelated working directories never
+// coalesce by accident.
 func NormalizeRepository(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -20,23 +23,7 @@ func NormalizeRepository(raw string) string {
 	if strings.Contains(trimmed, "://") {
 		return normalizeRepositoryURL(trimmed)
 	}
-	if host, _, ok := strings.Cut(trimmed, "/"); ok && looksLikeCanonicalRepositoryHost(host) {
-		if canonical := normalizeRepositoryIdentity(trimmed); canonical != "" {
-			return canonical
-		}
-	}
 	return normalizeRepositorySCP(trimmed)
-}
-
-func looksLikeCanonicalRepositoryHost(host string) bool {
-	if host == "" || host == "." || host == ".." || strings.HasPrefix(host, ".") || strings.ContainsAny(host, " \t\r\n@\\") {
-		return false
-	}
-	if host == "localhost" || strings.Contains(host, ".") {
-		return true
-	}
-	_, port, err := net.SplitHostPort(host)
-	return err == nil && port != ""
 }
 
 func normalizeRepositoryURL(raw string) string {
@@ -50,14 +37,15 @@ func normalizeRepositoryURL(raw string) string {
 	if !allowed {
 		return ""
 	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" {
+	hostname := strings.ToLower(parsed.Hostname())
+	if hostname == "" {
 		return ""
 	}
+	host := hostname
 	if port := parsed.Port(); port != "" && port != defaultPort {
-		host = net.JoinHostPort(host, port)
+		host = net.JoinHostPort(hostname, port)
 	}
-	repoPath := normalizeRepositoryPath(parsed.Path)
+	repoPath := normalizeRepositoryPath(parsed.Path, repositoryPathFoldsCase(hostname))
 	if repoPath == "" {
 		return ""
 	}
@@ -76,21 +64,34 @@ func normalizeRepositorySCP(raw string) string {
 		}
 		hostPart = hostPart[at+1:]
 	}
+	hostPart = strings.TrimSpace(hostPart)
 	if len(hostPart) == 1 && isASCIIAlphaNumeric(hostPart[0]) {
 		return ""
 	}
-	host := strings.ToLower(strings.TrimSpace(hostPart))
+	if hostPart == "." || hostPart == ".." || strings.HasPrefix(hostPart, ".") {
+		return ""
+	}
+	host := strings.ToLower(hostPart)
 	if host == "" || strings.ContainsAny(host, " \t\r\n/\\") {
 		return ""
 	}
-	repoPath := normalizeRepositoryPath(raw[colon+1:])
+	repoPath := normalizeRepositoryPath(raw[colon+1:], repositoryPathFoldsCase(host))
 	if repoPath == "" {
 		return ""
 	}
 	return host + "/" + repoPath
 }
 
-func normalizeRepositoryPath(raw string) string {
+func repositoryPathFoldsCase(host string) bool {
+	switch host {
+	case "github.com", "gitlab.com", "bitbucket.org", "codeberg.org":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeRepositoryPath(raw string, foldCase bool) string {
 	cleaned := strings.TrimSpace(raw)
 	cleaned = path.Clean("/" + strings.TrimLeft(cleaned, "/"))
 	cleaned = strings.Trim(cleaned, "/")
@@ -100,7 +101,9 @@ func normalizeRepositoryPath(raw string) string {
 	if strings.HasSuffix(strings.ToLower(cleaned), ".git") {
 		cleaned = strings.TrimSuffix(cleaned[:len(cleaned)-len(".git")], "/")
 	}
-	cleaned = strings.ToLower(cleaned)
+	if foldCase {
+		cleaned = strings.ToLower(cleaned)
+	}
 	if cleaned == "" {
 		return ""
 	}
@@ -117,10 +120,10 @@ func normalizeRepositoryPath(raw string) string {
 }
 
 // RepositoryProjectIDForScope is the navigation key for a repository
-// coalesced across hosts within one navigation catalog. The normalized
-// identity is accepted directly, without re-parsing it as a raw remote, so
-// single-label SSH hosts keep their identity; scope keeps active and archived
-// rows from sharing a key.
+// coalesced across hosts within one navigation catalog. A normalized identity
+// is accepted directly, without re-parsing it as a raw remote, so single-label
+// SSH hosts keep their identity; scope keeps active and archived rows from
+// sharing a key.
 func RepositoryProjectIDForScope(repository, scope string) string {
 	return repositoryProjectID(repository, scope)
 }
@@ -140,7 +143,7 @@ func repositoryProjectID(repository, scope string) string {
 	return projectIDFromReadable(readableProjectPath(normalized), seed)
 }
 
-// normalizeRepositoryIdentity accepts the canonical host/path form
+// normalizeRepositoryIdentity accepts the canonical host[:port]/path form
 // NormalizeRepository produces, so callers holding an already-normalized
 // identity can key it directly.
 func normalizeRepositoryIdentity(raw string) string {
@@ -153,16 +156,31 @@ func normalizeRepositoryIdentity(raw string) string {
 	if host == "" || host == "." || host == ".." || strings.HasPrefix(host, ".") || strings.ContainsAny(host, " \t\r\n@\\") {
 		return ""
 	}
-	if hostname, port, err := net.SplitHostPort(host); err != nil {
-		if strings.Contains(host, ":") {
+	hostname := host
+	if strings.Contains(host, ":") {
+		var port string
+		var err error
+		hostname, port, err = net.SplitHostPort(host)
+		if err != nil || hostname == "" || !validRepositoryPort(port) {
 			return ""
 		}
-	} else if hostname == "" || port == "" {
-		return ""
 	}
-	repoPath := normalizeRepositoryPath(trimmed[slash+1:])
+	repoPath := normalizeRepositoryPath(trimmed[slash+1:], repositoryPathFoldsCase(hostname))
 	if repoPath == "" {
 		return ""
 	}
 	return host + "/" + repoPath
+}
+
+func validRepositoryPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	value, err := strconv.Atoi(port)
+	return err == nil && value > 0 && value <= 65535
 }

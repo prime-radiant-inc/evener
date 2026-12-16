@@ -8,6 +8,31 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
+func TestBuildTreeClearsRepositoryWhenSessionsInOneDirectoryDisagree(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	resolved := map[string]identifier.Project{
+		"/local/checkout": {ID: "local-checkout-0123456789", CanonicalPath: "/local/checkout"},
+	}
+	metas := []schema.SessionMeta{
+		{
+			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/local/checkout", GitOriginURL: "git@github.com:owner/old.git"},
+		},
+		{
+			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/local/checkout", GitOriginURL: "git@github.com:owner/new.git"},
+		},
+	}
+	tree := BuildTreeAt(metas, nil, nil, now, resolved)
+	if len(tree.Projects) != 1 {
+		t.Fatalf("active projects = %d, want one directory project", len(tree.Projects))
+	}
+	if got := tree.Projects[0].Repository; got != "" {
+		t.Fatalf("conflicting origins produced repository %q, want empty", got)
+	}
+}
+
 func TestBuildTreeRecordsNormalizedProjectRepository(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)

@@ -609,12 +609,12 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 	replaced := make(map[int]hubcore.TreeProject)
 	skipped := make(map[int]bool)
 	visited := make(map[string]bool)
-	for index, project := range projects {
+	for _, project := range projects {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		repository := project.Repository
-		if repository == "" || visited[repository] {
+		if repository == "" || project.Key == "no-project" || visited[repository] {
 			continue
 		}
 		visited[repository] = true
@@ -650,7 +650,7 @@ func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects [
 		merged.Name = identity.Name
 		merged.WorkingDir = identity.WorkingDir
 		merged.Members = members
-		replaced[index] = merged
+		replaced[indices[0]] = merged
 		for _, other := range indices[1:] {
 			skipped[other] = true
 		}

@@ -260,6 +260,78 @@ func TestNavigationProjectionDoesNotCoalesceNoProjectRepository(t *testing.T) {
 	}
 }
 
+func TestNavigationCoalescingPreservesNoProjectRowBeforeResolvedRepositoryProjects(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-30 * 24 * time.Hour)
+	const origin = "https://github.com/owner/shared.git"
+	const (
+		noProjectSession = "host-a:01ARZ3NDEKTSV4RRFFQ69G5FAV"
+		localSession     = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+		remoteSession    = "host-b:01ARZ3NDEKTSV4RRFFQ69G5FAX"
+	)
+	metas := []schema.SessionMeta{
+		{
+			ID: noProjectSession, CreatedAt: old, UpdatedAt: old,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/a-unresolved", GitOriginURL: origin},
+		},
+		{
+			ID: localSession, CreatedAt: old, UpdatedAt: old,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/local/z-checkout", GitOriginURL: origin},
+		},
+		{
+			ID: remoteSession, CreatedAt: old, UpdatedAt: old,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/srv/z-other", GitOriginURL: origin},
+		},
+	}
+	resolved := map[string]identifier.Project{
+		"/local/z-checkout": {ID: "local-z-checkout-0123456789", CanonicalPath: "/local/z-checkout"},
+		"/srv/z-other":      {ID: "remote-z-other-0123456789", CanonicalPath: "/srv/z-other"},
+	}
+	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "00112233445566778899aabbccddeeff",
+		Revision:     1,
+		Tree:         tree,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := projection.CatalogPage(navigationResourceArchivedProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Projects) != 2 {
+		t.Fatalf("archived project count = %d, want no-project plus one coalesced repository row", len(catalog.Projects))
+	}
+	byKey := map[string]hubapi.NavigationProjectSummary{}
+	for _, summary := range catalog.Projects {
+		byKey[summary.Key] = summary
+	}
+	noProject, ok := byKey["no-project"]
+	if !ok || len(noProject.Members) != 0 || noProject.SessionCount != 1 {
+		t.Fatalf("no-project row = %+v (present=%v), want its own single-session row", noProject, ok)
+	}
+	syntheticKey := identifier.RepositoryProjectIDForScope("github.com/owner/shared", string(navigationResourceArchivedProjects))
+	coalesced, ok := byKey[syntheticKey]
+	if !ok || coalesced.SessionCount != 2 || len(coalesced.Members) != 2 {
+		t.Fatalf("coalesced row = %+v (present=%v), want two resolved members", coalesced, ok)
+	}
+	location, ok := projection.locations[noProjectSession]
+	if !ok || location.ProjectKey != "no-project" || location.Catalog != string(navigationResourceArchivedProjects) {
+		t.Fatalf("no-project location = %+v, want its own archived project key", location)
+	}
+	page, err := projection.ArchivedList(t.Context(), navigationArchivedListRequest{
+		Hint: navigationResourceArchivedProjects, ProjectKey: "no-project", Limit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || len(page.Sessions) != 1 || page.Sessions[0].Ref != noProjectSession {
+		t.Fatalf("no-project archived page = %+v, want its saved session", page)
+	}
+}
+
 func TestNavigationArchivedListServesCoalescedRepositoryMembers(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)

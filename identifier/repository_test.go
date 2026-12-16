@@ -7,44 +7,38 @@ const repositoryTestScope = "projects"
 func TestNormalizeRepository(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name       string
-		raw        string
-		want       string
-		idempotent bool
+		name string
+		raw  string
+		want string
 	}{
-		{"scp", "git@github.com:Owner/Repo.git", "github.com/owner/repo", true},
-		{"scp without user", "github.com:owner/repo", "github.com/owner/repo", true},
-		{"https credentials and query", "https://user:secret@github.com/owner/repo.git?token=hidden#fragment", "github.com/owner/repo", true},
-		{"ssh default port", "ssh://git@github.com:22/Owner/Repo.git/", "github.com/owner/repo", true},
-		{"ssh custom port", "ssh://git@github.com:2222/owner/repo.git", "github.com:2222/owner/repo", true},
-		// A single-label host/path identity is ambiguous with a relative local
-		// path, so raw parsing does not re-accept it; key generation consumes it directly.
-		{"ssh single label host", "ssh://git@gitbox/team/repo.git", "gitbox/team/repo", false},
-		{"canonical host path", "github.com/owner/repo", "github.com/owner/repo", true},
-		{"canonical host port path", "github.com:2222/owner/repo", "github.com:2222/owner/repo", true},
-		{"git protocol", "git://github.com/owner/sub/repo.git", "github.com/owner/sub/repo", true},
-		{"http", "http://example.com/owner/repo", "example.com/owner/repo", true},
-		{"empty", "   ", "", false},
-		{"file url", "file:///Users/jesse/git/evener", "", false},
-		{"local path", "/Users/jesse/git/evener", "", false},
-		{"relative path", "../owner/repo", "", false},
-		{"windows drive path", "C:/Users/jesse/repo", "", false},
-		{"windows drive backslash path", `C:\Users\jesse\repo`, "", false},
-		{"unsupported scheme", "ftp://example.com/owner/repo", "", false},
-		{"missing repository path", "https://github.com/owner", "", false},
-		{"scp with too few path segments", "git@github.com:repo", "", false},
-		{"host only", "https://github.com/", "", false},
+		{"scp", "git@github.com:Owner/Repo.git", "github.com/owner/repo"},
+		{"scp without user", "github.com:owner/repo", "github.com/owner/repo"},
+		{"scp subgroup", "gitlab.com:group/subgroup/repo.git", "gitlab.com/group/subgroup/repo"},
+		{"https credentials and query", "https://user:secret@github.com/owner/repo.git?token=hidden#fragment", "github.com/owner/repo"},
+		{"ssh default port", "ssh://git@github.com:22/Owner/Repo.git/", "github.com/owner/repo"},
+		{"ssh custom port", "ssh://git@github.com:2222/owner/repo.git", "github.com:2222/owner/repo"},
+		{"ssh single label host", "ssh://git@gitbox/team/repo.git", "gitbox/team/repo"},
+		{"custom host preserves path case", "ssh://git@git.example.com/Team/Repo.git", "git.example.com/Team/Repo"},
+		{"custom scp preserves path case", "git.example.com:Team/Repo.git", "git.example.com/Team/Repo"},
+		{"git protocol", "git://github.com/owner/sub/repo.git", "github.com/owner/sub/repo"},
+		{"http", "http://example.com/owner/repo", "example.com/owner/repo"},
+		{"empty", "   ", ""},
+		{"file url", "file:///Users/jesse/git/evener", ""},
+		{"local path", "/Users/jesse/git/evener", ""},
+		{"relative path", "../owner/repo", ""},
+		{"bare relative path", "github.com/owner/repo", ""},
+		{"windows drive path", "C:/Users/jesse/repo", ""},
+		{"windows drive backslash path", `C:\Users\jesse\repo`, ""},
+		{"unsupported scheme", "ftp://example.com/owner/repo", ""},
+		{"missing repository path", "https://github.com/owner", ""},
+		{"scp with too few path segments", "git@github.com:repo", ""},
+		{"host only", "https://github.com/", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if got := NormalizeRepository(tc.raw); got != tc.want {
 				t.Fatalf("NormalizeRepository(%q) = %q, want %q", tc.raw, got, tc.want)
-			}
-			if tc.idempotent {
-				if got := NormalizeRepository(tc.want); got != tc.want {
-					t.Fatalf("NormalizeRepository(%q) = %q, want idempotent %q", tc.want, got, tc.want)
-				}
 			}
 		})
 	}
@@ -63,8 +57,18 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 	if canonical := scoped("github.com/owner/repo"); canonical != first {
 		t.Fatalf("canonical identity produced %q, want %q", canonical, first)
 	}
-	if canonical := scoped("github.com:2222/owner/repo"); canonical != scoped("ssh://git@github.com:2222/owner/repo.git") {
+	subgroupSCP := "gitlab.com:group/subgroup/repo.git"
+	subgroupHTTPS := "https://gitlab.com/group/subgroup/repo.git"
+	if got, want := scoped(subgroupSCP), scoped(subgroupHTTPS); got == "" || got != want {
+		t.Fatalf("subgroup scp key = %q, want HTTPS key %q", got, want)
+	}
+	customPort := "ssh://git@github.com:2222/owner/repo.git"
+	customPortIdentity := NormalizeRepository(customPort)
+	if canonical := scoped("github.com:2222/owner/repo"); canonical != scoped(customPort) {
 		t.Fatalf("canonical host:port identity produced %q, want the URL's key", canonical)
+	}
+	if scoped(customPortIdentity) != scoped(customPort) {
+		t.Fatalf("normalized identity %q produced a different key than its remote", customPortIdentity)
 	}
 	if collision := scoped("https://github.com/2222/owner/repo"); collision == scoped("https://github.com:2222/owner/repo") {
 		t.Fatalf("repository on port 2222 collided with a path under user 2222: %q", collision)
@@ -75,6 +79,9 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 	}
 	if got, want := scoped(singleLabel), scoped("ssh://git@gitbox/team/repo.git"); got == "" || got != want {
 		t.Fatalf("single-label repository key = %q, want %q", got, want)
+	}
+	if scoped("git.example.com/Team/Repo") == scoped("git.example.com/team/repo") {
+		t.Fatal("case-sensitive server paths differing only by case must not share a key")
 	}
 	if err := ValidateProjectID(RepositoryProjectIDForScope("github.com/owner/repo", "archived_projects")); err != nil {
 		t.Fatalf("scoped RepositoryProjectIDForScope produced an invalid project ID: %v", err)

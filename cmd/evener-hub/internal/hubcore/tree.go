@@ -997,9 +997,12 @@ type projectAccum struct {
 	// sources is the set of owning sources of this project's sessions, used
 	// to resolve (source, project ID)-keyed archive decisions.
 	sources map[string]bool
-	// repository is the first normalized git origin remote recorded by a
-	// session in this project, used to coalesce cross-host duplicates.
-	repository string
+	// repository is the normalized git origin remote recorded by this
+	// project's sessions, used to coalesce cross-host duplicates. Sessions in
+	// one directory that report conflicting origins clear it so mixed histories
+	// never absorb another host's matching checkout.
+	repository         string
+	repositoryConflict bool
 }
 
 // Navigation lists top-level sessions only. A subagent is one its meta
@@ -1105,9 +1108,13 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		if acc.repository == "" {
-			if repository := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL); repository != "" {
+		if repository := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL); repository != "" && !acc.repositoryConflict {
+			switch {
+			case acc.repository == "":
 				acc.repository = repository
+			case acc.repository != repository:
+				acc.repository = ""
+				acc.repositoryConflict = true
 			}
 		}
 		acc.sources[sessionSourceFromID(m.ID)] = true
