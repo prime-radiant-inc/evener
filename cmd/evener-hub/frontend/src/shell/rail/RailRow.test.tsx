@@ -1868,14 +1868,20 @@ describe("watchGloss", () => {
   });
 
   // A one-shot that already fired but is still registered until its durable
-  // teardown lands (firedPendingEnd) is in the list but no longer armed.
+  // teardown lands (firedPendingEnd) is in the list but has ended.
   test.each([
     ["after", 90],
     ["output", undefined],
-  ] as const)("a watch that is no longer active reads as not armed (%s)", (kind, seconds) => {
+  ] as const)("a watch that is no longer active reads as ended (%s)", (kind, seconds) => {
     const watch = watchSummary({ active: false, cadence: [{ kind, seconds }] });
-    expect(watchGloss(watch)).toMatch(/not armed$/);
+    expect(watchGloss(watch)).toMatch(/ended$/);
     expect(watchGloss(watch)).not.toMatch(/· armed$/);
+  });
+
+  test("an ended watch's gloss carries its end reason", () => {
+    const watch = watchSummary({ active: false, endReason: "replaced", cadence: [{ kind: "every", seconds: 600 }] });
+    expect(watchGloss(watch)).toContain("replaced");
+    expect(watchGloss(watch)).not.toMatch(/\barmed\b/);
   });
 
   test("a watch with no cadence at all still says whether it is armed", () => {

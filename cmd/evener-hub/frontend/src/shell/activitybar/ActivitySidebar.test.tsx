@@ -242,6 +242,62 @@ test("the live watch detail names a named delegate's own watch and its job targe
   }
 });
 
+test("the watches tab header's armed count matches the armed rows it lists", async () => {
+  const client = activityClient();
+  client.on("evener/thread/activity/read", (params) => {
+    const summary = activitySummary(params.ref, params.scope);
+    summary.watches = { known: true, total: 4, active: 1, failed: 0, completed: 3 };
+    return summary;
+  });
+  client.on("evener/thread/watches/list", ({ ref: requestedRef, scope }) => ({
+    context: activityContext(requestedRef),
+    scope: scope ?? "session",
+    watches: [
+      activityWatch({
+        id: "armed",
+        note: "hourly",
+        deliveries: 4,
+        cadence: [{ kind: "every", seconds: 3600 }],
+      }),
+      activityWatch({
+        id: "ended-a",
+        note: "ended a",
+        active: false,
+        deliveries: 1,
+        endReason: "cleared",
+        cadence: [{ kind: "every", seconds: 1800 }],
+      }),
+      activityWatch({
+        id: "ended-b",
+        note: "ended b",
+        active: false,
+        cadence: [{ kind: "every", seconds: 900 }],
+      }),
+      activityWatch({
+        id: "ended-c",
+        note: "ended c",
+        active: false,
+        deliveries: 28,
+        endReason: "replaced",
+        cadence: [{ kind: "every", seconds: 300 }],
+      }),
+    ],
+    page: { complete: true, issues: [] },
+  }));
+  connectionStore.getState().connect(client);
+  installFocusedScope(ref);
+  activitySidebarStore.getState().openWith("watches");
+  mount();
+  const aside = await screen.findByTestId("activity-sidebar");
+  await waitFor(() => expect(aside.querySelectorAll("[data-watch-state]")).toHaveLength(4));
+  const armedRows = aside.querySelectorAll('[data-watch-state="armed"]').length;
+  const endedRows = aside.querySelectorAll('[data-watch-state="ended"]').length;
+  expect(armedRows).toBe(1);
+  expect(endedRows).toBe(3);
+  const tab = within(aside).getByRole("tab", { name: /^Watches/ });
+  expect(tab.textContent).toContain(`${armedRows}/${armedRows + endedRows}`);
+});
+
 test("closed sidebar owns no read and an open tab observes only its own collection", async () => {
   const client = activityClient();
   connectionStore.getState().connect(client);

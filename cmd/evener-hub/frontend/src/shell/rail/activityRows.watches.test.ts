@@ -81,34 +81,52 @@ describe("watchName", () => {
 });
 
 describe("watchMeta", () => {
-  test("scheduled with deliveries carries the cadence and delivery count", () => {
+  test("scheduled with deliveries carries the cadence, delivery count, and armed state", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 3 });
-    expect(watchMeta(w)).toBe("every 10m · 3 deliveries");
+    expect(watchMeta(w)).toBe("every 10m · 3 deliveries · armed");
   });
 
   test("scheduled with no deliveries carries the armed state", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 0, active: true });
     expect(watchMeta(w)).toBe("every 10m · armed");
-    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("every 10m · not armed");
+    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("every 10m · ended");
   });
 
   test("a single delivery is singular", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 1 });
-    expect(watchMeta(w)).toBe("every 10m · 1 delivery");
+    expect(watchMeta(w)).toBe("every 10m · 1 delivery · armed");
   });
 
-  test("a spent watch keeps its count and still says it is not armed", () => {
+  test("a spent watch keeps its count and says it ended", () => {
     // A one-shot whose teardown is pending arrives as active:false with the
     // delivery it already made. The count alone would read exactly like a watch
     // still waiting, which is the one thing the collapsed line must not do.
     const w = watch({ cadence: [{ kind: "after", seconds: 600 }], deliveries: 1, active: false });
-    expect(watchMeta(w)).toBe("after 10m · 1 delivery · not armed");
+    expect(watchMeta(w)).toBe("after 10m · 1 delivery · ended");
+  });
+
+  test("an ended watch names its end reason beside its historical count", () => {
+    const w = watch({
+      cadence: [{ kind: "every", seconds: 600 }],
+      deliveries: 3,
+      active: false,
+      endReason: "cleared",
+    });
+    const meta = watchMeta(w);
+    expect(meta).toContain("ended");
+    expect(meta).toContain("cleared");
+    expect(meta).toContain("3 deliveries");
+    expect(meta).not.toMatch(/\barmed\b/);
+    const facts = watchFacts(w, NOW);
+    expect(facts).toContain("ended");
+    expect(facts).toContain("cleared");
+    expect(facts).toContain("3 deliveries");
   });
 
   test("output watches read on output plus armed state", () => {
     const w = watch({ outputMatch: "/DONE/", cadence: [{ kind: "output" }], active: true });
     expect(watchMeta(w)).toBe("on output · armed");
-    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("on output · not armed");
+    expect(watchMeta({ ...w, state: "ended", watch: { ...w.watch, active: false } })).toBe("on output · ended");
   });
 
   test("event watches read on events plus armed state", () => {
@@ -294,7 +312,7 @@ describe("watchFacts", () => {
 
   test("never overstates an inactive watch as armed", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 1, active: false });
-    expect(watchFacts(w, NOW)).toBe("Fires every 10m · not armed · 1 delivery");
+    expect(watchFacts(w, NOW)).toBe("Fires every 10m · ended · 1 delivery");
   });
 
   test("an armed watch whose age cannot be computed still reads as armed", () => {
@@ -303,7 +321,7 @@ describe("watchFacts", () => {
     const w = watch({ cadence: [{ kind: "every", seconds: 600 }], deliveries: 0, createdAt: "not-a-time" });
     expect(watchFacts(w, NOW)).toBe("Fires every 10m · armed · no deliveries yet");
     expect(watchFacts({ ...w, state: "ended", watch: { ...w.watch, active: false } }, NOW)).toBe(
-      "Fires every 10m · not armed · no deliveries yet",
+      "Fires every 10m · ended · no deliveries yet",
     );
   });
 });

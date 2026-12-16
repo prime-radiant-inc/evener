@@ -20,7 +20,7 @@ import {
 import { formatClockTime } from "./displayFormat";
 import { stableDelegateDisplayStatus } from "./stableDelegate";
 import type { SessionWatch } from "./types.gen";
-import { watchArmedLabel, watchCadenceLabel, watchDurationLabel, watchNextFireLabel, watchTitle } from "./watchText";
+import { watchCadenceLabel, watchDurationLabel, watchNextFireLabel, watchStateLabel, watchTitle } from "./watchText";
 
 export interface ActivityRowBase {
   id: string;
@@ -146,10 +146,6 @@ export function watchDeliveryInstants(watch: SessionWatch): number[] {
     .sort((a, b) => a - b);
 }
 
-function armedState(watch: SessionWatch): string {
-  return watchArmedLabel(watch.state);
-}
-
 // The age since the watch was created, through the rail's own duration
 // vocabulary. An unparseable or non-positive span renders nothing rather than
 // a fabricated duration.
@@ -196,8 +192,8 @@ function eventCadenceDetail(watch: SessionWatch): string {
 
 // A watch row's second line: what its condition is, an approximate next fire
 // for a clock watch when the daemon derived one, then the count it has earned
-// or its armed state. The next fire is worded "next ~4m" (never "about", never
-// an exact clock time) and omitted entirely for output/event watches.
+// and its current state. The next fire is worded "next ~4m" (never "about",
+// never an exact clock time) and omitted entirely for output/event watches.
 export function watchMeta(watch: SessionWatch, now?: number): string {
   // Every configured trigger source is named, not just one condition kind: a
   // watch can carry an output match, an event trigger, and a clock cadence at
@@ -219,16 +215,15 @@ export function watchMeta(watch: SessionWatch, now?: number): string {
   }
   const parts = [...conditions];
   if (watch.watch.deliveries > 0) parts.push(deliveryCountLabel(watch.watch.deliveries));
-  // A spent watch keeps its count AND says it is not armed. The count alone
-  // reads exactly like a watch that is still waiting, which is the one thing a
-  // collapsed row must not do: a one-shot whose teardown is still pending
-  // arrives as active:false with the delivery it already made.
-  if (watch.watch.deliveries === 0 || watch.state !== "armed") parts.push(armedState(watch));
+  // Every row states its current state. A recurring watch with deliveries is
+  // still armed, and an ended watch's count is historical, so the count alone
+  // cannot tell them apart.
+  parts.push(watchStateLabel(watch));
   return parts.filter((part) => part !== "").join(" · ");
 }
 
-// A watch's one facts sentence, built only from real fields. The armed segment
-// reports the watch's real armed state: an inactive watch is never called armed.
+// A watch's one facts sentence, built only from real fields. The state segment
+// reports the watch's real state: an inactive watch is never called armed.
 export function watchFacts(watch: SessionWatch, now: number, targetLabel?: string): string {
   const segments: string[] = [];
   // Each condition the watch actually carries gets its own segment, so a
@@ -253,12 +248,12 @@ export function watchFacts(watch: SessionWatch, now: number, targetLabel?: strin
     segments.push(detail === "" ? waiting : `${waiting} ${detail}`);
   }
   if (watch.state !== "armed") {
-    segments.push(armedState(watch));
+    segments.push(watchStateLabel(watch));
   } else {
     const age = armedAgeLabel(watch, now);
     // An unparseable created_at leaves no age to show, but the sentence still
     // has to report the armed state itself rather than dropping the segment.
-    segments.push(age === undefined ? armedState(watch) : `armed ${age} ago`);
+    segments.push(age === undefined ? watchStateLabel(watch) : `armed ${age} ago`);
   }
   if (watch.watch.deliveries > 0) {
     segments.push(deliveryCountLabel(watch.watch.deliveries));
