@@ -146,12 +146,47 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: Reading
 
-    func testRecordedWriteFitsTheTranscriptAndOpensItsCompleteEvidence() {
+    private func openFullWorkingTranscript() {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         tap("settings.verbosity")
         tap("settings.verbosity.full")
         tap("BackButton")
         tap("sheet.settings.done")
+    }
+
+    func testWhiteboardAndOutgoingMessageKeepTheirContentAndDestination() {
+        openFullWorkingTranscript()
+        let note = revealRecordedCall("notes_agent_set")
+        waitFor(first("transcript.agentNote", in: note))
+        waitFor(first("whiteboard.next.1", in: note))
+        XCTAssertFalse(first("transcript.toolOutput", in: note).exists)
+        shot("inline-whiteboard")
+        waitFor(first("transcript.step.evidence", in: note)).tap()
+        waitFor(first("whiteboard.now", in: waitFor("evidence.agentNote")))
+        shot("evidence-whiteboard")
+        tap("BackButton")
+
+        let transcript = waitFor("transcript")
+        let recorded = first("transcript.call.delegate_send.")
+        for _ in 0..<6 where !recorded.exists || recorded.frame.minY < readableArea().minY {
+            dragBack(transcript)
+        }
+        let send = revealRecordedCall("delegate_send")
+        let agent = waitFor(first("transcript.go.agent.", in: send))
+        let message = waitFor(first("transcript.outgoingMessage", in: send))
+        shot("inline-agent-message")
+        XCTAssertTrue(message.staticTexts.firstMatch.exists)
+        XCTAssertGreaterThanOrEqual(message.frame.minY, agent.frame.maxY)
+        XCTAssertFalse(first("transcript.toolInput", in: send).exists)
+        waitFor(first("transcript.step.evidence", in: send)).tap()
+        waitFor(first("evidence.go.agent."))
+        waitFor("evidence.outgoingMessage")
+        XCTAssertFalse(element("evidence.output").exists)
+        shot("evidence-agent-message")
+    }
+
+    func testRecordedWriteFitsTheTranscriptAndOpensItsCompleteEvidence() {
+        openFullWorkingTranscript()
 
         let source = scrollBack(to: "transcript.writeSource")
         let readable = readableArea()

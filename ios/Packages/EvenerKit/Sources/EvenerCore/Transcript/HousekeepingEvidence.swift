@@ -31,17 +31,16 @@ public struct HousekeepingEvidence: Equatable, Sendable {
             guard let value, !value.trimmed.isEmpty else { return nil }
             return value
         }
-        func diagnostic() -> String? {
-            guard let text = confirmation, let separator = text.range(of: "\n\n") else { return nil }
-            return String(text[separator.upperBound...]).trimmed.nonEmpty
-        }
         switch item.toolName {
         case "notes_agent_set":
             let content = takeString("content")
             let legacyNote = takeString("note")
-            guard item.error == nil, !hasItemFailure(item), let stored = item.raw?["agentNote"]?.stringValue ?? content ?? legacyNote else { return nil }
-            change = .note(nonblank(stored))
-            confirmation = diagnostic()
+            let stored = item.raw?["agentNote"]?.stringValue
+            guard item.error == nil, !hasItemFailure(item), let text = stored ?? content ?? legacyNote else { return nil }
+            let note = nonblank(text)
+            guard note != nil || stored != nil || item.status == "completed" || confirmation != nil else { return nil }
+            change = .note(note)
+            confirmation = receiptDiagnostic(confirmation)
         case "urls_add":
             let requestedURL = takeString("url")
             let requestedLabel = takeString("label")
@@ -51,7 +50,7 @@ public struct HousekeepingEvidence: Equatable, Sendable {
             } else if let url = nonblank(requestedURL) {
                 change = .addedURL(url, label: nonblank(requestedLabel), id: nil)
             } else { return nil }
-            confirmation = diagnostic()
+            confirmation = receiptDiagnostic(confirmation)
         case "urls_remove":
             let requested = takeString("id")
             guard !hasItemFailure(item), let id = nonblank(item.raw?["id"]?.stringValue) ?? nonblank(requested) else { return nil }
@@ -79,4 +78,28 @@ public struct HousekeepingEvidence: Equatable, Sendable {
 
     /// Markdown presentation is bounded. The stored value remains available to Find and Copy.
     public static func preview(_ text: String) -> String { clip(text, 8_000) }
+}
+
+/// Only the complete whiteboard format can be laid out as progress. Other notes stay Markdown.
+public struct WhiteboardProgress: Sendable {
+    public let summary: String
+    public let now: String
+    public let next: [String]
+
+    public init?(_ note: String) {
+        guard HousekeepingEvidence.preview(note) == note else { return nil }
+        let lines = note.trimmingCharacters(in: .newlines)
+            .split(maxSplits: 4, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        func value(_ line: Substring, after prefix: String) -> String? {
+            guard line.hasPrefix(prefix) else { return nil }
+            return String(line.dropFirst(prefix.count)).trimmed.nonEmpty
+        }
+        guard (3...4).contains(lines.count), let summary = String(lines[0]).trimmed.nonEmpty,
+              let now = value(lines[1], after: "Now:") else { return nil }
+        let steps = lines.dropFirst(2).compactMap { value($0, after: "Next:") }
+        guard steps.count == lines.count - 2 else { return nil }
+        self.summary = summary
+        self.now = now
+        next = steps
+    }
 }

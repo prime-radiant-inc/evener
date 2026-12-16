@@ -300,6 +300,10 @@ the failed or running state once, alongside the recorded input and result.
 Recorded delegate evidence shows the assignment before the child transcript
 link and the returned status after it. Agent navigation resolves a
 producer-local child reference against the owning session’s host.
+An expanded `delegate_send` shows the outgoing message with its recipient and
+keeps replies in order. Delivery receipts stay in the details. `notes_agent_set`
+shows the recorded whiteboard or clear, preserving free-form Markdown and
+giving structured notes separate current and next steps.
 Appearance, text size, code size and spacing are device preferences shared
 across hubs and screens. Text and code sizes include two compact choices.
 The smallest text choice also sizes native controls, while iOS accessibility

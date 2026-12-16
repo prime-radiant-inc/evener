@@ -114,10 +114,11 @@ struct ToolPayloadTests {
     }
 
     @Test func repliesUseCanonicalReportsAndRetainEarlierUpdatesInOrder() throws {
-        var sent = tool("delegate_send", output: "earlier\nlatest\n[delegate_id dlg_1 · completed]")
+        var sent = tool("delegate_send", input: #"{"to":"dlg_1","content":"md-1"}"#, output: "earlier\nlatest\n[delegate_id dlg_1 · completed]")
         sent.raw = ["delegate_id": "dlg_1", "type": "delegate", "status": "completed", "output": "latest",
                     "earlier_results": [["output": "earlier", "action": "update"]]]
         let payload = ToolPayload(sent)
+        #expect(payload.outgoingMessage == [.text("md-1")])
         #expect(payload.result == [.message(role: "agent", text: "earlier"), .message(role: "agent", text: "latest")])
         #expect(payload.metadata["earlier_results"] == [["action": "update"]])
         #expect(payload.metadata["output"] == nil)
@@ -126,6 +127,121 @@ struct ToolPayloadTests {
         #expect(ToolPayload(sent).result == [.message(role: "agent", text: "latest")])
         sent.output = "[diagnostic]\n[unrelated footer]"
         #expect(ToolPayload(sent).result == [.message(role: "agent", text: "[diagnostic]\n[unrelated footer]")])
+    }
+
+    @Test func jobArgumentsDoNotAlsoBecomeAnOutgoingMessage() {
+        let item = tool("job_send_message", input: #"{"content":"md-1"}"#, output: "reply-1")
+        let payload = ToolPayload(item)
+        #expect(payload.input?["content"] == "md-1")
+        #expect(payload.outgoingMessage.isEmpty)
+        #expect(payload.result == [.message(role: "agent", text: "reply-1")])
+    }
+
+    @Test func aManagerInputReceiptIsNotAReply() throws {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        let input: JSONValue = ["to": "local:worker", "input_mode": "queue", "input": [
+            ["type": "text", "text": "part-1"],
+            ["type": "image", "mediaType": "image/png", "data": .string(png), "name": "map.png", "path": "out/map.png"],
+            ["type": "text", "text": "part-2"],
+            ["type": "image", "url": "https://example.test/route.png"],
+            ["type": "image", "url": .string("data:image/png;base64,\(png)")],
+            ["type": "image", "mediaType": "image/png"],
+        ]]
+        let receipt: JSONValue = ["queue": ["receipt": ["clientMutationId": "m1"]]]
+        let item = tool("delegate_send", input: try encoded(input), output: try encoded(receipt))
+        let payload = ToolPayload(item)
+        #expect(payload.input == input)
+        #expect(ToolSummary(item) == .message(to: "local:worker"))
+        #expect(payload.outgoingMessage == [
+            .text("part-1"), .image(ItemImage(src: "data:image/png;base64,\(png)", name: "map.png", path: "out/map.png")),
+            .text("part-2"), .attachment(kind: "image", mimeType: nil, uri: "https://example.test/route.png"),
+            .image(ItemImage(src: "data:image/png;base64,\(png)")),
+            .attachment(kind: "image", mimeType: "image/png", uri: nil),
+        ])
+        #expect(payload.result.isEmpty)
+        #expect(payload.metadata["queue"] == receipt["queue"])
+    }
+
+    @Test func outgoingFilesOfTheSameTypeKeepTheirIdentities() throws {
+        let input: JSONValue = ["to": "local:worker", "input_mode": "start", "input": [
+            ["type": "file", "mediaType": "text/plain", "name": "a.txt", "data": "YQ=="],
+            ["type": "file", "mediaType": "text/plain", "name": "b.txt", "data": "Yg=="],
+        ]]
+        let parts = ToolPayload(tool("delegate_send", input: try encoded(input))).outgoingMessage
+        #expect(parts == [
+            .attachment(kind: "file", mimeType: "text/plain", uri: nil, name: "a.txt"),
+            .attachment(kind: "file", mimeType: "text/plain", uri: nil, name: "b.txt"),
+        ])
+    }
+
+    @Test func aBackgroundHandoffKeepsWarningsOutOfTheAgentsVoice() {
+        let footer = "[delegate_id dlg_1 · steered · running in background]\nwarning: diagnostic-1"
+        var item = tool("delegate_send", input: #"{"to":"dlg_1","content":"md-1"}"#, output: footer)
+        item.raw = ["delegate_id": "dlg_1", "name": "survey", "running_in_background": true, "action": "steered", "warnings": ["diagnostic-1"]]
+        let payload = ToolPayload(item)
+        #expect(ToolSummary(item) == .message(to: "survey"))
+        #expect(payload.outgoingMessage == [.text("md-1")])
+        #expect(payload.result.isEmpty)
+        #expect(payload.metadata["warnings"] == ["diagnostic-1"])
+        #expect(payload.metadata["diagnostic"] == nil)
+        item.output = footer + "\n\ndiagnostic-3"
+        let repeated = ToolPayload(item)
+        #expect(repeated.result.isEmpty)
+        #expect(repeated.metadata["warnings"] == ["diagnostic-1"])
+        #expect(repeated.metadata["diagnostic"] == "diagnostic-3")
+        item.error = "diagnostic-2"
+        item.output = nil
+        #expect(ToolPayload(item).outgoingMessage == [.text("md-1")])
+        #expect(ToolPayload(item).result == [.text("diagnostic-2")])
+    }
+
+    @Test func aWhiteboardWriteKeepsOnlyTheDiagnosticAfterItsReceipt() {
+        var item = tool("notes_agent_set", input: #"{"content":"attempt-1"}"#, output: "receipt-1\n\ndiagnostic-1")
+        item.raw = ["agentNote": "stored-1"]
+        #expect(ToolPayload(item).whiteboard == "stored-1")
+        #expect(ToolPayload(item).result == [.text("diagnostic-1")])
+        item.raw = ["agentNote": ""]
+        item.output = "receipt-2"
+        #expect(ToolPayload(item).whiteboard == nil)
+        #expect(ToolSummary(item) == .housekeeping(.clearNote, target: nil))
+        #expect(ToolPayload(item).result.isEmpty)
+        item.raw = nil
+        item.error = "diagnostic-2"
+        item.output = nil
+        #expect(ToolPayload(item).whiteboard == nil)
+        #expect(ToolPayload(item).result == [.text("diagnostic-2")])
+    }
+
+    @Test func aWhiteboardClearNeedsConfirmation() {
+        var item = tool("notes_agent_set", input: #"{"content":""}"#)
+        #expect(ToolSummary(item) == .housekeeping(.updateNote, target: nil))
+        item.status = "inProgress"
+        #expect(ToolSummary(item) == .housekeeping(.updateNote, target: nil))
+        #expect(ToolEvidence(item) == .raw(argumentsJSON: item.argumentsJSON, output: nil))
+        item.status = "completed"
+        #expect(ToolSummary(item) == .housekeeping(.clearNote, target: nil))
+    }
+
+    @Test func oversizedWhiteboardRequestsKeepTheExpandableMarkdownPath() throws {
+        let note = "m\nNow: x\nNext: " + String(repeating: "n", count: 8_001)
+        var item = tool("notes_agent_set", input: try encoded(["content": .string(note)]))
+        item.status = "inProgress"
+        let source = try #require(ToolPayload(item).whiteboard)
+        #expect(source == note)
+        #expect(WhiteboardProgress(source) == nil)
+    }
+
+    @Test func onlyCompleteWhiteboardProgressGetsSplitIntoRows() throws {
+        let long = String(repeating: "a", count: 340)
+        let note = "**m1**\nNow: \(long)\nNext: n1"
+        let progress = try #require(WhiteboardProgress(note + "\nNext: n2"))
+        #expect(progress.summary == "**m1**")
+        #expect(progress.now == long)
+        #expect(progress.next == ["n1", "n2"])
+        #expect(WhiteboardProgress(note)?.next == ["n1"])
+        for other in ["# abc\n\n* item", "m\nNow: x", note + "\nmore", "m\nNow: \nNext: n"] {
+            #expect(WhiteboardProgress(other) == nil)
+        }
     }
 
     @Test func searchResultsKeepStructureAndWatchStateDoesNotRepeatItsFormattedOutput() throws {

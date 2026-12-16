@@ -643,7 +643,7 @@ extension ToolSummary {
         case .webFetch(let url, _): [url]
         case .webSearch(let query, _): [query]
         case .useSkill(let name): [name]
-        case .housekeeping(_, let target): [target]
+        case .housekeeping(_, let target), .message(let target): [target]
         case .taskList(let touch, _): [touch?.description]
         case .jobStatus(let job, _), .jobStop(let job, _): [job]
         case .jobWatch(_, let watchId): [watchId]

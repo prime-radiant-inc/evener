@@ -1,6 +1,11 @@
 import AppWireTypes
 import Foundation
 
+func receiptDiagnostic(_ text: String?) -> String? {
+    guard let text, let separator = text.range(of: "\n\n") else { return nil }
+    return String(text[separator.upperBound...]).trimmed.nonEmpty
+}
+
 /// The recorded input, the material a tool returned, and the facts about its execution.
 /// Code and command output stay literal. Only a tool or content envelope grants a string JSON semantics.
 public struct ToolPayload: Equatable, Sendable {
@@ -10,11 +15,13 @@ public struct ToolPayload: Equatable, Sendable {
         case completionReceipt(String)
         case message(role: String, text: String)
         case value(JSONValue)
-        case attachment(kind: String, mimeType: String?, uri: String?)
+        case attachment(kind: String, mimeType: String?, uri: String?, name: String? = nil)
         case image(ItemImage)
     }
 
     public let input: JSONValue?
+    public private(set) var outgoingMessage: [Part] = []
+    public private(set) var whiteboard: String?
     public private(set) var result: [Part] = []
     public private(set) var metadata: [String: JSONValue] = [:]
     public private(set) var isError: Bool
@@ -48,7 +55,40 @@ public struct ToolPayload: Equatable, Sendable {
         case "read_transcript", "read_session_transcript":
             if let output, !isError, let envelope = toolJSONResult(output) ?? Self.boundary(output).objectMembers,
                readTranscript(envelope, requestedRef: input?["transcript_ref"]?.stringValue) { return }
-        case "delegate_send", "job_send_message":
+        case "notes_agent_set":
+            if let fields = HousekeepingEvidence(item, arguments: input?.objectMembers ?? [:]),
+               case .note(let note) = fields.change {
+                whiteboard = note
+                if let text = fields.output { result.append(.text(text)) }
+                return
+            }
+        case "delegate_send":
+            if let text = input?["content"]?.stringValue?.nonEmpty {
+                outgoingMessage = [.text(text)]
+            } else if let blocks = input?["input"]?.arrayElements {
+                outgoingMessage = blocks.compactMap { block in
+                    guard let type = block["type"]?.stringValue else { return nil }
+                    if type == "text" { return block["text"]?.stringValue.map(Part.text) }
+                    let mime = block["mediaType"]?.stringValue
+                    let uri = block["url"]?.stringValue
+                    let name = block["name"]?.stringValue?.nonEmpty
+                    let path = block["path"]?.stringValue?.nonEmpty
+                    let data = block["data"]?.stringValue?.nonEmpty
+                    if type == "image", let src = Self.inlineImageSource(kind: type, mime: mime, data: data, uri: uri) {
+                        return .image(ItemImage(src: src, name: name, path: path))
+                    }
+                    return .attachment(kind: type, mimeType: mime, uri: uri, name: name ?? path)
+                }
+            }
+            // Manager input returns an admission receipt, never a reply from the recipient.
+            if !isError, input?["input_mode"] != nil {
+                if let receipt = item.raw?.objectMembers ?? output.flatMap({ Self.boundary($0).objectMembers }) {
+                    metadata = receipt
+                } else if let output { metadata["receipt"] = .string(output) }
+                return
+            }
+            fallthrough
+        case "job_send_message":
             if !isError { readDelegateReply(printed: output, state: item.raw?.objectMembers); return }
         default: break
         }
@@ -89,7 +129,9 @@ public struct ToolPayload: Equatable, Sendable {
         if !earlier.isEmpty { fields["earlier_results"] = .array(earlier) }
         if let reply = fields.removeValue(forKey: "output")?.stringValue?.nonEmpty {
             result.append(.message(role: "agent", text: reply))
-        } else if earlier.isEmpty, let printed {
+        } else if earlier.isEmpty, fields["action"] != nil, let diagnostic = receiptDiagnostic(printed) {
+            fields["diagnostic"] = .string(diagnostic)
+        } else if earlier.isEmpty, fields["action"] == nil, fields["running_in_background"] != true, let printed {
             var text = printed
             let tail = lastLine(printed.trimmingCharacters(in: .newlines))
             if tail.hasPrefix("[delegate_id "), tail.hasSuffix("]"), tail.contains(" · "),
@@ -191,6 +233,12 @@ public struct ToolPayload: Equatable, Sendable {
         }
     }
 
+    private static func inlineImageSource(kind: String?, mime: String?, data: String?, uri: String?) -> String? {
+        if let mime, mime.hasPrefix("image/"), let data { return "data:\(mime);base64,\(data)" }
+        if ["image", "image_url", "input_image"].contains(kind), let uri, uri.hasPrefix("data:image/") { return uri }
+        return nil
+    }
+
     private mutating func append(_ value: JSONValue, hasImages: Bool, depth: Int = 0) {
         guard depth < 20 else { result.append(.value(value)); return }
         if let text = value.stringValue {
@@ -225,10 +273,9 @@ public struct ToolPayload: Equatable, Sendable {
                     ?? fields[kind ?? ""]?.objectMembers ?? fields
                 let mime = resource.string("mimeType") ?? resource.string("media_type")
                 let uri = resource.string("uri") ?? resource.string("url") ?? fields.string("image_url") ?? fields["image_url"]?["url"]?.stringValue
-                if let mime, mime.hasPrefix("image/"), let data = resource.string("data") ?? resource.string("blob") {
-                    if !hasImages { result.append(.image(ItemImage(src: "data:\(mime);base64,\(data)"))) }
-                } else if ["image", "image_url", "input_image"].contains(kind), let uri, uri.hasPrefix("data:image/") {
-                    if !hasImages { result.append(.image(ItemImage(src: uri))) }
+                let data = resource.string("data") ?? resource.string("blob")
+                if let src = Self.inlineImageSource(kind: kind, mime: mime, data: data, uri: uri) {
+                    if !hasImages { result.append(.image(ItemImage(src: src))) }
                 } else {
                     result.append(.attachment(kind: kind ?? "resource", mimeType: mime, uri: uri))
                     if let text = resource.string("text") { result.append(.text(text)) }

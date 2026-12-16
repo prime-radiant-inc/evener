@@ -248,6 +248,14 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(Set(hits.map(\.after)) == [" seven", " eight"])
     }
 
+    @Test func findIndexesTheMessageAndRecordedRecipientTogether() async {
+        var send = tool("send", "delegate_send")
+        send.argumentsJSON = #"{"to":"dlg_1","content":"body-1"}"#
+        send.raw = ["name": "survey-1", "delegate_id": "dlg_1"]
+        let blocks = await arrange([makeTurn([user("input"), send])])
+        #expect(blocks.contains { $0.searchText.contains("survey-1") && $0.searchText.contains("body-1") })
+    }
+
     @Test func findReadsANotificationRowAsItShows() async throws {
         let frame = """
             <job-notification job_id="job_9" event="completed" job_type="shell" description="Build the app" status="completed" reason="" intent="" output_bytes="40" exit_code="0">
