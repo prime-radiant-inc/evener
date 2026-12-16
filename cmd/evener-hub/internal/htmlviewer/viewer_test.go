@@ -126,11 +126,23 @@ const ratchetApp = `<style>html,body{margin:0}button{display:block;height:30px;m
 	counter + `<div id="box"></div>` +
 	`<script>const box = document.getElementById("box"); const fit = () => { box.style.height = innerHeight + "px" }; fit(); addEventListener("resize", fit)</script>`
 
+// A toolbar above a viewport-relative block makes the author's growth exceed
+// the viewport delta, so each applied hint asks for more than it was given.
+const ratioApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:110vh}</style>` +
+	counter + `<div id="box"></div>`
+
 // The author grows its content as the seat height changes and shrinks it at a
 // later height, so a guard armed by the growth would drop the real shrink.
 const staleGrowthApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:1970px}</style>` +
 	counter + `<div id="box"></div>` +
 	`<script>const box = document.getElementById("box"); addEventListener("resize", () => { if (innerHeight === 1400) box.style.height = "2070px"; else if (innerHeight === 1500) box.style.height = "1170px" })</script>`
+
+// The author grows when the seat reaches the height its first measurement
+// reported and shrinks at a later height, so the growth must not outlive the
+// measurement where the applied size settled.
+const staleGrewApp = `<style>html,body{margin:0;overflow:hidden}button{display:block;height:30px;margin:0}#box{margin:0;height:470px}</style>` +
+	counter + `<div id="box"></div>` +
+	`<script>const box = document.getElementById("box"); addEventListener("resize", () => { if (innerHeight === 500) box.style.height = "570px"; else if (innerHeight === 700) box.style.height = "420px" })</script>`
 
 func dataImage(height int) string {
 	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="%d"><rect width="10" height="%d"/></svg>`, height, height)
@@ -223,7 +235,9 @@ func TestBrowserPolicies(t *testing.T) {
 		{"/app-collapse-request", []byte(collapseRequestApp)},
 		{"/app-carried", []byte(carriedApp)},
 		{"/app-ratchet", []byte(ratchetApp)},
+		{"/app-ratio", []byte(ratioApp)},
 		{"/app-stale-growth", []byte(staleGrowthApp)},
+		{"/app-stale-grew", []byte(staleGrewApp)},
 	} {
 		mux.HandleFunc("GET "+app.path, func(w http.ResponseWriter, r *http.Request) { Serve(w, r, app.source) })
 	}

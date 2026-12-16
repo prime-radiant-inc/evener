@@ -96,16 +96,26 @@
         rect.top + scrollY + document.body.scrollHeight,
       );
       const resized = innerWidth === previous.width && innerHeight !== previous.height;
-      // A height-only resize is feedback when it shrinks the extent or repeats the viewport delta; a mutation counts only after a growth the viewer applied.
-      const echo = resized && (!previous.changed || previous.grew) &&
-        (next < previous.extent || Math.abs(next - previous.extent - innerHeight + previous.height) < 1);
+      // A height-only resize into the height the viewer applied answers that
+      // hint; the first response may correct the size, and a later resize into
+      // the same height is feedback.
+      const applied = resized && innerHeight === previous.extent;
+      // A height-only resize is feedback when it shrinks the extent or repeats
+      // the viewport delta; a mutation counts only after a growth the viewer applied.
+      const echo = resized &&
+        ((applied && previous.grew) ||
+          (!previous.changed || previous.grew) &&
+            (next < previous.extent || Math.abs(next - previous.extent - innerHeight + previous.height) < 1));
       // No in-flow content means no measurable flow; keep the initial size.
       const posted =
         Math.max(rect.height, document.body.scrollHeight) > 0 && !echo && Math.abs(next - previous.extent) >= 1;
       if (posted) parent.postMessage({ type: "snapshot-size", height: next }, "*");
+      // An applied height gets at most one growth correction. Content changes
+      // keep the guard until that height is applied, and the applied resize
+      // ends it so a later independent resize still reports.
       const grew = posted
-        ? resized && next > previous.extent && innerHeight === previous.extent
-        : previous.grew && innerWidth === previous.width;
+        ? applied && next > previous.extent
+        : !resized && previous.grew && innerWidth === previous.width;
       previous = { width: innerWidth, height: innerHeight, extent: next, grew, changed: false };
     };
     const schedule = () => { pending ||= requestAnimationFrame(measure); };
