@@ -112,10 +112,10 @@ type Config struct {
 	// never resurrected. Interrupted turns return through the ordinary resume
 	// path, and what happens to one follows how the daemon died: a turn still
 	// running when a hard kill took the daemon is reclaimed by the replacement
-	// daemon and continues on its own, while the turn a SIGTERM interrupted —
-	// the supervised restart itself — settles as cleanly interrupted and waits
-	// for the next message, because a graceful shutdown finalizes the turn
-	// rather than leaving it in flight. Opt-in and default false: an unattended resume can repeat a
+	// daemon and continues on its own, while a turn interrupted by the serving
+	// daemon's supervisor SIGTERM is likewise preserved for the replacement
+	// daemon to reclaim and continue; an explicit Stop still settles the turn as
+	// cleanly interrupted. Opt-in and default false: an unattended resume can repeat a
 	// side-effectful tool call whose external effect already happened
 	// (docs/automation.md, "Handle completion, cancellation and retries"), so
 	// each hub chooses that trade for itself. The live-set is recorded only
