@@ -619,15 +619,15 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   await mutationStorage.markUnknown(mutationId, "blockedUnknown");
   const fake = connectReadyFakeClient();
   let resumed = false;
-  let owned = true;
+  let released = false;
   fake.on("thread/read", ({ requestGeneration }) => ({
     ...versionedReadResponse("local:retained-child", {
-      status: { type: resumed ? "idle" : owned ? status : "notLoaded" },
+      status: { type: resumed ? "idle" : released ? "notLoaded" : status },
       evener: {
         ref: "local:retained-child",
         capabilities: CAPABILITIES,
         kind: "subagent",
-        parentRef: owned ? "local:parent" : undefined,
+        parentRef: "local:parent",
         mutationStateAuthoritative: resumed,
         queue: { revision: 1, clientMutationIds: resumed ? [mutationId] : [] },
       },
@@ -669,10 +669,19 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   await user.click(screen.getByRole("button", { name: /session actions/i }));
   expect(screen.queryByRole("menuitem", { name: /Force shutdown/ })).toBeNull();
   await user.keyboard("{Escape}");
-  owned = false;
+  released = true;
   await act(async () => {
-    await threadsStore.getState().refreshThread("local:retained-child");
+    fake.emitNotification({
+      method: "evener/thread/resync",
+      params: { ref: "local:retained-child", threadId: "thr_local:retained-child" },
+    });
   });
+  await waitFor(() =>
+    expect(threadsStore.getState().threads.get("local:retained-child")?.status.type).toBe("notLoaded"),
+  );
+  await waitFor(() => expect(screen.getByTestId("composer-form")).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "Open parent" })).toBeNull();
+  expect(fake.calls.filter((call) => call.method === "thread/resume" || call.method === "turn/start")).toHaveLength(0);
   await act(async () => {
     await threadsStore.getState().resumeSession("local:retained-child");
   });
@@ -683,8 +692,35 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   await waitFor(async () => expect(await mutationStorage.getOutbox(mutationId)).toBeUndefined());
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
-  await waitFor(() => expect(screen.getByTestId("composer-form")).toBeTruthy());
-  expect(screen.queryByRole("button", { name: "Open parent" })).toBeNull();
+});
+
+test("a retained child keeps Verbosity reachable while the handoff replaces its composer", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("local:quiet-child", {
+      status: { type: "active" },
+      evener: {
+        ref: "local:quiet-child",
+        capabilities: CAPABILITIES,
+        kind: "subagent",
+        parentRef: "local:parent",
+        mutationStateAuthoritative: false,
+        queue: { revision: 1 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "local:quiet-child" }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.has("local:quiet-child")).toBe(true));
+  await flushPendingTurnsProjectionForTests();
+  expect(screen.queryByTestId("composer-form")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Verbosity" }));
+  expect(screen.getByRole("dialog", { name: "Verbosity" })).toBeTruthy();
 });
 
 test("Open parent focuses an existing parent pane while the address bar already names it", async () => {

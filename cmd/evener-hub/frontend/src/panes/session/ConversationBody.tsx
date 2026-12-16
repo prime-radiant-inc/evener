@@ -912,7 +912,14 @@ function LiveConversationBody({
             one-rendering rule), so the composer's measure row carries no
             message renderings. */}
         {recoveryOwnerRef ? (
-          <OwnerHandoff ownerRef={recoveryOwnerRef} />
+          <>
+            {seat.sessionMenu && (
+              <div className={styles.handoffInspection}>
+                <UnavailablePresentationControl />
+              </div>
+            )}
+            <OwnerHandoff ownerRef={recoveryOwnerRef} />
+          </>
         ) : (
           seat.composerSource && (
             <Composer
