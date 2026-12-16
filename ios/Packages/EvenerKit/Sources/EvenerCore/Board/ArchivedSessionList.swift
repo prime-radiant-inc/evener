@@ -42,12 +42,23 @@ public enum ArchiveRecency: Hashable, Sendable {
 
 /// Merges a whole archived project's current/recent rows with its archived-list
 /// rows for one date-folded list, filtering by host and keeping each session
-/// once.
+/// once. When the hub confirms last-activity archive ordering, the merged rows
+/// are ordered by last activity (creation time when no activity stamp exists)
+/// without reordering ties.
 public enum ArchivedSessionRows {
-    public static func combined(projectRows: [BoardRow], archivedRows: [BoardRow], host: String?) -> [BoardRow] {
+    public static func combined(
+        projectRows: [BoardRow], archivedRows: [BoardRow], host: String?, orderedByActivity: Bool = false
+    ) -> [BoardRow] {
         let all = (projectRows + archivedRows).filter { host == nil || $0.hostId == host }
         var seen: Set<String> = []
-        return all.filter { seen.insert($0.ref).inserted }
+        let rows = all.filter { seen.insert($0.ref).inserted }
+        guard orderedByActivity else { return rows }
+        return rows.enumerated().sorted { left, right in
+            let leftStamp = left.element.updatedAt ?? left.element.createdAt ?? .distantPast
+            let rightStamp = right.element.updatedAt ?? right.element.createdAt ?? .distantPast
+            if leftStamp != rightStamp { return leftStamp > rightStamp }
+            return left.offset < right.offset
+        }.map(\.element)
     }
 }
 

@@ -34,7 +34,9 @@ struct BoardArchivedSessions: View {
     }
 
     var body: some View {
-        let rows = ArchivedSessionRows.combined(projectRows: projectRows, archivedRows: archive.rows, host: host)
+        let rows = ArchivedSessionRows.combined(
+            projectRows: projectRows, archivedRows: archive.rows, host: host,
+            orderedByActivity: archive.orderedByActivity)
         TimelineView(.everyMinute) { timeline in
             let groups = Dictionary(grouping: rows) {
                 ArchiveRecency(date: $0.updatedAt ?? $0.createdAt, now: timeline.date)

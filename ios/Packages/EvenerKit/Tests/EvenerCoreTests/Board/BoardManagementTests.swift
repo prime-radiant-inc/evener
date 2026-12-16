@@ -649,6 +649,15 @@ struct BoardManagementTests {
         let hostOnly = ArchivedSessionRows.combined(
             projectRows: [localCurrent, remoteCurrent], archivedRows: [duplicate, archived], host: "host-a")
         #expect(hostOnly.map(\.ref) == ["host-a:current", "host-a:archived"])
+        let nine = classifier.row(NavigationSessionSummary(ref: "local:nine", updatedAt: "2026-12-15T09:00:00Z"))
+        let noon = classifier.row(NavigationSessionSummary(ref: "local:noon", updatedAt: "2026-12-15T12:00:00Z"))
+        let createdTen = classifier.row(NavigationSessionSummary(ref: "local:created", createdAt: "2026-12-15T10:00:00Z"))
+        let merged = ArchivedSessionRows.combined(
+            projectRows: [nine], archivedRows: [noon, createdTen], host: nil, orderedByActivity: true)
+        #expect(merged.map(\.ref) == ["local:noon", "local:created", "local:nine"])
+        let creationOrder = ArchivedSessionRows.combined(
+            projectRows: [nine], archivedRows: [noon, createdTen], host: nil, orderedByActivity: false)
+        #expect(creationOrder.map(\.ref) == ["local:nine", "local:noon", "local:created"])
     }
 
     @Test func archiveBucketsUseCalendarBoundaries() throws {
