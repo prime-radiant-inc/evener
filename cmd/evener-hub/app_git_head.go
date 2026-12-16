@@ -94,8 +94,8 @@ func sanitizeGitRemote(raw string) string {
 				if identifier.RepositoryPathFoldsCase(host) {
 					return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
 				}
-				if strings.HasPrefix(repoPath, "/") {
-					return "ssh://" + host + repoPath
+				if strings.HasPrefix(repoPath, "/") || strings.HasPrefix(repoPath, "~/") {
+					return "ssh://" + host + "/" + strings.TrimPrefix(repoPath, "/")
 				}
 				return "ssh://" + host + "/~/" + repoPath
 			}
@@ -155,14 +155,19 @@ func looksLikeScpRemote(value string) bool {
 	if !found || host == "" || strings.ContainsAny(host, separatorOrSpace) {
 		return false
 	}
-	// A repo page needs an owner and a repository; `host:repo.git` is not one.
+	// A repo page needs an owner and a repository on hosted forges;
+	// `host:repo.git` is not one. Generic SSH servers may host a bare
+	// repository at a single segment.
 	segments := 0
 	for segment := range strings.SplitSeq(path, "/") {
 		if segment != "" {
 			segments++
 		}
 	}
-	return segments >= 2
+	if identifier.RepositoryPathFoldsCase(host) {
+		return segments >= 2
+	}
+	return segments >= 1
 }
 
 // looksLikeUserlessScpRemote reports whether value is git's userless
@@ -191,7 +196,10 @@ func looksLikeUserlessScpRemote(value string) bool {
 			segments++
 		}
 	}
-	return segments >= 2
+	if identifier.RepositoryPathFoldsCase(host) {
+		return segments >= 2
+	}
+	return segments >= 1
 }
 
 // hasOpaqueScheme reports whether value starts with a URL scheme (RFC 3986:

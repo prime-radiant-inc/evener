@@ -28,6 +28,9 @@ func TestNormalizeRepository(t *testing.T) {
 		{"generic home-relative ssh url", "ssh://git@code.example.com/~/repos/tool.git", "git@code.example.com/~/repos/tool"},
 		{"userless generic home-relative scp", "code.example.com:repos/tool.git", "code.example.com/~/repos/tool"},
 		{"generic home-relative keeps account", "alice@gitbox.example:repos/tool.git", "alice@gitbox.example/~/repos/tool"},
+		{"generic home-relative single segment", "git@git.example:tool.git", "git@git.example/~/tool"},
+		{"generic home-relative single segment ssh url", "ssh://git@git.example/~/tool.git", "git@git.example/~/tool"},
+		{"generic absolute single segment", "git@git.example:/srv.git", "git.example//srv"},
 		{"generic home-relative ssh url keeps account", "ssh://alice@gitbox.example/~/repos/tool.git", "alice@gitbox.example/~/repos/tool"},
 		{"generic absolute path ignores account", "alice@code.example.com:/repos/tool.git", "code.example.com//repos/tool"},
 		{"git protocol", "git://github.com/owner/sub/repo.git", "github.com/owner/sub/repo"},
@@ -111,6 +114,10 @@ func TestRepositoryProjectIDForScope(t *testing.T) {
 	}
 	if alice != scopedRaw("ssh://alice@gitbox.example/~/repos/tool.git") {
 		t.Fatal("same generic SSH account's scp and ssh URL spellings must share a key")
+	}
+	singleSegment := scopedRaw("git@git.example:tool.git")
+	if singleSegment == "" || singleSegment != scopedRaw("ssh://git@git.example/~/tool.git") {
+		t.Fatalf("single-segment generic SSH repository keys did not match: %q", singleSegment)
 	}
 	if scopedRaw("alice@github.com:owner/repo.git") != scopedRaw("https://github.com/owner/repo.git") {
 		t.Fatal("hosted forge origins must group regardless of SSH account or spelling")

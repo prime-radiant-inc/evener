@@ -178,6 +178,9 @@ func TestSanitizeGitRemote(t *testing.T) {
 		{name: "generic ssh home path keeps account", in: "ssh://alice:secret@code.example.com/~/repos/tool.git?token=supersecret", want: "ssh://alice@code.example.com/~/repos/tool.git"},
 		{name: "generic ssh absolute path strips account", in: "ssh://alice@code.example.com/repos/tool.git", want: "ssh://code.example.com/repos/tool.git"},
 		{name: "scp-like unchanged", in: "git@github.com:owner/repo.git", want: "git@github.com:owner/repo.git"},
+		{name: "generic scp single segment unchanged", in: "git@git.example:tool.git", want: "git@git.example:tool.git"},
+		{name: "generic scp home marker not doubled", in: "gitbox.example:~/repos/tool.git", want: "ssh://gitbox.example/~/repos/tool.git"},
+		{name: "generic userless scp single segment", in: "git.example:tool.git", want: "ssh://git.example/~/tool.git"},
 		{name: "scp-like query token", in: "git@github.com:owner/repo.git?token=supersecret", want: "git@github.com:owner/repo.git"},
 		{name: "scp-like fragment token", in: "git@github.com:owner/repo.git#token=supersecret", want: "git@github.com:owner/repo.git"},
 		// The query is cut before the shape is judged, so a remote whose only

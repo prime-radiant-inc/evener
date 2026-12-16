@@ -109,11 +109,15 @@ func RepositoryPathFoldsCase(host string) bool {
 func normalizeSSHRepositoryIdentity(user, host, hostname, rawPath string) string {
 	trimmed := strings.TrimSpace(rawPath)
 	foldCase := RepositoryPathFoldsCase(hostname)
+	minSegments := 1
+	if foldCase {
+		minSegments = 2
+	}
 	switch {
 	case strings.HasPrefix(trimmed, "/~/"):
-		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[3:]), foldCase)
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[3:], minSegments), foldCase)
 	case strings.HasPrefix(trimmed, "/"):
-		cleaned := cleanRepositoryPath(trimmed)
+		cleaned := cleanRepositoryPath(trimmed, minSegments)
 		if cleaned == "" {
 			return ""
 		}
@@ -122,9 +126,9 @@ func normalizeSSHRepositoryIdentity(user, host, hostname, rawPath string) string
 		}
 		return host + "/" + cleaned
 	case strings.HasPrefix(trimmed, "~/"):
-		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[2:]), foldCase)
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed[2:], minSegments), foldCase)
 	default:
-		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed), foldCase)
+		return formatHomeRelativeSSHIdentity(user, host, cleanRepositoryPath(trimmed, minSegments), foldCase)
 	}
 }
 
@@ -143,7 +147,7 @@ func formatHomeRelativeSSHIdentity(user, host, cleaned string, foldCase bool) st
 }
 
 func normalizeRepositoryPath(raw string, foldCase bool) string {
-	cleaned := strings.TrimPrefix(cleanRepositoryPath(raw), "/")
+	cleaned := strings.TrimPrefix(cleanRepositoryPath(raw, 2), "/")
 	if cleaned == "" {
 		return ""
 	}
@@ -153,7 +157,7 @@ func normalizeRepositoryPath(raw string, foldCase bool) string {
 	return cleaned
 }
 
-func cleanRepositoryPath(raw string) string {
+func cleanRepositoryPath(raw string, minSegments int) string {
 	cleaned := path.Clean(strings.TrimSpace(raw))
 	if cleaned == "" || cleaned == "." || cleaned == "/" {
 		return ""
@@ -165,7 +169,7 @@ func cleanRepositoryPath(raw string) string {
 		return ""
 	}
 	parts := strings.Split(strings.Trim(cleaned, "/"), "/")
-	if len(parts) < 2 {
+	if len(parts) < minSegments {
 		return ""
 	}
 	for _, part := range parts {
