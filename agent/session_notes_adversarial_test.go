@@ -122,6 +122,10 @@ func TestCanonicalSessionURLServedRoots(t *testing.T) {
 	if err := os.Symlink(filepath.Join(artifacts, "report.md"), insideArtifactsLink); err != nil {
 		t.Fatal(err)
 	}
+	artifactsAlias := filepath.Join(base, "artifacts-alias")
+	if err := os.Symlink(artifacts, artifactsAlias); err != nil {
+		t.Fatal(err)
+	}
 	fileURL := func(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
 
 	accepted := []struct {
@@ -133,6 +137,7 @@ func TestCanonicalSessionURLServedRoots(t *testing.T) {
 		{"artifacts absolute bare path", filepath.Join(artifacts, "report.md"), fileURL(filepath.Join(artifacts, "report.md"))},
 		{"scratch file URL", fileURL(filepath.Join(scratch, "shot.png")), fileURL(filepath.Join(scratch, "shot.png"))},
 		{"symlink staying inside artifacts", fileURL(insideArtifactsLink), fileURL(insideArtifactsLink)},
+		{"alias outside the advertised root rebases", fileURL(filepath.Join(artifactsAlias, "report.md")), fileURL(filepath.Join(artifacts, "report.md"))},
 	}
 	for _, tc := range accepted {
 		t.Run(tc.name, func(t *testing.T) {

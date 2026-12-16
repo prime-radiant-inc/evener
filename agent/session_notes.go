@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/lineend"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -426,7 +427,9 @@ func (s *Session) stageSessionURLAdd(rawURL, label string) (schema.SessionURL, e
 	if s.env != nil {
 		cwd = s.env.WorkingDirectory()
 		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
-			extraRoots = append(extraRoots, le.SessionScratchDir())
+			if scratch := le.SessionScratchDir(); sandbox.SessionScratchDirOwned(scratch) {
+				extraRoots = append(extraRoots, scratch)
+			}
 		}
 	}
 	if artifactsDir, err := schema.SessionArtifactsDir(s.stateDir, s.id); err == nil {
@@ -613,9 +616,10 @@ func canonicalHTTPURL(raw string) (string, error) {
 // served roots. Each root is checked through execenv.RootBoundary, which
 // resolves symlinks before the containment comparison; the additional retained
 // roots (extraRoots) are boundaries beside the working directory, never a
-// widening of it. File-URL callers pass the decoded path, so encoded traversal
-// is checked against the scoped hierarchy. Bare-path callers pass literal
-// filenames, including any percent signs.
+// widening of it. A path that reaches a root through a symlink alias is
+// rebased onto that root's advertised spelling. File-URL callers pass the
+// decoded path, so encoded traversal is checked against the scoped hierarchy.
+// Bare-path callers pass literal filenames, including any percent signs.
 func canonicalFilePath(path, cwd string, extraRoots []string, raw string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("urls/add: empty file path in %q", raw)
@@ -632,9 +636,11 @@ func canonicalFilePath(path, cwd string, extraRoots []string, raw string) (strin
 		return "", fmt.Errorf("urls/add: absolute path %q has no session working directory", raw)
 	}
 	abs = filepath.Clean(abs)
-	if !pathWithinSessionScope(abs, cwd, extraRoots) {
+	canonicalAbs, ok := canonicalScopePath(abs, cwd, extraRoots)
+	if !ok {
 		return "", fmt.Errorf("urls/add: path %q is outside the session scope", raw)
 	}
+	abs = canonicalAbs
 	// Serialize through net/url so path delimiters in filenames (#, ?, %)
 	// escape instead of parsing back as a fragment, query, or escape:
 	// "file://" + abs would let docs/a#b.md round-trip as path docs/a with
@@ -647,40 +653,70 @@ func canonicalFilePath(path, cwd string, extraRoots []string, raw string) (strin
 	return out, nil
 }
 
-// pathWithinSessionScope reports whether abs resolves inside the session's
-// working directory or one of its additional served roots. Containment runs
-// after each root's RootBoundary resolves symlinks, so neither a symlink nor a
-// traversal can carry a path outside the roots.
-func pathWithinSessionScope(abs, cwd string, extraRoots []string) bool {
+// canonicalScopePath resolves abs against the session's served roots. A path
+// already spelled under one of the roots is kept as given so clients can bind
+// it; a path that reaches a root only through a symlink alias is rebased onto
+// the accepting root's spelling so the hub's advertised root still contains
+// it. The bool reports whether abs resolved inside a root; containment runs
+// after symlink resolution, so neither a symlink nor a traversal can carry a
+// path outside the roots.
+func canonicalScopePath(abs, cwd string, extraRoots []string) (string, bool) {
 	roots := append([]string{cwd}, extraRoots...)
+	type acceptingRoot struct {
+		root     string
+		boundary execenv.RootBoundary
+	}
+	var accepting []acceptingRoot
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		if rb, ok := notesRootBoundary(root); ok {
-			if rb.EnsureUnderRoot(abs) == nil {
-				return true
-			}
+		rb, ok := notesRootBoundary(root)
+		if !ok {
 			continue
 		}
-		if pathWithinNotesScope(abs, root) {
-			return true
+		if _, err := rb.ResolveUnderRoot(abs); err != nil {
+			continue
+		}
+		accepting = append(accepting, acceptingRoot{root: root, boundary: rb})
+	}
+	if len(accepting) == 0 {
+		return "", false
+	}
+	for _, root := range roots {
+		if strings.TrimSpace(root) != "" && pathWithinNotesScope(abs, root) {
+			return abs, true
 		}
 	}
-	return false
+	for _, accepted := range accepting {
+		resolved, err := accepted.boundary.ResolveUnderRoot(abs)
+		if err != nil {
+			continue
+		}
+		realRoot, err := accepted.boundary.ResolveUnderRoot(filepath.Clean(accepted.root))
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(realRoot, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return filepath.Join(filepath.Clean(accepted.root), rel), true
+	}
+	return "", false
 }
 
 // notesRootBoundary returns the RootBoundary view of a local execution
-// environment rooted at cwd, enforcing attachment scope independently of
-// the sandbox policy for file tools and command cwd.
-func notesRootBoundary(cwd string) (execenv.RootBoundary, bool) {
-	env := execenv.NewLocalExecutionEnvironment(cwd)
+// environment rooted at root, enforcing served-root scope independently of the
+// sandbox policy for file tools and command cwd.
+func notesRootBoundary(root string) (execenv.RootBoundary, bool) {
+	env := execenv.NewLocalExecutionEnvironment(root)
 	rb, ok := any(env).(execenv.RootBoundary)
 	return rb, ok
 }
 
-// pathWithinNotesScope is the lexical fallback when no RootBoundary applies:
-// abs must equal root or sit beneath it.
+// pathWithinNotesScope reports whether abs already names root or a descendant
+// by its lexical spelling, which a client can bind without resolving symlinks.
 func pathWithinNotesScope(abs, root string) bool {
 	cleanRoot := filepath.Clean(root)
 	if abs == cleanRoot {

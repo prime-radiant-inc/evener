@@ -354,6 +354,9 @@ func TestSessionURLAddAcceptsServedRoots(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionArtifactsDir: %v", err)
 	}
+	if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
+		le.SetScratchIdentity(s.id, s.id)
+	}
 	scratch := sessionScratchDir(t, s)
 	t.Cleanup(func() {
 		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
@@ -390,6 +393,30 @@ func TestSessionURLAddAcceptsServedRoots(t *testing.T) {
 		if got, err := s.addSessionURL(raw, ""); err == nil {
 			t.Fatalf("add %q = %q; want refusal", raw, got.URL)
 		}
+	}
+}
+
+// A disposable scratch directory is not the session's named scratch the hub
+// advertises and serves, so links inside it are refused like any other path
+// outside the served roots.
+func TestSessionURLAddRefusesDisposableScratch(t *testing.T) {
+	t.Parallel()
+	s := newTestNotesSession(t, t.TempDir())
+	s.stateDir = t.TempDir()
+	s.id = "034MXwo6BpPH0QQCgdICSf"
+	scratch := sessionScratchDir(t, s)
+	t.Cleanup(func() {
+		if le, ok := s.env.(*execenv.LocalExecutionEnvironment); ok {
+			_ = le.EndSessionScratch()
+		}
+	})
+	target := filepath.Join(scratch, "shot.png")
+	if err := os.WriteFile(target, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw := (&url.URL{Scheme: "file", Path: target}).String()
+	if got, err := s.addSessionURL(raw, ""); err == nil {
+		t.Fatalf("add %q = %q; want refusal for disposable scratch", raw, got.URL)
 	}
 }
 
