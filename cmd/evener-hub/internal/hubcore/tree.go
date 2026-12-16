@@ -833,6 +833,7 @@ func treeMetasWithLive(metas []schema.SessionMeta, live []LiveEntry, now time.Ti
 			// the retired instance and must not be copied into the new row.
 			meta.EnvInfo = source.EnvInfo
 			meta.Origin = source.Origin
+			meta.ProjectDir = source.ProjectDir
 			meta.WorktreePath = source.WorktreePath
 			meta.WorktreeManaged = source.WorktreeManaged
 			meta.WorktreeRestoreRoot = source.WorktreeRestoreRoot
