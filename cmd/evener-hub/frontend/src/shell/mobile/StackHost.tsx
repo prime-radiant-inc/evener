@@ -965,6 +965,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const params = focusedPane.params as { kind?: unknown; session?: unknown };
       if (params.kind === "snapshot" && typeof params.session === "string" && params.session !== "") {
         wentBackRef.current = true;
+        workspaceStore.getState().closePane(focusedPane.id);
         openSessionByRef(params.session);
         return;
       }
