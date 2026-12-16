@@ -31,10 +31,6 @@ public struct HousekeepingEvidence: Equatable, Sendable {
             guard let value, !value.trimmed.isEmpty else { return nil }
             return value
         }
-        func diagnostic() -> String? {
-            guard let text = confirmation, let separator = text.range(of: "\n\n") else { return nil }
-            return String(text[separator.upperBound...]).trimmed.nonEmpty
-        }
         switch item.toolName {
         case "notes_agent_set":
             let content = takeString("content")
@@ -44,7 +40,7 @@ public struct HousekeepingEvidence: Equatable, Sendable {
             let note = nonblank(text)
             guard note != nil || stored != nil || item.status == "completed" || confirmation != nil else { return nil }
             change = .note(note)
-            confirmation = diagnostic()
+            confirmation = receiptDiagnostic(confirmation)
         case "urls_add":
             let requestedURL = takeString("url")
             let requestedLabel = takeString("label")
@@ -54,7 +50,7 @@ public struct HousekeepingEvidence: Equatable, Sendable {
             } else if let url = nonblank(requestedURL) {
                 change = .addedURL(url, label: nonblank(requestedLabel), id: nil)
             } else { return nil }
-            confirmation = diagnostic()
+            confirmation = receiptDiagnostic(confirmation)
         case "urls_remove":
             let requested = takeString("id")
             guard !hasItemFailure(item), let id = nonblank(item.raw?["id"]?.stringValue) ?? nonblank(requested) else { return nil }

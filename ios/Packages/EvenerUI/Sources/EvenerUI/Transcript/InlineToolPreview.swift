@@ -12,18 +12,18 @@ struct InlineToolPreview: View {
     var body: some View {
         let details = InlineToolDetails(activity.item, summary: activity.summary,
                                         intent: activity.intent, completed: activity.state == .completed, scope: scope)
-        if !details.outgoingMessage.isEmpty {
+        if !details.payload.outgoingMessage.isEmpty {
             ToolPreviewSection(title: nil, identifier: "transcript.outgoingMessage") {
-                ToolResultContent(parts: details.outgoingMessage, compact: true, scope: scope)
+                ToolResultContent(parts: details.payload.outgoingMessage, scope: scope)
             }
             .contentShape(.accessibility, Rectangle())
         }
-        if let note = details.whiteboard {
+        if let note = details.payload.whiteboard {
             ToolPreviewSection(title: nil, identifier: "transcript.agentNote") {
                 if let progress = WhiteboardProgress(note) {
                     WhiteboardRows(progress: progress, compact: true)
                 } else {
-                    ToolProse(source: note, compact: true)
+                    ToolProse(source: note, compact: false)
                 }
             }
         }
@@ -62,7 +62,7 @@ struct InlineToolPreview: View {
             }
         } else if !details.result.isEmpty {
             ToolPreviewSection(title: details.isError ? Text("Error") : (details.arguments != nil ? Text("Output") : nil), identifier: "transcript.toolOutput") {
-                ToolResultContent(parts: details.result, compact: !details.isError,
+                ToolResultContent(parts: details.result, compact: !details.isError && activity.toolName != "delegate_send",
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
             }
         }
@@ -99,8 +99,7 @@ struct WhiteboardRows: View {
 
 struct InlineToolDetails {
     let arguments: JSONValue?
-    let outgoingMessage: [ToolPayload.Part]
-    let whiteboard: String?
+    let payload: ToolPayload
     let submittedSource: String?
     private let changedLines: UnifiedDiff?
     var changes: String? { changedLines?.patchText }
@@ -111,10 +110,8 @@ struct InlineToolDetails {
     let isError: Bool
 
     @MainActor init(_ item: ItemModel, summary: ToolSummary?, intent: String?, completed: Bool, scope: SessionScope? = nil) {
-        let payload = ToolPayload(item)
-        outgoingMessage = payload.outgoingMessage
-        whiteboard = payload.whiteboard
-        if case .message = summary, outgoingMessage.isEmpty {
+        payload = ToolPayload(item)
+        if case .message = summary, payload.outgoingMessage.isEmpty {
             arguments = payload.input
         } else {
             arguments = Self.extraInput(payload.input, summary: summary, intent: intent)

@@ -1,6 +1,11 @@
 import AppWireTypes
 import Foundation
 
+func receiptDiagnostic(_ text: String?) -> String? {
+    guard let text, let separator = text.range(of: "\n\n") else { return nil }
+    return String(text[separator.upperBound...]).trimmed.nonEmpty
+}
+
 /// The recorded input, the material a tool returned, and the facts about its execution.
 /// Code and command output stay literal. Only a tool or content envelope grants a string JSON semantics.
 public struct ToolPayload: Equatable, Sendable {
@@ -124,6 +129,8 @@ public struct ToolPayload: Equatable, Sendable {
         if !earlier.isEmpty { fields["earlier_results"] = .array(earlier) }
         if let reply = fields.removeValue(forKey: "output")?.stringValue?.nonEmpty {
             result.append(.message(role: "agent", text: reply))
+        } else if earlier.isEmpty, fields["action"] != nil, let diagnostic = receiptDiagnostic(printed) {
+            fields["diagnostic"] = .string(diagnostic)
         } else if earlier.isEmpty, fields["action"] == nil, fields["running_in_background"] != true, let printed {
             var text = printed
             let tail = lastLine(printed.trimmingCharacters(in: .newlines))

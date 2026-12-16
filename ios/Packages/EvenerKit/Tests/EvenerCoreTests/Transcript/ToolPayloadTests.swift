@@ -183,6 +183,12 @@ struct ToolPayloadTests {
         #expect(payload.outgoingMessage == [.text("md-1")])
         #expect(payload.result.isEmpty)
         #expect(payload.metadata["warnings"] == ["diagnostic-1"])
+        #expect(payload.metadata["diagnostic"] == nil)
+        item.output = footer + "\n\ndiagnostic-3"
+        let repeated = ToolPayload(item)
+        #expect(repeated.result.isEmpty)
+        #expect(repeated.metadata["warnings"] == ["diagnostic-1"])
+        #expect(repeated.metadata["diagnostic"] == "diagnostic-3")
         item.error = "diagnostic-2"
         item.output = nil
         #expect(ToolPayload(item).outgoingMessage == [.text("md-1")])

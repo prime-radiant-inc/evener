@@ -1,11 +1,61 @@
 import AppWireTypes
 import EvenerCore
 import Foundation
+import HubPairing
+import SwiftUI
 import Testing
 @testable import EvenerUI
 
 @MainActor
 struct InlineToolDetailsTests {
+    private func completedActivity(_ item: ItemModel) throws -> Activity {
+        let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
+        return try #require(rows.compactMap { row -> Activity? in
+            guard case .activity(let activity) = row.content else { return nil }
+            return activity
+        }.first)
+    }
+
+    @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
+        let app = AppModel(dependencies: AppDependencies(
+            credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
+            persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1")))
+        app.exploreDemo(.idle)
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .working))
+        defer { session.release() }
+
+        func height(_ item: ItemModel) throws -> CGFloat {
+            let activity = try completedActivity(item)
+            let view = VStack { InlineToolPreview(activity: activity, scope: session.scope) }
+                .frame(width: 280).environment(app)
+            return try #require(ImageRenderer(content: view).uiImage).size.height
+        }
+
+        var send = ItemModel(id: "send", turnId: "turn", type: "commandExecution")
+        send.toolName = "delegate_send"
+        send.argumentsJSON = #"{"to":"local:w","input_mode":"queue","input":[{"type":"text","text":"m"},{"type":"file","name":"a.txt"}]}"#
+        let oneFile = try height(send)
+        send.argumentsJSON = #"{"to":"local:w","input_mode":"queue","input":[{"type":"text","text":"m"},{"type":"file","name":"a.txt"},{"type":"file","name":"b.txt"}]}"#
+        #expect(try height(send) > oneFile)
+
+        send.argumentsJSON = #"{"to":"dlg_w","content":"m"}"#
+        let updates: JSONValue = [["output": "u1", "action": "update"], ["output": "u2", "action": "update"]]
+        send.raw = ["earlier_results": updates, "action": "started"]
+        let twoUpdates = try height(send)
+        send.raw = ["earlier_results": updates, "action": "completed", "output": "r3"]
+        #expect(try height(send) > twoUpdates)
+
+        var note = ItemModel(id: "note", turnId: "turn", type: "commandExecution")
+        note.toolName = "notes_agent_set"
+        let paragraph = String(repeating: "item ", count: 32)
+        note.raw = ["agentNote": .string(paragraph)]
+        let shortNote = try height(note)
+        note.raw = ["agentNote": .string(paragraph + paragraph)]
+        #expect(try height(note) > shortNote)
+    }
+
     @Test func anExpandedCallKeepsUserFieldsAndShowsTheStructuredResultOnce() {
         var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
         item.toolName = "project__lookup"
@@ -26,12 +76,7 @@ struct InlineToolDetailsTests {
             var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
             item.toolName = "read_file"
             item.argumentsJSON = #"{"file_path":"\#(path)"}"#
-            let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
-            let activity = try #require(rows.compactMap { row -> Activity? in
-                guard case .activity(let activity) = row.content else { return nil }
-                return activity
-            }.first)
-            return StepWords(activity, cwd: "/work/app").target
+            return try StepWords(completedActivity(item), cwd: "/work/app").target
         }
         #expect(try readTarget("/work/app/api/config.json") == "api/config.json")
         #expect(try readTarget("/work/app/loader/config.json") == "loader/config.json")
@@ -235,11 +280,7 @@ struct InlineToolDetailsTests {
             var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
             item.toolName = "memory_write"
             item.outlineMeta = .init(summaryTarget: summaryTarget)
-            let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
-            return try #require(rows.compactMap { row -> Activity? in
-                guard case .activity(let activity) = row.content else { return nil }
-                return activity
-            }.first)
+            return try completedActivity(item)
         }
         let same = try activity(summaryTarget: "memory_write")
         #expect(StepWords(same, cwd: nil).inputTarget(same) == nil)
