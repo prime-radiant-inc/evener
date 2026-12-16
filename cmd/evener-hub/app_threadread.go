@@ -2110,7 +2110,7 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 	title, name := pastRowThreadTitle(row)
 	ref, parentRef, kind := pastRowThreadIdentity(row)
 	cwd := row.WorkingDir
-	return appwire.Thread{
+	thread := appwire.Thread{
 		ID:            row.ID,
 		SessionID:     row.ID,
 		Preview:       title,
@@ -2131,6 +2131,10 @@ func pastRowThreadBase(row hubcore.PastRow) appwire.Thread {
 			AcceptedInputTurns: row.AcceptedInputTurns,
 		},
 	}
+	if branch, origin := row.GitBranch, sanitizeGitRemote(row.GitOriginURL); branch != "" || origin != "" {
+		thread.GitInfo = &appwire.GitInfo{Branch: branch, OriginURL: origin}
+	}
+	return thread
 }
 
 // applyArchiveHarnessIdentity carries the ACP-harness arm's read-only

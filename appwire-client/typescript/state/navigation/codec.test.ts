@@ -1006,6 +1006,10 @@ test("codec decodes a catalog whose project rows carry owning sources", () => {
     is_archived: false,
     favorite: true,
     sources: ["local", "host-a"],
+    members: [
+      { key: "p-merged", source: "local", working_dir: "/shared/proj" },
+      { key: "p-remote", source: "host-a", working_dir: "/remote/proj" },
+    ],
     session_count: 3,
   };
   const remoteProject = { key: "p-remote", name: "Remote Project", sources: ["host-a"], session_count: 1 };
@@ -1033,6 +1037,24 @@ test("codec decodes a catalog whose project rows carry owning sources", () => {
     Array.from({ length: 66 }, (_, index) => `host-${index}`),
   ]) {
     expect(() => decodeCatalog([mergedProject, { ...remoteProject, sources }])).toThrow();
+  }
+  for (const members of [
+    "",
+    "local",
+    null,
+    {},
+    [{}],
+    [{ key: "p-merged", source: "" }],
+    [{ key: "", source: "local" }],
+    [{ key: "p-merged", source: "local", working_dir: 7 }],
+    [{ key: "p-merged", source: "local", working_dir: "x".repeat(4097) }],
+    [
+      { key: "p-merged", source: "local" },
+      { key: "p-merged", source: "local" },
+    ],
+    Array.from({ length: 257 }, (_, index) => ({ key: `p-${index}`, source: "host-a" })),
+  ]) {
+    expect(() => decodeCatalog([{ ...mergedProject, members }, remoteProject])).toThrow();
   }
 });
 

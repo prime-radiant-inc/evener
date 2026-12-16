@@ -69,7 +69,11 @@ needs-you: the badge is right, and the row joins the band from the hub's tier
 rather than from Live's loaded pages.
 
 The iPhone unfolds archived sessions under their project and groups the
-results by last activity. It requests the hub's last-activity archive order
+results by local calendar last-activity folds: Today, Yesterday, This week,
+This month, Last month and Older, with a Date unknown fold for rows that have
+neither timestamp. The web rail nests the same folds inside each project's
+Archived sessions subbranch and inside a hydrated archived project. The iPhone
+requests the hub's last-activity archive order
 so the newest activity appears first across cursor pages. The web archive
 keeps its creation order. When a hub does not confirm the requested archive
 order, the iPhone identifies its creation-ordered pages in the archive.

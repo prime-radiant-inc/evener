@@ -659,6 +659,9 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 	if live.CWD == "" {
 		live.CWD = past.CWD
 	}
+	if live.GitInfo == nil && past.GitInfo != nil && live.CWD == past.CWD {
+		live.GitInfo = past.GitInfo
+	}
 	if live.Source == "" {
 		live.Source = past.Source
 	}

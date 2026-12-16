@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
+	"primeradiant.com/evener/identifier"
 )
 
 // The resource limits are protocol limits, rather than UI preferences. Keeping
@@ -39,6 +40,11 @@ const (
 	// list: the navigation inputs already cap configured sources at 64, and the
 	// controller's own source is the one extra entry a merged project adds.
 	maxNavigationProjectSources = 65
+	// maxNavigationProjectMembers bounds the per-source member list a project
+	// coalesced across hosts by repository may carry. A repository with more
+	// members stays as separate projects rather than truncating the owners a
+	// mutation would have to address.
+	maxNavigationProjectMembers = 256
 )
 
 type navigationResourceKind string
@@ -346,6 +352,14 @@ func navigationMergeProjectBucketsContext(ctx context.Context, buckets navigatio
 	if err != nil {
 		return navigationProjectBucket{}, err
 	}
+	active, err = navigationCoalesceRepositoryProjectsContext(ctx, active, navigationResourceProjects)
+	if err != nil {
+		return navigationProjectBucket{}, err
+	}
+	archived, err = navigationCoalesceRepositoryProjectsContext(ctx, archived, navigationResourceArchivedProjects)
+	if err != nil {
+		return navigationProjectBucket{}, err
+	}
 	// Re-sort each bucket by name - hubcore's own project order - so a merged
 	// row's position agrees with the sidebar's list.
 	navigationSortProjectsByName(active)
@@ -457,6 +471,7 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 	rollupState := first.RollupState
 	rollupLive, rollupAttn := first.RollupLive, first.RollupAttn
 	worktrees, expanded, sources := first.Worktrees, first.Expanded, first.Sources
+	repository := first.Repository
 	for _, group := range next {
 		if err := ctx.Err(); err != nil {
 			return hubcore.TreeProject{}, err
@@ -472,7 +487,11 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 		worktrees += group.Worktrees
 		expanded = expanded || group.Expanded
 		sources = navigationMergeProjectSources(sources, group.Sources)
+		if repository == "" {
+			repository = group.Repository
+		}
 	}
+	members := navigationMergedProjectMembers(first, next)
 	current, err := navigationMergeProjectTierContext(ctx, first, next, "current")
 	if err != nil {
 		return hubcore.TreeProject{}, err
@@ -489,6 +508,8 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 		Name:         first.Name,
 		Key:          first.Key,
 		WorkingDir:   first.WorkingDir,
+		Repository:   repository,
+		Members:      members,
 		Current:      current,
 		Recent:       recent,
 		Archived:     archived,
@@ -562,6 +583,169 @@ func navigationTierOverflow(n, capacity int) int {
 		return 0
 	}
 	return n - capacity
+}
+
+// navigationCoalesceRepositoryProjectsContext merges projects in one bucket
+// whose sessions recorded the same normalized git repository when their owners
+// span more than one host. Projects in one directory already share a canonical
+// key and were folded by navigationMergeProjectGroupsContext; different paths
+// on different hosts arrive as separate keys and become one repository row.
+// A repository with only one host's projects is left alone, as is one whose
+// member list would exceed maxNavigationProjectMembers.
+func navigationCoalesceRepositoryProjectsContext(ctx context.Context, projects []hubcore.TreeProject, catalog navigationResourceKind) ([]hubcore.TreeProject, error) {
+	byRepository := make(map[string][]int)
+	for index := range projects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if repository := projects[index].Repository; repository != "" {
+			byRepository[repository] = append(byRepository[repository], index)
+		}
+	}
+	if len(byRepository) == 0 {
+		return projects, nil
+	}
+	replaced := make(map[int]hubcore.TreeProject)
+	skipped := make(map[int]bool)
+	visited := make(map[string]bool)
+	for index, project := range projects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		repository := project.Repository
+		if repository == "" || visited[repository] {
+			continue
+		}
+		visited[repository] = true
+		indices := byRepository[repository]
+		if len(indices) < 2 {
+			continue
+		}
+		group := make([]hubcore.TreeProject, 0, len(indices))
+		for _, at := range indices {
+			group = append(group, projects[at])
+		}
+		members := navigationCollectProjectMembers(group)
+		if len(members) > maxNavigationProjectMembers || !navigationMembersSpanHosts(members) {
+			continue
+		}
+		merged, err := navigationMergeProjectContext(ctx, group[0], group[1:])
+		if err != nil {
+			return nil, err
+		}
+		key := identifier.RepositoryProjectIDForScope(repository, string(catalog))
+		if key == "" {
+			continue
+		}
+		identity := group[0]
+		for _, candidate := range group {
+			if navigationProjectHasLocalOwner(candidate) {
+				identity = candidate
+				break
+			}
+		}
+		merged.Key = key
+		merged.Repository = repository
+		merged.Name = identity.Name
+		merged.WorkingDir = identity.WorkingDir
+		merged.Members = members
+		replaced[index] = merged
+		for _, other := range indices[1:] {
+			skipped[other] = true
+		}
+	}
+	out := make([]hubcore.TreeProject, 0, len(projects))
+	for index, project := range projects {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if skipped[index] {
+			continue
+		}
+		if merged, ok := replaced[index]; ok {
+			out = append(out, merged)
+			continue
+		}
+		out = append(out, project)
+	}
+	return out, nil
+}
+
+func navigationMembersSpanHosts(members []hubcore.TreeProjectMember) bool {
+	sources := make(map[string]bool)
+	for _, member := range members {
+		sources[member.Source] = true
+	}
+	return len(sources) > 1
+}
+
+func navigationProjectHasLocalOwner(project hubcore.TreeProject) bool {
+	for _, member := range navigationCollectProjectMembers([]hubcore.TreeProject{project}) {
+		if member.Source == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// navigationMergedProjectMembers carries member metadata only when at least
+// one merged group already had it; ordinary key-collision merges stay plain.
+func navigationMergedProjectMembers(first hubcore.TreeProject, next []hubcore.TreeProject) []hubcore.TreeProjectMember {
+	hasMembers := len(first.Members) > 0
+	for _, group := range next {
+		if len(group.Members) > 0 {
+			hasMembers = true
+			break
+		}
+	}
+	if !hasMembers {
+		return nil
+	}
+	groups := make([]hubcore.TreeProject, 0, len(next)+1)
+	groups = append(groups, first)
+	groups = append(groups, next...)
+	return navigationCollectProjectMembers(groups)
+}
+
+// navigationCollectProjectMembers flattens projects to their addressable
+// (source, key, working directory) members, deduplicated and ordered local
+// first, then by source, key and directory.
+func navigationCollectProjectMembers(projects []hubcore.TreeProject) []hubcore.TreeProjectMember {
+	seen := make(map[string]bool)
+	members := make([]hubcore.TreeProjectMember, 0)
+	add := func(member hubcore.TreeProjectMember) {
+		key := member.Source + "\x00" + member.Key
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		members = append(members, member)
+	}
+	for _, project := range projects {
+		if len(project.Members) > 0 {
+			for _, member := range project.Members {
+				add(member)
+			}
+			continue
+		}
+		sources := project.Sources
+		if len(sources) == 0 {
+			sources = []string{""}
+		}
+		for _, source := range sources {
+			add(hubcore.TreeProjectMember{Key: project.Key, Source: source, WorkingDir: project.WorkingDir})
+		}
+	}
+	slices.SortStableFunc(members, func(a, b hubcore.TreeProjectMember) int {
+		if c := cmp.Compare(a.Source, b.Source); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Key, b.Key); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.WorkingDir, b.WorkingDir)
+	})
+	return members
 }
 
 // navigationMergeProjectSources is the distinct, sorted union of two projects'
@@ -1352,7 +1536,22 @@ func navigationResourceWithRevision(resource any, revision uint64) any {
 }
 
 func (p navigationProjection) projectSummary(project hubcore.TreeProject) hubapi.NavigationProjectSummary {
-	return hubapi.NavigationProjectSummary{Key: project.Key, Name: truncateNavigationRunes(project.Name, maxNavigationLabelRunes), WorkingDir: truncateNavigationBytes(project.WorkingDir, maxNavigationWorkingDirBytes), RollupState: project.RollupState, RollupLive: project.RollupLive, RollupAttn: project.RollupAttn, DefaultExpanded: project.Expanded, MoreCurrent: project.MoreCurrent, MoreRecent: project.MoreRecent, MoreArchived: archivedCount(project), Worktrees: project.Worktrees, IsArchived: project.IsArchived, Favorite: projectFavoriteForSources(p.inputs.ProjectFavorite, project), Sources: navigationProjectSources(project.Sources), SessionCount: project.TotalSessionCount()}
+	var members hubapi.NavigationArray[hubapi.NavigationProjectMember]
+	if len(project.Members) > 0 {
+		members = make(hubapi.NavigationArray[hubapi.NavigationProjectMember], 0, len(project.Members))
+		for _, member := range project.Members {
+			source := member.Source
+			if source == "" {
+				source = "local"
+			}
+			members = append(members, hubapi.NavigationProjectMember{
+				Key:        member.Key,
+				Source:     source,
+				WorkingDir: truncateNavigationBytes(member.WorkingDir, maxNavigationWorkingDirBytes),
+			})
+		}
+	}
+	return hubapi.NavigationProjectSummary{Key: project.Key, Name: truncateNavigationRunes(project.Name, maxNavigationLabelRunes), WorkingDir: truncateNavigationBytes(project.WorkingDir, maxNavigationWorkingDirBytes), RollupState: project.RollupState, RollupLive: project.RollupLive, RollupAttn: project.RollupAttn, DefaultExpanded: project.Expanded, MoreCurrent: project.MoreCurrent, MoreRecent: project.MoreRecent, MoreArchived: archivedCount(project), Worktrees: project.Worktrees, IsArchived: project.IsArchived, Favorite: projectFavoriteForSources(p.inputs.ProjectFavorite, project), Sources: navigationProjectSources(project.Sources), Members: members, SessionCount: project.TotalSessionCount()}
 }
 
 // navigationProjectSources spells a tree project's owning sources for the wire.

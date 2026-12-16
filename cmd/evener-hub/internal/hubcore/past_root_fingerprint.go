@@ -24,7 +24,8 @@ import (
 // (nodeTitle); ParentSessionID, IsSubagent and ForkLabel place the row
 // (nestedSessionIDs, nodeKind); WorktreePath, WorktreeManaged,
 // WorktreeRestoreRoot and EnvInfo.WorkingDir resolve the project
-// (EffectiveWorkingDir); EnvInfo.GitBranch is the branch; Origin classifies test
+// (EffectiveWorkingDir); EnvInfo.GitBranch is the branch; EnvInfo.GitOriginURL
+// identifies the repository projects coalesce by; Origin classifies test
 // runs; CreatedAt and UpdatedAt order and age the row; TurnCount and
 // AcceptedInputTurns decide dormancy; Model, LastMessage and LastTurnEndedAt are
 // row facts for an ended session; ObservedBy re-saves without moving UpdatedAt;
@@ -36,7 +37,7 @@ var shownMetaFields = []string{
 	"Origin", "Model", "Manager", "MCPToolsEnabled", "CreatedAt", "UpdatedAt", "LastTurnEndedAt", "LastMessage",
 	"TurnCount", "AcceptedInputTurns", "ObservedBy",
 	"WorktreePath", "WorktreeManaged", "WorktreeRestoreRoot",
-	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "JobTreeRootSessionID",
+	"EnvInfo.WorkingDir", "EnvInfo.GitBranch", "EnvInfo.GitOriginURL", "JobTreeRootSessionID",
 }
 
 // notShownMetaFields are the SessionMeta fields no navigation row reads. A
@@ -52,7 +53,7 @@ var notShownMetaFields = []string{
 	"ScratchDirSessionID", "LaunchEnvBaseline",
 	"LaunchSystemPrompt",
 	"EnvInfo.Platform", "EnvInfo.OSVersion", "EnvInfo.Today", "EnvInfo.KnowledgeCutoff",
-	"EnvInfo.IsGitRepo", "EnvInfo.GitOriginURL", "EnvInfo.GitModifiedFiles",
+	"EnvInfo.IsGitRepo", "EnvInfo.GitModifiedFiles",
 	"EnvInfo.GitUntrackedFiles", "EnvInfo.GitStatusUnknown", "EnvInfo.GitRecentCommitTitles",
 	"EnvInfo.GitSnapshotFailed",
 	"EnvInfo.Workspace",

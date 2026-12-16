@@ -1,5 +1,6 @@
 import type {
   NavigationManifest,
+  NavigationProjectMember,
   NavigationProjectResource,
   NavigationReadParams,
   NavigationSessionLocation,
@@ -270,6 +271,7 @@ function catalogResource(
     default_expanded?: boolean;
     is_archived?: boolean;
     sources?: string[];
+    members?: NavigationProjectMember[];
     working_dir?: string;
   }>,
 ) {
@@ -1239,6 +1241,77 @@ describe("resource-backed Rail", () => {
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
     expect(loadCatalog).toHaveBeenCalledWith("archived_projects");
     expect(loadProject).toHaveBeenCalledWith("old");
+  });
+
+  test("archived project rows fold by local date and each fold toggles its own rows", () => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9).toISOString();
+    const older = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 200, 9).toISOString();
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ [ARCHIVED_SECTION_KEY]: true, "projectnode:old": true }),
+    );
+    installState([
+      resource(
+        { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+        {
+          generation_id: "g1",
+          revision: 1,
+          projects: [{ key: "old", name: "Old project", session_count: 2 }],
+          remaining: 0,
+        },
+      ),
+      projectResource("old", [
+        summary({ ref: "local:today", session_id: "today", title: "Today row", updated_at: today }),
+        summary({ ref: "local:older", session_id: "older", title: "Old row", updated_at: older }),
+      ]),
+    ]);
+    render(<Rail />);
+    const folds = () => screen.getAllByTestId("rail-row-archive-date");
+    expect(folds().map((fold) => fold.dataset.archiveDate)).toEqual(["today", "older"]);
+    expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
+    expect(document.querySelector('[data-session-ref="local:older"]')).toBeTruthy();
+
+    fireEvent.keyDown(folds()[0]?.closest('[role="treeitem"]') as HTMLElement, { key: "Enter" });
+    expect(document.querySelector('[data-session-ref="local:today"]')).toBeNull();
+    expect(document.querySelector('[data-session-ref="local:older"]')).toBeTruthy();
+    fireEvent.keyDown(folds()[0]?.closest('[role="treeitem"]') as HTMLElement, { key: "Enter" });
+    expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
+  });
+
+  test("a reveal opens a collapsed archived date fold on the way to its row", async () => {
+    const restoreScroll = stubScrollIntoView();
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9).toISOString();
+    const foldId = railNodeExports.archiveDateFoldId("projectnode:old", "today");
+    localStorage.setItem(
+      EXPANSION_STORAGE_KEY,
+      JSON.stringify({ [ARCHIVED_SECTION_KEY]: true, "projectnode:old": true, [foldId]: false }),
+    );
+    installState([
+      resource(
+        { kind: "catalog", catalog: "archived_projects", offset: 0, limit: 100 },
+        {
+          generation_id: "g1",
+          revision: 1,
+          projects: [{ key: "old", name: "Old project", session_count: 1 }],
+          remaining: 0,
+        },
+      ),
+      projectResource("old", [
+        summary({ ref: "local:today", session_id: "today", title: "Today row", updated_at: today }),
+      ]),
+    ]);
+    const consumed = vi.fn();
+    try {
+      render(<Rail revealTarget="local:today" onRevealConsumed={consumed} />);
+      await act(async () => undefined);
+      expect(navigationStore.getState().expanded.get(foldId)).toBe(true);
+      expect(document.querySelector('[data-session-ref="local:today"]')).toBeTruthy();
+      expect(consumed).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreScroll();
+    }
   });
 
   // An older hub can return active and archived projects together in the
@@ -3645,6 +3718,43 @@ describe("resource-backed Rail", () => {
       getToasts().some((toast) => /Archive state not updated everywhere: host-a did not answer/.test(toast.text)),
     ).toBe(true);
   });
+  test("a coalesced project row favorites and archives each member key with its own source", async () => {
+    installState([
+      catalogResource([
+        {
+          key: "synthetic",
+          name: "Coalesced",
+          session_count: 1,
+          working_dir: "/repo/fallback",
+          sources: ["local", "host-a"],
+          members: [
+            { key: "local-key", source: "local", working_dir: "/local/repo" },
+            { key: "host-a-key", source: "host-a", working_dir: "/host/a/repo" },
+          ],
+        },
+      ]),
+    ]);
+    navigationStore.setState({ applyNavigationMutation: vi.fn().mockResolvedValue(undefined) });
+    const client = new FakeClient();
+    client.on("evener/favorite/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    client.on("evener/archive/set", () => ({ ok: true, navigation: { generation_id: "g1", targets: [] } }));
+    connectionStore.getState().connect(client);
+    render(<Rail />, client);
+
+    fireEvent.click(screen.getByRole("button", { name: /actions for coalesced/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add to pinned" }));
+    await act(async () => undefined);
+    fireEvent.click(screen.getByRole("button", { name: /actions for coalesced/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive project" }));
+    await act(async () => undefined);
+
+    expect(client.calls.map((call) => call.params)).toEqual([
+      { kind: "project", id: "local-key", favorited: true },
+      { kind: "project", id: "host-a-key", favorited: true, source: "host-a" },
+      { kind: "project", id: "local-key", archived: true, workingDir: "/local/repo" },
+      { kind: "project", id: "host-a-key", archived: true, source: "host-a" },
+    ]);
+  });
   test("refuses to delete a project row that a remote host also owns", async () => {
     installState([catalogResource([{ key: "p", name: "Merged", session_count: 2, sources: ["local", "host-a"] }])]);
     const client = new FakeClient();
@@ -4261,6 +4371,41 @@ describe("host grouping (organize by)", () => {
     render(<Rail />);
     fireEvent.click(screen.getByRole("button", { name: "New session in Project" }));
     expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fnext&host=local");
+    window.history.replaceState({}, "", "/");
+  });
+
+  test("a coalesced project's host copies launch with their own member working_dir", () => {
+    prefsStore.setState({ sidebarGrouping: "host-project" });
+    installState(
+      [
+        catalogResource([
+          {
+            key: "p",
+            name: "Project",
+            session_count: 2,
+            working_dir: "/repo/fallback",
+            sources: ["local", "devbox"],
+            members: [
+              { key: "local-p", source: "local", working_dir: "/repo/local" },
+              { key: "devbox-p", source: "devbox", working_dir: "/repo/devbox" },
+            ],
+          },
+        ]),
+        projectResource("p", [
+          summary({ ref: "local:p1", title: "Local project run" }),
+          summary({ ref: "devbox:p1", title: "Devbox project run", host_id: "devbox" }),
+        ]),
+      ],
+      remoteManifest(),
+    );
+    render(<Rail />);
+    const buttons = screen.getAllByRole("button", { name: "New session in Project" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1] as HTMLElement);
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Fdevbox&host=devbox");
+    window.history.replaceState({}, "", "/");
+    fireEvent.click(buttons[0] as HTMLElement);
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/new?dir=%2Frepo%2Flocal&host=local");
     window.history.replaceState({}, "", "/");
   });
 

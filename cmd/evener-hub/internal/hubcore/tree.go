@@ -90,6 +90,9 @@ func cloneTreeProjectsContext(ctx context.Context, projects []TreeProject) ([]Tr
 			copy(sources, project.Sources)
 			out[index].Sources = sources
 		}
+		if project.Members != nil {
+			out[index].Members = append([]TreeProjectMember(nil), project.Members...)
+		}
 		if out[index].Current, err = cloneTreeNodesContext(ctx, project.Current); err != nil {
 			return nil, err
 		}
@@ -176,6 +179,15 @@ func (t Tree) PinCandidates() []TreeNode {
 	return out
 }
 
+// TreeProjectMember is one host-local project folded into a project coalesced
+// by git repository. Source is "" for the controller's own sessions and the
+// configured host name for a remote one.
+type TreeProjectMember struct {
+	Key        string
+	Source     string
+	WorkingDir string
+}
+
 // TreeProject groups sessions by canonical project identity. Its sessions are
 // split into activity tiers (Current / Recent / Archived) computed from each
 // session's last activity and archive decision.
@@ -185,6 +197,14 @@ type TreeProject struct {
 	// sessions). Name stays the basename for display.
 	Key        string
 	WorkingDir string // absolute path of the project's working directory; used to prefill the spawn form
+	// Repository is the normalized git origin remote shared by this project's
+	// sessions, or "" when no session recorded one. Projects in different
+	// directories on different hosts coalesce by this identity in navigation.
+	Repository string
+	// Members identifies each (source, project key, working directory) backing
+	// a project coalesced across hosts by Repository. Uncoalesced tree projects
+	// leave it nil.
+	Members []TreeProjectMember
 	// Sessions split by activity tier:
 	//   - Current  – last activity ≤ 24h, not archived.
 	//   - Recent   – last activity 24h–2wk, not archived.
@@ -980,6 +1000,9 @@ type projectAccum struct {
 	// sources is the set of owning sources of this project's sessions, used
 	// to resolve (source, project ID)-keyed archive decisions.
 	sources map[string]bool
+	// repository is the first normalized git origin remote recorded by a
+	// session in this project, used to coalesce cross-host duplicates.
+	repository string
 }
 
 // Navigation lists top-level sessions only. A subagent is one its meta
@@ -1084,6 +1107,11 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		}
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
+		}
+		if acc.repository == "" {
+			if repository := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL); repository != "" {
+				acc.repository = repository
+			}
 		}
 		acc.sources[sessionSourceFromID(m.ID)] = true
 		switch {
@@ -1283,6 +1311,7 @@ func (b *treeBuilder) buildProject(acc *projectAccum, workingRoots map[string]bo
 		Name:         acc.name,
 		Key:          projectKey,
 		WorkingDir:   acc.workingDir,
+		Repository:   acc.repository,
 		Worktrees:    len(acc.worktrees),
 		Current:      current,
 		Recent:       recent,

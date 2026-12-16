@@ -15,6 +15,7 @@ import type {
   NavigationManifest,
   NavigationOrderContainer,
   NavigationPinSectionDescriptor,
+  NavigationProjectMember,
   NavigationProjectSummary,
   NavigationQuestion,
   NavigationReadBase,
@@ -162,6 +163,9 @@ const MAX_NAVIGATION_GRAPH_CONTAINERS = MAX_NAVIGATION_SESSION_ENTITIES + 3;
 // maxNavigationProjectSources: one entry per configured source plus the
 // controller's own, which a merged project spells "local".
 const MAX_NAVIGATION_PROJECT_SOURCES = 65;
+// MAX_NAVIGATION_PROJECT_MEMBERS mirrors maxNavigationProjectMembers: the
+// per-source project members a repository-coalesced project may carry.
+const MAX_NAVIGATION_PROJECT_MEMBERS = 256;
 
 function rfc3339Timestamp(value: unknown): value is string {
   if (typeof value !== "string") return false;
@@ -265,23 +269,32 @@ const SESSION_KEYS = valueRecordKeys<NavigationSessionSummary>(
     failure: FAILURE_KEYS,
   },
 );
-const PROJECT_KEYS = valueRecordKeys<NavigationProjectSummary>({
+const PROJECT_MEMBER_KEYS = valueRecordKeys<NavigationProjectMember>({
   key: "required",
-  name: "required",
-  session_count: "required",
+  source: "required",
   working_dir: "optional",
-  rollup_state: "optional",
-  rollup_live: "optional",
-  rollup_attn: "optional",
-  default_expanded: "optional",
-  more_current: "optional",
-  more_recent: "optional",
-  more_archived: "optional",
-  worktrees: "optional",
-  is_archived: "optional",
-  favorite: "optional",
-  sources: "optional",
 });
+const PROJECT_KEYS = valueRecordKeys<NavigationProjectSummary>(
+  {
+    key: "required",
+    name: "required",
+    session_count: "required",
+    working_dir: "optional",
+    rollup_state: "optional",
+    rollup_live: "optional",
+    rollup_attn: "optional",
+    default_expanded: "optional",
+    more_current: "optional",
+    more_recent: "optional",
+    more_archived: "optional",
+    worktrees: "optional",
+    is_archived: "optional",
+    favorite: "optional",
+    sources: "optional",
+    members: "optional",
+  },
+  { members: PROJECT_MEMBER_KEYS },
+);
 // A project resource's anchor entity carries only key; the rest of the summary
 // arrives through the owned containers, so the table is the generated
 // summary's key field and nothing more.
@@ -483,6 +496,15 @@ export function decodeArchivedListSessions(value: unknown): NavigationSessionSum
   return value as NavigationSessionSummary[];
 }
 
+function projectMemberValue(value: unknown): value is Record<string, unknown> & { key: string; source: string } {
+  return (
+    knownKeys(value, PROJECT_MEMBER_KEYS) &&
+    identity(value.key) &&
+    identity(value.source) &&
+    optional(value.working_dir, (item) => typeof item === "string" && utf8Length(item) <= 4096)
+  );
+}
+
 function projectValue(value: unknown): value is Record<string, unknown> {
   return (
     knownKeys(value, PROJECT_KEYS) &&
@@ -510,7 +532,18 @@ function projectValue(value: unknown): value is Record<string, unknown> {
         Array.isArray(item) &&
         item.length <= MAX_NAVIGATION_PROJECT_SOURCES &&
         item.every((source) => identity(source)),
-    )
+    ) &&
+    optional(value.members, (item) => {
+      if (!Array.isArray(item) || item.length > MAX_NAVIGATION_PROJECT_MEMBERS) return false;
+      const seen = new Set<string>();
+      for (const member of item) {
+        if (!projectMemberValue(member)) return false;
+        const identityKey = `${member.source}\u0000${member.key}`;
+        if (seen.has(identityKey)) return false;
+        seen.add(identityKey);
+      }
+      return true;
+    })
   );
 }
 

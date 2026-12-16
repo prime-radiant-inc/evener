@@ -9,7 +9,12 @@
 // counters. Archived lists separately retain fork-original conversations as
 // nested session rows; delegate/job/watch detail belongs to session activity.
 
-import { approvalWaiting, type NavigationSessionSummary, type Source } from "@evener/appwire-client";
+import {
+  approvalWaiting,
+  type NavigationProjectMember,
+  type NavigationSessionSummary,
+  type Source,
+} from "@evener/appwire-client";
 import {
   type Band,
   type BoardState,
@@ -18,6 +23,13 @@ import {
   projectHostIds as ownerHostIds,
   projectNodeExpansionKey,
 } from "@evener/appwire-client/state/navigation";
+import {
+  ARCHIVE_DATE_BUCKETS,
+  type ArchiveDateBucket,
+  archiveDateBucket,
+  archiveDateDayKey,
+  archivedSessionAnchor,
+} from "./archiveDate";
 
 export type TreeTier = "current" | "recent" | "archived";
 
@@ -65,6 +77,9 @@ export interface RailProject {
   // through to favorite/archive/delete instead of letting the request default
   // to this hub's own project of the same ID or path.
   sources?: string[];
+  /** The per-source projects coalesced into this row when it folded a git
+   * repository across hosts; absent on an ordinary project. */
+  members?: NavigationProjectMember[];
   session_count?: number;
   /** The catalog the project was listed in; its archived list is keyed by it. */
   catalog?: "projects" | "archived_projects" | "test_runs";
@@ -125,6 +140,15 @@ export type RailBand = Band | "waiting";
 export interface BandRailNode extends WidgetTreeNode {
   kind: "band";
   band: RailBand;
+  children: RailNode[];
+}
+
+/** One calendar bucket of an archived project's rows: a fold RailRow renders
+ * with the rail's own branch-row anatomy. Archived sessions render in exactly
+ * one bucket; the bucket id is stable for its containing project/group fold. */
+export interface ArchiveDateRailNode extends WidgetTreeNode {
+  kind: "archive-date";
+  bucket: ArchiveDateBucket;
   children: RailNode[];
 }
 
@@ -244,6 +268,7 @@ export type RailNode =
   | ProjectRailNode
   | HostRailNode
   | BandRailNode
+  | ArchiveDateRailNode
   | LoadingRailNode
   | OverflowRailNode;
 
@@ -947,8 +972,9 @@ export function revealExpansionIds(
   liveFoldOf: (ref: string) => string | undefined,
   ref: string,
   mode: RailGroupingMode,
-  options?: { rowsUnderProjectNode?: boolean },
+  options?: { rowsUnderProjectNode?: boolean; now?: number },
 ): string[] {
+  const now = options?.now ?? Date.now();
   for (const p of projects) {
     const pathToRef = (row: RailSession): [RailSession, ...RailSession[]] | undefined => {
       if (row.ref === ref) return [row];
@@ -964,13 +990,20 @@ export function revealExpansionIds(
     if (!path) continue;
     const carrier = path[0];
     const originalFolds = path.slice(0, -1).map((row) => projectRowId(p.key, row.ref));
+    const carrierDateFold = (containerId: string) =>
+      archiveDateFoldId(containerId, archiveDateBucket(archivedSessionAnchor(carrier), now));
     // An archived-tier row renders in the Archived sessions section's
     // archived-group fold (archivedSessionGroups), never under the flat or
     // grouped project branch, whatever mode the rail is in - unless these
     // projects render every row under their own node (whole-archived
-    // projects do; see archivedProjectNodes).
-    if (!options?.rowsUnderProjectNode && isArchivedTier(carrier)) return [archivedGroupId(p.key), ...originalFolds];
+    // projects do; see archivedProjectNodes). Both shapes group archived rows
+    // under a calendar fold, which the reveal opens on the way to the row.
+    if (!options?.rowsUnderProjectNode && isArchivedTier(carrier)) {
+      const groupId = archivedGroupId(p.key);
+      return [groupId, carrierDateFold(groupId), ...originalFolds];
+    }
     const id = projectNodeExpansionKey(p.key);
+    if (options?.rowsUnderProjectNode) return [id, carrierDateFold(id), ...originalFolds];
     const carrierHost = carrier.host_id;
     if (mode === "host-project") return [hostGroupId(carrierHost), hostProjectCopyId(id, carrierHost)];
     if (mode === "project-host") {
@@ -1069,6 +1102,44 @@ function archivedGroupId(key: string): string {
   return `archivedgroup:${key}`;
 }
 
+/** The expansion id of one calendar fold inside an archived project/group. */
+export function archiveDateFoldId(containerId: string, bucket: ArchiveDateBucket): string {
+  return `${containerId}:date:${bucket}`;
+}
+
+/** Groups one project's archived rows into its non-empty calendar folds, in
+ * the fixed bucket order. Each fold starts expanded; forks stay nested under
+ * their session rows. */
+function archiveDateNodes(
+  sessions: readonly RailSession[],
+  containerId: string,
+  projectKey: string,
+  isExpanded: IsExpanded,
+  now: number,
+): RailNode[] {
+  const byBucket = new Map<ArchiveDateBucket, RailSession[]>();
+  for (const session of sessions) {
+    const bucket = archiveDateBucket(archivedSessionAnchor(session), now);
+    const rows = byBucket.get(bucket);
+    if (rows) rows.push(session);
+    else byBucket.set(bucket, [session]);
+  }
+  return ARCHIVE_DATE_BUCKETS.flatMap((bucket): RailNode[] => {
+    const rows = byBucket.get(bucket);
+    if (!rows || rows.length === 0) return [];
+    const id = archiveDateFoldId(containerId, bucket);
+    return [
+      {
+        id,
+        kind: "archive-date",
+        bucket,
+        expanded: isExpanded(id, true),
+        children: rows.map((session) => toArchivedSessionNode(session, isExpanded, projectKey)),
+      },
+    ];
+  });
+}
+
 /** For each project (active or test-run) holding archived-tier sessions, one
  * branch under the project's own name revealing just those. They already ride
  * the active project's loaded root - unlike whole archived projects, which
@@ -1080,9 +1151,11 @@ export function archivedSessionGroups(
   projects: readonly RailProject[],
   isExpanded: IsExpanded,
   sources: readonly Source[],
+  now: number = Date.now(),
 ): ProjectRailNode[] {
   const labels = projectDisplayLabels(projects);
   const groups: ProjectRailNode[] = [];
+  const dayKey = archiveDateDayKey(now);
   for (const p of projects) {
     const archived = p.sessions.filter(isArchivedTier);
     if (archived.length === 0) continue;
@@ -1090,15 +1163,15 @@ export function archivedSessionGroups(
     const displayName = labels.get(p.key);
     const expanded = isExpanded(id, false);
     const spawnHost = projectLaunchHost(p, sources);
-    const children = projectChildren(p, isExpanded, "archived-group", () => [
-      ...archived.map((n) => toArchivedSessionNode(n, isExpanded, p.key)),
+    const children = projectChildren(p, isExpanded, `archived-group:${dayKey}`, () => [
+      ...archiveDateNodes(archived, id, p.key, isExpanded, now),
       ...projectOverflowNode(id, p, ["archived"]),
     ]);
     // The launch host rides the node cache's key, so a manifest that
     // reorders or renames sources rebuilds the row instead of serving a
     // stale host (the same reason host-branches' variant carries a
     // sources signature).
-    const variant = `archived-group:${sourcesSignature(sources)}`;
+    const variant = `archived-group:${sourcesSignature(sources)}:${dayKey}`;
     const cached = projectNodeCache
       .get(p as object)
       ?.get(isExpanded)
@@ -1173,8 +1246,10 @@ export function archivedProjectNodes(
   projectDetails: ReadonlyMap<string, RailProject>,
   isExpanded: IsExpanded,
   sources: readonly Source[],
+  now: number = Date.now(),
 ): ProjectRailNode[] {
   const labels = projectDisplayLabels(projects);
+  const dayKey = archiveDateDayKey(now);
   return projects.map((p) => {
     const id = projectNodeExpansionKey(p.key);
     const detail = projectDetails.get(p.key);
@@ -1182,8 +1257,8 @@ export function archivedProjectNodes(
     if (detail) {
       // The hydrated detail is the authority on both the rows and what was
       // capped away from them - the stub carried neither.
-      children = projectChildren(detail, isExpanded, "archived-detail", () => [
-        ...detail.sessions.map((n) => toArchivedSessionNode(n, isExpanded, detail.key)),
+      children = projectChildren(detail, isExpanded, `archived-detail:${dayKey}`, () => [
+        ...archiveDateNodes(detail.sessions, id, detail.key, isExpanded, now),
         ...projectOverflowNode(id, detail, ["current", "recent", "archived"]),
       ]);
     } else if ((p.session_count ?? 0) > 0) {
@@ -1194,7 +1269,7 @@ export function archivedProjectNodes(
     const displayName = labels.get(p.key);
     const expanded = isExpanded(id, false);
     const spawnHost = projectLaunchHost(p, sources);
-    const variant = `archived-project:${sourcesSignature(sources)}`;
+    const variant = `archived-project:${sourcesSignature(sources)}:${dayKey}`;
     const cached = projectNodeCache
       .get(p as object)
       ?.get(isExpanded)

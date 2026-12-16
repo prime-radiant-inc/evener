@@ -123,10 +123,12 @@ import { navigate } from "../routing";
 import { type PinTarget, SessionMenu } from "../sessionMenu/SessionMenu";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
 import { SHORT_VIEWPORT_QUERY, TIGHT_VIEWPORT_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
+import type { ArchiveDateBucket } from "./archiveDate";
 import styles from "./RailRow.module.css";
 import { type RailActivityRead, type RailStatus, useSessionActivityRead, workingStatus } from "./railActivity";
 import { HostGlyph, MoreIcon, PlusIcon } from "./railIcons";
 import {
+  type ArchiveDateRailNode,
   activeWatchCount,
   type BandRailNode,
   effectiveSessionState,
@@ -332,6 +334,22 @@ function ActionsMenu({ label, items }: { label: string; items: MenuItem[] }) {
 // component has no reliable way to distinguish from "would actually work".
 const NO_PROJECT_KEY = "no-project";
 
+// A coalesced project launches in the member that lives on the chosen spawn
+// host: this hub's member for a local/unnamed host, the matching source's
+// member for a remote host copy, and the project's own working_dir when no
+// member names one.
+function projectLaunchDir(project: RailProject, host?: string): string | undefined {
+  const members = project.members;
+  if (members && members.length > 0) {
+    const local = host === undefined || host === "" || host === LOCAL_HOST;
+    const member = local
+      ? members.find((candidate) => candidate.source === "" || candidate.source === "local")
+      : members.find((candidate) => candidate.source === host);
+    return member?.working_dir || undefined;
+  }
+  return project.working_dir;
+}
+
 // Opens a fresh spawn targeted at this project's working directory, via the
 // same /new URL prefill the palette's "Start with prompt" command already
 // uses for /new?prompt= (shell/palette/commands.ts): Spawn.tsx reads dir,
@@ -340,17 +358,18 @@ const NO_PROJECT_KEY = "no-project";
 // (see panes/spawn/Spawn.tsx), so a URL prefill is the only way to hand it a
 // directory. A "Host, then project" copy passes the host it nests under,
 // and a "Project, then host" project row passes the first owning host in
-// rail order - this hub included in both cases, since the same project's
-// rows share one working_dir and the draft's last-chosen host must not
-// survive a launch from another row. Falls back to a bare /new only when
-// the project has neither a
+// rail order - this hub included in both cases, since the row launches in
+// its own member's directory and the draft's last-chosen host must not
+// survive a launch from another row. Falls back to a bare /new only when the
+// project has neither a
 // working_dir nor a host to name (shouldn't happen for a real project, but
 // degrades gracefully rather than silently doing nothing) - NO_PROJECT_KEY
 // itself is excluded before this is ever called, same as every other
 // project-scoped action here.
 function spawnInProject(project: RailProject, host?: string): void {
   const params = new URLSearchParams();
-  if (project.working_dir) params.set("dir", project.working_dir);
+  const dir = projectLaunchDir(project, host);
+  if (dir) params.set("dir", dir);
   if (host) params.set("host", host);
   const query = params.toString();
   navigate(query ? `/new?${query}` : "/new");
@@ -368,7 +387,7 @@ function projectMenuItems(
   canSpawn = true,
 ): MenuItem[] {
   if (projectAddress(project.key).projectKey === NO_PROJECT_KEY) return [];
-  const cwd = project.working_dir;
+  const cwd = projectLaunchDir(project, spawnHost);
   return [
     // An offline host copy offers no launch at all: the request would
     // silently fall back to this hub with the remote working_dir.
@@ -1232,6 +1251,23 @@ function projectSourcesEqual(a: readonly string[] | undefined, b: readonly strin
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+function projectMembersEqual(a: RailProject["members"], b: RailProject["members"]): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.length === b.length &&
+    a.every((member, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        member.key === other.key &&
+        member.source === other.source &&
+        member.working_dir === other.working_dir
+      );
+    })
+  );
+}
+
 // The rail's organize-by host group row - a configured host as a synthetic
 // branch, in whichever shape the grouping puts it in ("Host, then project"
 // top group, "Project, then host" branch inside a project, or a Live-section
@@ -1307,6 +1343,33 @@ function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
   );
 }
 
+const ARCHIVE_DATE_LABELS: Record<ArchiveDateBucket, string> = {
+  today: "Today",
+  yesterday: "Yesterday",
+  thisWeek: "This week",
+  thisMonth: "This month",
+  lastMonth: "Last month",
+  older: "Older",
+  unknown: "Date unknown",
+};
+
+function ArchiveDateRow({ node, info }: { node: ArchiveDateRailNode; info: TreeRowInfo }) {
+  return (
+    <RailRowShell
+      info={info}
+      rowProps={{ "data-testid": "rail-row-archive-date", "data-archive-date": node.bucket }}
+      activateOnTextCol
+      label={<span className={`${CLASS.label} ${CLASS.bandLabel}`}>{ARCHIVE_DATE_LABELS[node.bucket]}</span>}
+      afterLabel={
+        <RailCount
+          count={node.children.filter((child) => child.kind === "session").length}
+          testId="rail-row-archive-date-count"
+        />
+      }
+    />
+  );
+}
+
 // The "+N older" note for rows the server capped away (hubcore's
 // maxSidebarSessionsPerTier). Its text starts at the same x as every other
 // row's, with no dot or chevron of its own. Project overflow rows activate a
@@ -1367,6 +1430,7 @@ function railRowPropsEqual(previous: RailRowProps, next: RailRowProps): boolean 
     previousProject.name === nextProject.name &&
     previousProject.working_dir === nextProject.working_dir &&
     projectSourcesEqual(previousProject.sources, nextProject.sources) &&
+    projectMembersEqual(previousProject.members, nextProject.members) &&
     previousProject.rollup_state === nextProject.rollup_state &&
     previousProject.rollup_attn === nextProject.rollup_attn &&
     previousProject.favorite === nextProject.favorite &&
@@ -1395,6 +1459,8 @@ export const RailRow = memo(function RailRow({ node, info, actions, resourceErro
       return <HostRow node={node} info={info} />;
     case "band":
       return <BandRow node={node} info={info} />;
+    case "archive-date":
+      return <ArchiveDateRow node={node} info={info} />;
     case "session":
       return <SessionRow node={node} info={info} actions={actions} />;
   }

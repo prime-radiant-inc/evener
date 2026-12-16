@@ -210,6 +210,7 @@ import Testing
         #expect(session.failure?.resumesAt != nil)
         #expect(session.tasks?.currentId == 4)
         #expect(project.sources.count == 2)
+        #expect(project.members.count == 2)
 
         guard case .snapshot(_, let sessions) = try decode(live, NavFixture.response(live, sessions: [session])) else {
             Issue.record("not a snapshot")
@@ -270,6 +271,25 @@ import Testing
         ]
         for edit in edits {
             rejects(live, NavFixture.response(live, sessions: [NavFixture.session("local:a", edit)]))
+        }
+    }
+
+    @Test func refusesProjectMembersPastTheHubsBounds() {
+        let catalog = NavigationResourceKey.catalog(.projects, offset: 0, limit: 100)
+        func project(members: [NavigationProjectMember]) -> NavigationProjectSummary {
+            NavigationProjectSummary(key: "evener", name: "evener", workingDir: "/src", members: members)
+        }
+        let cases: [[NavigationProjectMember]] = [
+            [
+                NavigationProjectMember(key: "evener-local", source: "local", workingDir: "/src"),
+                NavigationProjectMember(key: "evener-local", source: "local", workingDir: "/other"),
+            ],
+            (0..<(NavigationCodec.maxProjectMembers + 1)).map {
+                NavigationProjectMember(key: "evener-\($0)", source: "local", workingDir: "/src/\($0)")
+            },
+        ]
+        for members in cases {
+            rejects(catalog, NavFixture.response(catalog, projects: [project(members: members)]))
         }
     }
 

@@ -278,7 +278,8 @@ struct BoardProjectRows: View {
             if board.launchHost(for: project, on: host) != nil {
                 Button {
                     if let source = board.launchHost(for: project, on: host),
-                        hub.launch.selectProject(project.workingDir, on: source) {
+                        let directory = board.launchWorkingDir(for: project, on: source),
+                        hub.launch.selectProject(directory, on: source) {
                         app.router.present(.newSession)
                     }
                 } label: {

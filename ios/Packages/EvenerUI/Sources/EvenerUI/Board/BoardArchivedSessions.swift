@@ -113,9 +113,10 @@ private extension ArchiveRecency {
         switch self {
         case .today: Text("Today")
         case .yesterday: Text("Yesterday")
-        case .pastWeek: Text("Past week")
-        case .pastMonth: Text("Past month")
-        case .month(let date): Text(date, format: .dateTime.month(.wide).year())
+        case .thisWeek: Text("This week")
+        case .thisMonth: Text("This month")
+        case .lastMonth: Text("Last month")
+        case .older: Text("Older")
         case .undated: Text("Date unknown")
         }
     }

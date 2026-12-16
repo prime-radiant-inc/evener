@@ -119,6 +119,20 @@ test("keeps the first summary per catalog and scopes unresolved folders' pages",
   expect(rail.archivedProjects[1]?.nextOffsets?.current).toBe(7);
 });
 
+test("keeps coalesced project members on active and archived projections", () => {
+  const { state, load } = projectCatalog(1);
+  const members = [
+    { key: "local-key", source: "local", working_dir: "/repo/local" },
+    { key: "host-key", source: "host-a", working_dir: "/repo/host" },
+  ];
+  load({ resource: "catalog", catalog: "projects" }, { projects: [{ key: "p0", name: "p0", members }] });
+  load({ resource: "catalog", catalog: "archived_projects" }, { projects: [{ key: "old", name: "old", members }] });
+
+  const rail = railResources(state);
+  expect(rail.projects[0]?.members).toEqual(members);
+  expect(rail.archivedProjects[0]?.members).toEqual(members);
+});
+
 test("continues each tier in the answering root's order and refreshes changed pages", () => {
   const { state, load } = projectCatalog(1);
   const page = { resource: "project_page", projectKey: "p0", tier: "current" };

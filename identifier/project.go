@@ -153,10 +153,13 @@ func isASCIIAlphaNumeric(b byte) bool {
 func isBase62(b byte) bool { return isASCIIAlphaNumeric(b) }
 
 func projectID(canonicalPath string) string {
+	return projectIDFromReadable(readableProjectPath(canonicalPath), canonicalPath)
+}
+
+func projectIDFromReadable(readable, suffixSeed string) string {
 	const suffixWidth = 10
 	const maxIDBytes = 80
-	readable := readableProjectPath(canonicalPath)
-	suffix := projectSuffix(canonicalPath)
+	suffix := base62Digest(suffixSeed, suffixWidth)
 	maxReadable := maxIDBytes - 1 - suffixWidth
 	if len(readable) > maxReadable {
 		readable = strings.TrimLeft(readable[len(readable)-maxReadable:], "-")
@@ -195,10 +198,6 @@ func readableProjectPath(path string) string {
 		return "project"
 	}
 	return strings.Join(readable, "-")
-}
-
-func projectSuffix(path string) string {
-	return base62Digest(path, 10)
 }
 
 func base62Digest(path string, width int) string {

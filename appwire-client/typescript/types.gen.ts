@@ -3177,6 +3177,12 @@ export interface NavigationProjectCatalog {
   remaining: number;
 }
 
+export interface NavigationProjectMember {
+  key: string;
+  source: string;
+  working_dir?: string;
+}
+
 export interface NavigationProjectPage {
   generation_id: string;
   revision: number;
@@ -3224,6 +3230,12 @@ export interface NavigationProjectSummary {
    * or address each owner instead of guessing which host a mutation means.
    */
   sources?: string[];
+  /**
+   * Members lists the per-source projects folded into this row when it was
+   * coalesced by git repository across hosts. Absent on an ordinary project,
+   * whose Key, Sources and WorkingDir address every owner directly.
+   */
+  members?: NavigationProjectMember[];
   session_count: number;
 }
 

@@ -243,8 +243,11 @@ to read and answer it. The question form scrolls with the transcript while
 the message composer and its draft stay hidden. A Board approval summary opens
 the pending decision in the live transcript. Stop stays available when the turn can
 be interrupted. Project launch sets the working directory and the
-project's owning host together. Archived sessions unfold within the project by
-local calendar recency and older months. They use bounded cursor pages and
+project's owning host together; when a repository project coalesces projects
+across hosts, launch uses the working directory of the selected host's member.
+Archived sessions unfold within the project by local calendar last-activity
+folds: Today, Yesterday, This week, This month, Last month and Older, with a
+Date unknown fold for undated rows. They use bounded cursor pages and
 restart on a changed list revision. Tapping a session opens its transcript.
 Directory listings run on the selected host, recursive file search uses
 the session reference, and preview, save and share use the session-owned document
@@ -360,8 +363,12 @@ controls inside the page.
 
 S02's Rail owns the sidebar boundary and session-row geometry for navigation
 context cards, and it lists projects by name and each project's sessions
-newest-created first by default so activity does not move rows. The
-Projects/Hosts heading's view-options control (where host grouping is
+newest-created first by default so activity does not move rows. Archived
+sessions in the Archived sessions section and in hydrated archived projects
+fold under local calendar last-activity buckets: Today, Yesterday, This week,
+This month, Last month and Older, with Date unknown for rows lacking a
+timestamp. The Projects/Hosts heading's view-options control (where host
+grouping is
 available) and Settings -> Appearance offer a project session order: Newest
 created keeps that default, and Recent activity orders each project's sessions
 by most recent activity, asking the
@@ -500,7 +507,9 @@ navigation otherwise files that session as archived at birth. The rule is
 reconciled from the same local and remote metas and live snapshot navigation
 reads, counts only sessions created strictly after the decision, is scoped to
 the owning source, and ignores subagents. Session-level archive decisions
-are untouched.
+are untouched. A project coalesced across hosts by git repository keeps one
+archive decision per member project key and source, and clients fan out
+archive and favorite changes to every member.
 
 S06 publishes [session archive changes](attention-navigation.md) from the
 navigation index. The [web client](browser-data-flows.md#finding-a-session)

@@ -1077,9 +1077,15 @@ function NavigationRail({
             // favorite is what the settled set is derived from: it says whether
             // any owner held one, so a clear that missed an owner of a project
             // nobody had favorited cannot present the row as favorited.
-            const result = await setFavorite(client, "project", project.key, value, project.sources, {
-              favoritedBefore: project.favorite ?? false,
-            });
+            const result = await setFavorite(
+              client,
+              "project",
+              project.key,
+              value,
+              project.sources,
+              { favoritedBefore: project.favorite ?? false },
+              project.members,
+            );
             const notice = partialFanOutNotice(result.failedSources);
             if (notice) toasts.push("warning", `Favorite not updated everywhere: ${notice}`);
             return result;
@@ -1093,7 +1099,14 @@ function NavigationRail({
         const beforeRefs = selectProjectSessionRefs(project.key, navigationStore.getState());
         void runAction(
           async () => {
-            const result = await setArchived("project", project.key, value, project.working_dir, project.sources);
+            const result = await setArchived(
+              "project",
+              project.key,
+              value,
+              project.working_dir,
+              project.sources,
+              project.members,
+            );
             const notice = partialFanOutNotice(result.failedSources);
             if (notice) toasts.push("warning", `Archive state not updated everywhere: ${notice}`);
             return result;

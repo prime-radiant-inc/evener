@@ -92,3 +92,46 @@ func TestPastThreadReadPreservesProjectIdentity(t *testing.T) {
 		t.Fatal("thread read did not preserve the branch without a recorded origin")
 	}
 }
+
+func TestThreadListCarriesSanitizedGitOriginForNavigation(t *testing.T) {
+	cfg, sessionID, stateDir := seedPastSessionWithTasks(t, nil)
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.EnvInfo.GitBranch = "main"
+	meta.EnvInfo.GitOriginURL = "https://user:secret@github.com/Owner/Repo.git?token=hidden#fragment"
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	want := appwire.GitInfo{Branch: "main", OriginURL: "https://github.com/Owner/Repo.git"}
+	response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 || response.Data[0].GitInfo == nil {
+		t.Fatalf("thread list = %+v, want a row carrying recorded git info", response.Data)
+	}
+	if got := *response.Data[0].GitInfo; got != want {
+		t.Fatalf("thread list git info = %+v, want %+v", got, want)
+	}
+	treeMeta, _, ok := appThreadTreeEntries(response.Data[0])
+	if !ok {
+		t.Fatal("appThreadTreeEntries rejected the listed thread")
+	}
+	if treeMeta.EnvInfo.GitOriginURL != want.OriginURL {
+		t.Fatalf("tree meta git origin = %q, want %q", treeMeta.EnvInfo.GitOriginURL, want.OriginURL)
+	}
+	merged, err := mergePastMetadataForList(context.Background(), cfg, "local", appwire.Thread{
+		ID: sessionID, CWD: meta.EnvInfo.WorkingDir,
+	})
+	if err != nil {
+		t.Fatalf("mergePastMetadataForList: %v", err)
+	}
+	if merged.GitInfo == nil || *merged.GitInfo != want {
+		t.Fatalf("merged live row git info = %+v, want %+v", merged.GitInfo, want)
+	}
+}

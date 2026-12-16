@@ -82,6 +82,15 @@ type NavigationProjectCatalog struct {
 	Remaining    int                                       `json:"remaining"`
 }
 
+// NavigationProjectMember is one host-local project folded into a project
+// coalesced across hosts by git repository. The member carries the key and
+// working directory a per-source mutation or launch must address on Source.
+type NavigationProjectMember struct {
+	Key        string `json:"key"`
+	Source     string `json:"source"`
+	WorkingDir string `json:"working_dir,omitempty"`
+}
+
 // NavigationProjectSummary is the bounded project header exposed by a catalog.
 type NavigationProjectSummary struct {
 	Key             string `json:"key"`
@@ -106,8 +115,12 @@ type NavigationProjectSummary struct {
 	// "local" alongside every host name, so a caller that must name exactly one
 	// owner — a delete, or a per-source favorite/archive decision — can refuse
 	// or address each owner instead of guessing which host a mutation means.
-	Sources      NavigationArray[string] `json:"sources,omitempty"`
-	SessionCount int                     `json:"session_count"`
+	Sources NavigationArray[string] `json:"sources,omitempty"`
+	// Members lists the per-source projects folded into this row when it was
+	// coalesced by git repository across hosts. Absent on an ordinary project,
+	// whose Key, Sources and WorkingDir address every owner directly.
+	Members      NavigationArray[NavigationProjectMember] `json:"members,omitempty"`
+	SessionCount int                                      `json:"session_count"`
 }
 
 // NavigationProjectResource is the first bounded page for each project tier.

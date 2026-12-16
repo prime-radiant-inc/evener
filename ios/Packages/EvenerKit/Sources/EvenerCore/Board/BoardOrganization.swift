@@ -81,33 +81,58 @@ public struct BoardOrganization {
     /// A merged project can have more than one owning host. Each owns its own
     /// decision. An unavailable owner must not prevent the others from settling.
     public func setProject(_ project: NavigationProjectSummary, favorite: Bool) async throws {
-        try await updateOwners(of: project) { source in
+        try await updateOwners(of: project) { owner in
             try await session.call(.evenerFavoriteSet, FavoriteSetParams(
-                kind: "project", id: project.key, favorited: favorite, source: source)).ok
+                kind: "project", id: owner.key, favorited: favorite, source: owner.source)).ok
         }
     }
 
     public func setProject(_ project: NavigationProjectSummary, archived: Bool) async throws {
-        try await updateOwners(of: project) { source in
+        try await updateOwners(of: project) { owner in
             try await session.call(.evenerArchiveSet, ArchiveParams(
-                kind: .project, id: project.key, workingDir: source.isEmpty ? project.workingDir : "",
-                archived: archived, source: source)).ok
+                kind: .project, id: owner.key, workingDir: owner.source.isEmpty ? owner.workingDir : "",
+                archived: archived, source: owner.source)).ok
         }
     }
 
+    private struct ProjectOwner {
+        let source: String
+        let key: String
+        let workingDir: String
+    }
+
     private func updateOwners(
-        of project: NavigationProjectSummary, _ apply: (String) async throws -> Bool
+        of project: NavigationProjectSummary, _ apply: (ProjectOwner) async throws -> Bool
     ) async throws {
-        let sources = Set(project.sources.map { $0 == LaunchHost.local ? "" : $0 })
         var failed: [String] = []
-        for source in sources.isEmpty ? [""] : sources.sorted() {
+        var failedNames: Set<String> = []
+        for owner in owners(of: project) {
             do {
-                if try await apply(source) { continue }
+                if try await apply(owner) { continue }
             } catch is CancellationError { throw CancellationError() }
             catch {}
-            failed.append(source.isEmpty ? LaunchHost.local : source)
+            let name = owner.source.isEmpty ? LaunchHost.local : owner.source
+            if failedNames.insert(name).inserted { failed.append(name) }
         }
         if !failed.isEmpty { throw Failure.owners(failed) }
+    }
+
+    private func owners(of project: NavigationProjectSummary) -> [ProjectOwner] {
+        if !project.members.isEmpty {
+            return project.members.map { member in
+                ProjectOwner(
+                    source: Self.wireSource(member.source), key: member.key,
+                    workingDir: member.workingDir.isEmpty ? project.workingDir : member.workingDir)
+            }
+        }
+        let sources = Set(project.sources.map(Self.wireSource))
+        return (sources.isEmpty ? [""] : sources.sorted()).map { source in
+            ProjectOwner(source: source, key: project.key, workingDir: project.workingDir)
+        }
+    }
+
+    private static func wireSource(_ source: String) -> String {
+        source == LaunchHost.local ? "" : source
     }
 
     public func deleteProject(_ project: NavigationProjectSummary) async throws -> ProjectDeleteResponse {
@@ -117,8 +142,12 @@ public struct BoardOrganization {
     }
 
     public static func canDelete(_ project: NavigationProjectSummary) -> Bool {
-        project.key != "no-project" && !project.workingDir.isEmpty
-            && project.sources.allSatisfy { $0.isEmpty || $0 == LaunchHost.local }
+        guard project.key != "no-project", !project.workingDir.isEmpty,
+            project.sources.allSatisfy({ $0.isEmpty || $0 == LaunchHost.local }),
+            project.members.allSatisfy({ $0.source.isEmpty || $0.source == LaunchHost.local })
+        else { return false }
+        let memberOwners = Set(project.members.map { "\($0.source)\u{0}\($0.key)" })
+        return memberOwners.count <= 1
     }
 
     public static func canDelete(_ row: NavigationSessionSummary) -> Bool {

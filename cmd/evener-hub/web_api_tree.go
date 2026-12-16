@@ -224,6 +224,14 @@ func projectFavoriteKey(source, id string) string {
 // holds a favorite decision for it. A project with no recorded sources is the
 // controller's own, so it is checked under the bare key.
 func projectFavoriteForSources(favorites map[string]bool, project hubcore.TreeProject) bool {
+	if len(project.Members) > 0 {
+		for _, member := range project.Members {
+			if favorites[projectFavoriteKey(member.Source, member.Key)] {
+				return true
+			}
+		}
+		return false
+	}
 	sources := project.Sources
 	if len(sources) == 0 {
 		sources = []string{""}

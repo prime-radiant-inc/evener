@@ -706,6 +706,48 @@ public struct NavigationProjectCatalogMetadata: Codable, Hashable, Sendable {
     }
 }
 
+public struct NavigationProjectMember: Codable, Hashable, Sendable {
+    public var key: String
+    public var source: String
+    public var workingDir: String
+
+    public init(
+        key: String = "",
+        source: String = "",
+        workingDir: String = ""
+    ) {
+        self.key = key
+        self.source = source
+        self.workingDir = workingDir
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key
+        case source
+        case workingDir = "working_dir"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = NavigationProjectMember()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
+        self.source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
+        self.workingDir = try container.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.key, forKey: .key)
+        try container.encode(self.source, forKey: .source)
+        if !self.workingDir.isEmpty {
+            try container.encode(self.workingDir, forKey: .workingDir)
+        }
+    }
+}
+
 public struct NavigationProjectMetadata: Codable, Hashable, Sendable {
     public var generationId: String
     public var revision: UInt
@@ -998,6 +1040,10 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
     /// owner — a delete, or a per-source favorite/archive decision — can refuse
     /// or address each owner instead of guessing which host a mutation means.
     public var sources: [String]
+    /// Members lists the per-source projects folded into this row when it was
+    /// coalesced by git repository across hosts. Absent on an ordinary project,
+    /// whose Key, Sources and WorkingDir address every owner directly.
+    public var members: [NavigationProjectMember]
     public var sessionCount: Int
 
     public init(
@@ -1015,6 +1061,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         isArchived: Bool = false,
         favorite: Bool = false,
         sources: [String] = [],
+        members: [NavigationProjectMember] = [],
         sessionCount: Int = 0
     ) {
         self.key = key
@@ -1031,6 +1078,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         self.isArchived = isArchived
         self.favorite = favorite
         self.sources = sources
+        self.members = members
         self.sessionCount = sessionCount
     }
 
@@ -1049,6 +1097,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         case isArchived = "is_archived"
         case favorite
         case sources
+        case members
         case sessionCount = "session_count"
     }
 
@@ -1072,6 +1121,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         self.isArchived = try container.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         self.favorite = try container.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         self.sources = try container.decodeIfPresent([String].self, forKey: .sources) ?? []
+        self.members = try container.decodeIfPresent([NavigationProjectMember].self, forKey: .members) ?? []
         self.sessionCount = try container.decodeIfPresent(Int.self, forKey: .sessionCount) ?? 0
     }
 
@@ -1114,6 +1164,9 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         }
         if !self.sources.isEmpty {
             try container.encode(self.sources, forKey: .sources)
+        }
+        if !self.members.isEmpty {
+            try container.encode(self.members, forKey: .members)
         }
         try container.encode(self.sessionCount, forKey: .sessionCount)
     }
