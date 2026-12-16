@@ -298,3 +298,27 @@ test("openSnapshotBeside keeps two owners of one session apart without a file bi
   expect(docs).toHaveLength(2);
   expect(docs.map((pane) => documentPaneState(pane!)?.reference)).toEqual([undefined, undefined]);
 });
+
+// A restored tab still names the document by the path it was opened with,
+// while a cached outline that dropped its tool payload only knows the display
+// ID, so its header falls back to a short ID. Both are the same published
+// snapshot: reopening it must refocus the restored tab, not start a second copy.
+test("openSnapshotBeside refocuses a restored snapshot tab whose label changed", () => {
+  const sourceId = workspaceStore.getState().openPane("transcript", { ref: "remote:sess_s" });
+  const source = workspaceStore.getState().panes.find((pane) => pane.id === sourceId);
+  if (!source) throw new Error("fixture did not create a source");
+  // Only a descriptor over the 2 KiB outline limit loses its path, and that
+  // takes a deep path whose segments are each valid.
+  const segments = Array.from({ length: 240 }, (_, index) => `release-${index}`);
+  const deepPath = ["reports", ...segments, "counter.html"].join("/");
+  const restoredId = workspaceStore.getState().openPane("doc", snapshot({ path: deepPath }));
+  workspaceStore.getState().focusPane(sourceId);
+  expect(workspaceStore.getState().focusedPaneId).toBe(sourceId);
+
+  openSnapshotBeside(snapshot({ path: "a".repeat(12) }), sourceId);
+
+  const docs = workspaceStore.getState().panes.filter((pane) => pane.type === "doc");
+  expect(docs.map((pane) => pane.id)).toEqual([restoredId]);
+  expect(workspaceStore.getState().focusedPaneId).toBe(restoredId);
+  expect(documentPaneState(docs[0]!)?.origin).toBe(source);
+});

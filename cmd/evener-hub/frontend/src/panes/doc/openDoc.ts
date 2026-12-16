@@ -168,7 +168,9 @@ function openBesideInPlace(params: DocPaneParams, sourcePaneId: string, referenc
   // cascade. The document opens beside the zoom either way; conversation
   // origins still take main so the document lands beside its source.
   if (origin && origin.type !== "sessionZoom") workspace.promotePane(origin.id);
-  paneActions.openBeside({ type: "doc", params });
+  // A snapshot is the same document when owner and display ID match, whatever
+  // label its params carry, so focus the matched pane with the params it has.
+  paneActions.openBeside({ type: "doc", params: existingDocument ? existingDocument.params : params });
   if (existingDocument) return;
   const document = presentedPanes(workspaceStore.getState().panes).find((pane) => isRequestedDocument(pane, params));
   if (!document) return;
