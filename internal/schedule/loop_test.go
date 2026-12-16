@@ -841,6 +841,97 @@ func TestTickRetryInterruptsUnrelatedTurnWhenReplayStillBusy(t *testing.T) {
 	}
 }
 
+func TestTickRetryAdoptsStartOnOriginalTargetAfterStickyTargetEdit(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	var startMutationID string
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		startMutationID = in.ClientMutationID
+		return TurnResult{}, errors.New("connection reset after accept")
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil {
+		t.Fatalf("pending = nil, want pending after transient start error")
+	}
+	if js.Pending.Ref != "local:s1" || js.Pending.SessionID != "s1" {
+		t.Fatalf("pending dispatch target = ref %q session %q, want persisted local:s1/s1", js.Pending.Ref, js.Pending.SessionID)
+	}
+	pendingRunID := js.Pending.RunID
+	js.TargetSession = "local:s2"
+	if err := h.store.Save(State{Version: StateVersion, Jobs: map[string]*JobState{"job": js}}); err != nil {
+		t.Fatal(err)
+	}
+	h.ad.targets["local:s2"] = Target{Exists: true, InstanceID: "i2"}
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
+	var lookedUp []string
+	h.ad.lookupFn = func(ref string, ids []string) (TurnResult, bool, error) {
+		lookedUp = append(lookedUp, ref)
+		if ref == "local:s1" && slices.Contains(ids, startMutationID) {
+			return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t-accepted"}, true, nil
+		}
+		return TurnResult{}, false, nil
+	}
+	startsBefore := len(h.ad.starts)
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if !slices.Equal(lookedUp, []string{"local:s1"}) {
+		t.Fatalf("accepted-start lookups = %v, want only the dispatched target", lookedUp)
+	}
+	if js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.RunID != pendingRunID ||
+		js.ActiveRun.Ref != "local:s1" || js.ActiveRun.SessionID != "s1" || js.ActiveRun.TurnID != "t-accepted" {
+		t.Fatalf("state after retry = %+v, want adoption on original target", js)
+	}
+	if len(h.ad.starts) != startsBefore {
+		t.Fatalf("retry dispatched a new start after target edit: starts=%d want %d", len(h.ad.starts), startsBefore)
+	}
+}
+
+func TestTickRetryAdoptsStartOnOriginalExplicitRefAfterDefinitionEdit(t *testing.T) {
+	def := testDef("job")
+	def.Session = "local:s1"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.startFn = func(TurnInput) (TurnResult, error) {
+		return TurnResult{}, errors.New("connection reset after accept")
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Ref != "local:s1" {
+		t.Fatalf("pending = %+v, want persisted dispatch target local:s1", js.Pending)
+	}
+	def.Session = "local:s2"
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, def); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(defPath, def.CreatedAt, def.CreatedAt)
+	h.ad.targets["local:s2"] = Target{Exists: true, InstanceID: "i2"}
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
+	var lookedUp []string
+	h.ad.lookupFn = func(ref string, _ []string) (TurnResult, bool, error) {
+		lookedUp = append(lookedUp, ref)
+		if ref == "local:s1" {
+			return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t-accepted"}, true, nil
+		}
+		return TurnResult{}, false, nil
+	}
+	startsBefore := len(h.ad.starts)
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if !slices.Equal(lookedUp, []string{"local:s1"}) {
+		t.Fatalf("accepted-start lookups = %v, want only the dispatched target", lookedUp)
+	}
+	if js.ActiveRun == nil || js.ActiveRun.Ref != "local:s1" || js.ActiveRun.TurnID != "t-accepted" {
+		t.Fatalf("active run after retry = %+v, want adoption on original target", js.ActiveRun)
+	}
+	if len(h.ad.starts) != startsBefore {
+		t.Fatalf("retry dispatched a new start after definition edit: starts=%d want %d", len(h.ad.starts), startsBefore)
+	}
+}
+
 func TestTickPendingActiveUsesUnusedStartIDAfterInterrupt(t *testing.T) {
 	def := testDef("job")
 	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})

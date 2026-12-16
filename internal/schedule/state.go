@@ -59,6 +59,8 @@ type PendingAttempt struct {
 	Reason            string    `json:"reason,omitempty"`
 	StartedAt         time.Time `json:"started_at,omitzero"`
 	InterruptedTurnID string    `json:"interrupted_turn_id,omitempty"`
+	Ref               string    `json:"ref,omitempty"`
+	SessionID         string    `json:"session_id,omitempty"`
 	Error             string    `json:"error,omitempty"`
 }
 
