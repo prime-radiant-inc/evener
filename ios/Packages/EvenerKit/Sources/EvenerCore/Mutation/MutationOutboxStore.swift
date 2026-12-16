@@ -253,6 +253,27 @@ public final class MutationOutboxStore {
         }
     }
 
+    /// Moves accepted messages no read can confirm to recovery, where the
+    /// person can edit or discard them. Their delivery is uncertain: the hub
+    /// accepted them as pending, but no read will show what became of them.
+    func refuseAccepted(_ targetRef: String, kind: MutationRecoveryKind, reason: String? = nil) throws {
+        try commit { snapshot in
+            let refused = snapshot.accepted.filter {
+                $0.targetRef == targetRef && $0.displayInput != nil
+            }
+            guard !refused.isEmpty else { return }
+            let ids = Set(refused.map(\.clientMutationId))
+            snapshot.accepted.removeAll { ids.contains($0.clientMutationId) }
+            snapshot.recovery += refused.map { row in
+                var row = row
+                row.recoveryKind = kind
+                row.recoveryReason = reason
+                row.deliveryUncertain = true
+                return row
+            }
+        }
+    }
+
     /// Writes `intent` as a new outbox row with a fresh id. A barrier whose
     /// epoch a Stop has since passed makes the row commit cancelled.
     @discardableResult

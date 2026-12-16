@@ -291,16 +291,24 @@ public final class JobOutputStore {
         self.jobId = jobId
     }
 
-    /// The job as the activity list now reads it. New output or a new state
-    /// rereads the tail.
-    public func update(_ job: JobActivityJob, inFront: Bool) {
-        guard !closed, job.ownerRef == ownerRef, job.jobId == jobId else { return }
+    /// The job as the activity list reads it, when still loaded. New output or
+    /// a new state rereads the tail; without metadata the log still loads and
+    /// follows its output while it is on screen.
+    public func update(_ job: JobActivityJob?, inFront: Bool) {
+        guard !closed else { return }
+        if let job {
+            guard job.ownerRef == ownerRef, job.jobId == jobId else { return }
+        }
         let previous = self.job
         let wasFront = self.inFront
-        self.job = job
+        if let job { self.job = job }
         self.inFront = inFront
-        let changed = previous == nil || previous?.outputBytes != job.outputBytes || previous?.status != job.status
-            || previous?.terminal != job.terminal || wasFront != inFront
+        let changed: Bool
+        if let job {
+            changed = previous != job || wasFront != inFront
+        } else {
+            changed = previous == nil && wasFront != inFront
+        }
         if changed { readTail() }
     }
 
@@ -417,14 +425,13 @@ public final class JobOutputStore {
     /// A running job on screen rereads every `rereadInterval`; a finished one
     /// on screen whose last read failed retries with capped backoff.
     private func schedulePoll() {
-        guard !closed, inFront, let job else { return }
+        guard !closed, inFront else { return }
         let delay: Duration
-        if !job.terminal {
-            delay = Self.rereadInterval
-        } else if tailFailures > 0 {
+        if let job, job.terminal {
+            guard tailFailures > 0 else { return }
             delay = RetryBackoff.delay(afterFailures: tailFailures)
         } else {
-            return
+            delay = Self.rereadInterval
         }
         poll = Task { [weak self, clock] in
             do {

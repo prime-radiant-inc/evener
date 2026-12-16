@@ -163,6 +163,7 @@ struct WaitingEntry: Identifiable, Hashable {
         case queued
         /// In the queue of a session a Stop put at rest.
         case parked
+        /// It went out and no read could confirm what became of it.
         case uncertain
         /// It never left the phone: a Stop came first.
         case heldByStop(canSend: Bool)
@@ -218,8 +219,13 @@ struct WaitingEntry: Identifiable, Hashable {
     init(refused record: MutationRecord) {
         id = "refused:\(record.clientMutationId)"
         source = .refused(clientMutationId: record.clientMutationId)
-        state = record.settleRefusal.map(State.notSent)
-            ?? .refused(reason: record.recoveryReason, sessionGone: record.recoveryKind == .orphaned)
+        if let refusal = record.settleRefusal {
+            state = .notSent(refusal)
+        } else if record.state == .accepted {
+            state = .uncertain
+        } else {
+            state = .refused(reason: record.recoveryReason, sessionGone: record.recoveryKind == .orphaned)
+        }
         text = Self.text(of: record)
         attachmentCount = record.attachments.count
         actions = record.canRestoreDraft ? [.edit, .remove] : [.remove]

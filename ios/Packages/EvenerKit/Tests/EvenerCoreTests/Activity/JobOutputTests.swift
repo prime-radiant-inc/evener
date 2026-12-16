@@ -180,6 +180,19 @@ struct JobOutputStoreTests {
         #expect(hub.count(.evenerJobsOutput) == 2)
     }
 
+    @Test func aJobMissingFromTheActivityListStillReadsAndFollowsItsOutput() async {
+        var tail = "old"
+        hub.on(.evenerJobsOutput) { [self] _ in output(tail) }
+        let store = store()
+        store.update(nil, inFront: true)
+        await eventually { text(store) == "old" }
+        tail = "old and new"
+        await clock.waitForSleeper()
+        clock.advance(by: .seconds(2))
+        await eventually { text(store) == "old and new" }
+        store.close()
+    }
+
     @Test func aFailedReadOfAFinishedJobOnScreenRetriesByItself() async {
         var fail = true
         hub.on(.evenerJobsOutput) { [self] _ in

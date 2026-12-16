@@ -246,6 +246,18 @@ class EvenerUITestCase: XCTestCase {
         field.typeText(text)
     }
 
+    /// Sends a shortcut after attaching the simulator's hardware keyboard.
+    /// XCTest attaches a temporary keyboard for each key event; on a warm
+    /// simulator the first event can be routed before the app's key commands
+    /// reach BackBoard. An unbound Help key attaches it without changing text
+    /// or focus.
+    func pressShortcut(
+        _ key: String, modifiers: XCUIElement.KeyModifierFlags, in element: XCUIElement? = nil
+    ) {
+        app.typeKey(XCUIKeyboardKey.help.rawValue, modifierFlags: [])
+        (element ?? app).typeKey(key, modifierFlags: modifiers)
+    }
+
     // MARK: Screenshots
 
     /// Saves what the app shows now as `<name>.png` in the directory

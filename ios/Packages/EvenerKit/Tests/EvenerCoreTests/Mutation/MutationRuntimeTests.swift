@@ -596,16 +596,20 @@ struct MutationRuntimeTests {
 
     enum TerminalRead: CaseIterable { case deleted, historyFailed }
 
+    private func terminalReadError(_ failure: TerminalRead) throws -> WireCallError {
+        switch failure {
+        case .deleted: mutationError(nil, outcome: .targetDeleted)
+        case .historyFailed:
+            WireCallError(code: -32000, message: "history failed",
+                          data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .transcriptHistoryFailed)))
+        }
+    }
+
     @Test(arguments: TerminalRead.allCases)
     func aMessageRecordedForASessionNoReadCanServeWaitsWithTheRefusedOnes(_ failure: TerminalRead) async throws {
         let runtime = try makeRuntime()
         connection.handlers["evener/thread/history/read"] = { _ in
-            switch failure {
-            case .deleted: throw mutationError(nil, outcome: .targetDeleted)
-            case .historyFailed:
-                throw WireCallError(code: -32000, message: "history failed",
-                                    data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .transcriptHistoryFailed)))
-            }
+            throw try self.terminalReadError(failure)
         }
         let record = try submitBeforeRead(runtime, "hello")
         #expect(await settled { runtime.refused(for: testTarget.ref).map(\.clientMutationId) == [record.clientMutationId] })
@@ -613,6 +617,122 @@ struct MutationRuntimeTests {
         #expect(runtime.refused(for: testTarget.ref).first?.deliveryUncertain == false)
         #expect(runtime.store.outbox(for: testTarget.ref).isEmpty)
         #expect(connection.calls(to: .turnStart).isEmpty)
+    }
+
+    @Test(arguments: TerminalRead.allCases)
+    func anAcceptedMessageWhoseConfirmationReadCannotServeEndsActionable(_ failure: TerminalRead) async throws {
+        let runtime = try makeRuntime()
+        answerReadsAndStarts()
+        let record = try runtime.submit(
+            .send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        connection.handlers["evener/thread/history/read"] = { _ in
+            throw try self.terminalReadError(failure)
+        }
+        clock.advance(by: .seconds(1))
+        await runtime.settle([testTarget.ref])
+
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+        let refused = try #require(runtime.refused(for: testTarget.ref).first)
+        #expect(refused.clientMutationId == record.clientMutationId)
+        #expect(refused.recoveryKind == (failure == .deleted ? .orphaned : .rejected))
+        #expect(refused.deliveryUncertain)
+    }
+
+    @Test func aTerminalResyncReadRecoversAnAcceptedMessageThroughItsThreadStore() async throws {
+        let wire = FakeThreadWire()
+        let stores = ThreadStores(wire: wire, clock: clock)
+        stores.receive(.connected(generation: 1))
+        let read = WireMethod<ThreadReadParams, ThreadHistoryReadResponse>.evenerThreadHistoryRead
+        let unsubscribe = WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe
+        wire.respond(to: unsubscribe) { _ in EmptyResponse() }
+        wire.respond(to: read) { call in
+            var answer = historyRead(ref: testTarget.ref)
+            answer.requestGeneration = (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0
+            return answer
+        }
+        let handle = stores.open(testTarget.ref)
+        defer { handle.release() }
+        await eventually { handle.store.model != nil && !handle.store.isReading }
+
+        let runtime = try makeRuntime()
+        defer { runtime.detach(testTarget.ref); runtime.close() }
+        runtime.attach(handle.store, to: testTarget.ref)
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        let record = try runtime.submit(
+            .send, to: testTarget, input: text("hello"), composerText: "hello",
+            barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        wire.fail(read, with: WireCallError(
+            code: -32000, message: "history failed",
+            data: try JSONValue(encoding: ErrorData(evenerErrorInfo: .transcriptHistoryFailed))))
+        stores.receive(.notification(.resync(ThreadResyncParams(
+            threadId: testTarget.threadId ?? "", ref: testTarget.ref))))
+        await eventually {
+            handle.store.readFailure?.errorInfo == ErrorInfo.transcriptHistoryFailed.rawValue
+                && !handle.store.isReading
+        }
+
+        #expect(await settled {
+            runtime.store.accepted(record.clientMutationId) == nil
+                && runtime.refused(for: testTarget.ref).first?.clientMutationId == record.clientMutationId
+        })
+        let refused = try #require(runtime.refused(for: testTarget.ref).first)
+        #expect(refused.recoveryKind == .rejected)
+        #expect(refused.state == .accepted)
+        #expect(refused.deliveryUncertain)
+        #expect(refused.composerText == "hello")
+        #expect(refused.displayInput == text("hello"))
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+    }
+
+    @Test func aTransientResyncReadFailureLeavesAnAcceptedMessageRetryable() async throws {
+        let wire = FakeThreadWire()
+        let stores = ThreadStores(wire: wire, clock: clock)
+        stores.receive(.connected(generation: 1))
+        let read = WireMethod<ThreadReadParams, ThreadHistoryReadResponse>.evenerThreadHistoryRead
+        let unsubscribe = WireMethod<ThreadUnsubscribeParams, EmptyResponse>.threadUnsubscribe
+        wire.respond(to: unsubscribe) { _ in EmptyResponse() }
+        wire.respond(to: read) { call in
+            var answer = historyRead(ref: testTarget.ref)
+            answer.requestGeneration = (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0
+            return answer
+        }
+        let handle = stores.open(testTarget.ref)
+        defer { handle.release() }
+        await eventually { handle.store.model != nil && !handle.store.isReading }
+
+        let runtime = try makeRuntime()
+        defer { runtime.detach(testTarget.ref); runtime.close() }
+        runtime.attach(handle.store, to: testTarget.ref)
+        connection.on(.turnStart) { TurnStartResponse(receipt: receipt($0.clientMutationId)) }
+        let record = try runtime.submit(
+            .send, to: testTarget, input: text("hello"), barrier: runtime.stopBarrier(for: testTarget.ref))
+        #expect(await settled { runtime.store.accepted(record.clientMutationId) != nil })
+
+        wire.fail(read, with: WireCallError(code: -32000, message: "try again later", data: nil))
+        stores.receive(.notification(.resync(ThreadResyncParams(
+            threadId: testTarget.threadId ?? "", ref: testTarget.ref))))
+        await eventually { handle.store.readFailure != nil && !handle.store.isReading }
+        #expect(runtime.store.accepted(record.clientMutationId) != nil)
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(runtime.pendingInputs(for: testTarget.ref).map(\.id) == [record.clientMutationId])
+
+        wire.respond(to: read) { call in
+            var answer = historyRead(ref: testTarget.ref)
+            answer.requestGeneration = (try? call.decoded(ThreadReadParams.self))?.requestGeneration ?? 0
+            return answer
+        }
+        stores.receive(.notification(.resync(ThreadResyncParams(
+            threadId: testTarget.threadId ?? "", ref: testTarget.ref))))
+        await eventually { handle.store.readFailure == nil && !handle.store.isReading }
+        await runtime.settle([testTarget.ref])
+        #expect(runtime.store.accepted(record.clientMutationId) == nil)
+        #expect(runtime.refused(for: testTarget.ref).isEmpty)
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
     }
 
     @Test func aSavedHistoryFallbackSendsAMessageRecordedBeforeTheReadUnderTheFenceItWasWrittenAgainst() async throws {

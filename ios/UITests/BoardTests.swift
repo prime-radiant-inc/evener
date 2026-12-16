@@ -163,7 +163,7 @@ final class BoardTests: EvenerUITestCase {
         transcript.swipeDown()
         waitFor("transcript.jumpToApproval")
 
-        app.typeKey("k", modifierFlags: .command)
+        pressShortcut("k", modifiers: .command)
         waitFor("palette.query").typeText("board")
         tap("palette.board")
         waitFor("board.title")

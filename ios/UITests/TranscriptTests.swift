@@ -137,7 +137,7 @@ final class TranscriptTests: EvenerUITestCase {
         let reading = readingRow().label
         shot("transcript-place-left")
         backToTheBoard()
-        app.typeKey("k", modifierFlags: .command)
+        pressShortcut("k", modifiers: .command)
         waitFor("palette.query").typeText(title)
         waitFor(first("palette.session.")).tap()
         waitFor("transcript.jumpToLatest")
@@ -575,6 +575,11 @@ final class TranscriptTests: EvenerUITestCase {
         step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1))
             .withOffset(CGVector(dx: 30, dy: -12)).tap()
         waitFor(details)
+        let errorEnd = call.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "when (string)")).firstMatch
+        XCTAssertTrue(errorEnd.waitForExistence(timeout: Self.patience), "the full error is cut short")
+        // The two-line schema error wraps past three supporting lines at phone
+        // width; a three-line cap clips it to about 58 points.
+        XCTAssertGreaterThan(errorEnd.frame.height, 80, "the opened error is clipped")
     }
 
     /// Opens the idle working session at `preset` with its first turn's
@@ -1689,7 +1694,7 @@ final class TranscriptTests: EvenerUITestCase {
         type(draft, into: "dock.field")
         let agent = waitFor(first("transcript.go.agent.", in: revealRecordedCall("delegate")))
         let identifier = agent.identifier
-        agent.tap()
+        visibleTranscriptAction(identifier).tap()
         waitUntil("the child transcript has replaced the parent") {
             let field = self.element("dock.field")
             return self.element("transcript").exists && !self.element(identifier).exists

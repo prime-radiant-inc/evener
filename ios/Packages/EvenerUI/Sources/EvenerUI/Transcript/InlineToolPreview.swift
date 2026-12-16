@@ -47,7 +47,7 @@ struct InlineToolPreview: View {
             }
         } else if !details.result.isEmpty {
             ToolPreviewSection(title: details.isError ? Text("Error") : (details.arguments != nil ? Text("Output") : nil), identifier: "transcript.toolOutput") {
-                ToolResultContent(parts: details.result, compact: true,
+                ToolResultContent(parts: details.result, compact: !details.isError,
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
             }
         }

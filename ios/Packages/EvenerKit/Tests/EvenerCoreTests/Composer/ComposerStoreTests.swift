@@ -607,6 +607,26 @@ struct ComposerStoreTests {
         #expect(composer.draft.text.isEmpty && composer.draft.attachments.isEmpty)
     }
 
+    @Test func anAcceptedMessageThatCannotBeConfirmedRestoresAndResendsUnderItsOwnId() throws {
+        let (composer, runtime) = try makeComposer()
+        try composer.setText("look")
+        let record = try composer.send()
+        try runtime.store.settleReceipt(record.clientMutationId, projectionState: .pending)
+        #expect(runtime.store.accepted(record.clientMutationId)?.state == .accepted)
+        try runtime.store.refuseAccepted(testTarget.ref, kind: .rejected, reason: "history failed")
+
+        let refused = try #require(composer.refused.first)
+        #expect(refused.clientMutationId == record.clientMutationId)
+        #expect(refused.composerText == "look")
+        #expect(refused.deliveryUncertain)
+        #expect(runtime.pendingInputs(for: testTarget.ref).isEmpty)
+
+        try composer.restoreRefused(record.clientMutationId)
+        #expect(composer.earlierCopyDelivery == .uncertain)
+        #expect(composer.draft.text == "look")
+        #expect(try composer.send().clientMutationId == record.clientMutationId)
+    }
+
     @Test func anEditedRestoredMessageIsNewWorkUnderAFreshId() throws {
         let (composer, runtime) = try makeComposer()
         let refused = try refusedMessage(composer, runtime, uncertain: true)

@@ -29,6 +29,10 @@ extension ThreadStore: MutationThreadSource {
     public func reread() async throws -> ThreadHistoryReadResponse {
         try await readLatestWindow()
     }
+
+    public func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {
+        readFailureObserver = observer
+    }
 }
 
 /// What a session's live thread says is waiting for the person.

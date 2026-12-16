@@ -48,6 +48,13 @@ public protocol MutationThreadSource: AnyObject {
     /// Reads the session's latest window again, folds it into `thread`, and
     /// returns the answer. Throws when the read fails.
     func reread() async throws -> ThreadHistoryReadResponse
+    /// Lets the runtime hear latest-window read failures, including those
+    /// started by the conversation's own resync reads.
+    func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?)
+}
+
+public extension MutationThreadSource {
+    func observeReadFailures(_ observer: (@MainActor (any Error) -> Void)?) {}
 }
 
 /// The identity a mutation is sent against.
@@ -203,10 +210,15 @@ public final class MutationRuntime {
     /// Lets `source` do the settle reads for `ref`, so the read that settles
     /// mutations is the one the conversation folds. Held weakly.
     public func attach(_ source: any MutationThreadSource, to ref: String) {
+        sources[ref]?.source?.observeReadFailures(nil)
         sources[ref] = WeakSource(source: source)
+        source.observeReadFailures { [weak self] error in
+            self?.recoverTerminalReadFailure(error, for: ref)
+        }
     }
 
     public func detach(_ ref: String) {
+        sources[ref]?.source?.observeReadFailures(nil)
         sources[ref] = nil
     }
 
@@ -314,15 +326,9 @@ public final class MutationRuntime {
             guard isCurrent() else { return }
             settleFailed(targetRef)
             // No later read of a deleted session, or of a history the hub
-            // reports failed for good, can bind a provisional message; it
-            // waits with the refused ones instead of sending forever.
-            if let refusal = error as? WireCallError {
-                if refusal.mutationOutcome == .targetDeleted {
-                    try? store.refuseProvisional(targetRef, kind: .orphaned)
-                } else if refusal.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue {
-                    try? store.refuseProvisional(targetRef, kind: .rejected, reason: refusal.message)
-                }
-            }
+            // reports failed for good, can bind a provisional message or
+            // confirm an accepted one; both wait with the refused ones.
+            recoverTerminalReadFailure(error, for: targetRef)
             return
         }
         guard isCurrent() else { return }
@@ -401,6 +407,23 @@ public final class MutationRuntime {
         openTargets[targetRef] = generation
         settles[targetRef] = nil
         await dispatcher.dispatch([targetRef])
+    }
+
+    /// The recovery kind for a read failure that will never serve the
+    /// session again, or nil when later reads can.
+    private func terminalReadRecovery(_ error: WireCallError) -> MutationRecoveryKind? {
+        if error.mutationOutcome == .targetDeleted { return .orphaned }
+        if error.evenerErrorInfo == ErrorInfo.transcriptHistoryFailed.rawValue { return .rejected }
+        return nil
+    }
+
+    /// Makes unsent or unconfirmed messages actionable when no read can serve
+    /// their session again. Transient failures leave them retryable.
+    private func recoverTerminalReadFailure(_ error: any Error, for targetRef: String) {
+        guard let refusal = error as? WireCallError, let kind = terminalReadRecovery(refusal) else { return }
+        let reason = kind == .orphaned ? nil : refusal.message
+        try? store.refuseProvisional(targetRef, kind: kind, reason: reason)
+        try? store.refuseAccepted(targetRef, kind: kind, reason: reason)
     }
 
     /// Binds `targetRef`'s provisional messages to the session as `wire`
