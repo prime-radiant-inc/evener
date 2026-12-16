@@ -179,7 +179,7 @@ export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () 
 export function WatchRow({ row, now, viewing }: { row: ActivityWatchRow; now: number; viewing?: ViewingSession }) {
   const { watch } = row;
   return (
-    <div data-activity-anchor={row.id} data-watch-state={watch.state}>
+    <div data-activity-anchor={row.id}>
       <Disclosure
         id={`sidebar-${row.id}`}
         summaryClassName={CLASS.watchSummary}

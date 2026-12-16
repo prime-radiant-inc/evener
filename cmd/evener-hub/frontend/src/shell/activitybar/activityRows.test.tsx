@@ -429,32 +429,6 @@ test("an armed watch without retained delivery times keeps its creation-time mea
   expect(timestamp(view).dataset.meaning).toBe("armed");
 });
 
-test("delivered armed and ended watch rows keep distinct wire state", () => {
-  const armed = buildWatchRows([
-    activityWatch({ id: "armed", deliveries: 4, cadence: [{ kind: "every", seconds: 3600 }] }),
-  ])[0];
-  const ended = buildWatchRows([
-    activityWatch({
-      id: "ended",
-      active: false,
-      deliveries: 1,
-      endReason: "cleared",
-      cadence: [{ kind: "every", seconds: 1800 }],
-    }),
-  ])[0];
-  if (!armed || !ended) throw new Error("watch fixtures missing");
-  const view = render(
-    <>
-      <WatchRow row={armed} now={NOW} />
-      <WatchRow row={ended} now={NOW} />
-    </>,
-  );
-  const states = Array.from(view.container.querySelectorAll("[data-watch-state]")).map((node) =>
-    node.getAttribute("data-watch-state"),
-  );
-  expect(states).toEqual(["armed", "ended"]);
-});
-
 test.each(["0", "2026-02-30T00:00:00Z"])("invalid primary time %s uses the specified fallback", (invalid) => {
   const fallback = "2026-10-04T23:40:00Z";
   const job = render(<JobRow now={NOW} job={activityJob({ startedAt: fallback, lastOutputAt: invalid })} />);
