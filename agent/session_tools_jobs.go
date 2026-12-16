@@ -410,39 +410,16 @@ func sessionRunningJobIDs(s *Session) []string {
 }
 
 // sessionRunningWorkIDs combines managed jobs with detached processes and live
-// stable delegates owned by this session. Detached processes and delegates
-// deliberately stay out of the job manager and drain accounting, but an
-// end_turn warning must still name one while it is still live.
+// direct-child delegates visible to this session. Detached processes and
+// delegates deliberately stay out of the job manager and drain accounting, but
+// an end_turn warning must still name one while it is still live. Delegates use
+// delegateRowsForSession's direct roster, matching job_list and drain.
 func sessionRunningWorkIDs(s *Session) []string {
 	ids := sessionRunningJobIDs(s)
 	ids = append(ids, s.runningDetachedProcessIDs()...)
-	return append(ids, s.runningStableDelegateIDs()...)
-}
-
-// runningStableDelegateIDs returns the running stable delegates this session
-// directly spawned, named "delegate <id>" to match delegateActor.describe's
-// convention for naming a delegate in user-facing text. This is an
-// owner-authoritative read straight off the delegate controller's snapshot,
-// not the job manager: delegates never mint job store rows.
-//
-// Descriptor.OwnerSessionID is the tree's root session id on every row in the
-// tree, so it only scopes "same tree", not "my child". The direct-parent link
-// is Descriptor.ParentDelegateID, which blockingDelegateIDs already uses the
-// same way to find this session's direct child delegates; s.owningDelegateID
-// is empty for the root session, so this one filter covers both the root and
-// every descendant. Each session is scoped to its own direct children only:
-// end_turn is about what this session itself is holding open, matching the
-// direct-only scope sessionRunningJobIDs gives shell jobs.
-func (s *Session) runningStableDelegateIDs() []string {
-	if s == nil || s.delegateController == nil {
-		return nil
-	}
-	var ids []string
-	for _, row := range s.delegateController.Snapshot().rows {
-		if row.descriptor.OwnerSessionID == s.delegateRootSessionID &&
-			row.descriptor.ParentDelegateID == s.owningDelegateID &&
-			row.lifecycle == delegateLifecycleRunning {
-			ids = append(ids, "delegate "+row.id)
+	for _, row := range delegateRowsForSession(s, false) {
+		if row.snapshot.lifecycle == delegateLifecycleRunning {
+			ids = append(ids, "delegate "+row.snapshot.id)
 		}
 	}
 	return ids
