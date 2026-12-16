@@ -154,6 +154,44 @@ func TestSetEnabledTogglesPauseAndRebases(t *testing.T) {
 	}
 }
 
+func TestSetEnabledDisableCancelsPendingAttemptWithBlockedNotice(t *testing.T) {
+	def := testDef("job")
+	js := &JobState{
+		LastSlot: baseNow.Add(-time.Hour),
+		Pending:  &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonQueuedBehindAsk, StartedAt: baseNow.Add(-time.Minute)},
+		Notices:  []Notice{{Kind: NoticeKindQueuedBehindAsk, Slot: baseNow, At: baseNow.Add(-time.Minute), Reason: ReasonQueuedBehindAsk, RunID: "run_pending"}},
+	}
+	svc, h := newService(t, &def, js)
+	if err := svc.SetEnabled(context.Background(), "job", false); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	got := h.state(t)
+	if got.Pending != nil {
+		t.Fatalf("pending after disable = %+v, want nil", got.Pending)
+	}
+	if len(got.Runs) != 1 || got.Runs[0].RunID != "run_pending" || got.Runs[0].Status != StatusCancelled ||
+		got.Runs[0].Reason != ReasonDisabled || !got.Runs[0].Slot.Equal(baseNow) || !got.Runs[0].EndedAt.Equal(baseNow) {
+		t.Fatalf("runs = %+v, want cancelled pending outcome", got.Runs)
+	}
+	if len(got.Notices) != 2 || got.Notices[0].Kind != NoticeKindBlocked || got.Notices[0].Reason != ReasonDisabled ||
+		got.Notices[0].RunID != "run_pending" || !got.Notices[0].Slot.Equal(baseNow) {
+		t.Fatalf("notices = %+v, want newest blocked disabled notice", got.Notices)
+	}
+	if !got.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want pending slot %v", got.LastSlot, baseNow)
+	}
+	if got.ActiveRun != nil {
+		t.Fatalf("active run changed on disable: %+v", got.ActiveRun)
+	}
+	loaded, err := LoadDefinition(filepath.Join(h.dir, "job.toml"))
+	if err != nil {
+		t.Fatalf("load definition: %v", err)
+	}
+	if loaded.Enabled {
+		t.Fatal("definition still enabled")
+	}
+}
+
 func TestSetEnabledRejectsBrokenTOML(t *testing.T) {
 	svc, h := newService(t, &Definition{ID: "job"}, nil)
 	if err := os.WriteFile(filepath.Join(h.dir, "job.toml"), []byte("not = ["), 0o600); err != nil {
@@ -264,6 +302,32 @@ func TestGetAndRuns(t *testing.T) {
 	}
 	if _, err := svc.Runs(context.Background(), "missing", 10, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing runs err = %v", err)
+	}
+}
+
+func TestGetExposesPendingAttemptAndLatestNotice(t *testing.T) {
+	js := &JobState{
+		Pending: &PendingAttempt{RunID: "run_p", Slot: baseNow, Reason: ReasonQueuedBehindAsk, StartedAt: baseNow.Add(-time.Minute)},
+		Notices: []Notice{
+			{Kind: NoticeKindQueuedBehindAsk, Slot: baseNow, At: baseNow, Reason: ReasonQueuedBehindAsk, RunID: "run_p"},
+			{Kind: NoticeKindDelivered, Slot: baseNow.Add(-time.Hour), At: baseNow.Add(-time.Hour)},
+		},
+	}
+	svc, _ := newService(t, new(testDef("job")), js)
+	view, err := svc.Get(context.Background(), "job")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if view.Pending == nil || view.Pending.RunID != "run_p" || view.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending = %+v, want queued pending attempt", view.Pending)
+	}
+	if view.LastNotice == nil || view.LastNotice.Kind != NoticeKindQueuedBehindAsk || view.LastNotice.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("last notice = %+v, want queued notice", view.LastNotice)
+	}
+	view.Pending.Reason = "mutated"
+	view.LastNotice.Kind = "mutated"
+	if js.Pending.Reason != ReasonQueuedBehindAsk || js.Notices[0].Kind != NoticeKindQueuedBehindAsk {
+		t.Fatal("view shares pending/notice storage with state")
 	}
 }
 

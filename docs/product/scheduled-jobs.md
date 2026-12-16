@@ -26,8 +26,9 @@ Definitions and runtime state stay strictly separated:
 - **State (`state.json`)** is owned exclusively by [`internal/schedule.Store`](../../internal/schedule/state.go).
   It holds a schema `version` (`1`) and a per-job map of `last_slot`,
   `fail_streak`, `paused_by` (`""` or `"fail_streak"`), `target_session` (for
-  sticky jobs), an optional `active_run` (`running`), and a bounded slice of
-  terminal `runs` (newest first, trimmed to `keep_runs`).
+  sticky jobs), an optional `active_run` (`running`), an optional `pending`
+  attempt waiting inside grace, and bounded newest-first slices of terminal
+  `runs` and outcome `notices` (trimmed to `keep_runs`).
 - **Next fire is derived, never stored.** On every read and tick, the hub
   derives due and upcoming occurrences from `<id>.toml`, `last_slot`, and the
   current wall clock. Deleting `state.json` loses run history and sticky
@@ -110,7 +111,7 @@ adapter RPCs.
 
 ```mermaid
 flowchart LR
-  S1["Step 1: Settle StatusRunning<br/>PollTurn / enforce max_run"] --> S2["Step 2: Evaluate LatestSlot(last_slot, now]<br/>miss past grace / skip busy or overlap / dispatch"]
+  S1["Step 1: Settle StatusRunning<br/>PollTurn / enforce max_run"] --> S2["Step 2: Retry pending or evaluate LatestSlot<br/>interrupt active / queue behind ask / miss past grace"]
 ```
 
 Each job has at most one `active_run` (always `running` when present):
@@ -122,15 +123,96 @@ Each job has at most one `active_run` (always `running` when present):
    turn is still active.
 2. **Evaluate due slot:** For enabled, unpaused jobs, compute
    `slot = LatestSlot(last_slot, now, loc)`:
-   - If `now.Sub(slot) > def.Grace`, record `missed` (`grace_expired`) and
-     advance `last_slot`.
+   - A persisted `pending` attempt is reconciled against the current
+     definition before it is retried. If the TOML is now disabled, or a TOML
+     edit moved the definition-mtime/created-at anchor to or past the pending
+     slot, the stale attempt finishes as `cancelled` (`disabled` or
+     `superseded`), emits a `blocked` notice with that reason, clears
+     `pending`, and advances `last_slot`; a valid edited definition still
+     evaluates its own new slots. An unchanged enabled pending attempt holds
+     its slot and is retried on every tick inside `grace`. When the slot
+     passes `grace`, the pending attempt finishes as `missed`
+     (`grace_expired`), emits a `blocked` notice carrying the pending reason,
+     clears `pending`, and advances `last_slot`; the same tick then evaluates
+     any newer due slot through ordinary dispatch instead of recording that
+     newer slot as an overlap.
+     While a pending attempt retries, each new cron occurrence after the
+     pending slot is recorded as a `skipped` (`overlap_skip`) run and
+     `blocked` notice, advancing the `last_slot` watermark without canceling
+     the pending attempt. Settling the older pending slot never rewinds
+     `last_slot` behind later recorded occurrences. The interrupt re-reads
+     the target immediately before calling `Interrupt` and skips the
+     interrupt if the target or its active turn changed after dispatch
+     classification.
    - If `active_run != nil`, record `skipped` (`overlap_skip`) and advance
-     `last_slot`.
+     `last_slot`, emitting a `blocked` notice.
+   - If `now.Sub(slot) > def.Grace`, record `missed` (`grace_expired`), emit a
+     `blocked` notice, and advance `last_slot`.
    - Otherwise dispatch via `CreateSession` or `StartTurn` using a deterministic
-     `ClientMutationID` (`sha256(jobID | slot | prompt)`). If the target is
-     busy (`target.Busy` or `ErrTargetBusy`), record `skipped` (`target_busy`)
-     and advance `last_slot`. On accepted dispatch, persist `active_run`
-     (`running`) and advance `last_slot`.
+     `ClientMutationID` (`sha256(jobID | slot | prompt)`):
+     - **Pending ask or awaiting answer:** leave the human's question open and
+       queue the scheduled prompt behind it by persisting `pending`
+       (`queued_behind_ask`), emitting a `queued_behind_ask` notice only when
+       the attempt first enters that state, and retrying each tick without
+       re-emitting the queued notice (so a newer blocked overlap stays the
+       latest notice even with `keep_runs = 1`). The hub does not interrupt,
+       answer, or clear the
+       pending ask. After the human answers, a `queued_behind_ask` attempt
+       stays queued through the answer-processing turn, busy reads, and
+       transient unavailable reads; delivery waits for the target to become
+       idle, preserves `queued_behind_ask` as the delivered notice reason, or
+       blocks at grace expiry.
+     - **Interrupt eligibility is classified once from the thread
+       projection:** a target is interruptible only when it has an active
+       turn and no pending ask decision, sandbox escalation or ACP permission,
+       queued or claimed input, or unincorporated pending mutation. That one
+       classification covers pending `turn/start` (whose journal payload may
+       be the only durable copy of the prompt), `turn/queue`, steering,
+       `notes/human/set`, and claimed queue entries; a raw active turn ID does
+       not bypass it. Every other busy state shares one grace-bounded wait
+       path (`pending`, `target_busy` or `queued_behind_ask`) so waiting input
+       and human decisions drain without an interrupt fence.
+     - **Active turn:** interrupt the active turn with a deterministic
+       interrupt mutation ID, emit an `interrupted_active_turn` notice, then
+       start the scheduled turn once the interrupt fence clears. If the start
+       is still refused as busy (for example a draining interrupt fence),
+       persist `pending` (`interrupt_pending`) and retry each tick inside
+       grace; the delivered notice carries `interrupted_active_turn` as its
+       reason. On a pending retry that would interrupt, the scheduler first
+       checks `evener/mutation/status` for the scheduled start IDs: an
+       already-accepted journaled turn is adopted without interrupting it.
+       Otherwise it interrupts the active turn and submits the start under an
+       unused deterministic retry ID derived from the interrupted turn, so a
+       durable busy rejection journaled by a pre-upgrade daemon under the
+       slot's original ID cannot poison the post-interrupt start.
+     - **Other transient busy/unavailable target states:** persist `pending`
+       (`target_busy` or `target_unavailable`) and retry each tick inside
+       grace rather than recording a silent skip.
+     - **Permanent blockers:** an explicit target that is missing
+       (`interrupted`, `target_missing`), a target requiring explicit resume
+       (`failed`, `resume_required`), and launch rejection finish immediately
+       with a `blocked` notice carrying the terminal reason and no retry; only
+       grace expiry carries the pending wait reason on the notice. A sticky
+       target that is missing
+       still creates its replacement session. If a target disappears between
+       the target read and the interrupt call, an explicit target finalizes
+       once as `target_missing` (no second start attempt or duplicate failure
+       streak), while a sticky target creates its replacement session.
+     - On accepted dispatch, persist `active_run` (`running`), clear
+       `pending`, advance `last_slot`, and emit a `delivered` notice whose
+       `reason` preserves `queued_behind_ask` or `interrupted_active_turn` when
+       delivery followed one of those waits.
+
+### Outcome notifications
+
+Every scheduled slot finishes with a `delivered` or `blocked` outcome notice;
+waiting fires also emit `queued_behind_ask` or `interrupted_active_turn` when
+those happen, and expose their pending attempt on the job view. Notices are
+persisted per job alongside runs, projected through the hub schedule wire
+surface (`pending` and `lastNotice` on `ScheduleJobView`), and rendered in the
+existing `/schedules` outcome surface with the same
+`evener/hub/schedule/updated` live refresh. Notices do not change roster
+Needs-you or attention focus.
 
 ### Failure streaks, manual runs, and delete
 
@@ -140,10 +222,18 @@ Each job has at most one `active_run` (always `running` when present):
   clears `paused_by` and `fail_streak` and rebases `last_slot` to `now` so
   disabled-window slots are not backfilled. Omitting `enabled` in `Update`
   preserves `existing.Enabled` without unpausing a streak pause.
-- **Manual run (`RunNow`):** Shares the same dispatch helper, refuses with
-  `active_run` while `active_run` is set or `target_busy` / `target_missing` /
-  launch rejection when the target cannot accept a turn, and never modifies
-  `last_slot` or re-enables a paused job.
+- **Disable cancels a pending fire:** disabling via `SetEnabled(false)` or
+  `Update` with `enabled = false` discards any `pending` attempt in the same
+  state update as the definition change: it records a `cancelled` run
+  (`reason = "disabled"`), advances `last_slot` to the cancelled slot, clears
+  `pending`, and emits a `blocked` notice carrying `disabled`. The job's
+  `active_run` lifecycle is unchanged. A hand-edited TOML that sets
+  `enabled = false` reconciles the same way on the next tick.
+- **Manual run (`RunNow`):** Uses the immediate-refusal dispatch path: refuses
+  with `active_run` while `active_run` is set, with `target_busy` while a
+  scheduled pending attempt is waiting, or with `target_busy` /
+  `target_missing` / launch rejection when the target cannot accept a turn,
+  and never modifies `last_slot` or re-enables a paused job.
 - **Delete (`Service.Delete` / `Loop.Cancel`):** Removes `<id>.toml` (returning
   `ErrNotFound` when absent), then cancels any `active_run` (interrupting only
   when `sameActiveTurn` matches, and polling to preserve an already-terminal
@@ -168,7 +258,11 @@ turn-start, history-read, and interrupt paths:
     `ask_user`, `awaitingAnswer`, or sandbox escalation. Empty-queue
     `QueueHeld`/`SteeringHeld` flags from a prior Stop or `max_run` interrupt
     do not wedge later scheduled fires, and accepted `RequireIdle` turns
-    preserve those Stop holds.
+    preserve those Stop holds. Transient `RequireIdle` refusals return the
+    typed busy error before journaling a new mutation, so a retry with the
+    same client mutation ID can succeed once the fence or busy state clears;
+    existing journal entries still replay before these checks so an uncertain
+    response retry cannot duplicate a turn.
   - In [`cmd/evener/serve_acp_worker.go`](../../cmd/evener/serve_acp_worker.go),
     ACP workers enforce `RequireIdle` against active runs and pending
     permissions and mark unavailable harnesses `.NotAccepted`.
@@ -177,6 +271,16 @@ turn-start, history-read, and interrupt paths:
     Force-Stop or disconnected-ACP explicit-resume fences, and follows
     `ResumeLocks` post-`thread/clear` aliases (`resolveMutationStatusTarget`)
     before declaring a local target missing.
+  - Scheduled dispatch classifies the target before starting: a pending
+    `ask_user`/awaiting-answer hold queues behind the question without
+    clearing it; all other waiting states (approval decisions, queued or
+    claimed input, unincorporated starts, steering, and notes mutations) block
+    transiently inside grace without interrupting, and a running turn with no
+    waiting input is interrupted and started after its fence clears. Other
+    `RequireIdle` refusals become retried pending attempts inside grace rather
+    than terminal `target_busy` skips. The hub refreshes the queue projection
+    when a notes mutation event commits so pending `notes/human/set` reaches
+    this classification.
 - **Connection detachment:** `CreateSession` and `StartTurn` strip any caller
   WebSocket via `appserver.WithoutConnection(ctx)` ([`internal/appserver/connection.go`](../../internal/appserver/connection.go))
   so browser or Manager `run_now` calls never subscribe the caller's socket to
@@ -220,7 +324,10 @@ provides read and control (never definition editing):
 - Lists every loaded job with name, ID, cron/timezone, derived next fire,
   target mode with clickable session links (`SessionRefLink`), `cwd`,
   `model`/`effort`, prompt preview, last run summary, active run chip, fail
-  streak, and fail-streak paused state.
+  streak, fail-streak paused state, pending-attempt chip (`queued_behind_ask`,
+  `interrupt_pending`, `target_busy`, `target_unavailable`), and latest outcome
+  notice (`delivered`, `queued_behind_ask`, `interrupted_active_turn`,
+  `blocked`).
 - Expands per-job run history (`RunsDisclosure`, single-shot fetch up to
   `min(keepRuns || 20, 100)` rows) that refreshes on new runs, `keep_runs`
   changes, or WebSocket reconnect.
@@ -258,5 +365,6 @@ launching any daemon:
 - **Explicit non-goals in v1:** no shell-command targets, no standalone CLI
   CRUD subcommand, no global dispatch concurrency cap, no per-run spend cap, no
   forced killing of an already-executing run outside `max_run`/delete
-  interruption, no ephemeral worktree target mode, no pending busy-retry queue,
-  and no comment-preserving partial TOML rewriter.
+  interruption, no ephemeral worktree target mode, no retry queue beyond the
+  due slot's grace window or multiple simultaneous pending slots per job, and
+  no comment-preserving partial TOML rewriter.

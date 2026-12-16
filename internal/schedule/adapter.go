@@ -19,11 +19,27 @@ const (
 )
 
 const (
-	ReasonOverlapSkip   = "overlap_skip"
-	ReasonActiveRun     = "active_run"
-	ReasonTargetBusy    = "target_busy"
-	ReasonTargetMissing = "target_missing"
-	ReasonGraceExpired  = "grace_expired"
+	ReasonOverlapSkip       = "overlap_skip"
+	ReasonActiveRun         = "active_run"
+	ReasonTargetBusy        = "target_busy"
+	ReasonTargetMissing     = "target_missing"
+	ReasonTargetUnavailable = "target_unavailable"
+	ReasonQueuedBehindAsk   = "queued_behind_ask"
+	ReasonInterruptPending  = "interrupt_pending"
+	ReasonResumeRequired    = "resume_required"
+	ReasonGraceExpired      = "grace_expired"
+	ReasonDisabled          = "disabled"
+	ReasonSuperseded        = "superseded"
+)
+
+// Notice kinds are the always-on outcome notifications a scheduled fire emits
+// through the Schedules outcome surface. Every due slot that is evaluated
+// produces at least one of these; none are roster attention transitions.
+const (
+	NoticeKindDelivered             = "delivered"
+	NoticeKindQueuedBehindAsk       = "queued_behind_ask"
+	NoticeKindInterruptedActiveTurn = "interrupted_active_turn"
+	NoticeKindBlocked               = "blocked"
 )
 
 const PausedByFailStreak = "fail_streak"
@@ -47,6 +63,15 @@ type Target struct {
 	ActiveTurnID   string
 	PendingTurnIDs []string
 	ResumeRequired bool
+	// AwaitingHuman is true while the target holds an unanswered ask_user
+	// question or rests on send_and_await_answer. Scheduled delivery queues
+	// behind it without clearing or answering the pending ask.
+	AwaitingHuman bool
+	// ActiveTurn is true only when the target is running a turn that an
+	// interrupt can safely end before the scheduled prompt starts. The adapter
+	// derives it once from the thread projection, excluding pending human
+	// decisions, queued or claimed input, and unincorporated pending mutations.
+	ActiveTurn bool
 }
 
 type LaunchInput struct {
@@ -97,6 +122,7 @@ type RunStatus struct {
 type Adapter interface {
 	Now() time.Time
 	ReadTarget(ctx context.Context, ref string) (Target, error)
+	LookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (TurnResult, bool, error)
 	CreateSession(ctx context.Context, in LaunchInput) (LaunchResult, error)
 	StartTurn(ctx context.Context, in TurnInput) (TurnResult, error)
 	PollTurn(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
@@ -109,6 +135,22 @@ type Adapter interface {
 func ClientMutationID(jobID string, slot time.Time, prompt string) string {
 	sum := sha256.Sum256([]byte(jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + prompt))
 	return "sched:" + hex.EncodeToString(sum[:12])
+}
+
+// RetryClientMutationID derives the deterministic idempotency key for a
+// scheduled start submitted after interrupting a named active turn. It stays
+// distinct from the slot's original ClientMutationID so a durable rejection
+// recorded against an earlier attempt cannot poison the retry.
+func RetryClientMutationID(jobID string, slot time.Time, prompt, interruptedTurnID string) string {
+	sum := sha256.Sum256([]byte("retry|" + jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + prompt + "|" + interruptedTurnID))
+	return "sched-retry:" + hex.EncodeToString(sum[:12])
+}
+
+// InterruptMutationID derives the deterministic idempotency key for
+// interrupting the active turn of a scheduled fire's target.
+func InterruptMutationID(jobID string, slot time.Time, turnID string) string {
+	sum := sha256.Sum256([]byte("interrupt|" + jobID + "|" + slot.UTC().Format(time.RFC3339) + "|" + turnID))
+	return "sched-int:" + hex.EncodeToString(sum[:12])
 }
 
 // manualMutationID derives the idempotency key for a manual run.

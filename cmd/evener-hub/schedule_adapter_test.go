@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -212,6 +213,7 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 		stopLoop: stopLoop,
 		loopDone: make(chan struct{}),
 	}
+	td.bridgeEvents(sess)
 
 	daemon.SetRetrySafeTurnFunctions(daemonserver.RetrySafeTurnFunctions{
 		Start: func(params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
@@ -374,10 +376,17 @@ func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	d.daemon.RefreshThreadEnvelope()
 	d.daemon.WireTranscriptHistory(next)
 	next.SetExecutionStartedFunc(d.daemon.SetProcessingTurn)
+	d.bridgeEvents(next)
 	d.entry.ThreadID = next.ID()
 	d.entry.SessionID = next.ID()
 	d.entry.InstanceID = next.ID()
 	return next
+}
+
+func (d *scheduleTestDaemon) bridgeEvents(sess *agent.Session) {
+	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		daemonserver.BridgeEvent(d.daemon, ev, nil)
+	}, func() {})
 }
 
 func (d *scheduleTestDaemon) close() {
@@ -665,11 +674,12 @@ func newBlockingTurnProvider(blockCallIdx int) (*scheduleScriptedProvider, <-cha
 // scriptedSource answers source RPCs from test-supplied functions.
 type scriptedSource struct {
 	appsource.Source
-	id          string
-	onRead      func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
-	onListTurns func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error)
-	onStart     func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
-	onInterrupt func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
+	id               string
+	onRead           func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error)
+	onListTurns      func(context.Context, appwire.ThreadTurnsListParams) (appwire.ThreadTurnsListResponse, error)
+	onStart          func(context.Context, appwire.TurnStartParams) (appwire.TurnStartResponse, error)
+	onInterrupt      func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error)
+	onMutationStatus func(context.Context, appwire.MutationStatusParams) (appwire.MutationStatusResponse, error)
 }
 
 func (s *scriptedSource) ID() string { return s.id }
@@ -709,6 +719,13 @@ func (s *scriptedSource) InterruptTurn(ctx context.Context, params appwire.TurnI
 		return s.onInterrupt(ctx, params)
 	}
 	return appwire.TurnInterruptResponse{}, errors.New("unexpected InterruptTurn")
+}
+
+func (s *scriptedSource) MutationStatus(ctx context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+	if s.onMutationStatus != nil {
+		return s.onMutationStatus(ctx, params)
+	}
+	return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{}}, nil
 }
 
 func stubThreadReadResp(bootGen, id, ref, instID, statusType string, turns ...appwire.Turn) appwire.ThreadReadResponse {
@@ -1094,6 +1111,165 @@ func TestScheduleAdapter_ClassifyTurnErrors(t *testing.T) {
 	}
 }
 
+func TestScheduleAdapter_LookupAcceptedStartUsesMutationStatus(t *testing.T) {
+	f := newScheduleRPCWebFixture(t, nil)
+	var got appwire.MutationStatusParams
+	f.web.sources.Add(&scriptedSource{
+		id: "peer-pre",
+		onMutationStatus: func(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+			got = params
+			return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{{
+				ClientMutationID: "sched-retry:accepted",
+				Disposition:      appwire.MutationDispositionApplied,
+				ThreadID:         "sess-1",
+				InstanceID:       "inst-1",
+				TurnID:           "turn-accepted",
+			}}}, nil
+		},
+	})
+
+	result, found, err := f.adapter.LookupAcceptedStart(t.Context(), "peer-pre:sess-1", []string{"sched-retry:accepted", "sched:base"})
+	if err != nil || !found {
+		t.Fatalf("LookupAcceptedStart = (%+v, %v, %v), want accepted start", result, found, err)
+	}
+	if result.TurnID != "turn-accepted" || result.SessionID != "sess-1" || result.InstanceID != "inst-1" {
+		t.Fatalf("LookupAcceptedStart result = %+v", result)
+	}
+	if got.Ref != "peer-pre:sess-1" || !slices.Equal(got.ClientMutationIDs, []string{"sched-retry:accepted", "sched:base"}) {
+		t.Fatalf("mutation status params = %+v", got)
+	}
+
+	result, found, err = f.adapter.LookupAcceptedStart(t.Context(), "peer-pre:sess-1", []string{"sched:missing"})
+	if err != nil || found {
+		t.Fatalf("LookupAcceptedStart(missing) = (%+v, %v, %v), want not found", result, found, err)
+	}
+}
+
+func TestSchedulePendingPreUpgradeDaemonUsesUnusedStartIDAfterInterrupt(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	f := newScheduleRPCWebFixture(t, nil)
+	clock := &scheduleIntegrationClock{now: t0}
+	f.adapter.now = clock.Now
+
+	const sessionID = "sess-1"
+	const ref = "peer-pre:" + sessionID
+	originalID := schedule.ClientMutationID("pre", t0, "PRE-UPGRADE-TOKEN")
+	var (
+		mu             sync.Mutex
+		approvalHolds  = true
+		activeTurnID   string
+		startIDs       []string
+		rejected       = map[string]bool{}
+		interruptCalls int
+	)
+	f.web.sources.Add(&scriptedSource{
+		id: "peer-pre",
+		onRead: func(context.Context, appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			resp := stubThreadReadResp("live-boot", sessionID, ref, "inst-1", appwire.ThreadStatusActive)
+			if approvalHolds {
+				resp.Thread.Evener.PendingEscalations = []appwire.SandboxEscalationRequested{{EscalationID: "esc-1"}}
+				return resp, nil
+			}
+			if activeTurnID != "" {
+				resp.Thread.Evener.ActiveTurnID = activeTurnID
+				return resp, nil
+			}
+			resp.Thread.Status.Type = appwire.ThreadStatusIdle
+			return resp, nil
+		},
+		onInterrupt: func(context.Context, appwire.TurnInterruptParams) (appwire.TurnInterruptResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			interruptCalls++
+			activeTurnID = ""
+			return appwire.TurnInterruptResponse{}, nil
+		},
+		onStart: func(_ context.Context, params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			startIDs = append(startIDs, params.ClientMutationID)
+			if params.ClientMutationID == originalID || rejected[params.ClientMutationID] {
+				rejected[params.ClientMutationID] = true
+				return appwire.TurnStartResponse{}, appwire.TargetBusy("target session is busy")
+			}
+			activeTurnID = "turn-scheduled"
+			return appwire.TurnStartResponse{
+				Turn:    appwire.Turn{ID: "turn-scheduled", Status: appwire.TurnStatusInProgress},
+				Receipt: appwire.MutationReceipt{ClientMutationID: params.ClientMutationID, ThreadID: sessionID, InstanceID: "inst-1"},
+			}, nil
+		},
+		onMutationStatus: func(_ context.Context, params appwire.MutationStatusParams) (appwire.MutationStatusResponse, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			// Pre-upgrade daemon journaled durable rejections; status omits
+			// rejected and unknown IDs and has no accepted start to report.
+			_ = params
+			return appwire.MutationStatusResponse{Receipts: []appwire.MutationReceipt{}}, nil
+		},
+	})
+
+	jobPath := filepath.Join(f.schedDir(), "pre.toml")
+	f.writeJob(t, "pre", fmt.Sprintf(`name = "Pre"
+enabled = true
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+prompt = "PRE-UPGRADE-TOKEN"
+grace = "1h"
+max_run = "45m"
+created_at = %q
+created_by = "user"
+`, ref, t0.Add(-48*time.Hour).Format(time.RFC3339)))
+	oldMtime := t0.Add(-48 * time.Hour)
+	if err := os.Chtimes(jobPath, oldMtime, oldMtime); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := t.Context()
+	if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("first tick: %v", err)
+	}
+	st, err := f.web.schedules.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Jobs["pre"] == nil || st.Jobs["pre"].Pending == nil || st.Jobs["pre"].Pending.Reason != schedule.ReasonTargetBusy {
+		t.Fatalf("state after approval wait = %+v, want pending target_busy", st.Jobs["pre"])
+	}
+
+	mu.Lock()
+	approvalHolds = false
+	activeTurnID = "turn-human"
+	mu.Unlock()
+	clock.Set(t0.Add(time.Minute))
+	if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		t.Fatalf("second tick: %v", err)
+	}
+
+	st, err = f.web.schedules.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := st.Jobs["pre"]
+	if js == nil || js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.TurnID != "turn-scheduled" {
+		t.Fatalf("state after interrupt = %+v, want delivered scheduled run", js)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if interruptCalls != 1 || len(startIDs) != 1 {
+		t.Fatalf("interrupts=%d starts=%v, want one interrupt and one post-interrupt start", interruptCalls, startIDs)
+	}
+	wantRetryID := schedule.RetryClientMutationID("pre", t0, "PRE-UPGRADE-TOKEN", "turn-human")
+	if startIDs[0] != wantRetryID || startIDs[0] == originalID {
+		t.Fatalf("start ID = %q, want unused retry ID %q", startIDs[0], wantRetryID)
+	}
+	if rejected[originalID] {
+		t.Fatalf("original start ID %q was submitted and durably rejected", originalID)
+	}
+}
+
 func TestIsScheduleThreadBusyIncludesPendingStartAndQueue(t *testing.T) {
 	for _, method := range []string{appwire.MethodTurnStart, appwire.MethodTurnQueue} {
 		thread := appwire.Thread{
@@ -1107,6 +1283,235 @@ func TestIsScheduleThreadBusyIncludesPendingStartAndQueue(t *testing.T) {
 		if !isScheduleThreadBusy(thread) {
 			t.Fatalf("isScheduleThreadBusy(%s accepted) = false, want true", method)
 		}
+	}
+}
+
+func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) {
+	cases := []struct {
+		name           string
+		thread         appwire.Thread
+		wantBusy       bool
+		wantAwaiting   bool
+		wantActiveTurn bool
+	}{
+		{
+			name: "ask_user pending",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusAwaiting},
+				Evener: appwire.EvenerThread{AskPending: true, PendingQuestion: &appwire.PendingQuestion{Question: "which?"}},
+			},
+			wantBusy: true, wantAwaiting: true,
+		},
+		{
+			name: "awaiting answer",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{AwaitingAnswer: true, AwaitingAnswerTurnID: "turn-a"},
+			},
+			wantBusy: true, wantAwaiting: true,
+		},
+		{
+			name: "running active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{ActiveTurnID: "turn-live"},
+			},
+			wantBusy: true, wantActiveTurn: true,
+		},
+		{
+			name: "pending escalation blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID:       "turn-live",
+					PendingEscalations: []appwire.SandboxEscalationRequested{{EscalationID: "esc-1"}},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "pending ACP permission blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID:          "turn-live",
+					PendingACPPermissions: []appwire.ACPPermission{{RequestID: "req-1"}},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "queued input waits without interrupt",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{Queue: appwire.QueueState{Depth: 1}},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "queued input blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{ActiveTurnID: "turn-live", Queue: appwire.QueueState{Depth: 1}},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "pending steer blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-steer", Method: appwire.MethodTurnSteer, ExecutionState: "accepted", TurnID: "turn-live"},
+					},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "incorporated steer leaves active turn interruptable",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-steer", Method: appwire.MethodTurnSteer, ExecutionState: "incorporated", TurnID: "turn-live"},
+					},
+				},
+			},
+			wantBusy: true, wantActiveTurn: true,
+		},
+		{
+			name: "pending start blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-start", Method: appwire.MethodTurnStart, ExecutionState: "accepted", TurnID: "turn-live"},
+					},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "pending note blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-note", Method: appwire.MethodNotesHumanSet, ExecutionState: "accepted", TurnID: "turn-live"},
+					},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "claimed queue entry blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-claimed", Method: appwire.MethodTurnQueue, ExecutionState: "claimed", QueueEntryIDs: []string{"q-1"}},
+					},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "pending permission waits without interrupt",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+				Evener: appwire.EvenerThread{PendingACPPermissions: []appwire.ACPPermission{{RequestID: "r1"}}},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "idle target",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			busy, awaiting, active := scheduleThreadSignals(tc.thread)
+			if busy != tc.wantBusy || awaiting != tc.wantAwaiting || active != tc.wantActiveTurn {
+				t.Fatalf("signals = (busy=%v awaiting=%v active=%v), want (busy=%v awaiting=%v active=%v)",
+					busy, awaiting, active, tc.wantBusy, tc.wantAwaiting, tc.wantActiveTurn)
+			}
+		})
+	}
+}
+
+func TestTargetFromThreadReadBlocksInterruptForWaitingInputAndDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*appwire.EvenerThread)
+	}{
+		{
+			name: "sandbox escalation",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingEscalations = []appwire.SandboxEscalationRequested{{EscalationID: "esc-1"}}
+			},
+		},
+		{
+			name: "ACP permission",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingACPPermissions = []appwire.ACPPermission{{RequestID: "req-1"}}
+			},
+		},
+		{
+			name: "queued input",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.Queue = appwire.QueueState{Depth: 2}
+			},
+		},
+		{
+			name: "pending steer",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-steer", Method: appwire.MethodTurnSteer, ExecutionState: "accepted", TurnID: "turn-live"},
+				}
+			},
+		},
+		{
+			name: "pending note",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-note", Method: appwire.MethodNotesHumanSet, ExecutionState: "accepted", TurnID: "turn-live"},
+				}
+			},
+		},
+		{
+			name: "pending start",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-start", Method: appwire.MethodTurnStart, ExecutionState: "accepted", TurnID: "turn-live"},
+				}
+			},
+		},
+		{
+			name: "claimed queue entry",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-claimed", Method: appwire.MethodTurnQueue, ExecutionState: "claimed", QueueEntryIDs: []string{"q-1"}},
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := stubThreadReadResp("live-boot", "sess-1", "local:sess-1", "inst-1", appwire.ThreadStatusActive)
+			resp.Thread.Evener.ActiveTurnID = "turn-live"
+			tc.mutate(&resp.Thread.Evener)
+			target := targetFromThreadRead(resp)
+			if !target.Exists || !target.Busy || target.ActiveTurn || target.ActiveTurnID != "turn-live" {
+				t.Fatalf("target = %+v, want noninterruptible blocker keeping raw active turn id", target)
+			}
+		})
 	}
 }
 

@@ -202,6 +202,40 @@ test("warns-and-keeps-row: surfaces server warning text while keeping cached job
   expect(screen.getByText(warningText)).toBeTruthy();
 });
 
+test("renders a pending attempt and the latest outcome notice on the job row", async () => {
+  client.on("evener/hub/schedule/list", () => ({
+    jobs: [
+      makeJob({
+        id: "queued-job",
+        name: "Queued job",
+        pending: {
+          runId: "run_queued",
+          slot: "2026-12-08T10:00:00Z",
+          reason: "queued_behind_ask",
+        },
+        lastNotice: {
+          kind: "queued_behind_ask",
+          slot: "2026-12-08T10:00:00Z",
+          at: "2026-12-08T10:00:01Z",
+          reason: "queued_behind_ask",
+          runId: "run_queued",
+        },
+      }),
+    ],
+    warnings: [],
+    schedulesDir: "/tmp/schedules",
+  }));
+
+  renderPane();
+
+  const row = await screen.findByRole("listitem", { name: "Queued job" });
+  const pending = row.querySelector('[data-kind="pending"]');
+  expect(pending).not.toBeNull();
+  const notice = row.querySelector('[data-notice-kind="queued_behind_ask"]');
+  expect(notice).not.toBeNull();
+  expect(notice?.getAttribute("data-notice-reason")).toBe("queued_behind_ask");
+});
+
 test("jobs empty renders empty state exposing the fixture schedulesDir and copyable example TOML", async () => {
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, "writeText");

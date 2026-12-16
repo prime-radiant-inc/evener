@@ -270,7 +270,38 @@ func wireScheduleJobView(view schedule.JobView) appwire.ScheduleJobView {
 		lr := wireScheduleRun(*view.LastRun)
 		out.LastRun = &lr
 	}
+	if view.Pending != nil {
+		p := wireSchedulePending(*view.Pending)
+		out.Pending = &p
+	}
+	if view.LastNotice != nil {
+		n := wireScheduleNotice(*view.LastNotice)
+		out.LastNotice = &n
+	}
 	return out
+}
+
+func wireSchedulePending(p schedule.PendingAttempt) appwire.SchedulePending {
+	return appwire.SchedulePending{
+		RunID:     p.RunID,
+		Slot:      schedule.FormatUTCTime(p.Slot),
+		Reason:    p.Reason,
+		StartedAt: schedule.FormatUTCTime(p.StartedAt),
+		Error:     p.Error,
+	}
+}
+
+func wireScheduleNotice(n schedule.Notice) appwire.ScheduleNotice {
+	return appwire.ScheduleNotice{
+		Kind:   n.Kind,
+		Slot:   schedule.FormatUTCTime(n.Slot),
+		At:     schedule.FormatUTCTime(n.At),
+		Reason: n.Reason,
+		RunID:  n.RunID,
+		Ref:    n.Ref,
+		TurnID: n.TurnID,
+		Error:  n.Error,
+	}
 }
 
 func wireScheduleRun(run schedule.Run) appwire.ScheduleRun {

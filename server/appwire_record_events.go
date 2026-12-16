@@ -82,6 +82,13 @@ func (s *Server) appNotificationTarget(threadID string) string {
 var insideAppProjectionCommitHook func()
 
 func (s *Server) RecordAppEvent(event events.SessionEvent) {
+	if event.Kind == events.EventNotesUpdated && s.acceptsSessionEvent(event.SessionID) {
+		// Notes updates can commit a pending human-note steering mutation into
+		// the queue projection. Refresh that facet before the commit installs
+		// the new note fields so the cached thread does not keep reporting
+		// stale PendingMutations.
+		s.refreshFacets(facetQueue)
+	}
 	s.mu.RLock()
 	beforeCommit := s.beforeAppProjectionCommit
 	s.mu.RUnlock()
@@ -210,6 +217,8 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 				// notesCarrierGeneration, mirroring goalCarrierGeneration).
 				// It fences the note fields only: the URL list has its own
 				// generation, so this commit cannot drop a newer sampled list.
+				// The queue facet was refreshed before this commit so a pending
+				// human-note mutation is visible alongside the note fields.
 				s.appEnvelope.HumanNote = params.HumanNote
 				s.appEnvelope.AgentNote = params.AgentNote
 				s.appEnvelope.notesCarrierGeneration++

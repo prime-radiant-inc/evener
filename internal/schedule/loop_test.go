@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,18 +18,21 @@ import (
 var baseNow = time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 
 type fakeAdapter struct {
-	mu         sync.Mutex
-	now        time.Time
-	targets    map[string]Target
-	readErr    error
-	createFn   func(LaunchInput) (LaunchResult, error)
-	startFn    func(TurnInput) (TurnResult, error)
-	pollFn     func(ref, sessionID, turnID string) (RunStatus, error)
-	pollCtxFn  func(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
-	creates    []LaunchInput
-	starts     []TurnInput
-	interrupts []string
-	polls      int
+	mu          sync.Mutex
+	now         time.Time
+	targets     map[string]Target
+	readErr     error
+	readFn      func(ref string) (Target, error)
+	lookupFn    func(ref string, mutationIDs []string) (TurnResult, bool, error)
+	createFn    func(LaunchInput) (LaunchResult, error)
+	startFn     func(TurnInput) (TurnResult, error)
+	interruptFn func(ref, instanceID, mutationID string) error
+	pollFn      func(ref, sessionID, turnID string) (RunStatus, error)
+	pollCtxFn   func(ctx context.Context, ref, sessionID, turnID string) (RunStatus, error)
+	creates     []LaunchInput
+	starts      []TurnInput
+	interrupts  []string
+	polls       int
 }
 
 func (a *fakeAdapter) Now() time.Time {
@@ -43,11 +47,24 @@ func (a *fakeAdapter) ReadTarget(_ context.Context, ref string) (Target, error) 
 	if a.readErr != nil {
 		return Target{}, a.readErr
 	}
+	if a.readFn != nil {
+		return a.readFn(ref)
+	}
 	target, ok := a.targets[ref]
 	if !ok {
 		return Target{}, ErrTargetMissing
 	}
 	return target, nil
+}
+
+func (a *fakeAdapter) LookupAcceptedStart(_ context.Context, ref string, mutationIDs []string) (TurnResult, bool, error) {
+	a.mu.Lock()
+	fn := a.lookupFn
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ref, mutationIDs)
+	}
+	return TurnResult{}, false, nil
 }
 
 func (a *fakeAdapter) CreateSession(_ context.Context, in LaunchInput) (LaunchResult, error) {
@@ -89,8 +106,12 @@ func (a *fakeAdapter) PollTurn(ctx context.Context, ref, sessionID, turnID strin
 
 func (a *fakeAdapter) Interrupt(_ context.Context, ref, instanceID, mutationID string) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.interrupts = append(a.interrupts, mutationID)
+	fn := a.interruptFn
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ref, instanceID, mutationID)
+	}
 	return nil
 }
 
@@ -159,6 +180,34 @@ func (h *harness) state(t *testing.T) *JobState {
 	return st.Jobs[h.id]
 }
 
+func hasNoticeForTest(notices []Notice, kind, reason string) bool {
+	for _, notice := range notices {
+		if notice.Kind == kind && (reason == "" || notice.Reason == reason) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNoticeForSlot(notices []Notice, kind string, slot time.Time) bool {
+	for _, notice := range notices {
+		if notice.Kind == kind && notice.Slot.Equal(slot) {
+			return true
+		}
+	}
+	return false
+}
+
+func countNotices(notices []Notice, kind string) int {
+	count := 0
+	for _, notice := range notices {
+		if notice.Kind == kind {
+			count++
+		}
+	}
+	return count
+}
+
 func mustTick(t *testing.T, h *harness) {
 	t.Helper()
 	if err := h.loop.Tick(h.ctx); err != nil {
@@ -194,7 +243,7 @@ func TestTickFirstFireCreatesSessionAndRuns(t *testing.T) {
 	}
 }
 
-func TestTickBusyTargetSkipsSlot(t *testing.T) {
+func TestTickBusyTargetQueuesPendingAndRetries(t *testing.T) {
 	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
 	mustTick(t, h)
@@ -202,28 +251,658 @@ func TestTickBusyTargetSkipsSlot(t *testing.T) {
 	if js.ActiveRun != nil {
 		t.Fatalf("active run = %+v, want nil", js.ActiveRun)
 	}
-	if len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonTargetBusy {
-		t.Fatalf("runs = %+v, want one target_busy skip", js.Runs)
+	if js.Pending == nil || js.Pending.Reason != ReasonTargetBusy {
+		t.Fatalf("pending = %+v, want %s", js.Pending, ReasonTargetBusy)
 	}
-	if !js.LastSlot.Equal(baseNow) {
-		t.Fatalf("last slot = %v, want slot advanced", js.LastSlot)
+	if len(js.Runs) != 0 {
+		t.Fatalf("runs = %+v, want none while pending", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow.Add(-time.Hour)) {
+		t.Fatalf("last slot = %v, want unchanged while pending", js.LastSlot)
 	}
 	if len(h.ad.starts)+len(h.ad.creates) != 0 {
 		t.Fatalf("busy target must not be started")
 	}
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(h.ad.starts) != 1 {
+		t.Fatalf("state after target freed = %+v starts=%d, want delivered active run", js, len(h.ad.starts))
+	}
+	if !js.LastSlot.Equal(baseNow) || !hasNoticeForTest(js.Notices, NoticeKindDelivered, "") {
+		t.Fatalf("last slot/notices = %v %+v, want advanced slot and delivered notice", js.LastSlot, js.Notices)
+	}
 }
 
-func TestTickTargetBusyRefusalSkipsSlot(t *testing.T) {
+func TestTickTargetBusyRefusalQueuesPendingAndRetries(t *testing.T) {
 	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
 	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
 	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetBusy }
 	mustTick(t, h)
 	js := h.state(t)
-	if js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonTargetBusy {
-		t.Fatalf("runs = %+v, want one target_busy skip", js.Runs)
+	if js.ActiveRun != nil || js.Pending == nil || js.Pending.Reason != ReasonTargetBusy || len(js.Runs) != 0 {
+		t.Fatalf("state = %+v, want pending %s and no terminal run", js, ReasonTargetBusy)
+	}
+	if !js.LastSlot.Equal(baseNow.Add(-time.Hour)) {
+		t.Fatalf("last slot = %v, want unchanged while pending", js.LastSlot)
+	}
+
+	h.ad.startFn = nil
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(js.Runs) != 0 {
+		t.Fatalf("state after retry accepted = %+v, want active run", js)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, "") {
+		t.Fatalf("notices = %+v, want delivered", js.Notices)
+	}
+}
+
+func TestTickPendingAskQueuesWithoutClearingOrInterrupting(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending = %+v, want %s", js.Pending, ReasonQueuedBehindAsk)
+	}
+	if len(h.ad.starts) != 0 || len(h.ad.interrupts) != 0 || len(h.ad.creates) != 0 {
+		t.Fatalf("awaiting-human target must not be started or interrupted: starts=%d interrupts=%d creates=%d", len(h.ad.starts), len(h.ad.interrupts), len(h.ad.creates))
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindQueuedBehindAsk, "") {
+		t.Fatalf("notices = %+v, want queued_behind_ask", js.Notices)
+	}
+
+	mustTick(t, h)
+	js = h.state(t)
+	if countNotices(js.Notices, NoticeKindQueuedBehindAsk) != 1 || len(h.ad.starts) != 0 {
+		t.Fatalf("second tick notices = %+v starts=%d, want single queued notice and no start", js.Notices, len(h.ad.starts))
+	}
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(h.ad.starts) != 1 {
+		t.Fatalf("state after ask cleared = %+v starts=%d, want delivered run", js, len(h.ad.starts))
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, ReasonQueuedBehindAsk) ||
+		!hasNoticeForTest(js.Notices, NoticeKindQueuedBehindAsk, "") {
+		t.Fatalf("notices = %+v, want queued and delivered-after-ask", js.Notices)
+	}
+}
+
+func TestTickQueuedBehindAskWaitsThroughAnswerProcessingAndTransientBlocks(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+
+	// The human answered; the daemon is still running the answer turn.
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "turn-answer"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending = %+v, want %s while answer turn runs", js.Pending, ReasonQueuedBehindAsk)
+	}
+	if len(h.ad.interrupts) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("queued attempt interrupted answer turn: interrupts=%d starts=%d", len(h.ad.interrupts), len(h.ad.starts))
+	}
+	if countNotices(js.Notices, NoticeKindQueuedBehindAsk) != 1 {
+		t.Fatalf("notices = %+v, want one queued notice", js.Notices)
+	}
+
+	// A transient read error keeps the original queued reason.
+	h.ad.readErr = errors.New("remote host temporarily unavailable")
+	h.ad.setNow(baseNow.Add(10 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending after read error = %+v, want %s preserved", js.Pending, ReasonQueuedBehindAsk)
+	}
+	h.ad.readErr = nil
+
+	// Even an accepted idle read can race a busy RequireIdle refusal; keep the
+	// queued reason for the following delivery.
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	busyStart := true
+	h.ad.startFn = func(TurnInput) (TurnResult, error) {
+		if busyStart {
+			busyStart = false
+			return TurnResult{}, ErrTargetBusy
+		}
+		return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t2"}, nil
+	}
+	h.ad.setNow(baseNow.Add(15 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending after busy start refusal = %+v, want %s preserved", js.Pending, ReasonQueuedBehindAsk)
+	}
+
+	h.ad.setNow(baseNow.Add(20 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(h.ad.starts) != 2 || len(h.ad.interrupts) != 0 {
+		t.Fatalf("state after delivery = %+v starts=%d interrupts=%d", js, len(h.ad.starts), len(h.ad.interrupts))
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, ReasonQueuedBehindAsk) {
+		t.Fatalf("notices = %+v, want delivered reason %s", js.Notices, ReasonQueuedBehindAsk)
+	}
+}
+
+func TestTickNonInterruptibleBusyTargetWaitsAheadOfRawActiveTurnID(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurnID: "t1"}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonTargetBusy {
+		t.Fatalf("pending = %+v, want transient busy wait", js.Pending)
+	}
+	if len(h.ad.interrupts) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("noninterruptible target interrupted: interrupts=%d starts=%d", len(h.ad.interrupts), len(h.ad.starts))
+	}
+	if countNotices(js.Notices, NoticeKindBlocked) != 0 {
+		t.Fatalf("notices = %+v, want no blocked outcome while waiting", js.Notices)
+	}
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(h.ad.interrupts) != 1 || len(h.ad.starts) != 1 {
+		t.Fatalf("state after target becomes interruptible = %+v interrupts=%d starts=%d", js, len(h.ad.interrupts), len(h.ad.starts))
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, NoticeKindInterruptedActiveTurn) {
+		t.Fatalf("notices = %+v, want delivered after interrupt", js.Notices)
+	}
+}
+
+func TestTickPendingMinutelyRecordsLaterOverlapSlotsAndKeepsWatermark(t *testing.T) {
+	def := testDef("job")
+	def.Cron = "* * * * *"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Minute), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+
+	for minute := 1; minute <= 2; minute++ {
+		h.ad.setNow(baseNow.Add(time.Duration(minute) * time.Minute))
+		mustTick(t, h)
+		js := h.state(t)
+		later := baseNow.Add(time.Duration(minute) * time.Minute)
+		if js.Pending == nil || !js.Pending.Slot.Equal(baseNow) || js.Pending.Reason != ReasonQueuedBehindAsk {
+			t.Fatalf("minute %d pending = %+v, want queued attempt for %v", minute, js.Pending, baseNow)
+		}
+		if !js.LastSlot.Equal(later) {
+			t.Fatalf("minute %d last slot = %v, want %v", minute, js.LastSlot, later)
+		}
+		if !hasNoticeForSlot(js.Notices, NoticeKindBlocked, later) {
+			t.Fatalf("minute %d notices = %+v, want blocked overlap for %v", minute, js.Notices, later)
+		}
+		if len(js.Runs) != minute || js.Runs[0].Status != StatusSkipped || js.Runs[0].Reason != ReasonOverlapSkip ||
+			!js.Runs[0].Slot.Equal(later) {
+			t.Fatalf("minute %d runs = %+v, want newest skipped overlap for %v", minute, js.Runs, later)
+		}
+	}
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.setNow(baseNow.Add(3 * time.Minute))
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || !js.ActiveRun.Slot.Equal(baseNow) {
+		t.Fatalf("state after pending delivery = %+v, want active pending slot %v", js, baseNow)
+	}
+	wantLast := baseNow.Add(3 * time.Minute)
+	if !js.LastSlot.Equal(wantLast) {
+		t.Fatalf("last slot after older pending settled = %v, want watermark %v", js.LastSlot, wantLast)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, ReasonQueuedBehindAsk) {
+		t.Fatalf("notices = %+v, want delivered after ask", js.Notices)
+	}
+}
+
+func TestPendingKeepRunsOneKeepsNewestOverlapNoticeNotQueued(t *testing.T) {
+	def := testDef("job")
+	def.Cron = "* * * * *"
+	def.KeepRuns = 1
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Minute), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if len(js.Notices) != 1 || js.Notices[0].Kind != NoticeKindQueuedBehindAsk {
+		t.Fatalf("initial notices = %+v, want queued_behind_ask", js.Notices)
+	}
+	for minute := 1; minute <= 2; minute++ {
+		h.ad.setNow(baseNow.Add(time.Duration(minute) * time.Minute))
+		mustTick(t, h)
+		js = h.state(t)
+		wantSlot := baseNow.Add(time.Duration(minute) * time.Minute)
+		if len(js.Notices) != 1 || js.Notices[0].Kind != NoticeKindBlocked ||
+			js.Notices[0].Reason != ReasonOverlapSkip || !js.Notices[0].Slot.Equal(wantSlot) {
+			t.Fatalf("minute %d notices = %+v, want single newest blocked overlap for %v", minute, js.Notices, wantSlot)
+		}
+		if js.Pending == nil || js.Pending.Reason != ReasonQueuedBehindAsk {
+			t.Fatalf("minute %d pending = %+v, want queued-behind-ask attempt preserved", minute, js.Pending)
+		}
+	}
+}
+
+func TestTickPendingMinutelyGraceExpiryKeepsWatermarkWithoutBackwardJump(t *testing.T) {
+	def := testDef("job")
+	def.Cron = "* * * * *"
+	def.Grace = DefaultGrace
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Minute), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil {
+		t.Fatal("pending missing after queued-behind-ask tick")
+	}
+	pendingRunID := js.Pending.RunID
+	h.ad.setNow(baseNow.Add(time.Minute))
+	mustTick(t, h)
+	watermark := baseNow.Add(time.Minute)
+	if js = h.state(t); !js.LastSlot.Equal(watermark) {
+		t.Fatalf("last slot after eligible overlap = %v, want %v", js.LastSlot, watermark)
+	}
+
+	h.ad.setNow(baseNow.Add(DefaultGrace + time.Minute))
+	mustTick(t, h)
+	js = h.state(t)
+	wantLast := baseNow.Add(DefaultGrace + time.Minute)
+	if !js.LastSlot.Equal(watermark) {
+		t.Fatalf("last slot after grace expiry = %v, want preserved watermark %v", js.LastSlot, watermark)
+	}
+	if js.Pending == nil || !js.Pending.Slot.Equal(wantLast) || js.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending after grace expiry = %+v, want new queued attempt for %v", js.Pending, wantLast)
+	}
+	if len(js.Runs) != 2 || js.Runs[0].RunID != pendingRunID || js.Runs[0].Status != StatusMissed ||
+		js.Runs[0].Reason != ReasonGraceExpired || !js.Runs[0].Slot.Equal(baseNow) {
+		t.Fatalf("runs = %+v, want newest missed grace_expired for pending run %s", js.Runs, pendingRunID)
+	}
+	if !hasNoticeForSlot(js.Notices, NoticeKindBlocked, watermark) ||
+		!hasNoticeForSlot(js.Notices, NoticeKindQueuedBehindAsk, wantLast) ||
+		!hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonQueuedBehindAsk) {
+		t.Fatalf("notices = %+v, want overlap, grace block, and new queued attempt", js.Notices)
+	}
+}
+
+func TestTickExpiredPendingEvaluatesNewDueSlotThroughDispatch(t *testing.T) {
+	def := testDef("job")
+	def.Cron = "* * * * *"
+	def.Grace = 5 * time.Minute
+	h := newHarness(t, def, &JobState{
+		LastSlot: baseNow.Add(-time.Minute), TargetSession: "local:s1",
+		Pending: &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonQueuedBehindAsk, StartedAt: baseNow},
+	})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.setNow(baseNow.Add(6 * time.Minute))
+	mustTick(t, h)
+
+	js := h.state(t)
+	wantSlot := baseNow.Add(6 * time.Minute)
+	if js.Pending != nil || js.ActiveRun == nil || !js.ActiveRun.Slot.Equal(wantSlot) {
+		t.Fatalf("state after expiry = %+v, want new due slot %v dispatched", js, wantSlot)
+	}
+	if !js.LastSlot.Equal(wantSlot) {
+		t.Fatalf("last slot = %v, want new due slot %v", js.LastSlot, wantSlot)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].RunID != "run_pending" || js.Runs[0].Status != StatusMissed ||
+		js.Runs[0].Reason != ReasonGraceExpired || !js.Runs[0].Slot.Equal(baseNow) {
+		t.Fatalf("runs = %+v, want old pending expired without overlap skip", js.Runs)
+	}
+	if len(h.ad.starts) != 1 || len(h.ad.creates) != 0 {
+		t.Fatalf("dispatch calls starts=%d creates=%d, want one start for new slot", len(h.ad.starts), len(h.ad.creates))
+	}
+	if !hasNoticeForSlot(js.Notices, NoticeKindDelivered, wantSlot) {
+		t.Fatalf("notices = %+v, want delivered notice for new slot %v", js.Notices, wantSlot)
+	}
+}
+
+func TestTickPendingAttemptSupersededByDefinitionEdit(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	mustTick(t, h)
+	if js := h.state(t); js.Pending == nil || !js.Pending.Slot.Equal(baseNow) {
+		t.Fatalf("pending = %+v, want slot %v", js.Pending, baseNow)
+	}
+
+	edited := def
+	edited.Session = SessionFresh
+	edited.Prompt = "updated prompt"
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, edited); err != nil {
+		t.Fatalf("rewrite definition: %v", err)
+	}
+	editTime := baseNow.Add(5 * time.Minute)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatalf("set definition mtime: %v", err)
+	}
+	h.ad.setNow(baseNow.Add(10 * time.Minute))
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	mustTick(t, h)
+
+	js := h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after definition edit = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != ReasonSuperseded {
+		t.Fatalf("runs = %+v, want one cancelled superseded outcome", js.Runs)
 	}
 	if !js.LastSlot.Equal(baseNow) {
-		t.Fatalf("last slot = %v, want slot advanced", js.LastSlot)
+		t.Fatalf("last slot = %v, want superseded slot %v", js.LastSlot, baseNow)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonSuperseded) {
+		t.Fatalf("notices = %+v, want blocked superseded", js.Notices)
+	}
+	if len(h.ad.creates) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("superseded pending slot dispatched: creates=%d starts=%d", len(h.ad.creates), len(h.ad.starts))
+	}
+}
+
+func TestTickPendingAttemptCancelledByDisabledDefinition(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, Busy: true}
+	mustTick(t, h)
+
+	disabled := def
+	disabled.Enabled = false
+	defPath := filepath.Join(h.dir, def.ID+".toml")
+	if err := writeDefinitionFile(defPath, disabled); err != nil {
+		t.Fatalf("rewrite definition: %v", err)
+	}
+	editTime := baseNow.Add(5 * time.Minute)
+	if err := os.Chtimes(defPath, editTime, editTime); err != nil {
+		t.Fatalf("set definition mtime: %v", err)
+	}
+	h.ad.setNow(baseNow.Add(10 * time.Minute))
+	mustTick(t, h)
+
+	js := h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after disabling TOML = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusCancelled || js.Runs[0].Reason != ReasonDisabled {
+		t.Fatalf("runs = %+v, want one cancelled disabled outcome", js.Runs)
+	}
+	if !js.LastSlot.Equal(baseNow) || !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonDisabled) {
+		t.Fatalf("state = %+v, want advanced slot and blocked disabled notice", js)
+	}
+}
+
+func TestTickActiveTurnInterruptsAndDelivers(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun == nil || js.Pending != nil || len(h.ad.interrupts) != 1 || len(h.ad.starts) != 1 {
+		t.Fatalf("state after interrupt-start = %+v interrupts=%d starts=%d", js, len(h.ad.interrupts), len(h.ad.starts))
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindInterruptedActiveTurn, "") ||
+		!hasNoticeForTest(js.Notices, NoticeKindDelivered, NoticeKindInterruptedActiveTurn) {
+		t.Fatalf("notices = %+v, want interrupted and delivered-after-interrupt", js.Notices)
+	}
+}
+
+func TestTickInterruptSkipsWhenTargetChangesAfterDispatchRead(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	reads := 0
+	h.ad.readFn = func(string) (Target, error) {
+		reads++
+		if reads == 1 {
+			return Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}, nil
+		}
+		return Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t2"}, nil
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if len(h.ad.interrupts) != 0 || len(h.ad.starts) != 0 {
+		t.Fatalf("changed target interrupted or started: interrupts=%d starts=%d", len(h.ad.interrupts), len(h.ad.starts))
+	}
+	if js.Pending == nil || js.Pending.Reason != ReasonTargetBusy || js.ActiveRun != nil {
+		t.Fatalf("state = %+v, want pending busy wait without interrupt", js)
+	}
+}
+
+func TestTickInterruptFencePendingRetriesUntilDelivered(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	busy := true
+	h.ad.startFn = func(TurnInput) (TurnResult, error) {
+		if busy {
+			return TurnResult{}, ErrTargetBusy
+		}
+		return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t2"}, nil
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonInterruptPending || js.Pending.InterruptedTurnID != "t1" {
+		t.Fatalf("pending = %+v, want interrupt_pending for t1", js.Pending)
+	}
+	if js.ActiveRun != nil || len(h.ad.interrupts) != 1 || len(js.Runs) != 0 {
+		t.Fatalf("state = %+v interrupts=%d runs=%+v, want pending wait", js, len(h.ad.interrupts), js.Runs)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindInterruptedActiveTurn, "") {
+		t.Fatalf("notices = %+v, want interrupted_active_turn", js.Notices)
+	}
+
+	busy = false
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || len(h.ad.interrupts) != 1 || len(h.ad.starts) != 2 {
+		t.Fatalf("state after fence clears = %+v interrupts=%d starts=%d", js, len(h.ad.interrupts), len(h.ad.starts))
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, NoticeKindInterruptedActiveTurn) {
+		t.Fatalf("notices = %+v, want delivered-after-interrupt", js.Notices)
+	}
+}
+
+func TestTickPendingAskGraceExpiryBlocksAndNotifies(t *testing.T) {
+	def := testDef("job")
+	def.Grace = 30 * time.Minute
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+	h.ad.setNow(baseNow.Add(31 * time.Minute))
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending != nil || len(js.Runs) != 1 || js.Runs[0].Status != StatusMissed || js.Runs[0].Reason != ReasonGraceExpired {
+		t.Fatalf("state = %+v, want missed grace_expired and no pending", js)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonQueuedBehindAsk) {
+		t.Fatalf("notices = %+v, want blocked reason %s", js.Notices, ReasonQueuedBehindAsk)
+	}
+	if !js.LastSlot.Equal(baseNow) {
+		t.Fatalf("last slot = %v, want pending slot advanced", js.LastSlot)
+	}
+}
+
+func TestTickPendingQueuedBehindAskExplicitTargetMissingUsesTerminalReason(t *testing.T) {
+	def := testDef("explicit")
+	def.Session = "local:s1"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, AwaitingHuman: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonQueuedBehindAsk {
+		t.Fatalf("pending = %+v, want queued_behind_ask", js.Pending)
+	}
+	pendingRunID := js.Pending.RunID
+
+	delete(h.ad.targets, "local:s1")
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after explicit target missing = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].RunID != pendingRunID || js.Runs[0].Status != StatusInterrupted ||
+		js.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("runs = %+v, want interrupted target_missing preserving pending run ID", js.Runs)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonTargetMissing) ||
+		hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonQueuedBehindAsk) {
+		t.Fatalf("notices = %+v, want terminal target_missing blocked notice", js.Notices)
+	}
+}
+
+func TestTerminalOutcomePreservesPendingRunIDAndRetainsBoundedNotices(t *testing.T) {
+	def := testDef("job")
+	def.Grace = 30 * time.Minute
+	def.KeepRuns = 1
+	oldNotice := Notice{Kind: NoticeKindDelivered, Slot: baseNow.Add(-2 * time.Hour), At: baseNow.Add(-2 * time.Hour), RunID: "run_old"}
+	h := newHarness(t, def, &JobState{
+		LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1",
+		Pending: &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonTargetBusy, StartedAt: baseNow.Add(-time.Minute)},
+		Notices: []Notice{oldNotice},
+	})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true}
+	mustTick(t, h)
+	h.ad.setNow(baseNow.Add(31 * time.Minute))
+	mustTick(t, h)
+
+	js := h.state(t)
+	if js.Pending != nil {
+		t.Fatalf("pending after grace expiry = %+v, want nil", js.Pending)
+	}
+	if len(js.Runs) != 1 || js.Runs[0].RunID != "run_pending" || js.Runs[0].Status != StatusMissed {
+		t.Fatalf("runs = %+v, want missed run preserving pending ID", js.Runs)
+	}
+	if len(js.Notices) != 1 || js.Notices[0].Kind != NoticeKindBlocked || js.Notices[0].RunID != "run_pending" ||
+		js.Notices[0].Reason != ReasonTargetBusy {
+		t.Fatalf("notices = %+v, want single newest blocked notice for pending run", js.Notices)
+	}
+}
+
+func TestTickRetryAdoptsAcceptedStartBeforeInterrupt(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	var mutationIDs []string
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		mutationIDs = append(mutationIDs, in.ClientMutationID)
+		return TurnResult{}, errors.New("connection reset after accept")
+	}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil {
+		t.Fatalf("pending = nil, want pending after transient start error")
+	}
+	pendingRunID := js.Pending.RunID
+	h.ad.lookupFn = func(_ string, ids []string) (TurnResult, bool, error) {
+		if slices.Contains(ids, mutationIDs[0]) {
+			return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t-accepted"}, true, nil
+		}
+		return TurnResult{}, false, nil
+	}
+
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-accepted"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.RunID != pendingRunID || js.ActiveRun.TurnID != "t-accepted" {
+		t.Fatalf("state after replay = %+v, want adopted journaled turn", js)
+	}
+	if len(h.ad.interrupts) != 0 {
+		t.Fatalf("replayed own turn was interrupted: %v", h.ad.interrupts)
+	}
+	if len(mutationIDs) != 1 {
+		t.Fatalf("mutation IDs = %v, want accepted start adopted from status lookup", mutationIDs)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindDelivered, "") {
+		t.Fatalf("notices = %+v, want delivered", js.Notices)
+	}
+}
+
+func TestTickRetryInterruptsUnrelatedTurnWhenReplayStillBusy(t *testing.T) {
+	h := newHarness(t, testDef("job"), &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	attempts := 0
+	h.ad.startFn = func(TurnInput) (TurnResult, error) {
+		attempts++
+		if attempts == 1 {
+			return TurnResult{}, errors.New("connection reset after accept")
+		}
+		return TurnResult{}, ErrTargetBusy
+	}
+	mustTick(t, h)
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t-other"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+
+	js := h.state(t)
+	if len(h.ad.interrupts) != 1 {
+		t.Fatalf("interrupts = %v, want unrelated active turn interrupted", h.ad.interrupts)
+	}
+	if js.Pending == nil || js.Pending.Reason != ReasonInterruptPending || js.Pending.InterruptedTurnID != "t-other" {
+		t.Fatalf("pending = %+v, want interrupt_pending for t-other", js.Pending)
+	}
+}
+
+func TestTickPendingActiveUsesUnusedStartIDAfterInterrupt(t *testing.T) {
+	def := testDef("job")
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true}
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonTargetBusy {
+		t.Fatalf("pending = %+v, want target_busy attempt", js.Pending)
+	}
+
+	// Simulate an attached pre-upgrade daemon that journals a durable busy
+	// rejection against a start ID it refused, then replays it forever.
+	originalID := ClientMutationID(def.ID, baseNow, def.Prompt)
+	durableRejected := map[string]bool{}
+	h.ad.startFn = func(in TurnInput) (TurnResult, error) {
+		if in.ClientMutationID == originalID {
+			durableRejected[in.ClientMutationID] = true
+			return TurnResult{}, ErrTargetBusy
+		}
+		if durableRejected[in.ClientMutationID] {
+			return TurnResult{}, ErrTargetBusy
+		}
+		return TurnResult{SessionID: "s1", InstanceID: "i1", TurnID: "t2"}, nil
+	}
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+
+	js = h.state(t)
+	if len(h.ad.interrupts) != 1 || len(h.ad.starts) != 1 {
+		t.Fatalf("interrupts=%d starts=%d, want one interrupt and one post-interrupt start", len(h.ad.interrupts), len(h.ad.starts))
+	}
+	wantRetryID := RetryClientMutationID(def.ID, baseNow, def.Prompt, "t1")
+	if got := h.ad.starts[0].ClientMutationID; got != wantRetryID || got == originalID {
+		t.Fatalf("post-interrupt start ID = %q, want unused retry ID %q", got, wantRetryID)
+	}
+	if durableRejected[originalID] {
+		t.Fatalf("original start ID %q was submitted before interrupt", originalID)
+	}
+	if js.Pending != nil || js.ActiveRun == nil || js.ActiveRun.TurnID != "t2" {
+		t.Fatalf("state = %+v, want delivered active run after interrupt", js)
+	}
+}
+
+func TestTickTransientReadErrorRetriesInsideGrace(t *testing.T) {
+	def := testDef("job")
+	def.Grace = 30 * time.Minute
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.readErr = errors.New("remote target temporarily unavailable")
+	mustTick(t, h)
+	js := h.state(t)
+	if js.Pending == nil || js.Pending.Reason != ReasonTargetUnavailable || len(js.Runs) != 0 {
+		t.Fatalf("state = %+v, want pending %s and no terminal run", js, ReasonTargetUnavailable)
+	}
+	h.ad.readErr = nil
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	h.ad.setNow(baseNow.Add(5 * time.Second))
+	mustTick(t, h)
+	js = h.state(t)
+	if js.Pending != nil || js.ActiveRun == nil ||
+		!hasNoticeForTest(js.Notices, NoticeKindDelivered, "") {
+		t.Fatalf("state after read recovers = %+v, want delivered run", js)
 	}
 }
 
@@ -247,6 +926,9 @@ func TestTickOverlapSkipsNewSlot(t *testing.T) {
 	if !js.LastSlot.Equal(baseNow.Add(time.Hour)) {
 		t.Fatalf("last slot = %v", js.LastSlot)
 	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonOverlapSkip) {
+		t.Fatalf("notices = %+v, want blocked overlap notice", js.Notices)
+	}
 }
 
 func TestTickMissesPastGrace(t *testing.T) {
@@ -264,6 +946,9 @@ func TestTickMissesPastGrace(t *testing.T) {
 	}
 	if !js.LastSlot.Equal(baseNow.Add(-time.Hour)) {
 		t.Fatalf("last slot = %v, want last due slot", js.LastSlot)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonGraceExpired) {
+		t.Fatalf("notices = %+v, want blocked grace notice", js.Notices)
 	}
 }
 
@@ -332,6 +1017,39 @@ func TestTickStickyTargetGoneCreatesSession(t *testing.T) {
 	}
 }
 
+func TestTickInterruptTargetMissingFinalizesExplicitTargetOnce(t *testing.T) {
+	def := testDef("explicit")
+	def.Session = "local:s1"
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour)})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	h.ad.interruptFn = func(string, string, string) error { return ErrTargetMissing }
+	h.ad.startFn = func(TurnInput) (TurnResult, error) { return TurnResult{}, ErrTargetMissing }
+	mustTick(t, h)
+	js := h.state(t)
+	if len(js.Runs) != 1 || js.Runs[0].Status != StatusInterrupted || js.Runs[0].Reason != ReasonTargetMissing {
+		t.Fatalf("runs = %+v, want one interrupted target_missing", js.Runs)
+	}
+	if js.FailStreak != 1 || js.ActiveRun != nil || len(h.ad.starts) != 0 {
+		t.Fatalf("state = %+v starts=%d, want one outcome and no start", js, len(h.ad.starts))
+	}
+	if countNotices(js.Notices, NoticeKindBlocked) != 1 || !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonTargetMissing) {
+		t.Fatalf("notices = %+v, want one blocked target_missing", js.Notices)
+	}
+}
+
+func TestTickInterruptTargetMissingStickyCreatesReplacement(t *testing.T) {
+	def := testDef("sticky")
+	def.Session = SessionSticky
+	h := newHarness(t, def, &JobState{LastSlot: baseNow.Add(-time.Hour), TargetSession: "local:s1"})
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1", Busy: true, ActiveTurn: true, ActiveTurnID: "t1"}
+	h.ad.interruptFn = func(string, string, string) error { return ErrTargetMissing }
+	mustTick(t, h)
+	js := h.state(t)
+	if js.ActiveRun == nil || len(h.ad.creates) != 1 || len(h.ad.starts) != 0 || len(js.Runs) != 0 {
+		t.Fatalf("state = %+v creates=%d starts=%d runs=%+v, want sticky replacement", js, len(h.ad.creates), len(h.ad.starts), js.Runs)
+	}
+}
+
 func TestTickExplicitTargetMissingInterrupts(t *testing.T) {
 	def := testDef("job")
 	def.Session = "local:gone"
@@ -340,6 +1058,9 @@ func TestTickExplicitTargetMissingInterrupts(t *testing.T) {
 	js := h.state(t)
 	if js.ActiveRun != nil || js.Runs[0].Status != StatusInterrupted || js.Runs[0].Reason != ReasonTargetMissing {
 		t.Fatalf("runs = %+v", js.Runs)
+	}
+	if !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonTargetMissing) {
+		t.Fatalf("notices = %+v, want blocked target_missing", js.Notices)
 	}
 }
 
@@ -350,6 +1071,9 @@ func TestTickResumeRequiredFails(t *testing.T) {
 	js := h.state(t)
 	if js.Runs[0].Status != StatusFailed {
 		t.Fatalf("runs = %+v, want failed", js.Runs)
+	}
+	if js.Pending != nil || !hasNoticeForTest(js.Notices, NoticeKindBlocked, ReasonResumeRequired) {
+		t.Fatalf("state = %+v, want permanent failed with blocked resume notice", js)
 	}
 }
 
@@ -380,6 +1104,24 @@ func TestRunNowRefusals(t *testing.T) {
 	h.ad.targets["local:s1"] = Target{Exists: true, ResumeRequired: true}
 	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrLaunchRejected) {
 		t.Fatalf("resume err = %v", err)
+	}
+	h.ad.targets["local:s1"] = Target{Exists: true, InstanceID: "i1"}
+	pending := &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonTargetBusy, StartedAt: baseNow}
+	waiting := emptyState()
+	waiting.Jobs["job"] = &JobState{TargetSession: "local:s1", Pending: pending}
+	if err := h.store.Save(waiting); err != nil {
+		t.Fatal(err)
+	}
+	startsBefore := len(h.ad.starts)
+	if _, err := h.loop.RunNow(h.ctx, def); !errors.Is(err, ErrTargetBusy) {
+		t.Fatalf("pending err = %v, want ErrTargetBusy", err)
+	}
+	if len(h.ad.starts) != startsBefore {
+		t.Fatalf("RunNow started a turn while pending: starts=%d want %d", len(h.ad.starts), startsBefore)
+	}
+	preserved := h.state(t)
+	if preserved.Pending == nil || preserved.Pending.RunID != pending.RunID || !preserved.Pending.Slot.Equal(pending.Slot) {
+		t.Fatalf("pending after RunNow refusal = %+v, want %+v preserved", preserved.Pending, pending)
 	}
 	live := emptyState()
 	live.Jobs["job"] = &JobState{ActiveRun: runningRun(baseNow.Add(-time.Hour), baseNow)}
@@ -429,6 +1171,52 @@ func TestTickSkipsBrokenDefinition(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, "broken.toml")); err != nil {
 		t.Fatalf("broken file removed: %v", err)
+	}
+}
+
+func TestTickPendingBrokenDefinitionDoesNotCrashAndHealthyJobTicks(t *testing.T) {
+	brokenDef := testDef("broken-pending")
+	h := newHarness(t, brokenDef, &JobState{
+		LastSlot: baseNow.Add(-time.Hour),
+		Pending:  &PendingAttempt{RunID: "run_pending", Slot: baseNow, Reason: ReasonQueuedBehindAsk, StartedAt: baseNow.Add(-time.Minute)},
+	})
+	if err := os.WriteFile(filepath.Join(h.dir, "broken-pending.toml"), []byte("not = [valid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	healthyDef := testDef("healthy")
+	healthyPath := filepath.Join(h.dir, "healthy.toml")
+	if err := writeDefinitionFile(healthyPath, healthyDef); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(healthyPath, healthyDef.CreatedAt, healthyDef.CreatedAt)
+	st, err := h.store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Jobs["healthy"] = &JobState{LastSlot: baseNow.Add(-time.Hour)}
+	if err := h.store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+
+	mustTick(t, h)
+	broken := h.stateFor(t, "broken-pending")
+	if broken == nil || broken.Pending == nil || broken.Pending.RunID != "run_pending" {
+		t.Fatalf("broken pending state = %+v, want pending preserved", broken)
+	}
+	if len(h.ad.creates) != 1 || h.ad.creates[0].JobID != "healthy" {
+		t.Fatalf("creates = %+v, want healthy job dispatched", h.ad.creates)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "broken-pending.toml")); err != nil {
+		t.Fatalf("broken definition removed: %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(h.dir, "broken-pending.toml")); err != nil {
+		t.Fatal(err)
+	}
+	mustTick(t, h)
+	broken = h.stateFor(t, "broken-pending")
+	if broken == nil || broken.Pending != nil {
+		t.Fatalf("state after removing broken definition = %+v, want pending cleaned up", broken)
 	}
 }
 

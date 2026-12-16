@@ -819,6 +819,10 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(ScheduleJobView.self, from: json)
     case "ScheduleListResponse":
         return try reencode(ScheduleListResponse.self, from: json)
+    case "ScheduleNotice":
+        return try reencode(ScheduleNotice.self, from: json)
+    case "SchedulePending":
+        return try reencode(SchedulePending.self, from: json)
     case "ScheduleRequest":
         return try reencode(ScheduleRequest.self, from: json)
     case "ScheduleResponse":
@@ -2550,6 +2554,8 @@ func generatedTypeNamesAreUnambiguous() {
     let _: ScheduleJobInput? = nil
     let _: ScheduleJobView? = nil
     let _: ScheduleListResponse? = nil
+    let _: ScheduleNotice? = nil
+    let _: SchedulePending? = nil
     let _: ScheduleRequest? = nil
     let _: ScheduleResponse? = nil
     let _: ScheduleRun? = nil

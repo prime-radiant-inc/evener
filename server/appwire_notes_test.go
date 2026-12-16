@@ -282,3 +282,37 @@ func TestServerAppWireSharedNotesCapabilityFollowsWiring(t *testing.T) {
 		t.Fatalf("SharedNotes should be false on a closed session")
 	}
 }
+
+func TestNotesUpdatedEventRefreshesPendingQueueFacet(t *testing.T) {
+	sess := newNotesTestSession(t)
+	srv := NewServer(ServerConfig{})
+	setAppIdentity(t, srv, "local", sess.ID())
+	publishSessionQueueEnvelope(srv, sess)
+
+	response, err := sess.SetHumanNote("note-mutation", "pending note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noteEvent events.SessionEvent
+	for len(sess.Events()) > 0 {
+		event := <-sess.Events()
+		if event.Kind == events.EventNotesUpdated {
+			noteEvent = event
+		}
+	}
+	if noteEvent.Kind == "" {
+		t.Fatal("SetHumanNote emitted no NotesUpdated event")
+	}
+
+	srv.RecordAppEvent(noteEvent)
+	thread := readThreadOverWire(t, srv, "local:"+sess.ID())
+	if thread.Evener.HumanNote != response.Note {
+		t.Fatalf("thread human note = %q, want %q", thread.Evener.HumanNote, response.Note)
+	}
+	for _, pending := range thread.Evener.PendingMutations {
+		if pending.Method == appwire.MethodNotesHumanSet && pending.ExecutionState == "accepted" {
+			return
+		}
+	}
+	t.Fatalf("pending mutations = %+v, want accepted notes/human/set after NotesUpdated commit", thread.Evener.PendingMutations)
+}

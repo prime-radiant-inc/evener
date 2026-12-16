@@ -103,10 +103,44 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 			pending = append(pending, id)
 		}
 	}
+	busy, awaitingHuman, activeTurn := scheduleThreadSignals(resp.Thread)
 	return schedule.Target{
-		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: isScheduleThreadBusy(resp.Thread), Exists: true,
+		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: busy, Exists: true,
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
+		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
 	}
+}
+
+func (a *hubScheduleAdapter) LookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (schedule.TurnResult, bool, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || len(mutationIDs) == 0 {
+		return schedule.TurnResult{}, false, nil
+	}
+	resp, err := hubMutationStatus(ctx, a.cfg, a.sources, appwire.MutationStatusParams{Ref: ref, ClientMutationIDs: mutationIDs})
+	if err != nil {
+		if isScheduleTargetMissingError(err) {
+			return schedule.TurnResult{}, false, fmt.Errorf("%w: %w", schedule.ErrTargetMissing, err)
+		}
+		return schedule.TurnResult{}, false, err
+	}
+	byID := make(map[string]appwire.MutationReceipt, len(resp.Receipts))
+	for _, receipt := range resp.Receipts {
+		byID[strings.TrimSpace(receipt.ClientMutationID)] = receipt
+	}
+	for _, id := range mutationIDs {
+		receipt, ok := byID[strings.TrimSpace(id)]
+		if !ok {
+			continue
+		}
+		if turnID := strings.TrimSpace(receipt.TurnID); turnID != "" {
+			return schedule.TurnResult{
+				SessionID:  strings.TrimSpace(receipt.ThreadID),
+				InstanceID: strings.TrimSpace(receipt.InstanceID),
+				TurnID:     turnID,
+			}, true, nil
+		}
+	}
+	return schedule.TurnResult{}, false, nil
 }
 
 func (a *hubScheduleAdapter) CreateSession(ctx context.Context, in schedule.LaunchInput) (schedule.LaunchResult, error) {
@@ -274,15 +308,53 @@ func isScheduleThreadBusy(thread appwire.Thread) bool {
 		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != "" || ev.Queue.Depth > 0 {
 		return true
 	}
-	for _, pending := range ev.PendingMutations {
-		switch pending.Method {
-		case appwire.MethodTurnStart, appwire.MethodTurnQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
-			if pending.ExecutionState != "incorporated" {
-				return true
-			}
-		}
+	if hasPendingScheduleMutation(ev.PendingMutations) {
+		return true
 	}
 	return len(ev.PendingEscalations) > 0 || len(ev.PendingACPPermissions) > 0
+}
+
+func scheduleThreadSignals(thread appwire.Thread) (busy, awaitingHuman, activeTurn bool) {
+	busy = isScheduleThreadBusy(thread)
+	ev := thread.Evener
+	awaitingHuman = thread.Status.Type == appwire.ThreadStatusAwaiting ||
+		ev.AskPending || ev.PendingQuestion != nil ||
+		(ev.PendingAsk != nil && (ev.PendingAsk.CompositeTotal > 0 || len(ev.PendingAsk.Calls) > 0)) ||
+		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != ""
+	activeTurn = !awaitingHuman && scheduleThreadInterruptible(thread)
+	return busy, awaitingHuman, activeTurn
+}
+
+// scheduleThreadInterruptible classifies interrupt eligibility once from the
+// published thread projection. A live or active turn is interruptable only
+// when no human decision, queued or claimed input, or unincorporated pending
+// mutation is waiting to drain.
+func scheduleThreadInterruptible(thread appwire.Thread) bool {
+	ev := thread.Evener
+	if scheduleThreadApprovalPending(thread) || ev.Queue.Depth > 0 || hasPendingScheduleMutation(ev.PendingMutations) {
+		return false
+	}
+	return strings.TrimSpace(ev.ActiveTurnID) != "" || thread.Status.Type == appwire.ThreadStatusActive
+}
+
+func scheduleThreadApprovalPending(thread appwire.Thread) bool {
+	return len(thread.Evener.PendingEscalations) > 0 || len(thread.Evener.PendingACPPermissions) > 0
+}
+
+func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
+	for _, mutation := range pending {
+		if mutation.ExecutionState == "incorporated" {
+			continue
+		}
+		switch mutation.Method {
+		case appwire.MethodTurnStart, appwire.MethodTurnQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
+			return true
+		}
+		if len(mutation.QueueEntryIDs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func isScheduleTargetMissingError(err error) bool {

@@ -81,34 +81,62 @@ type ScheduleRun struct {
 	Error      string `json:"error,omitempty"`
 }
 
+// SchedulePending is a due scheduled slot waiting inside grace for a transient
+// target condition (a pending ask, an interrupt fence, or an unavailable
+// target). It is shown so the human can see the fire was attempted and is
+// queued rather than silently skipped.
+type SchedulePending struct {
+	RunID     string `json:"runId"`
+	Slot      string `json:"slot,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	StartedAt string `json:"startedAt,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// ScheduleNotice is one always-on scheduled-fire outcome notification:
+// delivered, queued behind a pending ask, interrupted an active turn, or
+// blocked. Timestamps are RFC3339 UTC strings.
+type ScheduleNotice struct {
+	Kind   string `json:"kind"`
+	Slot   string `json:"slot,omitempty"`
+	At     string `json:"at,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	RunID  string `json:"runId,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+	TurnID string `json:"turnId,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
 // ScheduleJobView is the read projection of one scheduled job returned by
 // evener/hub/schedule/list (ScopeHub) and the list, get, and create actions on
 // the schedule session-tools arm (evener/runtime/session/invoke,
 // ScopeConnection). It flattens the validated definition alongside its next
 // three derived occurrences and runtime state summary.
 type ScheduleJobView struct {
-	ID              string       `json:"id"`
-	Name            string       `json:"name"`
-	Enabled         bool         `json:"enabled"`
-	Cron            string       `json:"cron"`
-	Timezone        string       `json:"timezone"`
-	Session         string       `json:"session"`
-	Model           string       `json:"model,omitempty"`
-	Effort          string       `json:"effort,omitempty"`
-	CWD             string       `json:"cwd,omitempty"`
-	Prompt          string       `json:"prompt"`
-	Sandbox         string       `json:"sandbox,omitempty"`
-	Grace           string       `json:"grace"`
-	MaxRun          string       `json:"maxRun"`
-	KeepRuns        int          `json:"keepRuns"`
-	CreatedBy       string       `json:"createdBy"`
-	CreatedAt       string       `json:"createdAt,omitempty"`
-	NextOccurrences []string     `json:"nextOccurrences,omitempty"`
-	TargetSession   string       `json:"targetSession,omitempty"`
-	FailStreak      int          `json:"failStreak,omitempty"`
-	PausedBy        string       `json:"pausedBy,omitempty"`
-	ActiveRun       *ScheduleRun `json:"activeRun,omitempty"`
-	LastRun         *ScheduleRun `json:"lastRun,omitempty"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Enabled         bool             `json:"enabled"`
+	Cron            string           `json:"cron"`
+	Timezone        string           `json:"timezone"`
+	Session         string           `json:"session"`
+	Model           string           `json:"model,omitempty"`
+	Effort          string           `json:"effort,omitempty"`
+	CWD             string           `json:"cwd,omitempty"`
+	Prompt          string           `json:"prompt"`
+	Sandbox         string           `json:"sandbox,omitempty"`
+	Grace           string           `json:"grace"`
+	MaxRun          string           `json:"maxRun"`
+	KeepRuns        int              `json:"keepRuns"`
+	CreatedBy       string           `json:"createdBy"`
+	CreatedAt       string           `json:"createdAt,omitempty"`
+	NextOccurrences []string         `json:"nextOccurrences,omitempty"`
+	TargetSession   string           `json:"targetSession,omitempty"`
+	FailStreak      int              `json:"failStreak,omitempty"`
+	PausedBy        string           `json:"pausedBy,omitempty"`
+	ActiveRun       *ScheduleRun     `json:"activeRun,omitempty"`
+	LastRun         *ScheduleRun     `json:"lastRun,omitempty"`
+	Pending         *SchedulePending `json:"pending,omitempty"`
+	LastNotice      *ScheduleNotice  `json:"lastNotice,omitempty"`
 }
 
 // ScheduleListResponse is the result of evener/hub/schedule/list (ScopeHub) and

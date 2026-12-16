@@ -151,7 +151,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 	now := l.adapter.Now().UTC().Truncate(time.Second)
 	for _, jobID := range sortedKeys(st.Jobs) {
 		js := st.Jobs[jobID]
-		if js == nil || js.ActiveRun == nil {
+		if js == nil || (js.ActiveRun == nil && js.Pending == nil) {
 			continue
 		}
 		if _, exists := jobs[jobID]; exists {
@@ -163,7 +163,7 @@ func (l *Loop) Tick(ctx context.Context) error {
 			}
 			continue
 		}
-		if js.ActiveRun.Status == StatusRunning {
+		if js.ActiveRun != nil && js.ActiveRun.Status == StatusRunning {
 			// Pass KeepRuns=0 so settling an active run while its TOML is
 			// broken does not truncate history below an unreadable keep_runs.
 			fallback := loadedJob{def: Definition{ID: jobID, MaxRun: DefaultMaxRun}}
@@ -195,10 +195,45 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			return err
 		}
 	}
+	if js.Pending != nil && js.ActiveRun == nil {
+		if !job.def.Enabled {
+			_, err = l.cancelPendingJob(job.def, now, ReasonDisabled)
+			return err
+		}
+		anchor := definitionSlotAnchor(job.def.CreatedAt, job.fileMtime)
+		if !anchor.IsZero() && !js.Pending.Slot.After(anchor) {
+			if js, err = l.cancelPendingJob(job.def, now, ReasonSuperseded); err != nil {
+				return err
+			}
+		}
+	}
 	if !job.def.Enabled || js.PausedBy != "" {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if js.Pending != nil && now.Sub(js.Pending.Slot) > job.def.Grace {
+		pending := *js.Pending
+		if err := l.recordTerminalOutcome(job.def, &pending, pending.Slot, StatusMissed, ReasonGraceExpired, "", now); err != nil {
+			return err
+		}
+		if js, err = l.loadJobState(job.def.ID); err != nil {
+			return err
+		}
+	}
+	if js.Pending != nil {
+		slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
+		if !slot.IsZero() && slot.After(js.Pending.Slot) {
+			if err := l.recordTerminalOutcome(job.def, nil, slot, StatusSkipped, ReasonOverlapSkip, "", now); err != nil {
+				return err
+			}
+		}
+		if js.ActiveRun != nil {
+			return nil
+		}
+		pending := *js.Pending
+		_, err = l.dispatchJob(ctx, job.def, js, pending.Slot, false, now)
 		return err
 	}
 	slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
@@ -206,9 +241,9 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	case slot.IsZero():
 		return nil
 	case js.ActiveRun != nil:
-		return l.recordOutcome(job.def, slot, StatusSkipped, ReasonOverlapSkip, "", now)
+		return l.recordTerminalOutcome(job.def, nil, slot, StatusSkipped, ReasonOverlapSkip, "", now)
 	case now.Sub(slot) > job.def.Grace:
-		return l.recordOutcome(job.def, slot, StatusMissed, ReasonGraceExpired, "", now)
+		return l.recordTerminalOutcome(job.def, nil, slot, StatusMissed, ReasonGraceExpired, "", now)
 	}
 	_, err = l.dispatchJob(ctx, job.def, js, slot, false, now)
 	return err
@@ -232,6 +267,9 @@ func (l *Loop) RunNow(ctx context.Context, job Definition) (Run, error) {
 	if js.ActiveRun != nil {
 		return Run{}, fmt.Errorf("%w: %w", ErrActiveRun, ErrTargetBusy)
 	}
+	if js.Pending != nil {
+		return Run{}, ErrTargetBusy
+	}
 	now := l.adapter.Now().UTC().Truncate(time.Second)
 	return l.dispatchJob(ctx, job, js, now, true, now)
 }
@@ -250,8 +288,21 @@ func (l *Loop) cancelLocked(ctx context.Context, jobID string) error {
 		return roErr
 	}
 	js := st.Jobs[jobID]
-	if js == nil || js.ActiveRun == nil {
+	if js == nil {
 		return nil
+	}
+	if js.ActiveRun == nil {
+		if js.Pending == nil {
+			return nil
+		}
+		_, err := l.mutateJob(jobID, 0, func(cur *JobState) bool {
+			if cur.Pending == nil {
+				return false
+			}
+			cur.Pending = nil
+			return true
+		})
+		return err
 	}
 	def, loadErr := LoadDefinition(filepath.Join(l.dir, jobID+".toml"))
 	if loadErr != nil {
@@ -338,8 +389,26 @@ func (l *Loop) cancelLockedWithKeepRuns(ctx context.Context, def Definition, js 
 			}
 		}
 	}
-	_, err := l.finishRun(def, run.RunID, finalStatus, "", finalErr, l.adapter.Now().UTC().Truncate(time.Second))
-	return err
+	if _, err := l.finishRun(def, run.RunID, finalStatus, "", finalErr, l.adapter.Now().UTC().Truncate(time.Second)); err != nil {
+		return err
+	}
+	if js.Pending != nil {
+		_, err := l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
+			if cur.Pending == nil {
+				return false
+			}
+			cur.Pending = nil
+			return true
+		})
+		return err
+	}
+	return nil
+}
+
+func (l *Loop) cancelPendingJob(def Definition, now time.Time, reason string) (*JobState, error) {
+	return l.mutateJob(def.ID, def.KeepRuns, func(cur *JobState) bool {
+		return cancelPendingAttempt(cur, now, reason)
+	})
 }
 
 func (l *Loop) refreshDefinitions() map[string]loadedJob {
@@ -402,6 +471,10 @@ func mutateStoreJob(store *Store, jobID string, keepRuns int, fn func(js *JobSta
 		js.Runs = js.Runs[:keepRuns]
 		changed = true
 	}
+	if keepRuns > 0 && len(js.Notices) > keepRuns {
+		js.Notices = js.Notices[:keepRuns]
+		changed = true
+	}
 	if !changed {
 		return js, false, nil
 	}
@@ -412,20 +485,27 @@ func mutateStoreJob(store *Store, jobID string, keepRuns int, fn func(js *JobSta
 }
 
 func jobSlotAnchor(createdAt, fileMtime time.Time, js *JobState, fallback time.Time) time.Time {
-	var anchor time.Time
+	anchor := definitionSlotAnchor(createdAt, fileMtime)
 	if js != nil && !js.LastSlot.IsZero() {
-		anchor = js.LastSlot
+		if js.LastSlot.After(anchor) {
+			anchor = js.LastSlot
+		}
 	}
+	if !anchor.IsZero() {
+		return anchor.UTC()
+	}
+	return fallback
+}
+
+func definitionSlotAnchor(createdAt, fileMtime time.Time) time.Time {
+	var anchor time.Time
 	if fileMtime.After(anchor) {
 		anchor = fileMtime
 	}
 	if createdAt.After(anchor) {
 		anchor = createdAt
 	}
-	if !anchor.IsZero() {
-		return anchor.UTC()
-	}
-	return fallback
+	return anchor
 }
 
 func nextFireTime(def Definition, js *JobState, now time.Time) time.Time {
@@ -445,12 +525,34 @@ func nextFireTime(def Definition, js *JobState, now time.Time) time.Time {
 }
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
+
+func cancelPendingAttempt(cur *JobState, now time.Time, reason string) bool {
+	if cur.Pending == nil {
+		return false
+	}
+	pending := *cur.Pending
+	run := Run{RunID: pending.RunID, Slot: pending.Slot, Status: StatusCancelled, Reason: reason, EndedAt: now}
+	notice := Notice{Kind: NoticeKindBlocked, Slot: pending.Slot, At: now, Reason: reason, RunID: pending.RunID}
+	cur.Runs = append([]Run{run}, cur.Runs...)
+	advanceLastSlot(cur, pending.Slot)
+	cur.Pending = nil
+	addNotice(cur, notice)
+	return true
+}
+
 func applyEnabledTransition(wasEnabled, enabled, explicitEnable bool, now time.Time) func(*JobState) bool {
 	return func(cur *JobState) bool {
+		changed := false
+		if !enabled && cur.Pending != nil {
+			changed = cancelPendingAttempt(cur, now, ReasonDisabled) || changed
+		}
 		if enabled && (!wasEnabled || (explicitEnable && cur.PausedBy != "")) {
-			cur.PausedBy, cur.FailStreak, cur.LastSlot = "", 0, now
+			if cur.Pending != nil {
+				cancelPendingAttempt(cur, now, ReasonDisabled)
+			}
+			cur.PausedBy, cur.FailStreak, cur.LastSlot, cur.Pending = "", 0, now, nil
 			return true
 		}
-		return false
+		return changed
 	}
 }

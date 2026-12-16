@@ -35,6 +35,8 @@ type JobView struct { // read projection returned by List, Get, and Create
 	PausedBy        string
 	ActiveRun       *Run
 	LastRun         *Run
+	Pending         *PendingAttempt
+	LastNotice      *Notice
 }
 
 type Service struct { // owns CRUD, enabled toggling, manual runs, and deletes
@@ -350,9 +352,17 @@ func (s *Service) buildView(def Definition, js *JobState, now time.Time) JobView
 			ar := *js.ActiveRun
 			view.ActiveRun = &ar
 		}
+		if js.Pending != nil {
+			p := *js.Pending
+			view.Pending = &p
+		}
 		if len(js.Runs) > 0 {
 			lr := js.Runs[0]
 			view.LastRun = &lr
+		}
+		if len(js.Notices) > 0 {
+			n := js.Notices[0]
+			view.LastNotice = &n
 		}
 	}
 	return view
