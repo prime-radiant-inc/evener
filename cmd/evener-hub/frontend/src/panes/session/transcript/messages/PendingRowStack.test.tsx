@@ -252,6 +252,38 @@ test("renders the daemon's queued rows with their actions", async () => {
   expect(screen.getByRole("button", { name: "Steer now" })).toBeTruthy();
 });
 
+test("hides pending Edit while another agent manages the session, and restores it when released", async () => {
+  const fake = connectFakeClient();
+  const response = (managed: boolean) =>
+    readResponse("ref_a", {
+      status: { type: "idle" },
+      evener: {
+        ref: "ref_a",
+        ...(managed ? { kind: "subagent", parentRef: "local:parent" } : {}),
+        mutationStateAuthoritative: !managed,
+        capabilities: CAPABILITIES,
+        queue: { revision: 1, depth: 1, ids: ["q1"], texts: ["parked"], preview: ["parked"] },
+      },
+    });
+  let snapshot = response(true);
+  fake.on("thread/read", () => snapshot);
+  await threadsStore.getState().ensureThread("ref_a");
+  render(<PendingRowStack ref="ref_a" />);
+  await flushPendingTurnsProjectionForTests();
+  let rows = screen.getAllByTestId("user-message-item");
+  expect(rows).toHaveLength(1);
+  expect(within(rows[0]!).queryByRole("button", { name: "Edit message" })).toBeNull();
+  expect(within(rows[0]!).getByRole("button", { name: "Remove from queue" })).toBeTruthy();
+
+  snapshot = response(false);
+  await act(async () => {
+    await threadsStore.getState().refreshThread("ref_a");
+  });
+  await flushPendingTurnsProjectionForTests();
+  rows = screen.getAllByTestId("user-message-item");
+  expect(within(rows[0]!).getByRole("button", { name: "Edit message" })).toBeTruthy();
+});
+
 test.each(
   (["turn/promoteQueuedAsSteer", "turn/drainAsSteer"] as const).flatMap((consumerMethod) =>
     ["unedited", "edited", "blocked"].map((copyState) => ({ copyState, consumerMethod })),

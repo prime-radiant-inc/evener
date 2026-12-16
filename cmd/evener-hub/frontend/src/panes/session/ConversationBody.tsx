@@ -24,7 +24,8 @@ import { chromeStore, ReaderHeaderPinContext } from "../../shell/chromeStore";
 import { focusedSessionRef } from "../../shell/focusedSession";
 import { useOptionalNeedsYouController } from "../../shell/NeedsYouProvider";
 import { usePaneVisible } from "../../shell/paneVisibility";
-import { navigate, openSessionRoute, paneToURL, refParam } from "../../shell/routing";
+import { navigate, paneToURL, refParam } from "../../shell/routing";
+import { openSessionByRef } from "../../shell/sessionPlacement";
 import { cadenceStateFor } from "../../shell/sessionStatus";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
@@ -36,7 +37,7 @@ import {
   transcriptCacheHubScope,
 } from "../../stores/outlineTranscriptSync";
 import { usePrefsStore } from "../../stores/prefs";
-import { ownerRetainedRef } from "../../stores/recoveryFence";
+import { ownerHandoffRef } from "../../stores/recoveryFence";
 import { threadsStore, useOutlineHydrator, useThreadsStore } from "../../stores/threads";
 import { transcriptDisplayStore, useTranscriptDisplayStore } from "../../stores/transcriptDisplay";
 import { useThreadClaim } from "../../stores/useThreadModel";
@@ -737,7 +738,7 @@ function LiveConversationBody({
     />
   );
 
-  const recoveryOwnerRef = ownerRetainedRef(model, mutationStateAuthoritative);
+  const recoveryOwnerRef = ownerHandoffRef(model, mutationStateAuthoritative);
 
   const cadence = (
     <Cadence
@@ -755,15 +756,19 @@ function LiveConversationBody({
     <div className={styles.transcript} ref={transcriptContainerRef}>
       <SelectionQuote
         containerRef={transcriptContainerRef}
-        actions={[
-          {
-            label: "Quote in reply",
-            onInvoke: (selectedText) => {
-              const quoted = formatQuoteBlock(selectedText);
-              if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
-            },
-          },
-        ]}
+        actions={
+          recoveryOwnerRef === undefined
+            ? [
+                {
+                  label: "Quote in reply",
+                  onInvoke: (selectedText) => {
+                    const quoted = formatQuoteBlock(selectedText);
+                    if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
+                  },
+                },
+              ]
+            : []
+        }
       />
       <TranscriptBody
         model={hydratedModel ?? model}
@@ -1022,7 +1027,7 @@ function OwnerHandoff({ ownerRef }: { ownerRef: string }) {
         <Chevron direction="right" size={14} />
       </span>
       <span className={styles.ownerHandoffText}>This session is managed by another agent.</span>
-      <Button variant="primary" size="sm" onClick={() => openSessionRoute(ownerRef)}>
+      <Button variant="primary" size="sm" onClick={() => openSessionByRef(ownerRef)}>
         Open parent
       </Button>
     </div>

@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } fr
 import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
-import { urlToPane } from "../../shell/routing";
+import { paneToURL, urlToPane } from "../../shell/routing";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
@@ -685,6 +685,71 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
   await waitFor(() => expect(screen.getByTestId("composer-form")).toBeTruthy());
   expect(screen.queryByRole("button", { name: "Open parent" })).toBeNull();
+});
+
+test("Open parent focuses an existing parent pane while the address bar already names it", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("local:quiet-child", {
+      status: { type: "active" },
+      evener: {
+        ref: "local:quiet-child",
+        capabilities: CAPABILITIES,
+        kind: "subagent",
+        parentRef: "local:parent",
+        mutationStateAuthoritative: false,
+        queue: { revision: 1 },
+      },
+    }),
+  );
+  const parentPane = workspaceStore.getState().openPane("session", { ref: "local:parent" }, { slot: "main" });
+  const childPane = workspaceStore.getState().openPane("session", { ref: "local:quiet-child" }, { slot: "secondary" });
+  workspaceStore.getState().focusPane(childPane);
+  const parentURL = paneToURL("session", { ref: "local:parent" });
+  if (parentURL === null) throw new Error("missing parent route");
+  window.history.replaceState({}, "", parentURL);
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "local:quiet-child" }} paneId={childPane} focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.has("local:quiet-child")).toBe(true));
+  await flushPendingTurnsProjectionForTests();
+  expect(workspaceStore.getState().focusedPaneId).toBe(childPane);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Open parent" }));
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parentPane));
+});
+
+test("an independent fork keeps its composer when disconnect clears mutation authority", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  const ref = "local:fork-child";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "active" },
+      evener: {
+        ref,
+        capabilities: CAPABILITIES,
+        kind: "fork",
+        parentRef: "local:parent",
+        mutationStateAuthoritative: true,
+        queue: { revision: 1 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
+  expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(true);
+  expect(screen.getByTestId("composer-form")).toBeTruthy();
+  act(() => threadsStore.setState({ mutationAuthorityRefs: new Set() }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Open parent" })).toBeNull());
+  expect(screen.getByTestId("composer-form")).toBeTruthy();
 });
 
 test.each(["idle", "active"])(

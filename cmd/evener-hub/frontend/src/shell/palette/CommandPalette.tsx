@@ -88,7 +88,7 @@ import {
 } from "./commands";
 import { useHelpRows } from "./helpRows";
 import { computeMode } from "./mode";
-import { buildPaletteContext, focusedModel, type PaletteContext } from "./paletteContext";
+import { buildPaletteContext, focusedModel, type PaletteContext, sessionHasComposer } from "./paletteContext";
 import { closePalette, paletteStore, usePaletteStore } from "./paletteController";
 import { rememberCommand } from "./recentCommands";
 import { fetchSearch, findInSessionMatches, type HighlightPart, highlightParts, type InSessionMatch } from "./search";
@@ -154,7 +154,7 @@ type PaletteItem =
   // resolves to (sessionScopedHandoffMatch) - see activateHandoff's own doc
   // comment. hasFocusedSession decides both the row's own copy and whether
   // it's actionable (Row's own `unavailable` calc, below).
-  | { kind: "handoff"; query: string; hasFocusedSession: boolean };
+  | { kind: "handoff"; query: string; hasFocusedSession: boolean; composerAvailable: boolean };
 
 // One render entry: a section header or a navigable row carrying its flat
 // index (which matches its position in the parallel `items` list, so
@@ -957,6 +957,10 @@ function PaletteBody({
       setError("Focus a session first to run a session command.");
       return;
     }
+    if (!sessionHasComposer(ctx.sessionRef)) {
+      setError("This session is managed by another agent.");
+      return;
+    }
     const text = /\s$/.test(query) ? query : `${query} `;
     // "prefix": a slash command only parses at the draft's very start - see
     // the historical note on requestQuoteInsert's own "append" default,
@@ -1507,7 +1511,12 @@ function buildView(args: {
     // Commands, or the needs-you list above) is undisturbed.
     if (sessionScopedHandoffMatch(query, catalogCommands)) {
       entries.push({ type: "header", section: "handoff", label: "Continue in the composer" });
-      push({ kind: "handoff", query, hasFocusedSession: ctx.sessionRef !== null });
+      push({
+        kind: "handoff",
+        query,
+        hasFocusedSession: ctx.sessionRef !== null,
+        composerAvailable: sessionHasComposer(ctx.sessionRef),
+      });
     }
     pushCommands(commands, true);
     return { entries, items };
@@ -1643,7 +1652,7 @@ function Row({
   // activateResult, instead of swallowing the keystroke.
   const unavailable =
     (item.kind === "command" && item.command.unavailableReason !== undefined) ||
-    (item.kind === "handoff" && !item.hasFocusedSession) ||
+    (item.kind === "handoff" && (!item.hasFocusedSession || !item.composerAvailable)) ||
     (item.kind === "needsYou" && !item.choice.selectable) ||
     (item.kind === "searchOlder" && item.status === "unavailable");
   const nested = item.kind === "past" && item.row.nested;
@@ -1706,20 +1715,34 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
     );
   }
   if (item.kind === "handoff") {
-    return item.hasFocusedSession ? (
+    if (!item.hasFocusedSession) {
+      return (
+        <>
+          <span className={CLASS.glyph} aria-hidden="true">
+            /
+          </span>
+          <span className={CLASS.title}>Focus a session to run this command</span>
+          <span className={CLASS.hint}>{item.query}</span>
+        </>
+      );
+    }
+    if (!item.composerAvailable) {
+      return (
+        <>
+          <span className={CLASS.glyph} aria-hidden="true">
+            /
+          </span>
+          <span className={CLASS.title}>This session is managed by another agent</span>
+          <span className={CLASS.hint}>{item.query}</span>
+        </>
+      );
+    }
+    return (
       <>
         <span className={CLASS.glyph} aria-hidden="true">
           /
         </span>
         <span className={CLASS.title}>Continue in the composer</span>
-        <span className={CLASS.hint}>{item.query}</span>
-      </>
-    ) : (
-      <>
-        <span className={CLASS.glyph} aria-hidden="true">
-          /
-        </span>
-        <span className={CLASS.title}>Focus a session to run this command</span>
         <span className={CLASS.hint}>{item.query}</span>
       </>
     );
