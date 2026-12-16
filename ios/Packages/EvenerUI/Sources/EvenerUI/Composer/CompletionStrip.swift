@@ -233,7 +233,12 @@ struct CompletionStrip: View {
 }
 
 private extension CatalogSelection {
-    var icon: String { if case .skill = self { "sparkles" } else { "terminal" } }
+    var icon: String {
+        switch self {
+        case .skill: ToolFamily.skill.symbol
+        case .command: ToolFamily.shell.symbol
+        }
+    }
     var identifier: String {
         switch self {
         case .skill(let name): "skill." + name
