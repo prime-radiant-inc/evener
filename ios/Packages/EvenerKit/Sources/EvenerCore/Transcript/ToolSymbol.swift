@@ -18,12 +18,12 @@ public extension ToolFamily {
         case .search: "magnifyingglass"
         case .fetch, .webSearch: "globe"
         case .shell: "terminal"
-        case .skill: "book.closed"
+        case .skill: "book"
         case .tasks: "checklist"
         case .transcript, .sessions: "text.page"
         case .worktree: "arrow.triangle.branch"
         case .ask: "questionmark.bubble"
-        case .jobs: "printer"
+        case .jobs: "waveform.path.ecg"
         case .memory: "brain"
         case .message: "paperplane"
         case .mcp: "puzzlepiece.extension"
@@ -59,7 +59,7 @@ public extension Activity {
     var symbol: String {
         guard family != .unknown else { return "circle.dashed" }
         switch summary {
-        case .delegate: return "person.2"
+        case .delegate: return "sparkles"
         case .jobWatch: return "eye"
         case .listDir: return "folder"
         case .housekeeping(let action, _): return action.symbol
