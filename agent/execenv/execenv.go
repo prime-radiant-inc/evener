@@ -203,6 +203,9 @@ type RootBoundary interface {
 	// EnsureUnderRoot rejects abs if it escapes the sandbox root. abs must
 	// already be absolute and filepath.Clean'ed by the caller.
 	EnsureUnderRoot(abs string) error
+	// ResolveUnderRoot returns abs with its symlinks resolved after confirming
+	// it stays under the root.
+	ResolveUnderRoot(abs string) (string, error)
 }
 
 // FileMutator is an optional execution-environment capability: raw,

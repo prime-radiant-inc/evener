@@ -60,3 +60,27 @@ func TestSessionArtifactSuffixesCoverEveryFlatFile(t *testing.T) {
 		}
 	}
 }
+
+// A state directory reached through a symlink resolves to one physical
+// artifacts root whichever spelling its caller holds, so the hub's advertised
+// root and an agent's saved file links agree.
+func TestSessionArtifactsDirResolvesStateDir(t *testing.T) {
+	realState := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(realState); err == nil {
+		realState = resolved
+	}
+	link := filepath.Join(t.TempDir(), "state-link")
+	if err := os.Symlink(realState, link); err != nil {
+		t.Skipf("symlink unsupported on this platform: %v", err)
+	}
+	want := filepath.Join(realState, "sessions", "034MXwo6BpPH0QQCgdICSf", "artifacts")
+	for _, stateDir := range []string{realState, link} {
+		got, err := SessionArtifactsDir(stateDir, "034MXwo6BpPH0QQCgdICSf")
+		if err != nil {
+			t.Fatalf("SessionArtifactsDir(%q): %v", stateDir, err)
+		}
+		if got != want {
+			t.Fatalf("SessionArtifactsDir(%q) = %q, want %q", stateDir, got, want)
+		}
+	}
+}

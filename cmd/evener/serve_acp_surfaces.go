@@ -704,10 +704,14 @@ func (s *acpMCPService) urlsAdd(raw json.RawMessage) reviewmcp.Answer {
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return toolErrorAnswer(fmt.Errorf("urls_add: decode arguments: %w", err))
 	}
+	var extraRoots []string
+	if artifactsDir, err := schema.SessionArtifactsDir(s.stateDir, s.sessionID); err == nil {
+		extraRoots = append(extraRoots, artifactsDir)
+	}
 	var entry schema.SessionURL
 	var addErr error
 	applied, saveErr := s.applyMeta(func(meta *schema.SessionMeta) {
-		entry, addErr = agent.ApplySessionURLAdd(&meta.SessionURLs, args.URL, args.Label, s.cwd, time.Now().UTC().Unix())
+		entry, addErr = agent.ApplySessionURLAdd(&meta.SessionURLs, args.URL, args.Label, s.cwd, extraRoots, time.Now().UTC().Unix())
 	})
 	if !applied {
 		return metaUnavailable()

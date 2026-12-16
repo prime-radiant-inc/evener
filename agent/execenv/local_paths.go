@@ -137,6 +137,16 @@ func (e *LocalExecutionEnvironment) EnsureUnderRoot(abs string) error {
 	return e.ensureUnderRoot(abs)
 }
 
+// ResolveUnderRoot returns abs with its symlinks resolved after confirming it
+// stays under the working root. It is EnsureUnderRoot's canonical target for
+// callers that need to rebase an alias spelling onto the root's spelling.
+func (e *LocalExecutionEnvironment) ResolveUnderRoot(abs string) (string, error) {
+	if err := e.EnsureUnderRoot(abs); err != nil {
+		return "", err
+	}
+	return resolveSymlinksBestEffort(abs), nil
+}
+
 // resolveSymlinksBestEffort resolves symlinks in path. For write targets the
 // leaf (and sometimes intermediate dirs) may not exist yet, so this walks up
 // the ancestors until it finds one that does, resolves that, and re-joins

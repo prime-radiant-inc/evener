@@ -5,6 +5,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -260,6 +263,28 @@ func TestServeACPMCPNotesToolsAnswer(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("notes_read did not list the added URL entry %s", id)
+	}
+
+	// The artifacts root the hub serves is in scope for urls_add too.
+	artifactsDir, err := schema.SessionArtifactsDir(f.state, entry.SessionID)
+	if err != nil {
+		t.Fatalf("SessionArtifactsDir: %v", err)
+	}
+	artifactPath := filepath.Join(artifactsDir, "report.md")
+	if err := os.MkdirAll(artifactsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, []byte("report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifactURL := (&url.URL{Scheme: "file", Path: artifactPath}).String()
+	artifactAdded, class, code := callNotesTool(t, session, 16, "urls_add", map[string]any{"url": artifactURL})
+	if class != mcpReplyResult || artifactAdded.IsError {
+		t.Fatalf("artifacts urls_add outcome = %q with code %d, isError = %t, want a successful result",
+			class, code, artifactAdded.IsError)
+	}
+	if got := stringField(t, artifactAdded.structured(t, "urls_add"), "url"); got != artifactURL {
+		t.Fatalf("artifacts urls_add url = %q, want %q", got, artifactURL)
 	}
 
 	// (d) urls_remove deletes the entry by id.

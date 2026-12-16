@@ -442,8 +442,14 @@ func SessionDir(stateDir, sessionID string) (string, error) {
 // SessionArtifactsDir returns the directory a session's retained artifacts
 // live in, <stateDir>/sessions/<sessionID>/artifacts. It is the one place the
 // layout is spelled: the delegate runtime creates it, the hub serves it as a
-// document root, and the thread snapshot advertises it.
+// document root, the thread snapshot advertises it, and agent URL validation
+// checks links against it. The state directory is resolved through symlinks
+// before the layout is appended so every caller and client agrees on the one
+// physical root.
 func SessionArtifactsDir(stateDir, sessionID string) (string, error) {
+	if strings.TrimSpace(stateDir) != "" {
+		stateDir = identifier.ResolveClean(stateDir)
+	}
 	dir, err := SessionDir(stateDir, sessionID)
 	if err != nil {
 		return "", err

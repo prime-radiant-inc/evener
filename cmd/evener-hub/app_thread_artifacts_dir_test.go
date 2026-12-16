@@ -249,3 +249,31 @@ func TestArtifactsRootFollowsAStableRefToItsCurrentSession(t *testing.T) {
 		t.Fatalf("advertised artifacts dir = %q, want %q", got, want)
 	}
 }
+
+// A live daemon registers its state directory through whatever spelling it
+// started with. The artifacts root the hub advertises and serves must resolve
+// to the same physical directory native sessions use for their saved links.
+func TestArtifactsRootResolvesASymlinkedStateDir(t *testing.T) {
+	const sessionID = "02wMz5Txv1C3Hut0M8GCeJ"
+	realState := t.TempDir()
+	link := filepath.Join(t.TempDir(), "state-link")
+	if err := os.Symlink(realState, link); err != nil {
+		t.Skipf("symlink unsupported on this platform: %v", err)
+	}
+	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		Entry:     rendezvous.Entry{SessionID: sessionID, StateDir: link, StartedAt: time.Now().UTC()},
+		SessionID: sessionID,
+	})
+	cfg := hubcore.WebConfig{Roster: roster}
+	want, err := schema.SessionArtifactsDir(realState, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionArtifactsRoot(t.Context(), cfg, "local:"+sessionID); got != want {
+		t.Fatalf("route root = %q, want %q", got, want)
+	}
+	thread := appwire.Thread{ID: sessionID, SessionID: sessionID, Evener: appwire.EvenerThread{Ref: "local:" + sessionID}}
+	if got := applyHubCapabilities(cfg, thread).Evener.ArtifactsDir; got != want {
+		t.Fatalf("advertised artifacts dir = %q, want %q", got, want)
+	}
+}
