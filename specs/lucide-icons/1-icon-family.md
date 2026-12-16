@@ -83,11 +83,11 @@ paints ~1.0 px and the rail gear ~2.1 px today.
 | toolicon `link` | chain (already Lucide) | `link` |
 | toolicon `ask` | speech bubble with `?` | `message-circle-question` |
 | toolicon `tasks` | checklist | `list-checks` |
-| toolicon `delegate` | sparkles | `sparkles` |
+| toolicon `delegate` | fork | `sparkles` |
 | toolicon `transcript` | scroll | `scroll-text` |
-| toolicon `job` | pulse | `activity` |
+| toolicon `job` | printer | `activity` |
 | toolicon `send` | paper plane | `send` |
-| toolicon `skill` | open book | `book-open` |
+| toolicon `skill` | sparkles | `book-open` |
 | toolicon `fold` | chevrons down-up | `chevrons-down-up` |
 | toolicon `person` | bust | `user` |
 | toolicon `wrench` | spanner (already Lucide) | `wrench` |
