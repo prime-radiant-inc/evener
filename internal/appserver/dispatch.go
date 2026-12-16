@@ -340,7 +340,7 @@ func (c *Connection) enqueueRequest(ctx context.Context, msg appwire.Message) bo
 		// one-shot remains for hard-cap refusal below.
 		if !c.queueHighWaterAdvised {
 			c.queueHighWaterAdvised = true
-			c.server.logf("appserver: connection %s inbound request queue at high-water depth (%d of %d frames); refusing mutation requests in band until the worker drains", c.id, len(c.requests), cap(c.requests))
+			c.server.logf("appserver: connection %s inbound request queue at high-water depth (%d of %d frames); refused=%s %s", c.id, len(c.requests), cap(c.requests), logMethod(methodOf(msg)), c.dispatchSnapshot())
 		}
 		// This enqueue runs directly in the receive loop's goroutine, with no
 		// handler and so no handleRecovered call to barrier it — recoverPanic
@@ -359,7 +359,7 @@ func (c *Connection) enqueueRequest(ctx context.Context, msg appwire.Message) bo
 	}
 	if !c.queueSaturationAdvised {
 		c.queueSaturationAdvised = true
-		c.server.logf("appserver: connection %s inbound request queue is full (%d frames); refusing requests until the worker drains", c.id, cap(c.requests))
+		c.server.logf("appserver: connection %s inbound request queue is full (%d frames); refused=%s %s", c.id, cap(c.requests), logMethod(methodOf(msg)), c.dispatchSnapshot())
 	}
 	if msg.Request == nil {
 		c.cancelContext()
@@ -436,17 +436,8 @@ drain:
 	for {
 		select {
 		case request := <-c.requests:
-			msg := request.message
 			discarded++
-			// Tally only cataloged names verbatim: the method field is
-			// client-controlled and the transport read limit admits very
-			// large strings, so an uncataloged value could carry arbitrary
-			// size or control characters into the log.
-			name := methodOf(msg)
-			if !appwire.KnownWireName(name) {
-				name = "unknown"
-			}
-			tally[name]++
+			tally[logMethod(methodOf(request.message))]++
 		default:
 			break drain
 		}
@@ -455,6 +446,14 @@ drain:
 		return
 	}
 	c.server.logf("appserver: connection %s discarded %d undispatched queued frames at teardown (%s)", c.id, discarded, formatTally(tally))
+}
+
+// Uncataloged methods can contain arbitrary client data, including newlines.
+func logMethod(method string) string {
+	if !appwire.KnownWireName(method) {
+		return "unknown"
+	}
+	return method
 }
 
 // formatTally renders a per-method tally as a deterministic "name=count"
@@ -499,6 +498,9 @@ func formatTally(tally map[string]int) string {
 // canceling the shared context is enough — the worker exits at its next
 // dequeue and the receive loop's next Recv fails into normal close handling.
 func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
+	method := methodOf(msg)
+	c.markWorker(method, "handler")
+	defer c.markWorker("", "")
 	var resolverPanic bool
 	var resolvedKey string
 	var secondaryKey string
@@ -529,7 +531,6 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 		}
 	}
 	if msg.Request != nil && concurrentDispatchMethod(msg.Request.Method) && c.isInitialized() {
-		method := msg.Request.Method
 		var admission *subscriptionAdmission
 		if threadRead {
 			if resolved && resolvedKey != "" {
@@ -555,17 +556,28 @@ func (c *Connection) executeOrdered(ctx context.Context, msg appwire.Message) {
 		}()
 		return
 	}
+	reply := func(resp appwire.Message) {
+		c.markWorker(method, "reply")
+		c.enqueueDispatched(ctx, resp)
+	}
 	// Frames pipelined before initialize finished entered c.requests while
 	// isInitialized() was false; admit any ConcurrentRequest among them now.
 	if handled, _ := c.tryDispatchConcurrentRequest(ctx, msg, func(resp appwire.Message) bool {
-		c.recoverPanic(msg, func() {
-			c.enqueueDispatched(ctx, resp)
-		})
+		c.recoverPanic(msg, func() { reply(resp) })
 		return true
 	}); handled {
 		return
 	}
-	c.handleAndEnqueue(ctx, msg)
+	c.handleRecovered(ctx, msg, reply)
+}
+
+func (c *Connection) markWorker(method, phase string) {
+	c.slowReadMu.Lock()
+	if phase == "handler" {
+		c.workerStarted = time.Now()
+	}
+	c.workerMethod, c.workerPhase = method, phase
+	c.slowReadMu.Unlock()
 }
 
 func safeResolveAdmission(server *Server, resolve func(appwire.Message) SubscriptionAdmissionResolution, msg appwire.Message) (result SubscriptionAdmissionResolution, panicked bool) {
@@ -614,9 +626,10 @@ func (c *Connection) acquireSlowReadSlot(ctx context.Context, method string) boo
 	default:
 	}
 	if !acquired {
+		c.markWorker(method, "slot")
 		if !c.capSaturationAdvised {
 			c.capSaturationAdvised = true
-			c.server.logf("appserver: connection %s slow-read dispatch cap is full (%d in flight); holding the next slow read until one finishes", c.id, cap(c.slowReadSlots))
+			c.server.logf("appserver: connection %s slow-read dispatch cap is full (%d in flight); %s", c.id, cap(c.slowReadSlots), c.dispatchSnapshot())
 		}
 		start := time.Now()
 		stall := time.NewTimer(c.server.slowReadStallThreshold)
@@ -626,7 +639,7 @@ func (c *Connection) acquireSlowReadSlot(ctx context.Context, method string) boo
 			case c.slowReadSlots <- struct{}{}:
 				acquired = true
 			case <-stall.C:
-				c.server.logf("appserver: connection %s slow-read acquire for %s has been parked %s behind in-flight reads (%s)", c.id, method, time.Since(start).Round(time.Second), c.inflightSlowReads())
+				c.server.logf("appserver: connection %s slow-read acquire for %s parked behind in-flight reads (stall_ms=%d; %s)", c.id, method, time.Since(start).Milliseconds(), c.dispatchSnapshot())
 			case <-ctx.Done():
 				return false
 			}
@@ -748,8 +761,8 @@ func (c *Connection) releaseSlowReadSlot(read *slowRead) {
 	<-c.slowReadSlots
 }
 
-// Only a stalled acquire pays for aggregation, bounded by slowReadDispatchCap.
-func (c *Connection) inflightSlowReads() string {
+// Only saturation warnings pay for aggregation, bounded by slowReadDispatchCap.
+func (c *Connection) dispatchSnapshot() string {
 	methods, phases := map[string]int{}, map[string]int{}
 	phaseMaxMS := map[string]int{}
 	targets := map[string]struct{}{}
@@ -757,6 +770,8 @@ func (c *Connection) inflightSlowReads() string {
 	var oldest time.Duration
 	c.slowReadMu.Lock()
 	now := time.Now()
+	method, phase, started := c.workerMethod, c.workerPhase, c.workerStarted
+	reads := len(c.slowReadInflight)
 	for r := range c.slowReadInflight {
 		methods[r.method]++
 		phases[r.phase]++
@@ -771,8 +786,16 @@ func (c *Connection) inflightSlowReads() string {
 		oldest = max(oldest, now.Sub(r.started))
 	}
 	c.slowReadMu.Unlock()
-	return fmt.Sprintf("%s; %s; %s; targets=%d owners=%d outbound=%d oldest_ms=%d",
-		formatTally(methods), formatTally(phases), formatTally(phaseMaxMS), len(targets), len(owners), len(c.send), oldest.Milliseconds())
+	worker := "worker=idle"
+	if phase != "" {
+		worker = fmt.Sprintf("worker=%s worker_phase=%s worker_ms=%d", logMethod(method), phase, now.Sub(started).Milliseconds())
+	}
+	var tally string
+	if reads != 0 {
+		tally = fmt.Sprintf("%s; %s; %s; ", formatTally(methods), formatTally(phases), formatTally(phaseMaxMS))
+	}
+	return fmt.Sprintf("%s reads=%d %stargets=%d owners=%d outbound=%d oldest_ms=%d",
+		worker, reads, tally, len(targets), len(owners), len(c.send), oldest.Milliseconds())
 }
 
 // handleAndEnqueue runs one request through HandleMessage and enqueues its

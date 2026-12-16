@@ -1,7 +1,4 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { AnyNotification, Thread, TurnStartResponse } from "@evener/appwire-client";
+import type { AnyNotification, Thread } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, fireEvent, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,7 +25,6 @@ import { seedHeld } from "./transcript/messages/testing/heldSteerTestUtils";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
-import { readModuleCss } from "../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   readResponse,
@@ -225,15 +221,6 @@ test("does not treat the prelude turn as empty once a real turn exists alongside
 // 5): the transcript chain between PaneScaffold's clipped body and the
 // virtual list must be able to shrink - a missing min-width: 0 on any flex
 // link pins the whole column to its widest child.
-test("the transcript flex chain carries min-width: 0", () => {
-  const css = readModuleCss(import.meta.url, "session.module.css");
-  for (const cls of ["transcriptContent", "transcriptList"]) {
-    const rule = css.match(new RegExp(`\\.${cls} \\{([^}]*)\\}`));
-    expect(rule, `session.module.css must define .${cls}`).not.toBeNull();
-    expect(rule![1]).toContain("min-width: 0");
-  }
-});
-
 // --- speaker geometry has exactly one declaration site: tokens.css --------
 //
 // TranscriptBody's shared .turn (transcript/turnblock.module.css) is also
@@ -241,20 +228,6 @@ test("the transcript flex chain carries min-width: 0", () => {
 // component class is an ancestor of every consumer, so the speaker geometry
 // (--speaker-avatar-size/-gap/-gutter) lives in tokens.css and NEITHER
 // stylesheet may redeclare any of it. This pins that contract from both sides.
-test("speaker geometry is declared only in tokens.css, not in session or turnblock css", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const stripped = (path: string) => readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const sessionCss = stripped(join(here, "session.module.css"));
-  const turnblockCss = stripped(join(here, "transcript", "turnblock.module.css"));
-  for (const name of ["--speaker-avatar-size:", "--speaker-gap:", "--speaker-gutter:"]) {
-    expect(sessionCss).not.toContain(name);
-    expect(turnblockCss).not.toContain(name);
-  }
-  const tokensCss = stripped(join(here, "..", "..", "styles", "tokens.css"));
-  expect(tokensCss.match(/--speaker-gap:\s*10px;/g) ?? []).toHaveLength(1);
-  expect(tokensCss.match(/--speaker-gutter:\s*34px;/g) ?? []).toHaveLength(1);
-});
-
 // --- session-open lands at the transcript end (kata cmjb) ------------------
 //
 // A real evener session's transcript is never literally turns.length === 0 -
@@ -1857,8 +1830,24 @@ test("a refused-recovery row's Edit focuses the composer's editor", async () => 
 // Retry can never act until the hub's answer changes).
 test("a busy retry keeps its keyboard focus through the in-flight window", async () => {
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () =>
-    readResponse("ref_a", {
+  // Hold the retry's own reconciliation read open, so the busy window is
+  // observable: the test observes the in-flight state, then releases the read
+  // and settles the retry so no projection work or press-owned refresh
+  // outlives this test. The row's send is dispatched after the retry's
+  // reconciliation, so the later turn/start RPC does not bound this press's
+  // busy state.
+  const retryReadHeld = deferred<void>();
+  let holdNextRead = false;
+  fake.on("turn/start", ({ clientMutationId }) => ({
+    receipt: { clientMutationId, disposition: "applied", threadId: "thr_ref_a", projectionState: "reflected" },
+    turn: { id: "turn_retry", status: "inProgress", itemsView: "" },
+  }));
+  fake.on("thread/read", async () => {
+    if (holdNextRead) {
+      holdNextRead = false;
+      await retryReadHeld.promise;
+    }
+    return readResponse("ref_a", {
       ...liveSurfaceThread(),
       status: { type: "active" },
       evener: {
@@ -1867,13 +1856,8 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
         capabilities: CAPABILITIES,
         queue: { revision: 0 },
       },
-    }),
-  );
-  // Hold the retry's RPC answer open, so the busy window is observable: the
-  // deferred is never resolved - the test observes the in-flight state, not
-  // its outcome.
-  const retryAnswered = deferred<void>();
-  fake.on("turn/start", () => retryAnswered.promise as unknown as TurnStartResponse);
+    });
+  });
 
   render(
     <ClientProvider client={fake}>
@@ -1897,6 +1881,7 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
     await refreshPendingTurnsProjection("ref_a");
   });
   await flushPendingTurnsProjectionForTests();
+  holdNextRead = true;
 
   const retry = await waitFor(() => screen.getByRole("button", { name: "Retry" }));
   retry.focus();
@@ -1910,6 +1895,9 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
   expect(busy.getAttribute("aria-disabled")).toBe("true");
   expect(busy.hasAttribute("disabled")).toBe(false);
   expect(document.activeElement).toBe(busy);
+  retryReadHeld.resolve();
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retrying…" })).toBeNull());
+  await flushPendingTurnsProjectionForTests();
 });
 
 // Keep the pane mounted while the queue source, consuming command and

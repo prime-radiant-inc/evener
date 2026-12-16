@@ -8,7 +8,7 @@ public enum HousekeepingAction: CaseIterable, Hashable, Sendable {
     init?(_ item: ItemModel, args: [String: JSONValue]) {
         switch item.toolName {
         case "notes_agent_set":
-            let stored = item.raw?["agentNote"]?.stringValue ?? args.string("note")
+            let stored = item.raw?["agentNote"]?.stringValue ?? args.string("content") ?? args.string("note")
             self = item.error == nil && !hasItemFailure(item) && stored?.trimmed == "" ? .clearNote : .updateNote
         case "notes_read": self = .readNotes
         case "urls_add": self = .addLink

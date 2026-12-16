@@ -984,6 +984,92 @@ func TestExtractOutlineMetaTaskSummaryUsesRecordedStart(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaTaskCardVisibilityAndSummary(t *testing.T) {
+	largeNote := strings.Repeat("n", 4096)
+	inProgress := json.RawMessage(`[{"id":1,"description":"Ship it","status":"in_progress","started":true}]`)
+	reasserted := json.RawMessage(`[{"id":1,"description":"Ship it","status":"in_progress","started":false}]`)
+	settledReasserted := json.RawMessage(`[{"id":1,"description":"Ship it","status":"done","settled":false}]`)
+	open := json.RawMessage(`[{"id":1,"description":"Ship it","status":"open"}]`)
+	autoAdvance := json.RawMessage(`[{"id":1,"description":"Ship it","status":"done","settled":true},{"id":2,"description":"Next task","status":"in_progress","started":true}]`)
+	cases := []struct {
+		name        string
+		args        string
+		raw         json.RawMessage
+		wantVisible bool
+		wantDetail  string
+	}{
+		{
+			name:        "real status change",
+			args:        `{"update":[{"id":1,"status":"in_progress","notes":"` + largeNote + `"}]}`,
+			raw:         inProgress,
+			wantVisible: true,
+			wantDetail:  "→ Ship it",
+		},
+		{
+			name:        "status reassertion with large note",
+			args:        `{"update":[{"id":1,"status":"in_progress","notes":"` + largeNote + `"}]}`,
+			raw:         reasserted,
+			wantVisible: false,
+		},
+		{
+			name:        "settled reassertion with large note",
+			args:        `{"update":[{"id":1,"status":"done","notes":"` + largeNote + `"}]}`,
+			raw:         settledReasserted,
+			wantVisible: false,
+		},
+		{
+			name:        "statusless note",
+			args:        `{"update":[{"id":1,"notes":"` + largeNote + `"}]}`,
+			raw:         open,
+			wantVisible: true,
+			wantDetail:  "✎ Ship it",
+		},
+		{
+			name:        "note paired with suppressed status",
+			args:        `{"update":[{"id":1,"notes":"` + largeNote + `"},{"id":1,"status":"in_progress"}]}`,
+			raw:         reasserted,
+			wantVisible: false,
+		},
+		{
+			name:        "completion with auto-start",
+			args:        `{"update":[{"id":1,"status":"done"}]}`,
+			raw:         autoAdvance,
+			wantVisible: true,
+			wantDetail:  "→ Next task",
+		},
+		{
+			name:        "append",
+			args:        `{"action":"append","tasks":[{"description":"Added task"}]}`,
+			wantVisible: true,
+			wantDetail:  "☐ Added task",
+		},
+		{
+			name:        "read",
+			args:        `{"action":"view"}`,
+			wantVisible: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := ExtractOutlineMeta(appwire.ThreadItem{
+				Type:          "commandExecution",
+				ToolName:      "task_list",
+				ArgumentsJSON: tc.args,
+				Raw:           tc.raw,
+			})
+			if meta == nil || meta.TaskMutation == nil {
+				t.Fatalf("outline meta = %+v, want task mutation visibility", meta)
+			}
+			if got := *meta.TaskMutation; got != tc.wantVisible {
+				t.Fatalf("TaskMutation = %v, want %v", got, tc.wantVisible)
+			}
+			if meta.SummaryDetail != tc.wantDetail {
+				t.Fatalf("SummaryDetail = %q, want %q", meta.SummaryDetail, tc.wantDetail)
+			}
+		})
+	}
+}
+
 func TestExtractOutlineMetaWatchListSummaryCounts(t *testing.T) {
 	twoActive := appwire.ThreadItem{
 		Type:          "commandExecution",
@@ -1092,7 +1178,7 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	pending := appwire.ThreadItem{
 		Type:          "commandExecution",
 		ToolName:      "delegate_send",
-		ArgumentsJSON: `{"to":"dlg_8","message":"wait for me","run_in_background":true}`,
+		ArgumentsJSON: `{"to":"dlg_8","content":"wait for me","run_in_background":true}`,
 	}
 	pendingMeta := ExtractOutlineMeta(pending)
 	if pendingMeta == nil || pendingMeta.Delegate == nil {
@@ -1100,6 +1186,9 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	}
 	if pendingMeta.Delegate.DelegateID != "dlg_8" || !pendingMeta.Delegate.RunningInBackground {
 		t.Fatalf("pending delegate = %+v", pendingMeta.Delegate)
+	}
+	if pendingMeta.Delegate.PromptPreview == "" {
+		t.Fatal("PromptPreview is empty for a pending content send")
 	}
 
 	create := appwire.ThreadItem{

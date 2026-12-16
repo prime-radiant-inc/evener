@@ -85,8 +85,13 @@ func TestSessionScratchPruneCachesKeepsEverythingElse(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Retain() })
 	readOnlyModuleTree(t, s.Dir) // gomodcache/...
-	if err := os.MkdirAll(filepath.Join(s.Dir, "gocache", "ab"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, name := range SessionCacheDirNames {
+		if err := os.MkdirAll(filepath.Join(s.Dir, name, "ab"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.Dir, name, "ab", "entry-d"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(s.Dir, "notes.md"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)

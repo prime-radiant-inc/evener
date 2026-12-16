@@ -14,7 +14,7 @@ struct AppearanceView: View {
                     Text("Light").tag(AppAppearance.light)
                     Text("Dark").tag(AppAppearance.dark)
                 }
-                .modifier(AppearancePickerStyle())
+                .modifier(SettingsPickerStyle())
                 .accessibilityIdentifier("appearance.scheme")
             }
             Section {
@@ -48,7 +48,7 @@ struct AppearanceView: View {
                     Text("Compact").tag(AppSpacing.compact)
                     Text("Comfortable").tag(AppSpacing.comfortable)
                 }
-                .modifier(AppearancePickerStyle())
+                .modifier(SettingsPickerStyle())
                 .accessibilityIdentifier("appearance.spacing")
             }
             Section("Preview") {
@@ -70,7 +70,7 @@ struct AppearanceView: View {
 }
 
 /// Segments fit at everyday sizes. A menu gives each choice its full width at accessibility sizes.
-private struct AppearancePickerStyle: ViewModifier {
+struct SettingsPickerStyle: ViewModifier {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {

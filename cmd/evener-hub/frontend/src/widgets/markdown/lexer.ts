@@ -19,6 +19,11 @@ import { createGatedMarked } from "./setextGate";
 // documents quadratic to lex.
 export const markdownLexer = createGatedMarked({ gfm: true });
 
+// GFM line-break variant for callers that opt into `breaks` (user-authored
+// message bubbles): single newlines inside a paragraph emit the same `br`
+// tokens a Markdown renderer with `breaks: true` produces.
+export const markdownBreaksLexer = createGatedMarked({ gfm: true, breaks: true });
+
 export function plainTextFromToken(token: Token): string {
   switch (token.type) {
     case "image":

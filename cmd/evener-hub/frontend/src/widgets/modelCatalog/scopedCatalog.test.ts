@@ -171,4 +171,11 @@ describe("catalog snapshot merging", () => {
       reasoningEffortLevels: [],
     });
   });
+
+  test("the incoming response owns instance availability, including an omitted marker", () => {
+    const previous = { provider: "openai", model: "gpt-5", displayName: "GPT-5", instanceDisabled: true };
+    expect(
+      mergeCatalogEntry(previous, { provider: "openai", model: "gpt-5", displayName: "GPT-5" }).instanceDisabled,
+    ).toBeUndefined();
+  });
 });

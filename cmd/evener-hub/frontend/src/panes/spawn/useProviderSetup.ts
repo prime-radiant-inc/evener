@@ -18,7 +18,7 @@ export function useProviderSetup(host: string = LOCAL_HOST, enabled = true) {
   // The local partition is passive; only a remote partition starts a read.
   const hostState = useHostInstances(enabled ? host : LOCAL_HOST);
   const targetIsLocal = isLocalHost(host);
-  const { instances, loading, error, writesRefused } = targetIsLocal ? localState : hostState;
+  const { instances, availableProviders, loading, error, writesRefused } = targetIsLocal ? localState : hostState;
   const load = useCallback(() => {
     // The controller's own listing is the package store's read.
     return credentialsStore.getState().fetch();
@@ -84,7 +84,7 @@ export function useProviderSetup(host: string = LOCAL_HOST, enabled = true) {
       !configured &&
       implicitKeyless
     ) {
-      void hostRequest(client, host, "model/list", {}).then(
+      void hostRequest(client, host, "model/list", { includeDisabled: true }).then(
         (response) => {
           if (cancelled) return;
           const available = (response.data ?? []).some((model) =>
@@ -115,7 +115,8 @@ export function useProviderSetup(host: string = LOCAL_HOST, enabled = true) {
     keyless,
     instances,
   });
-  return { status, instances, retry };
+  const instancesPending = Boolean(client) && connection === "ready" && loading;
+  return { status, instances, availableProviders, retry, instancesPending, writesRefused };
 }
 
 type ProviderSetupStatus = "loading" | "error" | "ready" | "missing";

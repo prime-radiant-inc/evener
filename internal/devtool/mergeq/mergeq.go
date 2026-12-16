@@ -147,6 +147,7 @@ type GroupRun struct {
 	URL        string
 	Conclusion string
 	HeadBranch string
+	HeadSHA    string
 }
 
 // DropEvent is the queue's own removal event for a pull request.

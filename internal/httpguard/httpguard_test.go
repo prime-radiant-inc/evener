@@ -34,17 +34,28 @@ func FuzzPolicy(f *testing.F) {
 	})
 }
 
+func TestHubTokenAuthorizedRejectsEmptyExpected(t *testing.T) {
+	for _, header := range []string{"", "Bearer ", "Bearer anything", "Basic anything"} {
+		if HubTokenAuthorized("", header) {
+			t.Fatalf("empty expected token authorized header %q", header)
+		}
+		if HubTokenAuthorized("   ", header) {
+			t.Fatalf("blank expected token authorized header %q", header)
+		}
+	}
+}
+
 func FuzzHubTokenAuthorized(f *testing.F) {
 	for _, seed := range []struct{ expected, header string }{
-		{"", ""}, {"secret", ""}, {"secret", "Basic secret"},
+		{"", ""}, {"   ", "Bearer    "}, {"secret", ""}, {"secret", "Basic secret"},
 		{"secret", "Bearer secret"}, {"secret", "Bearer  secret  "}, {"secret", "Bearer wrong"},
 	} {
 		f.Add(seed.expected, seed.header)
 	}
 	f.Fuzz(func(t *testing.T, expected, header string) {
 		got := HubTokenAuthorized(expected, header)
-		if expected == "" && !got {
-			t.Fatal("empty expected token must authorize")
+		if expected == "" && got {
+			t.Fatal("empty expected token must not authorize")
 		}
 	})
 }

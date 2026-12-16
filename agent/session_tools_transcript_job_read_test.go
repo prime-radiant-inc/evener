@@ -147,10 +147,10 @@ func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 			t.Fatalf("job_list disclosed foreign job %q", foreignJobID)
 		}
 	}
-	if _, err := jobStatusTool(caller, map[string]any{"target": foreignJobID}, jobToolResultDefaultMaxChar); !isJobNotFoundErr(err) {
+	if _, err := jobStatusTool(caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !isJobNotFoundErr(err) {
 		t.Fatalf("job_status error = %v, want scoped not found", err)
 	}
-	if _, err := jobStopTool(context.Background(), caller, map[string]any{"target": foreignJobID}, jobToolResultDefaultMaxChar); !isJobNotFoundErr(err) {
+	if _, err := jobStopTool(context.Background(), caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !isJobNotFoundErr(err) {
 		t.Fatalf("job_stop error = %v, want scoped not found", err)
 	}
 	if _, err := jobWatchTool(caller, map[string]any{

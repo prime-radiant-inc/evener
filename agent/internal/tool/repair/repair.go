@@ -57,11 +57,16 @@ var aliasTable = map[string]string{
 	"contents": "content",
 	"cmd":      "command",
 	"query":    "pattern",
-	"content":  "body",
-	"job_id":   "target",
 }
 
-var aliasTableKeys = slices.Sorted(maps.Keys(aliasTable))
+// toolAliasTable scopes off-distribution renames to one tool, consulted
+// before the global table: the same off-distribution name can heal to a
+// different canonical per tool — job_id is target on the job-status family
+// but names the watched source on job_watch. Entries here override the
+// global table for that tool and fire under the same safe-apply rule.
+var toolAliasTable = map[string]map[string]string{
+	"job_watch": {"job_id": "source", "target": "source"},
+}
 
 // editItemAliases maps off-distribution edit-item parameter names inside
 // edit_file / memory_edit's edits[] (and legacy top-level edit calls).
@@ -78,17 +83,17 @@ var editItemAliases = map[string]string{
 var editItemAliasKeys = slices.Sorted(maps.Keys(editItemAliases))
 
 // RepairArgs normalizes args against the tool's JSON-Schema parameter object.
-// It applies, in order, aliasing, edit-batch normalization (only when params
+// toolName scopes the per-tool alias entries. It applies, in order, aliasing, edit-batch normalization (only when params
 // declares an edits array of {old_string, new_string} objects), coercion,
 // dropping empty optionals, and drop-unknown. keep names argument paths (as
 // "add[0].reasoning_effort") whose explicit empty value the tool's handler
 // judges itself, so repair leaves them. It never mutates its input; it returns
 // a fresh map plus the changes made.
-func RepairArgs(params, args map[string]any, keep ...string) (map[string]any, []Change) {
+func RepairArgs(toolName string, params, args map[string]any, keep ...string) (map[string]any, []Change) {
 	out := make(map[string]any, len(args))
 	maps.Copy(out, args)
 	var changes []Change
-	changes = append(changes, applyAliases(params, out)...)
+	changes = append(changes, applyAliases(toolName, params, out)...)
 	itemsSchema, isEditBatch := editBatchItemsSchema(params)
 	var preserveRoot map[string]bool
 	if isEditBatch {
@@ -104,17 +109,25 @@ func RepairArgs(params, args map[string]any, keep ...string) (map[string]any, []
 
 // NormalizeAliases renames aliased keys to canonical names in place under the
 // safe-apply rule the dispatcher uses, returning the changes it made.
-func NormalizeAliases(params, args map[string]any) []Change {
-	return applyAliases(params, args)
+// toolName scopes the per-tool entries in toolAliasTable.
+func NormalizeAliases(toolName string, params, args map[string]any) []Change {
+	return applyAliases(toolName, params, args)
 }
 
 // applyAliases renames aliased keys to canonical names under the safe-apply
 // rule: rename X→Y only when Y is a declared property, X is not, X is present,
 // and Y is absent.
-func applyAliases(params, args map[string]any) []Change {
+func applyAliases(toolName string, params, args map[string]any) []Change {
+	aliases := aliasTable
+	if scoped, ok := toolAliasTable[toolName]; ok {
+		merged := make(map[string]string, len(aliasTable)+len(scoped))
+		maps.Copy(merged, aliasTable)
+		maps.Copy(merged, scoped)
+		aliases = merged
+	}
 	var changes []Change
-	for _, alias := range aliasTableKeys {
-		canonical := aliasTable[alias]
+	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+		canonical := aliases[alias]
 		if _, hasAlias := args[alias]; !hasAlias {
 			continue
 		}

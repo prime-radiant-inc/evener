@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,5 +143,55 @@ func TestNavigationSessionDecodesRowsWithoutWakePending(t *testing.T) {
 	}
 	if !decoded.WakePending {
 		t.Fatalf("a row carrying the fact decodes wake_pending = %v, want true", decoded.WakePending)
+	}
+}
+
+// TestNavigationLivePageRanksWaitingWithWorking: a waiting row is in flight,
+// so the hub's Live page order puts it on the same early page as the working
+// rows. An older waiting session must not fall behind a newer idle one onto a
+// later page.
+func TestNavigationLivePageRanksWaitingWithWorking(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	meta := func(id string, updated time.Time) schema.SessionMeta {
+		return schema.SessionMeta{
+			ID:        id,
+			CreatedAt: updated.Add(-time.Hour),
+			UpdatedAt: updated,
+			EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/projects/evener"},
+		}
+	}
+	live := []hubcore.LiveEntry{
+		{PID: 1, SessionID: "01WORK", Status: appwire.ThreadStatusActive},
+		{PID: 2, SessionID: "01WAIT", Status: appwire.ThreadStatusIdle,
+			RunningJobs: []appwire.EvenerJobInfo{{JobID: "job_shell", JobType: "shell", Status: "running"}}},
+		{PID: 3, SessionID: "01IDLE", Status: appwire.ThreadStatusIdle},
+	}
+	metas := []schema.SessionMeta{
+		meta("01WAIT", now.Add(-4*time.Hour)),
+		meta("01WORK", now.Add(-time.Hour)),
+		meta("01IDLE", now.Add(-30*time.Minute)),
+	}
+	liveIDs := map[string]bool{}
+	for _, entry := range live {
+		liveIDs[entry.SessionID] = true
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation", Revision: 1,
+		Tree: buildTreeAtResolved(metas, live, nil, now), Live: liveIDs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := projection.LivePage(0, 2)
+	got := make([]string, 0, len(first.Sessions))
+	for _, row := range first.Sessions {
+		got = append(got, row.SessionID)
+	}
+	if strings.Join(got, ",") != "01WORK,01WAIT" {
+		t.Fatalf("first Live page = %v, want [01WORK 01WAIT]", got)
+	}
+	second := projection.LivePage(2, 2)
+	if len(second.Sessions) != 1 || second.Sessions[0].SessionID != "01IDLE" {
+		t.Fatalf("second Live page = %+v, want only 01IDLE", second.Sessions)
 	}
 }

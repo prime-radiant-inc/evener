@@ -12,6 +12,7 @@ import {
   Card,
   Chip,
   ConfirmDialog,
+  Disclosure,
   InlineNotice,
   Loader,
   SegmentedControl,
@@ -26,6 +27,9 @@ import styles from "./hubUpdates.module.css";
 const CLASS = {
   root: requireClass(styles.root, "hubUpdates.module.css", "root"),
   header: requireClass(styles.header, "hubUpdates.module.css", "header"),
+  summary: requireClass(styles.summary, "hubUpdates.module.css", "summary"),
+  status: requireClass(styles.status, "hubUpdates.module.css", "status"),
+  details: requireClass(styles.details, "hubUpdates.module.css", "details"),
   channelControl: requireClass(styles.channelControl, "hubUpdates.module.css", "channelControl"),
   channelLabel: requireClass(styles.channelLabel, "hubUpdates.module.css", "channelLabel"),
   ledger: requireClass(styles.ledger, "hubUpdates.module.css", "ledger"),
@@ -42,7 +46,6 @@ const CLASS = {
   structuralNotice: requireClass(styles.structuralNotice, "hubUpdates.module.css", "structuralNotice"),
   footer: requireClass(styles.footer, "hubUpdates.module.css", "footer"),
   actions: requireClass(styles.actions, "hubUpdates.module.css", "actions"),
-  activity: requireClass(styles.activity, "hubUpdates.module.css", "activity"),
 };
 
 const HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
@@ -99,16 +102,19 @@ function commitsMatch(a: string | undefined, b: string | undefined): boolean {
 function deriveUpdateState(input: {
   restarting: boolean;
   restartTimedOut: boolean;
+  installReconcile: boolean;
   checking: boolean;
   hasError: boolean;
   check: UpdateCheckResponse | null;
-}): string | undefined {
+}) {
   if (input.restarting) return "restarting";
   if (input.restartTimedOut) return "restart-timed-out";
   if (input.checking) return "checking";
+  if (input.installReconcile) return "install-unconfirmed";
+  if (input.check?.restartPending) return "restart-pending";
   if (input.hasError) return "check-failed";
   if (input.check === null) return undefined;
-  return input.check.updateAvailable ? "update-available" : "up-to-date";
+  return input.check.updateAvailable || input.check.installAvailable ? "update-available" : "up-to-date";
 }
 
 function runningChipLabelFor(
@@ -252,9 +258,7 @@ function ChannelStatusValue({
         repoBase={repoBase}
       />
       {onDiskMatchesLatest ? (
-        <Chip tone="attention" data-testid="hub-restart-pending">
-          Ready on disk
-        </Chip>
+        <Chip tone="attention">Ready on disk</Chip>
       ) : (
         <Chip tone="accent">{check.updateAvailable ? "Update available" : "Published build"}</Chip>
       )}
@@ -273,37 +277,15 @@ function ChannelStatusValue({
   );
 }
 
-function FooterActivity({
-  installing,
-  applying,
-  restarting,
-  restartTimedOut,
-  lastCheckedAt,
-}: {
-  installing: boolean;
-  applying: boolean;
-  restarting: boolean;
-  restartTimedOut: boolean;
-  lastCheckedAt: number | null;
-}) {
-  if (installing || applying) return <Loader label="Installing update…" />;
-  if (restarting) return <Loader label="Restarting hub…" />;
-  if (restartTimedOut) return <span className={CLASS.muted}>Hub didn't come back</span>;
-  if (lastCheckedAt !== null) return <LastCheckedStamp value={lastCheckedAt} />;
-  return null;
-}
-
-/**
- * Settings -> Hub -> Updates. Renders the running build, any differing staged
- * on-disk build, and the selected channel's latest build in one fixed-height
- * card with GitHub links and date stamps. Updating installs and restarts the
- * hub automatically when restart is supported; transient errors surface as
- * system toasts so action buttons never shift position.
- */
+/** The installed build and the channel's offer are separate choices. Only an
+ * explicit install replaces a build that's already waiting for a restart. */
 export function HubUpdates() {
   const hub = useSettingsOverviewStore((s) => s.data?.hub);
   const channel = useHubUpdateStore((s) => s.channel);
-  const check = useHubUpdateStore((s) => s.check);
+  const installReconcile = useHubUpdateStore((s) => s.installReconcile);
+  // A lost install reply invalidates the previous offer until the store
+  // reconciles it on reconnect. It may already be the installed build.
+  const check = useHubUpdateStore((s) => (s.installReconcile ? null : s.check));
   const checking = useHubUpdateStore((s) => s.checking);
   const checkError = useHubUpdateStore((s) => s.checkError);
   const installing = useHubUpdateStore((s) => s.installing);
@@ -391,7 +373,7 @@ export function HubUpdates() {
     if (restartTimedOut !== prev.timedOut) {
       prev.timedOut = restartTimedOut;
       if (restartTimedOut) {
-        toasts.push("error", `The hub didn't come back within ${RESTART_TIMEOUT_MS / 1000}s. Check its logs.`);
+        toasts.push("error", `Couldn't confirm the restart within ${RESTART_TIMEOUT_MS / 1000}s.`);
       }
     }
   }, [effectiveCheckError, installError, applyError, restartError, restartTimedOut, toasts]);
@@ -427,32 +409,64 @@ export function HubUpdates() {
     isLinkableCommit(runningCommit) &&
     isLinkableCommit(check?.latestCommit) &&
     !commitsMatch(runningCommit, check?.latestCommit);
-  const promoteRestartPrimary = restartPending && !installAvailable && restartSupported && !legacyApply;
+  const promoteRestartPrimary = restartPending && restartSupported && !legacyApply;
   const updateState = deriveUpdateState({
     restarting,
     restartTimedOut,
+    installReconcile,
     checking,
     hasError: hasCheckError,
     check,
   });
   const runningChipLabel = runningChipLabelFor(localBuild, buildChannel, runningReleaseTag);
+  const runningLabel = runningReleaseTag || displayBuild(running);
+  const offer =
+    (check?.channel === "release" && check.latestTag) || (check?.latestCommit && displayBuild(check.latestCommit));
+  const staged = onDisk && displayBuild(onDisk);
+  const canInstall = !hasCheckError && !restartTimedOut && (legacyApply || (installAvailable && check?.applicable));
+  const alternate = restartPending && !legacyApply && canInstall;
+  const installActions = canInstall && (
+    <div className={CLASS.actions}>
+      <Button
+        variant={alternate ? "secondary" : "primary"}
+        size="sm"
+        disabled={busy}
+        onClick={() =>
+          void (legacyApply ? hubUpdateStore.getState().apply() : hubUpdateStore.getState().installAndRestart())
+        }
+      >
+        {restartSupported || legacyApply ? "Update and restart" : "Install update"}
+      </Button>
+      {restartSupported && (
+        <Button variant="quiet" size="sm" disabled={busy} onClick={() => void hubUpdateStore.getState().install()}>
+          Install without restarting
+        </Button>
+      )}
+    </div>
+  );
 
-  let primaryAction: { label: string; onClick: () => void } | null = null;
-  if (legacyApply) {
-    primaryAction = {
-      label: "Update and restart",
-      onClick: () => void hubUpdateStore.getState().apply(),
-    };
-  } else if (promoteRestartPrimary) {
-    primaryAction = {
-      label: "Restart to apply",
-      onClick: () => setConfirmingRestart(true),
-    };
-  } else if (installAvailable) {
-    primaryAction = {
-      label: restartSupported ? "Update and restart" : "Install update",
-      onClick: () => void hubUpdateStore.getState().installAndRestart(),
-    };
+  function status() {
+    if (installing || applying) return <Loader label="Installing update…" />;
+    switch (updateState) {
+      case "checking":
+        return <Loader label="Checking for updates…" />;
+      case "restarting":
+        return <Loader label="Restarting hub…" />;
+      case "restart-timed-out":
+        return "Restart unconfirmed";
+      case "install-unconfirmed":
+        return "Installation unconfirmed";
+      case "restart-pending":
+        return <span data-testid="hub-restart-pending">{staged ? `${staged} is installed` : "Restart pending"}</span>;
+      case "check-failed":
+        return "Couldn’t check for updates";
+      case "update-available":
+        return offer ? `${offer} is available` : "Update available";
+      case "up-to-date":
+        return "Up to date";
+      default:
+        return "This hub";
+    }
   }
 
   const restartDialog = (
@@ -468,7 +482,8 @@ export function HubUpdates() {
       }}
       onCancel={() => setConfirmingRestart(false)}
     >
-      {`The hub restarts into ${displayBuild(onDisk ?? running)} (running ${displayBuild(running)}). Open panes reconnect automatically; running sessions keep going.`}
+      {staged && restartPending ? `The hub will switch from ${runningLabel} to ${staged}. ` : ""}
+      Open panes reconnect automatically. Running sessions keep going.
     </ConfirmDialog>
   );
 
@@ -479,95 +494,78 @@ export function HubUpdates() {
 
   return (
     <section className={CLASS.root} aria-labelledby="hub-updates-heading">
-      <Card variant="outlined" padding="none">
-        <div className={CLASS.header}>
-          <h3 id="hub-updates-heading" className={HEADING}>
-            Updates
-          </h3>
-          {channel !== null && (
-            <div className={CLASS.channelControl}>
-              <span className={CLASS.channelLabel} aria-hidden="true">
-                Channel
-              </span>
-              <SegmentedControl
-                label="Channel"
-                hideLabel
-                size="sm"
-                value={channel}
-                onChange={(value) => hubUpdateStore.getState().setChannel(value)}
-                options={CHANNEL_OPTIONS}
-                disabled={busy}
-              />
-            </div>
-          )}
-        </div>
-
-        <div className={CLASS.ledger}>
-          <div className={CLASS.row}>
-            <span className={CLASS.rowLabel}>Running</span>
-            <div className={CLASS.rowValue}>
-              <BuildReference
-                version={running}
-                commit={runningCommit}
-                releaseTag={runningReleaseTag}
-                repoBase={repoBase}
-              />
-              {runningChipLabel !== null && (
-                <Chip tone="neutral" variant="quiet" data-testid={localBuild ? "hub-update-dev-note" : undefined}>
-                  {runningChipLabel}
-                </Chip>
-              )}
-            </div>
-            <BuildTimestamp iso={runningBuildTime} />
+      <div className={CLASS.header}>
+        <h3 id="hub-updates-heading" className={HEADING}>
+          Updates
+        </h3>
+        {channel !== null && (
+          <div className={CLASS.channelControl}>
+            <span className={CLASS.channelLabel} aria-hidden="true">
+              Channel
+            </span>
+            <SegmentedControl
+              label="Channel"
+              hideLabel
+              size="sm"
+              value={channel}
+              onChange={(value) => hubUpdateStore.getState().setChannel(value)}
+              options={CHANNEL_OPTIONS}
+              disabled={busy}
+            />
           </div>
-
-          {showSeparateOnDiskRow && (
-            <div className={CLASS.row} data-testid="hub-on-disk-build">
-              <span className={CLASS.rowLabel}>On disk</span>
-              <div className={CLASS.rowValue}>
-                <BuildReference version={onDisk} commit={onDisk} repoBase={repoBase} />
-                <Chip tone="attention" data-testid="hub-restart-pending">
-                  Restart pending
-                </Chip>
-              </div>
-              <BuildTimestamp iso={onDiskBuildTime} />
+        )}
+      </div>
+      <Card variant="outlined" padding="none">
+        <div className={CLASS.summary}>
+          <div className={CLASS.status} data-testid="hub-update-status" data-state={updateState} aria-live="polite">
+            <strong>{status()}</strong>
+            {runningChipLabel !== null && (
+              <Chip tone="neutral" variant="quiet" data-testid={localBuild ? "hub-update-dev-note" : undefined}>
+                {runningChipLabel}
+              </Chip>
+            )}
+          </div>
+          <div className={CLASS.muted}>
+            {restartTimedOut || installReconcile
+              ? `Last seen running ${runningLabel}. ${connectionState === "ready" ? "Check again to verify the build." : "Checking automatically on reconnect."}`
+              : `Running ${runningLabel}`}
+            {!busy &&
+              !restartTimedOut &&
+              restartPending &&
+              !restartSupported &&
+              " · Restart the hub manually to apply the installed build."}
+            {hasCheckError && restartPending && " · Couldn’t check the channel."}
+          </div>
+          {promoteRestartPrimary && !restartTimedOut && (
+            <div className={CLASS.actions}>
+              <Button variant="primary" size="sm" onClick={() => setConfirmingRestart(true)} disabled={busy}>
+                Restart to apply
+              </Button>
             </div>
           )}
-
-          {channel !== null && (
-            <div className={CLASS.row} data-testid="hub-update-status" data-state={updateState}>
-              <span className={CLASS.rowLabel}>{channel === "release" ? "Release" : "Snapshot"}</span>
-              <div className={CLASS.rowValue}>
-                <ChannelStatusValue
-                  channel={channel}
-                  checking={checking}
-                  hasError={hasCheckError}
-                  check={check}
-                  onDiskMatchesLatest={onDiskMatchesLatest}
-                  localBuild={localBuild}
-                  installAvailable={installAvailable}
-                  repoBase={repoBase}
-                  runningCommit={runningCommit}
-                  showCompareLink={showCompareLink}
-                />
+          {alternate ? (
+            <Disclosure
+              id={`hub-alternate:${channel}:${onDisk}:${check?.latestCommit}`}
+              ignoreBaseline
+              summary={`Review ${offer || "the channel build"} instead`}
+              data-testid="hub-alternate-build"
+            >
+              <div className={CLASS.details}>
+                <span className={CLASS.muted}>
+                  Installing this build replaces {staged || "the pending build"} before it runs.
+                </span>
+                {installActions}
               </div>
-              <BuildTimestamp
-                iso={
-                  checking || hasCheckError
-                    ? undefined
-                    : (check?.latestPublishedAt ?? (onDiskMatchesLatest ? onDiskBuildTime : undefined))
-                }
-              />
-            </div>
+            </Disclosure>
+          ) : (
+            installActions
           )}
         </div>
-
         {check?.onDiskError !== undefined && (
           <div className={CLASS.structuralNotice}>
             <InlineNotice tone="danger">Can't read the on-disk build: {check.onDiskError}</InlineNotice>
           </div>
         )}
-
         {check?.applicable === true &&
           check.installTargetMatchesLaunch === false &&
           check.installTarget !== undefined && (
@@ -578,36 +576,88 @@ export function HubUpdates() {
               </InlineNotice>
             </div>
           )}
-
         {channel !== null && (
           <div className={CLASS.footer}>
             <div className={CLASS.actions}>
-              {primaryAction !== null && (
-                <Button variant="primary" size="sm" onClick={primaryAction.onClick} disabled={busy}>
-                  {primaryAction.label}
-                </Button>
-              )}
-
-              <Button variant="secondary" size="sm" onClick={handleManualCheck} disabled={busy}>
+              <Button
+                variant={
+                  restartTimedOut || installReconcile || (hasCheckError && !promoteRestartPrimary)
+                    ? "primary"
+                    : "secondary"
+                }
+                size="sm"
+                onClick={handleManualCheck}
+                disabled={busy}
+              >
                 Check for updates
               </Button>
-
-              {!legacyApply && restartSupported && !promoteRestartPrimary && (
+              {restartSupported && !restartPending && !restartTimedOut && (
                 <Button variant="quiet" size="sm" onClick={() => setConfirmingRestart(true)} disabled={busy}>
                   Restart hub
                 </Button>
               )}
             </div>
+            {lastCheckedAt !== null && !hasCheckError && !busy && !restartTimedOut && !installReconcile && (
+              <LastCheckedStamp value={lastCheckedAt} />
+            )}
+          </div>
+        )}
+        {(running || runningBuildTime || check) && (
+          <div className={CLASS.details}>
+            <Disclosure id="hub-build-details" ignoreBaseline summary="Build details" data-testid="hub-build-details">
+              <div className={CLASS.ledger}>
+                <div className={CLASS.row}>
+                  <span className={CLASS.rowLabel}>Running</span>
+                  <div className={CLASS.rowValue}>
+                    <BuildReference
+                      version={running}
+                      commit={runningCommit}
+                      releaseTag={runningReleaseTag}
+                      repoBase={repoBase}
+                    />
+                  </div>
+                  <BuildTimestamp iso={runningBuildTime} />
+                </div>
 
-            <div className={CLASS.activity}>
-              <FooterActivity
-                installing={installing}
-                applying={applying}
-                restarting={restarting}
-                restartTimedOut={restartTimedOut}
-                lastCheckedAt={lastCheckedAt}
-              />
-            </div>
+                {showSeparateOnDiskRow && (
+                  <div className={CLASS.row} data-testid="hub-on-disk-build">
+                    <span className={CLASS.rowLabel}>On disk</span>
+                    <div className={CLASS.rowValue}>
+                      <BuildReference version={onDisk} commit={onDisk} repoBase={repoBase} />
+                      <Chip tone="attention">Restart pending</Chip>
+                    </div>
+                    <BuildTimestamp iso={onDiskBuildTime} />
+                  </div>
+                )}
+
+                {channel !== null && (
+                  <div className={CLASS.row}>
+                    <span className={CLASS.rowLabel}>{channel === "release" ? "Release" : "Snapshot"}</span>
+                    <div className={CLASS.rowValue}>
+                      <ChannelStatusValue
+                        channel={channel}
+                        checking={checking}
+                        hasError={hasCheckError}
+                        check={check}
+                        onDiskMatchesLatest={onDiskMatchesLatest}
+                        localBuild={localBuild}
+                        installAvailable={installAvailable}
+                        repoBase={repoBase}
+                        runningCommit={runningCommit}
+                        showCompareLink={showCompareLink}
+                      />
+                    </div>
+                    <BuildTimestamp
+                      iso={
+                        checking || hasCheckError
+                          ? undefined
+                          : (check?.latestPublishedAt ?? (onDiskMatchesLatest ? onDiskBuildTime : undefined))
+                      }
+                    />
+                  </div>
+                )}
+              </div>
+            </Disclosure>
           </div>
         )}
       </Card>

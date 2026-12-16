@@ -258,7 +258,7 @@ func withoutDelegateAllowance(td llm.ToolDefinition) llm.ToolDefinition {
 // Callers run at construction time or hold s.mu, as rebuildToolDefsCache and
 // the prompt render do; it reads s.env directly and must not call currentEnv.
 func (s *Session) sessionShellDefinition() llm.ToolDefinition {
-	return tool.DefShellWithDetach(detachSupportedBy(s.env))
+	return tool.DefShellWithDetach(detachSupportedBy(s.env), s.canInstructTool("read_transcript"))
 }
 
 // sessionReadFileDefinition returns the read_file tool definition tailored to

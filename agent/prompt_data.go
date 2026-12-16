@@ -112,6 +112,14 @@ type promptData struct {
 	// prompt-side twin of Session.canInstructTool.
 	CallableTools map[string]bool
 
+	// DirectReader reports whether the session's direct tool interface
+	// admits read_transcript as a plain tool call. The shell bullet words its
+	// reader recipe as a direct call only under this and routes through
+	// run_code in the HasTool-only branch: on the code_mode_only surface
+	// CallableTools keeps run_code-bridge tools whose plain calls the
+	// interface rejects.
+	DirectReader bool
+
 	// HasAskUser gates the ask-user prompt section (spec §4.5): true exactly
 	// when ask_user is registered, i.e. an interactive root session (spec §7).
 	HasAskUser bool

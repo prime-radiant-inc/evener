@@ -78,7 +78,7 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 			}
 			_ = env
 			value, err := jobStatusTool(s, args, jobToolResultMaxChars(reg, "job_status"))
-			return s.refuseRepeatedJobStatus(strings.TrimSpace(stringArg(args, "target")), value, err)
+			return s.refuseRepeatedJobStatus(strings.TrimSpace(stringArg(args, "job_id")), value, err)
 		},
 	}); err != nil {
 		return err

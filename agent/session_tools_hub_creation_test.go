@@ -196,7 +196,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 				t.Fatalf("lost recovery identity: %+v", out)
 			}
 			if stage == "unknown" || stage == "missingReceipt" {
-				value, err := root.invokeHubInput(t.Context(), map[string]any{"to": out.Created.Ref, "input_mode": "start", "message": "worker-input", "client_mutation_id": clientMutationID, "expected_instance_id": out.Created.InstanceID})
+				value, err := root.invokeHubInput(t.Context(), map[string]any{"to": out.Created.Ref, "input_mode": "start", "content": "worker-input", "client_mutation_id": clientMutationID, "expected_instance_id": out.Created.InstanceID})
 				if err != nil {
 					t.Fatal(err)
 				}

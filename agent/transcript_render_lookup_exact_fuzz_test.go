@@ -96,7 +96,7 @@ func rleRenderEdges(t *testing.T, payload string) {
 		{"web_search", `{"query":"q"}`, "`q`"},
 		{"delegate", `{"prompt":"t","agent_type":"coder","max_wait_ms":3}`, "t type=coder max_wait_ms=3"},
 		{"job_send_message", `{"target":"j","message":"m"}`, "j `m`"},
-		{"delegate_send", `{"to":"j","message":"m"}`, "j `m`"},
+		{"delegate_send", `{"to":"j","content":"m"}`, "j `m`"},
 		{"use_skill", `{"skill_name":"s"}`, "s"},
 		{"unknown", `{"a":1,"b":true,"c":"x","d":null}`, "a=1 b=true c=x"},
 	} {
@@ -356,7 +356,7 @@ func rleRenderContracts(t *testing.T) {
 	}
 
 	var resultMessage strings.Builder
-	writeResultToolMessage(&resultMessage, &llm.ToolCallData{Arguments: json.RawMessage(`{"message":"done"}`)}, false)
+	writeResultToolMessage(&resultMessage, &llm.ToolCallData{Arguments: json.RawMessage(`{"content":"done"}`)}, false)
 	writeResultToolMessage(&resultMessage, &llm.ToolCallData{Arguments: json.RawMessage(`{"other":1}`)}, false)
 	writeResultToolMessage(&resultMessage, &llm.ToolCallData{Arguments: json.RawMessage("{")}, false)
 	if got := resultMessage.String(); got != "done\n{\"other\":1}\n{\n" {

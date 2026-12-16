@@ -2017,7 +2017,7 @@ func TestSession_StreamsCommunicateToolArgumentsAsAssistantDeltas(t *testing.T) 
 				Type: llm.StreamEventToolCallDelta,
 				ToolCall: &llm.ToolCallData{
 					ID:        "c1",
-					Arguments: json.RawMessage(`{"message":"Hel`),
+					Arguments: json.RawMessage(`{"content":"Hel`),
 				},
 			})
 			st.Send(llm.StreamEvent{

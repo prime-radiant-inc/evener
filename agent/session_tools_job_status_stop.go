@@ -18,9 +18,9 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if _, hub := args["hub"]; hub {
 		return nil, errors.New("hub status requires authenticated dispatch")
 	}
-	target := strings.TrimSpace(stringArg(args, "target"))
+	target := strings.TrimSpace(stringArg(args, "job_id"))
 	if target == "" {
-		return "", errors.New("invalid_request: target is required")
+		return "", errors.New("invalid_request: job_id is required")
 	}
 	if strings.HasPrefix(target, "dlg_") {
 		return delegateStatusTool(s, target, maxChars)
@@ -119,9 +119,9 @@ func consumeTerminalJobNotification(s *Session, jm *jobManager, rec *jobstore.Jo
 }
 
 func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	target := strings.TrimSpace(stringArg(args, "target"))
+	target := strings.TrimSpace(stringArg(args, "job_id"))
 	if target == "" {
-		return "", errors.New("invalid_request: target is required")
+		return "", errors.New("invalid_request: job_id is required")
 	}
 	// max_wait_ms: 0/absent = request stop and return; positive = wait up to N;
 	// negative = invalid_request. Zero reads as unset (strict-provider safe).

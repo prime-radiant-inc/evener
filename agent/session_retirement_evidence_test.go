@@ -2382,7 +2382,7 @@ func TestRetirementAutonomousNotificationRetryEmptySource(t *testing.T) {
 			}
 			wantState := jobstore.NotifyDelivered
 			if settlement == "status-consume" {
-				call := llm.ToolCallData{ID: "original-status-consume", Name: "job_status", Arguments: []byte(`{"target":` + mustJSONString(jobID) + `}`)}
+				call := llm.ToolCallData{ID: "original-status-consume", Name: "job_status", Arguments: []byte(`{"job_id":` + mustJSONString(jobID) + `}`)}
 				result := root.reg.ExecuteCall(context.Background(), root.env, call)
 				if result.IsError {
 					t.Fatal(result.Output)
@@ -3636,10 +3636,10 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	clk := agenttest.NewFakeClockAt(time.Unix(1_700_000_000, 0))
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("first-repeat-ack", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("first-repeat-ack", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("second-repeat-ack", `{"message":"waiting on work","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("second-repeat-ack", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
 	)
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))

@@ -15,6 +15,10 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+// NoConfigLocationDiagnostic is the actionable message surfaces show when no
+// providers.toml location resolves: it names the environment that selects one.
+const NoConfigLocationDiagnostic = "no user config location resolves; set HOME or XDG_CONFIG_HOME, or set EVENER_PROVIDERS_CONFIG to a providers.toml path"
+
 // ProvidersConfigPath is the user layer's location under the tri-state
 // rule (spec §10): unset → <config-root>/providers.toml; present and empty
 // → no user layer at all; set → that path.
@@ -26,7 +30,10 @@ func ProvidersConfigPath() (path string, noUserLayer bool) {
 	case ok:
 		return v, false
 	}
-	return filepath.Join(DefaultConfigRoot(), "providers.toml"), false
+	if root := userdirs.DefaultConfigRoot(); root != "" {
+		return filepath.Join(root, "providers.toml"), false
+	}
+	return "", true
 }
 
 // CredentialsPath is credentials.toml's location: EVENER_CREDENTIALS_CONFIG
@@ -36,7 +43,7 @@ func CredentialsPath() string {
 	if v, ok := envvars.EVENERCredentialsConfig.LookupEnv(); ok && strings.TrimSpace(v) != "" {
 		return v
 	}
-	if path, none := ProvidersConfigPath(); !none {
+	if path, none := ProvidersConfigPath(); !none && path != "" {
 		return filepath.Join(filepath.Dir(path), "credentials.toml")
 	}
 	return filepath.Join(DefaultConfigRoot(), "credentials.toml")

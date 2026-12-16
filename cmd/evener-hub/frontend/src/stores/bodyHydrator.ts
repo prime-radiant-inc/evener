@@ -321,9 +321,12 @@ export function normalizeItemToOutline(item: ItemModel, toolDetail: "inline" | "
         if (promoted !== undefined) outline.exitCode = promoted;
       }
       // The task summary reads the request and the task rows; earn it in the
-      // pass that strips either input, unless a slim row already earned one.
+      // pass that strips either input from a complete body, unless a slim row
+      // already earned one. A row already marked body-omitted is missing part
+      // of that body, so its remaining input cannot re-derive the summary.
       const taskSummarySource =
         item.toolName === "task_list" &&
+        item.bodyOmitted !== true &&
         (argsBytes > (toolDetail === "on-demand" ? 0 : argsLimit) ||
           rawBytes > (toolDetail === "on-demand" ? 0 : COMMAND_RAW_LIMIT)) &&
         (meta.summaryDetail === undefined || (argsBytes > 0 && item.raw !== undefined));

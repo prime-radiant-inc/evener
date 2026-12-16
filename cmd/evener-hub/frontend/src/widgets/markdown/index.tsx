@@ -30,13 +30,16 @@ export interface MarkdownProps {
    * showing literal marker source. Settled renders must NOT pass this - a
    * genuinely unterminated final source stays honestly literal. */
   live?: boolean;
+  /** Render a single newline inside a paragraph as a line break. Off by
+   * default; user-authored message bubbles opt in while rendered markdown
+   * elsewhere keeps CommonMark/GFM rules. */
+  breaks?: boolean;
 }
 
 const CLASS = {
   root: requireClass(styles.root, "markdown.module.css", "root"),
   inlineCode: requireClass(styles.inlineCode, "markdown.module.css", "inlineCode"),
   bubble: requireClass(styles.markdownBubble, "markdown.module.css", "markdownBubble"),
-  bubbleCompact: requireClass(styles.markdownBubbleCompact, "markdown.module.css", "markdownBubbleCompact"),
   tableWrap: requireClass(styles.tableWrap, "markdown.module.css", "tableWrap"),
   tableReflow: requireClass(styles.tableReflow, "markdown.module.css", "tableReflow"),
   cellValue: requireClass(styles.cellValue, "markdown.module.css", "cellValue"),
@@ -309,7 +312,7 @@ const MarkdownSlice = memo(function MarkdownSlice({
  * source is treated as a truncated stream and its open constructs are
  * closed before parsing (see streaming.ts).
  */
-export function Markdown({ source, live = false, ref }: MarkdownProps) {
+export function Markdown({ source, live = false, breaks = false, ref }: MarkdownProps) {
   // Branch to the segmented path only when the source may carry a mermaid
   // fence; every other message takes the single-root path byte-identically.
   const segmented = messageMayContainMermaid(source);
@@ -331,7 +334,10 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
   const rendered = useMemo<WindowedHtml>(() => {
     if (segmented) return { kind: "single", html: "" };
     if (!live || source.length <= LIVE_WINDOWED_MIN_LENGTH) {
-      const rawHtml = md.parse(live ? closeOpenMarkdown(source) : source, { async: false });
+      const rawHtml = md.parse(
+        live ? closeOpenMarkdown(source) : source,
+        live ? { async: false } : { async: false, breaks },
+      );
       return { kind: "single", html: DOMPurify.sanitize(rawHtml, SANITIZE_CONFIG) };
     }
     const split = splitLiveWindow(source, headGateCacheRef);
@@ -349,7 +355,7 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
     }
     const tailHtml = DOMPurify.sanitize(md.parse(split.closedTail, { async: false }), SANITIZE_CONFIG);
     return { kind: "split", headHtml, tailHtml };
-  }, [source, live, segmented]);
+  }, [source, live, segmented, breaks]);
 
   // Segmented path (a mermaid fence is present). Live mode caches the segmentation
   // of the frozen head (the source through the last CLOSED mermaid fence, keyed on
@@ -367,9 +373,9 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
       segmented
         ? live
           ? splitLiveMarkdownSegments(source, liveSegmentCacheRef)
-          : splitMarkdownSegments(source, null)
+          : splitMarkdownSegments(source, null, breaks)
         : null,
-    [source, live, segmented],
+    [source, live, segmented, breaks],
   );
 
   // Reviewed: this is the narrow, legitimate case for dangerouslySetInnerHTML
@@ -417,20 +423,9 @@ export function Markdown({ source, live = false, ref }: MarkdownProps) {
   );
 }
 
-export function MarkdownBubble({
-  source,
-  density = "default",
-  dataTestId,
-}: {
-  source: string;
-  density?: "default" | "compact";
-  dataTestId?: string;
-}) {
+export function MarkdownBubble({ source, dataTestId }: { source: string; dataTestId?: string }) {
   return (
-    <div
-      className={`${CLASS.bubble}${density === "compact" ? ` ${CLASS.bubbleCompact}` : ""}`}
-      data-testid={dataTestId}
-    >
+    <div className={CLASS.bubble} data-testid={dataTestId}>
       <Markdown source={source} />
     </div>
   );

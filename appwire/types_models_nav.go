@@ -390,6 +390,9 @@ type ModelListParams struct {
 	// Refresh waits for a live listing instead of serving a cached catalogue.
 	// Concurrent live listings for the same scope may share the request.
 	Refresh bool `json:"refresh,omitempty"`
+	// IncludeDisabled retains usable models from hub-off instances so a launch
+	// draft can apply its own session-only availability selection.
+	IncludeDisabled bool `json:"includeDisabled,omitempty"`
 }
 
 type ModelDescriptor struct {
@@ -420,6 +423,9 @@ type ModelDescriptor struct {
 	// and not proof of generation access; an absent marker authorizes no
 	// automatic selection.
 	InstanceDefault bool `json:"instanceDefault,omitempty"`
+	// InstanceDisabled marks a usable row whose instance is off at the hub.
+	// Default model/list responses omit it; New Session opts into the full set.
+	InstanceDisabled bool `json:"instanceDisabled,omitempty"`
 }
 
 type ModelListDiagnostic struct {

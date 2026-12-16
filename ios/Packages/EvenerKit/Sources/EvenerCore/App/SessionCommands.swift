@@ -101,7 +101,10 @@ extension SessionScope {
     }
 
     public func supports(_ command: SessionCommand) -> Bool {
-        guard let model = thread.model, context.session.isConnected, !model.retainedByParent else { return false }
+        // A live foreign harness runs its own commands; Evener session
+        // commands, and their completions, belong to native sessions.
+        guard let model = thread.model, context.session.isConnected,
+              !model.retainedByParent, !model.hasForeignHarness else { return false }
         switch command {
         case .model: return model.capabilities.changeModel
         case .effort: return model.supportsReasoning && !model.reasoningEffortLevels.isEmpty
@@ -134,8 +137,11 @@ extension SessionScope {
         // cache once even when its outage ended while the picker was closed.
         let params = ModelListParams(cwd: thread.model?.cwd ?? "", refresh: refresh || modelCatalogNeedsRefresh)
         modelCatalogNeedsRefresh = false
-        do { return try await context.session.call(.modelList, onHost: host, params) }
-        catch {
+        do {
+            let response = try await context.session.call(.modelList, onHost: host, params)
+            knownModelCatalog = response
+            return response
+        } catch {
             if params.refresh { modelCatalogNeedsRefresh = true }
             throw error
         }

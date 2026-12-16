@@ -26,7 +26,7 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
 			_ = env
-			note, _ := args["note"].(string)
+			note, _ := args["content"].(string)
 			stored, _, _, _, err := deps.notesGuard.mutateAgentNote(note)
 			if err != nil {
 				return nil, err

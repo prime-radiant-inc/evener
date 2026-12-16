@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -498,6 +499,52 @@ func TestJobManagerReadOutputPagePagesBackwards(t *testing.T) {
 	}
 	if string(w.Content) != "01" || w.Start != 0 || w.End != 2 {
 		t.Fatalf("head page = %+v, want 01 [0,2)", w)
+	}
+}
+
+// Not parallel: AllocsPerRun counts allocations across the process.
+func TestJobManagerRecordForReadClonesOnlyRequestedJob(t *testing.T) {
+	const jobs = 64
+	dir := t.TempDir()
+	events := make([]jobstore.Event, jobs)
+	for i := range events {
+		events[i] = jobstore.Event{Kind: jobstore.EventJobStarted, Type: jobstore.JobShell, JobID: "job_" + strconv.Itoa(i)}
+	}
+	exit := 0
+	events = append(events, jobstore.Event{Kind: jobstore.EventJobFinished, JobID: "job_0", Status: jobstore.StatusCompleted, ExitCode: &exit})
+	path := s1cov_writeJobLog(t, dir, testOwnerSessionID, events...)
+	jm, err := newJobManagerNoSync(dir, testOwnerSessionID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = jm.close() }()
+
+	// AllocsPerRun warms the fold first. A whole snapshot would allocate at
+	// least one record per job for either the lookup or the miss.
+	allocs := testing.AllocsPerRun(5, func() {
+		_, rec, err := jm.recordForRead("job_0")
+		if err != nil || rec == nil || rec.ExitCode == nil || *rec.ExitCode != 0 {
+			t.Fatalf("settled read = %+v, %v", rec, err)
+		}
+		*rec.ExitCode = 1
+		if _, missing, err := jm.recordForRead("job_missing"); err != nil || missing != nil {
+			t.Fatalf("absent read = %+v, %v", missing, err)
+		}
+	})
+	if allocs >= jobs {
+		t.Fatalf("one warm hit and miss allocated %.0f times for %d jobs", allocs, jobs)
+	}
+	if err := jm.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, Type: jobstore.JobShell, JobID: "job_missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, rec, err := jm.recordForRead("job_missing"); err != nil || rec == nil {
+		t.Fatalf("appended job = %+v, %v", rec, err)
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, rec, err := jm.recordForRead("job_0"); err != nil || rec != nil {
+		t.Fatalf("truncated journal read = %+v, %v", rec, err)
 	}
 }
 

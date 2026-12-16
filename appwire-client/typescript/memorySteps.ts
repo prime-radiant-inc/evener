@@ -37,11 +37,12 @@ export function memoryFileTarget(args: Record<string, unknown>): string | undefi
   return scope ? `${scope}/${path}` : path;
 }
 
-// The page a memory_write step saved, as Markdown: its body under its when
+// The page a memory_write step saved, as Markdown: its content under its when
 // line, the recall trigger that tells which index line the page gets. Empty
-// when the call carried no body.
+// when the call carried no content. Older transcripts carry the page under
+// `body`; display only.
 export function memoryWritePage(args: Record<string, unknown>): string | undefined {
-  const body = str(args, "body");
+  const body = str(args, "content") ?? str(args, "body");
   if (!body) return undefined;
   const when = str(args, "when");
   return when ? `**When:** ${when}\n\n${body}` : body;

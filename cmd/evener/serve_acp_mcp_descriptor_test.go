@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,7 +164,7 @@ func (f *acpMCPFixture) boot(extra ...string) (*appwire.Client, rendezvous.Entry
 		stop()
 		t.Fatal(f.ctx.Err())
 	}
-	transport, err := appwire.DialWebSocket(f.ctx, entry.Endpoint, http.DefaultClient)
+	transport, err := dialServeURL(f.ctx, entry.Endpoint, entry.HubToken)
 	if err != nil {
 		stop()
 		t.Fatal(err)

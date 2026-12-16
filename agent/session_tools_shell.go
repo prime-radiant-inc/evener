@@ -993,12 +993,12 @@ func formatBackgroundShellReminder(out shellToolResult, promoted bool) string {
 	}
 	if out.TurnEndsProcess {
 		return fmt.Sprintf(
-			`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or call %s(next="log_quietly_and_end_turn", message="Waiting.") (no sleep/polling/killing). Use output_match instead to wake when ready.`,
+			`%s One-shot: unwatched jobs stop at turn end. If you need completion, call job_watch(operation="create", source=%q, progress_interval_ms=180000), then work or call %s(next="log_quietly_and_end_turn", content="Waiting.") (no sleep/polling/killing). Use output_match instead to wake when ready.`,
 			lead, out.JobID, resultTool,
 		)
 	}
 	return fmt.Sprintf(
-		`%s Completion notifies and wakes you automatically; do other work or call %s(next="log_quietly_and_end_turn", message="Waiting.") instead of sleep/polling/killing.`,
+		`%s Completion notifies and wakes you automatically; do other work or call %s(next="log_quietly_and_end_turn", content="Waiting.") instead of sleep/polling/killing.`,
 		lead, resultTool,
 	)
 }

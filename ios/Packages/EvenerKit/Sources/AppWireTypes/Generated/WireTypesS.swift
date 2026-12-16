@@ -2100,6 +2100,9 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
     public var delegates: SessionActivityCounts
     public var jobs: SessionActivityCounts
     public var watches: SessionActivityCounts
+    /// ActiveDelegatePrefix counts scoped rows, newest first, through the
+    /// oldest active run. Zero means all settled; absent means unknown.
+    public var activeDelegatePrefix: Int?
 
     public init(
         issues: [SessionActivityIssue] = [],
@@ -2108,7 +2111,8 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
         scope: SessionActivityScope = SessionActivityScope(rawValue: ""),
         delegates: SessionActivityCounts = SessionActivityCounts(),
         jobs: SessionActivityCounts = SessionActivityCounts(),
-        watches: SessionActivityCounts = SessionActivityCounts()
+        watches: SessionActivityCounts = SessionActivityCounts(),
+        activeDelegatePrefix: Int? = nil
     ) {
         self.issues = issues
         self.refreshPending = refreshPending
@@ -2117,6 +2121,7 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
         self.delegates = delegates
         self.jobs = jobs
         self.watches = watches
+        self.activeDelegatePrefix = activeDelegatePrefix
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -2127,6 +2132,7 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
         case delegates
         case jobs
         case watches
+        case activeDelegatePrefix
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2142,6 +2148,7 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
         self.delegates = try container.decodeIfPresent(SessionActivityCounts.self, forKey: .delegates) ?? SessionActivityCounts()
         self.jobs = try container.decodeIfPresent(SessionActivityCounts.self, forKey: .jobs) ?? SessionActivityCounts()
         self.watches = try container.decodeIfPresent(SessionActivityCounts.self, forKey: .watches) ?? SessionActivityCounts()
+        self.activeDelegatePrefix = try container.decodeIfPresent(Int.self, forKey: .activeDelegatePrefix)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -2157,6 +2164,7 @@ public struct SessionActivitySummary: Codable, Hashable, Sendable {
         try container.encode(self.delegates, forKey: .delegates)
         try container.encode(self.jobs, forKey: .jobs)
         try container.encode(self.watches, forKey: .watches)
+        try container.encodeIfPresent(self.activeDelegatePrefix, forKey: .activeDelegatePrefix)
     }
 }
 

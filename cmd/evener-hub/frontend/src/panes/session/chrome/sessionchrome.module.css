@@ -34,10 +34,8 @@
   align-items: center;
   flex-wrap: nowrap;
   gap: var(--space-2);
-  /* An automatic basis serves the standalone pending-question mount: the
-   * composer's column is vertical there, and a width-oriented rung would
-   * supply a height basis instead, inflating the chrome and spending the
-   * transcript's space. The horizontal leading slot adds .inlineRung. */
+  /* Automatic basis by default; the composer's horizontal leading slot adds
+   * .inlineRung for its measured compact basis. */
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;

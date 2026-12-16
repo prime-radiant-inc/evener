@@ -43,6 +43,9 @@ func TestS3Cov_DetailedStatus_MCPBranch(t *testing.T) {
 		t.Fatalf("RegisterTools: %v", err)
 	}
 	sess.mcpMgr = mgr
+	sess.mu.Lock()
+	sess.rebuildToolDefsCache()
+	sess.mu.Unlock()
 
 	ds := sess.DetailedStatus()
 	if len(ds.MCP) == 0 {

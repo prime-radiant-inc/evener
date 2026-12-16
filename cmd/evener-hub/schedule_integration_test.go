@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +34,15 @@ func (c *scheduleIntegrationClock) Set(t time.Time) {
 	c.mu.Unlock()
 }
 
+// newScheduleIntegrationFixture builds the shared hub fixture and installs a
+// controllable clock on its adapter.
+func newScheduleIntegrationFixture(t *testing.T, prov *scheduleScriptedProvider, now time.Time) (*scheduleRPCWebFixture, *scheduleIntegrationClock) {
+	f := newScheduleRPCWebFixture(t, prov)
+	clock := &scheduleIntegrationClock{now: now}
+	f.adapter.now = clock.Now
+	return f, clock
+}
+
 func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -58,14 +68,12 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 					return llm.Response{}, callCtx.Err()
 				}
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "turn done", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "turn done", "next": "send_and_end_turn"}), nil
 		},
 	}
 
-	f := newScheduleRPCWebFixture(t, prov)
 	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	f.adapter.now = clock.Now
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
 
 	keepRuns := 2
 	created, err := f.service.Create(ctx, schedule.JobInput{
@@ -89,8 +97,10 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 		t.Fatal("fire 1 turn did not reach scripted provider")
 	}
 	clock.Set(t1.Add(10 * time.Second))
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "fire 1 settles", func() bool {
-		if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		if err := f.web.schedules.loop.Tick(waitCtx); err != nil {
 			return false
 		}
 		st, roErr := f.web.schedules.store.Load()
@@ -120,7 +130,10 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	}
 
 	// Fire 2 reuses the sticky session and blocks mid-turn.
-	f.waitIdle(ctx, t, daemon.ref)
+	f.waitIdle(t, daemon.ref)
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	t2 := t0.Add(2 * time.Minute)
 	clock.Set(t2)
 	if err := f.web.schedules.loop.Tick(ctx); err != nil {
@@ -168,13 +181,18 @@ func TestScheduleIntegration_StickyLifecycleOverlapAndBoundedRuns(t *testing.T) 
 	// Settling turn 2 bounds persisted runs to keep_runs: [run2, skipped].
 	unblockTurn2()
 	clock.Set(t3.Add(10 * time.Second))
+	waitCtx2, cancelWait2 := scheduleBoundedContext(t)
+	defer cancelWait2()
 	testwait.Until(t, "fire 2 settles", func() bool {
-		if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		if err := f.web.schedules.loop.Tick(waitCtx2); err != nil {
 			return false
 		}
 		st, roErr := f.web.schedules.store.Load()
 		return roErr == nil && st.Jobs[jobID] != nil && st.Jobs[jobID].ActiveRun == nil
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	st4, err := f.web.schedules.store.Load()
 	if err != nil {
 		t.Fatalf("store.Load after settle: %v", err)
@@ -218,14 +236,12 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 					return llm.Response{}, callCtx.Err()
 				}
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "restart-reconcile ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "restart-reconcile ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 
-	f := newScheduleRPCWebFixture(t, prov)
 	t0 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	f.adapter.now = clock.Now
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
 
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "Restart Reconcile", Cron: "0 * * * *", Timezone: "UTC", Session: schedule.SessionSticky,
@@ -264,10 +280,15 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 
 	// Complete the turn while the hub is "down"; the next boot settles it.
 	unblockTurn()
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "turn finishes on surviving daemon", func() bool {
-		rs, pollErr := restarted.adapter.PollTurn(ctx, targetRef, js1.ActiveRun.SessionID, js1.ActiveRun.TurnID)
+		rs, pollErr := restarted.adapter.PollTurn(waitCtx, targetRef, js1.ActiveRun.SessionID, js1.ActiveRun.TurnID)
 		return pollErr == nil && rs.Status == schedule.StatusSucceeded
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	clock.Set(t0.Add(time.Hour + 5*time.Second))
 	restarted2 := newHubSchedules(f.web.cfg, f.web.sources, f.web.schedules.adapter.relays, f.web.schedules.operations, nil)
 	restarted2.adapter.now = clock.Now
@@ -294,7 +315,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 			if callIndex == 1 {
 				return scheduleAskUserResponse("call_remote_ask", "Approve remote deploy?"), nil
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "remote hub ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "remote hub ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 
@@ -302,14 +323,14 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	peerLocks := hubcore.NewResumeLocks()
 	peer.web.cfg.ResumeLocks = peerLocks
 	peer.web.schedules.operations.cfg = peer.web.cfg
-	peerDaemon := newScheduleTestDaemon(t, peer.spawner.stateDir, peer.workDir, false, peerProv)
-	peer.spawner.addExistingDaemon(peerDaemon)
+	peerDaemon := peer.addDaemon(t, false, peerProv)
 	peerSessID := peerDaemon.entry.SessionID
 	peerClient := peer.dial()
 	defer func() { _ = peerClient.Close() }()
 
 	// Controller hub connects to peer hub over a real RemoteHubSource.
-	ctrl := newScheduleRPCWebFixture(t, nil)
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ctrl, clock := newScheduleIntegrationFixture(t, nil, t0)
 	remoteSrc := appsource.NewRemoteHubSource("peer", nil, func(context.Context, string) (*appwire.Client, error) {
 		return peerClient, nil
 	})
@@ -317,10 +338,6 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	ctrl.web.sources.Add(remoteSrc)
 	ctrl.web.schedules.operations.sources = ctrl.web.sources
 	ctrl.adapter.sources = ctrl.web.sources
-
-	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	ctrl.adapter.now = clock.Now
 
 	remoteRef := "peer:" + peerSessID
 	created, err := ctrl.service.Create(ctx, schedule.JobInput{
@@ -337,14 +354,19 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	if err := ctrl.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(remote fire 1): %v", err)
 	}
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "remote turn 1 completes on peer daemon", func() bool {
 		stNow, _ := ctrl.web.schedules.store.Load()
 		if js := stNow.Jobs[jobID]; js != nil && js.ActiveRun != nil {
-			rs, pollErr := ctrl.adapter.PollTurn(ctx, remoteRef, js.ActiveRun.SessionID, js.ActiveRun.TurnID)
+			rs, pollErr := ctrl.adapter.PollTurn(waitCtx, remoteRef, js.ActiveRun.SessionID, js.ActiveRun.TurnID)
 			return pollErr == nil && rs.Status == schedule.StatusSucceeded
 		}
 		return false
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	clock.Set(t0.Add(time.Minute + 5*time.Second))
 	if err := ctrl.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(remote settle 1): %v", err)
@@ -367,6 +389,9 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	testwait.Until(t, "peer daemon parks on ask_user", func() bool {
 		return peerDaemon.currentSession().HasPendingAsk()
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 
 	clock.Set(t0.Add(2 * time.Minute))
 	if err := ctrl.web.schedules.loop.Tick(ctx); err != nil {
@@ -426,14 +451,12 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 				<-callCtx.Done()
 				return llm.Response{}, callCtx.Err()
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "turn after timeout succeeded", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "turn after timeout succeeded", "next": "send_and_end_turn"}), nil
 		},
 	}
 
-	f := newScheduleRPCWebFixture(t, prov)
 	t0 := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
-	clock := &scheduleIntegrationClock{now: t0}
-	f.adapter.now = clock.Now
+	f, clock := newScheduleIntegrationFixture(t, prov, t0)
 
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "Sticky Timeout Recovery", Cron: "*/5 * * * *", Timezone: "UTC", Session: schedule.SessionSticky,
@@ -459,17 +482,26 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 	if err := f.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(max_run interrupt): %v", err)
 	}
-	testwait.Until(t, "turn 1 settles after max_run interrupt", func() bool {
-		if err := f.web.schedules.loop.Tick(ctx); err != nil {
-			return false
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
+	testwait.UntilSeen(t, "turn 1 settles after max_run interrupt", func() (bool, string) {
+		if err := f.web.schedules.loop.Tick(waitCtx); err != nil {
+			return false, fmt.Sprintf("Tick: %v", err)
 		}
 		st, loadErr := f.web.schedules.store.Load()
 		if loadErr != nil {
-			return false
+			return false, fmt.Sprintf("Load: %v", loadErr)
 		}
 		js := st.Jobs[jobID]
-		return js != nil && js.ActiveRun == nil && len(js.Runs) == 1 && js.Runs[0].Status == schedule.StatusInterrupted
+		if js == nil {
+			return false, "job missing from store"
+		}
+		return js.ActiveRun == nil && len(js.Runs) == 1 && js.Runs[0].Status == schedule.StatusInterrupted,
+			fmt.Sprintf("activeRun=%+v runs=%+v pause=%q", js.ActiveRun, js.Runs, js.PausedBy)
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	st, err := f.web.schedules.store.Load()
 	if err != nil {
 		t.Fatalf("store.Load(after timeout): %v", err)
@@ -485,16 +517,22 @@ func TestScheduleIntegration_StickyMaxRunTimeoutDoesNotWedgeNextFire(t *testing.
 	if err := f.web.schedules.loop.Tick(ctx); err != nil {
 		t.Fatalf("Tick(fire 2): %v", err)
 	}
-	testwait.Until(t, "fire 2 settles succeeded on the same sticky session", func() bool {
-		if err := f.web.schedules.loop.Tick(ctx); err != nil {
-			return false
+	waitCtx2, cancelWait2 := scheduleBoundedContext(t)
+	defer cancelWait2()
+	testwait.UntilSeen(t, "fire 2 settles succeeded on the same sticky session", func() (bool, string) {
+		if err := f.web.schedules.loop.Tick(waitCtx2); err != nil {
+			return false, fmt.Sprintf("Tick: %v", err)
 		}
 		stNow, loadErr := f.web.schedules.store.Load()
 		if loadErr != nil {
-			return false
+			return false, fmt.Sprintf("Load: %v", loadErr)
 		}
 		js := stNow.Jobs[jobID]
-		return js != nil && js.ActiveRun == nil && len(js.Runs) == 2 && js.Runs[0].Status == schedule.StatusSucceeded
+		if js == nil {
+			return false, "job missing from store"
+		}
+		return js.ActiveRun == nil && len(js.Runs) == 2 && js.Runs[0].Status == schedule.StatusSucceeded,
+			fmt.Sprintf("activeRun=%+v runs=%+v pause=%q", js.ActiveRun, js.Runs, js.PausedBy)
 	})
 	st, err = f.web.schedules.store.Load()
 	if err != nil {

@@ -126,7 +126,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				return nil, fmt.Errorf("unknown communicate next value %q", next)
 			}
 			message := ""
-			if v, ok := args["message"]; ok && v != nil {
+			if v, ok := args["content"]; ok && v != nil {
 				message = strings.TrimSpace(fmt.Sprint(v))
 			}
 			rawOutput, outputPresent := args["output"]
@@ -138,7 +138,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 			}
 			if next == tool.CommunicateNextLogQuietlyAndEndTurn {
 				if message == "" {
-					return nil, errors.New(`communicate with next="log_quietly_and_end_turn" requires a non-empty message`)
+					return nil, errors.New(`communicate with next="log_quietly_and_end_turn" requires a non-empty content`)
 				}
 				if meaningfulOutput {
 					return nil, errors.New(`communicate with next="log_quietly_and_end_turn" does not accept output`)
@@ -174,7 +174,7 @@ func registerCommunicateTool(reg *tool.Registry, deps *toolDeps) error {
 				}
 			}
 			if message == "" {
-				return nil, fmt.Errorf("communicate with next=%q requires a non-empty message", next)
+				return nil, fmt.Errorf("communicate with next=%q requires a non-empty content", next)
 			}
 			awaitAnswer := next == tool.CommunicateNextSendAndAwaitAnswer
 			if awaitAnswer && meaningfulOutput {

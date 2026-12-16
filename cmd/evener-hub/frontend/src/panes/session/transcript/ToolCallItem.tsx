@@ -523,6 +523,8 @@ function ToolCallItemBody({ item, live, sessionRef, projectedSummary, renderCont
                   live={live}
                   sessionRef={sessionRef}
                   cwd={cwd}
+                  artifactsDir={thread?.artifactsDir}
+                  scratchDir={thread?.scratchDir}
                   disclosureScope={disclosureScope}
                 />
               )}

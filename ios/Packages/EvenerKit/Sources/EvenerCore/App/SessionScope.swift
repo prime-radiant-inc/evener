@@ -66,6 +66,9 @@ public final class SessionScope {
     public let composer: ComposerStore
     public internal(set) var runningComposerCommand = false
     @ObservationIgnored var modelCatalogNeedsRefresh = false
+    /// The last successful model catalog read for this session, so views can
+    /// name the session's model without another read.
+    public internal(set) var knownModelCatalog: ModelListResponse?
     /// The questions the session waits on and the answers in progress.
     public let questions: QuestionStore
     /// Allow and Deny for the session's pending approvals.
@@ -95,6 +98,7 @@ public final class SessionScope {
     @ObservationIgnored private var questionBodyRead: Task<Void, Never>?
     @ObservationIgnored private var checkpointWrite: Task<Void, Never>?
     @ObservationIgnored private var lastCheckpoint: ConversationCheckpoint?
+    @ObservationIgnored private var savingStopped = false
 
     init(ref: String, context: SessionScopeContext) {
         self.ref = ref
@@ -430,8 +434,11 @@ public final class SessionScope {
         saveConversation()
     }
 
-    private func saveConversation() {
+    private func saveConversation(forcing: Bool = false) {
         guard openedForReading, !deleted else { return }
+        // A suspended hub has already flushed its copies: a later thread
+        // change must not start a write behind a cold reader.
+        if savingStopped, !forcing { return }
         let cache = context.cache, access = context.cacheAccess
         if thread.readFailure?.targetDeleted == true {
             checkpointWrite?.cancel()
@@ -451,8 +458,18 @@ public final class SessionScope {
         }
     }
 
+    /// The hub suspended and flushed this scope's copy; automatic saves wait
+    /// until the hub resumes, while an explicit flush still saves.
+    func suspendSaving() {
+        savingStopped = true
+    }
+
+    func resumeSaving() {
+        savingStopped = false
+    }
+
     func finishSavingConversation() async {
-        saveConversation()
+        saveConversation(forcing: true)
         // Another read can supersede a save while the app is going to the
         // background. A cold reader needs the last accepted write to be durable.
         while let write = checkpointWrite {
@@ -473,7 +490,7 @@ public final class SessionScope {
     /// subscription is released.
     func close() {
         guard !closed else { return }
-        saveConversation()
+        saveConversation(forcing: true)
         closed = true
         checkpointRead?.cancel()
         questionBodyRead?.cancel()

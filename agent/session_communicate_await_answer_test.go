@@ -19,7 +19,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-const awaitAnswerArgs = `{"message":"Which database should I use?","next":"send_and_await_answer"}`
+const awaitAnswerArgs = `{"content":"Which database should I use?","next":"send_and_await_answer"}`
 
 // awaitAnswerCall is the scripted step that stops the turn for a free-form
 // human answer.
@@ -177,8 +177,8 @@ func TestAwaitAnswerArgumentValidation(t *testing.T) {
 		args string
 	}{
 		{name: "empty message", args: `{"next":"send_and_await_answer"}`},
-		{name: "blank message", args: `{"message":"   ","next":"send_and_await_answer"}`},
-		{name: "meaningful output", args: `{"message":"Which db?","next":"send_and_await_answer","output":{"data":{"answer":1}}}`},
+		{name: "blank message", args: `{"content":"   ","next":"send_and_await_answer"}`},
+		{name: "meaningful output", args: `{"content":"Which db?","next":"send_and_await_answer","output":{"data":{"answer":1}}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,7 +210,7 @@ func TestAwaitAnswerBypassesStopHooks(t *testing.T) {
 		wantStop int32
 	}{
 		{name: "await answer", args: awaitAnswerArgs, wantStop: 0},
-		{name: "end turn", args: `{"message":"done","next":"send_and_end_turn"}`, wantStop: 1},
+		{name: "end turn", args: `{"content":"done","next":"send_and_end_turn"}`, wantStop: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -237,7 +237,7 @@ func TestAwaitAnswerSupersedesStopBlockedEndTurn(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"message":"first reply","next":"send_and_end_turn"}`))
+			return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"content":"first reply","next":"send_and_end_turn"}`))
 		},
 		func(llm.Request) llm.Response {
 			return agenttest.ToolCallResponse(rawCommunicateCall("supersede", awaitAnswerArgs))
@@ -269,7 +269,7 @@ func TestAwaitAnswerNotificationWakeQuietPreserves(t *testing.T) {
 	adapter := newFakeAdapter("openai",
 		awaitAnswerCall("await"),
 		func(llm.Request) llm.Response {
-			return quietYieldResponse("quiet", `{"message":"checked the build","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet", `{"content":"checked the build","next":"log_quietly_and_end_turn"}`)
 		},
 	)
 	s := newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
@@ -395,7 +395,7 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 	for i := range quietWakes {
 		id := fmt.Sprintf("quiet-%d", i)
 		steps = append(steps, func(llm.Request) llm.Response {
-			return quietYieldResponse(id, `{"message":"background check complete; still waiting","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse(id, `{"content":"background check complete; still waiting","next":"log_quietly_and_end_turn"}`)
 		})
 	}
 	// Scripted response for /compact's summarization request.
@@ -508,7 +508,7 @@ func TestAwaitAnswerCompactionPreserves(t *testing.T) {
 		enqueueCompletedJobNotification(t, restored, fmt.Sprintf("job-quiet-after-%d", i))
 		restoredAdapter.script.Reset([]func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
-				return quietYieldResponse(fmt.Sprintf("quiet-after-%d", i), `{"message":"still waiting","next":"log_quietly_and_end_turn"}`)
+				return quietYieldResponse(fmt.Sprintf("quiet-after-%d", i), `{"content":"still waiting","next":"log_quietly_and_end_turn"}`)
 			},
 		})
 		if _, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
@@ -729,7 +729,7 @@ func TestAwaitAnswerDoesNotRequireOutputWithBoundResultSchema(t *testing.T) {
 		wantError bool
 	}{
 		{name: "await answer without output", args: awaitAnswerArgs},
-		{name: "end turn without output", args: `{"message":"done","next":"send_and_end_turn"}`, wantError: true},
+		{name: "end turn without output", args: `{"content":"done","next":"send_and_end_turn"}`, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -738,7 +738,7 @@ func TestAwaitAnswerDoesNotRequireOutputWithBoundResultSchema(t *testing.T) {
 					return agenttest.ToolCallResponse(rawCommunicateCall("probe", tc.args))
 				},
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("recover", `{"message":"recovered","output":"recovered","next":"send_and_end_turn"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("recover", `{"content":"recovered","output":"recovered","next":"send_and_end_turn"}`))
 				},
 			)
 			s := newSession(t, withAdapter(adapter), withProfile(profile))
@@ -847,7 +847,7 @@ func TestAwaitAnswerDrainsNotificationQueuedDuringTurn(t *testing.T) {
 		},
 		func(llm.Request) llm.Response {
 			calls.Add(1)
-			return quietYieldResponse("quiet", `{"message":"checked finished job","next":"log_quietly_and_end_turn"}`)
+			return quietYieldResponse("quiet", `{"content":"checked finished job","next":"log_quietly_and_end_turn"}`)
 		},
 	)
 	s = newSession(t, withAdapter(adapter), withStateDir(t.TempDir()))
@@ -951,10 +951,10 @@ func TestAwaitAnswerRetiredEndTurnErrorOmitsAwaitAnswerWhenUnavailable(t *testin
 
 	adapter := newFakeAdapter("openai",
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(rawCommunicateCall("legacy", `{"message":"done","end_turn":true}`))
+			return agenttest.ToolCallResponse(rawCommunicateCall("legacy", `{"content":"done","end_turn":true}`))
 		},
 		func(llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(rawCommunicateCall("fixed", `{"message":"done","next":"send_and_end_turn"}`))
+			return agenttest.ToolCallResponse(rawCommunicateCall("fixed", `{"content":"done","next":"send_and_end_turn"}`))
 		},
 	)
 	s := newSession(t, withAdapter(adapter), withConfig(childCfg))
@@ -971,7 +971,7 @@ func TestAwaitAnswerRetiredEndTurnErrorOmitsAwaitAnswerWhenUnavailable(t *testin
 		t.Fatalf("pre-validation error on subagent suggested unavailable %q: %s", schema.CommunicateNextSendAndAwaitAnswer, res.Content)
 	}
 	// Direct registry Exec path must likewise omit send_and_await_answer.
-	execRes := s.reg.ExecuteCall(tripwireCtx(t), execenv.NewLocalExecutionEnvironment(t.TempDir()), rawCommunicateCall("legacy-exec", `{"message":"done","end_turn":true}`))
+	execRes := s.reg.ExecuteCall(tripwireCtx(t), execenv.NewLocalExecutionEnvironment(t.TempDir()), rawCommunicateCall("legacy-exec", `{"content":"done","end_turn":true}`))
 	if !execRes.IsError {
 		t.Fatalf("direct retired end_turn call succeeded unexpectedly: %s", execRes.Output)
 	}
@@ -1012,10 +1012,10 @@ func TestAwaitAnswerRestoreBoundaries(t *testing.T) {
 			steps: []func(llm.Request) llm.Response{
 				awaitAnswerCall("await"),
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"message":"draft reply","next":"send_and_end_turn"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("blocked", `{"content":"draft reply","next":"send_and_end_turn"}`))
 				},
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet", `{"message":"still waiting on partner","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet", `{"content":"still waiting on partner","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			setup: func(t *testing.T, s *Session) {
@@ -1040,7 +1040,7 @@ func TestAwaitAnswerRestoreBoundaries(t *testing.T) {
 			steps: []func(llm.Request) llm.Response{
 				awaitAnswerCall("await"),
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("approved", `{"message":"all done","next":"send_and_end_turn"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("approved", `{"content":"all done","next":"send_and_end_turn"}`))
 				},
 			},
 			setup: func(t *testing.T, s *Session) {
@@ -1059,7 +1059,7 @@ func TestAwaitAnswerRestoreBoundaries(t *testing.T) {
 			steps: []func(llm.Request) llm.Response{
 				awaitAnswerCall("await"),
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-goal", `{"message":"waiting on migration job","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-goal", `{"content":"waiting on migration job","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			setup: func(t *testing.T, s *Session) {
@@ -1116,7 +1116,7 @@ func TestAwaitAnswerRestoreBoundaries(t *testing.T) {
 			steps: []func(llm.Request) llm.Response{
 				awaitAnswerCall("await"),
 				func(llm.Request) llm.Response {
-					return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"message":"done after note","next":"send_and_end_turn"}`))
+					return agenttest.ToolCallResponse(rawCommunicateCall("finish", `{"content":"done after note","next":"send_and_end_turn"}`))
 				},
 			},
 			run: func(t *testing.T, s *Session) {
@@ -1134,7 +1134,7 @@ func TestAwaitAnswerRestoreBoundaries(t *testing.T) {
 			steps: []func(llm.Request) llm.Response{
 				awaitAnswerCall("await"),
 				func(llm.Request) llm.Response {
-					return quietYieldResponse("quiet-note-ack", `{"message":"noted whiteboard update; still waiting on partner","next":"log_quietly_and_end_turn"}`)
+					return quietYieldResponse("quiet-note-ack", `{"content":"noted whiteboard update; still waiting on partner","next":"log_quietly_and_end_turn"}`)
 				},
 			},
 			run: func(t *testing.T, s *Session) {

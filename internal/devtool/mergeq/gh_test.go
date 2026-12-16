@@ -1367,11 +1367,11 @@ func TestParseDropEventReadsANullNodeAsNone(t *testing.T) {
 }
 
 // TestParseRunsReadsGhsCamelCaseFields pins that `gh run list`'s own JSON keys
-// decode: databaseId, url, conclusion and headBranch are what the prefix match
-// and the run line read.
+// decode: databaseId, url, conclusion, headBranch and headSha are what the
+// prefix match, the run line and the candidate checks page read.
 func TestParseRunsReadsGhsCamelCaseFields(t *testing.T) {
 	t.Parallel()
-	runs, err := parseRuns([]byte(`[{"databaseId":123456789,"url":"https://example.invalid/run","conclusion":"failure","headBranch":"gh-readonly-queue/main/pr-6499-abc"}]`))
+	runs, err := parseRuns([]byte(`[{"databaseId":123456789,"url":"https://example.invalid/run","conclusion":"failure","headBranch":"gh-readonly-queue/main/pr-6499-abc","headSha":"deadbeef"}]`))
 	if err != nil {
 		t.Fatalf("parseRuns: %v", err)
 	}
@@ -1380,8 +1380,9 @@ func TestParseRunsReadsGhsCamelCaseFields(t *testing.T) {
 	}
 	got := runs[0]
 	if got.DatabaseID != 123456789 || got.URL != "https://example.invalid/run" ||
-		got.Conclusion != "failure" || got.HeadBranch != "gh-readonly-queue/main/pr-6499-abc" {
-		t.Fatalf("run = %+v, want the fixture's four fields", got)
+		got.Conclusion != "failure" || got.HeadBranch != "gh-readonly-queue/main/pr-6499-abc" ||
+		got.HeadSHA != "deadbeef" {
+		t.Fatalf("run = %+v, want the fixture's five fields", got)
 	}
 }
 
@@ -1412,6 +1413,9 @@ func TestRunRefRendersTheResolvedRunOrThePrefix(t *testing.T) {
 	}
 	if got := (RunRef{Prefix: "gh-readonly-queue/main/pr-1-"}).String(); !strings.Contains(got, "gh-readonly-queue/main/pr-1-") {
 		t.Fatalf("prefix rendering = %q, want the prefix", got)
+	}
+	if got := (RunRef{ChecksURL: "https://example.invalid/checks"}).String(); !strings.Contains(got, "https://example.invalid/checks") {
+		t.Fatalf("checks page rendering = %q, want the URL", got)
 	}
 	// A reference with neither a run nor a prefix still renders something an
 	// operator can read; it is asserted as non-empty rather than compared with

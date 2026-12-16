@@ -87,7 +87,7 @@ func TestMemoryConcurrentSessionsKeepEachPageLastWrite(t *testing.T) {
 	// Each call reports whether the tool succeeded; every call here should.
 	write := func(s *Session, file, who string, round int, step string) bool {
 		when, body := memoryRaceFields(who, round, step)
-		_, err := s.execMemoryWrite(ctx, nil, map[string]any{"scope": "personal", "file_path": file, "when": when, "body": body})
+		_, err := s.execMemoryWrite(ctx, nil, map[string]any{"scope": "personal", "file_path": file, "when": when, "content": body})
 		return err == nil
 	}
 	del := func(s *Session, file string) bool {
@@ -208,7 +208,7 @@ func memoryStampRace(t *testing.T, root, page, when, body, marker string) (finis
 	clk.armed.Store(true)
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.execMemoryWrite(context.Background(), nil, map[string]any{"scope": "personal", "file_path": page, "when": when, "body": body})
+		_, err := a.execMemoryWrite(context.Background(), nil, map[string]any{"scope": "personal", "file_path": page, "when": when, "content": body})
 		done <- err
 	}()
 	var aErr error

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/rendezvous"
 )
 
 // serveAskOption is one {label, description} option for a scripted ask_user call
@@ -61,19 +61,19 @@ type serveStatusState struct {
 // on any transport or protocol error. Use
 // waitForServeAskStatusUp instead when the daemon may not be listening yet
 // (e.g. immediately after a restart).
-func getServeAskStatus(t *testing.T, addr string) serveStatusState {
+func getServeAskStatus(t *testing.T, entry rendezvous.Entry) serveStatusState {
 	t.Helper()
-	status, err := readServeAskStatus(addr)
+	status, err := readServeAskStatus(entry)
 	if err != nil {
 		t.Fatalf("AppWire thread/read: %v", err)
 	}
 	return status
 }
 
-func readServeAskStatus(addr string) (serveStatusState, error) {
+func readServeAskStatus(entry rendezvous.Entry) (serveStatusState, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+addr+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		return serveStatusState{}, err
 	}
@@ -97,12 +97,12 @@ func readServeAskStatus(addr string) (serveStatusState, error) {
 // serve-level SetState-after-restore fix to make thread/read report the restored
 // state immediately, not idle-until-next-turn, so retrying past an unwanted
 // state here would hide a regression instead of proving its absence.
-func waitForServeAskStatusUp(t *testing.T, addr string, timeout time.Duration) serveStatusState {
+func waitForServeAskStatusUp(t *testing.T, entry rendezvous.Entry, timeout time.Duration) serveStatusState {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		status, err := readServeAskStatus(addr)
+		status, err := readServeAskStatus(entry)
 		if err != nil {
 			lastErr = err
 			time.Sleep(20 * time.Millisecond)
@@ -110,18 +110,18 @@ func waitForServeAskStatusUp(t *testing.T, addr string, timeout time.Duration) s
 		}
 		return status
 	}
-	t.Fatalf("daemon at %s never answered AppWire thread/read within %s (last error: %v)", addr, timeout, lastErr)
+	t.Fatalf("daemon at %s never answered AppWire thread/read within %s (last error: %v)", entry.Address, timeout, lastErr)
 	return serveStatusState{}
 }
 
 // pollServeAskStatusUntil polls AppWire thread/read every interval until it reports
 // want or timeout elapses, failing with the last observed state otherwise.
-func pollServeAskStatusUntil(t *testing.T, addr, want string, timeout, interval time.Duration) serveStatusState {
+func pollServeAskStatusUntil(t *testing.T, entry rendezvous.Entry, want string, timeout, interval time.Duration) serveStatusState {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	var last serveStatusState
 	for time.Now().Before(deadline) {
-		last = getServeAskStatus(t, addr)
+		last = getServeAskStatus(t, entry)
 		if last.State == want {
 			return last
 		}
@@ -178,7 +178,7 @@ func TestServeAsk_StatusAwaitingAtRest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestServeAsk_StatusAwaitingAtRest(t *testing.T) {
 
 	// The asking round ends the turn at its boundary (spec §5.1); thread/read must
 	// report "awaiting" at rest.
-	atRest := pollServeAskStatusUntil(t, entry.Address, "awaiting", 10*time.Second, 100*time.Millisecond)
+	atRest := pollServeAskStatusUntil(t, entry, "awaiting", 10*time.Second, 100*time.Millisecond)
 	turnsBeforeReply := atRest.Turns
 
 	// The reply is the next user message on the SAME input path (spec §5.2): an
@@ -224,17 +224,17 @@ func TestServeAsk_StatusAwaitingAtRest(t *testing.T) {
 	// serve layer publishes the final settled state.
 	var afterReply serveStatusState
 	testwait.UntilSeen(t, fmt.Sprintf("the reply turn to advance past %d", turnsBeforeReply), func() (bool, string) {
-		afterReply = getServeAskStatus(t, entry.Address)
+		afterReply = getServeAskStatus(t, entry)
 		return afterReply.Turns > turnsBeforeReply, fmt.Sprintf("status = %+v", afterReply)
 	})
 	// The reply's own turn (scriptedCommunicate("answered")) is a plain
 	// reply, so thread/read settles idle.
-	afterReply = pollServeAskStatusUntil(t, entry.Address, "idle", 10*time.Second, 100*time.Millisecond)
+	afterReply = pollServeAskStatusUntil(t, entry, "idle", 10*time.Second, 100*time.Millisecond)
 	if afterReply.Turns <= turnsBeforeReply {
 		t.Fatalf("state settled idle before reply turn advanced: turns=%d, want > %d", afterReply.Turns, turnsBeforeReply)
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 
@@ -296,7 +296,7 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 	// The round posted the ask alongside the still-running background job; the
 	// turn ends at that round's boundary (spec §5.1) with the job still in
 	// flight.
-	pollServeAskStatusUntil(t, entry.Address, "awaiting", 10*time.Second, 100*time.Millisecond)
+	pollServeAskStatusUntil(t, entry, "awaiting", 10*time.Second, 100*time.Millisecond)
 
 	// Poll through the job's completion + notification window: every read must
 	// stay "awaiting". The marker file's appearance proves the job actually
@@ -335,7 +335,7 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 	sawJobDone := false
 	reads := 0
 	for time.Now().Before(deadline) {
-		st := getServeAskStatus(t, entry.Address)
+		st := getServeAskStatus(t, entry)
 		reads++
 		if st.State != "awaiting" {
 			t.Fatalf("status flickered to %q on read #%d during the job-completion window (job marker present=%v); want it to stay %q throughout", st.State, reads, sawJobDone, "awaiting")
@@ -350,7 +350,7 @@ func TestServeAsk_NoFlickerOnJobCompletion(t *testing.T) {
 	}
 	t.Logf("status stayed %q across %d reads over %s; job completion observed mid-window", "awaiting", reads, pollWindow)
 
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 
@@ -407,7 +407,7 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 
 	entry1 := waitForServeTestRendezvous(t, runDir)
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry1.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry1)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -430,11 +430,11 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 		t.Fatalf("TurnStart: %v", err)
 	}
 
-	pollServeAskStatusUntil(t, entry1.Address, "awaiting", 10*time.Second, 100*time.Millisecond)
+	pollServeAskStatusUntil(t, entry1, "awaiting", 10*time.Second, 100*time.Millisecond)
 	client.Close()
 
 	// Kill the daemon with the ask still pending at the transcript tail.
-	if err := shutdownServeTestDaemon(context.Background(), entry1.Address, entry1.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry1); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 	select {
@@ -469,12 +469,12 @@ func TestServeAsk_RestoreReportsAwaitingImmediately(t *testing.T) {
 	// The FIRST successful thread/read after restart must already say
 	// awaiting — connection-refused retries are fine while the daemon boots,
 	// but no idle-until-next-turn window is allowed once it answers.
-	first := waitForServeAskStatusUp(t, entry2.Address, 10*time.Second)
+	first := waitForServeAskStatusUp(t, entry2, 10*time.Second)
 	if first.State != "awaiting" {
 		t.Fatalf("first thread/read after restore = %q, want %q (no idle-until-next-turn window)", first.State, "awaiting")
 	}
 
-	if err := shutdownServeTestDaemon(context.Background(), entry2.Address, entry2.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry2); err != nil {
 		t.Fatalf("thread/shutdown (second daemon): %v", err)
 	}
 	select {

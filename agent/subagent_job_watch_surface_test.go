@@ -134,13 +134,13 @@ func assertCannotReachParentJobs(t *testing.T, child *Session, parentJobID strin
 	}
 	if res := child.reg.ExecuteCall(ctx, child.env, llm.ToolCallData{
 		ID: "status-parent", Name: "job_status",
-		Arguments: json.RawMessage(`{"target":"` + parentJobID + `"}`),
+		Arguments: json.RawMessage(`{"job_id":"` + parentJobID + `"}`),
 	}); !res.IsError {
 		t.Errorf("child read a parent-owned job: %s", res.Output)
 	}
 	if res := child.reg.ExecuteCall(ctx, child.env, llm.ToolCallData{
 		ID: "stop-parent", Name: "job_stop",
-		Arguments: json.RawMessage(`{"target":"` + parentJobID + `","max_wait_ms":0}`),
+		Arguments: json.RawMessage(`{"job_id":"` + parentJobID + `","max_wait_ms":0}`),
 	}); !res.IsError {
 		t.Errorf("child stopped a parent-owned job: %s", res.Output)
 	}
@@ -214,7 +214,7 @@ func TestTypedLeafSupervisesItsOwnJobs(t *testing.T) {
 	}
 	if st := child.reg.ExecuteCall(ctx, child.env, llm.ToolCallData{
 		ID: "status-own", Name: "job_status",
-		Arguments: json.RawMessage(`{"target":"` + jobID + `"}`),
+		Arguments: json.RawMessage(`{"job_id":"` + jobID + `"}`),
 	}); st.IsError {
 		t.Fatalf("job_status on the leaf's own job: %s", st.Output)
 	}
@@ -226,7 +226,7 @@ func TestTypedLeafSupervisesItsOwnJobs(t *testing.T) {
 	}
 	if stop := child.reg.ExecuteCall(ctx, child.env, llm.ToolCallData{
 		ID: "stop-own", Name: "job_stop",
-		Arguments: json.RawMessage(`{"target":"` + jobID + `","max_wait_ms":5000}`),
+		Arguments: json.RawMessage(`{"job_id":"` + jobID + `","max_wait_ms":5000}`),
 	}); stop.IsError {
 		t.Fatalf("job_stop on the leaf's own job: %s", stop.Output)
 	}

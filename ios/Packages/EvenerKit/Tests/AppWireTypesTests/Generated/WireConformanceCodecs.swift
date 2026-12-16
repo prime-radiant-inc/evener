@@ -445,6 +445,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(InstanceRemoveParams.self, from: json)
     case "InstanceSetDefaultParams":
         return try reencode(InstanceSetDefaultParams.self, from: json)
+    case "InstanceSetDisabledParams":
+        return try reencode(InstanceSetDisabledParams.self, from: json)
     case "InstanceSetModelDisabledParams":
         return try reencode(InstanceSetModelDisabledParams.self, from: json)
     case "JobActivityBranchState":
@@ -1563,6 +1565,8 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<InstanceRemoveParams, InstanceListResponse>.evenerInstanceRemove, named: method, from: json)
     case "evener/instance/setDefault":
         return try decodeParams(WireMethod<InstanceSetDefaultParams, InstanceListResponse>.evenerInstanceSetDefault, named: method, from: json)
+    case "evener/instance/setDisabled":
+        return try decodeParams(WireMethod<InstanceSetDisabledParams, InstanceListResponse>.evenerInstanceSetDisabled, named: method, from: json)
     case "evener/instance/setModelDisabled":
         return try decodeParams(WireMethod<InstanceSetModelDisabledParams, InstanceListResponse>.evenerInstanceSetModelDisabled, named: method, from: json)
     case "evener/instance/refreshModels":
@@ -1920,6 +1924,8 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<InstanceRemoveParams, InstanceListResponse>.evenerInstanceRemove, named: method, from: json)
     case "evener/instance/setDefault":
         return try decodeResult(WireMethod<InstanceSetDefaultParams, InstanceListResponse>.evenerInstanceSetDefault, named: method, from: json)
+    case "evener/instance/setDisabled":
+        return try decodeResult(WireMethod<InstanceSetDisabledParams, InstanceListResponse>.evenerInstanceSetDisabled, named: method, from: json)
     case "evener/instance/setModelDisabled":
         return try decodeResult(WireMethod<InstanceSetModelDisabledParams, InstanceListResponse>.evenerInstanceSetModelDisabled, named: method, from: json)
     case "evener/instance/refreshModels":
@@ -2365,6 +2371,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: InstanceRefreshModelsParams? = nil
     let _: InstanceRemoveParams? = nil
     let _: InstanceSetDefaultParams? = nil
+    let _: InstanceSetDisabledParams? = nil
     let _: InstanceSetModelDisabledParams? = nil
     let _: JobActivityBranchState? = nil
     let _: JobActivityCounts? = nil

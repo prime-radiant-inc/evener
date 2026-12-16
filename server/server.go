@@ -302,6 +302,9 @@ type Server struct {
 	// appActivity is the root tree's pulse meter (S5). The projection commits
 	// feed it and the thread list reads it, all under mu; see activityMeter.
 	appActivity activityMeter
+	// The first active status can precede admission of the answering input.
+	appActiveAskPending     bool
+	appActiveAwaitingAnswer bool
 	// appPushedFailedToolCalls is the failure count the root's last
 	// thread/status/changed carried, nil when none carried one: a running
 	// execution pushes the count when the envelope's moves past it.

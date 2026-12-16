@@ -132,7 +132,10 @@
 }
 
 .footer {
-  padding: var(--space-3) var(--space-4);
+  /* A bottom Sheet sets --sheet-footer-dock-clearance so its actions clear
+   * the home-indicator band while the sheet surface stays flush with the
+   * bottom edge; centered dialogs and side sheets keep zero. */
+  padding: var(--space-3) var(--space-4) calc(var(--space-3) + var(--sheet-footer-dock-clearance, 0px));
   background: var(--surface-inset);
   border-top: 1px solid var(--edge);
   display: flex;

@@ -659,6 +659,11 @@ extension WireMethod where Params == InstanceSetDefaultParams, Result == Instanc
     public static var evenerInstanceSetDefault: WireMethod<InstanceSetDefaultParams, InstanceListResponse> { WireMethod<InstanceSetDefaultParams, InstanceListResponse>("evener/instance/setDefault") }
 }
 
+extension WireMethod where Params == InstanceSetDisabledParams, Result == InstanceListResponse {
+    /// Sets one instance's hub availability; returns the updated list.
+    public static var evenerInstanceSetDisabled: WireMethod<InstanceSetDisabledParams, InstanceListResponse> { WireMethod<InstanceSetDisabledParams, InstanceListResponse>("evener/instance/setDisabled") }
+}
+
 extension WireMethod where Params == InstanceSetModelDisabledParams, Result == InstanceListResponse {
     /// Enables or disables one model row on an instance; returns the updated list.
     public static var evenerInstanceSetModelDisabled: WireMethod<InstanceSetModelDisabledParams, InstanceListResponse> { WireMethod<InstanceSetModelDisabledParams, InstanceListResponse>("evener/instance/setModelDisabled") }

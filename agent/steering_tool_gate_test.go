@@ -108,6 +108,31 @@ func TestTranscriptPointerSteeringSuppressedWithoutTheTool(t *testing.T) {
 	}
 }
 
+// TestTranscriptPointerSteeringRoutesCodeModeThroughRunCode covers the
+// pre-compaction pointer on the code_mode_only surface: a plain
+// read_transcript call is rejected there, so the recipe words the call as
+// the tools.read_transcript bridge inside run_code.
+func TestTranscriptPointerSteeringRoutesCodeModeThroughRunCode(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{
+		CodeMode:       true,
+		ToolMode:       ToolModeCodeModeOnly,
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	s.stateDir = t.TempDir()
+	s.steerCompactionTranscriptReminder()
+	got := s.SteeringQueueSnapshot()
+	if len(got) != 1 {
+		t.Fatalf("transcript pointer steering = %+v, want the nested recipe", got)
+	}
+	if !strings.Contains(got[0].Text, "tools.read_transcript") {
+		t.Fatalf("pointer must route through run_code's tools.read_transcript: %q", got[0].Text)
+	}
+	if strings.Contains(got[0].Text, "Default read: read_transcript(") {
+		t.Fatalf("pointer must not teach a direct call a code-mode-only session rejects: %q", got[0].Text)
+	}
+}
+
 // TestCompactionMetaReportsTheSessionsTranscriptTools pins the wiring the
 // contextmgr gate depends on: the checkpoint's recovery instruction is worded
 // from this list, so a session that never reports its tools would silently go
@@ -133,11 +158,11 @@ func TestJobNotificationOutputPointerGatesOnTranscriptTool(t *testing.T) {
 	t.Parallel()
 	n := jobNotification{JobID: "job_1", Status: "completed", TranscriptRef: "local:abc"}
 
-	withTool := formatJobNotificationBlock(n, notificationExcerpt{}, true)
+	withTool := formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderDirect)
 	if !strings.Contains(withTool, "read_transcript") {
 		t.Fatalf("notification with the tool present = %q, want the read_transcript pointer", withTool)
 	}
-	withoutTool := formatJobNotificationBlock(n, notificationExcerpt{}, false)
+	withoutTool := formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent)
 	if strings.Contains(withoutTool, "read_transcript") {
 		t.Fatalf("notification names a tool this session cannot call: %q", withoutTool)
 	}

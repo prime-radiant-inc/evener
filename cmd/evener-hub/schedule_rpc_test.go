@@ -48,7 +48,7 @@ func TestRoutes_ListRunsSetEnabledRunNowDelete(t *testing.T) {
 			case <-callCtx.Done():
 				return llm.Response{}, callCtx.Err()
 			}
-			return activityRelayTool("communicate", map[string]any{"message": "manual run ok", "next": "send_and_end_turn"}), nil
+			return activityRelayTool("communicate", map[string]any{"content": "manual run ok", "next": "send_and_end_turn"}), nil
 		},
 	}
 
@@ -103,16 +103,21 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 	}
 
 	close(releaseTurn)
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "manual run settles to succeeded", func() bool {
-		if err := f.web.schedules.loop.Tick(ctx); err != nil {
+		if err := f.web.schedules.loop.Tick(waitCtx); err != nil {
 			return false
 		}
 		var runsResp appwire.ScheduleRunsResponse
-		if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: "morning", Limit: 10}, &runsResp); err != nil {
+		if err := client.Request(waitCtx, appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: "morning", Limit: 10}, &runsResp); err != nil {
 			return false
 		}
 		return len(runsResp.Runs) == 1 && runsResp.Runs[0].Status == schedule.StatusSucceeded
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 
 	var runsPage appwire.ScheduleRunsResponse
 	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRuns, appwire.ScheduleRunsParams{ID: "morning", Limit: 1, Offset: 0}, &runsPage); err != nil {
@@ -159,7 +164,10 @@ prompt = "ROUTE-RUN-NOW-TOKEN"
 	}
 
 	// delete removes the definition file and cancels a live run.
-	f.waitIdle(ctx, t, runNowResp.Run.Ref)
+	f.waitIdle(t, runNowResp.Run.Ref)
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 	var liveRunResp appwire.ScheduleRunNowResponse
 	if err := client.Request(ctx, appwire.MethodEvenerHubScheduleRunNow, appwire.ScheduleRunNowParams{ID: "morning"}, &liveRunResp); err != nil {
 		t.Fatalf("schedule/run_now(second): %v", err)
@@ -377,7 +385,7 @@ func TestScheduleWireError(t *testing.T) {
 }
 
 func TestScheduleUpdatedBroadcastOnMutations(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := scheduleBoundedContext(t)
 	defer cancel()
 
 	f := newScheduleRPCWebFixture(t, nil)
@@ -408,11 +416,17 @@ func TestScheduleUpdatedBroadcastOnMutations(t *testing.T) {
 	}
 	jobID := created.Definition.ID
 	waitForUpdate()
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 
 	if err := f.client.Request(ctx, appwire.MethodEvenerHubScheduleSetEnabled, appwire.ScheduleSetEnabledParams{ID: jobID, Enabled: false}, &appwire.EmptyResponse{}); err != nil {
 		t.Fatalf("set_enabled: %v", err)
 	}
 	waitForUpdate()
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 
 	if err := f.client.Request(ctx, appwire.MethodEvenerHubScheduleDelete, appwire.ScheduleDeleteParams{ID: jobID}, &appwire.EmptyResponse{}); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -424,12 +438,7 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
-	prov := &scheduleScriptedProvider{
-		handler: func(_ context.Context, _ int, _ llm.Request) (llm.Response, error) {
-			return activityRelayTool("communicate", map[string]any{"message": "manual run ok", "next": "send_and_end_turn"}), nil
-		},
-	}
-	f := newScheduleRPCWebFixture(t, prov)
+	f := newScheduleRPCWebFixture(t, nil)
 	created, err := f.service.Create(ctx, schedule.JobInput{
 		Name: "No Sub Leak", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionSticky,
 		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "run now without subscribing browser",
@@ -451,15 +460,20 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 		t.Fatalf("SubscriberCount(%q) after create run_now = %d, want 0", resp1.Run.Ref, got)
 	}
 
+	waitCtx, cancelWait := scheduleBoundedContext(t)
+	defer cancelWait()
 	testwait.Until(t, "fire 1 settles and target becomes idle", func() bool {
-		_ = f.web.schedules.loop.Tick(ctx)
+		_ = f.web.schedules.loop.Tick(waitCtx)
 		st, err := f.web.schedules.store.Load()
 		if err != nil || st.Jobs[jobID] == nil || st.Jobs[jobID].ActiveRun != nil {
 			return false
 		}
-		target, err := f.web.schedules.adapter.ReadTarget(ctx, resp1.Run.Ref)
+		target, err := f.web.schedules.adapter.ReadTarget(waitCtx, resp1.Run.Ref)
 		return err == nil && target.Exists && !target.Busy
 	})
+	cancel()
+	ctx, cancel = scheduleBoundedContext(t)
+	defer cancel()
 
 	// Fire 2 starts a turn on the existing sticky session.
 	var resp2 appwire.ScheduleRunNowResponse

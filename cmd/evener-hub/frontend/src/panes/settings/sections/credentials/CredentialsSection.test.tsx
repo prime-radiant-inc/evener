@@ -164,12 +164,12 @@ describe("initial load", () => {
     fake.on("evener/instance/list", () => ({
       instances: [WORK],
       availableProviders: [
-        { id: "anthropic", name: "Anthropic", protocol: "anthropic", auth: "bearer", implicit: true },
+        { id: "anthropic", name: "Anthropic Cloud", protocol: "anthropic", auth: "bearer", implicit: true },
       ],
     }));
     render(<CredentialsSection sectionId="credentials" />);
     await screen.findByText("work");
-    expect(screen.getByText("Anthropic")).toBeTruthy();
+    expect(screen.getByText("Anthropic Cloud")).toBeTruthy();
     expect(screen.queryByText("anthropic")).toBeNull();
   });
 
@@ -1511,6 +1511,31 @@ describe("model live refresh", () => {
     // Catalog rows from the list fetch still render.
     within(inspector).getByRole("switch", { name: "claude-opus-4-6" });
   });
+});
+
+test("an instance availability switch writes only that instance and applies the returned list", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/instance/list", () => LIST);
+  fake.on("evener/instance/setDisabled", (params) => ({
+    ...LIST,
+    instances: LIST.instances.map((row) =>
+      row.name === (params as { name: string }).name
+        ? { ...row, disabled: (params as { disabled: boolean }).disabled }
+        : row,
+    ),
+  }));
+  render(<CredentialsSection sectionId="credentials" />);
+  const user = userEvent.setup();
+  const work = await screen.findByRole("switch", { name: "work" });
+  const personal = screen.getByRole("switch", { name: "personal" });
+  await user.click(work);
+  await waitFor(() => expect(work.getAttribute("aria-checked")).toBe("false"));
+  expect(fake.calls.find((call) => call.method === "evener/instance/setDisabled")?.params).toEqual({
+    name: "work",
+    disabled: true,
+    originClientId: "test-tab",
+  });
+  expect(personal.getAttribute("aria-checked")).toBe("true");
 });
 
 describe("model toggles", () => {

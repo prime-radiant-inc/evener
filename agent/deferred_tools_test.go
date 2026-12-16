@@ -734,7 +734,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 				ID:        "res-1",
 				Name:      "tool_search",
 				Type:      "function",
-				Arguments: json.RawMessage(`{"message":"ok"}`),
+				Arguments: json.RawMessage(`{"content":"ok"}`),
 			})
 		}))
 		cfg := SessionConfig{
@@ -768,7 +768,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 				t.Fatalf("%s: tool_search result tool missing from ToolDefinitions()", label)
 			}
 			props, _ := rtDef.Parameters["properties"].(map[string]any)
-			if _, hasMsg := props["message"]; !hasMsg {
+			if _, hasMsg := props["content"]; !hasMsg {
 				t.Fatalf("%s: advertised tool_search lacks communicate message property: %v", label, props)
 			}
 			for _, name := range []string{"job_watch", "manage_worktree", "read_transcript", "model_list", "web_fetch"} {
@@ -809,7 +809,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 				ID:        "res-2",
 				Name:      "tool_search",
 				Type:      "function",
-				Arguments: json.RawMessage(`{"message":"restored-ok"}`),
+				Arguments: json.RawMessage(`{"content":"restored-ok"}`),
 			})
 		}))
 		restored, err := RestoreSessionFromMetaWithConfig(rc2, withTestSessionNamer(rc2, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{
@@ -844,7 +844,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 				ID:        "res-ml-1",
 				Name:      "model_list",
 				Type:      "function",
-				Arguments: json.RawMessage(`{"message":"alias-ok","output":{"verdict":"pass"}}`),
+				Arguments: json.RawMessage(`{"content":"alias-ok","output":{"verdict":"pass"}}`),
 			})
 		}))
 		boundProfile, err := provider.WithCommunicateOutputSchema(withTestSessionNamer(rc, NewOpenAIProfile("gpt-5.2")), outputSchema)
@@ -880,7 +880,7 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 			}
 			assertPreloadedToolDef(t, td)
 			props, _ := td.Parameters["properties"].(map[string]any)
-			for _, want := range []string{"message", "next", "output"} {
+			for _, want := range []string{"content", "next", "output"} {
 				if _, present := props[want]; !present {
 					t.Fatalf("%s: advertised model_list missing result property %q: %v", label, want, props)
 				}
@@ -1736,7 +1736,7 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 	if !inspectRes.IsError {
 		t.Fatalf("job_status({}) unexpectedly succeeded: %s", inspectRes.Output)
 	}
-	if !strings.Contains(inspectRes.Output, "<system-notification>") || !strings.Contains(inspectRes.Output, `"name":"job_status"`) || !strings.Contains(inspectRes.Output, `"target"`) {
+	if !strings.Contains(inspectRes.Output, "<system-notification>") || !strings.Contains(inspectRes.Output, `"name":"job_status"`) || !strings.Contains(inspectRes.Output, `"job_id"`) {
 		t.Fatalf("job_status({}) should disclose schema cleanly, got:\n%s", inspectRes.Output)
 	}
 

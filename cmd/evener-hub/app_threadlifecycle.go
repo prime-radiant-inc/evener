@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
@@ -621,6 +622,57 @@ func validateHarnessConfigOptions(choices []appwire.HarnessConfigOptionChoice) (
 	return out, nil
 }
 
+// enforceHostSandboxFloor refuses a native thread/start whose per-launch
+// sandbox is weaker than the host's global launch layer. thread/start carries
+// no caller identity, so the global layer is the only host-wide floor a
+// sandboxed session cannot waive with launchOverrides.
+func enforceHostSandboxFloor(resolved launchconfig.Resolved) error {
+	hostName := strings.TrimSpace(resolved.Layers[launchconfig.LayerGlobal].Sandbox)
+	launchRaw := resolved.Layers[launchconfig.LayerLaunch].Sandbox
+	if launchRaw == "" || launchconfig.SandboxIsOff(hostName) {
+		return nil
+	}
+	launchName := strings.TrimSpace(launchRaw)
+	host, hostOK := parseHostSandboxFloorMode(hostName)
+	if !hostOK {
+		// The host's own launch-config diagnostic reports a bad global mode.
+		return nil
+	}
+	launch, err := agentsandbox.ParseMode(launchName)
+	if err != nil {
+		return appwire.InvalidParams("launchOverrides.sandbox is not a known sandbox mode")
+	}
+	if launch.AtLeastAsConfining(host) {
+		return nil
+	}
+	return appwire.InvalidParams("launchOverrides.sandbox may not weaken the host sandbox")
+}
+
+// parseHostSandboxFloorMode parses the host operand. The boolean is false
+// for a mode the floor cannot compare; host misconfiguration has its own
+// launch-config diagnostic, so the caller deliberately skips the floor.
+func parseHostSandboxFloorMode(name string) (agentsandbox.Mode, bool) {
+	mode, err := agentsandbox.ParseMode(name)
+	if err != nil {
+		return agentsandbox.ModeOff, false
+	}
+	return mode, true
+}
+
+// hubModelInstanceDisabled reports only a known hub-off provider. Invalid or
+// unqualified refs remain for the launch config's existing validation paths.
+func hubModelInstanceDisabled(cfg hubcore.WebConfig, raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	ref, err := hubParseModelRef(raw)
+	if err != nil || ref.Provider == "" {
+		return false
+	}
+	disabled, ok := cfg.Registry.Get().InstanceDisabled(ref.Provider)
+	return ok && disabled
+}
+
 // prepareLocalSpawn runs every check a local thread/start makes before it
 // spawns: the working directory, the launch config, the model and plugins, and
 // a caller still waiting. Everything it refuses, it refuses before any session
@@ -667,6 +719,7 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if params.LaunchOverrides != nil {
 		overrides = launchconfig.FromWire(*params.LaunchOverrides)
 	}
+	explicitModel := strings.TrimSpace(overrides.Model) != "" || strings.TrimSpace(params.Model) != ""
 	// Legacy scalar fields win over launchOverrides (per spec §5.4).
 	if params.Model != "" {
 		model := params.Model
@@ -697,6 +750,9 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if resolveErr != nil {
 		return localSpawnPlan{}, resolveErr
 	}
+	if err := enforceHostSandboxFloor(spawnResolved); err != nil {
+		return localSpawnPlan{}, err
+	}
 	// The env floor (EVENER_MODEL etc.) applies to the spawn decision too,
 	// matching the agent's own flag > env fallback: a session started now
 	// would run with the env model, so the required-model gate must accept
@@ -713,6 +769,30 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	modelRef, err := hubParseModelRef(resolvedModel)
 	if err != nil {
 		return localSpawnPlan{}, appwire.InvalidParams(err.Error())
+	}
+	// With no explicit draft model, an ambient default from launch config or
+	// the environment must not opt into a hub-off instance. Explicit choices
+	// remain valid, and saved-session resume does not pass through this path.
+	if !explicitModel && cfg.Registry != nil {
+		if disabled, ok := cfg.Registry.Get().InstanceDisabled(modelRef.Provider); ok && disabled {
+			return localSpawnPlan{}, appwire.InvalidParams("the ambient default instance is disabled; choose a model explicitly")
+		}
+	}
+	// Inherited secondary models follow the same availability boundary. Explicit
+	// per-launch secondary choices are intentional opt-ins and stay untouched.
+	if cfg.Registry != nil {
+		if overrides.FastCheapModel == "" && hubModelInstanceDisabled(cfg, spawnResolved.Effective.FastCheapModel) {
+			spawnResolved.Effective.FastCheapModel = ""
+		}
+		if overrides.ModelFallbacks == nil && spawnResolved.Effective.ModelFallbacks != nil {
+			filtered := make([]string, 0, len(*spawnResolved.Effective.ModelFallbacks))
+			for _, fallback := range *spawnResolved.Effective.ModelFallbacks {
+				if !hubModelInstanceDisabled(cfg, fallback) {
+					filtered = append(filtered, fallback)
+				}
+			}
+			spawnResolved.Effective.ModelFallbacks = &filtered
+		}
 	}
 	modelErr := validateEvenerLaunchModel(ctx, cfg, modelRef, workingDir)
 	if err := modelErr; err != nil {

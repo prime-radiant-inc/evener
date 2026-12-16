@@ -42,7 +42,7 @@ func writeProseRun(t *testing.T, stateDir, rootMessage string) {
 		}}),
 	})
 	writeFluencyTranscript(t, stateDir, proseChildID, []schema.Turn{
-		assistantTurn(fluencyToolCall("communicate", `{"message":"Child report.","end_turn":true}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"Child report.","end_turn":true}`)),
 	})
 }
 
@@ -79,7 +79,7 @@ func TestExtractRunProseCountsWhatTheAppShows(t *testing.T) {
 	stateDir := t.TempDir()
 	rootMeta(t, stateDir, proseRootID)
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
-		assistantTurn(fluencyToolCall("communicate", `{"message":"Short note.","output":{"message":"Structured body."}}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"content":"Short note.","output":{"message":"Structured body."}}`)),
 		assistantTurn(fluencyToolCall("communicate", `{"output":{"message":"Only in output."},"end_turn":true}`)),
 	})
 	p, err := extractRunProse(stateDir)

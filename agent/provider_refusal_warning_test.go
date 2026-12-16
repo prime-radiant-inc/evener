@@ -175,7 +175,7 @@ func TestSession_ProviderRefusalWarning_StreamingAnthropicWire(t *testing.T) {
 			`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_comm_1","name":"communicate","input":{}}}`,
 			``,
 			`event: content_block_delta`,
-			`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"message\":\"stream-recovered\",\"next\":\"send_and_end_turn\"}"}}`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"content\":\"stream-recovered\",\"next\":\"send_and_end_turn\"}"}}`,
 			``,
 			`event: content_block_stop`,
 			`data: {"type":"content_block_stop","index":0}`,

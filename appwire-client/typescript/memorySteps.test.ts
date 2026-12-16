@@ -126,7 +126,13 @@ test("targets a memory step's scope and path from parsed arguments", () => {
   expect(memoryFileTarget({ scope: "personal" })).toBeUndefined();
 });
 
-test("a written page shows its body under its when line, and nothing without a body", () => {
+test("a written page shows its content under its when line, and nothing without content", () => {
+  expect(memoryWritePage({ when: "When pricing", content: "# Cart\nfact" })).toBe(
+    "**When:** When pricing\n\n# Cart\nfact",
+  );
+  expect(memoryWritePage({ content: "# Cart" })).toBe("# Cart");
+  expect(memoryWritePage({ when: "When pricing", content: "" })).toBeUndefined();
+  // Older transcripts carry the page under `body`.
   expect(memoryWritePage({ when: "When pricing", body: "# Cart\nfact" })).toBe(
     "**When:** When pricing\n\n# Cart\nfact",
   );

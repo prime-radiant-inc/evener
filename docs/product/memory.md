@@ -369,14 +369,14 @@ directory, so `memory_delete` also removes the directories a deletion leaves
 empty, up to the scope root.
 
 **Writing a page.** `memory_write` takes `scope`, `file_path`, `when` (a
-required, non-blank line) and `body` (the page's Markdown), and no other
+required, non-blank line) and `content` (the page's Markdown), and no other
 property. Evener writes a frontmatter block holding `when`, stamps the page
-(below), then writes the body.
+(below), then writes the content.
 Writing a path that exists replaces the page whole. Two calls are refused and
 write nothing: a blank or missing `when` ("memory_write needs a when: one line
-saying when a future session needs the page"), and a `body` that opens with a
-frontmatter block ("body starts with a frontmatter block; put the when line in
-its own field and pass only the page's Markdown as body"). `memory_edit` stays
+saying when a future session needs the page"), and a `content` that opens with a
+frontmatter block ("page Markdown starts with a frontmatter block; remove it and
+supply the when line separately"). `memory_edit` stays
 a plain string edit, so a session changes a page's `when` by editing its
 frontmatter line or by rewriting the page with `memory_write`.
 

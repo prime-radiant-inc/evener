@@ -5,13 +5,93 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/identifier"
 )
+
+func TestArchiveNavigationSessionPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref                          string
+		hookFirst, pendingBroad, wantBroad bool
+		noDelta                            bool
+	}{
+		{name: "local receipt", ref: "local:root"},
+		{name: "remote broadcast first", ref: "host-a:root", hookFirst: true},
+		{name: "independent broad change", ref: "local:root", pendingBroad: true, wantBroad: true},
+		{name: "unknown without a change", ref: "local:unknown", noDelta: true},
+		{name: "unknown broadcast first", ref: "local:unknown", hookFirst: true, wantBroad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newAttentionPokeFixture(t)
+			project, err := identifier.ResolveProject(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			r.past.SeedForTest([]schema.SessionMeta{{ID: "root", UpdatedAt: now, CreatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: project.CanonicalPath}}})
+			r.remoteCache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+				ID: "root", Source: "host-a", CWD: project.CanonicalPath, ProjectID: project.ID, ProjectPath: project.CanonicalPath,
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive}, UpdatedAt: now.Unix(),
+			}}, true), nil)
+			web := newTestWebServerWithConfig(t, hubcore.WebConfig{Archive: r.archive, Past: r.past, RemoteThreadCache: r.remoteCache, Inputs: r.inputs})
+			r.wireNavigationInvalidation(web)
+			known := tc.ref
+			if tc.ref == "local:unknown" {
+				known = "local:root"
+			}
+			before := remoteLocationData(t, remoteLocationRead(t, web, known, nil))
+			if before.ProjectKey == "" || before.Session.Archived {
+				t.Fatalf("initial placement = %+v", before)
+			}
+			if tc.pendingBroad {
+				web.navigation.Invalidate(navigationChangeHint{AllLoadedProjects: true})
+			}
+			cfg := web.cfg
+			if tc.hookFirst {
+				// Run the scheduler after persistence and before the handler's own refresh.
+				cfg.ScratchReconcile = func() {
+					if known != tc.ref {
+						if err := r.archive.Set("", "session", "root", true, now); err != nil {
+							t.Fatal(err)
+						}
+					}
+					web.navigation.refreshPending(t.Context())
+				}
+			}
+			response, err := archiveSet(t.Context(), cfg, web.sources, web.navigation, appwire.ArchiveParams{Kind: appwire.ArchiveTargetSession, ID: tc.ref, Archived: true})
+			if err != nil || !response.OK || response.NavigationDeferred {
+				t.Fatalf("response=%+v err=%v", response, err)
+			}
+			web.navigation.refreshPending(t.Context())
+			events := web.navigation.DrainPublications()
+			if tc.noDelta {
+				if len(response.Navigation.Targets) != 0 || len(events) != 0 {
+					t.Fatalf("absent session receipt=%+v events=%+v", response.Navigation, events)
+				}
+				return
+			}
+			if len(events) != 1 || !hasNavigationTarget(events[0].Targets, appwire.NavigationTargetProject, before.ProjectKey) {
+				t.Fatalf("publications=%+v, want one update for %s", events, before.ProjectKey)
+			}
+			broad := slices.ContainsFunc(events[0].Targets, func(target appwire.NavigationInvalidationTarget) bool {
+				return target.Kind == appwire.NavigationTargetAllLoadedProjects
+			})
+			if broad != tc.wantBroad || (len(response.Navigation.Targets) == 0) != tc.hookFirst ||
+				(!tc.hookFirst && !slices.Equal(response.Navigation.Targets, events[0].Targets)) {
+				t.Fatalf("receipt=%+v publication=%+v", response.Navigation, events[0])
+			}
+			if !remoteLocationData(t, remoteLocationRead(t, web, known, nil)).Session.Archived {
+				t.Fatal("archive did not change the session placement")
+			}
+		})
+	}
+}
 
 func TestAppWireArchiveNavigationTicketConvergesWithPublisherBroadcast(t *testing.T) {
 	root := t.TempDir()
@@ -27,10 +107,10 @@ func TestAppWireArchiveNavigationTicketConvergesWithPublisherBroadcast(t *testin
 	source.mu.Lock()
 	source.inputs.Tree.Projects[0].Key = project.ID
 	source.mu.Unlock()
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{
-		Archive: closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(root, "archive.db"))),
-	})
+	r, _ := newAttentionPokeFixture(t)
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Archive: r.archive})
 	web.navigation = newTestNavigationService(t, source)
+	r.wireNavigationInvalidation(web)
 	web.appRPC = newHubAppServerWithNavigation(web.cfg, web.sources, web.navigation, web.resolveTopLevelSessionRef)
 
 	// Prime the retained snapshot, then make the real archive handler observe
@@ -111,7 +191,7 @@ func TestAppWireArchiveNavigationNoOpAndUnknownProjectSemantics(t *testing.T) {
 		t.Fatalf("repeat favorite response/events: response=%+v events=%+v", repeated.Navigation, web.navigation.DrainPublications())
 	}
 
-	// Session archive deliberately uses the handler's unscoped hint. The
+	// Unknown sessions use the handler's unscoped hint. The
 	// source still has a real p1 semantic change, so commitTargets may retain
 	// both the precise project and the wildcard target; requiring wildcard
 	// alone would incorrectly weaken the target assertion.

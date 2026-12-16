@@ -124,6 +124,11 @@ func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadLis
 	for _, id := range ids {
 		projection := s.appDescendants[id]
 		thread := projection.thread
+		if params.StatusOnly {
+			// The cached descendant projection carries only its tool inventory;
+			// live watches attach below, and a probe reads nothing else.
+			thread.Evener.Diagnostics = nil
+		}
 		thread.Evener.ActiveTurnID = s.descendantRunningTurnID(id)
 		data = append(data, thread)
 	}

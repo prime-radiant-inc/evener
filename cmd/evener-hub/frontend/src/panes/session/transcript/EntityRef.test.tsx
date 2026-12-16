@@ -1,4 +1,4 @@
-import type { ActivityJob, ActivityTree, ItemModel, TurnModel } from "@evener/appwire-client";
+import type { ActivityDelegate, ActivityJob, ActivityTree, ItemModel, TurnModel } from "@evener/appwire-client";
 import {
   buildEntityView,
   type EntityView,
@@ -903,4 +903,70 @@ test("ambiguous delegate evidence for one owner leaves the logical ID without an
   expect(screen.getByText(id)).toBeTruthy();
   expect(screen.queryByTestId("entity-trigger")).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+function delegateActivityView(id = "dlg_activity", overrides: Partial<ActivityDelegate> = {}): EntityView {
+  const delegate: ActivityDelegate = {
+    ownerSessionId: "s",
+    ownerRef: "local:s",
+    childSessionId: "child",
+    childRef: "local:child",
+    transcriptRef: "local:child",
+    type: "delegate",
+    status: "idle",
+    outcome: "completed",
+    terminal: true,
+    task: "Review the activity timing",
+    runStartedAt: "2026-09-28T20:00:00Z",
+    runEndedAt: "2026-09-28T20:00:30Z",
+    ...overrides,
+    delegateId: id,
+    branch: {},
+  };
+  const tree: ActivityTree = {
+    revision: 1,
+    root: {
+      kind: "session",
+      sessionId: "s",
+      ref: "local:s",
+      label: "root",
+      aggregate: "completed",
+      counts: { active: 0, failed: 0, completed: 1, complete: true },
+      entries: [{ kind: "delegate", delegate }],
+      branch: {},
+    },
+  };
+  const view = findEntityView(
+    buildEntityView({ sessionRef: "local:s", tree, turns: [], stale: false, ended: false }),
+    "delegate",
+    id,
+    "local:s",
+  );
+  if (!view) throw new Error("expected delegate activity fixture to resolve");
+  return view;
+}
+
+test("settled delegate activity row derives duration from run timestamps without durationMs", () => {
+  vi.useFakeTimers();
+  render(<EntityRef view={delegateActivityView("dlg_settled")} id="dlg_settled" />);
+
+  const card = focusCard();
+  expect(cardField(card, "duration")?.textContent).toBe("30s");
+  expect(cardField(card, "running")).toBeNull();
+  expect(cardField(card, "quiet")).toBeNull();
+});
+
+test("settled delegate activity row with zero elapsed timestamps shows a zero duration", () => {
+  vi.useFakeTimers();
+  render(
+    <EntityRef
+      view={delegateActivityView("dlg_zero", {
+        runStartedAt: "2026-09-28T20:00:00Z",
+        runEndedAt: "2026-09-28T20:00:00Z",
+      })}
+      id="dlg_zero"
+    />,
+  );
+
+  expect(cardField(focusCard(), "duration")?.textContent).toBe("0s");
 });

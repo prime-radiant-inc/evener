@@ -156,6 +156,18 @@ not route around a full checkout volume with
 `GOCACHE=/tmp/...`; that fills the volume the external cache exists to
 spare (kata 98x9).
 
+**Never run `go clean -cache` while lanes are running.** The ambient
+`GOCACHE` is shared by every lane on the machine, and `go clean -cache`
+deletes its subdirectories out from under any `go` or `golangci-lint` process
+reading export data, which surfaces as spurious `could not import ... (open
+...-d: no such file or directory)` failures in unrelated lanes. Go-backed
+lint runs are insulated by the sibling `LINT_GOCACHE` cache
+(`scripts/lib/lint-gocache.sh`, falling back to the session scratch when the
+sibling is not writable), but tests and fuzz runs still use the ambient cache:
+wait until the lanes are idle, or rerun the affected gate after the clean.
+Go's own cache trim already reclaims entries unused for days, so a manual
+wipe is only for a damaged cache.
+
 Disk exhaustion never announces itself otherwise. It surfaces as
 `link: mapping output file failed`, `t.TempDir()` failures, and jobstore
 open errors — four test failures were once root-caused to it after being

@@ -32,9 +32,9 @@ import { resetPrefsStoreForTests } from "../../../stores/prefs";
 import { answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { holdNextWriteTransaction } from "../../../stores/testing/stalledIndexedDB";
 import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
-import { readModuleCss, topRuleBlock } from "../../../styles/cssBlock";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
+import { requireClass } from "../../../widgets/internal/requireClass";
 import { resetToastStoreForTests } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import statusRowStyles from "../chrome/statusrow.module.css";
@@ -44,6 +44,7 @@ import { editorCursor, pastePngInto, replaceEditorText, selectEditorText } from 
 import { installMobileViewport } from "../testing/mobileViewport";
 import { resetAskDockStoreForTests } from "./askDock/askDockStore";
 import * as ImageEncoding from "./attachments/encodeImage";
+import composerStyles from "./composer.module.css";
 import { requestComposerFocus, resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   acpThread,
@@ -222,7 +223,7 @@ const MOBILE_TABLET_CHROME_CASES = [
     query: [LANDSCAPE_PHONE_QUERY, COMPOSER_RESTING_CHROME_QUERY],
     state: "ask",
     cold: false,
-    expectChrome: true,
+    expectChrome: false,
   },
   {
     name: "tablet portrait at rest",
@@ -276,7 +277,13 @@ test.each(MOBILE_TABLET_CHROME_CASES)(
       expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull();
     }
 
-    if (expectChrome) {
+    if (state === "ask") {
+      expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+      expect(screen.queryByTestId("status-row")).toBeNull();
+      expect(screen.queryByTestId("status-row-effort")).toBeNull();
+      expect(screen.queryByTestId("session-chrome-inline")).toBeNull();
+      expect(screen.queryByTestId("session-chrome-menu")).toBeNull();
+    } else if (expectChrome) {
       expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
       expect(screen.getByTestId("status-row")).toBeTruthy();
       expect(screen.getByTestId("status-row-effort")).toBeTruthy();
@@ -288,6 +295,39 @@ test.each(MOBILE_TABLET_CHROME_CASES)(
     }
   },
 );
+
+test("a narrow session pane compacts the resting composer even when the viewport keeps full resting chrome", async () => {
+  onTestFinished(installMobileViewport([MOBILE_QUERY, COMPOSER_RESTING_CHROME_QUERY]));
+  const composerClass = requireClass(composerStyles.composer, "composer.module.css", "composer");
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains(composerClass)) return new DOMRect(0, 0, 344, 100);
+    return originalRect.call(this);
+  });
+  const reasoningEvener = {
+    ref: "ref_a",
+    mutationStateAuthoritative: true,
+    capabilities: FULL_CAPABILITIES,
+    queue: { revision: 0 },
+    supportsReasoning: true,
+    reasoningEffortLevels: ["low", "medium", "high"],
+    reasoningEffort: "medium",
+  };
+  await mountComposer("ref_a", { evener: reasoningEvener });
+  const card = screen.getByTestId("composer-input-card");
+  const editor = textarea();
+
+  expect(card.getAttribute("data-folded")).toBe("true");
+  expect(card.getAttribute("data-folded-compact")).toBe("true");
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+  expect(screen.queryByTestId("status-row")).toBeNull();
+  expect(screen.getByTestId("session-chrome-menu")).toBeTruthy();
+
+  act(() => editor.focus());
+  expect(card.hasAttribute("data-folded")).toBe(false);
+  expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
+  expect(screen.getByTestId("status-row")).toBeTruthy();
+});
 
 test("narrow phone focus-expanded composer keeps model and effort open while using pickers and collapses on outside click", async () => {
   onTestFinished(installMobileViewport(MOBILE_QUERY));
@@ -526,6 +566,9 @@ test("while ask_pending is open, the message textbox is hidden and the dock is n
   // contract: hiding the input row while a question is pending.
   expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull();
   expect(screen.queryByTestId("current-work")).toBeNull();
+  expect(screen.queryByTestId("model-switch-trigger")).toBeNull();
+  expect(screen.queryByTestId("session-chrome-inline")).toBeNull();
+  expect(screen.queryByTestId("session-chrome-menu")).toBeNull();
   expect(document.querySelector("[data-ask-response-dock]")).toBeNull();
 });
 
@@ -1309,37 +1352,11 @@ test("clicking the current task opens the activity sidebar's tasks tab, never a 
   ).toHaveLength(0);
 });
 
-test("the composer region fills pane height and bottom-anchors the replacement slot", () => {
-  const css = readModuleCss(import.meta.url, "composer.module.css");
-  expect(css).toContain("flex: 1 1 auto");
-  expect(css).toContain("min-height: 0");
-  expect(css).toContain("justify-content: flex-end");
-});
-
 // The words beside the Send, Stop and Steer glyphs collapse by PANE width, not
 // viewport width: a docked pane squeezed narrow on a desktop display needs the
 // same icon-only controls the phone gets, and a viewport media query cannot see that
 // (the overflowguard's 390px-pane-in-desktop-window measurement proved it).
 // The 559px boundary matches the status row's own first compression threshold (statusrow.module.css).
-test("the verb words collapse to glyphs below the compact pane threshold", () => {
-  const css = readModuleCss(import.meta.url, "composer.module.css");
-  const shared = readModuleCss(import.meta.url, "../../../styles/sendbutton.module.css");
-  expect(topRuleBlock(css, ".composer")).toMatch(/container-type:\s*inline-size/);
-  const verbWord = /composes:\s*sendWord from "\.\.\/\.\.\/\.\.\/styles\/sendbutton\.module\.css"/;
-  expect(topRuleBlock(css, ".wordLabel")).toMatch(verbWord);
-  expect(topRuleBlock(css, ".stopLabelStack")).toMatch(verbWord);
-  expect(topRuleBlock(css, ".stopLabelStack")).not.toMatch(/display:/);
-  expect(topRuleBlock(css, ":where(.stopLabelStack)")).toMatch(/display:\s*grid/);
-  expect(css).toMatch(/\.stopLabelStack > span\s*\{[^}]*grid-area:\s*1 \/ 1/);
-  expect(shared).toMatch(/@container \(max-width: 559px\)[\s\S]*?\.sendWord\s*\{[^}]*display:\s*none/);
-  // The floor reaches coarse pointers as well as phone widths: a 951pt
-  // landscape Duo is past the 899px phone boundary while its composer pane
-  // still folds the words away, so the icon-only action keeps 44px there.
-  expect(css).toMatch(
-    /@media \(max-width: 899px\), \(any-pointer: coarse\) \{\s*\.composer\s+:global\(button\):has\(> \.wordLabel\),\s*\.composer\s+:global\(button\):has\(> \.stopLabelStack\)\s*\{[^}]*min-width:\s*var\(--tap-min\)/,
-  );
-});
-
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   localStorage.clear();

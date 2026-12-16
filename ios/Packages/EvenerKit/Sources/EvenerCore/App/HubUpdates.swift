@@ -8,6 +8,7 @@ import Observation
 @MainActor @Observable
 public final class HubUpdates {
     public enum Phase: Equatable { case ready, checking, installing, reconciling, restarting, restartUnconfirmed }
+    public enum NextAction { case check, restart, install, installAndRestart }
     public private(set) var channel = ""
     public private(set) var check: UpdateCheckResponse?
     public private(set) var phase = Phase.ready
@@ -35,6 +36,15 @@ public final class HubUpdates {
     }
 
     public var canRestart: Bool { canAct && check?.restartSupported == true }
+
+    public var nextAction: NextAction {
+        if phase == .restartUnconfirmed, canRestart, let check, check.restartPending,
+           let previous = usable(baseline?.incarnation), check.startedAt == previous { return .restart }
+        guard phase == .ready else { return .check }
+        if canRestart && check?.restartPending == true { return .restart }
+        guard canInstall else { return .check }
+        return canRestart || combinedUpdate ? .installAndRestart : .install
+    }
 
     private var canAct: Bool {
         connected && !busy && checkGeneration == session.generation && check?.channel == channel
@@ -161,6 +171,9 @@ public final class HubUpdates {
             }
             do { try await session.clock.sleep(for: .seconds(1)) } catch { break }
         } while session.clock.now() < deadline
+        // The previous offer predates the restart. Keep the evidence visible,
+        // but don't act on it until a fresh read establishes what's running.
+        checkGeneration = -1
         phase = .restartUnconfirmed
     }
 
@@ -194,6 +207,104 @@ public final class HubUpdates {
     }
 }
 
+@MainActor @Observable
+public final class HostInventoryState {
+    public private(set) var rows: [HostRow] = []
+    public private(set) var loaded = false
+    private var receipts: [String: OperationRecord] = [:]
+
+    public init() {}
+
+    public func record(_ operation: OperationRecord) {
+        receipts[operation.host] = operation
+    }
+
+    public func receipt(for host: HostRow) -> OperationRecord? {
+        guard let record = receipts[host.name], record.generation == host.generation,
+              record.incarnationId == host.incarnationId else { return nil }
+        return record
+    }
+
+    public func load(from session: HubSession) async throws {
+        rows = try await session.call(.evenerHostList, NoParams()).hosts
+        loaded = true
+        for host in rows {
+            guard let record = receipt(for: host), record.inProgress else { continue }
+            let records = try await session.hostOperations(for: host, tracking: record.id)
+            if let current = records.first(where: { $0.id == record.id }) { receipts[host.name] = current }
+        }
+    }
+}
+
+/// Opening a plan replaces the previous review for that host. Only explicit
+/// selection requests one, and only confirmation submits its operation ID.
+@MainActor @Observable
+public final class HostUpdateReview {
+    private let session: HubSession
+    private var selection: (id: String, incarnation: String, generation: Int)?
+    private var offer: HostPlanPlanned?
+
+    public init(session: HubSession) { self.session = session }
+    public var plan: HostPlan? { offer?.plan }
+    public var operations: [OperationRecord] = []
+    public var activeOperation: OperationRecord? { operations.first(where: \.inProgress) }
+
+    public func cancel() {
+        selection = nil
+        offer = nil
+    }
+
+    public func select(_ host: HostRow) async throws {
+        cancel()
+        guard host.canReviewUpdate else { throw HostSettingsError.changed }
+        guard activeOperation == nil else { return }
+        let id = UUID().uuidString
+        selection = (id, host.incarnationId, session.generation)
+        let result = try await session.call(.evenerHostPlan, HostPlanParams(name: host.name))
+        guard selection?.id == id else { return }
+        guard selection?.generation == session.generation else { throw HostSettingsError.changed }
+        switch result {
+        case .hostPlanPlanned(let response):
+            guard response.plan.host == host.name, response.plan.generation == host.generation,
+                  !response.token.isEmpty else { throw HostSettingsError.changed }
+            offer = response
+        case .hostPlanNoToken(let refusal):
+            throw MaintenanceError.noPlan(refusal.diagnostic?.summary ?? refusal.staleFacts.message)
+        case .unknown: throw MaintenanceError.noPlan("")
+        }
+    }
+
+    public func deploy(to host: HostRow, inventory: HostInventoryState) async throws -> String {
+        guard let selection, let offer, host.canReviewUpdate, host.name == offer.plan.host,
+              host.generation == offer.plan.generation, host.incarnationId == selection.incarnation,
+              session.generation == selection.generation else { throw HostSettingsError.changed }
+        do {
+            let receipt = try await session.call(.evenerHostDeploy, HostDeployParams(name: host.name,
+                token: offer.token, operationId: selection.id))
+            // The operator can return to the list before the editor reads operation history.
+            inventory.record(OperationRecord(id: receipt.id, clientOperationId: receipt.clientOperationId,
+                host: host.name, generation: host.generation, incarnationId: host.incarnationId,
+                kind: "deploy", state: receipt.state))
+            if self.selection?.id == selection.id { cancel() }
+            return receipt.id
+        } catch let error as WireCallError {
+            if self.selection?.id == selection.id,
+               error.evenerErrorInfo == ErrorInfo.tokenExpired.rawValue || error.evenerErrorInfo == ErrorInfo.tokenSuperseded.rawValue {
+                cancel()
+            }
+            throw error
+        }
+    }
+}
+
+extension HostRow {
+    public var canReviewUpdate: Bool { !removed && !midAttach && openRemnantId.isEmpty }
+}
+
+extension OperationRecord {
+    public var inProgress: Bool { state == .pending || state == .running }
+}
+
 /// At the supported v7 floor the combined action is specified by the absence
 /// of restartSupported. A modern hub's explicit false permits install alone.
 private struct UpdateOffer: Decodable {
@@ -208,10 +319,12 @@ private struct UpdateOffer: Decodable {
 
 private enum MaintenanceError: LocalizedError {
     case channelChanged, restartRefused
+    case noPlan(String)
     var errorDescription: String? {
         switch self {
         case .channelChanged: "The hub checked a different channel. Check again before installing."
         case .restartRefused: "The hub did not accept the restart."
+        case .noPlan(let reason): reason.isEmpty ? "The hub couldn't prepare an update. Review the host's status." : reason
         }
     }
 }

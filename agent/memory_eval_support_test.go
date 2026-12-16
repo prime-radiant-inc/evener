@@ -640,7 +640,10 @@ func memoryEvalJSON(v any) string {
 }
 func memoryEvalGoEnv() string {
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	return fmt.Sprintf("PATH=%s GOROOT=%s GOENV=off HOME=/tmp GOCACHE=/tmp/memory-go-cache GOMODCACHE=/tmp/memory-go-mod GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOMAXPROCS=2 ", quote(filepath.Join(memoryEvalToolchainRoot, "bin")+":/usr/bin:/bin"), quote(memoryEvalToolchainRoot))
+	// The sandbox env floor points the Go caches at the session scratch.
+	// Spelling them here would place them in bwrap's private /tmp and rebuild
+	// the toolchain on every command.
+	return fmt.Sprintf("PATH=%s GOROOT=%s GOENV=off HOME=/tmp GOTOOLCHAIN=local GOPROXY=off GOWORK=off GOMAXPROCS=2 ", quote(filepath.Join(memoryEvalToolchainRoot, "bin")+":/usr/bin:/bin"), quote(memoryEvalToolchainRoot))
 }
 func memoryEvalFixture(t *testing.T, pair, workspace string) {
 	t.Helper()
@@ -698,7 +701,14 @@ var _ = reflect.DeepEqual
 }
 func memoryEvalVerify(ctx context.Context, t *testing.T, home, workspace, stage string) (bool, string, error) {
 	t.Helper()
-	verifier, scratch := memoryEvalDisposable(t), memoryEvalDisposable(t)
+	verifier := memoryEvalDisposable(t)
+	// One verifier scratch per isolated process keeps the sandboxed Go build
+	// cache warm across verifications; a cold toolchain compile consumes much
+	// of the stage deadline under load.
+	scratch := filepath.Join(home, "verify-scratch")
+	if err := os.MkdirAll(scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
 	// Confined file reads reject candidate symlinks. Copy only production source,
 	// never agent-written tests, which cannot replace the verifier's assertions.
 	sourceEnv := memoryEvalLocal(t, home, workspace, t.TempDir())
@@ -1026,6 +1036,9 @@ func memoryEvalRunPairs(t *testing.T, b *memoryEvalAdmission, c *llm.Client, p *
 		}
 		for _, disabled := range []bool{false, true} {
 			root, workspace := memoryEvalDisposable(t), memoryEvalDisposable(t)
+			// The stages of one arm share their workspace, so they share the
+			// session scratch and the sandboxed Go build cache inside it.
+			scratch := t.TempDir()
 			memoryEvalFixture(t, pair, workspace)
 			armStart := time.Now()
 			prior := ""
@@ -1076,7 +1089,7 @@ func memoryEvalRunPairs(t *testing.T, b *memoryEvalAdmission, c *llm.Client, p *
 						return err
 					}
 					cfg := memoryEvalConfig(ctx, root, disabled, stage.cap)
-					s, err := NewSession(c, p, memoryEvalLocal(t, home, workspace, t.TempDir()), cfg)
+					s, err := NewSession(c, p, memoryEvalLocal(t, home, workspace, scratch), cfg)
 					if err != nil {
 						cancel()
 						t.Fatal("memory eval session infrastructure failure")

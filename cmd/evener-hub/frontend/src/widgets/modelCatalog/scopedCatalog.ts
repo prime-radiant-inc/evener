@@ -18,7 +18,7 @@ export function mergeCatalogEntry(
   if (existing === undefined) return incoming;
   if (existing.provider !== incoming.provider || existing.model !== incoming.model) return incoming;
 
-  const merged: ModelCatalogEntry = { ...existing };
+  const merged: ModelCatalogEntry = { ...existing, instanceDisabled: incoming.instanceDisabled };
   if (incoming.displayName !== "") merged.displayName = incoming.displayName;
 
   const optionalFields = [

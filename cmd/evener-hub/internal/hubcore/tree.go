@@ -1469,13 +1469,23 @@ func ProjectNameLess(a, b TreeProject) bool {
 // slices.SortFunc.
 func ProjectNameCompare(a, b TreeProject) int { return compareFromLess(a, b, ProjectNameLess) }
 
+// liveNodeAttentionRank ranks one Live row for the sidebar's order. A waiting
+// rest is in flight, so it shares the working attention rank and pages
+// alongside the rows whose own turn runs instead of falling into the idle tail.
+func liveNodeAttentionRank(node TreeNode) int {
+	level := attentionLevel(node.State, node.AskPending, node.ApprovalPending, node.AwaitingAnswer)
+	if waitingRest(node.State, level, node.WakePending) {
+		return hubapi.AttentionRank("active", false, false, false)
+	}
+	return hubapi.AttentionRank(node.State, node.AskPending, node.ApprovalPending, node.AwaitingAnswer)
+}
+
 // sortLiveNodes orders the Live tier by attention rank, highest first, then by
 // the Hub session ordering contract.
 func sortLiveNodes(liveNodes []TreeNode, metaMap map[string]*schema.SessionMeta, liveMap map[string]LiveEntry) {
 	sort.SliceStable(liveNodes, func(i, j int) bool {
 		a, b := &liveNodes[i], &liveNodes[j]
-		ri, rj := hubapi.AttentionRank(a.State, a.AskPending, a.ApprovalPending, a.AwaitingAnswer),
-			hubapi.AttentionRank(b.State, b.AskPending, b.ApprovalPending, b.AwaitingAnswer)
+		ri, rj := liveNodeAttentionRank(*a), liveNodeAttentionRank(*b)
 		if ri != rj {
 			return ri > rj
 		}

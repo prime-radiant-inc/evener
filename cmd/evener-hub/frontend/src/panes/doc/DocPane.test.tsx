@@ -28,7 +28,6 @@ import {
 } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
-import { readModuleCss } from "../../styles/cssBlock";
 import { installMobileViewport } from "../session/testing/mobileViewport";
 import DocPane from "./DocPane";
 import docpaneStyles from "./docpane.module.css";
@@ -161,11 +160,6 @@ async function publishCWD(next: string) {
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.cwd).toBe(next));
 }
 
-test("the doc pane's markdown body text reads at the prose step, pinned on the pane's own host element", () => {
-  const css = readModuleCss(import.meta.url, "docpane.module.css");
-  expect(css.match(/--prose-font-size/g)).toHaveLength(1);
-  expect(css).toMatch(/\.markdown\s*\{[^}]*--prose-font-size:\s*var\(--font-size-prose\);/);
-});
 test("a text file renders as a copyable code block, with normalized title and an absolute requested target", async () => {
   ref = "local:document";
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");

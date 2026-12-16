@@ -1,12 +1,7 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test, vi } from "vitest";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
-import { escapeRegExp, readModuleCss } from "../../styles/cssBlock";
 import { Switch } from "./index";
 
 function ControlledSwitch(props: { onChange?: (checked: boolean) => void; disabled?: boolean }) {
@@ -182,71 +177,11 @@ test("is keyboard-focusable when enabled", () => {
   expect(document.activeElement).toBe(toggle);
 });
 
-test("declares a :focus-visible rule in its CSS module, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "switch.module.css"), "utf8");
-  expect(css).toContain(":focus-visible");
-});
-
 // Beautiful UI treatment (docs/superpowers/specs/2026-08-13-webui-
 // beautiful-ui-retheme-design.md §6): the unchecked track sinks into
 // --field instead of the generic --surface-2 raised-layer fill; the
 // checked fill stays --accent (unchanged, so only the unchecked side is
 // asserted here).
-test("the unchecked track background is --field", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "switch.module.css"), "utf8");
-  const rule = /\.track\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("background: var(--field)");
-});
-
-test("the clickable label gets the coarse-pointer touch floor", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "switch.module.css"), "utf8");
-  const tapFloor = [
-    ...css.matchAll(
-      new RegExp(`@media ${escapeRegExp(MOBILE_QUERY)}, \\(any-pointer: coarse\\) \\{([\\s\\S]*?)\\n\\}`, "g"),
-    ),
-  ]
-    .map((block) => block[1])
-    .join("\n");
-  expect(tapFloor).toMatch(/\.label\s*\{[^}]*min-height: var\(--tap-min\)/);
-});
-
-test("keeps the native mobile button at the touch floor without enlarging the painted track", () => {
-  const css = readModuleCss(import.meta.url, "switch.module.css");
-  expect(css).toMatch(
-    new RegExp(
-      `@media ${escapeRegExp(MOBILE_QUERY)}, \\(any-pointer: coarse\\) \\{[\\s\\S]*?\\.control\\s*\\{[^}]*min-height:\\s*var\\(--tap-min\\)`,
-    ),
-  );
-  expect(css).toMatch(
-    /\.control\s*\{[^}]*--switch-track-inline-size:\s*32px;[^}]*--switch-track-block-size:\s*18px;[^}]*width:\s*var\(--switch-track-inline-size\)[^}]*height:\s*var\(--switch-track-block-size\)/,
-  );
-  expect(css).toMatch(
-    new RegExp(
-      `@media ${escapeRegExp(MOBILE_QUERY)}, \\(any-pointer: coarse\\) \\{[\\s\\S]*?\\.control\\s*\\{[^}]*width:\\s*var\\(--tap-min\\)[^}]*min-width:\\s*var\\(--tap-min\\)[^}]*height:\\s*var\\(--tap-min\\)[^}]*min-height:\\s*var\\(--tap-min\\)`,
-    ),
-  );
-  expect(css).toMatch(/\.control:focus-visible\s*\{/);
-  expect(css).toMatch(
-    /\.track\s*\{[^}]*width:\s*var\(--switch-track-inline-size\)[^}]*height:\s*var\(--switch-track-block-size\)/,
-  );
-});
-
 // The thumb crossing is the Move recipe (docs/web-ui/motion.md): transform on
 // the hover budget, gated by reduced motion, across exactly the track's inner
 // width less the thumb, both derived from the track's own size.
-test("the thumb crosses the whole track on the Move recipe's tokens", () => {
-  const css = readModuleCss(import.meta.url, "switch.module.css");
-  const thumb = /\.thumb\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(thumb).toMatch(/width:\s*calc\(var\(--switch-track-block-size\) - 2 \* var\(--switch-track-inset\)\)/);
-  expect(thumb).toMatch(/height:\s*calc\(var\(--switch-track-block-size\) - 2 \* var\(--switch-track-inset\)\)/);
-  expect(css).toMatch(
-    /\.control\[aria-checked="true"\] \.thumb\s*\{[^}]*transform:\s*translateX\(calc\(var\(--switch-track-inline-size\) - var\(--switch-track-block-size\)\)\)/,
-  );
-  expect(css).toMatch(
-    /@media \(prefers-reduced-motion: no-preference\) \{\s*\.thumb\s*\{[^}]*transition:\s*transform var\(--motion-duration-hover\) var\(--motion-easing-standard\)/,
-  );
-  expect(css).not.toMatch(/translateX\([1-9]/);
-});

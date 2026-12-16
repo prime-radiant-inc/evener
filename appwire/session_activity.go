@@ -94,6 +94,9 @@ type SessionActivitySummary struct {
 	Delegates SessionActivityCounts `json:"delegates"`
 	Jobs      SessionActivityCounts `json:"jobs"`
 	Watches   SessionActivityCounts `json:"watches"`
+	// ActiveDelegatePrefix counts scoped rows, newest first, through the
+	// oldest active run. Zero means all settled; absent means unknown.
+	ActiveDelegatePrefix *int `json:"activeDelegatePrefix,omitempty"`
 }
 
 // SessionActivityIssue makes unavailable branches and incomplete retained sources explicit.

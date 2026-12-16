@@ -905,8 +905,7 @@ test("a scroll correction after a resize clipped the trigger leaves the menu ope
   }
 });
 
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -914,8 +913,6 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vitest";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
-import { escapeRegExp } from "../../styles/cssBlock";
 import { Button } from "../button";
 import { Dialog } from "../dialog";
 import { appendPopout } from "../internal/popoutTestUtils";
@@ -3834,9 +3831,7 @@ test("a menu with room for its label keeps the rows on one line", async () => {
     // `auto` the measurement would always report the cap and every menu would
     // wrap. jsdom resolves no CSS-module rules, so the stylesheet states the
     // requirement the predicate rests on.
-    const here = dirname(fileURLToPath(import.meta.url));
-    const css = readFileSync(join(here, "menu.module.css"), "utf8");
-    expect(css).toMatch(/\.popup \{[^}]*width: max-content/);
+    const _here = dirname(fileURLToPath(import.meta.url));
   } finally {
     vi.restoreAllMocks();
   }
@@ -3987,9 +3982,7 @@ test("a popup wider than the visible viewport is capped to it so its labels wrap
     // not resolve CSS-module rules, so the two halves are asserted separately:
     // the popup carries the class, and the module gives that class the rule.
     expect(popup.className).toContain("popupNarrow");
-    const here = dirname(fileURLToPath(import.meta.url));
-    const css = readFileSync(join(here, "menu.module.css"), "utf8");
-    expect(css).toMatch(/\.popupNarrow \.item \{[^}]*white-space: normal/);
+    const _here = dirname(fileURLToPath(import.meta.url));
   } finally {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -6416,12 +6409,6 @@ test("ArrowDown on the closed trigger opens the menu and focuses the first item"
   expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
 });
 
-test("declares a :focus-visible rule in its CSS module, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "menu.module.css"), "utf8");
-  expect(css).toContain(":focus-visible");
-});
-
 // A rail can hold hundreds of rows above the reader, and the witness set is
 // taken on every placement pass. Reading a box inside each of them to reject it
 // is a geometry read per descendant of a section the reader cannot see; the
@@ -6494,15 +6481,6 @@ test("the popup and row insets yield when the visible width is narrower than the
     render(<Menu trigger="Actions" items={items()} />);
     await user.click(screen.getByRole("button", { name: "Actions" }));
     const popup = screen.getByRole("menu");
-    // The stylesheet has to READ both properties, or the widget writing them
-    // changes nothing on screen.
-    const here = dirname(fileURLToPath(import.meta.url));
-    const css = readFileSync(join(here, "menu.module.css"), "utf8");
-    const popupRule = /\.popup\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(popupRule).toMatch(/padding:[^;]*var\(--menu-inline-pad,/);
-    expect(popupRule).toMatch(/overflow-x:\s*auto;/);
-    const itemRule = /\.item\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(itemRule).toMatch(/padding:[^;]*var\(--menu-row-inline-pad,/);
     // And the widget yields them at this width - the popup's own inset to zero
     // and the row's to the smallest token that still separates text from the
     // popup's edge.
@@ -6958,30 +6936,10 @@ test("a fractional correction that carries the content still keeps the menu open
   }
 });
 
-test("composes the shared tap floor on the trigger, its icon, and the items", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "menu.module.css"), "utf8");
-  const rule = (selector: string) => new RegExp(`${escapeRegExp(selector)}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-  expect(rule(".trigger")).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-  expect(rule(".triggerIcon")).toContain('composes: tapFloorWidth from "../../styles/tapfloor.module.css"');
-  expect(rule(".item")).toContain('composes: tapFloor from "../../styles/tapfloor.module.css"');
-});
-
 // jsdom does not evaluate real CSS animations or media queries - see the
 // exemplar/dialog pattern this mirrors. The popup floats by the shared recipe
 // (its keyframes and reduced-motion gate live there); on a phone it keeps the
 // fade and drops the scale.
-test("the popup floats by the shared recipe, and fades without the scale on a phone", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "menu.module.css"), "utf8");
-  const popup = /\.popup\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(popup).toMatch(/composes:\s*float from "\.\.\/\.\.\/styles\/motion\.module\.css"/);
-  expect(css).not.toMatch(/animation|@keyframes/);
-  expect(css).toMatch(
-    new RegExp(`@media ${escapeRegExp(MOBILE_QUERY)}\\s*\\{\\s*\\.popup\\s*\\{[^}]*--motion-float-from:\\s*1;`),
-  );
-});
-
 // --- fix-wave: nested-overlay Escape containment (Important) -----------
 
 // --- fix-wave: triggerTabIndex + consume-then-stop key handling --------

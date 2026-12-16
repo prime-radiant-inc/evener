@@ -58,6 +58,10 @@ conditional replies. A known root opens while [location lookup](../evener-hub-we
 confirms placement. A child waits for its owner. [Archived lists](../../appwire-client/typescript/archivedListStore.ts)
 have separate cursor reads and reset on connection replacement or recovery.
 
+The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
+groups loaded project pages once per projection. Each catalog keeps the first
+entry for a project. A project can reuse its rows while its inputs stay the same.
+
 `evener/navigation/invalidated` refreshes matching resources. Because targets
 omit individual refs, the [revalidator](../../appwire-client/typescript/state/navigation/revalidator.ts)
 also refreshes every **active** location. A route, visible session pane,
@@ -68,16 +72,31 @@ owner releases it. A later visit checks for moves
 and deletions. A sequence gap or an advanced sequence on reconnect refreshes all
 loaded keys. A new generation starts over. At the same sequence the store
 retries stale and failed resources.
-[Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) write
-pin, archive or delete work and reconcile affected views with hub replies
-and invalidations. Navigation rows carry status and tallies. Opening a
-project does not request its sessions' activity collections.
+[Rail actions](../../cmd/evener-hub/frontend/src/shell/rail/actions.ts) reconcile
+pins, archives and deletions with hub replies and invalidations. A successful
+session archive reply confirms the write. An empty target list does not mean
+the sidebar is current. A broadcast can arrive before the reply or while the
+browser checks the session's location. Before updating the cached archive flag,
+the browser waits for that location and any visible rows still refreshing for
+the session. A project archive can override a session restore. One
+deadline covers confirmation, even if new broadcasts restart individual
+reads. A deferred, failed or timed-out refresh releases the temporary hide
+and leaves the cache alone. The sidebar can catch up on a later invalidation
+or reconnect without repeating the write.
+
+Navigation rows carry status and tallies. Opening a project does not request
+its sessions' activity collections.
 
 **Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
 filters local commands and can scan the current display, including resident
 bodies. Its debounced workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
 for live, past and indexed transcript matches. A query token rejects late
-results. Selecting a hit routes to its session. In-session [Find](history-content.md#two-phase-find)
+results. Selecting a hit routes to its session. Roster updates and reads of
+saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
+without waiting for the search database. A search catches up on deferred
+changes and uses the resident index if the database is still out of date.
+
+In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
 reads omitted bodies in order; stepping older can also page history. Changing
 the query or closing Find cancels the sweep and releases its match pin.
@@ -152,6 +171,10 @@ for the background queue.
    [snapshot of the occupied slots](../evener-hub-web-routing.md#stalled-reads).
 3. **Merge and publish.** The store checks ownership and generation, replays
    notifications across the read's snapshot boundary and publishes the model.
+   The [history merge](../../appwire-client/typescript/transcriptHistory.ts)
+   stops at the first matching item for a single update. A second lookup in
+   the same turn builds an identity index for the rest of the merge. Display
+   order stays separate from identity.
    A resync or gap can request another read. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
@@ -230,7 +253,8 @@ for the background queue.
 | [Attention](attention-navigation.md) | `evener/attention/changed` supplies changes and a summary through navigation. [Notifications](../../cmd/evener-hub/frontend/src/notifications/index.ts) compare transitions, rebaseline on reconnect and update each tab's title and favicon. Web Locks select one tab for eligible sound and desktop alerts. Without locks each tab can alert. |
 | [Rail rows and hover cards](../../cmd/evener-hub/frontend/src/shell/rail/RailRow.tsx) | A card reuses a canonical or watched model or reads metadata once without turns or a subscription. Working rows and cards [share a pulse sample](../../cmd/evener-hub/frontend/src/shell/rail/railActivity.ts) per ref. While visible and connected, the rail groups `evener/activity/read` by source, up to 500 refs per request, on first demand and every 10 seconds. It skips pending refs and falls back to row facts after 20 seconds without a fresh answer. Each local batch costs one [roster scan](../../cmd/evener-hub/app_activity.go). When Overview moves the rail offscreen, these reads pause while Live transcripts keep updating. |
 | [Seen marks](../../cmd/evener-hub/frontend/src/panes/session/markSeen.ts) | A session in front updates local read progress and sends the hub its seen mark for other devices. Opening or returning to the visible pane samples [motion](pulse-meter.md); a failed read leaves the turn end as evidence. New turn ends advance the mark. |
-| [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) itself asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
+| [Session activity](session-activity.md) | The [activity store](../../appwire-client/typescript/sessionActivityStore.ts) shares demand by client, ref and scope. Summary and paged collections are separate. [Agents](../../cmd/evener-hub/frontend/src/shell/activitybar/AgentsTab.tsx) stops asking for older pages while history is closed and the summary and loaded tree account for every active branch. The [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useEntityView.ts) independently asks for session jobs and subtree delegates. Panels also request watches and activity details. Updates refresh interested views; reconnect and resync rebuild requested depth. Releasing the last observer releases its lease. |
+| Background shell commands | [Collapsed rows](../../cmd/evener-hub/frontend/src/panes/session/transcript/tools/shellTool.tsx) show status from the same session jobs list as the Jobs panel. A missing row can advance the list a page at a time. Every 30 seconds the visible transcript samples only pages containing mounted running jobs, once per page. Expanding a row reads its bounded tail; a hover card reads a tail on demand. |
 | Job output and tasks | A [job log reader](../../cmd/evener-hub/frontend/src/panes/transcript/jobLogReader.ts) polls metadata and live output by owner ref and job ID while readable, retains byte windows and pages older output on demand. Terminal jobs stop live polling. [Tasks](../../appwire-client/typescript/taskPanelState.ts) use a separate list refreshed by task updates and resync. |
 | Other session views | Links, goals, notes and session details follow thread fields and updates. [Human note drafts](../../cmd/evener-hub/frontend/src/stores/humanNoteDrafts.ts) coalesce saves and track confirmation. [Schedules](../../cmd/evener-hub/frontend/src/panes/schedules/useSchedules.ts) read the hub list, page runs and act on [scheduled jobs](scheduled-jobs.md); schedule updates refresh the list. |
 
@@ -244,7 +268,11 @@ for the background queue.
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or
   reloading can issue another read; superseded results cannot replace it.
   [Transcript images](../../cmd/evener-hub/web_workspace.go) use a separate
-  content-addressed route, `/s/<ref>/images/<sha>`.
+  content-addressed route, `/s/<ref>/images/<sha>`. That route re-derives the
+  media type from the stored bytes and serves only allowlisted raster image
+  types; local and host-proxied transcript image responses are attachments
+  with `X-Content-Type-Options: nosniff`, and a client-declared transcript
+  media type is never replayed.
 - **Local choices.** [Preferences](../../cmd/evener-hub/frontend/src/stores/prefs.ts),
   layout and read progress use browser storage. Theme, focus, scrolling and
   selection can change the view without a hub write. [Transcript display](../../cmd/evener-hub/frontend/src/stores/transcriptDisplay/crossTabSync.ts)

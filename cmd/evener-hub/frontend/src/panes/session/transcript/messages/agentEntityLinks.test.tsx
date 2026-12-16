@@ -7,6 +7,7 @@ import {
   activitySidebarStore,
   resetActivitySidebarStoreForTests,
 } from "../../../../shell/activitybar/activitySidebarStore";
+import { refParam } from "../../../../shell/routing";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
 import { TranscriptRenderProvider } from "../../../../transcriptDisplay/renderContext";
 import "../../../doc";
@@ -676,6 +677,40 @@ test("a session link opens its conversation beside", () => {
   expect(workspaceStore.getState().panes).toEqual(
     expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "local:child" } })]),
   );
+});
+
+test("a session:local link in a remote transcript qualifies against its host source", () => {
+  const remote: ThreadModel = { ...thread, ref: "remote:viewer" };
+  render(agentMessage("[sibling session](session:local:sibling)", new Map(), false, { snapshot: remote }));
+
+  fireEvent.click(screen.getByRole("link", { name: "sibling session session" }));
+  expect(workspaceStore.getState().panes).toEqual(
+    expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "remote:sibling" } })]),
+  );
+  expect(workspaceStore.getState().panes.some((pane) => refParam(pane.params) === "local:sibling")).toBe(false);
+});
+
+test("a session link with an explicit source stays as written in a remote transcript", () => {
+  const remote: ThreadModel = { ...thread, ref: "remote:viewer" };
+  render(agentMessage("[other session](session:other:sibling)", new Map(), false, { snapshot: remote }));
+
+  fireEvent.click(screen.getByRole("link", { name: "other session session" }));
+  expect(workspaceStore.getState().panes).toEqual(
+    expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "other:sibling" } })]),
+  );
+});
+
+test("a remote session link publishes its qualified URL on mobile", () => {
+  const restore = installMobileViewport();
+  onTestFinished(() => {
+    restore();
+    window.history.replaceState({}, "", "/");
+  });
+  const remote: ThreadModel = { ...thread, ref: "remote:viewer" };
+  render(agentMessage("[sibling session](session:local:sibling)", new Map(), false, { snapshot: remote }));
+
+  fireEvent.click(screen.getByRole("link", { name: "sibling session session" }));
+  expect(window.location.pathname).toBe("/s/remote%3Asibling");
 });
 
 test.each([

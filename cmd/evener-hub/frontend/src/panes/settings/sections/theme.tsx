@@ -1,3 +1,4 @@
+import { SESSION_ORDER_OPTIONS } from "../../../shell/sessionOrder";
 import { useWebLayout } from "../../../shell/useIsMobile";
 import {
   defaultSessionListStyle,
@@ -42,11 +43,6 @@ const SESSION_LIST_OPTIONS: RadioGroupOption[] = [
   { value: "auto", label: "Automatic" },
   { value: "flat", label: "Three lines" },
   { value: "compact", label: "Compact rows" },
-];
-
-const PROJECT_SESSION_ORDER_OPTIONS: RadioGroupOption[] = [
-  { value: "createdAt", label: "Newest created" },
-  { value: "lastActivity", label: "Recent activity" },
 ];
 
 /**
@@ -132,7 +128,7 @@ export function ThemeSection() {
       <RadioGroup
         label="Project session order"
         value={projectSessionOrder}
-        options={PROJECT_SESSION_ORDER_OPTIONS}
+        options={SESSION_ORDER_OPTIONS}
         onChange={(value) => prefsStore.getState().setProjectSessionOrder(value as ProjectSessionOrderPref)}
         description="How a project's sessions are ordered. Recent activity puts the sessions worked on most recently first."
       />

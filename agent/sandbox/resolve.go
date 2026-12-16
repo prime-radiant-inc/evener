@@ -540,6 +540,8 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	}
 
 	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
+	masked = withEvenerStateMask(masked, host.EvenerHubStateRoot)
+	masked = withEvenerStateMask(masked, host.EvenerStateRoot)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 
@@ -1184,6 +1186,29 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+// withEvenerStateMask adds the credential and runtime paths under the state
+// root named by raw: the daemon's own root or the hub-selected root, each
+// masked independently. Managed worktrees live under the root's projects/
+// directory and stay subject to the session's normal grants; only these
+// credential paths are masked.
+func withEvenerStateMask(masked []string, raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return masked
+	}
+	root := filepath.Clean(raw)
+	if !filepath.IsAbs(root) {
+		return masked
+	}
+	out := slices.Clone(masked)
+	for _, name := range []string{"auth-token", "auth", "run"} {
+		p := filepath.Join(root, name)
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
 	}
 	return out
 }

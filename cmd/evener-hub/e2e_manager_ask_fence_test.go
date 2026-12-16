@@ -105,7 +105,7 @@ api_key = "fakellm-not-a-secret"
 	const answer = "MANAGER_QUEUED_ANSWER_TOKEN"
 	mutationID := newMutationID(t)
 	call.RespondToolCall("delegate_send", map[string]any{
-		"to": worker, "input_mode": "queue", "message": answer, "client_mutation_id": mutationID,
+		"to": worker, "input_mode": "queue", "content": answer, "client_mutation_id": mutationID,
 		"expected_instance_id":  status.Read.Thread.Evener.InstanceID,
 		"expected_ask_revision": state.Revision, "expected_ask_boot_generation": state.BootGeneration,
 	})

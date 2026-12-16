@@ -595,8 +595,9 @@ uses Three lines on the phone drawer and tablet board, and Compact rows on deskt
 Live rows use Three lines on every layout, because the Live section mixes projects
 and a row's project is part of telling its active and idle sessions apart.
 In Three lines, one reading target
-holds the semibold title, one status line, and quiet metadata: the age once, then the
-resolved checkout name and any host cue. A Manager row's role chip rides the status
+holds the semibold title, one status line, and quiet metadata led by the row's
+`StatusDot` when it has one, then the age once, then the resolved checkout name
+and any host cue. A Manager row's role chip rides the status
 line so it stays visible without narrowing the title and metadata. Reserve the status
 line even when it is empty.
 Use the question or work from the navigation summary where the layout shows it: the
@@ -604,9 +605,12 @@ narrow shell and the flat layout print a pending question's own words, while a L
 row on a compact desktop rail keeps the attention word. Omit missing metadata and
 its separator. A session that has never run says so in the status line
 instead of showing an age. The flat `Tree` drops the left guides and selected-row lift,
-using a modest selection tint and a separate keyboard focus ring. The menu is
-always visible in Three lines, matching the phone drawer, including on Live rows
-in a compact desktop rail. The menu and disclosure remain separate controls.
+using a modest selection tint and a separate keyboard focus ring. On touch layouts
+the menu is always visible in Three lines, matching the phone drawer; on a
+desktop rail, including Live rows, it appears on row hover, while its menu is
+open, or when the trigger itself has focus. Its trailing slot floats, vertically
+centered, in a right gutter reserved beside the row text instead of overlaying
+it. The menu and disclosure remain separate controls.
 
 **Dock tabs, sashes and the status bar.** A dock tab is a pill seated in the tab strip
 with a hairline of strip around it and no divider between tabs. The focused group's
@@ -637,22 +641,21 @@ time spent working. Put Repo immediately above Branch. When the repository is
 unknown, say so and keep the branch. Overview wraps full Git names; the hover
 bounds them for short viewports. See [session activity](../product/session-activity.md).
 
-**Live bands.** The Live section reads top to bottom as Needs you, Working, Idle: each
-band that has sessions is a fold in the section's `Tree`, its name in medium ink followed
-inline by a middot and uncolored low-ink tabular count before its trailing chevron
-(`Needs you · 2`, `Working · 3`, `Idle · 2`, and project rollups `evener · 2`) so status
-dots and reason text carry attention color and the right edge stays dedicated to timestamps
-and actions,
-and all three start open. Rows do not
+**Live bands.** The Live section reads top to bottom as Needs you, Working, Waiting,
+Idle: each band that has sessions is a fold in the section's `Tree`, its name in
+medium ink followed inline by a middot and uncolored low-ink tabular count before
+its trailing chevron (`Needs you · 2`, `Working · 3`, `Idle · 2`, and project
+rollups `evener · 2`) so the count stays uncolored and the row's status dot and
+reason text carry attention color, and all four start open. Rows do not
 animate when a session changes band. A Live row's second line, in caption
 type and medium ink, truncates and never wraps, and it prints only what the band
 and the dot have not already said: on a Needs-you row the kind of attention (question,
 approval, failure, warning, restart) in the dot's own ink; on a working row what it is
 waiting on or running, or its wait for a usage limit. A row that is simply working or
-idle falls back to its state word. The third line is quiet metadata: the age once,
-then the actual project name and, where Live spans hosts and the row is away from
-this hub or the host is offline, the host cue. Compact rows outside Live show a second
-line only for the usage-limit wait.
+idle falls back to its state word. The third line is quiet metadata led by the row's
+status dot when it has one, then the age once, then the actual project name and,
+where Live spans hosts and the row is away from this hub or the host is offline, the
+host cue. Compact rows outside Live show a second line only for the usage-limit wait.
 
 In the narrow shell and in Three lines, the reason and age stay regular even on the
 selected row. A pending question shows its own words when supplied and falls back to
@@ -1039,7 +1042,7 @@ during implementation (noted inline); this table is the one to trust.
 | **PaneScaffold** | `{title?; mobileTitle?; paneId?; publishTabTitle?; focused?; focusSelector?; scaffoldMarker?; cadence?; actions?; footer?; edgeFooter?; bodyScroll? (true); children}` | The standard pane chrome: header (title + cadence slot + actions) + scrollable body + optional padded footer + optional flush `edgeFooter`. `title` is omitted where the host already labels the pane (the cascade's tab); `mobileTitle ?? title` is published to the mobile top bar. `bodyScroll={false}` is for content that scrolls itself, and also drops the body's padding. Neither `footer` nor `edgeFooter` draws a top hairline; the composer card and status strip sit directly on the page ground. The body's bottom inset is end-of-scroll clearance for the pane's own bottom edge, so a pane with any slot below its body (`footer`, or a flush `edgeFooter` alone) hands that edge to that surface and the body drops its bottom inset to meet it; footer-less panes keep the inset to clear a phone's home indicator. Most-copied layout primitive in the app. |
 | **CodeBlock** | `{text: string; copyText?; language?: string; ansi?: boolean; showLineNumbers?: boolean; copyLabel?; renderLine?(line, lineNumber); fold? (true)}` | Mono block with a CopyButton inset top-right (`copyLabel` names it, `copyText` overrides what it copies); no syntax highlighting (YAGNI this wave). Long lines wrap, never scroll sideways. Long content folds to its tail behind a "Show N earlier lines" control unless `fold={false}`, for a block that is the primary thing the reader opened. `ansi` renders SGR styling. |
 | **ShellCommandBlock** | `{command: string; copyText?: string; chromeless?: boolean}` | A shell command as a CodeBlock: formatted across lines with indentation and token-kind spans, never tail-folded, with a "Copy command" button that copies the raw `command` (or `copyText`, for a caller that displays a modified command). `chromeless` drops the copy control and fold for non-interactive hosts (a hover-card bubble); pair it with `excerptShellCommand(raw, maxLines)` to bound a long command with a final "⋯ N more lines" line. |
-| **Markdown** (+ **MarkdownBubble**) | `{source: string; live?: boolean; ref?: Ref<HTMLDivElement>}`; bubble: `{source; density?: "default"\|"compact"; dataTestId?}` | `marked` → DOMPurify-sanitized HTML → `innerHTML`; fenced code renders through CodeBlock's stylesheet; links open in a new tab with no opener access; mermaid fences render through MermaidDiagram. `live` closes constructs left open at a streaming tail so formatting renders mid-stream — settled renders must not pass it. MarkdownBubble wraps a Markdown in a bubble frame. |
+| **Markdown** (+ **MarkdownBubble**) | `{source: string; live?: boolean; ref?: Ref<HTMLDivElement>}`; bubble: `{source; dataTestId?}` | `marked` → DOMPurify-sanitized HTML → `innerHTML`; fenced code renders through CodeBlock's stylesheet; links open in a new tab with no opener access; mermaid fences render through MermaidDiagram. `live` closes constructs left open at a streaming tail so formatting renders mid-stream — settled renders must not pass it. MarkdownBubble wraps a Markdown in a bubble frame. |
 | **MermaidDiagram** | `{source: string; renderTimeoutMs?: number (10000)}` (`MermaidDiagramProps`) | Renders one model-authored mermaid diagram inline through the two-layer sanitize in `security.ts`, themed to the resolved scheme. Once rendered the container is a button that opens the fullscreen DiagramViewer; while loading it is an inert box, and a failed or timed-out render falls back to the source in CodeBlock styling plus "Couldn't render this diagram." Exported from the barrel like every other widget; Markdown, a sibling, still imports it from `../mermaid`. |
 | **DiffBlock** | `{unified: string}` | Per-line domain notation on already-diffed text (dedicated add/remove tints plus `+`/`−` markers); does not compute a diff itself. |
 | **Tree** | `{nodes: T[]; onActivate; onToggle; renderRow; appearance?: "flat"; releaseModifierKeys?: boolean; isSelected?: (node) => boolean \| undefined}` (generic over `T extends {id; children?; expanded?}`) | Keyboard-navigable (`role="tree"`), roving tabindex, Up/Down/Right/Left/Enter. Fully controlled: `renderRow(node, {depth, expanded, hasChildren, focused, toggle, activate})` owns the content; Tree owns its outer box, structure, ARIA and keyboard path. By default the inset, rounded rows and nested `--edge` guides frame the tree; selected rows use the shared ListRow lift. `appearance="flat"` removes the outer inset, guides and rounded lift; selection uses `--hover-1` as a flat tint. Both keep nesting, hover and pressed washes, reduced-motion-aware press and a distinct keyboard ring. A caller styles only the content it supplies: `focused` reflects focus on the treeitem itself, so row content can reveal focus-only affordances. A row keeps focus when it moves to another branch, and focus falls to a neighbour when its row leaves the tree. `isSelected` adds `aria-selected`; `releaseModifierKeys` lets Alt-held arrows and Alt+Home/End through to the desktop global chords. |

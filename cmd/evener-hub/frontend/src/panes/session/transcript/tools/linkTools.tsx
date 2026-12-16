@@ -113,14 +113,14 @@ function repetitionDiagnostic(output: string | undefined): string | undefined {
 }
 
 function AddLinkBody(props: ToolRenderProps) {
-  const { item, sessionRef, cwd } = props;
+  const { item, sessionRef, cwd, artifactsDir, scratchDir } = props;
   const parts = partsFor(item, ["url", "label"]);
   const entry = parts.entry;
   // No URL anywhere, or a rejected one: the generic body keeps the evidence,
   // and a rejected entry offers no anchor and no file action.
   if (entry === undefined || hasItemFailure(item)) return defaultToolBody(props);
   const filePath = fileURLToPath(entry.url);
-  const reference = fileBesideReference(filePath, cwd);
+  const reference = fileBesideReference(filePath, cwd, { artifactsDir, scratchDir });
   const diagnostic = repetitionDiagnostic(item.output);
 
   return (

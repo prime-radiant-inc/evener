@@ -32,7 +32,7 @@ test('directory button opens the visible desktop trigger while the mobile row is
    window.dirClicks=[];
    document.addEventListener('click',event=>window.dirClicks.push({id:event.target.id,trusted:event.isTrusted}));
   });
-  await web.directoryButton(page).click({timeout:500});
+  await web.directoryButton(page).click();
   assert.deepEqual(await page.evaluate(()=>window.dirClicks),[{id:'spawn-cwd',trusted:true}]);
  } finally {await browser.close();}
 });

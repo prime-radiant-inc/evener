@@ -221,11 +221,14 @@ type serveDeps struct {
 	// runContext derives the run's lifetime from the signal context. Its cancel
 	// is what thread/shutdown and retirement call to start the exit path, so it
 	// is injectable for a test that must gate exactly that call.
-	runContext       func(context.Context) (context.Context, context.CancelFunc)
-	startCPUProfile  func(string) (func(), error)
-	startTrace       func(string) (func(), error)
-	startLivePprof   func(log *slog.Logger) (indexURL string, stop func(), err error)
-	register         func(*rvreg.Registration, string, rendezvous.Entry) error
+	runContext      func(context.Context) (context.Context, context.CancelFunc)
+	startCPUProfile func(string) (func(), error)
+	startTrace      func(string) (func(), error)
+	startLivePprof  func(log *slog.Logger) (indexURL string, stop func(), err error)
+	register        func(*rvreg.Registration, string, rendezvous.Entry) error
+	// resolveTCPAddr selects the concrete address a tokenless hostname binds
+	// before the session exists; the same address is passed to listen.
+	resolveTCPAddr   func(network, address string) (*net.TCPAddr, error)
 	serveHTTP        func(*http.Server, net.Listener) error
 	provisionSandbox func(*execenv.LocalExecutionEnvironment, *agent.SessionConfig, string) error
 	newClearSession  func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, agent.SessionConfig) (*agent.Session, error)
@@ -303,6 +306,7 @@ func defaultServeDeps() serveDeps {
 			return lc.Listen(ctx, network, addr)
 		},
 		newServer:         func(cfg server.ServerConfig) serveServer { return server.NewServer(cfg) },
+		resolveTCPAddr:    net.ResolveTCPAddr,
 		newDelegateDriver: newACPDelegateDriver,
 		// The daemon registers as the session's AUTHORITATIVE consumer rather
 		// than ranging over Events(): its projection is the sole authority for
@@ -545,6 +549,11 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			wd = resumedMeta.EnvInfo.WorkingDir
 		}
 		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions)
+	}
+	configuredHubToken := envvars.EVENERHubToken.Getenv()
+	bindAddr, err := checkServeTokenAddress(*addr, configuredHubToken, deps.resolveTCPAddr)
+	if err != nil {
+		return err
 	}
 	resolvePlugins := deps.resolvePlugins
 	if resolvePlugins == nil {
@@ -836,13 +845,18 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// thread/clear replacement serves above it (see the clear func).
 	var servedBootGeneration atomic.Uint64
 	servedBootGeneration.Store(startGeneration)
-	listener, err := deps.listen(ctx, "tcp", *addr)
+	listener, err := deps.listen(ctx, "tcp", bindAddr)
 	if err != nil {
 		sess.Close()
 		return fmt.Errorf("listen %s: %w", *addr, err)
 	}
 
-	hubToken := envvars.EVENERHubToken.Getenv()
+	hubToken, err := resolveServeHubToken(listener, configuredHubToken)
+	if err != nil {
+		sess.Close()
+		listener.Close() //nolint:errcheck // returning the token refusal; the close error is not actionable
+		return err
+	}
 	srv := deps.newServer(server.ServerConfig{
 		AppReplaySize: *appReplaySize,
 		HubToken:      hubToken,
@@ -1073,8 +1087,25 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	// only after a successful rendezvous registration) returns. Nil means no
 	// loop was started, so the shutdown path has nothing to join.
 	var retirementLoopDone chan struct{}
+	drain := func() {
+		<-inputLoopDone
+		// The idle-retirement loop is not part of the HTTP server or the input
+		// loop, so nothing above waits for it. Join it here: a serve that
+		// returned with Run still live would leave the loop racing whatever the
+		// caller does next, such as a test's TempDir removal or leak check.
+		if retirementLoopDone != nil {
+			<-retirementLoopDone
+		}
+		live.closeForShutdown()
+	}
 	if err := deps.register(rvRegistration, runDir, rvEntry); err != nil {
 		serveLogf(diagOut, live.session().ID(), "rendezvous write failed: %v", err)
+		if strings.TrimSpace(configuredHubToken) == "" {
+			cancel()
+			drain()
+			listener.Close() //nolint:errcheck // returning the publication failure; the close error is not actionable
+			return fmt.Errorf("publish rendezvous entry: %w", err)
+		}
 	} else {
 		reclaimStaleSessionEntries(runDir, rvEntry, diagOut)
 		defer func() {
@@ -1104,17 +1135,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		}()
 	}
 
-	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, func() {
-		<-inputLoopDone
-		// The idle-retirement loop is not part of the HTTP server or the input
-		// loop, so nothing above waits for it. Join it here: a serve that
-		// returned with Run still live would leave the loop racing whatever the
-		// caller does next, such as a test's TempDir removal or leak check.
-		if retirementLoopDone != nil {
-			<-retirementLoopDone
-		}
-		live.closeForShutdown()
-	})
+	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, drain)
 }
 
 // removeRendezvousAtShutdown spends rendezvousRemovalAttempts on remove,

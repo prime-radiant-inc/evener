@@ -43,7 +43,7 @@ func TestDerivedTotalsMatchScan(t *testing.T) {
 		entryLine(t2Answer), // 4
 		entryLine(inTurn("t2", assistant(text("run shell"), call("s1", "shell", `{"argv":["x"]}`)))), // 5
 		entryLine(inTurn("t2", shellExit)), // 6 shell, exit 1: counted
-		entryLine(inTurn("t2", assistant(text("say"), call("m1", "communicate", `{"message":"hi"}`)))), // 7
+		entryLine(inTurn("t2", assistant(text("say"), call("m1", "communicate", `{"content":"hi"}`)))), // 7
 		entryLine(inTurn("t2", communicate)),                                        // 8 communicate: excluded
 		entryLine(foldCopy(t2Answer, 3)),                                            // 9 fold copy: not counted
 		entryLine(completion("t2", schema.TurnCompleted, 10, 10)),                   // 10

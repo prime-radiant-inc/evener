@@ -561,6 +561,50 @@ func TestProvidersAddWritesEntryAndSkipsProbeWithoutCredential(t *testing.T) {
 	}
 }
 
+func TestProvidersAddConfigRootAvailability(t *testing.T) {
+	clearConfigEnv := func(t *testing.T) {
+		t.Helper()
+		for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "EVENER_PROVIDERS_CONFIG", "EVENER_CREDENTIALS_CONFIG"} {
+			t.Setenv(name, "")
+			os.Unsetenv(name)
+		}
+	}
+	t.Run("no config root refuses the write", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		clearConfigEnv(t)
+		var stdout, stderr bytes.Buffer
+		err := runProviders([]string{"add", "gw", "--base", "openai", "--base-url", "https://gw.example.com/v1", "--no-probe"}, nil, &stdout, &stderr)
+		if err == nil {
+			t.Fatal("add succeeded without a config location")
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".config", "evener", "providers.toml")); !os.IsNotExist(err) {
+			t.Fatalf("add wrote a cwd config file: %v", err)
+		}
+	})
+	t.Run("home config root writes and reloads", func(t *testing.T) {
+		home := t.TempDir()
+		t.Chdir(t.TempDir())
+		clearConfigEnv(t)
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		var stdout, stderr bytes.Buffer
+		if err := runProviders([]string{"add", "gw", "--base", "openai", "--base-url", "https://gw.example.com/v1", "--no-probe"}, nil, &stdout, &stderr); err != nil {
+			t.Fatalf("add: %v\n%s", err, stderr.String())
+		}
+		if _, err := os.Stat(filepath.Join(home, ".config", "evener", "providers.toml")); err != nil {
+			t.Fatalf("providers.toml was not written under HOME: %v", err)
+		}
+		r, _, err := loadCLIRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ResolveInstance("gw"); err != nil {
+			t.Fatalf("the reloaded registry does not resolve the added instance: %v", err)
+		}
+	})
+}
+
 // The pointer is printed when it is the truth: an entry with no api_key and
 // no credential_headers really is resolved by the store or the environment.
 func TestProvidersAddPrintsTheCredentialPointerWhenItHelps(t *testing.T) {

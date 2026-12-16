@@ -15,6 +15,15 @@ export default defineConfig({
   srcExclude: ["public/**"],
   vite: {
     publicDir: fileURLToPath(new URL("../.generated/public", import.meta.url)),
+    resolve: {
+      alias: {
+        // docs-site imports only the shared mermaid security constants, so
+        // resolve the checked-in package without pulling the rest of the client.
+        "@evener/appwire-client": fileURLToPath(
+          new URL("../../appwire-client/typescript/mermaidSecurity.ts", import.meta.url),
+        ),
+      },
+    },
   },
   transformPageData(page) {
     page.frontmatter.source = manifest.pages.find(

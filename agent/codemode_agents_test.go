@@ -832,7 +832,7 @@ throw new Error("abort-cell-sentinel");
 					jsCode := fmt.Sprintf(`
 const reply = await tools.delegate_send({
   to: %q,
-  message: "nested follow-up",
+  content: "nested follow-up",
   max_wait_ms: 5000,
   intent: "Sending follow-up from code cell",
 });
@@ -1108,7 +1108,7 @@ return {
 						childSawHistoryOnRound2.Store(true)
 					}
 					rawOut, _ := json.Marshal(map[string]any{
-						"message": "fixed-round-1",
+						"content": "fixed-round-1",
 						"output": map[string]any{
 							"message": "fixed-round-1",
 							"data":    map[string]any{"round": 1, "unwrapped": true},

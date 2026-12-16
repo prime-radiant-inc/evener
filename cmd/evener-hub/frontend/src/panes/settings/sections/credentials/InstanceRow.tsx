@@ -1,20 +1,20 @@
-// InstanceRow.tsx: one provider instance's list row for the detail-sheet
-// redesign - a single full-width button carrying identity and status only
-// (heading dot, name, ★ default / from environment chips, one meta line,
-// chevron).
-// Every per-instance ACTION (test, set key, sign in, clear, remove, make
-// default) and the layered credential display moved into InstanceSheet,
-// so the list stays one-target-per-row on desktop and touch alike. Pure
-// presentational: the section owns selection.
-//
-// The read-only variant renders the same ListRow - the same identity, meta and
-// chrome - with no button and no chevron: the host-scoped view of a remote
-// host's own listing uses it, where nothing is actionable from this browser.
-// One implementation keeps the two surfaces from drifting.
+// InstanceRow.tsx: one provider instance in Providers & credentials. Local
+// rows have a left availability Switch and a separate edit chevron; credential
+// actions and layered details live in InstanceSheet. The section owns writes.
+// Remote host listings use a read-only ListRow with no local availability or
+// edit controls. Both variants share identity, chips, and endpoint metadata.
 import type { InstanceEntry } from "@evener/appwire-client";
 import { fromEnvironment, styleInfoText, unconfiguredLabel } from "@evener/appwire-client";
-import { Button, Chip, ListRow, StatusDot, VisuallyHidden } from "../../../../widgets";
-import { CREDENTIAL_DOT, type CredentialState, credentialState } from "./credentialState";
+import { Button, Chevron, Chip, IconButton, ListRow, Switch, VisuallyHidden } from "../../../../widgets";
+import { requireClass } from "../../../../widgets/internal/requireClass";
+import { type CredentialState, credentialState } from "./credentialState";
+import styles from "./InstanceRow.module.css";
+
+const CLASS = {
+  row: requireClass(styles.row, "InstanceRow.module.css", "row"),
+  main: requireClass(styles.main, "InstanceRow.module.css", "main"),
+  chips: requireClass(styles.chips, "InstanceRow.module.css", "chips"),
+};
 
 // The one meta line: the unconfigured label is the more important signal and
 // leads; style info (a gateway's base URL is the interesting part of "No key
@@ -44,26 +44,30 @@ export type InstanceRowProps = {
        * exactly the read-only row it was. */
       onHostSignIn?: (name: string) => void;
     }
-  | { readOnly?: false; onSelect: () => void }
+  | {
+      readOnly?: false;
+      onSelect: () => void;
+      onDisabledChange?: (disabled: boolean) => void;
+      pending?: boolean;
+      writesRefused?: boolean;
+    }
 );
 
 export function InstanceRow(props: InstanceRowProps) {
   const { instance, authError } = props;
   const state = credentialState(instance, authError);
   const meta = metaText(instance, state);
-  // Both variants render these, so a read-only row states exactly what the
-  // tappable one does.
+  const chips =
+    instance.isDefault || fromEnvironment(instance) ? (
+      <>
+        {instance.isDefault && <Chip kind="default">★ default</Chip>}
+        {fromEnvironment(instance) && <Chip kind="environment">from environment</Chip>}
+      </>
+    ) : null;
   const identity = {
     "data-credential-state": state,
-    leading: <StatusDot state={CREDENTIAL_DOT[state]} />,
     label: instance.name,
-    chips:
-      instance.isDefault || fromEnvironment(instance) ? (
-        <>
-          {instance.isDefault && <Chip kind="default">★ default</Chip>}
-          {fromEnvironment(instance) && <Chip kind="environment">from environment</Chip>}
-        </>
-      ) : undefined,
+    chips: chips ?? undefined,
     meta,
   };
   if (props.readOnly) {
@@ -102,8 +106,25 @@ export function InstanceRow(props: InstanceRowProps) {
     );
   }
   return (
-    <li>
-      <ListRow {...identity} onSelect={props.onSelect} />
+    <li className={CLASS.row} data-credential-state={state}>
+      <div className={CLASS.main}>
+        <Switch
+          label={instance.name}
+          description={meta || undefined}
+          checked={!instance.disabled}
+          pending={props.pending ?? false}
+          disabled={props.writesRefused || Boolean(instance.loadError) || !props.onDisabledChange}
+          onChange={(enabled) => props.onDisabledChange?.(!enabled)}
+        />
+      </div>
+      {chips && <span className={CLASS.chips}>{chips}</span>}
+      <IconButton
+        label={`Edit ${instance.name}`}
+        icon={<Chevron direction="right" />}
+        variant="quiet"
+        size="sm"
+        onClick={props.onSelect}
+      />
     </li>
   );
 }

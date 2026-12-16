@@ -16,6 +16,7 @@
   "devDependencies": {
     "@playwright/test": "1.56.1",
     "cheerio": "1.1.2",
+    "dompurify": "3.4.17",
     "github-slugger": "2.0.0",
     "mermaid": "12.2.0",
     "remark-gfm": "4.0.1",

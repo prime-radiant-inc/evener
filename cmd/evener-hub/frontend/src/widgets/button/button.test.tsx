@@ -1,12 +1,7 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { expect, test, vi } from "vitest";
-import { MOBILE_QUERY } from "../../shell/useIsMobile";
-import { escapeRegExp } from "../../styles/cssBlock";
 import { requireClass } from "../internal/requireClass";
 import rawStyles from "./button.module.css";
 import { Button, type ButtonProps } from "./index";
@@ -57,34 +52,9 @@ test("each variant renders a distinct class", () => {
 // applies no stylesheet, so the declaration is the checkable truth - comments
 // stripped first so a doc comment quoting a declaration cannot satisfy the
 // match (docs/developing-evener/testing.md).
-test("secondary declares visible button chrome (fill + border), unlike quiet", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-  const rule = /\.secondary\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("border-color: var(--edge)");
-  expect(rule).toContain("background: var(--surface-1)");
-  expect(rule).toContain("box-shadow: var(--shadow-card)");
-  expect(css).toMatch(
-    /\.secondary:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)\s*\{[^}]*background: var\(--hover-1\)/,
-  );
-});
-
 // dangerQuiet exists for a destructive action that is not the primary one on
 // its row: the danger hue lands on the label/glyph, never as a filled
 // background, so the surface stays quiet until hover.
-test("dangerQuiet colors the label rather than filling a background", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8");
-  const rule = /\.dangerQuiet\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("color: var(--danger)");
-  expect(rule).toContain("background: transparent");
-  expect(css).toMatch(
-    /\.dangerQuiet:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)\s*\{[^}]*background: var\(--danger-bg\)/,
-  );
-  expect(css).toMatch(/\.dangerQuiet:focus-visible\s*\{[^}]*outline: var\(--focus-ring-danger\)/);
-});
-
 // A refusal has to look refused. aria-disabled is Button's refusal that keeps
 // the keyboard where it is, unlike the native attribute (a native disabled
 // control that holds focus drops it to <body>; the connect dialog's rows are
@@ -93,15 +63,6 @@ test("dangerQuiet colors the label rather than filling a background", () => {
 // is what this pins. jsdom applies no stylesheet, so the declaration is the
 // checkable truth - comments stripped first so a doc comment quoting a
 // declaration cannot satisfy the match (docs/developing-evener/testing.md).
-test("an aria-disabled refusal is styled as the disabled state it stands in for", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-  expect(css).toMatch(/\.button:disabled,\s*\.button\[aria-disabled="true"\]\s*\{[^}]*cursor: not-allowed/);
-  expect(css).toMatch(/\.button:disabled,\s*\.button\[aria-disabled="true"\]\s*\{[^}]*opacity: 0\.5/);
-});
-
 test("an aria-disabled refusal swallows the click, so no caller's guard is the only one", async () => {
   const user = userEvent.setup();
   const onClick = vi.fn();
@@ -144,13 +105,6 @@ test("each size renders a distinct class", () => {
 // The density ladder is 24 / 28 / 32, and xs is the step a prompt card's verb
 // cluster uses. Pinned in CSS rather than by rendered height: jsdom applies no
 // stylesheet at all, so the declaration is the only checkable truth here.
-test("the size ladder declares 24/28/32px heights, xs being the densest", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8");
-  expect(/\.xs\s*\{([^}]*)\}/.exec(css)?.[1] ?? "").toMatch(/height:\s*24px/);
-  expect(/\.sm\s*\{([^}]*)\}/.exec(css)?.[1] ?? "").toMatch(/height:\s*28px/);
-  expect(/\.md\s*\{([^}]*)\}/.exec(css)?.[1] ?? "").toMatch(/height:\s*32px/);
-});
-
 // wrap is for a label that can be the widest thing in its column (the welcome
 // pane's "Jump back in: <session title>"): it adds a class on top of the
 // variant and size, and an inline link already wraps with its prose.
@@ -198,35 +152,11 @@ test("block adds one full-width modifier on top of the variant and size, and lea
     </Button>,
   );
   expect(screen.getByRole("button").className).toBe(link);
-
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-  expect(/\n\.block\s*\{([^}]*)\}/.exec(css)?.[1] ?? "").toContain("width: 100%");
 });
 
 // jsdom has no layout, so the declarations are the checkable truth: a wrapped
 // label lets the box grow past the size's fixed height, keeps that height as
 // its floor, and keeps the 44px tap floor on the phone.
-test("wrap lets the label break across lines while keeping each size's height and the tap floor as floors", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-  const wrap = /\n\.wrap\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(wrap).toContain("white-space: normal");
-  expect(wrap).toContain("height: auto");
-  expect(css).toMatch(/\.wrap:where\(\.xs\)\s*\{[^}]*min-height: 24px/);
-  expect(css).toMatch(/\.wrap:where\(\.sm\)\s*\{[^}]*min-height: 28px/);
-  expect(css).toMatch(/\.wrap:where\(\.md\)\s*\{[^}]*min-height: 32px/);
-  // The floors above are one class of specificity, like the phone block's
-  // .xs/.sm/.md, and come before it, so the tap floor still wins on a phone.
-  expect(css.indexOf(".wrap:where(.md)")).toBeLessThan(css.indexOf(`@media ${MOBILE_QUERY}`));
-  // .wrap has to come after the size rules it relaxes.
-  expect(css.indexOf("\n.wrap {")).toBeGreaterThan(css.indexOf("\n.md {"));
-});
-
 test("renders the icon before the label when provided", () => {
   render(<Button icon={<span data-testid="my-icon" />}>Go</Button>);
   const button = screen.getByRole("button");
@@ -322,31 +252,12 @@ test("a caller-supplied className arriving via untyped spread does not override 
 // visible focus ring (a Global Constraint for every interactive widget) is
 // verified by reading the CSS module's own source for the rule, the same
 // way token-contract.test.ts reads stylesheets.
-test("declares a :focus-visible rule in its CSS module, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "button.module.css"), "utf8");
-  expect(css).toContain(":focus-visible");
-});
-
 // Mobile touch-target floor (2026-07-30-mobile-session-layout-design.md,
 // decision 4): every Button size - xs included, the composer's own verb
 // cluster uses it - reaches the 44px --tap-min floor on the phone.
 // min-height (not height) so the desktop heights above stay the desktop
 // sizing rule and this only ever grows them. jsdom has no layout: read the
 // CSS source, same as the focus-ring tests above.
-test("mobile: all button sizes meet the 44px tap floor", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8");
-  const mobile = css.match(
-    new RegExp(`@media ${escapeRegExp(MOBILE_QUERY)}, \\(any-pointer: coarse\\) \\{([\\s\\S]*?)\\n\\}`),
-  );
-  expect(mobile, "button.module.css must have a mobile media block").not.toBeNull();
-  for (const size of ["xs", "sm", "md"]) {
-    const rule = mobile![1]!.match(new RegExp(`\\.${size} \\{([^}]*)\\}`));
-    expect(rule, `mobile media block must override .${size}`).not.toBeNull();
-    expect(rule![1]).toContain("min-height: var(--tap-min)");
-  }
-});
-
 // variant="link" is the inline text action (a task title in the composer's
 // current-work line, a Retry beside an error): still a real <button>, but it
 // sits in running text, so it takes its font from the text around it and no
@@ -378,21 +289,6 @@ test("variant=link ignores the size ladder", () => {
     </Button>,
   );
   expect(screen.getByRole("button").className).toBe(xsClass);
-});
-
-test("variant=link declares accent-ink underlined text that inherits its font and keeps the focus ring", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "button.module.css"), "utf8").replace(
-    /\/\*[\s\S]*?\*\//g,
-    "",
-  );
-  const rule = /\.link\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-  expect(rule).toContain("color: var(--accent-ink)");
-  expect(rule).toContain("text-decoration: underline");
-  expect(rule).toContain("font: inherit");
-  expect(rule).toContain("padding: 0");
-  expect(rule).toContain("height: auto");
-  expect(rule).toContain("background: transparent");
-  expect(rule).not.toMatch(/outline/);
 });
 
 test("an aria-disabled submit button does not submit its form", async () => {

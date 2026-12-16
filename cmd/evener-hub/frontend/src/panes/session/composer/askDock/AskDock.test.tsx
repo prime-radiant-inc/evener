@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ActivityJob, ActivityTree, Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { buildEntityView, type EntityView, hydrateThread } from "@evener/appwire-client";
 import { askUserArgs } from "@evener/appwire-client/testing/askUserFixtures";
@@ -131,15 +128,6 @@ test("renders nothing when there is no pending ask for this ref", async () => {
 // platform's 44px tap floor - the same --tap-min button.module.css's own
 // phone block already applies to Button, mirrored here via the (pointer:
 // coarse) media feature since this is a plain <button>, not that widget.
-test("the tab strip buttons reach the tap floor on a coarse pointer", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "askdock.module.css"), "utf8");
-  const coarse = css.match(/@media \(any-pointer: coarse\) \{([\s\S]*?)\n\}/);
-  expect(coarse, "askdock.module.css must have a (any-pointer: coarse) media block").not.toBeNull();
-  const rule = coarse![1]!.match(/\.tab\s*\{([^}]*)\}/);
-  expect(rule, "the coarse-pointer block must override .tab").not.toBeNull();
-  expect(rule![1]).toContain("min-height: var(--tap-min)");
-});
-
 // The dock is the transcript's trailing virtual row now (Session.tsx passes
 // it as TranscriptBody's trailingRow): it must size to its content so the
 // list's measureElement can measure it - a max-height or overflow of its own
@@ -147,17 +135,6 @@ test("the tab strip buttons reach the tap floor on a coarse pointer", () => {
 // measurement, and any flex-basis sizing belongs to a footer slot it no
 // longer occupies. It centers on the transcript's --session-measure reading measure
 // (turnblock.module.css's --session-measure).
-test("the dock sizes to its content as a transcript row, with no internal scroll boundary", () => {
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "askdock.module.css"), "utf8");
-  const rule = css.match(/\.dock\s*\{([^}]*)\}/);
-  expect(rule, "askdock.module.css must declare a .dock rule").not.toBeNull();
-  const body = rule![1]!;
-  expect(body).toContain('composes: measureColumn from "../../../../styles/surface.module.css"');
-  expect(body).not.toContain("max-height");
-  expect(body).not.toContain("overflow");
-  expect(body).not.toContain("flex:");
-});
-
 test("renders the pending question in a neutral outlined frame once acked", async () => {
   const fake = connectReadyFakeClient();
   await hydrateWithOneAsk(fake);

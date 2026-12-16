@@ -114,8 +114,15 @@ function taskCardIsPartial(item: ItemModel): boolean {
 }
 
 const taskCardSummary = weakMemo((item: ItemModel) => {
-  const earned = item.outlineMeta?.summaryDetail;
-  return earned !== undefined && taskCardIsPartial(item) ? earned : taskMutationSummary(item, "statusless");
+  if (!taskCardIsPartial(item)) return taskMutationSummary(item, "statusless");
+  const meta = item.outlineMeta;
+  if (meta?.taskMutation === false) return "";
+  const earned = meta?.summaryDetail;
+  if (earned !== undefined) return earned;
+  // Older outlines carry only the request-shape mutation bit and task summary;
+  // keep displaying that summary when it is all the metadata provides.
+  if (meta?.taskMutation === true) return meta.taskSummary ?? "";
+  return taskMutationSummary(item, "statusless");
 });
 
 // The expanded recap needs both the request and the task state; until the body

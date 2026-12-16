@@ -228,7 +228,11 @@ func (s *Server) RecordAppEvent(event events.SessionEvent) {
 				pending = append(pending, pendingAppNotification{threadID: threadID, ref: ref, method: item.Method, params: item.Params})
 			}
 		}
-		if s.failureCountMovedLocked() && !pendingRootStatus(pending, threadID) {
+		// Only a published, still-running execution can announce an answer.
+		// A queued event from the previous turn can arrive before its start.
+		answered := s.processing && s.appActiveTurnID != "" && s.appPendingStableTurnID == "" && !s.appTurnEndStated &&
+			((s.appActiveAskPending && s.appEnvelope.PendingQuestion == nil) || (s.appActiveAwaitingAnswer && !s.appEnvelope.AwaitingAnswer))
+		if (answered || s.failureCountMovedLocked()) && !pendingRootStatus(pending, threadID) {
 			pending = append(pending, pendingAppNotification{
 				threadID: threadID,
 				ref:      ref,
@@ -349,9 +353,11 @@ func (s *Server) stampActiveTurnOnStatusChange(method string, params any) any {
 	}
 	status.ActiveTurnID = ""
 	if status.Status.Type == appwire.ThreadStatusActive {
-		s.mu.RLock()
+		s.mu.Lock()
 		status.ActiveTurnID = s.appActiveTurnID
-		s.mu.RUnlock()
+		s.appActiveAskPending = *status.AskPending
+		s.appActiveAwaitingAnswer = *status.AwaitingAnswer
+		s.mu.Unlock()
 	}
 	return status
 }

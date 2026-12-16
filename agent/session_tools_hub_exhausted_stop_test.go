@@ -55,7 +55,7 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 			t.Errorf("cleanup previous stop driver: joined=%v err=%v", joined, err)
 		}
 		for _, row := range root.delegateController.Snapshot().rows {
-			if _, err := jobStopTool(context.Background(), root, map[string]any{"target": row.id, "max_wait_ms": 5000}, 0); err != nil {
+			if _, err := jobStopTool(context.Background(), root, map[string]any{"job_id": row.id, "max_wait_ms": 5000}, 0); err != nil {
 				t.Errorf("cleanup human stop %s: %v", row.id, err)
 			}
 		}
@@ -160,18 +160,25 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 	t.Logf("PREREQUISITES: delegate=%s child=%s generation=%d open=%v stopSeq=%d outcome=%s budget=%s limit=%d providerCalls=2 job=%s status=running PID=%d PGID=%d completion=open", row.id, child.ID(), row.generation, row.currentRunOpen, row.pendingStopSeq, outcome.Status, outcome.ExhaustionBudget, outcome.ExhaustionLimit, jobID, pid, pgid)
 
 	manager, managerErr := root.StopOwnedDelegateForManager(t.Context(), appwire.SessionOwnedDelegateStopParams{DelegateID: row.id, MaxWaitMS: 5000})
-	managerLeftRunning := false
+	completionOpen := false
 	select {
 	case <-done:
 	default:
-		managerLeftRunning = true
+		completionOpen = true
 	}
-	if managerLeftRunning {
-		if err := syscall.Kill(pid, 0); err != nil {
-			t.Fatalf("SETUP: Manager comparison lost live process before human control: %v", err)
+	managerLeftRunning := false
+	if completionOpen {
+		switch err := syscall.Kill(pid, 0); err {
+		case nil:
+			managerLeftRunning = true
+		case syscall.ESRCH:
+			// The manager's stop killed the process; its completion is still
+			// closing the channel.
+		default:
+			t.Fatalf("SETUP: Manager comparison liveness probe PID=%d: %v", pid, err)
 		}
 	}
-	t.Logf("MANAGER: result=%+v err=%v shellCompletionOpen=%v", manager, managerErr, managerLeftRunning)
+	t.Logf("MANAGER: result=%+v err=%v shellCompletionOpen=%v", manager, managerErr, completionOpen)
 
 	// On RED this cancels the exact work Manager left alive. On GREEN it
 	// verifies that the independent human route leaves the cancelled shell so.
@@ -179,7 +186,7 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 	if joined, err := root.delegateController.joinStopReconcileDriver(tripwireCtx(t)); !joined || err != nil {
 		t.Fatalf("previous stop driver: joined=%v err=%v", joined, err)
 	}
-	if _, err := jobStopTool(t.Context(), root, map[string]any{"target": row.id, "max_wait_ms": 5000}, 0); err != nil {
+	if _, err := jobStopTool(t.Context(), root, map[string]any{"job_id": row.id, "max_wait_ms": 5000}, 0); err != nil {
 		t.Fatalf("SETUP: human control stop failed: %v", err)
 	}
 	waitForTestSignal(t, done, "the exact owned shell completion")

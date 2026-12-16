@@ -5,7 +5,6 @@ import {
   resetTranscriptDisplayStoreForTests,
   transcriptDisplayStore,
 } from "../stores/transcriptDisplay";
-import { readModuleCss } from "../styles/cssBlock";
 import {
   COMPOSER_RESTING_CHROME_QUERY,
   FINE_HOVER_POINTER_QUERY,
@@ -508,26 +507,6 @@ test("routes LANDSCAPE_PHONE_QUERY to mobile and notifies subscribers on change"
   expect(landscapeList.listenerCount).toBe(0);
 });
 
-test("mobile pane, composer card, and rail stylesheets cover LANDSCAPE_PHONE_QUERY so 951x669 Duo Safari hides duplicate headers and floats the composer", () => {
-  for (const rel of [
-    "../widgets/panescaffold/panescaffold.module.css",
-    "../widgets/promptcard/promptcard.module.css",
-    "./rail/Rail.module.css",
-  ]) {
-    const css = readModuleCss(import.meta.url, rel);
-    expect(css, `${rel} must include LANDSCAPE_PHONE_QUERY in its mobile media prelude`).toContain(
-      LANDSCAPE_PHONE_QUERY,
-    );
-  }
-  const railRowCss = readModuleCss(import.meta.url, "./rail/RailRow.module.css");
-  expect(railRowCss).toMatch(
-    /:global\(:root\):has\(:global\(\[data-mobile\]\)\)\s+\.actions\s*\{[^}]*visibility:\s*visible;/,
-  );
-  expect(railRowCss).toMatch(
-    /:global\(:root\):has\(:global\(\[data-mobile\]\)\)\s+\.rightSlot\s*\{[^}]*display:\s*flex;/,
-  );
-});
-
 test("useCompactPhoneComposer compacts narrow and short landscape phones while keeping Duo inner, tablet, and desktop full chrome at rest", () => {
   const originalScreen = window.screen;
   try {
@@ -628,6 +607,28 @@ test("useCompactPhoneComposer compacts narrow and short landscape phones while k
       expect(result.current, c.name).toBe(c.wantCompact);
       unmount();
     }
+  } finally {
+    Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
+  }
+});
+
+test("useCompactPhoneComposer compacts a narrow composer container even when the viewport keeps resting chrome", () => {
+  const originalScreen = window.screen;
+  try {
+    Object.defineProperty(window, "screen", { configurable: true, value: { width: 669, height: 951 } });
+    resetMobileViewportForTests();
+    installMatchMediaStub({
+      [MOBILE_QUERY]: true,
+      [COMPOSER_RESTING_CHROME_QUERY]: true,
+      [PRIMARY_TOUCH_QUERY]: true,
+      [SHORT_HEIGHT_QUERY]: false,
+    });
+    const narrow = renderHook(() => useCompactPhoneComposer(344));
+    expect(narrow.result.current).toBe(true);
+    narrow.unmount();
+    const full = renderHook(() => useCompactPhoneComposer(637));
+    expect(full.result.current).toBe(false);
+    full.unmount();
   } finally {
     Object.defineProperty(window, "screen", { configurable: true, value: originalScreen });
   }

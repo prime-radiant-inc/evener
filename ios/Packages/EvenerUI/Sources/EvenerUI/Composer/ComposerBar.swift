@@ -5,7 +5,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// One glass capsule holds the "+" menu, the draft's attachments and text,
-/// and the trailing action chosen by the send gate.
+/// the model and effort while the composer is active, and the trailing action
+/// chosen by the send gate.
 ///
 /// The draft is the store's. The field edits it in place, so every keystroke
 /// is saved and the draft is there again after a fold, a rotation, another
@@ -26,6 +27,7 @@ struct ComposerBar: View {
     @State private var selection: TextSelection?
     @State private var invoked: SessionCommand?
     @State private var invocationDraft: ComposerDraft?
+    @State private var restoreFocusAfterPicker = false
     @State private var submissionError: String?
 
     var body: some View {
@@ -41,15 +43,10 @@ struct ComposerBar: View {
             } else {
                 ComposerNotice(scope: scope, problem: problem)
             }
-            ComposerCapsule {
+            ComposerCapsule(stacksField: isComposing) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,
                         acceptsAttachments: scope.thread.model?.hasForeignHarness != true,
-                        preparing: preparing, stage: stage, pasteText: appendPastedText) { prefix in
-                    let text = scope.composer.draft.text
-                    let space = text.last.map { $0.isWhitespace ? "" : " " } ?? ""
-                    do { try scope.composer.setText(text + space + prefix); focused = true }
-                    catch { problem = .draftNotSaved }
-                }
+                        preparing: preparing, stage: stage, pasteText: appendPastedText)
                 .disabled(scope.composer.readIssue != nil)
             } field: {
                 VStack(alignment: .leading, spacing: 8) {
@@ -60,11 +57,21 @@ struct ComposerBar: View {
                 .disabled(scope.composer.readIssue != nil)
             } action: {
                 ComposerActionButtons(scope: scope, preparing: preparing > 0, problem: $problem, send: send)
+            } footer: {
+                if showsModelEffort {
+                    ComposerModelEffort(scope: scope, open: openPicker)
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.composer")
         }
-        .sheet(item: $invoked) { command in
+        .sheet(item: $invoked, onDismiss: {
+            if restoreFocusAfterPicker {
+                restoreFocusAfterPicker = false
+                focused = true
+            }
+            invocationDraft = nil
+        }) { command in
             SessionCommandSheet(command: command, scope: scope) {
                 if let invocationDraft, scope.composer.draft == invocationDraft {
                     try scope.composer.setText("")
@@ -74,6 +81,20 @@ struct ComposerBar: View {
         .alert("Couldn’t submit", isPresented: Binding(
             get: { submissionError != nil }, set: { if !$0 { submissionError = nil } })
         ) { Button("OK") {} } message: { Text(verbatim: submissionError ?? "") }
+    }
+
+    private var isComposing: Bool {
+        focused || !scope.composer.draft.isEmpty || invoked != nil
+    }
+
+    private var showsModelEffort: Bool {
+        isComposing && ComposerModelEffort.hasIndicator(scope: scope)
+    }
+
+    private func openPicker(_ command: SessionCommand) {
+        restoreFocusAfterPicker = focused
+        invocationDraft = nil
+        invoked = command
     }
 
     private func storageMessage(_ issue: SavedWorkReadIssue, draft: Bool) -> LocalizedStringResource {
@@ -183,7 +204,6 @@ struct AddMenu: View {
     let preparing: Int
     let stage: ([AttachmentSource]) -> Void
     let pasteText: (String) -> Void
-    var insert: ((String) -> Void)? = nil
 
     @State private var picking: Picker?
     @State private var photos: [PhotosPickerItem] = []
@@ -195,12 +215,6 @@ struct AddMenu: View {
     var body: some View {
         let room = AttachmentLimits.maxAttachments - count - preparing
         Menu {
-            if let insert {
-                Button { insert("/") } label: { Label("Slash commands", systemImage: "command") }
-                    .accessibilityHint("Browse commands and skills")
-                Button { insert("@") } label: { Label("Mention file", systemImage: "at") }
-                Divider()
-            }
             // A full draft says why its attachment items are dimmed.
             if room <= 0 {
                 Text(
@@ -302,7 +316,7 @@ struct AddMenu: View {
 private struct AddLabel: View {
     var body: some View {
         Label {
-            Text("Add to message", comment: "The composer's add button for attachments, commands, file mentions and paste.")
+            Text("Add to message", comment: "The composer's add button for attachments and paste.")
         } icon: {
             Image(systemName: "plus")
         }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,7 +91,7 @@ func TestServeGoal_DaemonPathEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 
-	transport, err := appwire.DialWebSocket(ctx, "ws://"+entry.Address+"/rpc", http.DefaultClient)
+	transport, err := dialServeEntry(ctx, entry)
 	if err != nil {
 		t.Fatalf("DialWebSocket: %v", err)
 	}
@@ -226,7 +225,7 @@ func TestServeGoal_DaemonPathEndToEnd(t *testing.T) {
 		resp.Started, goalState.Status, goalState.Iterations, string(aData), string(bData))
 
 	// Shut the daemon down and assert a clean exit.
-	if err := shutdownServeTestDaemon(context.Background(), entry.Address, entry.SessionID); err != nil {
+	if err := shutdownServeTestDaemon(context.Background(), entry); err != nil {
 		t.Fatalf("thread/shutdown: %v", err)
 	}
 

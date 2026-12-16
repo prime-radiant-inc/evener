@@ -70,7 +70,7 @@ func (r *reminderRig) reminders() []jobNotification {
 
 // listed reports whether the reminder's rendered block names jobID.
 func listed(n jobNotification, jobID string) bool {
-	return strings.Contains(formatJobNotificationBlock(n, notificationExcerpt{}, false), jobID)
+	return strings.Contains(formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderAbsent), jobID)
 }
 
 func TestIdleSessionIsWokenWithLongRunningJobReminder(t *testing.T) {
@@ -730,7 +730,7 @@ func TestPendingLongRunningJobReminderPreservesStillSilentJobsOnReplacement(t *t
 // budget is exhausted, while non-goal sessions keep silence-only reminders.
 func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 	t.Parallel()
-	const quietArgs = `{"message":"waiting on background shell","next":"log_quietly_and_end_turn"}`
+	const quietArgs = `{"content":"waiting on background shell","next":"log_quietly_and_end_turn"}`
 
 	t.Run("parked goal wakes on bounded cadence and releases hold when budget exhausts", func(t *testing.T) {
 		t.Parallel()

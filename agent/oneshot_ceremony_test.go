@@ -157,7 +157,7 @@ func TestOperationalPromptTeachesWhiteboardShape(t *testing.T) {
 	if !strings.Contains(body, "notes_agent_set") {
 		t.Fatalf("operational prompt missing notes_agent_set guidance:\n%s", body)
 	}
-	if !strings.Contains(body, "single `note` string") {
+	if !strings.Contains(body, "single `content` string") {
 		t.Errorf("whiteboard guidance must teach the single `note` string shape, got:\n%s", body)
 	}
 	if strings.Contains(body, "Now: done") {
@@ -516,7 +516,7 @@ func TestOneShotDefaultDelegateRegainsNotesOnPersistentResume(t *testing.T) {
 					}
 				}
 				if !sawNotesSetResult {
-					args, _ := json.Marshal(map[string]any{"note": noteSentinel, "intent": "record delegate whiteboard status"})
+					args, _ := json.Marshal(map[string]any{"content": noteSentinel, "intent": "record delegate whiteboard status"})
 					return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
 						Kind:     llm.ContentToolCall,
 						ToolCall: &llm.ToolCallData{ID: "call-notes-set", Name: "notes_agent_set", Arguments: args},
@@ -708,7 +708,7 @@ func TestOneShotDefaultDelegateRegainsNotesOnPersistentResume(t *testing.T) {
 					mu.Unlock()
 					args, _ := json.Marshal(map[string]any{
 						"to":          gid,
-						"message":     "continue grandchild in persistent mode",
+						"content":     "continue grandchild in persistent mode",
 						"max_wait_ms": 60_000,
 						"intent":      "resume grandchild in persistent mode",
 					})
@@ -1020,7 +1020,7 @@ func TestOneShotDelegatePersistentResumePreservesRestrictions(t *testing.T) {
 					mu.Unlock()
 					args, _ := json.Marshal(map[string]any{
 						"to":          gid,
-						"message":     "continue grandchild in persistent mode",
+						"content":     "continue grandchild in persistent mode",
 						"max_wait_ms": 60_000,
 						"intent":      "resume grandchild in persistent mode",
 					})

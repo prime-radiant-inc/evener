@@ -726,8 +726,9 @@ interface HostOpsStoreState {
   /** Reads the host's newest persisted operation when the workspace does not
    * already track a current-incarnation record (e.g., opening a host sheet on a
    * fresh reload or iPhone web session). Never overwrites a locally started or
-   * tracked operation for the same incarnation. */
-  loadLatestOperation: (row: Pick<HostRow, "name" | "generation" | "incarnationId">) => Promise<void>;
+   * tracked operation for the same incarnation. False means the read could
+   * not establish the current state, not that the host is idle. */
+  loadLatestOperation: (row: Pick<HostRow, "name" | "generation" | "incarnationId">) => Promise<boolean>;
   /** Submits `evener/host/teardown-retry` for exactly this remnant (registry
    * spec 08 §6/§11) and publishes the arm it answers. */
   teardownRetry: (name: string, remnantId: string) => Promise<void>;
@@ -1802,16 +1803,16 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
     // The ref this hydrate speaks for, captured before the read: one published
     // while the read is out owns the name, and the read predates it.
     const held = get().operations[row.name];
-    if (trackedInFlight(held)) return;
+    if (trackedInFlight(held)) return true;
     const client = connectionStore.getState().client;
-    if (client === null) return;
+    if (client === null) return false;
     try {
       const response = await client.request(
         "evener/host/operations",
         { name: row.name, latest: true, limit: 200 },
         { timeoutMs: OPERATION_READ_TIMEOUT_MS },
       );
-      if (connectionStore.getState().client !== client) return;
+      if (connectionStore.getState().client !== client) return false;
       const record = latestOperationFromPage(
         response.operations.filter((operation) => operationShownInIncarnation(operation, row)),
       );
@@ -1824,15 +1825,15 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
         // (operationNeedsRead), so nothing else would ever ask. A gone ref is
         // the one exception: nothing remains to learn, and the replay already
         // held would be re-fetched on every opening.
-        if (held === undefined || !operationShownOnHost(held, row) || held.gone === true) return;
+        if (held === undefined || !operationShownOnHost(held, row) || held.gone === true) return true;
         const replay = await readOperationRecord(client, row.name, held.id);
-        if (connectionStore.getState().client !== client) return;
+        if (connectionStore.getState().client !== client) return false;
         if (replay !== undefined) {
           publishOperationRecord(set, get, row.name, held.id, replay);
         } else {
           markOperationGone(set, row.name, held.id);
         }
-        return;
+        return true;
       }
       set((previous) => {
         const current = previous.operations[row.name];
@@ -1842,9 +1843,11 @@ export const hostOpsStore = create<HostOpsStoreState>((set, get) => ({
           return previous;
         return { operations: { ...previous.operations, [row.name]: recordToOperationRef(record) } };
       });
+      return true;
     } catch {
       // Best-effort hydration: an older controller or transient error leaves
       // the sheet showing the host's facts and any attach diagnostic.
+      return false;
     }
   },
 

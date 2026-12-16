@@ -1,0 +1,86 @@
+package hub
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+)
+
+func TestPrepareLocalSpawnFiltersInheritedSecondaryProviders(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "providers.toml")
+	config := "[providers.other]\nbase = \"openai\"\napi_key = \"sk\"\n[providers.work]\nbase = \"openai\"\napi_key = \"sk\"\ndisabled = true\n"
+	if err := os.WriteFile(tomlPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launchRoot := filepath.Join(dir, "launch")
+	if err := os.MkdirAll(launchRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launch := "model = \"other/gpt-5.6\"\nfast_cheap_model = \"work/gpt-5.6\"\nmodel_fallbacks = [\"work/gpt-5.6\", \"other/gpt-5.6\"]\n"
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{
+		Registry: newTestRegistry(t, t.TempDir(), tomlPath, nil, nil),
+		Spawner: &fakeRPCSpawner{launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
+			return []appwire.ModelDescriptor{{Provider: "other", Model: "gpt-5.6"}, {Provider: "work", Model: "gpt-5.6", InstanceDisabled: true}}, nil
+		}},
+		LaunchConfigRoot: launchRoot,
+	}
+	params := appwire.ThreadStartParams{CWD: dir, ModelProvider: "other", Model: "gpt-5.6"}
+	plan, err := prepareLocalSpawn(t.Context(), cfg, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.resolved.Effective.FastCheapModel != "" {
+		t.Fatalf("FastCheapModel = %q, want the disabled inherited value cleared", plan.resolved.Effective.FastCheapModel)
+	}
+	if fallbacks := plan.resolved.Effective.ModelFallbacks; fallbacks == nil || len(*fallbacks) != 1 || (*fallbacks)[0] != "other/gpt-5.6" {
+		t.Fatalf("ModelFallbacks = %v, want only the enabled primary instance", fallbacks)
+	}
+
+	params.LaunchOverrides = &appwire.LaunchConfigLayer{FastCheapModel: "work/gpt-5.6", ModelFallbacks: []string{"work/gpt-5.6"}}
+	plan, err = prepareLocalSpawn(t.Context(), cfg, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.resolved.Effective.FastCheapModel != "work/gpt-5.6" || plan.resolved.Effective.ModelFallbacks == nil || len(*plan.resolved.Effective.ModelFallbacks) != 1 {
+		t.Fatalf("explicit secondary opt-ins were not preserved: %+v", plan.resolved.Effective)
+	}
+}
+
+func TestPrepareLocalSpawnRefusesAmbientHubOffDefault(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "providers.toml")
+	if err := os.WriteFile(tomlPath, []byte("[providers.work]\nbase = \"openai\"\napi_key = \"sk\"\ndisabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launchRoot := filepath.Join(dir, "launch")
+	if err := os.MkdirAll(launchRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("model = \"work/gpt-5.6\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hubcore.WebConfig{
+		Registry: newTestRegistry(t, t.TempDir(), tomlPath, nil, nil),
+		Spawner: &fakeRPCSpawner{launchModels: func(context.Context) ([]appwire.ModelDescriptor, error) {
+			return []appwire.ModelDescriptor{{Provider: "work", Model: "gpt-5.6", InstanceDisabled: true}}, nil
+		}},
+		LaunchConfigRoot: launchRoot,
+	}
+	params := appwire.ThreadStartParams{CWD: dir}
+	if _, err := prepareLocalSpawn(t.Context(), cfg, params); err == nil {
+		t.Fatal("ambient hub-off launch default must require an explicit draft choice")
+	}
+	params.ModelProvider = "work"
+	params.Model = "gpt-5.6"
+	if _, err := prepareLocalSpawn(t.Context(), cfg, params); err != nil {
+		t.Fatalf("explicit draft opt-in must remain launchable: %v", err)
+	}
+}

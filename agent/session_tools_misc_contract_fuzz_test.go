@@ -365,7 +365,7 @@ func stmRunRoundContracts(t *testing.T, program []byte) {
 	}
 
 	communicate := stmExec(t, s, ctx, "communicate", "communicate", map[string]any{
-		"message": "done " + value,
+		"content": "done " + value,
 		"next":    "send_and_end_turn",
 		"output": map[string]any{
 			"message":   "done " + value,

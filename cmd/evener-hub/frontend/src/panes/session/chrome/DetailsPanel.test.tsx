@@ -740,6 +740,43 @@ test("the plugins a session loaded are listed by name inside Launch settings", a
   expect(text).toContain("go");
 });
 
+test("the tools a session can call are listed by name inside Launch settings", async () => {
+  const user = userEvent.setup();
+  render(
+    <DetailsPanelBody
+      model={testModel({
+        diagnostics: {
+          tools: [
+            { name: "read_file", source: "core" },
+            { name: "linear__search", source: "mcp:linear" },
+          ],
+        },
+      })}
+      now={0}
+    />,
+  );
+  await user.click(screen.getByText("Launch settings"));
+  const text = screen.getByTestId("session-details-tools").textContent ?? "";
+  expect(text).toContain("read_file");
+  expect(text).toContain("linear__search");
+});
+
+test("a session whose tool inventory is unknown shows no Tools row beside its other launch settings", async () => {
+  const user = userEvent.setup();
+  render(
+    <DetailsPanelBody
+      model={testModel({
+        access: { sandbox: "off", network: true },
+        diagnostics: { plugins: [{ name: "tools-plugin" }] },
+      })}
+      now={0}
+    />,
+  );
+  await user.click(screen.getByText("Launch settings"));
+  expect(screen.getByTestId("session-details-plugins")).toBeTruthy();
+  expect(screen.queryByTestId("session-details-tools")).toBeNull();
+});
+
 test("a session that loaded no plugins says so, and one whose inventory is unknown says nothing", async () => {
   const user = userEvent.setup();
   render(<DetailsPanelBody model={testModel({ diagnostics: { plugins: [] } })} now={0} />);

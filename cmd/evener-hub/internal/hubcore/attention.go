@@ -72,6 +72,14 @@ func wakeSourceArmed(entry LiveEntry) bool {
 	return false
 }
 
+// waitingRest reports whether a resting session is waiting: nothing needs a
+// person (attentionLevel idle), its turn ended (idle or a bare awaiting rest),
+// and a wake source is armed. DeriveAttention's waiting level and the Live
+// tier's order share this rule so a waiting row ranks as in flight everywhere.
+func waitingRest(state, level string, wakeArmed bool) bool {
+	return level == "idle" && (state == "idle" || state == "awaiting") && wakeArmed
+}
+
 // tierEligible reports whether a session belongs to the tier-eligible
 // population both DeriveAttention's summary and BuildTree's needs-you tier
 // (tree.go) draw from: top-level — neither a subagent nor a fork-superseded
@@ -167,7 +175,7 @@ func DeriveAttentionFromRoots(roots *RootIndex, meta func(id string) (schema.Ses
 		// and a bare awaiting rest qualify — needs_you, error and working
 		// outrank waiting, and an ended or never-loaded session rests for
 		// good no matter what its last probe still listed.
-		if level == "idle" && (state == "idle" || state == "awaiting") && wakeSourceArmed(le) {
+		if waitingRest(state, level, wakeSourceArmed(le)) {
 			level = "waiting"
 		}
 		e := appwire.AttentionEntry{

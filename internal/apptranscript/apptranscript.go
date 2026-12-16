@@ -198,11 +198,15 @@ const quietYieldItemIDPrefix = "item_" + string(appwire.ThreadItemEventKindQuiet
 // communicate tool call.
 func CommunicateMessageFromArguments(raw json.RawMessage) string {
 	var args struct {
-		Message string          `json:"message"`
+		Content string          `json:"content"`
+		Message string          `json:"message"` // legacy transcripts
 		Output  json.RawMessage `json:"output"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return ""
+	}
+	if msg := strings.TrimSpace(args.Content); msg != "" {
+		return msg
 	}
 	if msg := strings.TrimSpace(args.Message); msg != "" {
 		return msg
@@ -238,7 +242,7 @@ func CommunicateArgumentsWithoutMessage(raw json.RawMessage) bool {
 func communicateArgumentKeys[V any](object map[string]V) bool {
 	for key := range object {
 		switch key {
-		case "message", "next", "end_turn", "output", "end_reason": // also read legacy arguments
+		case "content", "message", "next", "end_turn", "output", "end_reason": // message is the legacy spelling
 		default:
 			return false // Preserve raw evidence for a non-communicate argument shape.
 		}
@@ -279,10 +283,12 @@ func normalizeCommunicateObject(object map[string]any) {
 			object["output"] = decoded
 		}
 	}
-	if _, present := object["message"]; !present {
+	_, hasContent := object["content"]
+	_, hasMessage := object["message"]
+	if !hasContent && !hasMessage {
 		if output, ok := object["output"].(map[string]any); ok {
 			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
-				object["message"] = message
+				object["content"] = message
 			}
 		}
 	}
@@ -310,7 +316,7 @@ func communicateMessageFromArguments(raw json.RawMessage) string {
 // wins, and JSON null leaves the field unchanged.
 func communicateMessageFromObject(object map[string]any) string {
 	normalizeCommunicateObject(object)
-	message, valid := communicateMessageField(object)
+	message, valid := communicateMessageField(object, "content", "message")
 	if !valid {
 		return ""
 	}
@@ -318,7 +324,7 @@ func communicateMessageFromObject(object map[string]any) string {
 		return message
 	}
 	if outputObject, ok := communicateLastField(object, "output").(map[string]any); ok {
-		outputMessage, outputValid := communicateMessageField(outputObject)
+		outputMessage, outputValid := communicateMessageField(outputObject, "message")
 		if !outputValid {
 			return ""
 		}
@@ -331,25 +337,37 @@ func communicateMessageFromObject(object map[string]any) string {
 // from its case-insensitive message fields: the last key in sorted order wins,
 // and JSON null leaves the field unchanged. valid is false when a matching
 // field holds a non-string value, which fails the whole decode.
-func communicateMessageField(object map[string]any) (message string, valid bool) {
-	var key string
-	found := false
-	for candidate, value := range object {
-		if !strings.EqualFold(candidate, "message") {
-			continue
+func communicateMessageField(object map[string]any, names ...string) (message string, valid bool) {
+	resolved := make(map[string]string, len(names))
+	for _, name := range names {
+		var key string
+		found := false
+		var value string
+		for candidate, raw := range object {
+			if !strings.EqualFold(candidate, name) {
+				continue
+			}
+			if raw == nil {
+				continue
+			}
+			s, isString := raw.(string)
+			if !isString {
+				return "", false
+			}
+			if !found || candidate > key {
+				key, value, found = candidate, s, true
+			}
 		}
-		if value == nil {
-			continue
-		}
-		s, isString := value.(string)
-		if !isString {
-			return "", false
-		}
-		if !found || candidate > key {
-			key, message, found = candidate, s, true
+		if found {
+			resolved[name] = value
 		}
 	}
-	return message, true
+	for _, name := range names {
+		if v := resolved[name]; v != "" {
+			return v, true
+		}
+	}
+	return "", true
 }
 
 // communicateLastField returns the value of the last case-insensitive match for

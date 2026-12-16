@@ -107,7 +107,7 @@ func TestManagerInputToolUsesBoundTypedOperations(t *testing.T) {
 			t.Fatalf("%s refused implemented Manager action: %+v", name, result)
 		}
 	}
-	call("delegate_send", `{"to":"local:worker","input_mode":"start","message":"reply","client_mutation_id":"reply-1","expected_instance_id":"instance-1","intent":"Answering the worker question"}`)
+	call("delegate_send", `{"to":"local:worker","input_mode":"start","content":"reply","client_mutation_id":"reply-1","expected_instance_id":"instance-1","intent":"Answering the worker question"}`)
 	if len(client.requests) != 1 || client.requests[0].Start == nil || client.requests[0].Start.ClientMutationID != "reply-1" || client.requests[0].Start.ManagerProof != nil || len(client.requests[0].Start.Input) != 1 || client.requests[0].Start.Input[0].Text != "reply" {
 		t.Fatalf("input tool did not forward typed request: %+v", client.requests)
 	}
@@ -117,7 +117,7 @@ func TestManagerInputToolUsesBoundTypedOperations(t *testing.T) {
 	}
 	for _, forged := range []struct{ name, args string }{
 		{"session_control", `{"action":"approval","arguments":{"ref":"local:worker","escalationId":"esc-1","approve":true},"actor":{"kind":"human"}}`},
-		{"delegate_send", `{"to":"local:worker","input_mode":"start","message":1,"client_mutation_id":"reply-2","expected_instance_id":"instance-1"}`},
+		{"delegate_send", `{"to":"local:worker","input_mode":"start","content":1,"client_mutation_id":"reply-2","expected_instance_id":"instance-1"}`},
 	} {
 		result := root.reg.ExecuteCall(ctx, root.currentEnv(), llm.ToolCallData{ID: "forged", Name: forged.name, Arguments: json.RawMessage(forged.args)})
 		if !result.IsError || len(client.requests) != 2 {
@@ -138,7 +138,7 @@ func TestOrdinarySessionNeverGainsManagerTools(t *testing.T) {
 	if root.reg.Get("session_control") != nil {
 		t.Fatal("ordinary session registered Manager tools")
 	}
-	if result := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{ID: "ordinary", Name: "delegate_send", Arguments: json.RawMessage(`{"to":"local:worker","message":"reply","intent":"Answering a worker question"}`)}); !result.IsError {
+	if result := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{ID: "ordinary", Name: "delegate_send", Arguments: json.RawMessage(`{"to":"local:worker","content":"reply","intent":"Answering a worker question"}`)}); !result.IsError {
 		t.Fatal("ordinary session forwarded hub input")
 	}
 }
@@ -184,7 +184,7 @@ func TestManagerModeKeepsRunningAndIdleOwnedDelegateSend(t *testing.T) {
 			}
 			send := func(message string) {
 				t.Helper()
-				args, err := json.Marshal(map[string]any{"to": fixture.delegateID, "message": message})
+				args, err := json.Marshal(map[string]any{"to": fixture.delegateID, "content": message})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -393,8 +393,8 @@ func TestManagerRequestCompositionMatrix(t *testing.T) {
 					mixed := map[string]any{"hub": hub, "limit": 1}
 					if name == "job_status" {
 						hub = map[string]any{"ref": "local:a"}
-						ordinary["target"] = "job_test"
-						mixed = map[string]any{"hub": hub, "target": "job_test"}
+						ordinary["job_id"] = "job_test"
+						mixed = map[string]any{"hub": hub, "job_id": "job_test"}
 					}
 					if err := registered.Schema.Validate(map[string]any{"hub": hub}); err != nil {
 						t.Fatalf("Manager schema: %v", err)

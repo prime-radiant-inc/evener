@@ -370,6 +370,11 @@ func TestMergeGlobalMCPServers_Mode0600SymlinkAndNullDocs(t *testing.T) {
 	if err := os.WriteFile(target, []byte(`{"mcpServers":{"remote":{"command":"remote-cmd"}},"customTop":{"keep":true}}`), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	// os.WriteFile applies the process umask; force the mode the test expects
+	// the merge to preserve.
+	if err := os.Chmod(target, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(target, filepath.Join(root, "mcp.json")); err != nil {
 		t.Fatal(err)
 	}

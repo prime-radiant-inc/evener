@@ -162,7 +162,7 @@ func TestDelegateSendAtTheResultIsTaken(t *testing.T) {
 		updateSessionTestConfig(held.s, func(cfg *testConfig) {
 			cfg.delegateSendAwaitingFinalization = func() { waitingOnce.Do(func() { close(waiting) }) }
 		})
-		args := map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"}
+		args := map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"}
 		if wait > 0 {
 			args["max_wait_ms"] = wait
 		}
@@ -207,7 +207,7 @@ func TestDelegateSendThatOutwaitsTheReleaseIsARefusal(t *testing.T) {
 		ceiling := 50 * time.Millisecond
 		updateSessionTestConfig(held.s, func(cfg *testConfig) { cfg.delegateFinalizationWaitCeiling = &ceiling })
 		before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
-		args := map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"}
+		args := map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"}
 		if wait > 0 {
 			args["max_wait_ms"] = wait
 		}
@@ -240,7 +240,7 @@ func TestDelegateSendToABusyChildTheControllerCantSeeIsARefusal(t *testing.T) {
 		held.child.mu.Unlock()
 	}()
 	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
-	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"})
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
 	if !res.IsError || !strings.Contains(res.Output, "target_busy") {
 		t.Fatalf("a send to a busy child = %q (error %v), want a target_busy refusal", res.Output, res.IsError)
 	}
@@ -451,7 +451,7 @@ func TestDelegateSendWaitingForTheReleaseStopsWithItsContext(t *testing.T) {
 	defer cancel()
 	updateSessionTestConfig(held.s, func(cfg *testConfig) { cfg.delegateSendAwaitingFinalization = cancel })
 	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
-	res := executeDelegateTool(ctx, held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"})
+	res := executeDelegateTool(ctx, held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
 	if !res.IsError || !strings.Contains(res.Output, context.Canceled.Error()) {
 		t.Fatalf("a cancelled waiting send = %q (error %v), want the cancellation", res.Output, res.IsError)
 	}
@@ -471,7 +471,7 @@ func TestDelegateSendOnTheIdleEventIsTaken(t *testing.T) {
 	go func() {
 		for ev := range stream {
 			if data, ok := ev.Data.(events.DelegateUpdatedData); ok && data.DelegateID == held.delegateID && data.Lifecycle == string(delegateLifecycleIdle) {
-				result <- executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"})
+				result <- executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
 				return
 			}
 		}
@@ -670,7 +670,7 @@ func TestDelegateSendToAChildThatTurnsBusyCommitsNothing(t *testing.T) {
 		held.child.mu.Unlock()
 	}()
 	before := delegateAggregateSnapshot(t, held.s.delegateController, held.delegateID)
-	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"})
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
 	if !res.IsError || !strings.Contains(res.Output, "target_busy") {
 		t.Fatalf("a send to a child that turned busy = %q (error %v), want a target_busy refusal", res.Output, res.IsError)
 	}
@@ -704,7 +704,7 @@ func TestDelegateSendHoldsAResidentChildsGuardThroughItsCommit(t *testing.T) {
 		return now()
 	}
 	c.mu.Unlock()
-	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"})
+	res := executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
 	if !probed.Load() {
 		t.Fatal("the probe never ran during the send's commit")
 	}
@@ -742,7 +742,7 @@ func TestDelegateSendReleasesAResidentReplacedAfterItsCommit(t *testing.T) {
 	t.Cleanup(func() {
 		manager.track(resident)
 	})
-	executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "message": "Is drain ordering fine?"})
+	executeDelegateTool(context.Background(), held.s, "call_send", "delegate_send", map[string]any{"to": held.delegateID, "content": "Is drain ordering fine?"})
 	if !swapped.Load() {
 		t.Fatal("the resident was never replaced")
 	}

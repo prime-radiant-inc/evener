@@ -21,10 +21,12 @@ import {
   errorText,
   groupSearchResults,
   isHubLaunchError,
+  resolveEffectiveConfig,
   sessionPluginNames,
 } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import { type KeyboardEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import { requestComposerFocus } from "../../panes/session/composer/composerFocus";
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
@@ -59,6 +61,7 @@ import {
   useToasts,
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { mermaidRenderVersion, subscribeMermaidRender } from "../../widgets/mermaid/renderState";
 import { useClient } from "../clientContext";
 import { useNeedsYou } from "../NeedsYouProvider";
 import type { NeedsYouChoice, NeedsYouController, NeedsYouSnapshot } from "../needsYouActions";
@@ -502,6 +505,17 @@ function PaletteBody({
     sessionHistory?.model,
     ctx.sessionRef === null ? undefined : activeHydrator,
   );
+  const displayViewport = useStore(transcriptDisplayStore, (state) => state.viewport);
+  const displayLocal = useStore(transcriptDisplayStore, (state) => state.local[displayViewport]);
+  const displayHub = useStore(transcriptDisplayStore, (state) => state.hub[displayViewport]);
+  const displayConfig = useMemo(
+    () => resolveEffectiveConfig({ local: displayLocal, hub: displayHub, layout: displayViewport }),
+    [displayHub, displayLocal, displayViewport],
+  );
+  // A diagram renders asynchronously: its source can become visible mid-query,
+  // so the In session derivations re-run at the same render version Find reads.
+  const [mermaidVersion, setMermaidVersion] = useState(0);
+  useEffect(() => subscribeMermaidRender(() => setMermaidVersion(mermaidRenderVersion())), []);
   const olderPageKey = sessionHistory?.olderPageKey;
   const hasOlder = Boolean(sessionHistory?.hasOlder);
   const olderLoading = Boolean(sessionHistory?.loadingOlder);
@@ -657,12 +671,13 @@ function PaletteBody({
   // deps change - never on a bare activeIndex change, so arrow-key navigation
   // doesn't reset the selection (see the reset effect below).
   const trimmedQuery = query.trim();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mermaidVersion invalidates the body's imperative render-state read
   const inSessionMatches = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_IN_SESSION;
     // activeThread already carries the session's resident bodies, so this
     // offers the same words Find can land on without a second hydration pass.
-    return findInSessionMatches(activeThread, trimmedQuery, transcriptDisplayStore.getState().effective());
-  }, [mode, trimmedQuery, activeThread]);
+    return findInSessionMatches(activeThread, trimmedQuery, displayConfig);
+  }, [mode, trimmedQuery, activeThread, displayConfig, mermaidVersion]);
   const inSessionItemIds = useMemo<ReadonlySet<string>>(
     () => (inSessionMatches.length > 0 ? new Set(inSessionMatches.map((match) => match.itemId)) : EMPTY_FINDABLE_IDS),
     [inSessionMatches],
@@ -690,17 +705,28 @@ function PaletteBody({
   // seekingOlder has not found an older preview match yet, so clipped
   // job-notification raw disclosures stay reachable even when a newer reply
   // already matches.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mermaidVersion invalidates the body's imperative render-state read
   const findableOnlyIds = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return EMPTY_FINDABLE_IDS;
     if (inSessionMatches.length > 0 && !(seekingOlder && olderPreviewMatchId === null)) return EMPTY_FINDABLE_IDS;
-    const ids = findableItemIds(activeThread, transcriptDisplayStore.getState().effective(), trimmedQuery);
+    const ids = findableItemIds(activeThread, displayConfig, trimmedQuery);
     if (inSessionItemIds.size === 0 || ids.size === 0) return ids;
     const rawOnly = new Set<string>();
     for (const id of ids) {
       if (!inSessionItemIds.has(id)) rawOnly.add(id);
     }
     return rawOnly;
-  }, [mode, trimmedQuery, activeThread, inSessionMatches.length, inSessionItemIds, seekingOlder, olderPreviewMatchId]);
+  }, [
+    mode,
+    trimmedQuery,
+    activeThread,
+    displayConfig,
+    mermaidVersion,
+    inSessionMatches.length,
+    inSessionItemIds,
+    seekingOlder,
+    olderPreviewMatchId,
+  ]);
   const olderRawMatchId = useMemo(() => {
     if (!seekingOlder || !activeThread || olderPreviewMatchId !== null) return null;
     return findMatchBeforeBoundary(activeThread, findableOnlyIds, olderSearch, olderPageKey);

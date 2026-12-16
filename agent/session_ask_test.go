@@ -3548,7 +3548,7 @@ func TestAskUser_RestoreLegacyNeedsResponseRestsIdle(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newSession(t, withStateDir(dir))
-	call := llm.ToolCallData{ID: "legacy", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"message":"which?","end_turn":true,"end_reason":"needs_response"}`)}
+	call := llm.ToolCallData{ID: "legacy", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"content":"which?","end_turn":true,"end_reason":"needs_response"}`)}
 	sess.appendTurn(schema.TurnUserInput, llm.User("hello"))
 	sess.appendTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}})
 	sess.appendTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{

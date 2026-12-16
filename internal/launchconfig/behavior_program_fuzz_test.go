@@ -8,6 +8,7 @@ import "testing"
 func FuzzLaunchConfigBehaviorProgram(f *testing.F) {
 	checks := []func(*testing.T){
 		checkToEnv_BaselineSetsRunStateAndToken,
+		checkToEnv_HubStateRootWinsOverLaunchAndParent,
 		checkToEnv_PerLaunchEnvBeatsParentEnv,
 		checkToEnv_AddsOnlyItsOwnControls,
 		checkToEnv_ProvidersConfigPathSetsEnvVar,

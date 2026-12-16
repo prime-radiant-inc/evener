@@ -89,10 +89,12 @@ func retiredNormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {
 			m["output"] = decoded
 		}
 	}
-	if _, present := m["message"]; !present {
+	_, hasContent := m["content"]
+	_, hasMessage := m["message"]
+	if !hasContent && !hasMessage {
 		if output, ok := m["output"].(map[string]any); ok {
 			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
-				m["message"] = message
+				m["content"] = message
 			}
 		}
 	}
@@ -134,7 +136,7 @@ func normalizedCommunicateArgumentsWithoutMessage(raw json.RawMessage) bool {
 	}
 	for key := range object {
 		switch key {
-		case "message", "next", "end_turn", "output", "end_reason":
+		case "content", "message", "next", "end_turn", "output", "end_reason":
 		default:
 			return false
 		}

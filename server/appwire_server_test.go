@@ -23,11 +23,22 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+const testServerHubToken = "server-test-token"
+
+func serverTestAuthHeader(token string) http.Header {
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	return header
+}
+
 func dialServerAppWire(t *testing.T, srv *Server) *appwire.Client {
 	t.Helper()
+	if srv.hubToken == "" {
+		srv.hubToken = testServerHubToken
+	}
 	httpServer := httptest.NewServer(srv)
 	t.Cleanup(httpServer.Close)
-	transport, err := appwire.DialWebSocket(context.Background(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client())
+	transport, err := appwire.DialWebSocketWithHeaders(context.Background(), "ws"+httpServer.URL[len("http"):]+"/rpc", httpServer.Client(), serverTestAuthHeader(srv.hubToken))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -416,7 +427,7 @@ func TestServerAppWireThreadReadShowsRecordedCompletionsInHistory(t *testing.T) 
 }
 
 func TestServerAppWireThreadReadUsesCommunicateAsAssistantMessage(t *testing.T) {
-	call := llm.ToolCallData{ID: "call_1", Name: "communicate", Arguments: json.RawMessage(`{"message":"done","next":"send_and_end_turn"}`)}
+	call := llm.ToolCallData{ID: "call_1", Name: "communicate", Arguments: json.RawMessage(`{"content":"done","next":"send_and_end_turn"}`)}
 	st := newServedTranscript(t, NewServer(ServerConfig{}), "th_1",
 		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
 		schema.Turn{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}},

@@ -83,7 +83,7 @@ func TestManagerSettledDelegateAfterRealTreeDrain(t *testing.T) {
 		t.Fatalf("Manager stop=%+v err=%v", result, err)
 	}
 	// Compare actual human stop outcome, not its additional idle journal event.
-	if _, err := jobStopTool(t.Context(), root, map[string]any{"target": coordinator}, 0); err != nil {
+	if _, err := jobStopTool(t.Context(), root, map[string]any{"job_id": coordinator}, 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range root.delegateController.Snapshot().rows {

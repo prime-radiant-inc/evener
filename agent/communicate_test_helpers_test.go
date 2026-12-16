@@ -11,7 +11,7 @@ import (
 
 func communicateWithStructured(message string, output map[string]any) llm.Response {
 	args, _ := json.Marshal(map[string]any{
-		"message": message,
+		"content": message,
 		"next":    tool.CommunicateNextSendAndEndTurn,
 		"output":  output,
 	})

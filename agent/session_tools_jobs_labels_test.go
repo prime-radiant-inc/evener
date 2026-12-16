@@ -119,7 +119,7 @@ func TestJobListLabelsPreserveDurableBriefs(t *testing.T) {
 		if len(state.Items) != 1 || state.Items[0].Description != d.Description || state.Items[0].Task != d.Task || state.Items[0].Name != d.Name {
 			t.Fatal("list mutated authoritative fields")
 		}
-		args, err := json.Marshal(map[string]any{"target": id})
+		args, err := json.Marshal(map[string]any{"job_id": id})
 		if err != nil {
 			t.Fatal(err)
 		}

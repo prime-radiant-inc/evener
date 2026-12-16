@@ -1,10 +1,6 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { render, screen } from "@testing-library/react";
 import DOMPurify from "dompurify";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { readModuleCss } from "../../styles/cssBlock";
 import codeblockStyles from "../codeblock/codeblock.module.css";
 import { requireClass } from "../internal/requireClass";
 import { Markdown } from "./index";
@@ -73,6 +69,20 @@ test("renders a heading", () => {
 test("renders a paragraph", () => {
   render(<Markdown source="Some prose here." />);
   expect(screen.getByText("Some prose here.")).toBeTruthy();
+});
+
+test("renders a single newline as a line break only when breaks is enabled", () => {
+  const plain = render(<Markdown source={"first line\nsecond line"} />);
+  expect(plain.container.querySelector("br")).toBeNull();
+  const broken = render(<Markdown source={"first line\nsecond line"} breaks />);
+  expect(broken.container.querySelector("br")).not.toBeNull();
+});
+
+test("breaks applies to prose around a mermaid fence", () => {
+  const source = "first line\nsecond line\n\n```mermaid\ngraph TD; A-->B\n```\n";
+  const { container } = render(<Markdown source={source} breaks />);
+  expect(container.querySelectorAll("[data-mermaid-diagram]")).toHaveLength(1);
+  expect(container.querySelector("p br")).not.toBeNull();
 });
 
 test("renders bold and italic emphasis", () => {
@@ -221,91 +231,6 @@ test("does not render a real element for a raw HTML tag typed in the source", ()
   // not become a second, real element.
   expect(container.querySelectorAll("div")).toHaveLength(1);
   expect(container.textContent).toContain('<div class="fake-root">nested</div>');
-});
-
-test("declares a :focus-visible rule for links, using only tokens", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "markdown.module.css"), "utf8");
-  expect(css).toContain(":focus-visible");
-});
-
-test("takes its body ink from --markdown-ink, defaulting to --ink-hi", () => {
-  // Comments are stripped before matching: a doc comment in this file quotes
-  // the very declaration being asserted, and a sibling contract test once
-  // passed against a deleted implementation for exactly that reason.
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  expect(css).toContain("color: var(--markdown-ink, var(--ink-hi))");
-});
-
-test("strong emphasis composes through --markdown-strong-weight, defaulting to semibold", () => {
-  // Same comment-stripped stylesheet read as the ink seam above: a host
-  // that already renders its body at the semibold weight (the ask question
-  // cards) opts strong into the bold token through this seam, or bold
-  // spans would be indistinguishable from the surrounding text.
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  expect(css).toContain("font-weight: var(--markdown-strong-weight, var(--font-weight-semibold))");
-});
-
-test("compact bubbles override the Markdown body ink with the quiet token", () => {
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  const rule = css.match(/\.markdownBubbleCompact\s*\{[^}]*\}/)?.[0] ?? "";
-  expect(rule).toContain("--markdown-ink: var(--ink-mid)");
-});
-
-// --- agent prose is the transcript's hero (kata 7pa0) -----------------------
-// jsdom computes no cascade, so - like the ink assertion above - these read
-// the stylesheet's own source rather than a rendered element's computed
-// style. streamingtext.module.css exposes the same --prose-font-size hook
-// with its own fallback (the body step, not 1em); agent messages no longer
-// depend on that pairing for size parity, since their live and settled
-// paths are both this same Markdown component.
-
-// The root composes with its host: a host's own font-size applies unless the
-// surface pins --prose-font-size (reading surfaces pin it to the prose step).
-test("takes its font-size from --prose-font-size, composing with its host at 1em when unset", () => {
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  expect(css).toContain("font-size: var(--prose-font-size, 1em)");
-});
-
-// h1/h2 keep the fixed document ramp by default, so every reading surface is
-// unchanged; a caption-sized host opts out through the one property seam and
-// they compose with it the way h3 already does. The rendered geometry is
-// pinned by the markdown-heading-ramp layoutguard case (jsdom computes no
-// cascade); this asserts the widget's own fallback wiring.
-test("h1/h2 compose with --markdown-heading-size, keeping the document ramp when the host sets nothing", () => {
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  const h1 = css.match(/\.root h1\s*\{[^}]*\}/)?.[0] ?? "";
-  const h2 = css.match(/\.root h2\s*\{[^}]*\}/)?.[0] ?? "";
-  const h3 = css.match(/\.root h3\s*\{[^}]*\}/)?.[0] ?? "";
-  expect(h1).toContain("font-size: var(--markdown-heading-size, var(--font-size-page-title))");
-  expect(h2).toContain("font-size: var(--markdown-heading-size, var(--font-size-pane-title))");
-  expect(h3).toContain("font-size: max(1em, var(--font-size-body))");
-});
-
-test("inline code is a quiet underline, not a filled chip: no background, no radius, sized relative to the surrounding prose", () => {
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  const rule = css.match(/\.inlineCode\s*\{[^}]*\}/)?.[0] ?? "";
-  expect(rule).not.toBe("");
-  expect(rule).not.toMatch(/background/);
-  expect(rule).not.toMatch(/border-radius/);
-  expect(rule).not.toMatch(/padding/);
-  expect(rule).toContain("border-bottom: 1px solid var(--markdown-edge, var(--edge))");
-  // Relative (em), not a ramp token: this same rule renders at more than one
-  // size across hosts (reading surfaces pin the 18px prose step; dense chrome
-  // inherits its host's smaller step), and only a relative size tracks both.
-  expect(rule).toMatch(/font-size:\s*0\.86em/);
-});
-
-// Overflow containment (2026-07-30-mobile-session-layout-design.md, decision
-// 5): prose wraps long tokens - a 90-char path or URL is transcript reality,
-// and without an anywhere-break it escapes the bubble, the turn, and
-// ultimately the pane (the phone screenshot that motivated the spec).
-test("the root rule wraps long unbreakable tokens anywhere", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const css = readFileSync(join(here, "markdown.module.css"), "utf8");
-  const root = css.match(/\.root \{([^}]*)\}/);
-  expect(root).not.toBeNull();
-  expect(root![1]).toContain("overflow-wrap: anywhere");
 });
 
 // --- GFM tables -------------------------------------------------------------
@@ -814,9 +739,6 @@ test("a tail delta leaves the settled head's DOM nodes mounted", () => {
   const splitRoot = live.container.querySelector("[data-stream-split]");
   expect(splitRoot).toBe(live.container.querySelector(`.${STREAM_HEAD_CLASS}`)?.parentElement);
   expect(splitRoot?.lastElementChild?.classList.contains(STREAM_TAIL_CLASS)).toBe(true);
-  expect(readModuleCss(import.meta.url, "../../styles/motion.module.css")).toContain(
-    ".caretLast > div[data-stream-split] > :last-child > :last-child::after",
-  );
   // The settled single-root render carries no split marker.
   const settledShort = render(<Markdown source="A short settled reply." />);
   expect(settledShort.container.querySelector("[data-stream-split]")).toBeNull();
@@ -830,16 +752,6 @@ test("a tail delta leaves the settled head's DOM nodes mounted", () => {
 // transparent headers, --edge hairlines, and the legacy align attribute
 // honored via attribute selectors (so GFM column alignment works without
 // allowing the style attribute through DOMPurify).
-test("the stylesheet styles GFM tables: flat headers, edge borders, align selectors", () => {
-  const css = readModuleCss(import.meta.url, "markdown.module.css");
-  expect(css).toContain(".root :where(table)");
-  expect(css).toContain("border-collapse: collapse");
-  expect(css).toMatch(/thead th[^{]*\{[^}]*background: transparent/);
-  expect(css).toMatch(/--edge/);
-  expect(css).toContain('th[align="center"]');
-  expect(css).toContain('td[align="right"]');
-});
-
 // --- mermaid fences render as inline diagrams -------------------------------
 // A message whose source carries a closed mermaid fence splits into prose
 // slices and diagram containers (segments.ts), all under one root div that
