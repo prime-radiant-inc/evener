@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -64,6 +65,39 @@ func endTurnWarningWithRunningJob(t *testing.T, s *Session) (warning, jobID stri
 		t.Fatalf("warning = %q, want it to name job id %q", got, shellOut.JobID)
 	}
 	return got, shellOut.JobID
+}
+
+// newSessionWithRunningDelegates builds a session whose delegates park on a
+// gate: a child's single turn blocks until cleanup releases it, so a delegate
+// started through the real delegate tool, by the session itself or by one of
+// its own delegates, stays lifecycle-running for the whole test.
+func newSessionWithRunningDelegates(t *testing.T, maxSubagentDepth int) *Session {
+	t.Helper()
+
+	gate := make(chan struct{})
+	childAdapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
+		<-gate
+		return agenttest.ToolCallResponse(communicateCall("delegate-done", "delegate done"))
+	})
+	childClient := llm.NewClient()
+	childClient.Register(childAdapter)
+	registerTestSessionNamer(childClient)
+
+	s := newSession(t, withConfig(SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: maxSubagentDepth,
+		TurnEndsProcess:  true,
+		testOnly: testConfig{
+			skipGitSnapshot:     true,
+			minimalSystemPrompt: true,
+			noSyncJobStore:      true,
+			childClientFactory:  func() *llm.Client { return childClient },
+		},
+	}))
+	// Registered after newSession (whose t.Cleanup(sess.Close) ran first): LIFO
+	// releases the parked turns before Close waits on them.
+	t.Cleanup(func() { close(gate) })
+	return s
 }
 
 // TestCommunicate_EndTurnWarningIsHonestInOneShot pins the correction to the
@@ -210,5 +244,144 @@ func TestCommunicate_EndTurnDoesNotWarnForExitedDetachedProcess(t *testing.T) {
 	}
 	if _, warned := response["warning"]; warned {
 		t.Fatalf("communicate response = %v, want no warning for an exited detached process", response)
+	}
+}
+
+// TestCommunicate_EndTurnWarnsForLiveDelegate drives a real stable delegate
+// through the delegate tool, holds its single child turn open on a gate, and
+// ends the turn through the real communicate handler while a background shell
+// job is also still running. The warning must name both or at minimum name the
+// live delegate alongside the job, and the call must still succeed.
+func TestCommunicate_EndTurnWarnsForLiveDelegate(t *testing.T) {
+	s := newSessionWithRunningDelegates(t, 1)
+
+	delegateRes := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID:        "delegate",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"do something slowly"}`),
+	})
+	if delegateRes.IsError {
+		t.Fatalf("delegate returned error: %s", delegateRes.Output)
+	}
+	var delegateOut struct {
+		DelegateID string `json:"delegate_id"`
+		Status     string `json:"status"`
+	}
+	if err := json.Unmarshal(toolResultJSON(delegateRes), &delegateOut); err != nil {
+		t.Fatalf("unmarshal delegate output: %v (output: %s)", err, delegateRes.Output)
+	}
+	if delegateOut.DelegateID == "" || delegateOut.Status != "running" {
+		t.Fatalf("delegate output = %+v, want a running delegate", delegateOut)
+	}
+
+	// Starts the background shell job and asserts the warning names it; the live
+	// delegate must be named alongside it.
+	warning, _ := endTurnWarningWithRunningJob(t, s)
+	if !strings.Contains(warning, delegateOut.DelegateID) {
+		t.Fatalf("warning = %q, want it to name live delegate id %q", warning, delegateOut.DelegateID)
+	}
+}
+
+// TestCommunicate_EndTurnWarnsForLiveGrandchildDelegate drives a real depth-2
+// delegate tree: root creates A with a delegation_allowance, then A itself
+// (not root) creates B and ends its own turn while B is still live. Each
+// session's end_turn warning names only its own direct child delegates: A
+// warns about B, while root warns about A and does not reach past A into B.
+func TestCommunicate_EndTurnWarnsForLiveGrandchildDelegate(t *testing.T) {
+	root := newSessionWithRunningDelegates(t, 2)
+
+	parentRes := root.reg.ExecuteCall(context.Background(), root.env, llm.ToolCallData{
+		ID:        "delegate-parent",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"supervise a child delegate","delegation_allowance":1}`),
+	})
+	if parentRes.IsError {
+		t.Fatalf("root delegate returned error: %s", parentRes.Output)
+	}
+	var parentOut struct {
+		DelegateID     string `json:"delegate_id"`
+		ChildSessionID string `json:"child_session_id"`
+	}
+	if err := json.Unmarshal(toolResultJSON(parentRes), &parentOut); err != nil {
+		t.Fatalf("unmarshal root delegate output: %v (output: %s)", err, parentRes.Output)
+	}
+	a := root.subagents.get(parentOut.ChildSessionID)
+	if a == nil || a.sess == nil {
+		t.Fatalf("A's child session %q is not tracked", parentOut.ChildSessionID)
+	}
+
+	// A's own tool calls need A's current lease in context, exactly as its real
+	// run loop would supply it. Driving A.reg.ExecuteCall directly skips that
+	// plumbing, so reconstruct the same lease context a real nested create sees.
+	root.delegateController.mu.Lock()
+	aLive := root.delegateController.live[parentOut.DelegateID]
+	if aLive == nil || aLive.binding == nil {
+		root.delegateController.mu.Unlock()
+		t.Fatalf("A (%q) has no live generation binding", parentOut.DelegateID)
+	}
+	aLease := aLive.binding.lease
+	root.delegateController.mu.Unlock()
+	aCtx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, aLease)
+
+	grandchildRes := a.sess.reg.ExecuteCall(aCtx, a.sess.env, llm.ToolCallData{
+		ID:        "delegate-grandchild",
+		Name:      "delegate",
+		Arguments: json.RawMessage(`{"prompt":"do something slowly"}`),
+	})
+	if grandchildRes.IsError {
+		t.Fatalf("A's own delegate call returned error: %s", grandchildRes.Output)
+	}
+	var grandchildOut struct {
+		DelegateID string `json:"delegate_id"`
+		Status     string `json:"status"`
+	}
+	if err := json.Unmarshal(toolResultJSON(grandchildRes), &grandchildOut); err != nil {
+		t.Fatalf("unmarshal A's delegate output: %v (output: %s)", err, grandchildRes.Output)
+	}
+	if grandchildOut.DelegateID == "" || grandchildOut.Status != "running" {
+		t.Fatalf("A's delegate output = %+v, want a running delegate", grandchildOut)
+	}
+
+	// Root's own end_turn, checked first (A is still running): root's warning
+	// must name its own direct child A, but not reach past A into A's child B.
+	rootRes := root.reg.ExecuteCall(context.Background(), root.env, communicateCallArgs("root-end-turn", map[string]any{
+		"content": "pausing, my own child is still working",
+		"next":    "send_and_end_turn",
+	}))
+	if rootRes.IsError {
+		t.Fatalf("root's communicate error: %s", rootRes.Output)
+	}
+	var rootResp map[string]any
+	if err := json.Unmarshal([]byte(rootRes.Output), &rootResp); err != nil {
+		t.Fatalf("unmarshal root's communicate output: %v", err)
+	}
+	rootWarning, ok := rootResp["warning"].(string)
+	if !ok || rootWarning == "" {
+		t.Fatalf("expected root's end_turn to warn about root's own live child delegate, got: %v", rootResp)
+	}
+	if !strings.Contains(rootWarning, parentOut.DelegateID) {
+		t.Fatalf("root warning = %q, want it to name root's own live delegate id %q", rootWarning, parentOut.DelegateID)
+	}
+	if strings.Contains(rootWarning, grandchildOut.DelegateID) {
+		t.Fatalf("root warning = %q, want it to NOT name grandchild delegate id %q (not root's direct child)", rootWarning, grandchildOut.DelegateID)
+	}
+
+	res := a.sess.reg.ExecuteCall(aCtx, a.sess.env, communicateCallArgs("a-end-turn", map[string]any{
+		"content": "pausing, my child is still working",
+		"next":    "send_and_end_turn",
+	}))
+	if res.IsError {
+		t.Fatalf("A's communicate error: %s", res.Output)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal([]byte(res.Output), &resp); err != nil {
+		t.Fatalf("unmarshal A's communicate output: %v", err)
+	}
+	warning, ok := resp["warning"].(string)
+	if !ok || warning == "" {
+		t.Fatalf("expected A's end_turn to warn about A's own live child delegate, got: %v", resp)
+	}
+	if !strings.Contains(warning, grandchildOut.DelegateID) {
+		t.Fatalf("warning = %q, want it to name A's own live delegate id %q", warning, grandchildOut.DelegateID)
 	}
 }
