@@ -710,6 +710,9 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// very message the user just stopped.
 		stopSettledThisTurn := false
 		if ranClientMutation.ClientMutationID != "" {
+			if err != nil && isTurnCancellation(processCtx, err) && signalShutdownCancelled(processCtx) {
+				return strings.Join(outputs, "\n"), err
+			}
 			terminalState := "terminal"
 			if err != nil {
 				terminalState = "failed"

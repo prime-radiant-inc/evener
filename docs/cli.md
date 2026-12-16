@@ -79,7 +79,7 @@ Each command owns its flags. Run `evener COMMAND --help` before scripting a subc
 | `upgrade` | Upgrade installed binaries. Review the target before changing a working installation. |
 | `install` | Install on a remote macOS or Linux host over SSH. |
 
-For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable) and `--daemon-idle-timeout` (default 0, automatic retirement disabled). It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
+For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable) and `--daemon-idle-timeout` (default 0, automatic retirement disabled). A graceful supervisor SIGTERM preserves an in-flight durable turn for boot-resume recovery; an explicit Stop still finalizes the turn as interrupted. It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
 
 `serve --manager` starts this session as a Manager of the sessions its hub can
 reach. It is a start-time property, not a setting: the daemon persists it with
