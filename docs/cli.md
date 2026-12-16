@@ -37,7 +37,7 @@ Bare `evener` in an interactive terminal lists the top-level commands and points
 | 0 | The invocation returned without an error, or help/version completed. This does not prove that the requested artifact is correct. |
 | 1 | One-shot runtime/setup failure, empty input, or an error-returning subcommand failure. |
 | 2 | One-shot flag parsing and certain early option-validation failures. Subcommands can use their own usage exits. |
-| 128 + signal | A repeated SIGINT/SIGTERM forces exit. The first signal requests graceful cancellation and session close; an in-flight durable turn is preserved for boot-resume recovery while an explicit Stop still settles the turn as interrupted. |
+| 128 + signal | A repeated SIGINT/SIGTERM forces exit. The first signal requests graceful cancellation and session close;  |
 
 Hub, doctor and migrate propagate their own nonzero exit codes. Do not interpret every nonzero code as the same failure. On one-shot failure, the final result is not printed; preserve stderr and inspect saved state before retrying.
 
@@ -79,7 +79,7 @@ Each command owns its flags. Run `evener COMMAND --help` before scripting a subc
 | `upgrade` | Upgrade installed binaries. Review the target before changing a working installation. |
 | `install` | Install on a remote macOS or Linux host over SSH. |
 
-For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable) and `--daemon-idle-timeout` (default 0, automatic retirement disabled). It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
+For client startup and authentication, see [Integrations](integrations.md). `serve` also accepts daemon-specific options such as `--run-dir`, `--app-replay-size` (default 1000), `--non-interactive`, `--model-fallback` (repeatable) and `--daemon-idle-timeout` (default 0, automatic retirement disabled). A graceful supervisor SIGTERM preserves an in-flight durable turn for boot-resume recovery; an explicit Stop still finalizes the turn as interrupted. It does not accept every one-shot option, including `--timeout` or `--ask-responder`.
 
 `serve --manager` starts this session as a Manager of the sessions its hub can
 reach. It is a start-time property, not a setting: the daemon persists it with

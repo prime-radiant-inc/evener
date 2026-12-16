@@ -44,10 +44,8 @@ type signalPreserveFixture struct {
 	dir         string
 	session     *Session
 	adapter     *signalBlockingAdapter
-	signalCtx   context.Context
 	cancelSig   context.CancelFunc
 	runCtx      context.Context
-	cancelRun   context.CancelFunc
 	started     appwire.TurnStartResponse
 	mutationID  string
 	processDone chan struct{}
@@ -69,10 +67,8 @@ func newSignalPreserveFixture(t *testing.T) *signalPreserveFixture {
 		dir:         dir,
 		session:     session,
 		adapter:     adapter,
-		signalCtx:   signalCtx,
 		cancelSig:   cancelSig,
 		runCtx:      runCtx,
-		cancelRun:   cancelRun,
 		mutationID:  "signal-turn",
 		processDone: make(chan struct{}),
 		processErr:  make(chan error, 1),
@@ -92,7 +88,7 @@ func newSignalPreserveFixture(t *testing.T) *signalPreserveFixture {
 	return f
 }
 
-func (f *signalPreserveFixture) startTurn(t *testing.T, turnCtx context.Context) {
+func (f *signalPreserveFixture) startTurn(turnCtx context.Context, t *testing.T) {
 	t.Helper()
 	go func() {
 		defer close(f.processDone)
@@ -104,7 +100,7 @@ func (f *signalPreserveFixture) startTurn(t *testing.T, turnCtx context.Context)
 	}()
 	select {
 	case <-f.adapter.entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second): // TRIPWIRE: model request reaches provider well under 1s; hang guard
 		t.Fatal("model request did not reach the provider")
 	}
 }
@@ -117,14 +113,14 @@ func (f *signalPreserveFixture) startTurn(t *testing.T, turnCtx context.Context)
 func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	t.Parallel()
 	f := newSignalPreserveFixture(t)
-	f.startTurn(t, f.runCtx)
+	f.startTurn(f.runCtx, t)
 	f.cancelSig()
 	select {
 	case err := <-f.processErr:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled turn error = %v, want context.Canceled", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second): // TRIPWIRE: cancellation round-trip well under 1s; hang guard
 		t.Fatal("cancelled turn did not return")
 	}
 
@@ -230,7 +226,7 @@ func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
 	f := newSignalPreserveFixture(t)
 	turnCtx, cancelTurn := context.WithCancel(f.runCtx)
 	defer cancelTurn()
-	f.startTurn(t, turnCtx)
+	f.startTurn(turnCtx, t)
 	var cancelOnce sync.Once
 	_, stopErr := f.session.InterruptClientMutation(context.Background(), appwire.TurnInterruptParams{
 		ClientMutationID: "explicit-stop",
@@ -246,7 +242,7 @@ func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
 	select {
 	case err := <-f.processErr:
 		_ = err
-	case <-time.After(5 * time.Second):
+	case <-time.After(5 * time.Second): // TRIPWIRE: explicit Stop round-trip well under 1s; hang guard
 		t.Fatal("stopped turn did not return")
 	}
 	snapshot := f.session.clientMutations.snapshot()
