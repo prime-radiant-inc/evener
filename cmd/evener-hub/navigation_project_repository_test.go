@@ -48,7 +48,7 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 	tree := hubcore.BuildTreeAt(metas, nil, nil, now, resolved)
 	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
 		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     1,
+		Revision:     0,
 		Tree:         tree,
 		ProjectFavorite: map[string]bool{
 			"host-a\x00" + repositoryTestRemoteID: true,

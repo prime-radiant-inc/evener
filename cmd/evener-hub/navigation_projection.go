@@ -187,7 +187,7 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 	}
 
 	buckets, err := navigationMergeProjectBucketsWithFitContext(ctx, navigationProjectBuckets(p.inputs.Tree), func(catalog navigationResourceKind, project hubcore.TreeProject) bool {
-		return navigationProjectRowFitsV3Snapshot(catalog, p.inputs.GenerationID, p.inputs.Revision, p.projectSummary(project))
+		return navigationProjectRowFitsV3Snapshot(catalog, p.inputs.GenerationID, p.projectSummary(project))
 	})
 	if err != nil {
 		return navigationProjection{}, err
@@ -592,10 +592,14 @@ func navigationTierOverflow(n, capacity int) int {
 // navigationProjectRowFitsV3Snapshot reports whether one project summary fits
 // alone in the full v3 snapshot response for its catalog, including the
 // normalized graph and response envelope the wire carries.
-func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generationID string, revision uint64, summary hubapi.NavigationProjectSummary) bool {
+func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generationID string, summary hubapi.NavigationProjectSummary) bool {
+	// Probe with the largest valid wire revision so the temporary snapshot
+	// validates and conservatively includes the longest metadata digits, even
+	// while the projection itself is built at revision 0.
+	probeRevision := uint64(maxNavigationSafeInteger)
 	key := navigationResourceKey{Kind: catalog, Offset: 0, Limit: maxNavigationCatalogRows}
 	page := hubapi.NavigationProjectCatalog{
-		GenerationID: generationID, Revision: revision,
+		GenerationID: generationID, Revision: probeRevision,
 		Projects: hubapi.NavigationArray[hubapi.NavigationProjectSummary]{summary}, Remaining: 0,
 	}
 	snapshot, err := normalizeNavigationResource(key, page)
@@ -608,7 +612,7 @@ func navigationProjectRowFitsV3Snapshot(catalog navigationResourceKind, generati
 	}
 	response := appwire.NavigationReadResponse{
 		Status: "ok", Representation: appwire.NavigationRepresentationSnapshot,
-		GenerationID: generationID, Revision: revision, ETag: navigationETag(key, generationID, revision),
+		GenerationID: generationID, Revision: probeRevision, ETag: navigationETag(key, generationID, probeRevision),
 		Data: data,
 	}
 	encoded, err := json.Marshal(response)
