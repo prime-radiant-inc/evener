@@ -2257,6 +2257,34 @@ test("Enter on a plugin command with arguments hands off the FULL typed text, ar
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+test("a managed child's command handoff is unavailable until its composer returns", async () => {
+  const user = userEvent.setup();
+  const send = vi.spyOn(threadsStore.getState(), "send").mockResolvedValue();
+  useCommandCatalog.setState({
+    commands: [{ name: "review", pluginName: "p", source: "plugin" }],
+  });
+  focusSession("ref_a", {
+    kind: "subagent",
+    parentRef: "local:parent",
+    diagnostics: { plugins: [{ name: "p" }] },
+  });
+  render(
+    <NeedsYouProvider>
+      <CommandPalette />
+    </NeedsYouProvider>,
+  );
+  act(() => openPalette("/review"));
+  const rows = paletteRowsOfKind("handoff");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.getAttribute("aria-disabled")).toBe("true");
+  await user.keyboard("{Enter}");
+  expect(send).not.toHaveBeenCalled();
+  const { result: insert } = renderHook(() => useQuoteInsertRequest("ref_a"));
+  expect(insert.current).toBeUndefined();
+  const { result: focus } = renderHook(() => useComposerFocusRequest("ref_a"));
+  expect(focus.current).toBeUndefined();
+});
+
 test("two catalog entries sharing a name still collapse to ONE handoff row, not one per entry", async () => {
   useCommandCatalog.setState({
     commands: [

@@ -7,6 +7,7 @@
 // (capabilities), and whether a turn is in flight to act on.
 
 import type { ThreadModel } from "@evener/appwire-client";
+import { ownerHandoffRef } from "../../stores/recoveryFence";
 import { threadsStore } from "../../stores/threads";
 import { presentedPanes, workspaceStore } from "../workspace";
 
@@ -90,4 +91,12 @@ export function buildPaletteContext(): PaletteContext {
 // live activeTurnId()/isThreadBusy() DOM reads.
 export function focusedModel(sessionRef: string | null): ThreadModel | undefined {
   return sessionRef ? threadsStore.getState().threads.get(sessionRef) : undefined;
+}
+
+/** Whether the focused session mounts an interactive composer right now. */
+export function sessionHasComposer(sessionRef: string | null): boolean {
+  const model = focusedModel(sessionRef);
+  if (!sessionRef || !model) return true;
+  const authoritative = threadsStore.getState().mutationAuthorityRefs.has(sessionRef);
+  return ownerHandoffRef(model, authoritative) === undefined;
 }

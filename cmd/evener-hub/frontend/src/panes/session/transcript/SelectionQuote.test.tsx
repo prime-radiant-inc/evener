@@ -82,6 +82,24 @@ test("renders nothing when there is no active selection", () => {
   expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
 });
 
+test("stays hidden when no actions are available", () => {
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true" data-testid="message-node">
+        selectable message prose
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[]} />
+    </div>,
+  );
+  const messageNode = screen.getByTestId("message-node").firstChild as Text;
+  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  act(() => {
+    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+});
+
 test("shows the bar with its action once a selection lands inside marked message content", () => {
   const { messageNode, containerRef } = renderHarness(() => {});
   installFakeSelection({ text: "quoted prose", anchorNode: messageNode });

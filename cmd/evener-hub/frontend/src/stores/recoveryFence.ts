@@ -95,12 +95,11 @@ export function isResumeOnly(
   );
 }
 
-// A snapshot the pane shows as retained by its owning session: its uncertain
-// rows are the owner's to reconcile, and the pane offers the owner's link and a
-// Refresh - never a resume, because the hub refuses to resume a session another
-// session still owns. Any parent ref counts, local or remote. The ONE
-// definition, consumed by the Send-resumes face here, the session notice, and
-// SessionChrome's force-stop eligibility.
+// A snapshot the pane treats as retained by its owning session: its uncertain
+// rows are the owner's to reconcile, and it never resumes, because the hub
+// refuses to resume a session another session still owns. Any parent ref
+// counts, local or remote. The ONE definition, consumed by the Send-resumes
+// face here and SessionChrome's force-stop eligibility.
 export function ownerRetainedRef(
   model: Pick<ThreadModel, "status" | "parentRef">,
   mutationStateAuthoritative: boolean,
@@ -112,6 +111,16 @@ export function ownerRetainedRef(
     model.parentRef !== ""
     ? model.parentRef
     : undefined;
+}
+
+// The parent ref for a child session another agent manages and whose composer
+// the footer replaces with the parent handoff. Independent forks keep their
+// composer even when a disconnect clears mutation authority.
+export function ownerHandoffRef(
+  model: Pick<ThreadModel, "status" | "parentRef" | "kind">,
+  mutationStateAuthoritative: boolean,
+): string | undefined {
+  return model.kind === "fork" ? undefined : ownerRetainedRef(model, mutationStateAuthoritative);
 }
 
 // The recovery fence's Send-driven face: any session carrying a

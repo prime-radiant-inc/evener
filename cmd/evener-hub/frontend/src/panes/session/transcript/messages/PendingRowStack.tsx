@@ -32,6 +32,7 @@ import type {
   MutationOutboxRecord,
   MutationRecoveryRecord,
 } from "../../../../stores/mutationOutbox";
+import { ownerHandoffRef } from "../../../../stores/recoveryFence";
 import {
   threadsStore,
   useEditableQueuedMutationEntries,
@@ -299,6 +300,8 @@ export function PendingRowStack({
   // durable local row - the waiting family, rendered with its own
   // Edit/Remove affordances below.
   const model = useThreadsStore((s) => s.threads.get(sessionRef));
+  const mutationAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(sessionRef));
+  const managedByAnotherAgent = model !== undefined && ownerHandoffRef(model, mutationAuthoritative) !== undefined;
   // The ONE reflected-identity rule (the appwire core's own): an id the
   // live model already carries - a delivered transcript item or a daemon
   // queue row - is not a waiting row, or a send that landed would render
@@ -657,7 +660,7 @@ export function PendingRowStack({
   function renderLocalActions(record: MutationOutboxRecord, rowBusy: boolean): JSX.Element {
     return (
       <>
-        {canEditQueuedMessage(record) && (
+        {!managedByAnotherAgent && canEditQueuedMessage(record) && (
           <IconButton
             label="Edit message"
             icon={GLYPH_EDIT}
@@ -791,26 +794,28 @@ export function PendingRowStack({
             }
           }}
         />
-        <IconButton
-          label="Edit message"
-          icon={GLYPH_EDIT}
-          size="sm"
-          disabled={!hasTexts || imageOnly || carriesAttachments || busy}
-          disabledReason={editDisabledReason}
-          onClick={() => {
-            if (entryId !== undefined && fullText !== undefined) {
-              handleEdit(
-                index,
-                entryId,
-                fullText,
-                entrySkillNames,
-                entryCommandNames,
-                entryMentions,
-                carriesAttachments,
-              );
-            }
-          }}
-        />
+        {!managedByAnotherAgent && (
+          <IconButton
+            label="Edit message"
+            icon={GLYPH_EDIT}
+            size="sm"
+            disabled={!hasTexts || imageOnly || carriesAttachments || busy}
+            disabledReason={editDisabledReason}
+            onClick={() => {
+              if (entryId !== undefined && fullText !== undefined) {
+                handleEdit(
+                  index,
+                  entryId,
+                  fullText,
+                  entrySkillNames,
+                  entryCommandNames,
+                  entryMentions,
+                  carriesAttachments,
+                );
+              }
+            }}
+          />
+        )}
         <IconButton
           label="Remove from queue"
           icon={GLYPH_REMOVE}
@@ -964,7 +969,7 @@ export function PendingRowStack({
               disabled={rowBusy}
               onClick={() => void handleDismiss(record)}
             />
-          ) : (
+          ) : managedByAnotherAgent ? undefined : (
             <IconButton
               label="Edit message"
               icon={GLYPH_EDIT}
