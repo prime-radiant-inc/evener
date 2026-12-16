@@ -1,6 +1,9 @@
 package hubcore
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -194,4 +197,77 @@ func TestRosterReadersNeverSeeATornPublication(t *testing.T) {
 	}
 	stop.Store(true)
 	wg.Wait()
+}
+
+// TestRosterHookRegistrationRacesWithPublication pins that hook registration
+// synchronizes with the publication snapshot that reads those hooks. Under
+// -race the setter and publication loops overlap without any happens-before
+// between them; the final publications prove the last registered hooks win.
+func TestRosterHookRegistrationRacesWithPublication(t *testing.T) {
+	dir := t.TempDir()
+	entry := rendezvous.Entry{
+		PID:       1001,
+		SessionID: "01HOOK",
+		ThreadID:  "01HOOK",
+		Protocol:  appwire.ProtocolVersion,
+		Endpoint:  "ws://127.0.0.1:1/rpc",
+	}
+	writeRendezvous(t, dir, entry)
+	prober := &sweepStatusProber{}
+	prober.status.Store(appwire.ThreadStatusIdle)
+	roster := NewRoster(dir, prober)
+	roster.Refresh()
+
+	noopGone := func(LiveEntry) {}
+	noopStatus := func(...string) {}
+	noopChange := func() {}
+	stop := make(chan struct{})
+	var setters sync.WaitGroup
+	setters.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			roster.SetOnSessionGone(noopGone)
+			roster.SetOnStatusChange(noopStatus)
+			roster.SetOnChange(noopChange)
+		}
+	})
+
+	var publishers sync.WaitGroup
+	publishers.Go(func() {
+		for range 30 {
+			roster.Refresh()
+		}
+	})
+	publishers.Go(func() {
+		for range 30 {
+			_ = roster.RefreshEntry(context.Background(), entry)
+		}
+	})
+	publishers.Wait()
+	close(stop)
+	setters.Wait()
+
+	var gone, status, changed atomic.Int32
+	roster.SetOnSessionGone(func(LiveEntry) { gone.Add(1) })
+	roster.SetOnStatusChange(func(...string) { status.Add(1) })
+	roster.SetOnChange(func() { changed.Add(1) })
+	prober.status.Store(appwire.ThreadStatusActive)
+	roster.Refresh()
+	if err := os.Remove(filepath.Join(dir, "1001.json")); err != nil {
+		t.Fatal(err)
+	}
+	roster.Refresh()
+	if got := status.Load(); got != 1 {
+		t.Fatalf("status hook fired %d times, want 1", got)
+	}
+	if got := gone.Load(); got != 1 {
+		t.Fatalf("session-gone hook fired %d times, want 1", got)
+	}
+	if got := changed.Load(); got != 2 {
+		t.Fatalf("change hook fired %d times, want 2", got)
+	}
 }

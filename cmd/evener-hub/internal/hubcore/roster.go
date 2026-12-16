@@ -506,19 +506,31 @@ func NewRosterWithEntries(entries ...LiveEntry) *Roster {
 // SetOnChange registers a callback fired by Refresh only when the live set's
 // membership or observable per-session state actually changes. Nil disables
 // the hook.
-func (r *Roster) SetOnChange(fn func()) { r.onChange = fn }
+func (r *Roster) SetOnChange(fn func()) {
+	r.mu.Lock()
+	r.onChange = fn
+	r.mu.Unlock()
+}
 
 // SetOnStatusChange reports the sorted IDs whose status or name changed or
 // whose LastTurnEndedAt advanced. Refresh reports all changes together before
 // the gone and listing-change hooks. Nil disables the hook.
-func (r *Roster) SetOnStatusChange(fn func(sessionIDs ...string)) { r.onStatusChange = fn }
+func (r *Roster) SetOnStatusChange(fn func(sessionIDs ...string)) {
+	r.mu.Lock()
+	r.onStatusChange = fn
+	r.mu.Unlock()
+}
 
 // SetOnSessionGone registers a callback fired by Refresh, once, for each
 // session whose daemon has left for good. The relay uses it to tell that
 // session's subscribers to re-read: the daemon's own close frame is not
 // guaranteed to reach them (it may be revoked with the connection), and
 // nothing else would.
-func (r *Roster) SetOnSessionGone(fn func(gone LiveEntry)) { r.onSessionGone = fn }
+func (r *Roster) SetOnSessionGone(fn func(gone LiveEntry)) {
+	r.mu.Lock()
+	r.onSessionGone = fn
+	r.mu.Unlock()
+}
 
 // Refresh re-scans the rendezvous dir and updates the in-memory roster.
 //
