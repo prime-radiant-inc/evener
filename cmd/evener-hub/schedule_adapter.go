@@ -108,9 +108,6 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 		InstanceID: strings.TrimSpace(cmp.Or(resp.Thread.Evener.InstanceID, resp.Thread.SessionID, resp.Thread.ID)), Busy: busy, Exists: true,
 		ActiveTurnID: strings.TrimSpace(resp.Thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: resp.Thread.Evener.ResumeRequired,
 		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
-		AwaitingApproval: scheduleThreadApprovalPending(resp.Thread),
-		QueuedInput:      resp.Thread.Evener.Queue.Depth > 0,
-		WaitingInput:     hasPendingScheduleSteering(resp.Thread.Evener.PendingMutations),
 	}
 }
 
@@ -292,12 +289,20 @@ func scheduleThreadSignals(thread appwire.Thread) (busy, awaitingHuman, activeTu
 		ev.AskPending || ev.PendingQuestion != nil ||
 		(ev.PendingAsk != nil && (ev.PendingAsk.CompositeTotal > 0 || len(ev.PendingAsk.Calls) > 0)) ||
 		ev.AwaitingAnswer || strings.TrimSpace(ev.AwaitingAnswerTurnID) != ""
-	awaitingApproval := scheduleThreadApprovalPending(thread)
-	queuedInput := ev.Queue.Depth > 0
-	waitingInput := hasPendingScheduleSteering(ev.PendingMutations)
-	activeTurn = !awaitingHuman && !awaitingApproval && !queuedInput && !waitingInput &&
-		(strings.TrimSpace(ev.ActiveTurnID) != "" || thread.Status.Type == appwire.ThreadStatusActive)
+	activeTurn = !awaitingHuman && scheduleThreadInterruptible(thread)
 	return busy, awaitingHuman, activeTurn
+}
+
+// scheduleThreadInterruptible classifies interrupt eligibility once from the
+// published thread projection. A live or active turn is interruptable only
+// when no human decision, queued or claimed input, or unincorporated pending
+// mutation is waiting to drain.
+func scheduleThreadInterruptible(thread appwire.Thread) bool {
+	ev := thread.Evener
+	if scheduleThreadApprovalPending(thread) || ev.Queue.Depth > 0 || hasPendingScheduleMutation(ev.PendingMutations) {
+		return false
+	}
+	return strings.TrimSpace(ev.ActiveTurnID) != "" || thread.Status.Type == appwire.ThreadStatusActive
 }
 
 func scheduleThreadApprovalPending(thread appwire.Thread) bool {
@@ -306,23 +311,15 @@ func scheduleThreadApprovalPending(thread appwire.Thread) bool {
 
 func hasPendingScheduleMutation(pending []appwire.PendingMutation) bool {
 	for _, mutation := range pending {
+		if mutation.ExecutionState == "incorporated" {
+			continue
+		}
 		switch mutation.Method {
 		case appwire.MethodTurnStart, appwire.MethodTurnQueue, appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer, appwire.MethodNotesHumanSet:
-			if mutation.ExecutionState != "incorporated" {
-				return true
-			}
+			return true
 		}
-	}
-	return false
-}
-
-func hasPendingScheduleSteering(pending []appwire.PendingMutation) bool {
-	for _, mutation := range pending {
-		switch mutation.Method {
-		case appwire.MethodTurnSteer, appwire.MethodTurnPromoteQueuedAsSteer, appwire.MethodTurnDrainAsSteer:
-			if mutation.ExecutionState != "incorporated" {
-				return true
-			}
+		if len(mutation.QueueEntryIDs) > 0 {
+			return true
 		}
 	}
 	return false

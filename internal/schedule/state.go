@@ -60,10 +60,6 @@ type PendingAttempt struct {
 	StartedAt         time.Time `json:"started_at,omitzero"`
 	InterruptedTurnID string    `json:"interrupted_turn_id,omitempty"`
 	Error             string    `json:"error,omitempty"`
-	// StartOutcomeUnknown is set when a turn/start call failed without saying
-	// whether the peer accepted it. Retrying that slot replays the same
-	// RequireIdle client mutation ID before interrupting an active turn.
-	StartOutcomeUnknown bool `json:"start_outcome_unknown,omitempty"`
 }
 
 // Notice records one always-on outcome notification for a scheduled fire.

@@ -133,12 +133,17 @@ Each job has at most one `active_run` (always `running` when present):
      its slot and is retried on every tick inside `grace`. When the slot
      passes `grace`, the pending attempt finishes as `missed`
      (`grace_expired`), emits a `blocked` notice carrying the pending reason,
-     clears `pending`, and advances `last_slot`.
+     clears `pending`, and advances `last_slot`; the same tick then evaluates
+     any newer due slot through ordinary dispatch instead of recording that
+     newer slot as an overlap.
      While a pending attempt retries, each new cron occurrence after the
      pending slot is recorded as a `skipped` (`overlap_skip`) run and
      `blocked` notice, advancing the `last_slot` watermark without canceling
      the pending attempt. Settling the older pending slot never rewinds
-     `last_slot` behind later recorded occurrences.
+     `last_slot` behind later recorded occurrences. The interrupt re-reads
+     the target immediately before calling `Interrupt` and skips the
+     interrupt if the target or its active turn changed after dispatch
+     classification.
    - If `active_run != nil`, record `skipped` (`overlap_skip`) and advance
      `last_slot`, emitting a `blocked` notice.
    - If `now.Sub(slot) > def.Grace`, record `missed` (`grace_expired`), emit a
@@ -154,32 +159,27 @@ Each job has at most one `active_run` (always `running` when present):
        transient unavailable reads; delivery waits for the target to become
        idle, preserves `queued_behind_ask` as the delivered notice reason, or
        blocks at grace expiry.
-     - **Pending human approval or ACP permission:** a native sandbox
-       escalation or ACP permission decision can coexist with a live turn.
-       Treat it as a transient busy blocker ahead of the interrupt decision:
-       persist `pending` (`target_busy`) and retry each tick inside grace
-       without interrupting the turn that is waiting for the human. Active
-       turns with no pending human decision still use the interrupt path.
-     - **Nonempty input queue or pending steering:** queued user messages and
-       unincorporated pending steering mutations (such as an accepted steer)
-       drain as user turns, and interrupting would park them behind the
-       interrupt fence and keep `RequireIdle` refused. A target with queued
-       input or unincorporated steering is therefore a transient busy blocker
-       ahead of the interrupt decision, even when an active turn ID is
-       present; the scheduled prompt waits inside grace and active turns with
-       no waiting input still use the interrupt path.
+     - **Interrupt eligibility is classified once from the thread
+       projection:** a target is interruptible only when it has an active
+       turn and no pending ask decision, sandbox escalation or ACP permission,
+       queued or claimed input, or unincorporated pending mutation. That one
+       classification covers pending `turn/start` (whose journal payload may
+       be the only durable copy of the prompt), `turn/queue`, steering,
+       `notes/human/set`, and claimed queue entries; a raw active turn ID does
+       not bypass it. Every other busy state shares one grace-bounded wait
+       path (`pending`, `target_busy` or `queued_behind_ask`) so waiting input
+       and human decisions drain without an interrupt fence.
      - **Active turn:** interrupt the active turn with a deterministic
        interrupt mutation ID, emit an `interrupted_active_turn` notice, then
        start the scheduled turn once the interrupt fence clears. If the start
        is still refused as busy (for example a draining interrupt fence),
        persist `pending` (`interrupt_pending`) and retry each tick inside
        grace; the delivered notice carries `interrupted_active_turn` as its
-       reason. When a previous start failed with an unknown outcome (the peer
-       may have accepted it before the reply was lost), the retry first
-       replays the same `RequireIdle` client mutation ID: an accepted
-       journaled turn is adopted without interrupting it, and only a
-       definitive busy refusal proceeds to interrupt an unrelated active
-       turn.
+       reason. On a pending retry that would interrupt, the scheduler first
+       runs the existing `RequireIdle` dispatch with the same deterministic
+       mutation ID: an already-accepted journaled turn is adopted without
+       interrupting it, and only a typed busy refusal proceeds to interrupt
+       an unrelated active turn.
      - **Other transient busy/unavailable target states:** persist `pending`
        (`target_busy` or `target_unavailable`) and retry each tick inside
        grace rather than recording a silent skip.
@@ -268,15 +268,14 @@ turn-start, history-read, and interrupt paths:
     before declaring a local target missing.
   - Scheduled dispatch classifies the target before starting: a pending
     `ask_user`/awaiting-answer hold queues behind the question without
-    clearing it, a pending sandbox escalation or ACP permission blocks
-    transiently inside grace without interrupting, a nonempty input queue or
-    unincorporated pending steering blocks transiently so waiting input
-    drains without an interrupt fence, a running turn with no pending human
-    decision or pending steering is interrupted and started after its fence
-    clears, and other `RequireIdle` refusals become retried pending attempts
-    inside grace rather than terminal `target_busy` skips. A retry after an
-    uncertain start replays its idempotent mutation ID and adopts an
-    already-accepted turn before considering an interrupt.
+    clearing it; all other waiting states (approval decisions, queued or
+    claimed input, unincorporated starts, steering, and notes mutations) block
+    transiently inside grace without interrupting, and a running turn with no
+    waiting input is interrupted and started after its fence clears. Other
+    `RequireIdle` refusals become retried pending attempts inside grace rather
+    than terminal `target_busy` skips. The hub refreshes the queue projection
+    when a notes mutation event commits so pending `notes/human/set` reaches
+    this classification.
 - **Connection detachment:** `CreateSession` and `StartTurn` strip any caller
   WebSocket via `appserver.WithoutConnection(ctx)` ([`internal/appserver/connection.go`](../../internal/appserver/connection.go))
   so browser or Manager `run_now` calls never subscribe the caller's socket to

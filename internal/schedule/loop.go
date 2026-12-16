@@ -213,6 +213,15 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if js.Pending != nil && now.Sub(js.Pending.Slot) > job.def.Grace {
+		pending := *js.Pending
+		if err := l.recordTerminalOutcome(job.def, &pending, pending.Slot, StatusMissed, ReasonGraceExpired, "", now); err != nil {
+			return err
+		}
+		if js, err = l.loadJobState(job.def.ID); err != nil {
+			return err
+		}
+	}
 	if js.Pending != nil {
 		slot := job.cron.LatestSlot(jobSlotAnchor(job.def.CreatedAt, job.fileMtime, js, now), now, job.loc)
 		if !slot.IsZero() && slot.After(js.Pending.Slot) {
@@ -224,9 +233,6 @@ func (l *Loop) tickJob(ctx context.Context, job loadedJob) error {
 			return nil
 		}
 		pending := *js.Pending
-		if now.Sub(pending.Slot) > job.def.Grace {
-			return l.recordTerminalOutcome(job.def, &pending, pending.Slot, StatusMissed, ReasonGraceExpired, "", now)
-		}
 		_, err = l.dispatchJob(ctx, job.def, js, pending.Slot, false, now)
 		return err
 	}

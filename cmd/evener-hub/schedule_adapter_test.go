@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -212,6 +213,7 @@ func wrapScheduleTestDaemon(t *testing.T, stateDir, workDir string, prov *schedu
 		stopLoop: stopLoop,
 		loopDone: make(chan struct{}),
 	}
+	td.bridgeEvents(sess)
 
 	daemon.SetRetrySafeTurnFunctions(daemonserver.RetrySafeTurnFunctions{
 		Start: func(params appwire.TurnStartParams) (appwire.TurnStartResponse, error) {
@@ -374,10 +376,17 @@ func (d *scheduleTestDaemon) replaceInstance(t *testing.T) *agent.Session {
 	d.daemon.RefreshThreadEnvelope()
 	d.daemon.WireTranscriptHistory(next)
 	next.SetExecutionStartedFunc(d.daemon.SetProcessingTurn)
+	d.bridgeEvents(next)
 	d.entry.ThreadID = next.ID()
 	d.entry.SessionID = next.ID()
 	d.entry.InstanceID = next.ID()
 	return next
+}
+
+func (d *scheduleTestDaemon) bridgeEvents(sess *agent.Session) {
+	sess.ConsumeEventsLossless(func(ev events.SessionEvent) {
+		daemonserver.BridgeEvent(d.daemon, ev, nil)
+	}, func() {})
 }
 
 func (d *scheduleTestDaemon) close() {
@@ -1207,7 +1216,7 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 			wantBusy: true, wantActiveTurn: true,
 		},
 		{
-			name: "pending start with active turn remains interruptable",
+			name: "pending start blocks interrupt even with active turn",
 			thread: appwire.Thread{
 				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
 				Evener: appwire.EvenerThread{
@@ -1217,7 +1226,33 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 					},
 				},
 			},
-			wantBusy: true, wantActiveTurn: true,
+			wantBusy: true,
+		},
+		{
+			name: "pending note blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-note", Method: appwire.MethodNotesHumanSet, ExecutionState: "accepted", TurnID: "turn-live"},
+					},
+				},
+			},
+			wantBusy: true,
+		},
+		{
+			name: "claimed queue entry blocks interrupt even with active turn",
+			thread: appwire.Thread{
+				Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+				Evener: appwire.EvenerThread{
+					ActiveTurnID: "turn-live",
+					PendingMutations: []appwire.PendingMutation{
+						{ClientMutationID: "m-claimed", Method: appwire.MethodTurnQueue, ExecutionState: "claimed", QueueEntryIDs: []string{"q-1"}},
+					},
+				},
+			},
+			wantBusy: true,
 		},
 		{
 			name: "pending permission waits without interrupt",
@@ -1245,7 +1280,7 @@ func TestScheduleThreadSignalsSeparateAwaitingHumanFromActiveTurn(t *testing.T) 
 	}
 }
 
-func TestTargetFromThreadReadMarksPendingApproval(t *testing.T) {
+func TestTargetFromThreadReadBlocksInterruptForWaitingInputAndDecisions(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(*appwire.EvenerThread)
@@ -1262,38 +1297,54 @@ func TestTargetFromThreadReadMarksPendingApproval(t *testing.T) {
 				ev.PendingACPPermissions = []appwire.ACPPermission{{RequestID: "req-1"}}
 			},
 		},
+		{
+			name: "queued input",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.Queue = appwire.QueueState{Depth: 2}
+			},
+		},
+		{
+			name: "pending steer",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-steer", Method: appwire.MethodTurnSteer, ExecutionState: "accepted", TurnID: "turn-live"},
+				}
+			},
+		},
+		{
+			name: "pending note",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-note", Method: appwire.MethodNotesHumanSet, ExecutionState: "accepted", TurnID: "turn-live"},
+				}
+			},
+		},
+		{
+			name: "pending start",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-start", Method: appwire.MethodTurnStart, ExecutionState: "accepted", TurnID: "turn-live"},
+				}
+			},
+		},
+		{
+			name: "claimed queue entry",
+			mutate: func(ev *appwire.EvenerThread) {
+				ev.PendingMutations = []appwire.PendingMutation{
+					{ClientMutationID: "m-claimed", Method: appwire.MethodTurnQueue, ExecutionState: "claimed", QueueEntryIDs: []string{"q-1"}},
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := stubThreadReadResp("live-boot", "sess-1", "local:sess-1", "inst-1", appwire.ThreadStatusActive)
 			resp.Thread.Evener.ActiveTurnID = "turn-live"
 			tc.mutate(&resp.Thread.Evener)
 			target := targetFromThreadRead(resp)
-			if !target.Exists || !target.Busy || !target.AwaitingApproval || target.ActiveTurn {
-				t.Fatalf("target = %+v, want approval blocker without interruptable active turn", target)
+			if !target.Exists || !target.Busy || target.ActiveTurn || target.ActiveTurnID != "turn-live" {
+				t.Fatalf("target = %+v, want noninterruptible blocker keeping raw active turn id", target)
 			}
 		})
-	}
-}
-
-func TestTargetFromThreadReadMarksQueuedInputWithoutInterruptableTurn(t *testing.T) {
-	resp := stubThreadReadResp("live-boot", "sess-1", "local:sess-1", "inst-1", appwire.ThreadStatusActive)
-	resp.Thread.Evener.ActiveTurnID = "turn-live"
-	resp.Thread.Evener.Queue = appwire.QueueState{Depth: 2}
-	target := targetFromThreadRead(resp)
-	if !target.Exists || !target.Busy || !target.QueuedInput || target.ActiveTurn || target.ActiveTurnID != "turn-live" {
-		t.Fatalf("target = %+v, want queued-input blocker keeping raw active turn id", target)
-	}
-}
-
-func TestTargetFromThreadReadMarksPendingSteerWaitingInput(t *testing.T) {
-	resp := stubThreadReadResp("live-boot", "sess-1", "local:sess-1", "inst-1", appwire.ThreadStatusActive)
-	resp.Thread.Evener.ActiveTurnID = "turn-live"
-	resp.Thread.Evener.PendingMutations = []appwire.PendingMutation{
-		{ClientMutationID: "m-steer", Method: appwire.MethodTurnSteer, ExecutionState: "accepted", TurnID: "turn-live"},
-	}
-	target := targetFromThreadRead(resp)
-	if !target.Exists || !target.Busy || !target.WaitingInput || target.ActiveTurn || target.ActiveTurnID != "turn-live" {
-		t.Fatalf("target = %+v, want pending steer blocker keeping raw active turn id", target)
 	}
 }
 

@@ -67,21 +67,11 @@ type Target struct {
 	// question or rests on send_and_await_answer. Scheduled delivery queues
 	// behind it without clearing or answering the pending ask.
 	AwaitingHuman bool
-	// ActiveTurn is true when the target is running a turn that an interrupt
-	// can end before the scheduled prompt starts.
+	// ActiveTurn is true only when the target is running a turn that an
+	// interrupt can safely end before the scheduled prompt starts. The adapter
+	// derives it once from the thread projection, excluding pending human
+	// decisions, queued or claimed input, and unincorporated pending mutations.
 	ActiveTurn bool
-	// AwaitingApproval is true while the target holds a pending sandbox
-	// escalation or ACP permission decision. Scheduled delivery waits inside
-	// grace for the human decision instead of interrupting the turn.
-	AwaitingApproval bool
-	// QueuedInput is true while the target has queued user messages waiting to
-	// drain. Scheduled delivery waits for them instead of interrupting or
-	// holding the queue behind an interrupt fence.
-	QueuedInput bool
-	// WaitingInput is true while the target has unincorporated pending steering
-	// mutations waiting to drain. Scheduled delivery waits for them instead of
-	// interrupting and parking them behind a fence.
-	WaitingInput bool
 }
 
 type LaunchInput struct {
