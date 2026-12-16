@@ -1,12 +1,12 @@
 Pull a conversation to the left and hold to see times for your messages, replies, and actions. Let go to hide the times.
 
-Archived sessions on the Board now fold by Today, Yesterday, This week, This month, Last month, and Older, with Date unknown when no activity time is recorded. Projects across hosts that share a git repository now appear as one project, and favorite, archive, and new-session actions address the right host's checkout.
+Archived sessions on the Board now fold by Today, Yesterday, This week, This month, Last month, and Older, using the last activity date or the creation date when activity is missing, with Date unknown when neither is recorded. Projects across hosts that share a matching recorded Git origin now appear as one project within the same Board section, and favorite, archive, and new-session actions address the right host's checkout.
 
-Expand an agent message to see who it was for, the message and its replies in order, with sent images inline and files shown by name; delivery receipts stay in the details. A whiteboard update shows its saved note with Now and Next on separate lines.
+Expand an agent message to see who it was for, the message and its replies in order, with embedded sent images inline, remote images as links, and files shown by name; delivery receipts stay in the details. A structured whiteboard update shows Now and Next on separate lines, and other notes show their Markdown.
 
 New session on iPhone keeps model, effort, options, and the start button together, returns to the draft after choosing a model, and shows what is blocking start before you send. Hub updates walk through one host at a time so you can review before deploying.
 
-Failed steps now show the whole error when opened, long job logs load independently of session activity, and a sent message whose delivery could not be confirmed stays actionable so you can recover it. A session with a saved harness keeps its selection when starting, and a saved installed harness can be resumed from the conversation header. Slash completions for Evener commands stay off when using another harness.
+Failed steps now show the whole error when opened, long job logs load independently of session activity, and a sent message whose delivery could not be confirmed stays actionable so you can recover it. Starting with a saved harness waits until incompatible Evener skills or commands are removed or a compatible harness is chosen. The conversation header signals when a saved installed harness needs to resume, and the composer offers Resume. Slash completions for Evener commands stay off when using another harness.
 
 Adjacent actions now fold into one group, and failed tool calls stay inside their group so you can open it to see the failure. Thoughts and intent lines follow the same text size. Current activity appears once at the top, including when the session is waiting on other agents.
 
