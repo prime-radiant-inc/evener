@@ -522,9 +522,10 @@ func TestServeWebSocketSlowReadCapStallAdvisoryIsRateLimited(t *testing.T) {
 
 // TestServeWebSocketSlowReadCapComposedSaturationKeepsOrderedActionsMoving
 // pins the #8840 composed case: with the cap full, a beyond-cap read waiting
-// off-worker, and a two-frame inbound queue, ordered requests still drain with
-// no refusal, ping answers, and releasing one parked read starts the waiting
-// read.
+// off-worker, a full off-worker waiter backlog, and a two-frame inbound
+// queue, ordered requests still drain with no refusal, ping answers, a
+// further read parks the worker until a slot frees, and the ordered request
+// behind it resumes and answers.
 func TestServeWebSocketSlowReadCapComposedSaturationKeepsOrderedActionsMoving(t *testing.T) {
 	server, logged, started, releases := parkedSlowReadServer(t)
 	server.requestQueueCapacity = 2
@@ -533,8 +534,11 @@ func TestServeWebSocketSlowReadCapComposedSaturationKeepsOrderedActionsMoving(t 
 		serialRuns.Add(1)
 		return appwire.ThreadListResponse{}, nil
 	})
-	transport, _ := rawParkedCapConnection(t, server, started)
+	transport, conn := rawParkedCapConnection(t, server, started)
 	frames := collectFrames(transport)
+	testwait.Until(t, "the first beyond-cap read to wait off-worker", func() bool {
+		return len(conn.slowReadWaiters) == 1
+	})
 	base := int64(slowReadDispatchCap + 3)
 	for i := base; i < base+3; i++ {
 		sendRaw(t, transport, rawRequest(t, i, appwire.MethodThreadList, appwire.ThreadListParams{}))
@@ -554,15 +558,75 @@ func TestServeWebSocketSlowReadCapComposedSaturationKeepsOrderedActionsMoving(t 
 		t.Fatalf("slow read %q started beyond the cap", id)
 	default:
 	}
+
+	for i := 1; i < slowReadWaitCap; i++ {
+		sendRaw(t, transport, rawRequest(t, int64(2000+i), appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: fmt.Sprintf("private-wait-%d", i)}))
+		want := i + 1
+		testwait.Until(t, fmt.Sprintf("%d off-worker slow-read waiters", want), func() bool {
+			return len(conn.slowReadWaiters) == want
+		})
+	}
+	if got := len(conn.slowReadSlots); got != slowReadDispatchCap {
+		t.Fatalf("slow-read slots held = %d, want %d", got, slowReadDispatchCap)
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("slow read %q started while the cap and waiter backlog were full", id)
+	default:
+	}
+
+	const overflowReadID, orderedID = int64(3000), int64(3001)
+	sendRaw(t, transport, rawRequest(t, overflowReadID, appwire.MethodThreadRead, appwire.ThreadReadParams{ThreadID: "private-wait-overflow"}))
+	sendRaw(t, transport, rawRequest(t, orderedID, appwire.MethodThreadList, appwire.ThreadListParams{}))
+	testwait.Until(t, "the ordered worker to park behind the full waiter backlog", func() bool {
+		return strings.Contains(conn.dispatchSnapshot(), "worker_phase=slot")
+	})
+	if got := len(conn.slowReadWaiters); got != slowReadWaitCap {
+		t.Fatalf("waiter backlog under overflow = %d, want %d", got, slowReadWaitCap)
+	}
+	if got := serialRuns.Load(); got != 3 {
+		t.Fatalf("ordered request behind the parked worker ran %d times, want 3 before slots release", got)
+	}
+	select {
+	case id := <-started:
+		t.Fatalf("slow read %q started while the waiter backlog was full", id)
+	default:
+	}
+
 	releases <- struct{}{}
 	if id := waitFor(t, "the blocked read to start once a slot freed", started); id != "read-beyond-cap" {
 		t.Fatalf("started read = %q, want the cap-blocked one", id)
 	}
+	for range slowReadDispatchCap - 1 {
+		releases <- struct{}{}
+	}
+	orderedWant := appwire.NewIntID(orderedID).String()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case msg := <-frames:
+			if msg.IDString() == orderedWant {
+				if msg.Response == nil {
+					t.Fatalf("ordered response while waiter backlog drains = %+v, want success", msg)
+				}
+				goto orderedDone
+			}
+		case <-started:
+			releases <- struct{}{}
+		case <-deadline:
+			t.Fatalf("ordered request did not complete after releasing parked reads (waiters=%d slots=%d)", len(conn.slowReadWaiters), len(conn.slowReadSlots))
+		}
+	}
+
+orderedDone:
+	if got := len(conn.slowReadWaiters); got > slowReadWaitCap {
+		t.Fatalf("waiter backlog grew to %d, want at most %d", got, slowReadWaitCap)
+	}
+	if got := len(conn.slowReadSlots); got > slowReadDispatchCap {
+		t.Fatalf("slow-read slots grew to %d, want at most %d", got, slowReadDispatchCap)
+	}
 	if strings.Contains(logged(), "refused=") {
 		t.Fatalf("ordered requests were refused under slow-read saturation:\n%s", logged())
-	}
-	for range slowReadDispatchCap {
-		releases <- struct{}{}
 	}
 }
 
