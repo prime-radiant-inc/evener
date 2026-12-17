@@ -1260,6 +1260,10 @@ final class TranscriptTests: EvenerUITestCase {
         // button is in the rail, outside the reading column, and shares
         // nothing with the way back.
         let triage = waitFor("conversation.needsYou")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "conversation.needsYou").count, 1,
+            "exactly one triage control exists")
+        let composer = waitFor("dock.composer")
         let send = waitFor("dock.send")
         let overview = waitFor("conversation.overview")
         let find = waitFor("conversation.find")
@@ -1275,11 +1279,17 @@ final class TranscriptTests: EvenerUITestCase {
             if triage.frame.midX > transcript.frame.midX {
                 XCTAssertGreaterThanOrEqual(
                     triage.frame.minX, transcript.frame.maxX - 84, "the triage button is in the trailing rail")
-                XCTAssertGreaterThanOrEqual(triage.frame.minX, send.frame.maxX, "the triage button is outside the reading edge")
+                XCTAssertLessThanOrEqual(
+                    triage.frame.maxX, transcript.frame.maxX, "the triage button is in the trailing rail")
+                XCTAssertGreaterThanOrEqual(
+                    triage.frame.minX, composer.frame.maxX, "the triage button is outside the reading edge")
             } else {
                 XCTAssertLessThanOrEqual(
                     triage.frame.maxX, transcript.frame.minX + 84, "the triage button is in the leading rail")
-                XCTAssertLessThanOrEqual(triage.frame.maxX, send.frame.minX, "the triage button is outside the reading edge")
+                XCTAssertGreaterThanOrEqual(
+                    triage.frame.minX, transcript.frame.minX, "the triage button is in the leading rail")
+                XCTAssertLessThanOrEqual(
+                    triage.frame.maxX, composer.frame.minX, "the triage button is outside the reading edge")
             }
         } else {
             XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
