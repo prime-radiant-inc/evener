@@ -342,7 +342,7 @@ func TestCodeWorkerSeatbeltPolicyNoInterpolationAndNonSymlink(t *testing.T) {
 func TestCodeWorkerSeatbeltPolicyGrantsRootDirectoryRead(t *testing.T) {
 	t.Parallel()
 	policy, _ := CodeWorkerSeatbeltPolicy("/opt/evener", identityCanon)
-	for _, section := range strings.Split(policy, "\n\n") {
+	for section := range strings.SplitSeq(policy, "\n\n") {
 		if !strings.HasPrefix(section, "(allow file-read* file-test-existence") {
 			continue
 		}
