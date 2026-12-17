@@ -440,6 +440,14 @@ func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) 
 	}
 	leftPath := st.currentWorktree
 
+	// Step 1b: the saved restore target must still be a usable checkout of
+	// this project. Validate before unlocking the current worktree or swapping
+	// s.env: a retired launch worktree would otherwise strand the session on a
+	// missing directory.
+	if err := validateExitRestoreTarget(st); err != nil {
+		return WorktreeExitResult{}, err
+	}
+
 	var run worktree.GitRunner
 	var porcelain []worktree.PorcelainEntry
 	if st.mainRepoRoot != "" {
@@ -482,6 +490,29 @@ func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) 
 	}
 
 	return result, nil
+}
+
+// validateExitRestoreTarget reports whether the saved restore environment
+// still names an existing checkout that resolves to the session's project. It
+// runs no mutating command, so a refusal leaves s.env, the current worktree
+// lock, and the saved restore env untouched.
+func validateExitRestoreTarget(st worktreeState) error {
+	restoreRoot := st.restoreEnv.WorkingDirectory()
+	usable := false
+	if directoryExists(restoreRoot) {
+		project, err := resolveWorktreeProject(st.restoreEnv, restoreRoot)
+		usable = err == nil && project.CanonicalPath == st.project.CanonicalPath
+	}
+	if usable {
+		return nil
+	}
+	current := st.currentWorktree
+	if current == "" && st.env != nil {
+		current = st.env.WorkingDirectory()
+	}
+	return fmt.Errorf(
+		"manage_worktree exit: restore target %s no longer exists or is not a usable worktree of this project; leaving the session in %s. Recreate the restore worktree at %s, or switch to an existing worktree to continue",
+		restoreRoot, current, restoreRoot)
 }
 
 // applyRestoreLandRelockFromPorcelain applies the idempotent EvRestoreLand lock

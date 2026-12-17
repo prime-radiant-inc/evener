@@ -1013,6 +1013,71 @@ func TestWorktreeExit_RestoringIntoOwnMarkerManagedLaunchRootAdopts(t *testing.T
 	}
 }
 
+// TestWorktreeExit_RetiredLaunchWorktreeRefusesBeforeMutating covers the
+// retired-launch-worktree exit path: the saved restore target no longer exists,
+// so exit must refuse before unlocking the current worktree or swapping s.env,
+// leaving the session operational where it is.
+func TestWorktreeExit_RetiredLaunchWorktreeRefusesBeforeMutating(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		replaceWithDir bool
+	}{
+		{name: "missing directory"},
+		{name: "unusable replacement directory", replaceWithDir: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			launch, launchPath, workPath := sr.launchSession(t)
+			launch.addManagedLane(t, "spare")
+
+			s2, r2 := launch.s, launch.wt()
+			sr.removeLane(t, launchPath)
+			if tc.replaceWithDir {
+				if err := os.MkdirAll(launchPath, 0o755); err != nil {
+					t.Fatalf("recreate empty launch dir: %v", err)
+				}
+			}
+			ownMarker := worktree.FormatSessionMarker(s2.id)
+			if got := sr.laneLockReason(t, workPath); got != ownMarker {
+				t.Fatalf("work lane lock before exit = %q, want %q", got, ownMarker)
+			}
+
+			_, err := r2.exitOp(t)
+			if err == nil {
+				t.Fatal("exit with a retired launch worktree succeeded, want refusal")
+			}
+			if !strings.Contains(err.Error(), launchPath) {
+				t.Errorf("exit refusal = %v, want it to name the retired restore target %s", err, launchPath)
+			}
+
+			if got := s2.currentEnv().WorkingDirectory(); got != workPath {
+				t.Errorf("current worktree after refusal = %q, want unchanged %q", got, workPath)
+			}
+			if s2.worktreeRestoreEnv == nil || s2.worktreeRestoreEnv.WorkingDirectory() != launchPath {
+				t.Errorf("saved restore env after refusal = %v, want unchanged %s", s2.worktreeRestoreEnv, launchPath)
+			}
+			if s2.worktreeCurrentPath != workPath || !s2.worktreeCurrentManaged {
+				t.Errorf("occupied worktree after refusal = (%q, managed=%v), want unchanged (%q, true)",
+					s2.worktreeCurrentPath, s2.worktreeCurrentManaged, workPath)
+			}
+			if got := sr.laneLockReason(t, workPath); got != ownMarker {
+				t.Errorf("work lane lock after refusal = %q, want unchanged %q", got, ownMarker)
+			}
+
+			out, err := r2.switchOp(t, map[string]any{"name": "spare"})
+			if err != nil {
+				t.Fatalf("switch after exit refusal: %v", err)
+			}
+			sparePath, _ := out["path"].(string)
+			if got := s2.currentEnv().WorkingDirectory(); got != sparePath {
+				t.Errorf("current worktree after switch = %q, want %q", got, sparePath)
+			}
+		})
+	}
+}
+
 // REAL git: the round trip's three lock states (locked, unlocked, relocked) are
 // each read out of git's own registry.
 func TestWorktreeCreateExitSwitch_RoundTripRelocks(t *testing.T) {
