@@ -60,16 +60,11 @@ func TestHubSearchListsALiveSessionOnceAsLive(t *testing.T) {
 	}
 }
 
-// TestHubSearchLabelsResumedSessionByRecordedHome pins that live and past
-// search rows use the indexed project home even when the runtime directory
-// was changed with --dir, while a live row with no saved home falls back to
-// its runtime directory.
 func TestHubSearchLabelsResumedSessionByRecordedHome(t *testing.T) {
 	now := time.Now()
 	projectsRoot := filepath.Join(t.TempDir(), "projects")
 	stateDir := hubtest.ProjectDir(t, projectsRoot, "alpha")
-	home := filepath.Join(t.TempDir(), "project-home")
-	runtimeDir := filepath.Join(t.TempDir(), "runtime-dir")
+	home, runtimeDir := filepath.Join(t.TempDir(), "project-home"), filepath.Join(t.TempDir(), "runtime-dir")
 	endedID, liveID := hubtest.SessionID(t), hubtest.SessionID(t)
 	for _, meta := range []schema.SessionMeta{
 		{ID: endedID, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-time.Hour), Name: "Ended resumed session", ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir}},
@@ -81,10 +76,7 @@ func TestHubSearchLabelsResumedSessionByRecordedHome(t *testing.T) {
 	}
 	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
 	liveOnlyID := hubtest.SessionID(t)
-	roster := hubcore.NewRosterWithEntries(
-		hubcore.LiveEntry{PID: 1, WorkingDir: runtimeDir, SessionID: liveID, Status: appwire.ThreadStatusActive},
-		hubcore.LiveEntry{PID: 2, WorkingDir: runtimeDir, SessionID: liveOnlyID, Status: appwire.ThreadStatusActive},
-	)
+	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{PID: 1, WorkingDir: runtimeDir, SessionID: liveID, Status: appwire.ThreadStatusActive}, hubcore.LiveEntry{PID: 2, WorkingDir: runtimeDir, SessionID: liveOnlyID, Status: appwire.ThreadStatusActive})
 	resp, err := hubSearch(context.Background(), hubcore.WebConfig{Past: past, Roster: roster}, appwire.SearchParams{}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -95,21 +87,9 @@ func TestHubSearchLabelsResumedSessionByRecordedHome(t *testing.T) {
 			results[result.ID] = result
 		}
 	}
-	for _, tc := range []struct {
-		name string
-		id   string
-		want string
-	}{
-		{name: "live resumed", id: liveID, want: filepath.Base(home)},
-		{name: "past resumed", id: endedID, want: filepath.Base(home)},
-		{name: "live without saved home", id: liveOnlyID, want: filepath.Base(runtimeDir)},
-	} {
-		got, ok := results[tc.id]
-		if !ok {
-			t.Fatalf("%s result %q missing from search response: %+v", tc.name, tc.id, results)
-		}
-		if got.Project != tc.want {
-			t.Errorf("%s project label = %q, want %q", tc.name, got.Project, tc.want)
+	for id, want := range map[string]string{liveID: filepath.Base(home), endedID: filepath.Base(home), liveOnlyID: filepath.Base(runtimeDir)} {
+		if got, ok := results[id]; !ok || got.Project != want {
+			t.Errorf("result %q = %+v (present %v), want project label %q", id, got, ok, want)
 		}
 	}
 }

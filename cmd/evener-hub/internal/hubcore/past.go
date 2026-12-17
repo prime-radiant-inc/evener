@@ -1874,7 +1874,10 @@ func (i *PastIndex) RecentProjectDirs(limit int) []string {
 			continue
 		}
 		if row.WorktreeManaged {
-			dir = strings.TrimSpace(row.WorktreeRestoreRoot)
+			lane := strings.TrimSpace(row.WorktreePath)
+			if dir == "" || (lane != "" && identifier.PathUnder(dir, lane)) {
+				dir = strings.TrimSpace(row.WorktreeRestoreRoot)
+			}
 		} else if path := strings.TrimSpace(row.WorktreePath); path != "" {
 			dir = path
 		}

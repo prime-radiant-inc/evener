@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
@@ -1702,10 +1703,8 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			row := pe.Row()
 			meta := row.Meta()
 			req.WorkingDir = hubcore.EffectiveWorkingDir(meta)
-			if meta.WorktreePath == "" && meta.ParentSessionID != "" && !meta.IsSubagent {
-				if inherited := strings.TrimSpace(meta.EnvInfo.WorkingDir); inherited != "" {
-					req.WorkingDir = inherited
-				}
+			if inherited := forkInheritedResumeDir(threadProjectResolver(cfg), meta, pe.StateDir); inherited != "" {
+				req.WorkingDir = inherited
 			}
 			req.StateDir = pe.StateDir
 			provider := strings.TrimSpace(row.ProfileID)
@@ -1738,6 +1737,33 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 		}
 	}
 	return req, nil
+}
+
+// forkInheritedResumeDir returns a worktree fork child's inherited runtime
+// directory only when it still belongs to the session's recorded home or state
+// bucket. A one-off --dir saved into another project falls back to HomeDir so
+// a later bare resume does not launch in that foreign directory.
+func forkInheritedResumeDir(resolve func(string) (identifier.Project, error), meta schema.SessionMeta, stateDir string) string {
+	if !meta.InheritsWorktreeWorkingDir() {
+		return ""
+	}
+	inherited := strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	if inherited == "" || !filepath.IsAbs(inherited) {
+		return ""
+	}
+	inheritedProject, err := resolve(inherited)
+	if err != nil || inheritedProject.ID == "" {
+		return ""
+	}
+	if home := strings.TrimSpace(meta.HomeDir()); home != "" {
+		if homeProject, homeErr := resolve(home); homeErr == nil && homeProject.ID == inheritedProject.ID {
+			return inherited
+		}
+	}
+	if bucketID, ok := stateDirProjectID(stateDir); ok && bucketID == inheritedProject.ID {
+		return inherited
+	}
+	return ""
 }
 
 func hubThreadFork(ctx context.Context, cfg hubcore.WebConfig, sources *appsource.Registry, params appwire.ThreadForkParams) (appwire.ThreadForkResponse, error) {

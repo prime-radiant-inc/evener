@@ -60,41 +60,22 @@ func TestSessionMeta_WorktreeFieldsJSONRoundTrip(t *testing.T) {
 	}
 }
 
-// TestSessionMeta_HomeDirPrefersProjectDir pins the split between the
-// session's project/home directory and its runtime working directory: a
-// resume --dir or a worktree entry moves EnvInfo.WorkingDir, never ProjectDir.
 func TestSessionMeta_HomeDirPrefersProjectDir(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name string
 		meta SessionMeta
 		want string
 	}{
-		{
-			name: "project dir wins over runtime and worktree paths",
-			meta: SessionMeta{
-				ProjectDir:          "/projects/a",
-				EnvInfo:             EnvironmentInfo{WorkingDir: "/projects/b"},
-				WorktreePath:        "/state/worktrees/a/lane",
-				WorktreeRestoreRoot: "/projects/b",
-			},
-			want: "/projects/a",
-		},
-		{
-			name: "legacy worktree record falls back to restore root",
-			meta: SessionMeta{
-				EnvInfo:             EnvironmentInfo{WorkingDir: "/state/worktrees/a/lane"},
-				WorktreePath:        "/state/worktrees/a/lane",
-				WorktreeRestoreRoot: "/projects/a",
-			},
-			want: "/projects/a",
-		},
-		{
-			name: "legacy non-worktree record falls back to working dir",
-			meta: SessionMeta{EnvInfo: EnvironmentInfo{WorkingDir: "/projects/a"}},
-			want: "/projects/a",
-		},
-	}
-	for _, tc := range cases {
+		{"project dir wins over runtime and worktree paths", SessionMeta{
+			ProjectDir: "/projects/a", EnvInfo: EnvironmentInfo{WorkingDir: "/projects/b"},
+			WorktreePath: "/state/worktrees/a/lane", WorktreeRestoreRoot: "/projects/b",
+		}, "/projects/a"},
+		{"legacy worktree record falls back to restore root", SessionMeta{
+			EnvInfo:      EnvironmentInfo{WorkingDir: "/state/worktrees/a/lane"},
+			WorktreePath: "/state/worktrees/a/lane", WorktreeRestoreRoot: "/projects/a",
+		}, "/projects/a"},
+		{"legacy non-worktree record falls back to working dir", SessionMeta{EnvInfo: EnvironmentInfo{WorkingDir: "/projects/a"}}, "/projects/a"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.meta.HomeDir(); got != tc.want {
 				t.Fatalf("HomeDir() = %q, want %q", got, tc.want)

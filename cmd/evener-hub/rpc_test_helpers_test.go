@@ -89,7 +89,11 @@ func newRebuiltPastIndex(t testing.TB, glob string) *hubcore.PastIndex {
 func seedPastProjectState(t testing.TB, slug, sessionID string, meta schema.SessionMeta, payload func(stateDir, sessionID string)) (*hubcore.PastIndex, string, string) {
 	t.Helper()
 	root := t.TempDir()
-	stateDir := filepath.Join(root, "projects", slug+"-0000000000")
+	return seedPastProjectStateAt(t, root, filepath.Join(root, "projects", slug+"-0000000000"), sessionID, meta, payload)
+}
+
+func seedPastProjectStateAt(t testing.TB, root, stateDir, sessionID string, meta schema.SessionMeta, payload func(stateDir, sessionID string)) (*hubcore.PastIndex, string, string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}

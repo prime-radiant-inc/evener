@@ -694,13 +694,14 @@ func (s *Session) unlockOwnManagedWorktreeAtClose(closeCtx context.Context) {
 // that kept the session out of worktree re-entry (explicit --dir), including
 // lanes whose retained record was later superseded by active occupancy.
 func (s *Session) retainedManagedWorktreePaths() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	lanes := s.persistedWorktreeLane()
 	var paths []string
-	if s.worktreeRetainedManaged && strings.TrimSpace(s.worktreeRetainedPath) != "" {
-		paths = append(paths, strings.TrimSpace(s.worktreeRetainedPath))
+	if lanes.Retained.Managed {
+		if path := strings.TrimSpace(lanes.Retained.Path); path != "" {
+			paths = append(paths, path)
+		}
 	}
-	for _, path := range s.worktreeRetiredManagedPaths {
+	for _, path := range lanes.RetiredManaged {
 		if path = strings.TrimSpace(path); path != "" {
 			paths = append(paths, path)
 		}

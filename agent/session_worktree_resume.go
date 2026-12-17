@@ -215,6 +215,11 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta, explicitDir boo
 				occupant = "an unknown owner"
 			}
 			notice(fmt.Sprintf("previous worktree %s is now locked by %s", target, occupant))
+			if explicitDir {
+				s.worktreeRetainedPath = target
+				s.worktreeRetainedManaged = meta.WorktreeManaged
+				s.worktreeRetainedRestoreRoot = restoreRoot
+			}
 			return nil
 		}
 	}

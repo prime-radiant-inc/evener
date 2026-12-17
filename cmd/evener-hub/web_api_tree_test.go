@@ -320,138 +320,59 @@ func TestNavigationTreeInputsUsesRemoteCarriedProject(t *testing.T) {
 	}
 }
 
-// TestNavigationTreeGroupsRemoteRowByAdvertisedProjectPath pins that a remote
-// row whose CWD is a different local directory still groups under the project
-// path its owning hub advertised.
 func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectPath(t *testing.T) {
-	cases := []struct {
-		name     string
-		status   string
-		wantLive int
+	for _, tc := range []struct {
+		name, status string
+		wantLive     int
 	}{
-		{name: "active row", status: appwire.ThreadStatusActive, wantLive: 1},
-		{name: "saved notLoaded row", status: appwire.ThreadStatusNotLoaded, wantLive: 0},
-	}
-	for _, tc := range cases {
+		{"active row", appwire.ThreadStatusActive, 1},
+		{"saved notLoaded row", appwire.ThreadStatusNotLoaded, 0},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			homeDir := filepath.Join(root, "remote-project-a")
-			runtimeDir := filepath.Join(root, "project-b")
-			if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			runtimeDir, runtimeProject := navProjectDir(t, root, "project-b")
 			homeProject := identifier.ProjectFromCanonicalPath(homeDir)
-			runtimeProject, err := identifier.ResolveProject(runtimeDir)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if homeProject.ID == runtimeProject.ID {
 				t.Fatalf("fixture projects share ID %q", homeProject.ID)
 			}
-			cache := &hubcore.RemoteThreadCache{}
-			now := time.Now().Unix()
-			cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
-				ID:          "remote-thread",
-				Source:      "remote",
-				CWD:         runtimeDir,
-				ProjectID:   homeProject.ID,
-				ProjectPath: homeProject.CanonicalPath,
-				CreatedAt:   now,
-				UpdatedAt:   now,
-				Status:      appwire.ThreadStatus{Type: tc.status},
-				Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
-			}}, true), nil)
-			web := newTestWebServerWithConfig(t, hubcore.WebConfig{RemoteThreadCache: cache})
-
+			thread := navRemoteThread("remote-thread", runtimeDir, "")
+			thread.ProjectID, thread.ProjectPath, thread.Status.Type = homeProject.ID, homeProject.CanonicalPath, tc.status
+			web := newTestWebServerWithConfig(t, hubcore.WebConfig{RemoteThreadCache: navRemoteCache(thread)})
 			snapshot := web.navigationSnapshot(t.Context())
 			if len(snapshot.live) != tc.wantLive {
 				t.Fatalf("remote live entries = %+v, want %d", snapshot.live, tc.wantLive)
 			}
-			foundMeta := false
-			for _, meta := range snapshot.metas {
-				if meta.ID != "remote:remote-thread" {
-					continue
-				}
-				foundMeta = true
-				if meta.ProjectDir != homeProject.CanonicalPath {
-					t.Fatalf("remote meta project path = %q, want advertised %q", meta.ProjectDir, homeProject.CanonicalPath)
-				}
-				if meta.EnvInfo.WorkingDir != runtimeDir {
-					t.Fatalf("remote meta runtime dir = %q, want CWD %q", meta.EnvInfo.WorkingDir, runtimeDir)
-				}
+			if len(snapshot.metas) != 1 || snapshot.metas[0].ProjectDir != homeProject.CanonicalPath || snapshot.metas[0].EnvInfo.WorkingDir != runtimeDir {
+				t.Fatalf("navigation metas = %+v, want remote %q at %q", snapshot.metas, homeProject.CanonicalPath, runtimeDir)
 			}
-			if !foundMeta {
-				t.Fatal("remote row missing from navigation metas")
-			}
-			if tc.wantLive == 1 {
-				if got := snapshot.live[0].Project; got != homeProject {
-					t.Errorf("remote live project = %+v, want advertised %+v", got, homeProject)
-				}
-				if got := snapshot.live[0].WorkingDir; got != runtimeDir {
-					t.Errorf("remote live WorkingDir = %q, want runtime CWD %q", got, runtimeDir)
-				}
+			if tc.wantLive == 1 && (snapshot.live[0].Project != homeProject || snapshot.live[0].WorkingDir != runtimeDir) {
+				t.Errorf("remote live = %+v, want %+v at %q", snapshot.live[0], homeProject, runtimeDir)
 			}
 			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
-			if len(tree.Projects) != 1 {
-				t.Fatalf("tree projects = %d, want only the advertised project", len(tree.Projects))
-			}
-			if tree.Projects[0].Key != homeProject.ID || tree.Projects[0].WorkingDir != homeProject.CanonicalPath {
-				t.Fatalf("tree project = (%q,%q), want advertised (%q,%q)",
-					tree.Projects[0].Key, tree.Projects[0].WorkingDir, homeProject.ID, homeProject.CanonicalPath)
+			if len(tree.Projects) != 1 || tree.Projects[0].Key != homeProject.ID || tree.Projects[0].WorkingDir != homeProject.CanonicalPath {
+				t.Fatalf("tree projects = %+v, want advertised project (%q,%q)", tree.Projects, homeProject.ID, homeProject.CanonicalPath)
 			}
 		})
 	}
 }
 
-// TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD pins that a remote row
-// resumed from project A with --dir in ordinary project B groups under A and
-// does not steal B's ordinary local session when A's ID sorts first.
 func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()
-	alphaPath := filepath.Join(root, "remote-alpha")
-	betaDir := filepath.Join(root, "beta-checkout")
-	if err := os.MkdirAll(betaDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	betaProject, err := identifier.ResolveProject(betaDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	alphaProject := identifier.Project{ID: "aaa-alpha-0000000000", CanonicalPath: alphaPath}
+	betaDir, betaProject := navProjectDir(t, root, "beta-checkout")
+	alphaProject := identifier.Project{ID: "aaa-alpha-0000000000", CanonicalPath: filepath.Join(root, "remote-alpha")}
 	localBetaSession := identifier.MustNewSessionID()
 	past, _, _ := seedPastProjectState(t, "beta", localBetaSession, schema.SessionMeta{
-		CreatedAt: now, UpdatedAt: now,
-		OriginalPrompt: "ordinary beta session",
-		ProjectDir:     betaDir,
-		EnvInfo:        schema.EnvironmentInfo{WorkingDir: betaDir},
+		CreatedAt: now, UpdatedAt: now, OriginalPrompt: "ordinary beta session",
+		ProjectDir: betaDir, EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir},
 	}, func(string, string) {})
-	cache := &hubcore.RemoteThreadCache{}
-	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
-		ID:          "remote-alpha",
-		Source:      "remote",
-		CWD:         betaDir,
-		ProjectID:   alphaProject.ID,
-		ProjectPath: alphaProject.CanonicalPath,
-		CreatedAt:   now.Unix(),
-		UpdatedAt:   now.Unix(),
-		Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-		Evener:      appwire.EvenerThread{Ref: "remote:remote-alpha"},
-	}}, true), nil)
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
-
+	thread := navRemoteThread("remote-alpha", betaDir, "")
+	thread.ProjectID, thread.ProjectPath = alphaProject.ID, alphaProject.CanonicalPath
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: navRemoteCache(thread)})
 	snapshot := web.navigationSnapshot(t.Context())
-	remoteLive := slices.IndexFunc(snapshot.live, func(entry hubcore.LiveEntry) bool {
-		return entry.SessionID == "remote:remote-alpha"
-	})
-	if remoteLive < 0 {
-		t.Fatalf("remote live entries = %+v, want remote:remote-alpha", snapshot.live)
-	}
-	if got := snapshot.live[remoteLive].Project; got != alphaProject {
-		t.Errorf("remote live project = %+v, want advertised %+v", got, alphaProject)
-	}
-	if got := snapshot.live[remoteLive].WorkingDir; got != betaDir {
-		t.Errorf("remote live WorkingDir = %q, want runtime CWD %q", got, betaDir)
+	if len(snapshot.live) != 1 || snapshot.live[0].Project != alphaProject || snapshot.live[0].WorkingDir != betaDir {
+		t.Fatalf("live entries = %+v, want one %+v at %q", snapshot.live, alphaProject, betaDir)
 	}
 	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
 	byKey := map[string]hubcore.TreeProject{}
@@ -471,83 +392,36 @@ func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
 	}
 }
 
-// TestNavigationLiveEntryStampsIndexedHomeProject pins that a local session
-// resumed from project A with --dir B keeps its live entry stamped with A's
-// project identity, so archiving A removes it from Live and Needs you while
-// WorkingDir remains B for runtime display.
 func TestNavigationLiveEntryStampsIndexedHomeProject(t *testing.T) {
-	now := time.Now().UTC()
 	root := t.TempDir()
-	projectADir := filepath.Join(root, "project-a")
-	projectBDir := filepath.Join(root, "project-b")
-	for _, dir := range []string{projectADir, projectBDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	projectA, err := identifier.ResolveProject(projectADir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectB, err := identifier.ResolveProject(projectBDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	projectADir, projectA := navProjectDir(t, root, "project-a")
+	_, projectB := navProjectDir(t, root, "project-b")
 	if projectA.ID == projectB.ID {
 		t.Fatalf("fixture projects share ID %q", projectA.ID)
 	}
 	sessionID := identifier.MustNewSessionID()
 	past, _, stateDir := seedPastProjectState(t, "resumed", sessionID, schema.SessionMeta{
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		OriginalPrompt: "resumed session",
-		ProjectDir:     projectA.CanonicalPath,
-		EnvInfo:        schema.EnvironmentInfo{WorkingDir: projectB.CanonicalPath},
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), OriginalPrompt: "resumed session",
+		ProjectDir: projectADir, EnvInfo: schema.EnvironmentInfo{WorkingDir: projectB.CanonicalPath},
 	}, func(string, string) {})
 	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		Entry: rendezvous.Entry{
-			PID:          42,
-			SourceID:     appwire.LocalSourceID,
-			ThreadID:     sessionID,
-			SessionID:    sessionID,
-			WorkspaceRef: appwire.LocalRef(sessionID).String(),
-			WorkingDir:   projectB.CanonicalPath,
-			StateDir:     stateDir,
-		},
-		SessionID:  sessionID,
-		Status:     appwire.ThreadStatusAwaiting,
-		PendingAsk: true,
+		Entry:     rendezvous.Entry{PID: 42, SourceID: appwire.LocalSourceID, ThreadID: sessionID, SessionID: sessionID, WorkspaceRef: appwire.LocalRef(sessionID).String(), WorkingDir: projectB.CanonicalPath, StateDir: stateDir},
+		SessionID: sessionID, Status: appwire.ThreadStatusAwaiting, PendingAsk: true,
 	})
 	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, Roster: roster})
-
 	snapshot := web.navigationSnapshot(t.Context())
-	if len(snapshot.live) != 1 {
-		t.Fatalf("live entries = %d, want 1", len(snapshot.live))
+	if len(snapshot.live) != 1 || snapshot.live[0].Project != projectA || snapshot.live[0].WorkingDir != projectB.CanonicalPath {
+		t.Fatalf("live entries = %+v, want project %+v at runtime dir %q", snapshot.live, projectA, projectB.CanonicalPath)
 	}
-	if got := snapshot.live[0].Project; got != projectA {
-		t.Errorf("live project = %+v, want indexed home %+v", got, projectA)
-	}
-	if got := snapshot.live[0].WorkingDir; got != projectB.CanonicalPath {
-		t.Errorf("live WorkingDir = %q, want runtime dir %q", got, projectB.CanonicalPath)
-	}
-
 	activeTree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
 	if len(activeTree.Live) != 1 || len(activeTree.NeedsYou) != 1 {
 		t.Fatalf("active tree = live %d needs-you %d, want 1 and 1 before archiving A", len(activeTree.Live), len(activeTree.NeedsYou))
 	}
 	decisions := map[hubcore.ArchiveKey]bool{{Kind: "project", ID: projectA.ID}: true}
 	archivedTree := hubBuildNavigationTree(snapshot.metas, snapshot.live, decisions, snapshot.projects)
-	if len(archivedTree.Live) != 0 {
-		t.Fatalf("archived tree Live = %+v, want none for archived project A", archivedTree.Live)
-	}
-	if len(archivedTree.NeedsYou) != 0 {
-		t.Fatalf("archived tree NeedsYou = %+v, want none for archived project A", archivedTree.NeedsYou)
-	}
-	foundArchived := slices.ContainsFunc(archivedTree.ArchivedProjects, func(p hubcore.TreeProject) bool {
-		return p.Key == projectA.ID
-	})
-	if !foundArchived {
-		t.Fatalf("ArchivedProjects = %+v, want project A %q", archivedTree.ArchivedProjects, projectA.ID)
+	if len(archivedTree.Live) != 0 || len(archivedTree.NeedsYou) != 0 ||
+		!slices.ContainsFunc(archivedTree.ArchivedProjects, func(p hubcore.TreeProject) bool { return p.Key == projectA.ID }) {
+		t.Fatalf("archived tree = live %+v needs-you %+v archived %+v, want project A %q archived", archivedTree.Live, archivedTree.NeedsYou, archivedTree.ArchivedProjects, projectA.ID)
 	}
 }
 

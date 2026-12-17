@@ -122,18 +122,14 @@ func (s *Session) releaseOwnWorktreeLock(run worktree.GitRunner, path string, lo
 // symlink alias of the occupied lane is not mistaken for residue.
 func (s *Session) occupiesManagedLane(path string) bool {
 	s.mu.Lock()
-	current := s.worktreeCurrentPath
-	retained := ""
-	if s.worktreeRetainedManaged {
-		retained = s.worktreeRetainedPath
-	}
+	lanes := s.persistedWorktreeLaneLocked()
 	local, _ := s.env.(*execenv.LocalExecutionEnvironment)
 	s.mu.Unlock()
 	target := canonicalOrClean(path)
-	if current != "" && canonicalOrClean(current) == target {
+	if lanes.Active.Path != "" && canonicalOrClean(lanes.Active.Path) == target {
 		return true
 	}
-	if retained != "" && canonicalOrClean(retained) == target {
+	if lanes.Retained.Managed && lanes.Retained.Path != "" && canonicalOrClean(lanes.Retained.Path) == target {
 		return true
 	}
 	return local != nil && identifier.PathUnder(canonicalOrClean(local.WorkingDirectory()), target)
@@ -754,21 +750,58 @@ func (s *Session) adoptWorktreeLane(env execenv.ExecutionEnvironment, lane Workt
 	return nil
 }
 
+// worktreeLaneState is one lock cut over the session's worktree lanes: the
+// persisted re-entry target prefers a retained record over active occupancy,
+// Active is only current occupancy, and RetiredManaged lists superseded
+// retained managed lanes that close must still release.
+type worktreeLaneState struct {
+	Persisted      WorktreeLane
+	Active         WorktreeLane
+	Retained       WorktreeLane
+	RetiredManaged []string
+}
+
+func (s *Session) persistedWorktreeLane() worktreeLaneState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.persistedWorktreeLaneLocked()
+}
+
+func (s *Session) persistedWorktreeLaneLocked() worktreeLaneState {
+	activeRestoreRoot := ""
+	if s.worktreeRestoreEnv != nil {
+		activeRestoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
+	}
+	active := WorktreeLane{
+		Path:        s.worktreeCurrentPath,
+		Managed:     s.worktreeCurrentManaged,
+		RestoreRoot: activeRestoreRoot,
+	}
+	retained := WorktreeLane{
+		Path:        s.worktreeRetainedPath,
+		Managed:     s.worktreeRetainedManaged,
+		RestoreRoot: s.worktreeRetainedRestoreRoot,
+	}
+	persisted := active
+	if retained.Path != "" {
+		persisted = retained
+		if persisted.RestoreRoot == "" {
+			persisted.RestoreRoot = activeRestoreRoot
+		}
+	}
+	return worktreeLaneState{
+		Persisted:      persisted,
+		Active:         active,
+		Retained:       retained,
+		RetiredManaged: append([]string(nil), s.worktreeRetiredManagedPaths...),
+	}
+}
+
 // WorktreeLane returns the lane this session occupies, from the live session
 // state rather than a persisted meta read. thread/clear uses it as the
 // replacement's placement input (#2957).
 func (s *Session) WorktreeLane() WorktreeLane {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	restoreRoot := ""
-	if s.worktreeRestoreEnv != nil {
-		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
-	}
-	return WorktreeLane{
-		Path:        s.worktreeCurrentPath,
-		Managed:     s.worktreeCurrentManaged,
-		RestoreRoot: restoreRoot,
-	}
+	return s.persistedWorktreeLane().Active
 }
 
 // clearRetainedWorktreeLocked drops a resumed session's retained lane record

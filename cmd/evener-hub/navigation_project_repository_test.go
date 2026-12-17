@@ -111,285 +111,157 @@ func TestNavigationProjectionCoalescesSameRepositoryAcrossHosts(t *testing.T) {
 	}
 }
 
-// TestNavigationProjectionUsesRuntimeOriginOnlyForRecordedHome pins that a
-// local session resumed with --dir in another repository keeps its recorded
-// project's identity: the runtime origin B must not coalesce project A with a
-// remote project B, while a same-repo worktree still coalesces by origin.
+func navProjectDir(t *testing.T, root, name string) (string, identifier.Project) {
+	t.Helper()
+	dir := filepath.Join(root, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project, err := identifier.ResolveProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, project
+}
+
+func navRemoteThread(id, cwd, origin string) appwire.Thread {
+	project := identifier.ProjectFromCanonicalPath(cwd)
+	return appwire.Thread{
+		ID: id, Source: "remote", CWD: cwd, ProjectID: project.ID, ProjectPath: project.CanonicalPath,
+		CreatedAt: time.Now().UTC().Unix(), UpdatedAt: time.Now().UTC().Unix(), Status: appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+		GitInfo: &appwire.GitInfo{OriginURL: origin}, Evener: appwire.EvenerThread{Ref: "remote:" + id},
+	}
+}
+
+func navRemoteCache(threads ...appwire.Thread) *hubcore.RemoteThreadCache {
+	cache := &hubcore.RemoteThreadCache{}
+	cache.Store(remoteThreadSnapshotForTest(threads, true), nil)
+	return cache
+}
+
+func navProjects(t *testing.T, cfg hubcore.WebConfig) (hubcore.Tree, map[string]hubapi.NavigationProjectSummary) {
+	t.Helper()
+	web := newTestWebServerWithConfig(t, cfg)
+	snapshot := web.navigationSnapshot(t.Context())
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "00112233445566778899aabbccddeeff", Tree: tree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := make(map[string]hubapi.NavigationProjectSummary, len(catalog.Projects))
+	for _, project := range catalog.Projects {
+		byKey[project.Key] = project
+	}
+	return tree, byKey
+}
+
+func listedThreadByID(t *testing.T, cfg hubcore.WebConfig, id string) appwire.Thread {
+	t.Helper()
+	listed, err := hubThreadList(t.Context(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	for _, row := range listed.Data {
+		if row.ID == id {
+			return row
+		}
+	}
+	t.Fatalf("thread list omitted %q: %+v", id, listed.Data)
+	return appwire.Thread{}
+}
+
+func assertNavigationProjectKeys(t *testing.T, projects map[string]hubapi.NavigationProjectSummary, want ...string) {
+	t.Helper()
+	if len(projects) != len(want) {
+		t.Fatalf("projects = %v, want keys %v", projects, want)
+	}
+	for _, key := range want {
+		if _, ok := projects[key]; !ok {
+			t.Fatalf("projects = %v, missing key %q", projects, key)
+		}
+	}
+}
+
 func TestNavigationProjectionUsesRuntimeOriginOnlyForRecordedHome(t *testing.T) {
 	t.Parallel()
 	const originB = "git@github.com:owner/runtime-repo.git"
 	now := time.Now().UTC()
-
 	t.Run("explicit dir in another repo", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		projectA := filepath.Join(root, "project-a")
-		projectB := filepath.Join(root, "project-b")
-		for _, dir := range []string{projectA, projectB} {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		projectAInfo, err := identifier.ResolveProject(projectA)
-		if err != nil {
-			t.Fatal(err)
-		}
-		projectBInfo, err := identifier.ResolveProject(projectB)
-		if err != nil {
-			t.Fatal(err)
-		}
+		projectA, projectAInfo := navProjectDir(t, root, "project-a")
+		projectB, projectBInfo := navProjectDir(t, root, "project-b")
 		localSession := identifier.MustNewSessionID()
 		past, _, _ := seedPastProjectState(t, "resumed-dir", localSession, schema.SessionMeta{
-			CreatedAt: now, UpdatedAt: now,
-			OriginalPrompt: "work in A from B",
-			ProjectDir:     projectA,
-			EnvInfo: schema.EnvironmentInfo{
-				WorkingDir:   projectB,
-				GitOriginURL: originB,
-			},
+			CreatedAt: now, UpdatedAt: now, OriginalPrompt: "work in A from B",
+			ProjectDir: projectA, EnvInfo: schema.EnvironmentInfo{WorkingDir: projectB, GitOriginURL: originB},
 		}, func(string, string) {})
-		remoteProject := identifier.ProjectFromCanonicalPath("/remote/project-b")
-		cache := &hubcore.RemoteThreadCache{}
-		cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
-			ID:          "remote-thread",
-			Source:      "remote",
-			CWD:         "/remote/project-b",
-			ProjectID:   remoteProject.ID,
-			ProjectPath: remoteProject.CanonicalPath,
-			CreatedAt:   now.Unix(),
-			UpdatedAt:   now.Unix(),
-			Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-			GitInfo:     &appwire.GitInfo{OriginURL: originB},
-			Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
-		}}, true), nil)
-		web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
-		snapshot := web.navigationSnapshot(t.Context())
-		tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
+		remote := identifier.ProjectFromCanonicalPath("/remote/project-b")
+		tree, projects := navProjects(t, hubcore.WebConfig{Past: past, RemoteThreadCache: navRemoteCache(navRemoteThread("remote-thread", "/remote/project-b", originB))})
 		for _, project := range tree.Projects {
 			if project.Key == projectAInfo.ID && project.Repository != "" {
 				t.Fatalf("project A repository = %q, want runtime B origin ignored", project.Repository)
 			}
 		}
-		if len(tree.Projects) != 2 {
-			t.Fatalf("tree projects = %+v, want project A and project B separate", tree.Projects)
-		}
-		if tree.Projects[0].Key == projectBInfo.ID || tree.Projects[1].Key == projectBInfo.ID {
-			t.Fatalf("unexpected local project B key in tree: %+v", tree.Projects)
-		}
-		projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-			GenerationID: "00112233445566778899aabbccddeeff",
-			Revision:     0,
-			Tree:         tree,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		keys := map[string]bool{}
-		for _, project := range catalog.Projects {
-			keys[project.Key] = true
-		}
-		if len(keys) != 2 || !keys[projectAInfo.ID] || !keys[remoteProject.ID] {
-			t.Fatalf("projection keys = %v, want A %q and remote B %q uncoalesced", keys, projectAInfo.ID, remoteProject.ID)
+		assertNavigationProjectKeys(t, projects, projectAInfo.ID, remote.ID)
+		if _, ok := projects[projectBInfo.ID]; ok {
+			t.Fatalf("projects = %v, unexpected local B key %q", projects, projectBInfo.ID)
 		}
 	})
-
 	t.Run("same repo worktree keeps origin", func(t *testing.T) {
 		t.Parallel()
 		main, worktree := gittest.NewLinkedWorktree(t)
 		localSession := identifier.MustNewSessionID()
 		past, _, _ := seedPastProjectState(t, "worktree-origin", localSession, schema.SessionMeta{
-			CreatedAt: now, UpdatedAt: now,
-			OriginalPrompt:      "work in a linked worktree",
-			ProjectDir:          main,
-			WorktreePath:        worktree,
-			WorktreeManaged:     true,
-			WorktreeRestoreRoot: main,
-			EnvInfo: schema.EnvironmentInfo{
-				WorkingDir:   worktree,
-				GitOriginURL: originB,
-			},
+			CreatedAt: now, UpdatedAt: now, OriginalPrompt: "work in a linked worktree",
+			ProjectDir: main, WorktreePath: worktree, WorktreeManaged: true, WorktreeRestoreRoot: main,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: worktree, GitOriginURL: originB},
 		}, func(string, string) {})
-		remoteProject := identifier.ProjectFromCanonicalPath("/remote/worktree-owner")
-		cache := &hubcore.RemoteThreadCache{}
-		cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
-			ID:          "remote-thread",
-			Source:      "remote",
-			CWD:         "/remote/worktree-owner",
-			ProjectID:   remoteProject.ID,
-			ProjectPath: remoteProject.CanonicalPath,
-			CreatedAt:   now.Unix(),
-			UpdatedAt:   now.Unix(),
-			Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-			GitInfo:     &appwire.GitInfo{OriginURL: originB},
-			Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
-		}}, true), nil)
-		web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
-		snapshot := web.navigationSnapshot(t.Context())
-		tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
-		projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-			GenerationID: "00112233445566778899aabbccddeeff",
-			Revision:     0,
-			Tree:         tree,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantKey := identifier.RepositoryProjectIDForScope("github.com/owner/runtime-repo", string(navigationResourceProjects))
-		if len(catalog.Projects) != 1 || catalog.Projects[0].Key != wantKey {
-			t.Fatalf("coalesced projects = %+v, want one repository project %q", catalog.Projects, wantKey)
-		}
+		_, projects := navProjects(t, hubcore.WebConfig{Past: past, RemoteThreadCache: navRemoteCache(navRemoteThread("remote-thread", "/remote/worktree-owner", originB))})
+		assertNavigationProjectKeys(t, projects, identifier.RepositoryProjectIDForScope("github.com/owner/runtime-repo", string(navigationResourceProjects)))
 	})
 }
 
-// TestRemovedManagedWorktreeKeepsOriginByRecordedLaneProject covers a clean
-// session whose managed worktree was removed while the main checkout remains:
-// the missing lane still proves the saved runtime origin belongs to the
-// recorded home when the lane path names that project. Missing or mismatched
-// runtime directories outside such a lane keep their origin excluded.
 func TestRemovedManagedWorktreeKeepsOriginByRecordedLaneProject(t *testing.T) {
 	t.Parallel()
 	const originB = "git@github.com:owner/runtime-repo.git"
 	now := time.Now().UTC()
 	root := t.TempDir()
-	main := filepath.Join(root, "project-a")
-	if err := os.MkdirAll(main, 0o755); err != nil {
-		t.Fatal(err)
+	main, mainInfo := navProjectDir(t, root, "project-a")
+	lane := filepath.Join(root, "state", "worktrees", mainInfo.ID, "lane")
+	missingLaneSession := identifier.MustNewSessionID()
+	past, _, _ := seedPastProjectState(t, "removed-lane-origin", missingLaneSession, schema.SessionMeta{
+		CreatedAt: now, UpdatedAt: now, OriginalPrompt: "work in a managed lane that was later removed",
+		ProjectDir: main, WorktreePath: lane, WorktreeManaged: true, WorktreeRestoreRoot: main,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: lane, GitBranch: "main", GitOriginURL: originB},
+	}, func(string, string) {})
+	if row := listedThreadByID(t, hubcore.WebConfig{Past: past}, missingLaneSession); row.GitInfo == nil || row.GitInfo.OriginURL == "" {
+		t.Fatalf("missing managed lane git info = %+v, want origin kept", row.GitInfo)
 	}
-	mainInfo, err := identifier.ResolveProject(main)
-	if err != nil {
-		t.Fatal(err)
-	}
-	findListed := func(t *testing.T, listed appwire.ThreadListResponse, id string) appwire.Thread {
-		t.Helper()
-		for _, row := range listed.Data {
-			if row.ID == id {
-				return row
-			}
-		}
-		t.Fatalf("thread list omitted %q: %+v", id, listed.Data)
-		return appwire.Thread{}
-	}
-
-	t.Run("missing managed lane keeps origin", func(t *testing.T) {
-		lane := filepath.Join(root, "state", "worktrees", mainInfo.ID, "lane")
-		localSession := identifier.MustNewSessionID()
-		past, _, _ := seedPastProjectState(t, "removed-lane-origin", localSession, schema.SessionMeta{
-			CreatedAt: now, UpdatedAt: now,
-			OriginalPrompt:      "work in a managed lane that was later removed",
-			ProjectDir:          main,
-			WorktreePath:        lane,
-			WorktreeManaged:     true,
-			WorktreeRestoreRoot: main,
-			EnvInfo: schema.EnvironmentInfo{
-				WorkingDir:   lane,
-				GitBranch:    "main",
-				GitOriginURL: originB,
-			},
-		}, func(string, string) {})
-		owningCfg := hubcore.WebConfig{Past: past}
-		listed, err := hubThreadList(t.Context(), owningCfg, appsource.NewRegistry(), appwire.ThreadListParams{})
-		if err != nil {
-			t.Fatalf("owning hub list: %v", err)
-		}
-		row := findListed(t, listed, localSession)
-		if row.GitInfo == nil || row.GitInfo.OriginURL == "" {
-			t.Fatalf("listed git info = %+v, want origin kept for removed managed lane", row.GitInfo)
-		}
-
-		remoteProject := identifier.ProjectFromCanonicalPath("/remote/project-a")
-		cache := &hubcore.RemoteThreadCache{}
-		cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
-			ID:          "remote-thread",
-			Source:      "remote",
-			CWD:         "/remote/project-a",
-			ProjectID:   remoteProject.ID,
-			ProjectPath: remoteProject.CanonicalPath,
-			CreatedAt:   now.Unix(),
-			UpdatedAt:   now.Unix(),
-			Status:      appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
-			GitInfo:     &appwire.GitInfo{OriginURL: originB},
-			Evener:      appwire.EvenerThread{Ref: "remote:remote-thread"},
-		}}, true), nil)
-		web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: cache})
-		snapshot := web.navigationSnapshot(t.Context())
-		tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
-		projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-			GenerationID: "00112233445566778899aabbccddeeff",
-			Revision:     0,
-			Tree:         tree,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantKey := identifier.RepositoryProjectIDForScope("github.com/owner/runtime-repo", string(navigationResourceProjects))
-		if len(catalog.Projects) != 1 || catalog.Projects[0].Key != wantKey {
-			t.Fatalf("coalesced projects = %+v, want one repository project %q", catalog.Projects, wantKey)
-		}
-	})
-
-	unmatched := []struct {
+	_, projects := navProjects(t, hubcore.WebConfig{Past: past, RemoteThreadCache: navRemoteCache(navRemoteThread("remote-thread", "/remote/project-a", originB))})
+	assertNavigationProjectKeys(t, projects, identifier.RepositoryProjectIDForScope("github.com/owner/runtime-repo", string(navigationResourceProjects)))
+	otherProject := identifier.ProjectFromCanonicalPath("/remote/other-project")
+	otherLane := filepath.Join(root, "state", "worktrees", otherProject.ID, "lane")
+	for _, tc := range []struct {
 		name string
 		meta schema.SessionMeta
 	}{
-		{
-			name: "unrelated missing runtime",
-			meta: schema.SessionMeta{
-				ProjectDir: main,
-				EnvInfo: schema.EnvironmentInfo{
-					WorkingDir:   filepath.Join(root, "removed-unrelated"),
-					GitBranch:    "main",
-					GitOriginURL: originB,
-				},
-			},
-		},
-		{
-			name: "mismatched managed lane project",
-			meta: func() schema.SessionMeta {
-				otherProject := identifier.ProjectFromCanonicalPath("/remote/other-project")
-				lane := filepath.Join(root, "state", "worktrees", otherProject.ID, "lane")
-				return schema.SessionMeta{
-					ProjectDir:      main,
-					WorktreePath:    lane,
-					WorktreeManaged: true,
-					EnvInfo: schema.EnvironmentInfo{
-						WorkingDir:   lane,
-						GitBranch:    "main",
-						GitOriginURL: originB,
-					},
-				}
-			}(),
-		},
-	}
-	for _, tc := range unmatched {
+		{"unrelated missing runtime", schema.SessionMeta{ProjectDir: main, EnvInfo: schema.EnvironmentInfo{WorkingDir: filepath.Join(root, "removed-unrelated"), GitBranch: "main", GitOriginURL: originB}}},
+		{"mismatched managed lane project", schema.SessionMeta{ProjectDir: main, WorktreePath: otherLane, WorktreeManaged: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: otherLane, GitBranch: "main", GitOriginURL: originB}}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			meta := tc.meta
-			meta.CreatedAt, meta.UpdatedAt = now, now
-			meta.OriginalPrompt = "runtime origin should stay excluded"
-			localSession := identifier.MustNewSessionID()
-			past, _, _ := seedPastProjectState(t, "removed-lane-mismatch", localSession, meta, func(string, string) {})
-			listed, err := hubThreadList(t.Context(), hubcore.WebConfig{Past: past}, appsource.NewRegistry(), appwire.ThreadListParams{})
-			if err != nil {
-				t.Fatalf("owning hub list: %v", err)
-			}
-			row := findListed(t, listed, localSession)
-			if row.GitInfo == nil || row.GitInfo.Branch != "main" || row.GitInfo.OriginURL != "" {
+			meta.CreatedAt, meta.UpdatedAt, meta.OriginalPrompt = now, now, "runtime origin should stay excluded"
+			sessionID := identifier.MustNewSessionID()
+			past, _, _ := seedPastProjectState(t, "removed-lane-mismatch", sessionID, meta, func(string, string) {})
+			if row := listedThreadByID(t, hubcore.WebConfig{Past: past}, sessionID); row.GitInfo == nil || row.GitInfo.Branch != "main" || row.GitInfo.OriginURL != "" {
 				t.Fatalf("listed git info = %+v, want branch preserved and origin excluded", row.GitInfo)
 			}
-			web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past})
-			snapshot := web.navigationSnapshot(t.Context())
-			tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
+			tree, _ := navProjects(t, hubcore.WebConfig{Past: past})
 			for _, project := range tree.Projects {
 				if project.Key == mainInfo.ID && project.Repository != "" {
 					t.Fatalf("project repository = %q, want runtime origin excluded", project.Repository)
@@ -399,112 +271,35 @@ func TestRemovedManagedWorktreeKeepsOriginByRecordedLaneProject(t *testing.T) {
 	}
 }
 
-// TestFleetGroupingIgnoresOwningHubRuntimeOriginForResumedDir covers two
-// connected hubs: the owning hub lists a project A session resumed into a
-// checkout of repo B, and the connected hub has its own project B session.
-// The list must omit the runtime B origin so A does not coalesce into B, while
-// thread reads keep the runtime Git details.
 func TestFleetGroupingIgnoresOwningHubRuntimeOriginForResumedDir(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	projectA := filepath.Join(root, "project-a")
-	projectB := filepath.Join(root, "project-b")
-	for _, dir := range []string{projectA, projectB} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	projectA, projectAInfo := navProjectDir(t, root, "project-a")
+	projectB, projectBInfo := navProjectDir(t, root, "project-b")
 	const originB = "git@github.com:owner/runtime-repo-b.git"
-	now := time.Now().UTC()
 	owningPast, ownedSessionID, _ := seedPastProjectState(t, "owning-a", "", schema.SessionMeta{
-		CreatedAt: now, UpdatedAt: now,
-		OriginalPrompt: "resumed project A in B",
-		ProjectDir:     projectA,
-		EnvInfo: schema.EnvironmentInfo{
-			WorkingDir:   projectB,
-			GitBranch:    "main",
-			GitOriginURL: originB,
-		},
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), OriginalPrompt: "resumed project A in B",
+		ProjectDir: projectA, EnvInfo: schema.EnvironmentInfo{WorkingDir: projectB, GitBranch: "main", GitOriginURL: originB},
 	}, func(string, string) {})
 	owningCfg := hubcore.WebConfig{Past: owningPast}
-	listed, err := hubThreadList(t.Context(), owningCfg, appsource.NewRegistry(), appwire.ThreadListParams{})
-	if err != nil {
-		t.Fatalf("owning hub list: %v", err)
-	}
-	var listedRow appwire.Thread
-	for _, row := range listed.Data {
-		if row.ID == ownedSessionID {
-			listedRow = row
-			break
-		}
-	}
-	if listedRow.ID == "" {
-		t.Fatalf("owning hub list omitted project A session %q", ownedSessionID)
-	}
-	if listedRow.CWD != projectB {
-		t.Fatalf("listed CWD = %q, want runtime %q", listedRow.CWD, projectB)
-	}
-	if listedRow.GitInfo == nil || listedRow.GitInfo.Branch != "main" || listedRow.GitInfo.OriginURL != "" {
-		t.Fatalf("listed git info = %+v, want branch preserved and mismatched runtime origin omitted", listedRow.GitInfo)
+	listedRow := listedThreadByID(t, owningCfg, ownedSessionID)
+	if listedRow.CWD != projectB || listedRow.GitInfo == nil || listedRow.GitInfo.Branch != "main" || listedRow.GitInfo.OriginURL != "" {
+		t.Fatalf("listed row = cwd %q git %+v, want runtime CWD and branch preserved with origin omitted", listedRow.CWD, listedRow.GitInfo)
 	}
 	read, ok, err := pastThreadForRead(t.Context(), owningCfg, appwire.ThreadReadParams{Ref: "local:" + ownedSessionID})
-	if err != nil || !ok {
-		t.Fatalf("owning hub read = (%t, %v), want saved thread", ok, err)
+	if err != nil || !ok || read.GitInfo == nil || read.GitInfo.OriginURL != originB {
+		t.Fatalf("owning hub read = (%t, %v) git %+v, want runtime origin %q preserved", ok, err, read.GitInfo, originB)
 	}
-	if read.GitInfo == nil || read.GitInfo.OriginURL != originB {
-		t.Fatalf("read git info = %+v, want runtime origin %q preserved", read.GitInfo, originB)
-	}
-
 	controllerPast, localBSessionID, _ := seedPastProjectState(t, "local-b", "", schema.SessionMeta{
-		CreatedAt: now, UpdatedAt: now,
-		OriginalPrompt: "ordinary project B",
-		ProjectDir:     projectB,
-		EnvInfo: schema.EnvironmentInfo{
-			WorkingDir:   projectB,
-			GitOriginURL: originB,
-		},
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), OriginalPrompt: "ordinary project B",
+		ProjectDir: projectB, EnvInfo: schema.EnvironmentInfo{WorkingDir: projectB, GitOriginURL: originB},
 	}, func(string, string) {})
 	remoteRow := listedRow
-	remoteRow.Source = "host"
-	remoteRow.Evener.Ref = "host:" + ownedSessionID
-	cache := &hubcore.RemoteThreadCache{}
-	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{remoteRow}, true), nil)
-	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: controllerPast, RemoteThreadCache: cache})
-	snapshot := web.navigationSnapshot(t.Context())
-	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, map[hubcore.ArchiveKey]bool{}, snapshot.projects)
-	projectAInfo, err := identifier.ResolveProject(projectA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectBInfo, err := identifier.ResolveProject(projectB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
-		GenerationID: "00112233445566778899aabbccddeeff",
-		Revision:     0,
-		Tree:         tree,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := projection.CatalogPage(navigationResourceProjects, 0, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := map[string]bool{}
-	for _, project := range catalog.Projects {
-		keys[project.Key] = true
-	}
-	if len(keys) != 2 || !keys[projectAInfo.ID] || !keys[projectBInfo.ID] {
-		t.Fatalf("projection keys = %v, want project A %q and project B %q uncoalesced", keys, projectAInfo.ID, projectBInfo.ID)
-	}
-	if len(catalog.Projects) == 2 {
-		for _, project := range catalog.Projects {
-			if project.Key == projectBInfo.ID && project.SessionCount != 1 {
-				t.Fatalf("project B sessions = %d, want only the local B session %q", project.SessionCount, localBSessionID)
-			}
-		}
+	remoteRow.Source, remoteRow.Evener.Ref = "host", "host:"+ownedSessionID
+	_, projects := navProjects(t, hubcore.WebConfig{Past: controllerPast, RemoteThreadCache: navRemoteCache(remoteRow)})
+	assertNavigationProjectKeys(t, projects, projectAInfo.ID, projectBInfo.ID)
+	if projects[projectBInfo.ID].SessionCount != 1 {
+		t.Fatalf("project B = %+v, want only local B %q", projects[projectBInfo.ID], localBSessionID)
 	}
 }
 

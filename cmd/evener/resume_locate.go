@@ -146,7 +146,7 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 // forkInheritedWorkingDir returns the runtime directory a fork child inherited
 // from its parent when the fork has no worktree re-entry record of its own.
 func forkInheritedWorkingDir(meta schema.SessionMeta) string {
-	if meta.WorktreePath != "" || meta.ParentSessionID == "" || meta.IsSubagent {
+	if !meta.InheritsWorktreeWorkingDir() {
 		return ""
 	}
 	path := strings.TrimSpace(meta.EnvInfo.WorkingDir)
@@ -159,8 +159,8 @@ func forkInheritedWorkingDir(meta schema.SessionMeta) string {
 // adoptedForkWorkingDir uses the inherited runtime directory for a bare
 // cross-bucket resume of a fork child, matching the hub's resume launch dir.
 // The inherited directory must still resolve into the bucket holding the
-// session; a missing directory falls back to the recorded home, while an
-// existing directory outside the bucket is refused like a repointed home.
+// session; when it does not (a one-off --dir in another project, a repointed
+// path, or a missing directory), the recorded home remains the resume target.
 func adoptedForkWorkingDir(resolution resumeResolution, homeDir string) (string, identifier.Project, bool, error) {
 	inherited := forkInheritedWorkingDir(resolution.meta)
 	if inherited == "" {
@@ -168,9 +168,6 @@ func adoptedForkWorkingDir(resolution resumeResolution, homeDir string) (string,
 	}
 	canonical, inheritedProject, err := adoptedHomeProject(resolution, inherited)
 	if err != nil {
-		if existingDirectory(inherited) {
-			return "", identifier.Project{}, false, err
-		}
 		return "", identifier.Project{}, false, nil
 	}
 	project := inheritedProject

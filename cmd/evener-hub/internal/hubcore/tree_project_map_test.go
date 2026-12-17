@@ -33,32 +33,6 @@ func TestResolveProjectMapStrictRejectsAnUnresolvableLivePath(t *testing.T) {
 	}
 }
 
-// TestResolveProjectMapKeysCarriedIdentityByProjectPath pins that a live row's
-// advertised project identity resolves its project path rather than overriding
-// an ordinary session at the same runtime CWD.
-func TestResolveProjectMapKeysCarriedIdentityByProjectPath(t *testing.T) {
-	betaDir := t.TempDir()
-	betaProject, err := identifier.ResolveProject(betaDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	alphaPath := filepath.Join(t.TempDir(), "remote-alpha")
-	alphaProject := identifier.Project{ID: "aaa-alpha-0000000000", CanonicalPath: alphaPath}
-	metas := []schema.SessionMeta{
-		{ID: "local-beta", EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir}},
-		{ID: "remote-alpha", ProjectDir: alphaPath, EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir}},
-	}
-	live := []LiveEntry{{SessionID: "remote-alpha", WorkingDir: betaDir, Project: alphaProject}}
-
-	projects := ResolveProjectMap(metas, live)
-	if projects[alphaPath] != alphaProject {
-		t.Fatalf("alpha project path = %+v, want advertised %+v", projects[alphaPath], alphaProject)
-	}
-	if projects[betaDir] != betaProject {
-		t.Fatalf("ordinary beta path = %+v, want %+v", projects[betaDir], betaProject)
-	}
-}
-
 // TestResolveProjectMapRepeatedMissingPathsBoundAllocations proves that
 // repeating the same unresolvable path across metadata and live entries costs
 // constant allocation work per capture. It measures allocation work, not an
@@ -101,8 +75,6 @@ func TestResolveProjectMapRepeatedMissingPathsBoundAllocations(t *testing.T) {
 	}
 }
 
-// TestResolveProjectMapFailedPathAcceptsCarriedLiveIdentity pins the
-// precedence among failed lookups and carried identities inside one capture.
 func TestResolveProjectMapFailedPathAcceptsCarriedLiveIdentity(t *testing.T) {
 	t.Run("carried identity after failed attempts", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing")
@@ -153,6 +125,24 @@ func TestResolveProjectMapFailedPathAcceptsCarriedLiveIdentity(t *testing.T) {
 		want := map[string]identifier.Project{missing: first}
 		if !reflect.DeepEqual(projects, want) {
 			t.Fatalf("projects = %#v, want the first carried identity %#v", projects, want)
+		}
+	})
+	t.Run("carried identity keys advertised project path", func(t *testing.T) {
+		betaDir := t.TempDir()
+		betaProject, err := identifier.ResolveProject(betaDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alphaPath := filepath.Join(t.TempDir(), "remote-alpha")
+		alphaProject := identifier.Project{ID: "aaa-alpha-0000000000", CanonicalPath: alphaPath}
+		metas := []schema.SessionMeta{
+			{ID: "local-beta", EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir}},
+			{ID: "remote-alpha", ProjectDir: alphaPath, EnvInfo: schema.EnvironmentInfo{WorkingDir: betaDir}},
+		}
+		live := []LiveEntry{{SessionID: "remote-alpha", WorkingDir: betaDir, Project: alphaProject}}
+		projects := ResolveProjectMap(metas, live)
+		if projects[alphaPath] != alphaProject || projects[betaDir] != betaProject {
+			t.Fatalf("projects = %#v, want advertised %#v at %q and %#v at %q", projects, alphaProject, alphaPath, betaProject, betaDir)
 		}
 	})
 }

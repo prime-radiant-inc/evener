@@ -221,43 +221,38 @@ func TestResumeRequestForConfigUsesRestoreRootWhenWorktreeActive(t *testing.T) {
 	}
 }
 
-// TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork pins that a
-// fork child made inside a linked worktree launches back where the parent was
-// running. The child has no worktree re-entry record (the parent owns the
-// lane), while its ProjectDir remains the recorded project home for grouping.
 func TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork(t *testing.T) {
-	root := t.TempDir()
 	mainCheckout, linkedWorktree := gittest.NewLinkedWorktree(t)
-	sessionID := identifier.MustNewSessionID()
-	stateDir := filepath.Join(root, "projects", "project-fork-0000000000")
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-		ID:              sessionID,
-		ProfileID:       "openai",
-		Model:           "gpt-4o",
-		ParentSessionID: identifier.MustNewSessionID(),
-		DivergenceTurn:  1,
-		ProjectDir:      mainCheckout,
-		EnvInfo:         schema.EnvironmentInfo{WorkingDir: linkedWorktree},
-		CreatedAt:       time.Now().UTC(),
-		UpdatedAt:       time.Now().UTC(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
-
-	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)
-	if err != nil {
-		t.Fatalf("resumeRequestForConfig: %v", err)
-	}
-	if req.WorkingDir != linkedWorktree {
-		t.Fatalf("resume dir=%q, want inherited worktree runtime dir %q", req.WorkingDir, linkedWorktree)
-	}
 	project, err := identifier.ResolveProject(mainCheckout)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Project.ID != project.ID || req.Project.CanonicalPath != project.CanonicalPath {
-		t.Fatalf("resume project=%+v, want recorded home project %+v", req.Project, project)
+	for _, tc := range []struct{ name, workingDir, wantDir string }{
+		{name: "inherited linked worktree", workingDir: linkedWorktree, wantDir: linkedWorktree},
+		{name: "one-off dir in another project", workingDir: t.TempDir(), wantDir: mainCheckout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			sessionID := identifier.MustNewSessionID()
+			stateDir := filepath.Join(root, "projects", "project-fork-0000000000")
+			now := time.Now().UTC()
+			if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+				ID: sessionID, ProfileID: "openai", Model: "gpt-4o",
+				ParentSessionID: identifier.MustNewSessionID(), DivergenceTurn: 1,
+				ProjectDir: mainCheckout, EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.workingDir},
+				CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
+			req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)
+			if err != nil {
+				t.Fatalf("resumeRequestForConfig: %v", err)
+			}
+			if req.WorkingDir != tc.wantDir || req.Project.ID != project.ID || req.Project.CanonicalPath != project.CanonicalPath {
+				t.Fatalf("resume dir=%q project=%+v, want %q %+v", req.WorkingDir, req.Project, tc.wantDir, project)
+			}
+		})
 	}
 }
 

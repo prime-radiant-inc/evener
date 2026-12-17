@@ -399,22 +399,10 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		// under instead of being rewritten as a parentless subagent.
 		parentID = s.restoredMetaParentSessionID
 	}
-	restoreRoot := ""
-	if s.worktreeRestoreEnv != nil {
-		restoreRoot = s.worktreeRestoreEnv.WorkingDirectory()
-	}
-	worktreePath := s.worktreeRetainedPath
-	worktreeManaged := s.worktreeRetainedManaged
-	if worktreePath != "" {
-		// The retained lane is the persisted re-entry target even while startup
-		// occupancy holds a different managed lane.
-		if s.worktreeRetainedRestoreRoot != "" {
-			restoreRoot = s.worktreeRetainedRestoreRoot
-		}
-	} else {
-		worktreePath = s.worktreeCurrentPath
-		worktreeManaged = s.worktreeCurrentManaged
-	}
+	lane := s.persistedWorktreeLaneLocked()
+	restoreRoot := lane.Persisted.RestoreRoot
+	worktreePath := lane.Persisted.Path
+	worktreeManaged := lane.Persisted.Managed
 	jobTreeRootSessionID := ""
 	jobTreeRevision := uint64(0)
 	if s.jobActivityClock != nil {

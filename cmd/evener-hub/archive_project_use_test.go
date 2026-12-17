@@ -259,9 +259,7 @@ func TestLiveEntrySourceKeysTheUnarchive(t *testing.T) {
 }
 
 // A remote thread's project identity comes from the host that reported it.
-// The snapshot's path-keyed project map can name a different project for the
-// same working path; reconciliation must not use that pick for the remote
-// session.
+// The snapshot's path-keyed project map must not override a remote session's identity.
 func TestRemoteSessionUnarchivesItsReportedProject(t *testing.T) {
 	decided := time.Date(2026, 8, 19, 16, 51, 56, 0, time.UTC)
 	zID := identifier.ProjectFromCanonicalPath("/work/z").ID

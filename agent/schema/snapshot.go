@@ -346,6 +346,14 @@ func (m SessionMeta) HomeDir() string {
 	return m.EnvInfo.WorkingDir
 }
 
+// InheritsWorktreeWorkingDir reports a fork child that inherited its parent's
+// linked-worktree runtime directory without a worktree re-entry record of its
+// own. Launchers resume it in the inherited directory, keeping HomeDir for
+// project identity.
+func (m SessionMeta) InheritsWorktreeWorkingDir() bool {
+	return m.WorktreePath == "" && m.ParentSessionID != "" && !m.IsSubagent
+}
+
 // RestoredScratchTreeRoot is the root session whose scratch tree this
 // session's scratch lives in: the tree its meta names for a delegate — kept
 // when the delegate is resumed on its own (`serve --resume <delegate>`) — or

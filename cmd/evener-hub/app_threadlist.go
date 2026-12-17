@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -412,20 +413,112 @@ func fillPastThreadDetails(ctx context.Context, cfg hubcore.WebConfig, threads [
 // resolve is the request path's resolver, so a polling list can pass the
 // server's cache while a one-shot annotation passes direct resolution.
 func annotateThreadProjects(threads []appwire.Thread, resolve func(string) (identifier.Project, error)) {
-	annotateThreadProjectsWithHome(threads, resolve, nil)
+	annotateThreadProjectsFor(threads, resolve, nil)
 }
 
 // annotateThreadProjectsForConfig resolves local project fields from a session's
-// indexed recorded home when one exists, falling back to the runtime CWD.
+// indexed recorded project evidence first, falling back to the runtime CWD.
 func annotateThreadProjectsForConfig(cfg hubcore.WebConfig, threads []appwire.Thread, resolve func(string) (identifier.Project, error)) {
-	annotateThreadProjectsWithHome(threads, resolve, func(thread appwire.Thread) string {
-		return indexedThreadHome(cfg, thread)
+	annotateThreadProjectsFor(threads, resolve, func(thread appwire.Thread) (indexedThreadRecord, bool) {
+		return indexedThreadRecordFor(cfg, thread)
 	})
 }
 
-func annotateThreadProjectsWithHome(threads []appwire.Thread, resolve func(string) (identifier.Project, error), homeFor func(appwire.Thread) string) {
+// indexedThreadRecord is the hub's recorded project evidence for a local
+// session: its recorded home, saved worktree record, and state bucket ID.
+type indexedThreadRecord struct {
+	Home            string
+	WorktreePath    string
+	WorktreeManaged bool
+	ProjectID       string
+}
+
+func (r indexedThreadRecord) hasProjectEvidence() bool {
+	return strings.TrimSpace(r.Home) != "" || r.ProjectID != ""
+}
+
+// project resolves the recorded project identity. When the recorded home no
+// longer resolves, the state bucket names the project and a surviving saved
+// worktree that resolves to that bucket supplies the canonical checkout path.
+func (r indexedThreadRecord) project(lookup func(string) (identifier.Project, bool)) (identifier.Project, bool) {
+	if home := strings.TrimSpace(r.Home); home != "" {
+		if project, ok := lookup(home); ok && project.ID != "" {
+			return project, true
+		}
+	}
+	if r.ProjectID == "" {
+		return identifier.Project{}, false
+	}
+	if path := strings.TrimSpace(r.WorktreePath); path != "" {
+		if project, ok := lookup(path); ok && project.ID == r.ProjectID {
+			return project, true
+		}
+	}
+	return identifier.Project{ID: r.ProjectID}, true
+}
+
+func (r indexedThreadRecord) originCheck(runtime string) recordedRuntimeOrigin {
+	return recordedRuntimeOrigin{
+		Home:            r.Home,
+		Runtime:         runtime,
+		WorktreePath:    r.WorktreePath,
+		WorktreeManaged: r.WorktreeManaged,
+		ProjectID:       r.ProjectID,
+	}
+}
+
+func indexedThreadRecordFor(cfg hubcore.WebConfig, thread appwire.Thread) (indexedThreadRecord, bool) {
+	if cfg.Past == nil || threadListSourceID("local", thread) != "local" {
+		return indexedThreadRecord{}, false
+	}
+	for _, id := range threadListIDs("local", thread) {
+		if id == "" {
+			continue
+		}
+		entry, ok := cfg.Past.Find(id)
+		if !ok {
+			continue
+		}
+		record := indexedThreadRecordFromMeta(entry.Row().Meta(), entry.StateDir)
+		if record.hasProjectEvidence() {
+			return record, true
+		}
+	}
+	return indexedThreadRecord{}, false
+}
+
+func indexedThreadRecordFromMeta(meta schema.SessionMeta, stateDir string) indexedThreadRecord {
+	projectID, _ := stateDirProjectID(stateDir)
+	return indexedThreadRecord{
+		Home:            strings.TrimSpace(meta.HomeDir()),
+		WorktreePath:    meta.WorktreePath,
+		WorktreeManaged: meta.WorktreeManaged,
+		ProjectID:       projectID,
+	}
+}
+
+func annotateThreadProjectsFor(threads []appwire.Thread, resolve func(string) (identifier.Project, error), recordFor func(appwire.Thread) (indexedThreadRecord, bool)) {
 	projects := make(map[string]identifier.Project)
 	failed := make(map[string]bool)
+	lookup := func(path string) (identifier.Project, bool) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return identifier.Project{}, false
+		}
+		if project, ok := projects[path]; ok {
+			return project, project.ID != ""
+		}
+		if failed[path] {
+			return identifier.Project{}, false
+		}
+		project, err := resolve(path)
+		if err != nil || project.ID == "" {
+			failed[path] = true
+			return identifier.Project{}, false
+		}
+		projects[path] = project
+		return project, true
+	}
 	for i := range threads {
 		// A remote hub source's threads name another machine's filesystem. Using
 		// this hub's ResolveProject on that CWD would stamp a controller-local
@@ -438,66 +531,22 @@ func annotateThreadProjectsWithHome(threads []appwire.Thread, resolve func(strin
 		if threadListSourceID("local", threads[i]) != "local" {
 			continue
 		}
-		var paths []string
-		if homeFor != nil {
-			if home := strings.TrimSpace(homeFor(threads[i])); home != "" {
-				paths = append(paths, home)
-			}
-		}
-		if cwd := strings.TrimSpace(threads[i].CWD); cwd != "" && (len(paths) == 0 || paths[0] != cwd) {
-			paths = append(paths, cwd)
-		}
 		var project identifier.Project
-		for _, path := range paths {
-			if cached, ok := projects[path]; ok {
-				project = cached
-				break
+		annotated := false
+		if recordFor != nil {
+			if record, ok := recordFor(threads[i]); ok {
+				project, annotated = record.project(lookup)
 			}
-			if failed[path] {
-				continue
-			}
-			var err error
-			project, err = resolve(path)
-			if err != nil {
-				failed[path] = true
-				project = identifier.Project{}
-				continue
-			}
-			projects[path] = project
-			break
 		}
-		if project.ID == "" {
+		if !annotated {
+			project, annotated = lookup(threads[i].CWD)
+		}
+		if !annotated || project.ID == "" {
 			continue
 		}
 		threads[i].ProjectID = project.ID
 		threads[i].ProjectPath = project.CanonicalPath
 	}
-}
-
-// indexedThreadHome returns a local thread's indexed recorded project home.
-func indexedThreadHome(cfg hubcore.WebConfig, thread appwire.Thread) string {
-	home, _, _ := indexedThreadHomeAndWorktree(cfg, thread)
-	return home
-}
-
-// indexedThreadHomeAndWorktree returns a local thread's indexed recorded home
-// and saved managed worktree record.
-func indexedThreadHomeAndWorktree(cfg hubcore.WebConfig, thread appwire.Thread) (string, string, bool) {
-	if cfg.Past == nil || threadListSourceID("local", thread) != "local" {
-		return "", "", false
-	}
-	for _, id := range threadListIDs("local", thread) {
-		if id == "" {
-			continue
-		}
-		if entry, ok := cfg.Past.Find(id); ok {
-			meta := entry.Row().Meta()
-			if home := strings.TrimSpace(meta.HomeDir()); home != "" {
-				return home, meta.WorktreePath, meta.WorktreeManaged
-			}
-		}
-	}
-	return "", "", false
 }
 
 // verifyThreadListGitOrigins omits a local row's runtime Git origin from the
@@ -513,8 +562,8 @@ func verifyThreadListGitOrigins(cfg hubcore.WebConfig, threads []appwire.Thread)
 			strings.TrimSpace(thread.GitInfo.OriginURL) == "" {
 			continue
 		}
-		home, worktreePath, worktreeManaged := indexedThreadHomeAndWorktree(cfg, *thread)
-		if runtimeDirMatchesRecordedHome(resolve, home, thread.CWD, worktreePath, worktreeManaged) {
+		record, _ := indexedThreadRecordFor(cfg, *thread)
+		if record.originCheck(thread.CWD).runtimeBelongsToHome(resolve) {
 			continue
 		}
 		thread.GitInfo.OriginURL = ""
@@ -524,27 +573,49 @@ func verifyThreadListGitOrigins(cfg hubcore.WebConfig, threads []appwire.Thread)
 	}
 }
 
-// runtimeDirMatchesRecordedHome reports whether runtime resolves to the same
-// project as the recorded home. Differing resolved project identities are not
-// evidence that a runtime origin describes the recorded home. When a saved
-// managed worktree has been removed, its lane path's project segment is
-// fallback evidence only if the saved CWD names that lane and the segment
-// matches the resolved home project.
-func runtimeDirMatchesRecordedHome(resolve func(string) (identifier.Project, error), home, runtime, worktreePath string, worktreeManaged bool) bool {
-	home = strings.TrimSpace(home)
-	runtime = strings.TrimSpace(runtime)
+// recordedRuntimeOrigin is the home-vs-runtime evidence shared by thread-list
+// and navigation origin verification.
+type recordedRuntimeOrigin struct {
+	Home            string
+	Runtime         string
+	WorktreePath    string
+	WorktreeManaged bool
+	ProjectID       string
+}
+
+func recordedRuntimeOriginForMeta(meta schema.SessionMeta) recordedRuntimeOrigin {
+	return recordedRuntimeOrigin{
+		Home:            meta.HomeDir(),
+		Runtime:         meta.EnvInfo.WorkingDir,
+		WorktreePath:    meta.WorktreePath,
+		WorktreeManaged: meta.WorktreeManaged,
+	}
+}
+
+// runtimeBelongsToHome reports whether runtime resolves to the same project as
+// the recorded home. Differing resolved project identities are not evidence
+// that a runtime origin describes the recorded home. When a saved managed
+// worktree has been removed, its lane path's project segment is fallback
+// evidence only if the saved CWD names that lane and the segment matches the
+// resolved home project.
+func (e recordedRuntimeOrigin) runtimeBelongsToHome(resolve func(string) (identifier.Project, error)) bool {
+	home := strings.TrimSpace(e.Home)
+	runtime := strings.TrimSpace(e.Runtime)
 	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
 		return true
 	}
 	homeProject, err := resolve(home)
 	if err != nil || homeProject.ID == "" {
-		return false
+		if e.ProjectID == "" {
+			return false
+		}
+		homeProject = identifier.Project{ID: e.ProjectID}
 	}
 	runtimeProject, err := resolve(runtime)
 	if err == nil {
 		return runtimeProject.ID == homeProject.ID
 	}
-	return missingManagedWorktreeMatchesHome(worktreePath, worktreeManaged, runtime, homeProject.ID)
+	return missingManagedWorktreeMatchesHome(e.WorktreePath, e.WorktreeManaged, runtime, homeProject.ID)
 }
 
 func missingManagedWorktreeMatchesHome(worktreePath string, worktreeManaged bool, runtime, homeProjectID string) bool {
@@ -581,11 +652,14 @@ func annotateThreadProjectForConfig(cfg hubcore.WebConfig, thread appwire.Thread
 	return threads[0]
 }
 
-// annotateThreadProjectWithPath applies the hub's canonical project identity
-// from an explicitly known recorded home path.
-func annotateThreadProjectWithPath(thread appwire.Thread, path string) appwire.Thread {
+// annotateThreadProjectFromMeta applies the hub's canonical project identity
+// from an already-decoded saved session and its state bucket.
+func annotateThreadProjectFromMeta(thread appwire.Thread, meta schema.SessionMeta, stateDir string) appwire.Thread {
 	threads := []appwire.Thread{thread}
-	annotateThreadProjectsWithHome(threads, resolveThreadProject, func(appwire.Thread) string { return path })
+	record := indexedThreadRecordFromMeta(meta, stateDir)
+	annotateThreadProjectsFor(threads, resolveThreadProject, func(appwire.Thread) (indexedThreadRecord, bool) {
+		return record, record.hasProjectEvidence()
+	})
 	return threads[0]
 }
 

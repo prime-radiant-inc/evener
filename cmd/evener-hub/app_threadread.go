@@ -2420,7 +2420,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 		thread = reconcileAndEnrichPastThread(entry, thread)
 	}
 	if projection.projects {
-		thread = annotateThreadProjectWithPath(thread, meta.HomeDir())
+		thread = annotateThreadProjectFromMeta(thread, meta, entry.StateDir)
 	}
 	return thread, nil
 }

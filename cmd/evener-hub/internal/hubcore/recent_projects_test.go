@@ -173,24 +173,33 @@ func TestPastIndex_RecentProjectDirs_ExcludesSessionMachinery(t *testing.T) {
 	}
 }
 
-// TestPastIndex_RecentProjectDirs_UsesRecordedHomeForResumedSession pins the
-// recents contribution of a session resumed with an explicit runtime directory:
-// its recorded project home carries recency, not the one-off runtime directory.
 func TestPastIndex_RecentProjectDirs_UsesRecordedHomeForResumedSession(t *testing.T) {
 	root := t.TempDir()
 	home := mkExistingDir(t, root, "project-home")
 	runtimeDir := mkExistingDir(t, root, "runtime-dir")
 	older := mkExistingDir(t, root, "older-project")
-
-	idx := closeOnCleanup(t, NewPastIndex(""))
+	lane := mkExistingDir(t, root, "managed-lane")
 	now := time.Now().UTC()
-	idx.SeedForTest([]schema.SessionMeta{
-		{ID: "02wMz5TxvResumedHomeProject", UpdatedAt: now, ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir}},
-		{ID: "02wMz5TxvOlderProjectDir001", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: older}},
-	})
-	got := idx.RecentProjectDirs(15)
-	want := []string{home, older}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("RecentProjectDirs(15) = %v, want %v (recorded home %q must represent the resumed session, not runtime dir %q)", got, want, home, runtimeDir)
+	for _, tc := range []struct {
+		name string
+		meta schema.SessionMeta
+		want []string
+	}{
+		{"resumed runtime dir", schema.SessionMeta{ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir}}, []string{home, older}},
+		{"resumed into managed worktree", schema.SessionMeta{ProjectDir: home, WorktreePath: lane, WorktreeManaged: true, WorktreeRestoreRoot: runtimeDir, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}}, []string{home, older}},
+		{"recorded home inside managed lane is excluded", schema.SessionMeta{ProjectDir: lane, WorktreePath: lane, WorktreeManaged: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: lane}}, []string{older}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idx := closeOnCleanup(t, NewPastIndex(""))
+			meta := tc.meta
+			meta.ID, meta.UpdatedAt = "02wMz5TxvResumedHomeProject", now
+			idx.SeedForTest([]schema.SessionMeta{
+				meta,
+				schema.SessionMeta{ID: "02wMz5TxvOlderProjectDir001", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: older}},
+			})
+			if got := idx.RecentProjectDirs(15); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("RecentProjectDirs(15) = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

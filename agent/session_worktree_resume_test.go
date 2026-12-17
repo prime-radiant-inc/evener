@@ -226,104 +226,124 @@ func TestResumeWorktreeReentry_ManagedUnlocked_LocksAndRootsEnv(t *testing.T) {
 	}
 }
 
-// TestResumeWorktreeReentry_ExplicitDirWinsAndKeepsLane pins the precedence
-// for a session resumed with --dir while its kept managed lane still exists:
-// tools run in the chosen directory, while the lane is still locked for this
-// session and its persisted record survives autosave.
-func TestResumeWorktreeReentry_ExplicitDirWinsAndKeepsLane(t *testing.T) {
-	t.Parallel()
-	sr := newScriptedLaneRepo(t)
-	path := sr.addManagedLane(t, "lane")
-	chosenDir := scriptedCanonicalDir(t, t.TempDir())
-	id := "01RESUMEEXPLICITDIRKEEP0001"
-	meta := schema.SessionMeta{
-		ID:                  id,
-		ProfileID:           "openai",
-		Model:               "gpt-5.2",
-		WorktreePath:        path,
-		WorktreeManaged:     true,
-		WorktreeRestoreRoot: sr.mainRoot,
-	}
+func resumedLaneMeta(sr *scriptedLaneRepo, id, lane string) schema.SessionMeta {
+	return schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2", ProjectDir: sr.mainRoot, WorktreePath: lane, WorktreeManaged: true, WorktreeRestoreRoot: sr.mainRoot}
+}
+
+func restoreLaneOnDir(t *testing.T, sr *scriptedLaneRepo, meta schema.SessionMeta, dir string, explicit bool) *Session {
+	t.Helper()
 	cfg := sr.restoreConfig()
-	cfg.ExplicitWorkingDir = true
-	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(chosenDir), meta, cfg)
+	cfg.ExplicitWorkingDir = explicit
+	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(dir), meta, cfg)
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 	}
 	t.Cleanup(func() { sess.Close() })
-
-	if got := sess.currentEnv().WorkingDirectory(); got != chosenDir {
-		t.Fatalf("currentEnv WorkingDirectory = %q, want explicit --dir %q", got, chosenDir)
-	}
-	_, locked, reason := sr.laneLocked(t, path)
-	wantMarker := worktree.FormatSessionMarker(id)
-	if !locked || reason != wantMarker {
-		t.Errorf("lane lock = (%v,%q), want locked with %q", locked, reason, wantMarker)
-	}
-	got := sess.Meta()
-	if got.WorktreePath != path || !got.WorktreeManaged {
-		t.Errorf("Meta worktree = (%q,%v), want (%q,true)", got.WorktreePath, got.WorktreeManaged, path)
-	}
-	if got.WorktreeRestoreRoot != sr.mainRoot {
-		t.Errorf("Meta().WorktreeRestoreRoot = %q, want %q", got.WorktreeRestoreRoot, sr.mainRoot)
-	}
-	if got.HomeDir() != sr.mainRoot {
-		t.Errorf("Meta().HomeDir() = %q, want recorded restore root %q", got.HomeDir(), sr.mainRoot)
-	}
-	if got := sess.WorktreeLane(); got != (WorktreeLane{}) {
-		t.Errorf("WorktreeLane() = %+v, want no active lane occupancy for a retained lane", got)
-	}
-	if err := sess.autoSaveMeta(); err != nil {
-		t.Fatalf("autoSaveMeta: %v", err)
-	}
-	persisted, err := schema.LoadSessionMeta(sr.stateDir, id)
-	if err != nil {
-		t.Fatalf("load autosaved meta: %v", err)
-	}
-	if persisted.WorktreePath != path || !persisted.WorktreeManaged || persisted.WorktreeRestoreRoot != sr.mainRoot {
-		t.Fatalf("persisted worktree fields = (%q,%v,%q), want lane record kept", persisted.WorktreePath, persisted.WorktreeManaged, persisted.WorktreeRestoreRoot)
-	}
+	return sess
 }
 
-// TestResumeWorktreeReentry_ExplicitDirInsideManagedLaneKeepsPersistedTarget
-// pins that startup occupancy detected in managed lane B remains the live lane
-// for tools and thread/clear without superseding the resumed session's persisted
-// re-entry target in lane A.
+func TestResumeWorktreeReentry_ExplicitDirPrecedence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, id, foreign string }{
+		{"wins and keeps lane", "01RESUMEEXPLICITDIRKEEP0001", ""},
+		{"foreign lock keeps persisted target", "01RESUMEEXTDFOREIGNLOCK001", "evener:someone-else-session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			path := sr.addManagedLane(t, "lane")
+			if tc.foreign != "" {
+				sr.setLaneLock(t, path, tc.foreign)
+			}
+			chosenDir := scriptedCanonicalDir(t, t.TempDir())
+			sess := restoreLaneOnDir(t, sr, resumedLaneMeta(sr, tc.id, path), chosenDir, true)
+			if got := sess.currentEnv().WorkingDirectory(); got != chosenDir {
+				t.Fatalf("runtime dir = %q, want explicit --dir %q", got, chosenDir)
+			}
+			got := sess.Meta()
+			if got.WorktreePath != path || !got.WorktreeManaged || got.WorktreeRestoreRoot != sr.mainRoot || got.HomeDir() != sr.mainRoot {
+				t.Errorf("Meta worktree = (%q,%v,%q) home %q, want lane %q under %q", got.WorktreePath, got.WorktreeManaged, got.WorktreeRestoreRoot, got.HomeDir(), path, sr.mainRoot)
+			}
+			if tc.foreign == "" && sess.WorktreeLane() != (WorktreeLane{}) {
+				t.Errorf("WorktreeLane() = %+v, want no active occupancy for a retained lane", sess.WorktreeLane())
+			}
+			marker, wantLock := worktree.FormatSessionMarker(tc.id), worktree.FormatSessionMarker(tc.id)
+			if tc.foreign != "" {
+				wantLock = tc.foreign
+			}
+			if _, locked, reason := sr.laneLocked(t, path); !locked || reason != wantLock {
+				t.Fatalf("live lane lock = (%v,%q), want (%v,%q)", locked, reason, true, wantLock)
+			}
+			if err := sess.autoSaveMeta(); err != nil {
+				t.Fatalf("autoSaveMeta: %v", err)
+			}
+			persisted, err := schema.LoadSessionMeta(sr.stateDir, tc.id)
+			if err != nil {
+				t.Fatalf("load autosaved meta: %v", err)
+			}
+			if persisted.WorktreePath != path || !persisted.WorktreeManaged || persisted.WorktreeRestoreRoot != sr.mainRoot {
+				t.Fatalf("persisted worktree fields = (%q,%v,%q), want lane record kept", persisted.WorktreePath, persisted.WorktreeManaged, persisted.WorktreeRestoreRoot)
+			}
+			if tc.foreign == "" {
+				return
+			}
+			sess.Close()
+			if _, locked, reason := sr.laneLocked(t, path); !locked || reason != tc.foreign {
+				t.Fatalf("close lane lock = (%v,%q), want foreign marker %q untouched", locked, reason, tc.foreign)
+			}
+			sr.unlockLane(t, path)
+			bare := restoreLaneOnDir(t, sr, persisted, sr.mainRoot, false)
+			if got := bare.currentEnv().WorkingDirectory(); got != path {
+				t.Fatalf("bare resume dir = %q, want retained target %q", got, path)
+			}
+			if _, locked, reason := sr.laneLocked(t, path); !locked || reason != marker {
+				t.Fatalf("bare resume lane lock = (%v,%q), want own marker %q", locked, reason, marker)
+			}
+		})
+	}
+	t.Run("gone worktree stays chosen", func(t *testing.T) {
+		t.Parallel()
+		sr := newScriptedLaneRepo(t)
+		chosenDir := scriptedCanonicalDir(t, t.TempDir())
+		ghost := filepath.Join(sr.stateDir, "worktrees", "ghost-project", "ghost-lane")
+		sess := restoreLaneOnDir(t, sr, resumedLaneMeta(sr, "01RESUMEEXPLICITDIRGONE0001", ghost), chosenDir, true)
+		if got := sess.currentEnv().WorkingDirectory(); got != chosenDir {
+			t.Fatalf("runtime dir = %q, want explicit --dir %q (not restore root %q)", got, chosenDir, sr.mainRoot)
+		}
+	})
+	t.Run("recorded project home re-enters", func(t *testing.T) {
+		t.Parallel()
+		sr := newScriptedLaneRepo(t)
+		path := sr.addManagedLane(t, "lane")
+		sess := restoreLaneOnDir(t, sr, resumedLaneMeta(sr, "01RESUMEEXPLICITPROJECTHOME1", path), sr.mainRoot, true)
+		if got := sess.currentEnv().WorkingDirectory(); got != path {
+			t.Fatalf("runtime dir = %q, want re-entered worktree %q", got, path)
+		}
+		if got := sess.Meta().WorktreePath; got != path {
+			t.Errorf("Meta().WorktreePath = %q, want %q", got, path)
+		}
+	})
+}
+
 func TestResumeWorktreeReentry_ExplicitDirInsideManagedLaneKeepsPersistedTarget(t *testing.T) {
 	t.Parallel()
 	sr := newScriptedLaneRepo(t)
 	laneA := sr.addManagedLane(t, "lane-a")
 	laneB := sr.addManagedLane(t, "lane-b")
 	id := "01RESUMEEXPLICITDIRINLANEB01"
-	meta := schema.SessionMeta{
-		ID:                  id,
-		ProfileID:           "openai",
-		Model:               "gpt-5.2",
-		ProjectDir:          sr.mainRoot,
-		EnvInfo:             schema.EnvironmentInfo{WorkingDir: laneA},
-		WorktreePath:        laneA,
-		WorktreeManaged:     true,
-		WorktreeRestoreRoot: sr.mainRoot,
-	}
-	cfg := sr.restoreConfig()
-	cfg.ExplicitWorkingDir = true
-	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(laneB), meta, cfg)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-
+	meta := resumedLaneMeta(sr, id, laneA)
+	meta.EnvInfo = schema.EnvironmentInfo{WorkingDir: laneA}
+	sess := restoreLaneOnDir(t, sr, meta, laneB, true)
 	if got := sess.currentEnv().WorkingDirectory(); got != laneB {
-		t.Fatalf("currentEnv WorkingDirectory = %q, want runtime lane %q", got, laneB)
+		t.Fatalf("runtime dir = %q, want %q", got, laneB)
 	}
 	if got := sess.WorktreeLane(); got.Path != laneB || !got.Managed {
 		t.Fatalf("WorktreeLane() = %+v, want active occupancy in %q", got, laneB)
 	}
-	wantMarker := worktree.FormatSessionMarker(id)
+	marker := worktree.FormatSessionMarker(id)
 	for _, lane := range []string{laneA, laneB} {
-		_, locked, reason := sr.laneLocked(t, lane)
-		if !locked || reason != wantMarker {
-			t.Errorf("lane %s lock = (%v,%q), want locked with %q", lane, locked, reason, wantMarker)
+		if _, locked, reason := sr.laneLocked(t, lane); !locked || reason != marker {
+			t.Errorf("lane %s lock = (%v,%q), want own marker %q", lane, locked, reason, marker)
 		}
 	}
 	if err := sess.autoSaveMeta(); err != nil {
@@ -333,117 +353,39 @@ func TestResumeWorktreeReentry_ExplicitDirInsideManagedLaneKeepsPersistedTarget(
 	if err != nil {
 		t.Fatalf("load autosaved meta: %v", err)
 	}
-	if persisted.WorktreePath != laneA || !persisted.WorktreeManaged || persisted.WorktreeRestoreRoot != sr.mainRoot {
-		t.Errorf("persisted worktree fields = (%q,%v,%q), want re-entry target %q", persisted.WorktreePath, persisted.WorktreeManaged, persisted.WorktreeRestoreRoot, laneA)
+	if persisted.WorktreePath != laneA || !persisted.WorktreeManaged || persisted.WorktreeRestoreRoot != sr.mainRoot || persisted.HomeDir() != sr.mainRoot {
+		t.Errorf("persisted worktree = (%q,%v,%q) home %q, want target %q under %q", persisted.WorktreePath, persisted.WorktreeManaged, persisted.WorktreeRestoreRoot, persisted.HomeDir(), laneA, sr.mainRoot)
 	}
-	if persisted.HomeDir() != sr.mainRoot {
-		t.Errorf("persisted HomeDir() = %q, want %q", persisted.HomeDir(), sr.mainRoot)
-	}
-
 	sess.Close()
 	for _, lane := range []string{laneA, laneB} {
 		if _, locked, reason := sr.laneLocked(t, lane); locked {
 			t.Errorf("lane %s lock after close = %q, want released", lane, reason)
 		}
 	}
-	bare, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(sr.mainRoot), persisted, sr.restoreConfig())
-	if err != nil {
-		t.Fatalf("bare RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(func() { bare.Close() })
+	bare := restoreLaneOnDir(t, sr, persisted, sr.mainRoot, false)
 	if got := bare.currentEnv().WorkingDirectory(); got != laneA {
-		t.Errorf("bare resume WorkingDirectory = %q, want persisted target %q", got, laneA)
+		t.Errorf("bare resume dir = %q, want persisted target %q", got, laneA)
 	}
 	if got := bare.WorktreeLane(); got.Path != laneA || !got.Managed {
 		t.Errorf("bare resume WorktreeLane() = %+v, want active occupancy in %q", got, laneA)
 	}
-	_, lockedA, reasonA := sr.laneLocked(t, laneA)
-	if !lockedA || reasonA != wantMarker {
-		t.Errorf("lane A lock after bare resume = (%v,%q), want locked with %q", lockedA, reasonA, wantMarker)
+	if _, locked, reason := sr.laneLocked(t, laneA); !locked || reason != marker {
+		t.Errorf("lane A lock after bare resume = (%v,%q), want %q", locked, reason, marker)
 	}
-	if _, lockedB, reasonB := sr.laneLocked(t, laneB); lockedB {
-		t.Errorf("lane B lock after bare resume = %q, want unlocked", reasonB)
-	}
-}
-
-// TestResumeWorktreeReentry_ExplicitDirWithGoneWorktreeStaysChosen covers the
-// missing-worktree fallback: an explicit --dir must not be replaced by the
-// recorded restore root.
-func TestResumeWorktreeReentry_ExplicitDirWithGoneWorktreeStaysChosen(t *testing.T) {
-	t.Parallel()
-	sr := newScriptedLaneRepo(t)
-	ghost := filepath.Join(sr.stateDir, "worktrees", "ghost-project", "ghost-lane")
-	chosenDir := scriptedCanonicalDir(t, t.TempDir())
-	meta := schema.SessionMeta{
-		ID:                  "01RESUMEEXPLICITDIRGONE0001",
-		ProfileID:           "openai",
-		Model:               "gpt-5.2",
-		WorktreePath:        ghost,
-		WorktreeManaged:     true,
-		WorktreeRestoreRoot: sr.mainRoot,
-	}
-	cfg := sr.restoreConfig()
-	cfg.ExplicitWorkingDir = true
-	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(chosenDir), meta, cfg)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-
-	if got := sess.currentEnv().WorkingDirectory(); got != chosenDir {
-		t.Fatalf("currentEnv WorkingDirectory = %q, want explicit --dir %q (not restore root %q)", got, chosenDir, sr.mainRoot)
+	if _, locked, reason := sr.laneLocked(t, laneB); locked {
+		t.Errorf("lane B lock after bare resume = %q, want unlocked", reason)
 	}
 }
 
-// TestResumeWorktreeReentry_ExplicitProjectHomeReentersWorktree keeps the
-// hub-driven resume contract: the hub passes the recorded project home as
-// --dir, which still re-enters the session's live worktree.
-func TestResumeWorktreeReentry_ExplicitProjectHomeReentersWorktree(t *testing.T) {
-	t.Parallel()
-	sr := newScriptedLaneRepo(t)
-	path := sr.addManagedLane(t, "lane")
-	meta := schema.SessionMeta{
-		ID:                  "01RESUMEEXPLICITPROJECTHOME1",
-		ProfileID:           "openai",
-		Model:               "gpt-5.2",
-		WorktreePath:        path,
-		WorktreeManaged:     true,
-		WorktreeRestoreRoot: sr.mainRoot,
-		ProjectDir:          sr.mainRoot,
-	}
-	cfg := sr.restoreConfig()
-	cfg.ExplicitWorkingDir = true
-	sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(sr.mainRoot), meta, cfg)
-	if err != nil {
-		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-	}
-	t.Cleanup(func() { sess.Close() })
-
-	if got := sess.currentEnv().WorkingDirectory(); got != path {
-		t.Fatalf("currentEnv WorkingDirectory = %q, want re-entered worktree %q", got, path)
-	}
-	if got := sess.Meta().WorktreePath; got != path {
-		t.Errorf("Meta().WorktreePath = %q, want %q", got, path)
-	}
-}
-
-// TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume pins the
-// clean-close counterpart of explicit --dir resume: the kept lane in the
-// session's original project is locked while live and released on close, even
-// when the runtime working directory is a different project. A foreign marker
-// on the retained lane stays untouched.
 func TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name       string
-		foreign    string
-		wantLocked bool
-		wantReason string
+	for _, tc := range []struct {
+		name, foreign, wantReason string
+		wantLocked                bool
 	}{
 		{name: "own marker released"},
 		{name: "foreign marker untouched", foreign: "evener:someone-else-session", wantLocked: true, wantReason: "evener:someone-else-session"},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sr := newScriptedLaneRepo(t)
@@ -453,34 +395,17 @@ func TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
 				t.Fatalf("create runtime project .git: %v", err)
 			}
 			id := "01RESUMEEXPLICITCLOSELOCK1"
-			meta := schema.SessionMeta{
-				ID:                  id,
-				ProfileID:           "openai",
-				Model:               "gpt-5.2",
-				ProjectDir:          sr.mainRoot,
-				WorktreePath:        lane,
-				WorktreeManaged:     true,
-				WorktreeRestoreRoot: sr.mainRoot,
-			}
-			cfg := sr.restoreConfig()
-			cfg.ExplicitWorkingDir = true
-			sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(chosenDir), meta, cfg)
-			if err != nil {
-				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
-			}
-			_, locked, reason := sr.laneLocked(t, lane)
+			sess := restoreLaneOnDir(t, sr, resumedLaneMeta(sr, id, lane), chosenDir, true)
 			wantLive := worktree.FormatSessionMarker(id)
 			if tc.foreign != "" {
 				sr.setLaneLock(t, lane, tc.foreign)
-				_, locked, reason = sr.laneLocked(t, lane)
 				wantLive = tc.foreign
 			}
-			if !locked || reason != wantLive {
-				t.Fatalf("live lane lock = (%v,%q), want (%v,%q)", locked, reason, true, wantLive)
+			if _, locked, reason := sr.laneLocked(t, lane); !locked || reason != wantLive {
+				t.Fatalf("live lane lock = (%v,%q), want locked with %q", locked, reason, wantLive)
 			}
 			sess.Close()
-			_, locked, reason = sr.laneLocked(t, lane)
-			if locked != tc.wantLocked || reason != tc.wantReason {
+			if _, locked, reason := sr.laneLocked(t, lane); locked != tc.wantLocked || reason != tc.wantReason {
 				t.Fatalf("close lane lock = (%v,%q), want (%v,%q)", locked, reason, tc.wantLocked, tc.wantReason)
 			}
 			if !sr.lanePresent(lane) {
@@ -490,10 +415,6 @@ func TestClose_UnlocksRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
 	}
 }
 
-// TestWorktreePrune_KeepsRetainedManagedLaneAfterExplicitDirResume pins that a
-// lane retained by an explicit --dir resume is still occupied by this session:
-// model-facing prune must not treat the session's own marker as stranded and
-// collect the lane a later bare resume depends on.
 func TestWorktreePrune_KeepsRetainedManagedLaneAfterExplicitDirResume(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
@@ -504,52 +425,34 @@ func TestWorktreePrune_KeepsRetainedManagedLaneAfterExplicitDirResume(t *testing
 	}
 	id := "01RESUMEPRUNEKEEPSLANE001"
 	meta := schema.SessionMeta{
-		ID:                  id,
-		ProfileID:           "openai",
-		Model:               "gpt-5.2",
-		ProjectDir:          r.mainRoot,
-		WorktreePath:        lane,
-		WorktreeManaged:     true,
-		WorktreeRestoreRoot: r.mainRoot,
-		EnvInfo:             schema.EnvironmentInfo{WorkingDir: r.mainRoot},
+		ID: id, ProfileID: "openai", Model: "gpt-5.2",
+		ProjectDir: r.mainRoot, WorktreePath: lane, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: r.mainRoot},
 	}
-	sess, err := RestoreSessionFromMetaWithConfig(
-		w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
-		execenv.NewLocalExecutionEnvironment(chosen), meta,
-		RestoreSessionConfig{StateDir: r.stateDir, ExplicitWorkingDir: true, testOnly: testConfig{
-			skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true,
-		}},
-	)
+	sess, err := RestoreSessionFromMetaWithConfig(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(chosen), meta,
+		RestoreSessionConfig{StateDir: r.stateDir, ExplicitWorkingDir: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}})
 	if err != nil {
 		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 	}
 	t.Cleanup(func() { sess.Close() })
-
 	if _, err := sess.worktreePrune(context.Background(), 0); err != nil {
 		t.Fatalf("worktreePrune: %v", err)
 	}
 	entry := r.porcelainEntry(t, lane)
-	if !entry.Locked || entry.LockReason != worktree.FormatSessionMarker(id) {
-		t.Fatalf("lane lock after prune = (%v,%q), want own marker %q", entry.Locked, entry.LockReason, worktree.FormatSessionMarker(id))
+	if marker := worktree.FormatSessionMarker(id); !entry.Locked || entry.LockReason != marker {
+		t.Fatalf("lane lock after prune = (%v,%q), want own marker %q", entry.Locked, entry.LockReason, marker)
 	}
 }
 
-// TestClose_ReleasesSupersededRetainedManagedLaneAfterEnteringNewLane covers
-// a one-shot resume that retained lane A, then entered a managed lane B in a
-// different project: closing must still release this session's marker on A,
-// while a foreign marker on A stays untouched.
 func TestClose_ReleasesSupersededRetainedManagedLaneAfterEnteringNewLane(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name       string
-		foreign    string
-		wantLocked bool
-		wantReason string
+	for _, tc := range []struct {
+		name, foreign, wantReason string
+		wantLocked                bool
 	}{
 		{name: "own marker released"},
 		{name: "foreign marker untouched", foreign: "evener:someone-else-session", wantLocked: true, wantReason: "evener:someone-else-session"},
-	}
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
@@ -564,31 +467,20 @@ func TestClose_ReleasesSupersededRetainedManagedLaneAfterEnteringNewLane(t *test
 				t.Fatalf("create lane B parent: %v", err)
 			}
 			wtGit(t, repoB, "worktree", "add", "-q", "-b", "lane-b", "--", laneB, "HEAD")
-
 			id := "01RESUMESUPERSEDEDLANE0001"
 			meta := schema.SessionMeta{
-				ID:                  id,
-				ProfileID:           "openai",
-				Model:               "gpt-5.2",
-				ProjectDir:          r.mainRoot,
-				WorktreePath:        laneA,
-				WorktreeManaged:     true,
-				WorktreeRestoreRoot: r.mainRoot,
-				EnvInfo:             schema.EnvironmentInfo{WorkingDir: r.mainRoot},
+				ID: id, ProfileID: "openai", Model: "gpt-5.2",
+				ProjectDir: r.mainRoot, WorktreePath: laneA, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot,
+				EnvInfo: schema.EnvironmentInfo{WorkingDir: r.mainRoot},
 			}
-			sess, err := RestoreSessionFromMetaWithConfig(
-				w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"),
-				execenv.NewLocalExecutionEnvironment(repoB), meta,
-				RestoreSessionConfig{StateDir: r.stateDir, ExplicitWorkingDir: true, testOnly: testConfig{
-					skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true,
-				}},
-			)
+			sess, err := RestoreSessionFromMetaWithConfig(w3init_restoreClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(repoB), meta,
+				RestoreSessionConfig{StateDir: r.stateDir, ExplicitWorkingDir: true, testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true}})
 			if err != nil {
 				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 			}
 			entryA := r.porcelainEntry(t, laneA)
-			if !entryA.Locked || entryA.LockReason != worktree.FormatSessionMarker(id) {
-				t.Fatalf("live lane A lock = (%v,%q), want own marker %q", entryA.Locked, entryA.LockReason, worktree.FormatSessionMarker(id))
+			if marker := worktree.FormatSessionMarker(id); !entryA.Locked || entryA.LockReason != marker {
+				t.Fatalf("live lane A lock = (%v,%q), want own marker %q", entryA.Locked, entryA.LockReason, marker)
 			}
 			if tc.foreign != "" {
 				wtGit(t, r.mainRoot, "worktree", "unlock", laneA)

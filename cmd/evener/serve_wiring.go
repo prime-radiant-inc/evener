@@ -232,7 +232,10 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		// home; the live session owns the lane (#2957).
 		oldLane := oldSess.WorktreeLane()
 		lane := strings.TrimSpace(oldLane.Path)
-		clearWd := strings.TrimSpace(oldEnv.WorkingDirectory())
+		clearWd := strings.TrimSpace(oldMeta.EnvInfo.WorkingDir)
+		if clearWd == "" {
+			clearWd = strings.TrimSpace(oldEnv.WorkingDirectory())
+		}
 		if clearWd == "" {
 			clearWd = wd
 		}

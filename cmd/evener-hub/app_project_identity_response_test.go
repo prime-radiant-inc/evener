@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/rendezvous"
@@ -257,10 +258,32 @@ func TestLiveThreadReadReturnsProjectIdentity(t *testing.T) {
 	})
 }
 
-// TestThreadProjectIdentityUsesRecordedHome covers a session resumed with
-// --dir in another directory: the AppWire project identity comes from its
-// recorded project home, while CWD remains the runtime working directory, for
-// both the saved-row path and a live local row merged with that metadata.
+func singleListedThread(t *testing.T, cfg hubcore.WebConfig, sources *appsource.Registry) appwire.Thread {
+	t.Helper()
+	response, err := hubThreadList(context.Background(), cfg, sources, appwire.ThreadListParams{})
+	if err != nil {
+		t.Fatalf("hubThreadList: %v", err)
+	}
+	if len(response.Data) != 1 {
+		t.Fatalf("thread list rows = %d, want 1", len(response.Data))
+	}
+	return response.Data[0]
+}
+
+func assertListedAndReadProject(t *testing.T, cfg hubcore.WebConfig, sources *appsource.Registry, sessionID, cwd string, want identifier.Project) {
+	t.Helper()
+	row := singleListedThread(t, cfg, sources)
+	if row.CWD != cwd {
+		t.Fatalf("listed CWD = %q, want runtime dir %q", row.CWD, cwd)
+	}
+	assertThreadProject(t, row, want)
+	detail, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
+	if err != nil || !ok || detail.CWD != cwd {
+		t.Fatalf("pastThreadForRead = (%t,%v) CWD %q, want saved thread at %q", ok, err, detail.CWD, cwd)
+	}
+	assertThreadProject(t, detail, want)
+}
+
 func TestThreadProjectIdentityUsesRecordedHome(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "project-home")
@@ -286,47 +309,33 @@ func TestThreadProjectIdentityUsesRecordedHome(t *testing.T) {
 	if _, err := cfg.Past.Rebuild(); err != nil {
 		t.Fatal(err)
 	}
-
 	t.Run("saved list and read", func(t *testing.T) {
-		response, err := hubThreadList(context.Background(), cfg, appsource.NewRegistry(), appwire.ThreadListParams{})
-		if err != nil {
-			t.Fatalf("hubThreadList: %v", err)
-		}
-		if len(response.Data) != 1 {
-			t.Fatalf("thread list rows = %d, want 1", len(response.Data))
-		}
-		if response.Data[0].CWD != runtime {
-			t.Fatalf("listed CWD = %q, want runtime dir %q", response.Data[0].CWD, runtime)
-		}
-		assertThreadProject(t, response.Data[0], homeProject)
-
-		detail, ok, err := pastThreadForRead(context.Background(), cfg, appwire.ThreadReadParams{Ref: "local:" + sessionID})
-		if err != nil || !ok {
-			t.Fatalf("pastThreadForRead = (%t, %v), want saved thread", ok, err)
-		}
-		if detail.CWD != runtime {
-			t.Fatalf("read CWD = %q, want runtime dir %q", detail.CWD, runtime)
-		}
-		assertThreadProject(t, detail, homeProject)
+		assertListedAndReadProject(t, cfg, appsource.NewRegistry(), sessionID, runtime, homeProject)
 	})
-
 	t.Run("live row merged with recorded home", func(t *testing.T) {
 		sources := appsource.NewRegistry()
-		sources.Add(&scriptedAppSource{
-			id:     appwire.LocalSourceID,
-			thread: liveProjectThread(sessionID, runtime),
-		})
-		response, err := hubThreadList(context.Background(), cfg, sources, appwire.ThreadListParams{})
+		sources.Add(&scriptedAppSource{id: appwire.LocalSourceID, thread: liveProjectThread(sessionID, runtime)})
+		row := singleListedThread(t, cfg, sources)
+		if row.CWD != runtime {
+			t.Fatalf("merged CWD = %q, want runtime dir %q", row.CWD, runtime)
+		}
+		assertThreadProject(t, row, homeProject)
+	})
+	t.Run("gone recorded home uses indexed bucket and surviving worktree", func(t *testing.T) {
+		mainCheckout, linkedWorktree := gittest.NewLinkedWorktree(t)
+		want, err := identifier.ResolveProject(mainCheckout)
 		if err != nil {
-			t.Fatalf("hubThreadList: %v", err)
+			t.Fatal(err)
 		}
-		if len(response.Data) != 1 {
-			t.Fatalf("merged thread list rows = %d, want 1", len(response.Data))
-		}
-		if response.Data[0].CWD != runtime {
-			t.Fatalf("merged CWD = %q, want runtime dir %q", response.Data[0].CWD, runtime)
-		}
-		assertThreadProject(t, response.Data[0], homeProject)
+		root := t.TempDir()
+		sessionID := identifier.MustNewSessionID()
+		past, _, _ := seedPastProjectStateAt(t, root, filepath.Join(root, "projects", want.ID), sessionID, schema.SessionMeta{
+			CreatedAt: time.Unix(1700000000, 0).UTC(), UpdatedAt: time.Unix(1700000000, 0).UTC(),
+			ProjectDir: filepath.Join(mainCheckout, "deleted-subdir"), WorktreePath: linkedWorktree,
+			WorktreeManaged: true, WorktreeRestoreRoot: mainCheckout,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: runtime},
+		}, func(string, string) {})
+		assertListedAndReadProject(t, hubcore.WebConfig{Past: past}, appsource.NewRegistry(), sessionID, runtime, want)
 	})
 }
 
