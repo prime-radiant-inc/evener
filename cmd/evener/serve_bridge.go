@@ -169,7 +169,7 @@ func (b *serveBridge) bridgeSession(s *agent.Session) {
 	// The idle kick is set on the Session, so it must be re-established
 	// whenever the session is replaced (e.g. on thread/clear). It feeds the
 	// first continuation prompt back into the serve loop's input channel
-	// as an EntryContinuation-kind message (the agent module must not
+	// as an EntryGoalContinuation-kind message (the agent module must not
 	// import server, so this is a callback into the server, spec §C4/§7).
 	s.SetKickFunc(func(prompt string) { b.srv.SubmitContinuation(s.ID(), prompt) })
 	// The notify wake is wired alongside the kick: when a child finishes

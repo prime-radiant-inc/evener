@@ -24,8 +24,8 @@ func TestSubmitNotification_DeliveredOnceTheSlotFrees(t *testing.T) {
 	srv.SubmitNotification()
 
 	occupant := <-srv.InputCh()
-	if occupant.Kind != agent.EntryContinuation {
-		t.Fatalf("first message Kind = %v, want EntryContinuation (the occupant)", occupant.Kind)
+	if occupant.Kind != agent.EntryGoalContinuation {
+		t.Fatalf("first message Kind = %v, want EntryGoalContinuation (the occupant)", occupant.Kind)
 	}
 
 	select {
@@ -50,8 +50,8 @@ func TestSubmitNotification_RepeatedDropsWakeOnce(t *testing.T) {
 		srv.SubmitNotification()
 	}
 
-	if occupant := <-srv.InputCh(); occupant.Kind != agent.EntryContinuation {
-		t.Fatalf("first message Kind = %v, want EntryContinuation (the occupant)", occupant.Kind)
+	if occupant := <-srv.InputCh(); occupant.Kind != agent.EntryGoalContinuation {
+		t.Fatalf("first message Kind = %v, want EntryGoalContinuation (the occupant)", occupant.Kind)
 	}
 	select {
 	case msg := <-srv.InputCh():

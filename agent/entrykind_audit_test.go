@@ -124,6 +124,7 @@ var kindsNothingDispatches = map[EntryKind]bool{}
 var entryKindTurnOpening = map[EntryKind]turnOpening{
 	EntryUserInput:         opensOnItsContentEvent,
 	EntryContinuation:      opensOnItsContentEvent,
+	EntryGoalContinuation:  opensOnItsContentEvent,
 	EntryNotification:      opensOnTurnStarted,
 	EntryDelegateAttention: unservedSoUnaddressable,
 	EntryRuntime:           unservedSoUnaddressable,
@@ -289,6 +290,13 @@ func observeTurnOpeningServed(t *testing.T, kind EntryKind) turnOpeningObservati
 			// A wake with nothing to deliver stands down as a no-op and opens no
 			// turn at all, so give this one a single thing to deliver.
 			s.steerKind("probe", events.SteeringKindNotification)
+		}
+		if kind == EntryGoalContinuation {
+			// A scheduled goal wake stands down when no goal is live, so give it
+			// an active goal to resolve and drive.
+			if _, err := s.SetGoal(context.Background(), "probe"); err != nil {
+				t.Fatalf("SetGoal(probe): %v", err)
+			}
 		}
 		if _, err := s.ProcessInputKind(context.Background(), "probe", nil, kind); err != nil {
 			t.Fatalf("ProcessInputKind(EntryKind %d): %v", kind, err)
