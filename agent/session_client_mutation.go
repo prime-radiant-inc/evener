@@ -758,6 +758,12 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		return appwire.TurnStartResponse{}, err
 	}
 	var response appwire.TurnStartResponse
+	// Sampled before the serializer: its callbacks must never wait on s.mu.
+	// The execution parking on an ask or awaited answer still holds the active
+	// turn slot until its turn unwinds, but the human's answer is the input
+	// that moves the session and must not lose to that slot.
+	answerableTurnID := s.answerableActiveTurnID()
+	replacesAnswerableTurn := false
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
@@ -790,8 +796,13 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// contract reads "turn is already active" as the answer to a turn/start
 		// while a turn is active. The serve loop runs one turn at a time and
 		// processes a wake only after the current turn returns, so this accepted
-		// start is claimed after the recovered turn finishes.
-		if snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) {
+		// start is claimed after the recovered turn finishes. The one other
+		// admitted shape is the human's answer to an ask or awaited-answer
+		// boundary: that parked turn still owns the slot until it unwinds, but
+		// the answer moves the session and takes the slot over.
+		replacesAnswerableTurn = snapshot.ActiveTurnID != "" &&
+			snapshot.ActiveTurnID == answerableTurnID
+		if snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) && !replacesAnswerableTurn {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
@@ -830,13 +841,14 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		if marshalErr != nil {
 			return marshalErr
 		}
-		// Name the new turn ONLY when the slot is free. The slot names the turn
-		// that is RUNNING, and a running turn keeps its name: an accepted
+		// Name the new turn only when the slot is free or the answerable parked
+		// turn handed it over. The slot names the turn that is RUNNING, and a
+		// running turn keeps its name: an accepted
 		// follow-up admitted behind the recovered turn has not run yet, so
 		// repointing the slot at it would aim a Stop at the wrong turn and clear
 		// the guard the follow-up was admitted through. claimClientMutationStart
 		// names the follow-up when it is claimed, and there it is authoritative.
-		if snapshot.ActiveTurnID == "" {
+		if snapshot.ActiveTurnID == "" || replacesAnswerableTurn {
 			snapshot.ActiveTurnID = record.StableTurnID
 		}
 		snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
@@ -918,6 +930,40 @@ func (s *Session) recoveredTurnRunning(snapshot *clientMutationSnapshot) bool {
 		return pending.ExecutionState == "claimed" || pending.ExecutionState == "incorporated"
 	}
 	return false
+}
+
+// answerableActiveTurnID returns the execution's durable active-slot id when
+// this session is parked on a human answer, so a start carrying that answer
+// can take over the active slot before the parked turn finishes unwinding.
+// The parked ask or awaited reply must belong to this execution: after an
+// answer turn begins, the previous turn's pending ask stays visible until the
+// answer is recorded and must not let a follow-up steal the new turn's slot.
+// It reads execution state under s.mu and must be called before entering the
+// mutation serializer.
+func (s *Session) answerableActiveTurnID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.execution.running {
+		return ""
+	}
+	parked := false
+	for _, question := range s.askPending {
+		if question.TurnID == "" || question.TurnID == s.execution.turnID || question.TurnID == s.execution.slotID {
+			parked = true
+			break
+		}
+	}
+	if !parked && s.awaitingAnswer &&
+		(s.awaitingAnswerTurnID == "" || s.awaitingAnswerTurnID == s.execution.turnID || s.awaitingAnswerTurnID == s.execution.slotID) {
+		parked = true
+	}
+	if !parked {
+		return ""
+	}
+	if s.execution.slotID != "" {
+		return s.execution.slotID
+	}
+	return s.execution.turnID
 }
 
 // claimableClientMutationStartIDs returns the mutation ids of the starts the

@@ -28,6 +28,11 @@ type executionState struct {
 	running bool
 	// turnID is the TurnID the execution runs under.
 	turnID string
+	// slotID is the durable active-turn name the execution was admitted under,
+	// empty for an unnamed execution. It differs from turnID for a legacy
+	// recovered turn, whose fresh execution id runs while the durable slot
+	// keeps the recorded turn_<n>.
+	slotID string
 	// announced records that EventExecutionStarted announced the execution,
 	// so its end is announced too.
 	announced bool
@@ -78,7 +83,7 @@ func (s *Session) beginExecution(name string) {
 	announced := s.sessionStarted
 	s.conversation.generation++
 	s.conversation.active = nil
-	s.execution = executionState{running: true, turnID: turnID, announced: announced, startedAt: s.sclock().Now()}
+	s.execution = executionState{running: true, turnID: turnID, slotID: name, announced: announced, startedAt: s.sclock().Now()}
 	// A turn already recorded runs again only when recovery reclaims it: it
 	// reopens, and stays open until its next completion.
 	reopen := s.recordedExecutions[turnID]
