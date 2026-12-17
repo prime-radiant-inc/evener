@@ -902,8 +902,8 @@ func TestInitInside_ManagedUnlocked_LocksAtSessionStart(t *testing.T) {
 	if got := sess.WorktreeLane().Path; got != path {
 		t.Errorf("WorktreeLane().Path = %q, want active occupancy %q", got, path)
 	}
-	if meta.WorktreePath != "" || meta.WorktreeManaged {
-		t.Errorf("Meta worktree = (%q,%v), want empty target preserved", meta.WorktreePath, meta.WorktreeManaged)
+	if meta.WorktreePath != path || !meta.WorktreeManaged {
+		t.Errorf("Meta worktree = (%q,%v), want managed lane (%q,true)", meta.WorktreePath, meta.WorktreeManaged, path)
 	}
 }
 
@@ -932,8 +932,8 @@ func TestInitInside_ManagedForeign_WarnsAndContinuesCoOccupying(t *testing.T) {
 	if got := sess.WorktreeLane().Path; got != path {
 		t.Errorf("WorktreeLane().Path = %q, want active occupancy %q (co-occupying still tracked)", got, path)
 	}
-	if got := sess.Meta().WorktreePath; got != "" {
-		t.Errorf("Meta().WorktreePath = %q, want empty target preserved", got)
+	if meta := sess.Meta(); meta.WorktreePath != path || !meta.WorktreeManaged {
+		t.Errorf("Meta worktree = (%q,%v), want managed lane (%q,true)", meta.WorktreePath, meta.WorktreeManaged, path)
 	}
 }
 
@@ -1282,7 +1282,7 @@ func TestInitInside_NonLocalEnvNoOp(t *testing.T) {
 	r.s.env = &timeoutEnv{wd: r.mainRoot}
 	r.s.mu.Unlock()
 
-	r.s.applyInitInsideWorktreeLock()
+	r.s.applyInitInsideWorktreeLock(false)
 
 	if got := r.s.Meta().WorktreePath; got != "" {
 		t.Errorf("Meta().WorktreePath = %q, want empty (non-local env must no-op)", got)
@@ -1298,7 +1298,7 @@ func TestInitInside_UnresolvableMainRootNoOp(t *testing.T) {
 	notARepo := scriptedCanonicalDir(t, t.TempDir())
 	sess := r.launchInside(t, notARepo).s
 
-	sess.applyInitInsideWorktreeLock()
+	sess.applyInitInsideWorktreeLock(false)
 
 	if got := sess.Meta().WorktreePath; got != "" {
 		t.Errorf("Meta().WorktreePath = %q, want empty (unresolvable main root must no-op)", got)
@@ -1329,7 +1329,7 @@ func TestInitInside_ProjectResolutionFailureWarns(t *testing.T) {
 	// The launch directory does not exist, so EvalSymlinks/Stat fail and the
 	// project resolver cannot decide repo-ness at all.
 
-	sess.applyInitInsideWorktreeLock()
+	sess.applyInitInsideWorktreeLock(false)
 
 	msgs := pendingTranscriptWarningMessages(sess)
 	if len(msgs) != 1 {
@@ -1366,7 +1366,7 @@ func TestInitInside_LockStateUnverifiableWarns(t *testing.T) {
 		return next(args...)
 	})
 
-	sess.applyInitInsideWorktreeLock()
+	sess.applyInitInsideWorktreeLock(false)
 
 	msgs := pendingTranscriptWarningMessages(sess)
 	if !anyContainsAll(msgs, path, "could not inspect the lock") {
@@ -1400,7 +1400,7 @@ func TestInitInside_RelockFailsWarns(t *testing.T) {
 	fail, _ := second.failLockRunner()
 	fail.Store(true)
 
-	sess.applyInitInsideWorktreeLock()
+	sess.applyInitInsideWorktreeLock(false)
 
 	msgs := pendingTranscriptWarningMessages(sess)
 	if !anyContainsAll(msgs, path, "failed to lock worktree") {
@@ -1446,8 +1446,8 @@ func assertCoOccupyingUnknownOwnerTracked(t *testing.T, r *wtRepo, sess *Session
 	if got := sess.WorktreeLane().Path; got != path {
 		t.Errorf("WorktreeLane().Path = %q, want active occupancy %q (co-occupying still tracked)", got, path)
 	}
-	if got := sess.Meta().WorktreePath; got != "" {
-		t.Errorf("Meta().WorktreePath = %q, want empty target preserved", got)
+	if meta := sess.Meta(); meta.WorktreePath != path || !meta.WorktreeManaged {
+		t.Errorf("Meta worktree = (%q,%v), want managed lane (%q,true)", meta.WorktreePath, meta.WorktreeManaged, path)
 	}
 }
 
@@ -1539,8 +1539,8 @@ func TestInitInside_SymlinkSpelledCwdCanonicalizesStoredPathAndLockKey(t *testin
 	if got := sess.WorktreeLane().Path; got != path {
 		t.Errorf("WorktreeLane().Path = %q, want canonical %q (symlink-spelled launch cwd escaped canonicalization)", got, path)
 	}
-	if got := sess.Meta().WorktreePath; got != "" {
-		t.Errorf("Meta().WorktreePath = %q, want empty target preserved", got)
+	if meta := sess.Meta(); meta.WorktreePath != path || !meta.WorktreeManaged {
+		t.Errorf("Meta worktree = (%q,%v), want managed lane (%q,true)", meta.WorktreePath, meta.WorktreeManaged, path)
 	}
 	entry := r.porcelainEntry(t, path)
 	wantReason := worktree.FormatSessionMarker(sess.id)

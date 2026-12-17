@@ -313,7 +313,7 @@ func worktreeGitEntryExists(path string) bool {
 // at `git worktree add` time on the PARENT side, before the child spawns, so
 // there is no unlocked window for this function to (mis)detect on the
 // child's own init.
-func (s *Session) applyInitInsideWorktreeLock() {
+func (s *Session) applyInitInsideWorktreeLock(resume bool) {
 	if s.isSubagentSession() {
 		return
 	}
@@ -404,9 +404,10 @@ func (s *Session) applyInitInsideWorktreeLock() {
 	s.mu.Lock()
 	s.worktreeCurrentPath = activeRoot
 	s.worktreeCurrentManaged = true
-	// Startup occupancy is not a deliberate lane entry: activeRoot stays the
-	// live occupancy for tools and thread/clear, while Meta preserves the
-	// session's original re-entry target.
-	s.worktreeStartupOccupancy = true
+	// Fresh launches persist the active lane as their managed-worktree metadata
+	// so directory pickers keep excluding it. A resume treats startup
+	// occupancy as transient: activeRoot stays the live occupancy for tools and
+	// thread/clear, while Meta preserves the session's original re-entry target.
+	s.worktreeStartupOccupancy = resume
 	s.mu.Unlock()
 }

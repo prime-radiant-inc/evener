@@ -76,18 +76,35 @@ func TestProjectName_KeepsRuntimeOriginForSameRepoWorktree(t *testing.T) {
 func TestRestoreLegacyProjectDirRepairsOriginalHomeFromHeader(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		headerDir func(projectA, projectB string) string
-		wantHome  func(projectA, projectB string) string
+		name        string
+		sameProject bool
+		fork        bool
+		headerDir   func(projectA, projectB string) string
+		wantHome    func(projectA, projectB string) string
 	}{
 		{name: "header supplies original home", headerDir: func(a, _ string) string { return a }, wantHome: func(a, _ string) string { return a }},
 		{name: "header outside bucket keeps saved fallback", headerDir: func(_, b string) string { return b }, wantHome: func(_, b string) string { return b }},
+		{name: "same-project subdirectory repairs saved override", sameProject: true, headerDir: func(a, _ string) string { return a }, wantHome: func(a, _ string) string { return a }},
+		{name: "fork keeps saved inherited directory", sameProject: true, fork: true, headerDir: func(a, _ string) string { return a }, wantHome: func(_, b string) string { return b }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newScriptedLaneRepo(t)
-			projectA := scriptedCanonicalDir(t, t.TempDir())
-			projectB := scriptedCanonicalDir(t, t.TempDir())
+			var projectA, projectB string
+			if tc.sameProject {
+				main, _ := gittest.NewLinkedWorktree(t)
+				projectA = filepath.Join(main, "original")
+				projectB = filepath.Join(main, "override")
+				for _, dir := range []string{projectA, projectB} {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatalf("create subdirectory %q: %v", dir, err)
+					}
+				}
+				projectA, projectB = scriptedCanonicalDir(t, projectA), scriptedCanonicalDir(t, projectB)
+			} else {
+				projectA = scriptedCanonicalDir(t, t.TempDir())
+				projectB = scriptedCanonicalDir(t, t.TempDir())
+			}
 			projectAInfo, err := identifier.ResolveProject(projectA)
 			if err != nil {
 				t.Fatalf("resolve project A: %v", err)
@@ -96,7 +113,7 @@ func TestRestoreLegacyProjectDirRepairsOriginalHomeFromHeader(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve project B: %v", err)
 			}
-			if projectAInfo.ID == projectBInfo.ID {
+			if !tc.sameProject && projectAInfo.ID == projectBInfo.ID {
 				t.Fatalf("fixture projects share ID %q", projectAInfo.ID)
 			}
 			id := "01RESTORELEGACYHOME000001"
@@ -119,6 +136,9 @@ func TestRestoreLegacyProjectDirRepairsOriginalHomeFromHeader(t *testing.T) {
 			meta := schema.SessionMeta{
 				ID: id, ProfileID: "openai", Model: "gpt-5.2",
 				EnvInfo: schema.EnvironmentInfo{WorkingDir: projectB},
+			}
+			if tc.fork {
+				meta.ParentSessionID = "01RESTORELEGACYPARENT001"
 			}
 			cfg := r.restoreConfig()
 			cfg.StateDir = bucket

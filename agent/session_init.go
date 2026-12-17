@@ -165,26 +165,19 @@ func anchorRelativeStateDir(dir string) (string, bool) {
 }
 
 // restoredProjectDir keeps a restored session on its recorded project home.
-// Legacy root metadata without a worktree record may have saved another
-// project's working directory after a --dir resume; when that saved path
-// resolves outside the state bucket and the transcript header names a
-// directory that still resolves into the bucket, the header supplies the
-// original home. Otherwise the existing HomeDir fallback remains.
+// Legacy root metadata without a worktree record may have saved a one-off
+// --dir working directory; when the transcript header names a directory that
+// still resolves into the state bucket, the header supplies the original
+// home, even when the saved path resolves to the same project. Forks keep
+// their inherited-directory resolution, and the existing HomeDir fallback
+// remains when the header cannot establish the original home.
 func restoredProjectDir(meta schema.SessionMeta, header transcript.Header, stateDir string) string {
 	home := meta.HomeDir()
-	if meta.ProjectDir != "" || meta.WorktreePath != "" || meta.WorktreeRestoreRoot != "" || meta.IsSubagent || stateDir == "" {
+	if meta.ProjectDir != "" || meta.WorktreePath != "" || meta.WorktreeRestoreRoot != "" || meta.IsSubagent || meta.ParentSessionID != "" || stateDir == "" {
 		return home
 	}
 	bucketID := filepath.Base(filepath.Clean(stateDir))
 	if bucketID == sharedBucketName || identifier.ValidateProjectID(bucketID) != nil {
-		return home
-	}
-	saved := strings.TrimSpace(meta.EnvInfo.WorkingDir)
-	if saved == "" || !filepath.IsAbs(saved) {
-		return home
-	}
-	savedProject, err := identifier.ResolveProject(saved)
-	if err != nil || savedProject.ID == "" || savedProject.ID == bucketID {
 		return home
 	}
 	original := strings.TrimSpace(header.WorkingDir)
@@ -2070,7 +2063,7 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			return nil, fmt.Errorf("adopt worktree lane: %w", err)
 		}
 	} else {
-		s.applyInitInsideWorktreeLock()
+		s.applyInitInsideWorktreeLock(sessionStartKind == plugin.SessionStartKindResume)
 	}
 
 	// Load the core built-in agents first. Configured plugin agents are merged in
