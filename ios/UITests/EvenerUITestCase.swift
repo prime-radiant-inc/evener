@@ -64,11 +64,11 @@ class EvenerUITestCase: XCTestCase {
     func revealRecordedCall(_ tool: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let transcript = waitFor("transcript", file: file, line: line)
         let candidate = first("transcript.call.\(tool).")
-        let title = candidate.buttons["transcript.step"].firstMatch
-        for _ in 0..<18 where !title.isHittable { transcript.swipeDown() }
+        for _ in 0..<18 where !candidate.exists { transcript.swipeDown() }
         let call = element(waitFor(candidate, file: file, line: line).identifier)
         let details = first("transcript.step.evidence", in: call)
         if !details.exists {
+            _ = visibleTranscriptAction(call.identifier, searchEarlier: true, file: file, line: line)
             waitFor(call.buttons["transcript.step"].firstMatch, file: file, line: line).tap()
         }
         waitFor(details, file: file, line: line)
@@ -205,10 +205,15 @@ class EvenerUITestCase: XCTestCase {
         let target = element(identifier)
         for _ in 0..<22 {
             let frame = transcript.frame
-            let header = element("conversation.heading")
+            let bars = ["conversation.heading", "conversation.status", "find.field", "find.done"]
+                .map(element).filter(\.exists).map(\.frame.maxY)
+            let keyboard = app.keyboards.firstMatch
             let dock = element("dock.field")
-            let top = max(frame.minY, header.exists ? header.frame.maxY : frame.minY) + 12
-            let bottom = min(frame.maxY, dock.exists ? dock.frame.minY - 50 : frame.maxY) - 12
+            let top = max(frame.minY, bars.max() ?? frame.minY) + 12
+            var bottom = frame.maxY
+            if keyboardIsVisible(keyboard) { bottom = min(bottom, keyboard.frame.minY - 12) }
+            if dock.exists { bottom = min(bottom, dock.frame.minY - 50) }
+            bottom -= 12
             let center = target.exists ? target.frame.midY : nil
             if let center, center >= top && center <= bottom && target.isHittable { return target }
             let earlier = center.map { $0 < top } ?? searchEarlier

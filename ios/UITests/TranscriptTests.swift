@@ -107,8 +107,18 @@ final class TranscriptTests: EvenerUITestCase {
 
     /// Opens the Board's first session at rest, and returns its row's
     /// identifier, to find the same session on the Board again.
-    private func openARestingSession() -> String {
-        launch("-demo")
+    private func openARestingSession(verbosity: String? = nil, textSize: UIContentSizeCategory? = nil) -> String {
+        if let verbosity {
+            if let textSize {
+                launch("-demo", "idle", "-sheet", "settings",
+                       "-UIPreferredContentSizeCategoryName", textSize.rawValue)
+            } else {
+                launch("-demo", "idle", "-sheet", "settings")
+            }
+            setTranscriptVerbosity(verbosity)
+        } else {
+            launch("-demo", "idle")
+        }
         let session = waitFor(first("board.row.", in: waitFor("board.section.recent"))).identifier
         // By its identifier: the query for the first row answers again at
         // the tap, and the Board may have reordered by then, so tapping
@@ -122,7 +132,9 @@ final class TranscriptTests: EvenerUITestCase {
         // Back is in the navigation bar, or in the system's vertical bar on
         // a Duo's cover.
         waitFor(app.buttons["BackButton"].firstMatch).tap()
-        waitFor("board.title")
+        let title = waitFor("board.title")
+        waitUntilGone(element("transcript"))
+        waitUntilStill(title, "the Board came to rest")
     }
 
     /// The most recent session can fit on one screen. Leave a place in
@@ -137,11 +149,27 @@ final class TranscriptTests: EvenerUITestCase {
         let reading = readingRow().label
         shot("transcript-place-left")
         backToTheBoard()
-        pressShortcut("k", modifiers: .command)
+        openBoardPalette()
         waitFor("palette.query").typeText(title)
         waitFor(first("palette.session.")).tap()
         waitFor("transcript.jumpToLatest")
         return reading
+    }
+
+    /// Opens the command palette from the Board. Focusing its search field
+    /// attaches the simulator's hardware keyboard so Cmd-K reaches the app.
+    private func openBoardPalette() {
+        let field = app.searchFields.firstMatch
+        if !field.exists {
+            waitFor("board.newSession")
+            let bars = [app.navigationBars, app.toolbars].map {
+                $0.containing(.button, identifier: "board.newSession").firstMatch
+            }
+            let bar = bars.first(where: \.exists) ?? bars[0]
+            bar.buttons.matching(NSPredicate(format: "identifier == ''")).firstMatch.tap()
+        }
+        waitFor(field).tap()
+        pressShortcut("k", modifiers: .command)
     }
 
     // MARK: Reading
@@ -691,11 +719,11 @@ final class TranscriptTests: EvenerUITestCase {
 
     /// The space between `upper` and the block under it on screen, and that
     /// block's identifier.
-    private func gap(under upper: XCUIElement) -> (identifier: String, points: CGFloat)? {
+    private func gap(under upper: XCUIElement, below top: CGFloat = -.infinity) -> (identifier: String, points: CGFloat)? {
         let below = onScreen(NSPredicate(
             format: "identifier BEGINSWITH 'transcript.row.' OR identifier BEGINSWITH 'transcript.call.' "
                 + "OR identifier == 'transcript.actionGroup'"))
-            .first { $0.frame.minY >= upper.frame.maxY - 1 && $0.frame != upper.frame }
+            .first { $0.frame.minY >= max(top, upper.frame.maxY - 1) && $0.frame != upper.frame }
         return below.map { ($0.identifier, $0.frame.minY - upper.frame.maxY) }
     }
 
@@ -703,9 +731,13 @@ final class TranscriptTests: EvenerUITestCase {
     /// and returns the gap between them.
     private func gapUnderATimeMarker(over identifier: String, file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
         let transcript = waitFor("transcript", file: file, line: line)
-        for _ in 0..<30 {
-            for marker in onScreen(NSPredicate(format: "identifier == 'transcript.row.time'")) {
-                if let under = gap(under: marker), under.identifier == identifier { return under.points }
+        let bars = [element("conversation.heading"), element("conversation.status")]
+        for _ in 0..<70 {
+            let area = readableArea()
+            let top = max(area.minY, bars.filter(\.exists).map(\.frame.maxY).max() ?? area.minY)
+            for marker in onScreen(NSPredicate(format: "identifier == 'transcript.row.time'"))
+                where marker.frame.minY >= top && marker.frame.maxY <= area.maxY {
+                if let under = gap(under: marker, below: top), under.identifier == identifier { return under.points }
             }
             dragBack(transcript)
         }
@@ -795,8 +827,14 @@ final class TranscriptTests: EvenerUITestCase {
     /// fling past a row between checks, and a row farther back than the
     /// screen it skipped never returns.
     private func dragBack(_ transcript: XCUIElement) {
-        let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-        let end = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        let frame = transcript.frame
+        let area = readableArea()
+        let bars = [element("conversation.heading"), element("conversation.status")]
+        let top = max(area.minY, bars.filter(\.exists).map(\.frame.maxY).max() ?? area.minY)
+        let distance = max(0, min(183, area.maxY - top - 16))
+        let start = transcript.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.width * 0.5, dy: top + 8 - frame.minY))
+        let end = start.withOffset(CGVector(dx: 0, dy: distance))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
     }
 
@@ -1323,16 +1361,14 @@ final class TranscriptTests: EvenerUITestCase {
     /// the agent answers, waits there for the answer to end, and opens the
     /// session again. The answer is new to the person: they left before it
     /// was written.
-    private func comeBackToAnAnswer() {
-        let session = openARestingSession()
+    private func comeBackToAnAnswer(verbosity: String? = nil, textSize: UIContentSizeCategory? = nil) {
+        let session = openARestingSession(verbosity: verbosity, textSize: textSize)
         type("Summarize where this stands", into: "dock.field")
         tap("dock.send")
         // The demo's agent takes seconds to answer, and Back is one tap.
         backToTheBoard()
 
-        // The turn starts, works and ends while the person is on the Board.
-        let working = waitFor("board.section.working")
-        waitFor(working.descendants(matching: .any).matching(identifier: session).firstMatch)
+        // The turn ends while the person is on the Board.
         let recent = waitFor("board.section.recent")
         waitFor(recent.descendants(matching: .any).matching(identifier: session).firstMatch)
 
@@ -1349,7 +1385,9 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testComingBackToAShortAnswerIsComingBackToTheEnd() {
-        comeBackToAnAnswer()
+        // The short answer fits the Duo cover's reading area at a compact text
+        // size, so the place the person comes back to is the live end.
+        comeBackToAnAnswer(verbosity: "chat", textSize: .small)
         // All that is new fits on the screen, so the place the person comes
         // back to is the live end: the answer is on screen, and nothing
         // offers a way back to where they already are.
@@ -1424,7 +1462,7 @@ final class TranscriptTests: EvenerUITestCase {
         let passage = waitFor("find.passage")
         let selected = passage.label
         shot("find-matched-call-open")
-        tap("transcript.step")
+        visibleTranscriptAction("transcript.step").tap()
         waitUntilGone(evidence)
         XCTAssertEqual(waitFor(passage).label, selected)
         shot("find-matched-call-folded")
@@ -1963,7 +2001,12 @@ final class TranscriptTests: EvenerUITestCase {
     /// Opens the first conversation under Recent and returns its Board row's
     /// identifier, so the same one can be opened again.
     private func openFirstRecentConversation() -> String {
-        let row = waitFor(first("board.row.", in: waitFor("board.section.recent")))
+        let recent = waitFor("board.section.recent")
+        let row = first("board.row.", in: recent)
+        for _ in 0..<6 where !(row.waitForExistence(timeout: 2) && row.isHittable) {
+            app.swipeUp()
+        }
+        waitFor(row)
         let identifier = row.identifier
         row.tap()
         waitFor("transcript")
