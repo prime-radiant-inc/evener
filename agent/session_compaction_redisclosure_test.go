@@ -117,6 +117,68 @@ func TestCompactionProactivelyRedisclosesFoldedToolSchemas(t *testing.T) {
 	}
 }
 
+// TestCompactionRedisclosesDeferredToolDisclosedButNeverCalled pins the
+// never-called case: a fold that removes the turn carrying a keyed schema
+// disclosure must re-disclose that tool even though no call was recorded.
+func TestCompactionRedisclosesDeferredToolDisclosedButNeverCalled(t *testing.T) {
+	t.Parallel()
+	sess, _ := newRedisclosureSession(t, summarizeStep())
+	defer sess.Close()
+
+	sess.appendDelegateStarterKitDisclosure("Inspect the worktree with manage_worktree.")
+	if before := redisclosureTurns(sess, "manage_worktree"); len(before) == 0 {
+		t.Fatalf("test setup: starter-kit disclosure omitted manage_worktree")
+	}
+
+	// Push the disclosure-bearing turn out of the retained tail so the fold
+	// drops it.
+	seedNumberedSessionHistory(t, sess, 12)
+	if err := sess.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	notices := redisclosureTurns(sess, "manage_worktree")
+	if len(notices) == 0 {
+		t.Fatalf("compaction folded away manage_worktree's keyed schema disclosure with no recorded call, so the next call would fail prevalidation")
+	}
+	if keys := notices[0].Message.Content[0].SchemaDisclosureKeys; keys == nil || len(*keys) == 0 {
+		t.Fatalf("re-disclosure turn carries no SchemaDisclosureKeys, so it would not restore prevalidation visibility: %+v", notices[0])
+	}
+}
+
+// TestCompactionRedisclosesDeferredToolSchemaAcrossSecondFold pins the
+// second-fold case: the first re-disclosure is itself a keyed disclosure, so
+// a later fold must renew it from that record rather than from the original
+// call the first fold already removed.
+func TestCompactionRedisclosesDeferredToolSchemaAcrossSecondFold(t *testing.T) {
+	t.Parallel()
+	sess, _ := newRedisclosureSession(t, summarizeStep(), summarizeStep())
+	defer sess.Close()
+
+	seedNumberedSessionHistory(t, sess, 12)
+	used := llm.ToolCallData{ID: "mw-second-fold", Name: "manage_worktree", Type: "function", Arguments: json.RawMessage(`{}`)}
+	runToolRecorded(t, sess, used)
+	seedNumberedSessionHistory(t, sess, 12)
+	if err := sess.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("first Compact: %v", err)
+	}
+	if notices := redisclosureTurns(sess, "manage_worktree"); len(notices) == 0 {
+		t.Fatalf("first fold did not re-disclose manage_worktree")
+	}
+
+	seedNumberedSessionHistory(t, sess, 12)
+	if err := sess.Compact(tripwireCtx(t)); err != nil {
+		t.Fatalf("second Compact: %v", err)
+	}
+	notices := redisclosureTurns(sess, "manage_worktree")
+	if len(notices) == 0 {
+		t.Fatalf("second fold folded away the keyed re-disclosure for manage_worktree, so the next call would fail prevalidation")
+	}
+	if keys := notices[0].Message.Content[0].SchemaDisclosureKeys; keys == nil || len(*keys) == 0 {
+		t.Fatalf("re-disclosure turn carries no SchemaDisclosureKeys, so it would not restore prevalidation visibility: %+v", notices[0])
+	}
+}
+
 // TestCompactionWithoutDeferredToolUseSteersNoSchemaNotices is the spam guard:
 // a fold of a span with no deferred tool calls must not queue any schema
 // disclosure.
