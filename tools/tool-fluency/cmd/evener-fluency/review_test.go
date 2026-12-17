@@ -217,7 +217,7 @@ func TestRenderPacketShowsTheFullDelegateBrief(t *testing.T) {
 // a preview either.
 func TestRenderPacketShowsTheFullDelegateSendMessage(t *testing.T) {
 	t.Parallel()
-	for _, field := range []string{"content", "message"} {
+	for _, field := range []string{"content", "contents", "message"} {
 		t.Run(field, func(t *testing.T) {
 			stateDir := t.TempDir()
 			rootMeta(t, stateDir, proseRootID)
@@ -241,6 +241,23 @@ func TestRenderPacketShowsTheFullDelegateSendMessage(t *testing.T) {
 				t.Errorf("packet missing the delegate_send header:\n%s", packet)
 			}
 		})
+	}
+}
+
+func TestDelegateBriefResolvesContentsAlias(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{"content wins", `{"to":"dlg_1","content":"explicit","contents":"alias","message":"legacy"}`, "explicit"},
+		{"contents alias", `{"to":"dlg_1","contents":"alias","message":"legacy"}`, "alias"},
+		{"legacy message", `{"to":"dlg_1","message":"legacy"}`, "legacy"},
+	} {
+		if got := delegateBrief(doctor.ToolCallSummary{Name: "delegate_send", Arguments: tc.args}); got != tc.want {
+			t.Errorf("%s: delegateBrief = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

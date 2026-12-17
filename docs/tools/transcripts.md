@@ -92,7 +92,7 @@ return an error rather than silently degrading to `current_project`.
 
 **Result tool.** The `communicate`-style tool whose call carries a session's final answer.
 Its name comes from session metadata (default `communicate`); the renderer shows that
-call's `message` as assistant text rather than as a tool card.
+call's `content` as assistant text rather than as a tool card.
 
 ## `find_session_transcripts` — which session?
 

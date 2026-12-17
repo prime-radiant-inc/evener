@@ -1111,6 +1111,11 @@ func TestToolInputSummary(t *testing.T) {
 		{"delegate omits max_wait_ms when zero", "delegate", `{"prompt":"do thing","agent_type":"explorer","max_wait_ms":0}`, "explorer", "max_wait_ms"},
 		{"job_send_message shows id/message", "job_send_message", `{"target":"job_01J","message":"continue"}`, "job_01J", ""},
 		{"delegate_send shows delegate/message", "delegate_send", `{"to":"dlg_01J","content":"continue"}`, "dlg_01J", ""},
+		{"delegate_send shows contents alias", "delegate_send", `{"to":"dlg_01J","contents":"continue"}`, "continue", ""},
+		{"delegate_send content beats contents", "delegate_send", `{"to":"dlg_01J","content":"explicit","contents":"alias"}`, "explicit", "alias"},
+		{"delegate_send shows legacy message", "delegate_send", `{"to":"dlg_01J","message":"continue"}`, "continue", ""},
+		{"write_file counts contents alias", "write_file", `{"file_path":"out.txt","contents":"hello world"}`, "11 bytes", "hello world"},
+		{"write_file content beats contents", "write_file", `{"file_path":"out.txt","content":"explicit","contents":"a much longer alias"}`, "8 bytes", "alias"},
 		{"use_skill shows skill", "use_skill", `{"skill_name":"brainstorming"}`, "brainstorming", ""},
 	}
 	for _, tc := range tests {

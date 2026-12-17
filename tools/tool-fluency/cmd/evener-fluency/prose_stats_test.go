@@ -80,16 +80,17 @@ func TestExtractRunProseCountsWhatTheAppShows(t *testing.T) {
 	rootMeta(t, stateDir, proseRootID)
 	writeFluencyTranscript(t, stateDir, proseRootID, []schema.Turn{
 		assistantTurn(fluencyToolCall("communicate", `{"content":"Short note.","output":{"message":"Structured body."}}`)),
+		assistantTurn(fluencyToolCall("communicate", `{"contents":"Alias note.","output":{"message":"Structured body."}}`)),
 		assistantTurn(fluencyToolCall("communicate", `{"output":{"message":"Only in output."},"end_turn":true}`)),
 	})
 	p, err := extractRunProse(stateDir)
 	if err != nil {
 		t.Fatalf("extractRunProse: %v", err)
 	}
-	if want := []string{"Short note.", "Only in output."}; !slices.Equal(p.ToUser, want) {
+	if want := []string{"Short note.", "Alias note.", "Only in output."}; !slices.Equal(p.ToUser, want) {
 		t.Errorf("ToUser = %q, want %q", p.ToUser, want)
 	}
-	if want := []string{"Short note.", "Structured body.", "Only in output."}; !slices.Equal(p.All, want) {
+	if want := []string{"Short note.", "Structured body.", "Alias note.", "Structured body.", "Only in output."}; !slices.Equal(p.All, want) {
 		t.Errorf("All = %q, want %q", p.All, want)
 	}
 }
@@ -101,6 +102,9 @@ func TestResultMessagesReadsBothFieldsOnce(t *testing.T) {
 		want []string
 	}{
 		{`{"message":"a"}`, []string{"a"}},
+		{`{"contents":"a"}`, []string{"a"}},
+		{`{"contents":"a","output":{"message":"b"}}`, []string{"a", "b"}},
+		{`{"content":"a","contents":"b","output":{"message":"c"}}`, []string{"a", "c"}},
 		{`{"message":"a","output":{"message":"b"}}`, []string{"a", "b"}},
 		{`{"message":"a","output":{"message":"a"}}`, []string{"a"}},
 		{`{"message":"a","output":"plain"}`, []string{"a"}},
@@ -116,6 +120,24 @@ func TestResultMessagesReadsBothFieldsOnce(t *testing.T) {
 	} {
 		if got := resultMessages(c.args); !slices.Equal(got, c.want) {
 			t.Errorf("resultMessages(%s) = %q, want %q", c.args, got, c.want)
+		}
+	}
+}
+
+func TestShownMessageResolvesContentsAlias(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args string
+		want string
+	}{
+		{`{"content":"explicit","contents":"alias","output":{"message":"summary"}}`, "explicit"},
+		{`{"contents":"alias","output":{"message":"summary"}}`, "alias"},
+		{`{"contents":"alias","message":"legacy"}`, "alias"},
+		{`{"message":"legacy","output":{"message":"summary"}}`, "legacy"},
+		{`{"output":{"message":"summary"}}`, "summary"},
+	} {
+		if got := shownMessage(c.args); got != c.want {
+			t.Errorf("shownMessage(%s) = %q, want %q", c.args, got, c.want)
 		}
 	}
 }

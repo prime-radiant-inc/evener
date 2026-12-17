@@ -198,14 +198,18 @@ const quietYieldItemIDPrefix = "item_" + string(appwire.ThreadItemEventKindQuiet
 // communicate tool call.
 func CommunicateMessageFromArguments(raw json.RawMessage) string {
 	var args struct {
-		Content string          `json:"content"`
-		Message string          `json:"message"` // legacy transcripts
-		Output  json.RawMessage `json:"output"`
+		Content  string          `json:"content"`
+		Contents string          `json:"contents"`
+		Message  string          `json:"message"` // legacy transcripts
+		Output   json.RawMessage `json:"output"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return ""
 	}
 	if msg := strings.TrimSpace(args.Content); msg != "" {
+		return msg
+	}
+	if msg := strings.TrimSpace(args.Contents); msg != "" {
 		return msg
 	}
 	if msg := strings.TrimSpace(args.Message); msg != "" {
@@ -242,7 +246,7 @@ func CommunicateArgumentsWithoutMessage(raw json.RawMessage) bool {
 func communicateArgumentKeys[V any](object map[string]V) bool {
 	for key := range object {
 		switch key {
-		case "content", "message", "next", "end_turn", "output", "end_reason": // message is the legacy spelling
+		case "content", "contents", "message", "next", "end_turn", "output", "end_reason": // message is the legacy spelling
 		default:
 			return false // Preserve raw evidence for a non-communicate argument shape.
 		}
@@ -254,7 +258,7 @@ func communicateArgumentKeys[V any](object map[string]V) bool {
 // normalization the live path applies (repairDefaultCommunicateEnvelope in
 // agent/session_tool_repair.go) on read-only healed bytes: promote a
 // JSON-object-string output to an object, then copy output.message into
-// message when message is absent. CommunicateMessageFromArguments alone
+// content when no top-level message field is present. CommunicateMessageFromArguments alone
 // only decodes output as an object, so a string-valued output — the shape
 // prepareToolCall's decodeDefaultCommunicateOutputString promotes live —
 // yields "" without this promotion. This is a thin read-only adapter (the
@@ -275,7 +279,7 @@ func NormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {
 // normalizeCommunicateObject replays the live path's communicate envelope
 // repair (repairDefaultCommunicateEnvelope) on a decoded argument object:
 // promote a JSON-object-string output to an object, then copy output.message
-// into message when message is absent.
+// into content when content, contents, and message are absent.
 func normalizeCommunicateObject(object map[string]any) {
 	if encoded, ok := object["output"].(string); ok {
 		var decoded map[string]any
@@ -284,8 +288,9 @@ func normalizeCommunicateObject(object map[string]any) {
 		}
 	}
 	_, hasContent := object["content"]
+	_, hasContents := object["contents"]
 	_, hasMessage := object["message"]
-	if !hasContent && !hasMessage {
+	if !hasContent && !hasContents && !hasMessage {
 		if output, ok := object["output"].(map[string]any); ok {
 			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
 				object["content"] = message
@@ -316,7 +321,7 @@ func communicateMessageFromArguments(raw json.RawMessage) string {
 // wins, and JSON null leaves the field unchanged.
 func communicateMessageFromObject(object map[string]any) string {
 	normalizeCommunicateObject(object)
-	message, valid := communicateMessageField(object, "content", "message")
+	message, valid := communicateMessageField(object, "content", "contents", "message")
 	if !valid {
 		return ""
 	}

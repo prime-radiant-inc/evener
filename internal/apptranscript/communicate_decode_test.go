@@ -18,6 +18,10 @@ var communicateCorpus = []string{
 	`{"message":5}`, `{"message":{}}`, `{"Message":"yo"}`,
 	`{"MESSAGE":"yo","output":{"message":"hi"}}`,
 	`{"message":"a","message":"b"}`, `{"output":{"message":"hi"}}`,
+	`{"contents":"hi"}`, `{"contents":"  hi  "}`, `{"contents":""}`, `{"contents":null}`,
+	`{"contents":5}`, `{"Contents":"yo"}`, `{"content":"a","contents":"b"}`,
+	`{"contents":"a","output":{"message":"b"}}`, `{"contents":"","output":{"message":"b"}}`,
+	`{"contents":null,"output":{"message":"b"}}`, `{"contents":"a","message":"legacy"}`,
 	`{"output":null}`, `{"output":"{\"message\":\"hi\"}"}`,
 	`{"output":"[]"}`, `{"output":"not json"}`, `{"output":5}`,
 	`{"output":{"Message":"hi"}}`, `{"Output":{"message":"hi"}}`,
@@ -57,7 +61,7 @@ func forEachCommunicateShape(t *testing.T, check func(raw string)) {
 		check(raw)
 	}
 	rng := rand.New(rand.NewSource(1))
-	pieces := []string{`{`, `}`, `"message"`, `"output"`, `"Message"`, `"OUTPUT"`, `:`, `,`, `"hi"`, `""`, `null`, `5`, `[]`, `{}`, `"{\"message\":\"hi\"}"`, `true`, ` `}
+	pieces := []string{`{`, `}`, `"message"`, `"contents"`, `"output"`, `"Message"`, `"OUTPUT"`, `:`, `,`, `"hi"`, `""`, `null`, `5`, `[]`, `{}`, `"{\"message\":\"hi\"}"`, `true`, ` `}
 	for range 20000 {
 		var b strings.Builder
 		b.WriteString("{")
@@ -90,8 +94,9 @@ func retiredNormalizeCommunicateArguments(raw json.RawMessage) json.RawMessage {
 		}
 	}
 	_, hasContent := m["content"]
+	_, hasContents := m["contents"]
 	_, hasMessage := m["message"]
-	if !hasContent && !hasMessage {
+	if !hasContent && !hasContents && !hasMessage {
 		if output, ok := m["output"].(map[string]any); ok {
 			if message, ok := output["message"].(string); ok && strings.TrimSpace(message) != "" {
 				m["content"] = message
@@ -136,7 +141,7 @@ func normalizedCommunicateArgumentsWithoutMessage(raw json.RawMessage) bool {
 	}
 	for key := range object {
 		switch key {
-		case "content", "message", "next", "end_turn", "output", "end_reason":
+		case "content", "contents", "message", "next", "end_turn", "output", "end_reason":
 		default:
 			return false
 		}

@@ -1247,6 +1247,27 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaContentAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{"content wins", `{"to":"dlg_1","content":"explicit","contents":"alias","message":"legacy"}`, "explicit"},
+		{"contents alias", `{"to":"dlg_1","contents":"alias","message":"legacy"}`, "alias"},
+		{"legacy message", `{"to":"dlg_1","message":"legacy"}`, "legacy"},
+	} {
+		meta := ExtractOutlineMeta(appwire.ThreadItem{Type: "commandExecution", ToolName: "delegate_send", ArgumentsJSON: tc.args})
+		if meta == nil || meta.Delegate == nil || meta.Delegate.PromptPreview != tc.want {
+			t.Fatalf("%s: delegate outline = %+v, want prompt %q", tc.name, meta, tc.want)
+		}
+	}
+	write := appwire.ThreadItem{Type: "commandExecution", ToolName: "write_file", ArgumentsJSON: `{"file_path":"a.txt","contents":"hello"}`}
+	if meta := ExtractOutlineMeta(write); meta == nil || meta.SummaryDetail != formatByteCount(5) {
+		t.Fatalf("write_file outline = %+v, want 5-byte contents", meta)
+	}
+}
+
 func TestExtractOutlineMetaDelegateLaunchOutputReceipt(t *testing.T) {
 	receipt := `{"delegate_id":"dlg_42","child_session_id":"child_1","type":"delegate","status":"running","name":"scout","transcript_ref":"local:child_1","note":"` +
 		strings.Repeat("x", 600) + `"}`
