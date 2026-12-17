@@ -569,7 +569,6 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 		budget := NewRootCodeBudget(BudgetConfig{
 			MaxLLMQueries: 10,
 			MaxAgentRuns:  5,
-			MaxTokens:     50_000,
 		})
 		resCh := make(chan CellResult, 1)
 		go func() {
@@ -609,7 +608,7 @@ func TestCodeModeBridge_SelfCorrectingErrorEnrichment(t *testing.T) {
 			"partial-progress-marker",
 			"job_bg_77",
 			"tool:read_file",
-			"50000",
+			"llm_queries_remaining=10/10",
 			"60",
 		} {
 			if !strings.Contains(res.Output, want) {

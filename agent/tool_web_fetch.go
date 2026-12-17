@@ -396,26 +396,8 @@ func (s *Session) webFetchWithRuntime(ctx context.Context, rawURL string, questi
 		},
 	}
 
-	budget := s.effectiveRootCodeBudget(ctx)
-	if budget != nil {
-		if budgetErr := budget.CheckTokens(); budgetErr != nil {
-			return webFetchRawFallbackResult(webFetchFallback{
-				reason:      "root_code_budget_exceeded",
-				content:     readableContent,
-				contentType: contentType,
-				sizeBytes:   sizeBytes,
-				rawPath:     rawPath,
-				mdPath:      mdPath,
-				rawURL:      rawURL,
-				question:    question,
-			}), nil
-		}
-	}
 	completion, err := s.auxLLM.Complete(ctx, p, singlecall.CompleteRequest{Request: auxReq})
 	cheapResp := completion.Response
-	if budget != nil {
-		budget.RecordUsage(cheapResp.Usage)
-	}
 	if err != nil {
 		if errors.Is(err, singlecall.ErrAllModelsRefused) || errors.Is(err, llm.ErrToolsForbidden) {
 			fallbackReason := "both_models_refused"

@@ -2319,7 +2319,6 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 	budget := NewRootCodeBudget(BudgetConfig{
 		MaxLLMQueries: 10,
 		MaxAgentRuns:  5,
-		MaxTokens:     25_000,
 	})
 	lease, err := pool.Acquire(context.Background(), "sess-llm-limits")
 	if err != nil {
@@ -2373,8 +2372,8 @@ func TestExecuteCell_LLMQueryLimitsBudgetRPCAndEvidence(t *testing.T) {
 	if err := json.Unmarshal(budgetResp.Result, &snap); err != nil {
 		t.Fatalf("unmarshal budget snapshot: %v", err)
 	}
-	if snap.MaxTokens != 25_000 || snap.MaxLLMQueries != 10 || snap.MaxAgentRuns != 5 {
-		t.Fatalf("budget snapshot = %+v, want MaxTokens=25000 MaxLLMQueries=10 MaxAgentRuns=5", snap)
+	if snap.MaxLLMQueries != 10 || snap.MaxAgentRuns != 5 {
+		t.Fatalf("budget snapshot = %+v, want MaxLLMQueries=10 MaxAgentRuns=5", snap)
 	}
 	if len(res.Evidence.LLMCalls) != 1 || res.Evidence.LLMCalls[0].ActualRoute != "openai/gpt-mini" ||
 		res.Evidence.LLMCalls[0].CacheReadTokens != 8 || res.Evidence.LLMCalls[0].TotalTokens != 38 ||

@@ -133,7 +133,7 @@ const scopedFiles = allFiles.slice(0, cap);
 
 for (let wave = 1; wave <= MAX_WAVES; wave++) {
   const b = await workspace.budget();
-  if (b.tokens_remaining < 80000 || b.agent_runs_remaining < 2) {
+  if (b.llm_queries_remaining < 1 || b.agent_runs_remaining < 2) {
     log(`stopping before wave ${wave}: low budget`);
     break;
   }

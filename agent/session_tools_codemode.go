@@ -127,18 +127,6 @@ func (s *Session) effectiveRootCodeBudget(ctx context.Context) *codemode.RootCod
 	return nil
 }
 
-// shouldGateRootCodeBudget reports whether outbound model rounds on s with ctx
-// should hard-refuse when RootCodeBudget is exhausted. Descendant delegates
-// (rootCodeBudgetInherited) and calls carrying an explicit cell budget on ctx
-// are hard-gated; the root session's own outer turns record spend without
-// aborting so the root can always synthesize completed child results.
-func (s *Session) shouldGateRootCodeBudget(ctx context.Context) bool {
-	if s != nil && s.cfg.rootCodeBudgetInherited {
-		return true
-	}
-	return codemode.RootBudgetFromContext(ctx) != nil
-}
-
 // canRunCode reports whether run_code is enabled AND backed by a configured
 // worker spawn capability.
 func (s *Session) canRunCode() bool {

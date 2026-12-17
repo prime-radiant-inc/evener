@@ -24,7 +24,6 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
-	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -2141,345 +2140,10 @@ func (a *codeModeCallbackAdapter) Stream(context.Context, llm.Request) (llm.Stre
 	return nil, llm.ErrStreamUnsupported
 }
 
-func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *testing.T) {
+func TestRootCodeBudget_CapsQueriesAndAgentRuns(t *testing.T) {
 	t.Parallel()
 
-	t.Run("CompleteSingleShot and web_fetch charge RootCodeBudget spend", func(t *testing.T) {
-		t.Parallel()
-		var providerCalls atomic.Int32
-		mkResp := func(req llm.Request) llm.Response {
-			providerCalls.Add(1)
-			return llm.Response{
-				Provider: "openai",
-				Model:    req.Model,
-				Message:  llm.Assistant("concise answer"),
-				Usage:    llm.Usage{InputTokens: 60, OutputTokens: 40, TotalTokens: 100},
-			}
-		}
-		adapter := newFakeAdapter("openai", repeatRespFn(mkResp, 4)...)
-		client := llm.NewClient()
-		client.Register(adapter)
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
-			MaxLLMQueries: 4,
-			MaxAgentRuns:  2,
-			MaxTokens:     250,
-		})
-		dir := t.TempDir()
-		sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:       dir,
-			CodeMode:       true,
-			rootCodeBudget: budget,
-			testOnly:       testConfig{skipGitSnapshot: true},
-		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		t.Cleanup(func() { sess.Close() })
-
-		// 1. CompleteSingleShot charges 100 tokens + 1 query.
-		scRes := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{
-			Prompt: "summarize item 1",
-		})
-		if scRes.Err != nil {
-			t.Fatalf("CompleteSingleShot: %v", scRes.Err)
-		}
-		snap1 := budget.Snapshot()
-		if snap1.LLMQueriesUsed != 1 || snap1.TokensUsed != 100 {
-			t.Fatalf("after singlecall snapshot = %+v, want queries=1 tokens=100", snap1)
-		}
-
-		// 2. web_fetch auxiliary cheap-model call charges another 100 tokens (total 200 <= 250).
-		sess.httpClient = &http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"text/plain"}},
-					Body:       io.NopCloser(strings.NewReader("example fetched body")),
-				}, nil
-			}),
-		}
-		wfRes := sess.execTool(tripwireCtx(t), llm.ToolCallData{
-			ID:        "wf-1",
-			Name:      "web_fetch",
-			Type:      "function",
-			Arguments: json.RawMessage(`{"url":"https://example.com/doc","question":"what is here?","intent":"Fetching test doc"}`),
-		}, "")
-		if wfRes.IsError {
-			t.Fatalf("first web_fetch failed: %s", wfRes.Output)
-		}
-		snap2 := budget.Snapshot()
-		if snap2.TokensUsed != 200 {
-			t.Fatalf("after web_fetch snapshot = %+v, want tokens=200", snap2)
-		}
-
-		// 3. Exhaust the cap via another singlecall (100 tokens -> 300 > 250);
-		// the following web_fetch must skip the LLM provider and return the bounded
-		// raw-content fallback instead of failing the tool call.
-		scRes2 := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{
-			Prompt: "summarize item 2",
-		})
-		if scRes2.Err != nil {
-			t.Fatalf("second CompleteSingleShot (spend still below cap): %v", scRes2.Err)
-		}
-		callsBeforeRefusal := providerCalls.Load()
-		wfFallback := sess.execTool(tripwireCtx(t), llm.ToolCallData{
-			ID:        "wf-2",
-			Name:      "web_fetch",
-			Type:      "function",
-			Arguments: json.RawMessage(`{"url":"https://example.com/doc2","question":"what else?","intent":"Fetching doc 2"}`),
-		}, "")
-		if wfFallback.IsError {
-			t.Fatalf("second web_fetch returned an error instead of raw fallback when RootCodeBudget exhausted: %s", wfFallback.Output)
-		}
-		if providerCalls.Load() != callsBeforeRefusal {
-			t.Fatalf("provider called %d -> %d times despite exhausted RootCodeBudget", callsBeforeRefusal, providerCalls.Load())
-		}
-		var fallback map[string]any
-		if err := json.Unmarshal([]byte(wfFallback.Output), &fallback); err != nil {
-			t.Fatalf("second web_fetch output is not structured JSON: %v (%q)", err, wfFallback.Output)
-		}
-		if fallback["fallback"] != "raw" {
-			t.Fatalf("fallback = %#v, want raw", fallback["fallback"])
-		}
-		if fallback["fallback_reason"] != "root_code_budget_exceeded" {
-			t.Fatalf("fallback_reason = %#v, want root_code_budget_exceeded", fallback["fallback_reason"])
-		}
-		if content, _ := fallback["content"].(string); content == "" {
-			t.Fatalf("fallback content = %#v, want non-empty raw content", fallback["content"])
-		}
-		if rawFile, _ := fallback["raw_file"].(string); rawFile == "" {
-			t.Fatalf("fallback raw_file = %#v, want the fetched raw file path", fallback["raw_file"])
-		}
-	})
-
-	t.Run("descendant compaction summarization charges RootCodeBudget from context", func(t *testing.T) {
-		t.Parallel()
-		var calls atomic.Int32
-		mkResp := func(req llm.Request) llm.Response {
-			calls.Add(1)
-			return llm.Response{
-				Provider: "openai",
-				Model:    req.Model,
-				Message:  llm.Assistant("## Progress\n- Key progress preserved"),
-				Usage:    llm.Usage{InputTokens: 9_900, OutputTokens: 50, TotalTokens: 9_950},
-			}
-		}
-		adapter := newFakeAdapter("openai", repeatRespFn(mkResp, 2)...)
-		client := llm.NewClient()
-		client.Register(adapter)
-		prof := NewOpenAIProfile("gpt-5.2")
-		cm := contextmgr.NewManager(prof, client, newAuxCaller(client))
-		cm.PreserveRecentTurns = 2
-
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
-			MaxTokens: 10_000,
-		})
-		ctx := codemode.WithRootBudget(tripwireCtx(t), budget)
-
-		turns := []schema.Turn{
-			schema.NewTurn(schema.TurnUserInput, llm.User("initial task details 1")),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant("completed step one")),
-			schema.NewTurn(schema.TurnUserInput, llm.User("follow up details 2")),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant("completed step two")),
-			schema.NewTurn(schema.TurnUserInput, llm.User("follow up details 3")),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant("completed step three")),
-		}
-		noopEmit := func(events.EventKind, events.EventData) {}
-		if ok := cm.ForceCompact(ctx, &turns, "", noopEmit); !ok {
-			t.Fatal("first ForceCompact returned false, want true")
-		}
-		if got := budget.Snapshot().TokensUsed; got != 9_950 {
-			t.Fatalf("TokensUsed after Summarize = %d, want 9950", got)
-		}
-
-		// Spend remaining budget, then verify a second Summarize is refused before provider call.
-		budget.RecordTokens(50)
-		before := calls.Load()
-		turns2 := []schema.Turn{
-			schema.NewTurn(schema.TurnUserInput, llm.User("initial task details 1")),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant("completed step one")),
-			schema.NewTurn(schema.TurnUserInput, llm.User("follow up details 2")),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant("completed step two")),
-			schema.NewTurn(schema.TurnUserInput, llm.User("follow up details 3")),
-			schema.NewTurn(schema.TurnAssistant, llm.Assistant("completed step three")),
-		}
-		if ok := cm.ForceCompact(ctx, &turns2, "", noopEmit); ok {
-			t.Fatal("expected ForceCompact to return false when RootCodeBudget exhausted")
-		}
-		if calls.Load() != before {
-			t.Fatalf("summarizer called provider despite exhausted RootCodeBudget (%d -> %d)", before, calls.Load())
-		}
-	})
-
-	t.Run("descendant outbound model call is hard-gated and discounts cached reads", func(t *testing.T) {
-		t.Parallel()
-		var calls atomic.Int32
-		cached := 100_000 // bills at 0.1x = 10_000, not 100_000
-		mkResp := func(req llm.Request) llm.Response {
-			calls.Add(1)
-			return llm.Response{
-				Provider: "openai",
-				Model:    req.Model,
-				Message: llm.Message{
-					Role: llm.RoleAssistant,
-					Content: []llm.ContentPart{{
-						Kind: llm.ContentToolCall,
-						ToolCall: &llm.ToolCallData{
-							ID: "comm_1", Name: "communicate", Type: "function", Arguments: json.RawMessage(`{"content":"done"}`),
-						},
-					}},
-				},
-				Usage: llm.Usage{
-					InputTokens:     9_900,
-					OutputTokens:    100,
-					CacheReadTokens: &cached,
-					TotalTokens:     110_000,
-				},
-			}
-		}
-		adapter := newFakeAdapter("openai", repeatRespFn(mkResp, 2)...)
-		client := llm.NewClient()
-		client.Register(adapter)
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
-			MaxTokens: 20_000,
-		})
-		dir := t.TempDir()
-		sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:                dir,
-			CodeMode:                true,
-			rootCodeBudget:          budget,
-			rootCodeBudgetInherited: true,
-			testOnly:                testConfig{skipGitSnapshot: true},
-		})
-		if err != nil {
-			t.Fatalf("NewSession: %v", err)
-		}
-		t.Cleanup(func() { sess.Close() })
-
-		if _, err := sess.ProcessInput(tripwireCtx(t), "hello", nil); err != nil {
-			t.Fatalf("first ProcessInput: %v", err)
-		}
-		// 9_900 uncached + 100 output + 10_000 (0.1x of 100_000 cache read) = 20_000.
-		if got := budget.Snapshot().TokensUsed; got != 20_000 {
-			t.Fatalf("TokensUsed after descendant ProcessInput = %d, want 20000", got)
-		}
-
-		before := calls.Load()
-		if _, err := sess.ProcessInput(tripwireCtx(t), "second turn", nil); !errors.Is(err, codemode.ErrBudgetExceeded) {
-			t.Fatalf("second descendant ProcessInput err = %v, want ErrBudgetExceeded", err)
-		}
-		if calls.Load() != before {
-			t.Fatalf("descendant model called despite exhausted RootCodeBudget (%d -> %d)", before, calls.Load())
-		}
-	})
-
-	t.Run("root session outer synthesis rounds keep succeeding after their own spend reaches the cap", func(t *testing.T) {
-		t.Parallel()
-		var calls atomic.Int32
-		progress := func(req llm.Request) llm.Response {
-			calls.Add(1)
-			resp := agenttest.CommunicateResponse(false, "synthesizing")
-			resp.Usage = llm.Usage{InputTokens: 400, OutputTokens: 200, TotalTokens: 600}
-			return resp
-		}
-		final := func(req llm.Request) llm.Response {
-			calls.Add(1)
-			resp := agenttest.FinalResponse("synthesized")
-			resp.Usage = llm.Usage{InputTokens: 10, OutputTokens: 10, TotalTokens: 20}
-			return resp
-		}
-		adapter := newFakeAdapter("openai", progress, final)
-		client := llm.NewClient()
-		client.Register(adapter)
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
-			MaxTokens: 500,
-		})
-
-		dir := t.TempDir()
-		rootSess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:                dir,
-			CodeMode:                true,
-			rootCodeBudget:          budget,
-			rootCodeBudgetInherited: false,
-			testOnly:                testConfig{skipGitSnapshot: true},
-		})
-		if err != nil {
-			t.Fatalf("NewSession root: %v", err)
-		}
-		t.Cleanup(func() { rootSess.Close() })
-
-		if _, err := rootSess.ProcessInput(tripwireCtx(t), "synthesize results", nil); err != nil {
-			t.Fatalf("root ProcessInput aborted after its own spend reached the cap: %v", err)
-		}
-		if calls.Load() != 2 {
-			t.Fatalf("root model calls = %d, want 2 (the round after the cap is still dispatched)", calls.Load())
-		}
-		if got := budget.Snapshot().TokensUsed; got != 620 {
-			t.Fatalf("TokensUsed after root synthesis = %d, want 620", got)
-		}
-		if err := budget.CheckTokens(); !errors.Is(err, codemode.ErrBudgetTokensExceeded) {
-			t.Fatalf("CheckTokens after root synthesis = %v, want ErrBudgetTokensExceeded", err)
-		}
-	})
-
-	t.Run("descendant model rounds dispatch unchanged and are refused only after spend reaches the cap", func(t *testing.T) {
-		t.Parallel()
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 100})
-		sess := newSession(t, withConfig(SessionConfig{
-			rootCodeBudget:          budget,
-			rootCodeBudgetInherited: true,
-			testOnly:                testConfig{skipGitSnapshot: true},
-		}))
-		maxOut := 2_048
-		req := llm.Request{
-			Provider:  "openai",
-			Model:     "gpt-5.2",
-			Messages:  []llm.Message{llm.User("hello")},
-			MaxTokens: &maxOut,
-		}
-		finish, err := sess.beginModelBudget(context.Background())
-		if err != nil {
-			t.Fatalf("beginModelBudget below cap: %v", err)
-		}
-		if req.MaxTokens == nil || *req.MaxTokens != maxOut {
-			t.Fatalf("beginModelBudget mutated MaxTokens = %v, want %d", req.MaxTokens, maxOut)
-		}
-		finish(llm.Usage{TotalTokens: 100})
-		if _, err := sess.beginModelBudget(context.Background()); !errors.Is(err, codemode.ErrBudgetTokensExceeded) {
-			t.Fatalf("beginModelBudget at cap err = %v, want ErrBudgetTokensExceeded", err)
-		}
-		if req.MaxTokens == nil || *req.MaxTokens != maxOut {
-			t.Fatalf("refused beginModelBudget mutated MaxTokens = %v, want %d", req.MaxTokens, maxOut)
-		}
-	})
-
-	t.Run("root synthesis rounds never refuse and never mutate the request", func(t *testing.T) {
-		t.Parallel()
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 50})
-		budget.RecordTokens(50)
-		sess := newSession(t, withConfig(SessionConfig{
-			rootCodeBudget: budget,
-			testOnly:       testConfig{skipGitSnapshot: true},
-		}))
-		req := llm.Request{
-			Provider: "openai",
-			Model:    "gpt-5.2",
-			Messages: []llm.Message{llm.User("synthesize")},
-		}
-		finish, err := sess.beginModelBudget(context.Background())
-		if err != nil {
-			t.Fatalf("beginModelBudget on root synthesis: %v", err)
-		}
-		if req.MaxTokens != nil {
-			t.Fatalf("root synthesis req.MaxTokens = %v, want untouched nil", req.MaxTokens)
-		}
-		finish(llm.Usage{TotalTokens: 20})
-		if got := budget.Snapshot().TokensUsed; got != 70 {
-			t.Fatalf("TokensUsed = %d, want 70", got)
-		}
-	})
-
-	t.Run("CompleteSingleShot admits one query slot, records attempt 1 before a 1-shot repair, and never mutates MaxTokens", func(t *testing.T) {
+	t.Run("CompleteSingleShot admits one query slot and repair shares it without mutating MaxTokens", func(t *testing.T) {
 		t.Parallel()
 		scoreSchema := map[string]any{
 			"type":                 "object",
@@ -2498,7 +2162,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 				return llm.Response{Message: llm.Assistant(`{"score":7}`), Usage: llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}}, nil
 			},
 		})
-		budget1 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1, MaxTokens: 1_000})
+		budget1 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1})
 		if err := budget1.AdmitLLMQuery(); err != nil {
 			t.Fatalf("pre-exhaust AdmitLLMQuery: %v", err)
 		}
@@ -2524,52 +2188,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 			t.Fatalf("provider called %d times despite exhausted query cap", calls1.Load())
 		}
 
-		// Case 2: Attempt 1 spends the whole token cap returning invalid JSON; the
-		// repair is refused before dispatch and does not burn a second query slot.
-		var calls2 atomic.Int32
-		client2 := llm.NewClient()
-		client2.Register(&codeModeCallbackAdapter{
-			provider: "openai",
-			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
-				calls2.Add(1)
-				return llm.Response{
-					Message: llm.Assistant(`{"score":99}`),
-					Usage:   llm.Usage{InputTokens: 80, OutputTokens: 20, TotalTokens: 100},
-				}, nil
-			},
-		})
-		budget2 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1, MaxTokens: 100})
-		dir2 := t.TempDir()
-		sess2, err := NewSession(client2, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir2), SessionConfig{
-			StateDir:       dir2,
-			CodeMode:       true,
-			rootCodeBudget: budget2,
-			testOnly:       testConfig{skipGitSnapshot: true},
-		})
-		if err != nil {
-			t.Fatalf("NewSession2: %v", err)
-		}
-		t.Cleanup(sess2.Close)
-		res2 := sess2.completeSingleShot(tripwireCtx(t), singlecall.Request{
-			Prompt:           "rate",
-			Schema:           scoreSchema,
-			MaxTokens:        40,
-			MaxSchemaRepairs: 1,
-		})
-		if !errors.Is(res2.Err, codemode.ErrBudgetTokensExceeded) {
-			t.Fatalf("post-attempt-1 repair budget err = %v, want ErrBudgetTokensExceeded", res2.Err)
-		}
-		if calls2.Load() != 1 {
-			t.Fatalf("provider calls = %d, want 1 (repair blocked after attempt 1 recorded 100/100 tokens)", calls2.Load())
-		}
-		if snap := budget2.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 100 {
-			t.Fatalf("budget2 snapshot = %+v, want queries=1 tokens=100", snap)
-		}
-		if res2.Usage.TotalTokens != 100 {
-			t.Fatalf("res2.Usage.TotalTokens = %d, want 100", res2.Usage.TotalTokens)
-		}
-
-		// Case 3: Attempt 1 and its repair both fit; the repair shares the single
+		// Case 2: Attempt 1 and its repair both fit; the repair shares the single
 		// logical query slot and the dispatched MaxTokens stays the caller's value.
 		var (
 			calls3        atomic.Int32
@@ -2589,7 +2208,7 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 				return llm.Response{Message: llm.Assistant(`{"score":7}`), Usage: llm.Usage{InputTokens: 40, OutputTokens: 10, TotalTokens: 50}}, nil
 			},
 		})
-		budget3 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1, MaxTokens: 500})
+		budget3 := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 1})
 		dir3 := t.TempDir()
 		sess3, err := NewSession(client3, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir3), SessionConfig{
 			StateDir:       dir3,
@@ -2610,76 +2229,52 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 		if res3.Err != nil {
 			t.Fatalf("repaired query under MaxLLMQueries=1 failed: %v", res3.Err)
 		}
-		if snap := budget3.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 90 {
-			t.Fatalf("budget3 snapshot = %+v, want queries=1 tokens=90", snap)
+		if snap := budget3.Snapshot(); snap.LLMQueriesUsed != 1 {
+			t.Fatalf("budget3 snapshot = %+v, want queries=1", snap)
 		}
 		if got := dispatchedMax.Load(); got != 40 {
 			t.Fatalf("dispatched MaxTokens = %d, want the caller's 40 unchanged", got)
 		}
 	})
 
-	t.Run("descendant compact_context tool charges inherited RootCodeBudget and preserves deterministic checkpoint on exhaustion", func(t *testing.T) {
+	t.Run("large token usage does not consume the query cap", func(t *testing.T) {
 		t.Parallel()
 		var calls atomic.Int32
 		client := llm.NewClient()
 		client.Register(&codeModeCallbackAdapter{
 			provider: "openai",
-			handle: func(_ context.Context, req llm.Request) (llm.Response, error) {
+			handle: func(_ context.Context, _ llm.Request) (llm.Response, error) {
 				calls.Add(1)
 				return llm.Response{
-					Message: llm.Assistant("## Summary\n- summarized"),
-					Usage:   llm.Usage{InputTokens: 200, OutputTokens: 50, TotalTokens: 250},
+					Provider: "openai",
+					Message:  llm.Assistant("ok"),
+					Usage:    llm.Usage{InputTokens: 3_000_000, OutputTokens: 1, TotalTokens: 3_000_001},
 				}, nil
 			},
 		})
-		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxTokens: 100})
-		budget.RecordTokens(100)
-
+		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{MaxLLMQueries: 2})
 		dir := t.TempDir()
 		sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-			StateDir:                dir,
-			CodeMode:                true,
-			TurnEndsProcess:         true,
-			rootCodeBudget:          budget,
-			rootCodeBudgetInherited: true,
-			testOnly:                testConfig{skipGitSnapshot: true},
+			StateDir:       dir,
+			CodeMode:       true,
+			rootCodeBudget: budget,
+			testOnly:       testConfig{skipGitSnapshot: true},
 		})
 		if err != nil {
 			t.Fatalf("NewSession: %v", err)
 		}
 		t.Cleanup(sess.Close)
 
-		sess.mu.Lock()
-		for i := range 6 {
-			sess.history = append(sess.history,
-				schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("user step %d with details %s", i, strings.Repeat("x", 120)))),
-				schema.NewTurn(schema.TurnAssistant, llm.Assistant(fmt.Sprintf("assistant step %d done", i))),
-			)
-		}
-		sess.mu.Unlock()
-
-		before := calls.Load()
-		ok, refusal := sess.foldWithForceCompact(tripwireCtx(t), "", nil, triggerManual, false)
-		if !ok || refusal != nil {
-			t.Fatalf("descendant foldWithForceCompact = (ok:%v, refusal:%v), want deterministic checkpoint publish", ok, refusal)
-		}
-		if calls.Load() != before {
-			t.Fatalf("descendant foldWithForceCompact called summarizer %d -> %d times despite exhausted inherited RootCodeBudget", before, calls.Load())
-		}
-		sess.mu.Lock()
-		hasCheckpoint := false
-		hasSummary := false
-		for _, turn := range sess.history {
-			if turn.Kind == schema.TurnCheckpoint {
-				hasCheckpoint = true
-			}
-			if turn.Kind == schema.TurnSummary {
-				hasSummary = true
+		for i := range 2 {
+			if res := sess.completeSingleShot(tripwireCtx(t), singlecall.Request{Prompt: "big usage"}); res.Err != nil {
+				t.Fatalf("completeSingleShot %d: %v", i+1, res.Err)
 			}
 		}
-		sess.mu.Unlock()
-		if !hasCheckpoint || hasSummary {
-			t.Fatalf("post-fold history hasCheckpoint=%v hasSummary=%v, want deterministic checkpoint preserved without LLM summary", hasCheckpoint, hasSummary)
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("provider calls = %d, want 2", got)
+		}
+		if snap := budget.Snapshot(); snap.LLMQueriesUsed != 2 {
+			t.Fatalf("snapshot = %+v, want queries=2", snap)
 		}
 	})
 
@@ -2720,7 +2315,6 @@ func TestRootCodeBudget_ChargesSinglecallWebFetchAndDescendantCompaction(t *test
 		})
 		budget := codemode.NewRootCodeBudget(codemode.BudgetConfig{
 			MaxAgentRuns: 1,
-			MaxTokens:    100_000,
 		})
 		dir := t.TempDir()
 		sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
@@ -2900,8 +2494,8 @@ func TestRootCodeBudget_ResetsQueriesAtEachRootUserTurn(t *testing.T) {
 	if got := innerCalls.Load(); got != 1 {
 		t.Fatalf("inner model calls = %d, want 1 (second query refused before dispatch)", got)
 	}
-	if snap := budget.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 140 {
-		t.Fatalf("turn 1 snapshot = %+v, want queries=1 tokens=140", snap)
+	if snap := budget.Snapshot(); snap.LLMQueriesUsed != 1 {
+		t.Fatalf("turn 1 snapshot = %+v, want queries=1", snap)
 	}
 
 	// An internal harness input runs as EntryUserInput but carries the internal
@@ -2916,8 +2510,8 @@ func TestRootCodeBudget_ResetsQueriesAtEachRootUserTurn(t *testing.T) {
 		t.Fatalf("LLMQueriesUsed after internal turn = %d, want 1 (no reset)", got)
 	}
 
-	// Turn 2 starts a new root user turn: query and token counters restart while
-	// the configured limits survive, so llm.query works again.
+	// Turn 2 starts a new root user turn: the query counter restarts while the
+	// configured limit survives, so llm.query works again.
 	if _, err := sess.ProcessInput(tripwireCtx(t), "TURN_TWO_MARKER", nil); err != nil {
 		t.Fatalf("turn 2 ProcessInput: %v", err)
 	}
@@ -2927,9 +2521,6 @@ func TestRootCodeBudget_ResetsQueriesAtEachRootUserTurn(t *testing.T) {
 	snap := budget.Snapshot()
 	if snap.LLMQueriesUsed != 1 {
 		t.Fatalf("turn 2 LLMQueriesUsed = %d, want 1", snap.LLMQueriesUsed)
-	}
-	if snap.TokensUsed != 50 {
-		t.Fatalf("turn 2 TokensUsed = %d, want 50 (turn 1 spend reset)", snap.TokensUsed)
 	}
 	if snap.MaxLLMQueries != 1 {
 		t.Fatalf("turn 2 MaxLLMQueries = %d, want configured 1 preserved", snap.MaxLLMQueries)
@@ -3039,8 +2630,8 @@ func TestRunCode_LLMQueryRunsFreshAutoFastAndOneShotRepair(t *testing.T) {
 	if repeatModels[0] != "gpt-5.2" || repeatModels[1] != "gpt-5.2" {
 		t.Fatalf("omitted-model simple-schema routes = %v, want session model gpt-5.2", repeatModels)
 	}
-	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 || snap.TokensUsed != 100 {
-		t.Fatalf("RootCodeBudget after fresh repeats = %+v, want queries=2 tokens=100", snap)
+	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 {
+		t.Fatalf("RootCodeBudget after fresh repeats = %+v, want queries=2", snap)
 	}
 
 	// 2. Explicit model:"fast" opts into the cheap tier.
@@ -3149,8 +2740,8 @@ func TestRunCode_LLMQueryOutputTruncationBillsUsageAndRetriesFresh(t *testing.T)
 	if got := sess.contextMgr.CumulativeUsage(); got.TotalTokens != 34 {
 		t.Fatalf("contextMgr usage after truncated reply = %+v, want 34 total tokens billed", got)
 	}
-	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 1 || snap.TokensUsed != 34 {
-		t.Fatalf("RootCodeBudget after truncated reply = %+v, want queries=1 tokens=34", snap)
+	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 1 {
+		t.Fatalf("RootCodeBudget after truncated reply = %+v, want queries=1", snap)
 	}
 
 	second := host.LLMQuery(tripwireCtx(t), codemode.BridgeLLMRequest{QueryID: "q-trunc-2", Prompt: "TRUNCATION_PROMPT"})
@@ -3166,7 +2757,7 @@ func TestRunCode_LLMQueryOutputTruncationBillsUsageAndRetriesFresh(t *testing.T)
 	if outbound != 2 {
 		t.Fatalf("outbound requests = %d, want 2 (the retry must run a fresh request)", outbound)
 	}
-	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 || snap.TokensUsed != 69 {
-		t.Fatalf("RootCodeBudget after retry = %+v, want queries=2 tokens=69", snap)
+	if snap := sess.rootCodeBudget.Snapshot(); snap.LLMQueriesUsed != 2 {
+		t.Fatalf("RootCodeBudget after retry = %+v, want queries=2", snap)
 	}
 }

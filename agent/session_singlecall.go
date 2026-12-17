@@ -27,16 +27,12 @@ func (s *Session) completeSingleShot(ctx context.Context, req singlecall.Request
 	var admitAttempt singlecall.AttemptAdmitter
 	if budget := s.effectiveRootCodeBudget(ctx); budget != nil {
 		admitAttempt = func(isRepair bool) (func(llm.Usage), error) {
-			var err error
-			if isRepair {
-				err = budget.CheckTokens()
-			} else {
-				err = budget.AdmitLLMQuery()
+			if !isRepair {
+				if err := budget.AdmitLLMQuery(); err != nil {
+					return nil, err
+				}
 			}
-			if err != nil {
-				return nil, err
-			}
-			return budget.RecordUsage, nil
+			return func(llm.Usage) {}, nil
 		}
 	}
 

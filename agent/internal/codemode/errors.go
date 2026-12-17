@@ -291,8 +291,7 @@ func formatLimitDiagnostics(ctx CellErrorContext) string {
 	parts = append(parts, "limit="+limitLabel)
 	if ctx.Budget != nil {
 		snap := ctx.Budget.Snapshot()
-		budgetStr := fmt.Sprintf("budget(tokens_remaining=%d/%d llm_queries_remaining=%d/%d agent_runs_remaining=%d/%d",
-			snap.TokensRemaining, snap.MaxTokens,
+		budgetStr := fmt.Sprintf("budget(llm_queries_remaining=%d/%d agent_runs_remaining=%d/%d",
 			snap.LLMQueriesRemaining, snap.MaxLLMQueries,
 			snap.AgentRunsRemaining, snap.MaxAgentRuns,
 		)

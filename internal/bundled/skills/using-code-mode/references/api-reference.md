@@ -21,7 +21,7 @@ The `run_code` runtime executes an async JavaScript function body inside a sandb
 - `store(key, val)` / `load(key)` — Explicit persistent key-value helpers backed by the session workspace. Merge-safe helpers: `store.append(key, item)` (grow-only array append), `store.addSet(key, item, keyFn?)` (deduplicated set union), and `store.merge(key, delta, joinFn?)` (object spread or custom join).
 - `workspace.keys()` — Sorted array of persisted workspace variable names.
 - `workspace.reset()` — Clears all persisted workspace variables.
-- `await workspace.budget()` — Returns `{ llm_queries_used, llm_queries_remaining, max_llm_queries, agent_runs_used, agent_runs_remaining, max_agent_runs, tokens_used, tokens_remaining, max_tokens }`. The tree-wide `RootCodeBudget` uses spent-only accounting and resets its counters at each root turn, so its caps refuse further nested/child calls without aborting the root outer turn that already started.
+- `await workspace.budget()` — Returns `{ llm_queries_used, llm_queries_remaining, max_llm_queries, agent_runs_used, agent_runs_remaining, max_agent_runs }`. The tree-wide `RootCodeBudget` resets its counters at each root turn, so its caps refuse further nested/child calls without aborting the root outer turn that already started.
 
 ## `tools.*` — Session tool bridge
 
@@ -91,7 +91,7 @@ Reads `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"` refere
 | Per-cell `llm.query` calls | 64 (max 16 concurrent, 120,000 chars/prompt) |
 | Per-cell `agents.*` runs | 64 (max 8 concurrent across `agents.run`, `agents.spawn`, and `agents.send`) |
 | Per-cell timeout / output | 300,000 ms (max 1,800,000 ms) / 4,000 tokens (max 16,000) |
-| Tree-wide `RootCodeBudget` | 256 `llm.query`, 128 `agents.*`, 2,000,000 effective tokens (uncached input + writes + output + 0.1x cache reads; spent-only accounting reset per root turn; caps nested/child calls without aborting root outer turns) |
+| Tree-wide `RootCodeBudget` | 256 `llm.query`, 128 `agents.*` (counters reset per root turn; caps nested/child calls without aborting root outer turns) |
 
 - **`ToolError`** (`err.tool`, `err.code`, `err.kind`, `err.passThrough`, `err.structuredContent?`, `err.artifactRef?`): Raised when a tool call fails, is rejected, or has invalid arguments. Unknown-tool errors suggest top BM25 matches; validation errors append the tool's compact `.d.ts` signature; `artifacts.*` unknown/snake_case options reject with exact camelCase hints.
 - **`SchemaValidationError`** (`err.code`, `err.kind === "schema"`, `err.structuredContent?`): Raised when `llm.query` or `llm.map` output still fails the requested JSON Schema after lossless coercion and 1-shot repair. (`agents.run` and `agents.send` instead report schema validity on the result via `structured_valid`.)
