@@ -46,19 +46,17 @@ function SnapshotSlot({ field, params: { owner, displayID, session: threadRef },
     () => <SnapshotSource url={url} threadRef={threadRef} reopen={reopen} />,
     [url, threadRef, reopen],
   );
-  // Dockview moves a panel's DOM into a popout window without re-rendering the
-  // pane, so the pane document is the signal that its target moved. Registering
-  // again lets the workspace place a frame that stayed in the opener.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: paneDocument is a deliberate trigger-only dep for Dockview's popout DOM move
   useLayoutEffect(() => {
     const node = slot.current;
     if (!register || !node) return;
     return register({ key: url, owner, [field]: node });
-  }, [register, url, owner, field, paneDocument]);
-  // Merge a retried source without re-registering, so reopening a row never parks the live frame.
+  }, [register, url, owner, field]);
+  // Refresh placement on retries and Dockview document moves without releasing
+  // the slot. After the conversation closes, the tab alone keeps the frame alive.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: paneDocument signals that Dockview moved the slot
   useLayoutEffect(() => {
     if (register) register({ key: url, source });
-  }, [register, url, source]);
+  }, [register, url, source, paneDocument]);
   // Merge visibility without re-registering, so a tab switch never parks the frame.
   useLayoutEffect(() => {
     if (field === "tab") register?.({ key: url, visible });
