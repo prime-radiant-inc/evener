@@ -164,6 +164,40 @@ func anchorRelativeStateDir(dir string) (string, bool) {
 	return cwd + string(filepath.Separator) + dir, true
 }
 
+// restoredProjectDir keeps a restored session on its recorded project home.
+// Legacy root metadata without a worktree record may have saved another
+// project's working directory after a --dir resume; when that saved path
+// resolves outside the state bucket and the transcript header names a
+// directory that still resolves into the bucket, the header supplies the
+// original home. Otherwise the existing HomeDir fallback remains.
+func restoredProjectDir(meta schema.SessionMeta, header transcript.Header, stateDir string) string {
+	home := meta.HomeDir()
+	if meta.ProjectDir != "" || meta.WorktreePath != "" || meta.WorktreeRestoreRoot != "" || meta.IsSubagent || stateDir == "" {
+		return home
+	}
+	bucketID := filepath.Base(filepath.Clean(stateDir))
+	if bucketID == sharedBucketName || identifier.ValidateProjectID(bucketID) != nil {
+		return home
+	}
+	saved := strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	if saved == "" || !filepath.IsAbs(saved) {
+		return home
+	}
+	savedProject, err := identifier.ResolveProject(saved)
+	if err != nil || savedProject.ID == "" || savedProject.ID == bucketID {
+		return home
+	}
+	original := strings.TrimSpace(header.WorkingDir)
+	if original == "" || !filepath.IsAbs(original) {
+		return home
+	}
+	originalProject, err := identifier.ResolveProject(original)
+	if err != nil || originalProject.ID != bucketID {
+		return home
+	}
+	return canonicalOrClean(original)
+}
+
 // resolveStatePathComponents walks an absolute path component by component,
 // resolving each existing component's symlinks before the next is applied,
 // so ".." pops the physical parent the kernel would choose. The first
@@ -1665,7 +1699,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	// restore environment's working directory: a caller's --dir moves the
 	// runtime working directory without moving the project the session
 	// belongs to.
-	s.projectDir = meta.HomeDir()
+	s.projectDir = restoredProjectDir(meta, restoredTranscriptHeader, cfg.StateDir)
 	chosen := canonicalOrClean(env.WorkingDirectory())
 	explicitDir := restoreCfg.ExplicitWorkingDir
 	if explicitDir && s.projectDir != "" && chosen == canonicalOrClean(s.projectDir) {

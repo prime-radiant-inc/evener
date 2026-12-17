@@ -788,6 +788,8 @@ func (s *Session) persistedWorktreeLaneLocked() worktreeLaneState {
 		if persisted.RestoreRoot == "" {
 			persisted.RestoreRoot = activeRestoreRoot
 		}
+	} else if s.worktreeStartupOccupancy {
+		persisted = WorktreeLane{}
 	}
 	return worktreeLaneState{
 		Persisted:      persisted,
@@ -805,9 +807,10 @@ func (s *Session) WorktreeLane() WorktreeLane {
 }
 
 // clearRetainedWorktreeLocked drops a resumed session's retained lane record
-// once a deliberate worktree switch or exit owns the worktree fields, keeping
-// the lane path for close-time release of this session's own marker. Callers
-// hold s.mu or are still constructing the session before publication.
+// and startup occupancy marker once a deliberate worktree switch or exit owns
+// the worktree fields, keeping the retained lane path for close-time release
+// of this session's own marker. Callers hold s.mu or are still constructing
+// the session before publication.
 func (s *Session) clearRetainedWorktreeLocked() {
 	if s.worktreeRetainedManaged && strings.TrimSpace(s.worktreeRetainedPath) != "" {
 		s.worktreeRetiredManagedPaths = append(s.worktreeRetiredManagedPaths, s.worktreeRetainedPath)
@@ -815,6 +818,7 @@ func (s *Session) clearRetainedWorktreeLocked() {
 	s.worktreeRetainedPath = ""
 	s.worktreeRetainedManaged = false
 	s.worktreeRetainedRestoreRoot = ""
+	s.worktreeStartupOccupancy = false
 }
 
 // TransferWorktreeLaneTo rewrites this session's managed-lane occupancy marker

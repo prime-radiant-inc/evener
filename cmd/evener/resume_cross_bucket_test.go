@@ -70,9 +70,9 @@ func seedCrossBucketSession(t *testing.T, bucketDir, sessionID string, mutate fu
 	seedCrossBucketSessionWithWorkingDir(t, bucketDir, sessionID, bucketDir, mutate)
 }
 
-func seedCrossBucketSessionWithWorkingDir(t *testing.T, bucketDir, sessionID, workingDir string, mutate func(*schema.SessionMeta)) {
+func seedCrossBucketSessionWithWorkingDir(t *testing.T, bucketDir, sessionID, workingDir string, mutate func(*schema.SessionMeta), forkWorkingDir ...string) {
 	t.Helper()
-	seedResumableSessionWithWorkingDir(t, bucketDir, sessionID, sessionID, workingDir)
+	seedResumableSessionWithWorkingDir(t, bucketDir, sessionID, sessionID, workingDir, forkWorkingDir...)
 	meta, err := schema.LoadSessionMeta(bucketDir, sessionID)
 	if err != nil {
 		t.Fatalf("load seeded meta: %v", err)
@@ -545,12 +545,13 @@ func TestResumeForkFallsBackToRecordedHomeForForeignInheritedDir(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := newCrossBucketHome(t)
-			seedCrossBucketSessionWithWorkingDir(t, home.bucketA, crossBucketSessionID, tc.inherited(t, home), func(m *schema.SessionMeta) {
+			inherited := tc.inherited(t, home)
+			seedCrossBucketSessionWithWorkingDir(t, home.bucketA, crossBucketSessionID, inherited, func(m *schema.SessionMeta) {
 				m.ParentSessionID = identifier.MustNewSessionID()
 				m.DivergenceTurn = 1
 				m.ProjectDir = home.projectA
 				m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
-			})
+			}, inherited)
 			runCrossBucketBoth(t, home.projectB, crossBucketSessionID, func(t *testing.T, capture *resumeCapture) {
 				if capture.stateDir != home.bucketA || capture.workingDir != home.projectA || capture.project.ID != home.projectAID {
 					t.Errorf("resumed state=%q dir=%q project=%q, want bucket %q home %q project %q", capture.stateDir, capture.workingDir, capture.project.ID, home.bucketA, home.projectA, home.projectAID)

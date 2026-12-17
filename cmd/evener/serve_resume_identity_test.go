@@ -22,7 +22,7 @@ func seedResumableSession(t *testing.T, stateDir, sessionID string, headerSessio
 	seedResumableSessionWithWorkingDir(t, stateDir, sessionID, headerSessionID, stateDir)
 }
 
-func seedResumableSessionWithWorkingDir(t *testing.T, stateDir, sessionID, headerSessionID, workingDir string) {
+func seedResumableSessionWithWorkingDir(t *testing.T, stateDir, sessionID, headerSessionID, workingDir string, forkWorkingDir ...string) {
 	t.Helper()
 	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
 		ID: sessionID, ProfileID: "openai", Model: "gpt-test",
@@ -31,12 +31,16 @@ func seedResumableSessionWithWorkingDir(t *testing.T, stateDir, sessionID, heade
 	}
 	// SaveSessionMeta creates <stateDir>/sessions.
 	path := filepath.Join(stateDir, "sessions", sessionID+".transcript.jsonl")
-	writer, err := transcript.NewWriter(path, transcript.Header{
+	header := transcript.Header{
 		SessionID:  headerSessionID,
 		ProfileID:  "openai",
 		Model:      "gpt-test",
 		WorkingDir: workingDir,
-	})
+	}
+	if len(forkWorkingDir) > 0 {
+		header.ForkWorkingDir = &forkWorkingDir[0]
+	}
+	writer, err := transcript.NewWriter(path, header)
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)
 	}

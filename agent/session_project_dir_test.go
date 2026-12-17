@@ -7,7 +7,10 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
 
 func TestRestoreExplicitDirKeepsProjectDirAcrossAutosave(t *testing.T) {
@@ -67,5 +70,79 @@ func TestProjectName_KeepsRuntimeOriginForSameRepoWorktree(t *testing.T) {
 	}
 	if got := projectName(meta); got != "origin-label" {
 		t.Fatalf("projectName = %q, want the same-repo origin label", got)
+	}
+}
+
+func TestRestoreLegacyProjectDirRepairsOriginalHomeFromHeader(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		headerDir func(projectA, projectB string) string
+		wantHome  func(projectA, projectB string) string
+	}{
+		{name: "header supplies original home", headerDir: func(a, _ string) string { return a }, wantHome: func(a, _ string) string { return a }},
+		{name: "header outside bucket keeps saved fallback", headerDir: func(_, b string) string { return b }, wantHome: func(_, b string) string { return b }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newScriptedLaneRepo(t)
+			projectA := scriptedCanonicalDir(t, t.TempDir())
+			projectB := scriptedCanonicalDir(t, t.TempDir())
+			projectAInfo, err := identifier.ResolveProject(projectA)
+			if err != nil {
+				t.Fatalf("resolve project A: %v", err)
+			}
+			projectBInfo, err := identifier.ResolveProject(projectB)
+			if err != nil {
+				t.Fatalf("resolve project B: %v", err)
+			}
+			if projectAInfo.ID == projectBInfo.ID {
+				t.Fatalf("fixture projects share ID %q", projectAInfo.ID)
+			}
+			id := "01RESTORELEGACYHOME000001"
+			bucket := filepath.Join(t.TempDir(), "projects", projectAInfo.ID)
+			if err := os.MkdirAll(filepath.Dir(schema.SessionTranscriptPath(bucket, id)), 0o755); err != nil {
+				t.Fatalf("create bucket sessions dir: %v", err)
+			}
+			writer, err := transcript.NewWriter(schema.SessionTranscriptPath(bucket, id), transcript.Header{
+				SessionID: id, ProfileID: "openai", Model: "gpt-5.2", WorkingDir: tc.headerDir(projectA, projectB),
+			})
+			if err != nil {
+				t.Fatalf("write transcript header: %v", err)
+			}
+			if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("legacy")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatalf("record legacy turn: %v", err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatalf("close transcript: %v", err)
+			}
+			meta := schema.SessionMeta{
+				ID: id, ProfileID: "openai", Model: "gpt-5.2",
+				EnvInfo: schema.EnvironmentInfo{WorkingDir: projectB},
+			}
+			cfg := r.restoreConfig()
+			cfg.StateDir = bucket
+			cfg.ExplicitWorkingDir = true
+			sess, err := r.restoreSessionOn(execenv.NewLocalExecutionEnvironment(projectA), meta, cfg)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			t.Cleanup(func() { sess.Close() })
+			wantHome := tc.wantHome(projectA, projectB)
+			got := sess.Meta()
+			if got.ProjectDir != wantHome || got.HomeDir() != wantHome {
+				t.Fatalf("restored project=%q home=%q, want %q", got.ProjectDir, got.HomeDir(), wantHome)
+			}
+			if err := sess.autoSaveMeta(); err != nil {
+				t.Fatalf("autoSaveMeta: %v", err)
+			}
+			persisted, err := schema.LoadSessionMeta(bucket, id)
+			if err != nil {
+				t.Fatalf("load autosaved meta: %v", err)
+			}
+			if persisted.ProjectDir != wantHome || persisted.HomeDir() != wantHome {
+				t.Fatalf("persisted project=%q home=%q, want %q", persisted.ProjectDir, persisted.HomeDir(), wantHome)
+			}
+		})
 	}
 }

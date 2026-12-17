@@ -899,11 +899,11 @@ func TestInitInside_ManagedUnlocked_LocksAtSessionStart(t *testing.T) {
 		t.Errorf("lock = (%v,%q), want locked with %q", locked, reason, wantMarker)
 	}
 	meta := sess.Meta()
-	if meta.WorktreePath != path {
-		t.Errorf("Meta().WorktreePath = %q, want %q", meta.WorktreePath, path)
+	if got := sess.WorktreeLane().Path; got != path {
+		t.Errorf("WorktreeLane().Path = %q, want active occupancy %q", got, path)
 	}
-	if !meta.WorktreeManaged {
-		t.Error("Meta().WorktreeManaged = false, want true")
+	if meta.WorktreePath != "" || meta.WorktreeManaged {
+		t.Errorf("Meta worktree = (%q,%v), want empty target preserved", meta.WorktreePath, meta.WorktreeManaged)
 	}
 }
 
@@ -929,8 +929,97 @@ func TestInitInside_ManagedForeign_WarnsAndContinuesCoOccupying(t *testing.T) {
 	// The session continues (a session cannot be un-launched) and still
 	// tracks its own occupancy despite the foreign lock (spec §5: "the
 	// session continues but warns loudly that it is co-occupying").
-	if got := sess.Meta().WorktreePath; got != path {
-		t.Errorf("Meta().WorktreePath = %q, want %q (co-occupying still tracked)", got, path)
+	if got := sess.WorktreeLane().Path; got != path {
+		t.Errorf("WorktreeLane().Path = %q, want active occupancy %q (co-occupying still tracked)", got, path)
+	}
+	if got := sess.Meta().WorktreePath; got != "" {
+		t.Errorf("Meta().WorktreePath = %q, want empty target preserved", got)
+	}
+}
+
+func TestRestoreStartupOccupancyPreservesResumeTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, id, parentID, laneLock string
+		explicit                     bool
+		wantUnlockedAfterClose       bool
+	}{
+		{
+			name: "explicit dir into kept lane keeps empty target",
+			id:   "01STARTUPTARGETEMPTY000001", explicit: true, wantUnlockedAfterClose: true,
+		},
+		{
+			name: "fork sharing locked lane keeps inherited target",
+			id:   "01STARTUPTARGETFORK0000001", parentID: "01STARTUPTARGETPARENT00001", laneLock: "evener:someone-else-session",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := newScriptedLaneRepo(t)
+			lane := sr.addManagedLane(t, "lane")
+			if tc.laneLock == "" {
+				sr.unlockLane(t, lane)
+			} else {
+				sr.setLaneLock(t, lane, tc.laneLock)
+			}
+			meta := schema.SessionMeta{
+				ID: tc.id, ProfileID: "openai", Model: "gpt-5.2",
+				ParentSessionID: tc.parentID, ProjectDir: sr.mainRoot,
+				EnvInfo: schema.EnvironmentInfo{WorkingDir: sr.mainRoot},
+			}
+			cfg := sr.restoreConfig()
+			cfg.ExplicitWorkingDir = tc.explicit
+			sess, err := sr.restoreSessionOn(execenv.NewLocalExecutionEnvironment(lane), meta, cfg)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			closed := false
+			t.Cleanup(func() {
+				if !closed {
+					sess.Close()
+				}
+			})
+			if got := sess.currentEnv().WorkingDirectory(); got != lane {
+				t.Fatalf("currentEnv WorkingDirectory = %q, want lane %q", got, lane)
+			}
+			if got := sess.WorktreeLane().Path; got != lane {
+				t.Fatalf("WorktreeLane().Path = %q, want active occupancy %q for tools and clear", got, lane)
+			}
+			got := sess.Meta()
+			if got.WorktreePath != "" || got.WorktreeManaged || got.WorktreeRestoreRoot != "" {
+				t.Fatalf("Meta worktree = (%q,%v,%q), want original empty target preserved", got.WorktreePath, got.WorktreeManaged, got.WorktreeRestoreRoot)
+			}
+			if tc.parentID != "" && !got.InheritsWorktreeWorkingDir() {
+				t.Fatal("fork sharing its parent's lane lost inherited working-directory lookup")
+			}
+			if err := sess.autoSaveMeta(); err != nil {
+				t.Fatalf("autoSaveMeta: %v", err)
+			}
+			persisted, err := schema.LoadSessionMeta(sr.stateDir, tc.id)
+			if err != nil {
+				t.Fatalf("load autosaved meta: %v", err)
+			}
+			if persisted.WorktreePath != "" || persisted.WorktreeManaged || persisted.WorktreeRestoreRoot != "" {
+				t.Fatalf("persisted worktree = (%q,%v,%q), want empty target preserved", persisted.WorktreePath, persisted.WorktreeManaged, persisted.WorktreeRestoreRoot)
+			}
+			wantMarker := tc.laneLock
+			if wantMarker == "" {
+				wantMarker = worktree.FormatSessionMarker(tc.id)
+			}
+			if _, locked, reason := sr.laneLocked(t, lane); !locked || reason != wantMarker {
+				t.Fatalf("live lane lock = (%v,%q), want (%v,%q)", locked, reason, true, wantMarker)
+			}
+			sess.Close()
+			closed = true
+			_, locked, reason := sr.laneLocked(t, lane)
+			if tc.wantUnlockedAfterClose {
+				if locked {
+					t.Fatalf("close lane lock = (%v,%q), want unlocked", locked, reason)
+				}
+			} else if !locked || reason != tc.laneLock {
+				t.Fatalf("close lane lock = (%v,%q), want foreign marker preserved %q", locked, reason, tc.laneLock)
+			}
+		})
 	}
 }
 
@@ -1354,8 +1443,11 @@ func assertCoOccupyingUnknownOwnerTracked(t *testing.T, r *wtRepo, sess *Session
 	if !anyContainsAll(msgs, path, "an unknown owner", "co-occupying") {
 		t.Errorf("no co-occupying notice naming an unknown owner: %v", msgs)
 	}
-	if got := sess.Meta().WorktreePath; got != path {
-		t.Errorf("Meta().WorktreePath = %q, want %q (co-occupying still tracked)", got, path)
+	if got := sess.WorktreeLane().Path; got != path {
+		t.Errorf("WorktreeLane().Path = %q, want active occupancy %q (co-occupying still tracked)", got, path)
+	}
+	if got := sess.Meta().WorktreePath; got != "" {
+		t.Errorf("Meta().WorktreePath = %q, want empty target preserved", got)
 	}
 }
 
@@ -1444,8 +1536,11 @@ func TestInitInside_SymlinkSpelledCwdCanonicalizesStoredPathAndLockKey(t *testin
 
 	sess := newSession(t, withDir(alias), withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: r.stateDir}))
 
-	if got := sess.Meta().WorktreePath; got != path {
-		t.Errorf("Meta().WorktreePath = %q, want canonical %q (symlink-spelled launch cwd escaped canonicalization)", got, path)
+	if got := sess.WorktreeLane().Path; got != path {
+		t.Errorf("WorktreeLane().Path = %q, want canonical %q (symlink-spelled launch cwd escaped canonicalization)", got, path)
+	}
+	if got := sess.Meta().WorktreePath; got != "" {
+		t.Errorf("Meta().WorktreePath = %q, want empty target preserved", got)
 	}
 	entry := r.porcelainEntry(t, path)
 	wantReason := worktree.FormatSessionMarker(sess.id)

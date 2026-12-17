@@ -544,6 +544,11 @@ type Session struct {
 	worktreeRetainedPath        string
 	worktreeRetainedManaged     bool
 	worktreeRetainedRestoreRoot string
+	// worktreeStartupOccupancy marks active managed-lane occupancy established
+	// by session init inside a lane. WorktreeLane and close see it, while Meta
+	// does not persist it as a re-entry target until a deliberate enter or
+	// adopt owns the lane.
+	worktreeStartupOccupancy bool
 	// worktreeRetiredManagedPaths keeps managed lanes whose retained record was
 	// superseded by active occupancy, so clean close still releases this
 	// session's own markers on them.
