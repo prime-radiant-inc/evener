@@ -155,6 +155,16 @@ func NewProjectMapCache() *ProjectMapCache {
 	}
 }
 
+// SetResolverForTest replaces the resolver the cache memoizes and clears
+// cached answers, so a test can count or block specific path resolutions.
+func (c *ProjectMapCache) SetResolverForTest(resolve func(string) (identifier.Project, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.resolve = resolve
+	c.entries = make(map[string]projectMapCacheEntry)
+	c.failures = make(map[string]error)
+}
+
 // ResolveProjectMap resolves every distinct live/past working directory once
 // at the tree ingestion boundary, memoizing guarded answers across captures.
 // Failed resolutions are intentionally absent; pathless entries remain in

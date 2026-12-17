@@ -596,6 +596,67 @@ func TestProjectDeleteResolutionFailureDoesNotPartiallyDelete(t *testing.T) {
 	}
 }
 
+func TestProjectDeleteUnrelatedProjectIgnoresMissingHomeInAnotherBucket(t *testing.T) {
+	root := t.TempDir()
+	healthyDir := filepath.Join(root, "healthy")
+	otherDir := filepath.Join(root, "other")
+	for _, dir := range []string{healthyDir, otherDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	healthy, err := identifier.ResolveProject(healthyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := identifier.ResolveProject(otherDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectsRoot := filepath.Join(root, "projects")
+	healthyState := filepath.Join(projectsRoot, healthy.ID)
+	otherState := filepath.Join(projectsRoot, other.ID)
+	writeSession(t, healthyState, projectDeleteCanonicalSessionIDs[0], healthyDir)
+	writeSession(t, otherState, projectDeleteCanonicalSessionIDs[1], otherDir)
+	meta, err := schema.LoadSessionMeta(otherState, projectDeleteCanonicalSessionIDs[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.ProjectDir = filepath.Join(otherDir, "deleted-launch-subdir")
+	if err := schema.SaveSessionMeta(otherState, meta); err != nil {
+		t.Fatal(err)
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	web := NewWebServer(hubcore.WebConfig{Past: past, Roster: hubcore.NewRosterWithEntries()})
+
+	resp, err := dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+		Key:        healthy.ID,
+		WorkingDir: healthy.CanonicalPath,
+	})
+	if err != nil {
+		t.Fatalf("delete unrelated healthy project: %v", err)
+	}
+	if len(resp.Deleted) != 1 {
+		t.Fatalf("deleted = %v, want only the healthy session", resp.Deleted)
+	}
+	otherMeta := filepath.Join(otherState, "sessions", projectDeleteCanonicalSessionIDs[1]+".meta.json")
+	if _, err := os.Stat(otherMeta); err != nil {
+		t.Fatalf("missing-home session in another bucket was touched: %v", err)
+	}
+
+	_, err = dispatchProjectDelete(t, web, appwire.ProjectDeleteParams{
+		Key:        other.ID,
+		WorkingDir: other.CanonicalPath,
+	})
+	var wireErr appwire.WireError
+	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInternalError {
+		t.Fatalf("deleting target with unresolved recorded home: error = %v, want internal membership failure", err)
+	}
+	if _, err := os.Stat(otherMeta); err != nil {
+		t.Fatalf("target session was partially deleted: %v", err)
+	}
+}
+
 func initProjectDeleteRepo(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {

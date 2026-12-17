@@ -143,6 +143,32 @@ func TestHubSearchRecordedProjectDirMatchBeforeAndAfterOverride(t *testing.T) {
 	}
 }
 
+func TestHubSearchLegacyWorktreeMatchesRestoreRoot(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	projectsRoot := filepath.Join(t.TempDir(), "projects")
+	stateDir := hubtest.ProjectDir(t, projectsRoot, "bucket")
+	home := filepath.Join(t.TempDir(), "zulu-restore")
+	runtimeDir := filepath.Join(t.TempDir(), "yankee-lane")
+	id := hubtest.SessionID(t)
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+		ID: id, CreatedAt: now, UpdatedAt: now, Name: "Legacy worktree session",
+		WorktreePath: runtimeDir, WorktreeManaged: true, WorktreeRestoreRoot: home,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	for _, query := range []string{"zulu-restore", "/z", "yankee-lane", "/y"} {
+		resp, err := hubSearch(context.Background(), hubcore.WebConfig{Past: past}, appwire.SearchParams{Query: query}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := searchIDs(resp.Past); !slices.Contains(got, id) {
+			t.Fatalf("query %q: past = %v, want legacy worktree session %s", query, got, id)
+		}
+	}
+}
+
 // A bounded past fetch must not crowd out a live session's own prompt match:
 // more than searchPastLimit other past-only sessions also matching the query,
 // all newer than the live session's own past-index entry, must not push that

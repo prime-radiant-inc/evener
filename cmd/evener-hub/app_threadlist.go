@@ -427,10 +427,11 @@ func annotateThreadProjectsForConfig(cfg hubcore.WebConfig, threads []appwire.Th
 // indexedThreadRecord is the hub's recorded project evidence for a local
 // session: its recorded home, saved worktree record, and state bucket ID.
 type indexedThreadRecord struct {
-	Home            string
-	WorktreePath    string
-	WorktreeManaged bool
-	ProjectID       string
+	Home                string
+	WorktreePath        string
+	WorktreeManaged     bool
+	WorktreeRestoreRoot string
+	ProjectID           string
 }
 
 func (r indexedThreadRecord) hasProjectEvidence() bool {
@@ -459,11 +460,12 @@ func (r indexedThreadRecord) project(lookup func(string) (identifier.Project, bo
 
 func (r indexedThreadRecord) originCheck(runtime string) recordedRuntimeOrigin {
 	return recordedRuntimeOrigin{
-		Home:            r.Home,
-		Runtime:         runtime,
-		WorktreePath:    r.WorktreePath,
-		WorktreeManaged: r.WorktreeManaged,
-		ProjectID:       r.ProjectID,
+		Home:                r.Home,
+		Runtime:             runtime,
+		WorktreePath:        r.WorktreePath,
+		WorktreeManaged:     r.WorktreeManaged,
+		WorktreeRestoreRoot: r.WorktreeRestoreRoot,
+		ProjectID:           r.ProjectID,
 	}
 }
 
@@ -490,10 +492,11 @@ func indexedThreadRecordFor(cfg hubcore.WebConfig, thread appwire.Thread) (index
 func indexedThreadRecordFromMeta(meta schema.SessionMeta, stateDir string) indexedThreadRecord {
 	projectID, _ := stateDirProjectID(stateDir)
 	return indexedThreadRecord{
-		Home:            strings.TrimSpace(meta.HomeDir()),
-		WorktreePath:    meta.WorktreePath,
-		WorktreeManaged: meta.WorktreeManaged,
-		ProjectID:       projectID,
+		Home:                strings.TrimSpace(meta.HomeDir()),
+		WorktreePath:        meta.WorktreePath,
+		WorktreeManaged:     meta.WorktreeManaged,
+		WorktreeRestoreRoot: meta.WorktreeRestoreRoot,
+		ProjectID:           projectID,
 	}
 }
 
@@ -576,19 +579,21 @@ func verifyThreadListGitOrigins(cfg hubcore.WebConfig, threads []appwire.Thread)
 // recordedRuntimeOrigin is the home-vs-runtime evidence shared by thread-list
 // and navigation origin verification.
 type recordedRuntimeOrigin struct {
-	Home            string
-	Runtime         string
-	WorktreePath    string
-	WorktreeManaged bool
-	ProjectID       string
+	Home                string
+	Runtime             string
+	WorktreePath        string
+	WorktreeManaged     bool
+	WorktreeRestoreRoot string
+	ProjectID           string
 }
 
 func recordedRuntimeOriginForMeta(meta schema.SessionMeta) recordedRuntimeOrigin {
 	return recordedRuntimeOrigin{
-		Home:            meta.HomeDir(),
-		Runtime:         meta.EnvInfo.WorkingDir,
-		WorktreePath:    meta.WorktreePath,
-		WorktreeManaged: meta.WorktreeManaged,
+		Home:                meta.HomeDir(),
+		Runtime:             meta.EnvInfo.WorkingDir,
+		WorktreePath:        meta.WorktreePath,
+		WorktreeManaged:     meta.WorktreeManaged,
+		WorktreeRestoreRoot: meta.WorktreeRestoreRoot,
 	}
 }
 
@@ -599,11 +604,11 @@ func recordedRuntimeOriginForMeta(meta schema.SessionMeta) recordedRuntimeOrigin
 // evidence only if the saved CWD names that lane and the segment matches the
 // resolved home project.
 func (e recordedRuntimeOrigin) runtimeBelongsToHome(resolve func(string) (identifier.Project, error)) bool {
-	home := strings.TrimSpace(e.Home)
-	runtime := strings.TrimSpace(e.Runtime)
-	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
+	if e.sameRecordedPath() {
 		return true
 	}
+	home := strings.TrimSpace(e.Home)
+	runtime := strings.TrimSpace(e.Runtime)
 	homeProject, err := resolve(home)
 	if err != nil || homeProject.ID == "" {
 		if e.ProjectID == "" {
@@ -616,6 +621,44 @@ func (e recordedRuntimeOrigin) runtimeBelongsToHome(resolve func(string) (identi
 		return runtimeProject.ID == homeProject.ID
 	}
 	return missingManagedWorktreeMatchesHome(e.WorktreePath, e.WorktreeManaged, runtime, homeProject.ID)
+}
+
+func (e recordedRuntimeOrigin) sameRecordedPath() bool {
+	home := strings.TrimSpace(e.Home)
+	runtime := strings.TrimSpace(e.Runtime)
+	return home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime)
+}
+
+// runtimeOriginAgreesWithoutRuntimeProbe verifies the saved runtime origin
+// from recorded metadata and local home/restore-root paths when probing the
+// runtime directory itself would risk blocking on an unavailable mount.
+func (e recordedRuntimeOrigin) runtimeOriginAgreesWithoutRuntimeProbe(resolve func(string) (identifier.Project, error)) bool {
+	if e.sameRecordedPath() {
+		return true
+	}
+	homeID := e.ProjectID
+	if home := strings.TrimSpace(e.Home); home != "" {
+		if project, err := resolve(home); err == nil && project.ID != "" {
+			homeID = project.ID
+		}
+	}
+	if homeID == "" {
+		return false
+	}
+	runtime := strings.TrimSpace(e.Runtime)
+	if missingManagedWorktreeMatchesHome(e.WorktreePath, e.WorktreeManaged, runtime, homeID) {
+		return true
+	}
+	lane := strings.TrimSpace(e.WorktreePath)
+	if lane == "" || !identifier.PathUnder(runtime, lane) {
+		return false
+	}
+	restoreRoot := strings.TrimSpace(e.WorktreeRestoreRoot)
+	if restoreRoot == "" {
+		return false
+	}
+	restoreProject, err := resolve(restoreRoot)
+	return err == nil && restoreProject.ID != "" && restoreProject.ID == homeID
 }
 
 func missingManagedWorktreeMatchesHome(worktreePath string, worktreeManaged bool, runtime, homeProjectID string) bool {

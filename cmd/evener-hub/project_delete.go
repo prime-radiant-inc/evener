@@ -205,11 +205,7 @@ func (s *WebServer) projectDelete(ctx context.Context, params appwire.ProjectDel
 	// the same canonical identity map as tree building, but fails closed rather
 	// than presenting an unresolvable path in the no-project bucket.
 	all := s.cfg.Past.All()
-	metas := make([]schema.SessionMeta, 0, len(all))
-	for _, e := range all {
-		metas = append(metas, e.Row().Meta())
-	}
-	projects, err := hubcore.ResolveProjectMapStrict(metas, nil)
+	projects, err := projectDeleteMembership(all, params.Key)
 	if err != nil {
 		return appwire.ProjectDeleteResponse{}, appwire.InternalError("resolve project membership: " + err.Error())
 	}
@@ -1149,4 +1145,39 @@ func ownershipSkip(id string, err *projectDeletionOwnershipError) projectDeleteS
 		return projectDeleteSkip{ID: id, Reason: "resumed live", Kind: appwire.SkipKindLive}
 	}
 	return projectDeleteSkip{ID: id, Reason: err.Error()}
+}
+
+// projectDeleteMembership resolves each indexed session's project identity.
+// A missing recorded home whose state bucket names a different project cannot
+// belong to the deletion target, so it does not block deleting an unrelated
+// project. A row whose bucket matches the target or supplies no verified
+// bucket ID may belong to the target and keeps the strict resolution failure.
+func projectDeleteMembership(all []hubcore.PastEntry, targetID string) (map[string]identifier.Project, error) {
+	projects := make(map[string]identifier.Project)
+	failed := make(map[string]error)
+	for _, entry := range all {
+		path := hubcore.EffectiveWorkingDir(entry.Row().Meta())
+		if path == "" {
+			continue
+		}
+		if _, ok := projects[path]; ok {
+			continue
+		}
+		if err, ok := failed[path]; ok {
+			if bucketID, valid := stateDirProjectID(entry.StateDir); !valid || bucketID == targetID {
+				return nil, err
+			}
+			continue
+		}
+		resolved, err := hubcore.ResolveProjectMapStrict([]schema.SessionMeta{{EnvInfo: schema.EnvironmentInfo{WorkingDir: path}}}, nil)
+		if err != nil {
+			failed[path] = err
+			if bucketID, valid := stateDirProjectID(entry.StateDir); !valid || bucketID == targetID {
+				return nil, err
+			}
+			continue
+		}
+		projects[path] = resolved[path]
+	}
+	return projects, nil
 }

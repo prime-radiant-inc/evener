@@ -271,6 +271,78 @@ func TestRemovedManagedWorktreeKeepsOriginByRecordedLaneProject(t *testing.T) {
 	}
 }
 
+func TestNavigationEndedSessionsDoNotProbeRuntimePaths(t *testing.T) {
+	t.Parallel()
+	const origin = "git@github.com:owner/recorded-repo.git"
+	const runtimeOrigin = "git@github.com:owner/blocked-runtime-repo.git"
+	now := time.Now().UTC()
+	mainCheckout, _ := gittest.NewLinkedWorktree(t)
+	project, err := identifier.ResolveProject(mainCheckout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	projectsRoot := filepath.Join(root, "projects")
+	stateDir := filepath.Join(projectsRoot, project.ID)
+	blockedRuntime := filepath.Join(t.TempDir(), "stalled-mount-lane")
+	legacyID, separatedID := identifier.MustNewSessionID(), identifier.MustNewSessionID()
+	for _, meta := range []schema.SessionMeta{
+		{
+			ID: legacyID, CreatedAt: now, UpdatedAt: now,
+			WorktreePath: blockedRuntime, WorktreeManaged: true, WorktreeRestoreRoot: mainCheckout,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: blockedRuntime, GitOriginURL: origin},
+		},
+		{
+			ID: separatedID, CreatedAt: now, UpdatedAt: now,
+			ProjectDir: mainCheckout,
+			EnvInfo:    schema.EnvironmentInfo{WorkingDir: blockedRuntime, GitOriginURL: runtimeOrigin},
+		},
+	} {
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	cache := hubcore.NewProjectMapCache()
+	var probes []string
+	cache.SetResolverForTest(func(path string) (identifier.Project, error) {
+		probes = append(probes, path)
+		if path == blockedRuntime {
+			return identifier.Project{}, fmt.Errorf("blocked runtime mount")
+		}
+		return identifier.ResolveProject(path)
+	})
+	tree, _ := navProjects(t, hubcore.WebConfig{Past: past, ProjectMapCache: cache})
+	for _, path := range probes {
+		if path == blockedRuntime {
+			t.Fatalf("navigation probed ended session runtime path %q; probes=%v", path, probes)
+		}
+	}
+	if len(probes) == 0 {
+		t.Fatal("resolver seam was not called; fixture did not exercise project resolution")
+	}
+	var grouped *hubcore.TreeProject
+	for i := range tree.Projects {
+		if tree.Projects[i].Key == project.ID {
+			grouped = &tree.Projects[i]
+			break
+		}
+	}
+	if grouped == nil {
+		t.Fatalf("projects = %+v, want recorded home project %q", tree.Projects, project.ID)
+	}
+	got := map[string]bool{}
+	for _, row := range grouped.Current {
+		got[row.ID] = true
+	}
+	if !got[legacyID] || !got[separatedID] {
+		t.Fatalf("grouped sessions = %v, want both %s and %s", got, legacyID, separatedID)
+	}
+	if want := identifier.NormalizeRepository(origin); grouped.Repository != want {
+		t.Fatalf("grouped repository = %q, want legacy saved origin %q", grouped.Repository, want)
+	}
+}
+
 func TestFleetGroupingIgnoresOwningHubRuntimeOriginForResumedDir(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

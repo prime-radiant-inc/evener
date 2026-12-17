@@ -469,6 +469,12 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		}
 
 	}
+	liveLocal := make(map[string]bool, len(live))
+	for _, entry := range live {
+		if entry.SessionID != "" {
+			liveLocal[entry.SessionID] = true
+		}
+	}
 	fetch := s.remoteThreadFetch(ctx)
 	// The projection below is a pure function of the past index's generation
 	// and the remote fetch's generation, so an unchanged pair reuses the slice
@@ -550,7 +556,7 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 			s.navigationMetas.publish(pastGen, fetch.generation, metas)
 		}
 	}
-	metas = s.verifiedLocalNavigationMetas(metas, len(pastEntries))
+	metas = s.verifiedLocalNavigationMetas(metas, len(pastEntries), liveLocal)
 	// Resolve live working directories once at ingestion. BuildTree and the
 	// orphan-live projection reuse this carried identity rather than resolving
 	// in grouping or rendering loops.
@@ -659,17 +665,33 @@ func indexedLocalHome(entry hubcore.LiveEntry, homes map[string]string) (string,
 
 // verifiedLocalNavigationMetas clears a local row's runtime Git origin for
 // navigation grouping when the runtime working directory does not resolve to
-// the session's recorded home project. The cached metas slice is never mutated:
-// runtime Git details remain available to workspace readers, and same-repo
-// worktrees keep their origin for cross-host repository coalescing.
-func (s *WebServer) verifiedLocalNavigationMetas(metas []schema.SessionMeta, localCount int) []schema.SessionMeta {
+// the session's recorded home project. Ended sessions never probe their
+// runtime directory on the navigation build path: legacy rows keep their saved
+// origin without resolving paths, and rows with a separate recorded home
+// accept an origin only when recorded home or saved worktree evidence verifies
+// it, otherwise grouping falls back to the recorded project identity. The
+// cached metas slice is never mutated: runtime Git details remain available to
+// workspace readers, and live same-repo worktrees keep their origin for
+// cross-host repository coalescing.
+func (s *WebServer) verifiedLocalNavigationMetas(metas []schema.SessionMeta, localCount int, liveLocal map[string]bool) []schema.SessionMeta {
 	if localCount > len(metas) {
 		localCount = len(metas)
 	}
 	var verified []schema.SessionMeta
 	for i := 0; i < localCount; i++ {
 		meta := metas[i]
-		if strings.TrimSpace(meta.EnvInfo.GitOriginURL) == "" || s.runtimeOriginBelongsToHome(meta) {
+		if strings.TrimSpace(meta.EnvInfo.GitOriginURL) == "" {
+			continue
+		}
+		keep := strings.TrimSpace(meta.ProjectDir) == ""
+		if !keep {
+			if liveLocal[meta.ID] {
+				keep = s.runtimeOriginBelongsToHome(meta)
+			} else {
+				keep = recordedRuntimeOriginForMeta(meta).runtimeOriginAgreesWithoutRuntimeProbe(s.cfg.ProjectMapCache.ResolveProject)
+			}
+		}
+		if keep {
 			continue
 		}
 		if verified == nil {
