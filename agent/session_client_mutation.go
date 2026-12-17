@@ -1004,6 +1004,23 @@ func activeTurnNamesQueuedMutation(snapshot *clientMutationSnapshot, activeTurnI
 	return false
 }
 
+// activeIncorporatedQueueMutation finds the incorporated queue row that owns
+// the active slot. Recovery resumes it ahead of any accepted answer waiting
+// behind it, so the queued turn can settle and the answer can be claimed next.
+func activeIncorporatedQueueMutation(snapshot *clientMutationSnapshot) (string, appwire.PendingMutation, bool) {
+	if snapshot.ActiveTurnID == "" {
+		return "", appwire.PendingMutation{}, false
+	}
+	for id, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodQueue &&
+			pending.ExecutionState == "incorporated" &&
+			pending.TurnID == snapshot.ActiveTurnID {
+			return id, pending, true
+		}
+	}
+	return "", appwire.PendingMutation{}, false
+}
+
 // claimableClientMutationStartIDs returns the mutation ids of the starts the
 // claim path may claim, in the order the user spoke them: the inherited
 // recovered turn first, then each follow-up in reserved turn sequence order.
@@ -1114,6 +1131,19 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 	var claimed queuedInput
 	claimedQueue := false
 	err = s.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		if id, pending, ok := activeIncorporatedQueueMutation(snapshot); ok {
+			if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
+				return refusal
+			}
+			claimed = queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
+			if len(pending.QueueEntryIDs) == 1 {
+				claimed.ID = pending.QueueEntryIDs[0]
+			}
+			claimed.ClientMutationID = id
+			claimed.StableTurnID = pending.TurnID
+			claimed.Files = cloneAttachedFiles(snapshot.Journal[id].Files)
+			return nil
+		}
 		// No start is claimed while an interrupt fence exists. The fence names
 		// the turn a Stop is ending and stays set until that Stop finalizes, and
 		// finalization retires the fenced turn ALONE. A start claimed behind the
@@ -1187,27 +1217,6 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 				claimed.Files = cloneAttachedFiles(record.Files)
 				return nil
 			}
-		}
-		for id, pending := range snapshot.PendingExecutions {
-			if pending.Method != clientMutationMethodQueue ||
-				pending.ExecutionState != "incorporated" ||
-				pending.TurnID == "" ||
-				snapshot.ActiveTurnID != pending.TurnID {
-				continue
-			}
-			// Same refusal as the start branch: this incorporated queued turn
-			// would be announced as running too.
-			if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
-				return refusal
-			}
-			claimed = queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input})
-			if len(pending.QueueEntryIDs) == 1 {
-				claimed.ID = pending.QueueEntryIDs[0]
-			}
-			claimed.ClientMutationID = id
-			claimed.StableTurnID = pending.TurnID
-			claimed.Files = cloneAttachedFiles(snapshot.Journal[id].Files)
-			return nil
 		}
 		if _, ok := snapshot.queueHeadTurnID(); !ok {
 			return nil
@@ -2128,22 +2137,19 @@ func (snapshot *clientMutationSnapshot) queueHeadTurnID() (string, bool) {
 // the snapshot it is handed, which is what lets the caller read a generation in
 // place.
 func (s *Session) runnableClientMutationStartTurnIn(snapshot *clientMutationSnapshot) (string, bool) {
+	if _, pending, ok := activeIncorporatedQueueMutation(snapshot); ok {
+		return pending.TurnID, true
+	}
 	if snapshot.InterruptFence == nil {
 		if startIDs := s.claimableClientMutationStartIDs(snapshot); len(startIDs) > 0 {
-			// The start branch is settled BEFORE the queue branches, because the claim
+			// The start branch is settled BEFORE the queue-head branch, because the claim
 			// path claims the ordered start head whenever a start is claimable, fence
 			// aside. Answering from the map's order instead could name a claimable queue
 			// entry while the claim takes a start, arming cancellation for the wrong turn.
+			// An incorporated queue row owning the active slot has already been
+			// handled above so it can settle before a queued answer starts.
 			startTurnID := snapshot.PendingExecutions[startIDs[0]].TurnID
 			return startTurnID, startTurnID != ""
-		}
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodQueue &&
-			pending.ExecutionState == "incorporated" &&
-			pending.TurnID != "" &&
-			snapshot.ActiveTurnID == pending.TurnID {
-			return pending.TurnID, true
 		}
 	}
 	if turnID, ok := snapshot.queueHeadTurnID(); ok {
