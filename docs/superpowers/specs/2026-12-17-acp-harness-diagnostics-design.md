@@ -2,9 +2,11 @@
 
 Draft for review. Responds to [#9022](https://github.com/prime-radiant-inc/evener/issues/9022) (with companions #9020, #9021, #9023). The issue asks for an `evener doctor harnesses` check; this design treats it as a request for working instruments when a harness will not start, and answers it with one diagnostic captured when a launch fails and rendered in every Evener surface.
 
+Builds on [#9020](https://github.com/prime-radiant-inc/evener/issues/9020), which another agent is implementing: Evener launches only harnesses the operator installs, resolving a manual registry entry and then the built-in recipe on absolute `PATH` entries, with no private bundle. This design assumes that resolution and adds no bundle-specific facts.
+
 ## Intent
 
-When an ACP harness fails, the operator (human or agent) needs to know which program Evener actually ran, how far it got, what it said, and what it was shadowing. Today the operator gets `Connection did not open.` or `Internal error` and falls back to `evener serve` plus `ps`. #9021 is the motivating case: a bundled `pi-acp`/`pi` pair shadowed the operator's newer pair on `PATH`, the operator's extensions failed to load, and the session died at `session/new` with no visible reason. Three facts would have diagnosed it at once: the resolved adapter was the private copy, shadowing `/opt/homebrew/bin/pi-acp`; the harness's `PATH` started with the private bin directory, so `pi` came from there too; and the harness's stderr said `Failed to load extension ... toToolDeclaration is not a function`.
+When an ACP harness fails, the operator (human or agent) needs to know which program Evener actually ran, how far it got, what it said, and what it was shadowing. Today the operator gets `Connection did not open.` or `Internal error` and falls back to `evener serve` plus `ps`. #9021 is the motivating case: a bundled `pi-acp`/`pi` pair shadowed the operator's newer pair on `PATH`, the operator's extensions failed to load, and the session died at `session/new` with no visible reason. #9020 removes the bundle, but the same shape remains with operator installs: two copies on `PATH` (`/usr/local/bin` ahead of `/opt/homebrew/bin`), an adapter newer than its agent, extensions that need a newer agent, a dependency missing from the hub service's `PATH`. Two facts diagnose that whole class: which copy resolved and what it shadowed, and the harness's own stderr (`Failed to load extension ... toToolDeclaration is not a function`).
 
 Jesse's direction: surface a good error with diagnostic information in the Evener UIs and in doctor, so that an agent can debug it.
 
@@ -28,10 +30,10 @@ The evidence is discarded at the source, so a reader added later would have noth
 
 ## Non-goals
 
-- Deciding whether Evener keeps bundling harnesses (#9020). The design reports whatever resolution produces; if bundles go, the private-install candidate disappears and nothing else changes.
+- Changing resolution or the Settings action set. #9020's work owns both, including the resolved command, adapter version and agent version it adds to `HarnessEntry`. This design reuses those fields rather than adding its own, and runs no version probe of its own.
 - Recording or acting on advertised capabilities (#9023).
-- Adapter/agent compatibility rules, companion-program resolution, and vendor `--version` probes. The harness's own output reports skew; the `PATH` facts say where companions come from.
-- `--fix` repairs. A repair that is safe and idempotent should happen automatically per the product guide; the rest belong to Settings' existing repair path, and every repair the issue lists disappears if #9020 lands.
+- Adapter/agent compatibility rules and companion-program resolution. The harness's own output reports skew; the `PATH` the harness received says where companions come from.
+- `--fix` repairs. Every repair the issue lists (restoring bundle modes, removing an inert bundle) disappears with #9020, and a repair that is safe and idempotent should happen automatically per the product guide.
 - Diffing against the last success. #9021 had no prior success to diff against; the candidate list, `PATH` facts and stderr carry the evidence.
 - Diagnostics for the New Session option probe. Options are optional by contract ("Absent or stale options degrade to an empty list, never to a launch failure", `app_harness_options.go`), so a probe failure writes nothing.
 - Capturing non-ACP stdout. The SDK owns the stdout stream and its parse diagnostics are deliberately discarded (`session.go:197-198`).
@@ -56,7 +58,7 @@ Jesse chose approach 2 and asked for the diagnostics to appear in the UIs.
 - `docs/product/acp-harnesses.md`: "The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics." Vendor diagnostics now reach the host's admin surfaces, New Session failures and doctor. Rewritten in the same change as phase 1.
 - `rpcError`'s invariant ("without returning the peer's error message or data"): the sentinel errors stay message-free; the peer's message and data move into the diagnostic, which has the audience below.
 - 2026-12-05 harness-admin design: "Do not display arbitrary adapter output." Superseded for failed launches.
-- **Proposed, needs Jesse's decision:** an error reply to `session/new` becomes a refused start. The adapter answered definitively and returned no session id, so the worker never opened an owner store and there is no Evener thread to duplicate. The worker exits 81 for it, and the comment on `acpStartRefusalExitCode` changes from "never reached session/new" to "provably created no session." Without this, #9021's case keeps showing an uncertain outcome beside a diagnostic that says the adapter refused. A timeout or transport close at `session/new` stays uncertain.
+- **Decided (Jesse, 2026-12-17):** an error reply to `session/new` is a refused start. The adapter answered definitively and returned no session id, so the worker never opened an owner store and there is no Evener thread to duplicate. The worker exits 81 for it, the person's draft stays retryable, and the comment on `acpStartRefusalExitCode` changes from "never reached session/new" to "provably created no session." A timeout or transport close at `session/new` stays uncertain.
 - Unchanged: exit code 80, `errors.Is` on `ErrAuthenticationRequired`, `ErrStartAuthRequired` and `ErrStartFailed`.
 
 ## The diagnostic
@@ -64,18 +66,18 @@ Jesse chose approach 2 and asked for the diagnostics to appear in the UIs.
 One Go type (in `internal/acpprofile` or a small sibling package) and one AppWire type, `HarnessDiagnostic`:
 
 **Resolution**
-- `source`: `manual` (with the registry path), `private` (the bundle under `<state root>/harnesses/<id>/bin`), or `path` (with the winning `PATH` directory).
+- `source`: `manual` (with the registry path) or `path` (with the winning `PATH` directory).
 - `command` (absolute) and `realPath` (symlinks resolved; Homebrew Cellar paths carry the version).
-- `candidates`: every location resolution considered, in order, each `missing`, `not_executable`, `chosen` or `shadowed`. A manual profile with an explicit command has one candidate. `registry()` is refactored to build this list and take its choice from it, so the diagnostic and the launcher cannot disagree.
+- `candidates`: every location resolution considered, in order, each `missing`, `not_executable`, `chosen` or `shadowed`. A manual profile with an explicit command has one candidate. The single resolution function #9020 leaves behind builds this list and takes its choice from it, so the diagnostic and the launcher cannot disagree.
 - `args` for built-in recipes only (fixed, public). A manual entry shows its registry path, as Settings does today; its arguments may carry operator secrets.
 
 **Environment**
-- The `PATH` the harness received, and `pathPrefix` when Evener prepended the private bin directory (so companion programs such as `pi` resolve there first, `profile.go:205-208`).
+- The `PATH` the harness received. Companion programs such as `pi` resolve on it, so this is where an agent looks for adapter/agent skew.
 - The working directory and the host account.
 - The profile's declared `env` names, each marked set or unset. Never values.
 - `launcher`: `check`, `session`, `resume`, or `delegate`.
 
-**Adapter**: `agentInfo` name and version from `initialize`, when it answered.
+**Adapter**: `agentInfo` name and version from `initialize`, when it answered, plus the agent version #9020's work records, when known.
 
 **Outcome**
 - `step`: `resolve`, `spawn`, `initialize`, `session_new`, `session_resume`, or `running`.
@@ -123,7 +125,7 @@ One Go type (in `internal/acpprofile` or a small sibling package) and one AppWir
 
 **Delegated children.** A failed child writes the profile record. The parent's `delegate_start` refusal carries the class, so the parent harness can say why.
 
-**Settings.** `evener/harness/list` (the Settings inventory, `HarnessEntry`) gains per entry: source, command, adapter version, `pathPrefix`, and the failure summary when the profile reads as failing.
+**Settings.** `evener/harness/list` (the Settings inventory, `HarnessEntry`) already carries the resolved command and versions after #9020. This design adds the source, the shadowed candidates, and the failure summary when the profile reads as failing.
 
 **Full details.** A new read, `evener/harness/diagnostic {id}`, returns the profile's record. It joins the host-request catalog in `appwire/host_request.go`, is classified as a read in `cmd/evener-hub/app_host_admin.go`, and appears in the AppWire method catalog. A remote host answers from its own records through the existing host routing.
 
@@ -141,9 +143,8 @@ One Go type (in `internal/acpprofile` or a small sibling package) and one AppWir
 ```
 Pi   Not starting                                         Check again
      Adapter error at session/new after 0.8s; Evener stopped the adapter
-     Ran      <state>/harnesses/pi/bin/pi-acp (private install, 0.0.35)
+     Ran      /usr/local/bin/pi-acp (from PATH, 0.0.35)
      Shadows  /opt/homebrew/bin/pi-acp
-     PATH     starts with <state>/harnesses/pi/bin
      ▸ Harness output (14 lines)
      [Copy diagnostics]   on buildbox: evener doctor harnesses --harness pi
 ```
@@ -162,7 +163,9 @@ Pi   Not starting                                         Check again
 
 ## Phasing
 
-1. Capture, scrubbing, the profile record, `agentInfo` in the advertised cache, `evener doctor harnesses`, `doctor_evener`, `evener harness check`, and the product-doc rewrite. An agent can debug with phase 1 alone.
+All phases land on top of #9020's resolution change; the builder rebases onto it and reuses its `HarnessEntry` fields.
+
+1. Capture, scrubbing, the profile record, `agentInfo` in the advertised cache (unless #9020's work already records the adapter version), `evener doctor harnesses`, `doctor_evener`, `evener harness check`, and the product-doc rewrite. An agent can debug with phase 1 alone.
 2. Settings: inventory fields, `evener/harness/diagnostic`, rendering.
 3. New Session failure summaries (and the refusal change, if approved), thread summaries, delegate refusals, web and phone.
 
