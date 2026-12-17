@@ -849,9 +849,7 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// repointing the slot at it would aim a Stop at the wrong turn and clear
 		// the guard the follow-up was admitted through. claimClientMutationStart
 		// names the follow-up when it is claimed, and there it is authoritative.
-		keepQueuedTurnSlot := replacesAnswerableTurn &&
-			activeTurnNamesQueuedMutation(snapshot, snapshot.ActiveTurnID)
-		if snapshot.ActiveTurnID == "" || (replacesAnswerableTurn && !keepQueuedTurnSlot) {
+		if snapshot.ActiveTurnID == "" || (replacesAnswerableTurn && !keepActiveTurnSlotForReply(snapshot, s.recoveredTurnID)) {
 			snapshot.ActiveTurnID = record.StableTurnID
 		}
 		snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
@@ -1002,6 +1000,15 @@ func activeTurnNamesQueuedMutation(snapshot *clientMutationSnapshot, activeTurnI
 		}
 	}
 	return false
+}
+
+// keepActiveTurnSlotForReply reports whether a reply to the parked turn must
+// leave the parked turn in the active slot until it settles. A queue-origin
+// turn keeps the slot as its recovery key, and a restored inherited turn keeps
+// it so restart ordering still names the inherited turn rather than the reply.
+func keepActiveTurnSlotForReply(snapshot *clientMutationSnapshot, recoveredTurnID string) bool {
+	return activeTurnNamesQueuedMutation(snapshot, snapshot.ActiveTurnID) ||
+		(recoveredTurnID != "" && snapshot.ActiveTurnID == recoveredTurnID)
 }
 
 // activeIncorporatedQueueMutation finds the incorporated queue row that owns

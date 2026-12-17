@@ -111,13 +111,14 @@ func TestAskAnswerStartAdmittedDuringMintedContinuationUnwind(t *testing.T) {
 }
 
 // A legacy recovered turn runs under a fresh execution id while the durable
-// active slot keeps its recorded turn_<n> id. Its ask answer must still take
-// over the slot.
+// active slot keeps its recorded turn_<n> id. Its ask answer is admitted while
+// the recovered turn stays in the slot until it settles.
 func TestAskAnswerStartAdmittedForLegacyRecoveredTurn(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}))
 	const legacyID = "turn_7"
+	sess.recoveredTurnID = legacyID
 	sess.beginExecution(legacyID)
 	sess.mu.Lock()
 	executionID := sess.execution.turnID
@@ -145,8 +146,11 @@ func TestAskAnswerStartAdmittedForLegacyRecoveredTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("turn/start answering the legacy recovered ask = %v, want accepted", err)
 	}
-	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
-		t.Fatalf("ActiveTurnID = %q, want the answer turn %q", got, answer.Turn.ID)
+	if answer.Turn.ID == "" {
+		t.Fatal("answer turn id is empty")
+	}
+	if got := sess.clientMutations.snapshot().ActiveTurnID; got != legacyID {
+		t.Fatalf("ActiveTurnID = %q, want the recovered legacy turn %q until it settles", got, legacyID)
 	}
 }
 
