@@ -673,6 +673,30 @@ func TestListSessions_SymlinkedMetaListedAsUnreadable(t *testing.T) {
 	}
 }
 
+// TestListSessions_DirectoryMetaListedAsUnreadable proves a valid-id
+// .meta.json that is a directory is reported as unreadable metadata instead
+// of being silently dropped from the forensic sweep.
+func TestListSessions_DirectoryMetaListedAsUnreadable(t *testing.T) {
+	base := t.TempDir()
+	bucket := stateHomeBucket(base, hash1)
+	sid := newSessionsTestSID(t)
+	metaPath := filepath.Join(bucket, "sessions", sid+".meta.json")
+	if err := os.MkdirAll(metaPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ListSessions(context.Background(), base, SessionsOpts{})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(res.Sessions) != 0 {
+		t.Fatalf("directory meta produced readable rows: %+v", res.Sessions)
+	}
+	if len(res.Unreadable) != 1 || res.Unreadable[0].SessionID != sid || !strings.Contains(res.Unreadable[0].Error, metaPath) {
+		t.Fatalf("unreadable = %+v, want one entry naming %s", res.Unreadable, sid)
+	}
+}
+
 // An old session's transcript is never opened when --since excludes it: a
 // deliberately malformed old transcript is neither a row nor Unreadable,
 // while the same malformation on a session inside the window is reported.

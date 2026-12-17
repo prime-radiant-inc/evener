@@ -100,6 +100,38 @@ func TestListSessionMetasWithErrors_ReportsNonRegularMeta(t *testing.T) {
 	}
 }
 
+// TestListSessionMetasWithErrors_ReportsDirectoryMeta proves a valid-id
+// .meta.json that is a directory is named as a non-regular metadata failure
+// by the forensic listing while the hub's file listing still excludes it.
+func TestListSessionMetasWithErrors_ReportsDirectoryMeta(t *testing.T) {
+	dir := t.TempDir()
+	const sid = "02wMz5Txv1C3Hut0M8GCeB"
+	if err := os.MkdirAll(filepath.Join(dir, SessionsSubdir, sid+SessionMetaSuffix), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	metas, failures, err := ListSessionMetasWithErrors(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetasWithErrors: %v", err)
+	}
+	if len(metas) != 0 {
+		t.Fatalf("metas = %+v, want none for a directory meta", metas)
+	}
+	if len(failures) != 1 || failures[0].ID != sid || failures[0].Error == nil {
+		t.Fatalf("failures = %+v, want one naming %s", failures, sid)
+	}
+
+	files, err := ListSessionMetaFiles(dir)
+	if err != nil {
+		t.Fatalf("ListSessionMetaFiles: %v", err)
+	}
+	for _, f := range files {
+		if f.ID == sid {
+			t.Fatalf("file listing included directory meta %s: %+v", sid, f)
+		}
+	}
+}
+
 // A cancelled context stops the meta listing partway through the sessions
 // dir instead of reading every remaining meta.
 func TestListSessionMetasWithErrorsStopsWhenCancelled(t *testing.T) {
