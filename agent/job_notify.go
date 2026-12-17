@@ -440,6 +440,9 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 		if excerpt.text != "" && excerpt.complete {
 			instruction = "Complete output below."
 		}
+		if n.JobType == string(jobstore.JobShell) && completedHeadSample(n.Status, n.Reason, n.ExitCode) {
+			instruction = strings.TrimSpace(instruction + " " + strings.ToUpper(headSampleNote[:1]) + headSampleNote[1:] + ".")
+		}
 	}
 	body := withNotificationNote(strings.TrimSpace(fmt.Sprintf("Job %s %s. %s", n.JobID, event, instruction)), n.Note)
 	if excerpt.text != "" {

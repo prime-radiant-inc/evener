@@ -936,6 +936,9 @@ func formatShellResult(out shellToolResult) string {
 	if out.ExitCode != nil && out.Mode != string(shellModeBackground) && !runTimeout {
 		foot = append(foot, fmt.Sprintf("exit %d", *out.ExitCode))
 	}
+	if out.Reason != nil && !backgrounded && completedHeadSample(out.Status, *out.Reason, out.ExitCode) {
+		foot = append(foot, headSampleNote)
+	}
 	if out.TimedOut && !promoted {
 		foot = append(foot, "timed out")
 	}

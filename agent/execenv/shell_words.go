@@ -1,6 +1,10 @@
 package execenv
 
-import "strings"
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
 
 // The shell tool hands ExecCommand one command string, and every such line used
 // to pay for a `bash -o pipefail -c` fork before the real program forked. A
@@ -80,6 +84,77 @@ func argvFromCommandString(command string) (name string, args []string, ok bool)
 		return "", nil, false
 	}
 	return program, words[1:], true
+}
+
+// headSampleLines reports the requested head line count when command is a
+// simple POSIX two-stage pipeline whose producer can be cut short by SIGPIPE
+// after head has delivered its complete sample. Zero means no evidence.
+func headSampleLines(command string, env []string) int {
+	if runtimeGOOS == "windows" || bashEnvSet(env) {
+		return 0
+	}
+	pipe := strings.LastIndexByte(command, '|')
+	if pipe < 0 {
+		return 0
+	}
+	lines, ok := headSampleLimit(strings.Trim(command[pipe+1:], " \t"))
+	if !ok || exportedFunctionShadows("head", env) {
+		return 0
+	}
+	prefix := strings.Trim(command[:pipe], " \t")
+	merged := false
+	const merge = "2>&1"
+	if strings.HasSuffix(prefix, merge) {
+		before := prefix[:len(prefix)-len(merge)]
+		if before == "" || (before[len(before)-1] != ' ' && before[len(before)-1] != '\t') {
+			return 0
+		}
+		prefix = strings.Trim(before, " \t")
+		merged = true
+	}
+	name, args, ok := argvFromCommandString(prefix)
+	if !ok || exportedFunctionShadows(name, env) {
+		return 0
+	}
+	// grep, rg, and sched can write diagnostics to stderr. Only a merged stream
+	// makes the complete line count trustworthy; fail closed without it.
+	switch name {
+	case "grep", "rg", "sched":
+		if !merged {
+			return 0
+		}
+	}
+	switch name {
+	case "grep", "rg", "yes", "seq":
+	case "sched":
+		if len(args) != 1 || args[0] != "list" {
+			return 0
+		}
+	default:
+		return 0
+	}
+	return lines
+}
+
+var headSampleSuffix = regexp.MustCompile(`^head(?:[ \t]+(?:-([1-9][0-9]*)|-n[ \t]*([1-9][0-9]*)))?$`)
+
+func headSampleLimit(suffix string) (int, bool) {
+	match := headSampleSuffix.FindStringSubmatch(suffix)
+	if match == nil {
+		return 0, false
+	}
+	digits := match[1]
+	if digits == "" {
+		digits = match[2]
+	}
+	if digits == "" {
+		return 10, true
+	}
+	lines, err := strconv.Atoi(digits)
+	if err != nil || lines <= 0 {
+		return 0, false
+	}
+	return lines, true
 }
 
 // looksLikeAssignmentWord reports whether word is a shell assignment

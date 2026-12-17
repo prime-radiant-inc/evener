@@ -198,12 +198,25 @@ function analyzeJobNotification(
   } else if (status === "stopped") {
     disposition = "stopped";
   } else if (status === "completed" || status === "done") {
-    disposition = exitCode !== undefined && exitCode !== 0 ? "failure" : "success";
+    disposition =
+      exitCode !== undefined && exitCode !== 0 && !isCompletedHeadSample(status, attrs.reason ?? "", exitCode)
+        ? "failure"
+        : "success";
   } else if (exitCode !== undefined && exitCode !== 0) {
     disposition = "failure";
   }
 
   return exitCode === undefined ? { disposition } : { disposition, exitCode };
+}
+
+// isCompletedHeadSample is the single completed tuple exempt from the numeric
+// failure check: a verified head sample keeps raw exit 141 as SIGPIPE evidence.
+function isCompletedHeadSample(status: string, reason: string, exitCode?: number): boolean {
+  return (
+    status.trim().toLowerCase() === "completed" &&
+    decodeNotificationAttributeEntities(reason).trim() === "head_sample_141" &&
+    exitCode === 141
+  );
 }
 
 // A notification-text fragment in source order: either a raw
@@ -834,7 +847,7 @@ function terminalJobTitle(status: string, reason: string, exitCode?: number): st
   // status). -1 is the signalled-not-exited sentinel, and failed/stopped/
   // cancelled/exhausted are the job system's own words — a wait failure
   // carries the underlying 127 — so those keep their status titles.
-  if (exitCode !== undefined && exitCode !== 0 && exitCode !== -1) {
+  if (exitCode !== undefined && exitCode !== 0 && exitCode !== -1 && !isCompletedHeadSample(status, reason, exitCode)) {
     switch (status) {
       case "failed":
       case "stopped":

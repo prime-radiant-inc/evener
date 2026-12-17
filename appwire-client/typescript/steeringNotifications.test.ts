@@ -2016,6 +2016,27 @@ test("a background job's frames parse their outcome", () => {
   expect(timer?.outcome).toBeUndefined();
 });
 
+test("a completed head sample keeps its raw exit 141 without reading as failure", () => {
+  expect(wireNotifications("job-shell-head-sample")).toMatchObject([
+    { type: "job", outcome: "completed", tone: "success", title: "Job completed", exitCode: 141 },
+  ]);
+  const ordinary = notif(
+    notificationsOf(
+      parseSteeringNotifications(
+        `<job-notification job_id="job_141" event="completed" job_type="shell" description="x" status="completed" reason="exit_nonzero" intent="x" output_bytes="2" exit_code="141">Job job_141 completed.</job-notification>`,
+      ),
+    ),
+    0,
+  );
+  expect(ordinary).toMatchObject({
+    type: "job",
+    title: "Command failed",
+    tone: "error",
+    outcome: "failed",
+    exitCode: 141,
+  });
+});
+
 test("the daemon's other endings parse to their outcomes", () => {
   expect(wireNotifications("delegate-exhausted")).toMatchObject([
     { type: "delegate", outcome: "failed", name: "Sweep the flaky tests", message: "max_turns exhausted at limit 40" },

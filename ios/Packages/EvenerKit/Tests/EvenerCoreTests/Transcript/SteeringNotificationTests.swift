@@ -126,6 +126,22 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         #expect(completed.transcriptRef == "job:job_7")
         #expect(completed.prose == nil)
 
+        let headSample = try #require(try parsed("job-shell-head-sample").first)
+        #expect(headSample.outcome == .completed)
+        #expect(headSample.tone == .success)
+        #expect(headSample.exitCode == 141)
+        #expect(headSample.headline == .jobEnded(.other("completed")))
+
+        let ordinary141 = try #require(
+            notifications(
+                parseSteeringNotifications(
+                    #"<job-notification job_id="job_141" event="completed" job_type="shell" description="x" status="completed" reason="exit_nonzero" intent="x" output_bytes="2" exit_code="141">Job job_141 completed.</job-notification>"#
+                )
+            ).first)
+        #expect(ordinary141.outcome == .failed)
+        #expect(ordinary141.tone == .error)
+        #expect(ordinary141.headline == .jobEnded(.commandFailed))
+
         let failed = try #require(try parsed("job-shell-failed").first)
         #expect(failed.headline == .jobEnded(.commandFailed))
         #expect(failed.tone == .error)

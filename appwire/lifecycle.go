@@ -372,7 +372,7 @@ var (
 		Initial: string(JobStatusRunning),
 		States: []LifecycleState{
 			{Name: string(JobStatusRunning), Class: LifecycleActive, Summary: "runtime work is in progress"},
-			{Name: string(JobStatusCompleted), Class: LifecycleSettled, Terminal: true, Summary: "the command exited zero"},
+			{Name: string(JobStatusCompleted), Class: LifecycleSettled, Terminal: true, Summary: "the command exited zero or delivered a complete head sample"},
 			{Name: string(JobStatusCommandExitedNonzero), Class: LifecycleFailed, Terminal: true, Summary: "the supervised command reported failure"},
 			{Name: string(JobStatusCommandKilled), Class: LifecycleFailed, Terminal: true, Summary: "the supervised command was killed by a signal"},
 			{Name: string(JobStatusFailed), Class: LifecycleFailed, Terminal: true, Summary: "the job system failed"},

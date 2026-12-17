@@ -125,6 +125,8 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	shellCompleted := shell("job_7", "Run the agent tests", jobstore.StatusCompleted, "exit_zero", new(0))
 	shellCompleted.OutputBytes = 41
 	shellFailed := shell("job_8", "Run the tree tests under -race", jobstore.StatusCommandExitedNonzero, "exit_nonzero", new(1))
+	shellHeadSample := shell("job_9", "Sample the build log", jobstore.StatusCompleted, headSampleReason, new(141))
+	shellHeadSample.OutputBytes = 12
 	shellFailed.Description = "Race detector pass"
 	shellFailed.OutputBytes = 96
 	shellStopped := shell("job_9", "Tail the hub log", jobstore.StatusStopped, "stopped_by_parent", nil)
@@ -296,6 +298,11 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 			name: "job-shell-completed",
 			note: "A background shell job that exited 0, with its complete output as the excerpt.",
 			turn: notificationWireReminder(frame(shellCompleted, completedExcerpt)),
+		},
+		{
+			name: "job-shell-head-sample",
+			note: "A shell pipeline whose upstream producer got SIGPIPE after head delivered a complete sample; completed with raw exit 141.",
+			turn: notificationWireReminder(frame(shellHeadSample, notificationExcerpt{text: "item\nitem", complete: true})),
 		},
 		{
 			name: "job-shell-failed",

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,16 @@ const (
 	shellFinalizeRetryDelay    = 20 * time.Millisecond
 	shellFinalizeMaxRetryDelay = 50 * time.Millisecond
 )
+
+const (
+	headSampleReason = "head_sample_141"
+	headSampleNote   = "head sample complete; likely upstream SIGPIPE"
+)
+
+func completedHeadSample(status, reason string, exitCode *int) bool {
+	return status == string(jobstore.StatusCompleted) && reason == headSampleReason &&
+		exitCode != nil && *exitCode == 141
+}
 
 var errDelayedShellStartForwardFailed = errors.New("delayed shell start forward failed")
 var errDelayedShellStartForwardTerminalFailed = errors.New("delayed shell start forward terminal append failed")
@@ -100,9 +111,10 @@ type shellResult struct {
 }
 
 type shellWaitResult struct {
-	exitCode   int
-	signalName string
-	err        error
+	exitCode        int
+	signalName      string
+	err             error
+	headSampleLines int
 }
 
 type delegateShellReceipt struct {
@@ -216,7 +228,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			signalName = handle.SignalName()
 		}
 		close(processDone)
-		waitCh <- shellWaitResult{exitCode: code, signalName: signalName, err: err}
+		waitCh <- shellWaitResult{exitCode: code, signalName: signalName, err: err, headSampleLines: handle.HeadSampleLines}
 	}()
 
 	if args.MaxRuntimeMS > 0 {
@@ -277,7 +289,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 		if runtimeTimedOut.Load() {
 			return jm.finishForegroundRuntimeTimeout(run, wait)
 		}
-		status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, runtimeTimedOut.Load(), wait.err)
+		status, reason, exitCode := jm.shellTerminalWithSignal(run, wait, runtimeTimedOut.Load())
 		output, total, truncated, _ := fullOutput(run.output)
 		// complete-or-handle (spec §0.6): defer keep/discard so marshalShellToolResult
 		// can apply both layers (embed budget + tool-result char bound) before deciding.
@@ -476,7 +488,7 @@ func (c *startOnlyContext) detachStart() {
 }
 
 func (jm *jobManager) finishForegroundRuntimeTimeout(run *runningJob, wait shellWaitResult) shellResult {
-	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, true, wait.err)
+	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait, true)
 	if err := jm.commitDelayedShell(run); err != nil {
 		if errors.Is(err, errDelayedShellStartForwardTerminalFailed) {
 			go jm.finalizeShellUntilDurable(run.rec.JobID, jobstore.StatusFailed, "forward_failed", nil)
@@ -748,7 +760,7 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 
 func (jm *jobManager) finalizeShellWhenDone(run *runningJob, waitCh <-chan shellWaitResult, runtimeTimedOut *atomic.Bool) {
 	wait := <-waitCh
-	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait.exitCode, wait.signalName, runtimeTimedOut.Load(), wait.err)
+	status, reason, exitCode := jm.shellTerminalWithSignal(run, wait, runtimeTimedOut.Load())
 	jm.finalizeShellUntilDurable(run.rec.JobID, status, reason, exitCode)
 }
 
@@ -792,13 +804,32 @@ func shellFinalizeBackoff(attempt int) time.Duration {
 	return backoffDelay(attempt, shellFinalizeRetryDelay, shellFinalizeMaxRetryDelay)
 }
 
-func (jm *jobManager) shellTerminalWithSignal(run *runningJob, exitCode int, signalName string, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
-	code := exitCode
+func (jm *jobManager) shellTerminalWithSignal(run *runningJob, wait shellWaitResult, timedOut bool) (jobstore.Status, string, *int) {
+	code := wait.exitCode
 	jm.mu.Lock()
 	stopStatus, stopReason := run.stopStatus, run.stopReason
 	jm.mu.Unlock()
-	status, reason := shellTerminalDecisionWithSignal(stopStatus, stopReason, exitCode, signalName, timedOut, waitErr)
+	status, reason := shellTerminalDecisionWithSignal(stopStatus, stopReason, wait.exitCode, wait.signalName, timedOut, wait.err)
+	if status == jobstore.StatusCommandExitedNonzero && stopStatus == "" &&
+		wait.exitCode == 141 && wait.signalName == "" && wait.headSampleLines > 0 &&
+		completeHeadSample(run, wait.headSampleLines) {
+		status, reason = jobstore.StatusCompleted, headSampleReason
+	}
 	return status, reason, &code
+}
+
+// completeHeadSample verifies that the retained output is exactly the complete
+// head sample: unpruned, newline-terminated, with the requested line count and
+// no merged not-found diagnostic standing in for a match.
+func completeHeadSample(run *runningJob, lines int) bool {
+	b, total, truncated, err := run.output.Tail(maxShellStructuredBytes)
+	if err != nil || truncated || int64(len(b)) != total || !bytes.HasSuffix(b, []byte("\n")) ||
+		bytes.Count(b, []byte("\n")) != lines {
+		return false
+	}
+	lower := bytes.ToLower(b)
+	return !bytes.Contains(lower, []byte("no such file or directory")) &&
+		!bytes.Contains(lower, []byte("not found"))
 }
 
 func shellTerminalDecisionWithSignal(stopStatus jobstore.Status, stopReason string, exitCode int, signalName string, timedOut bool, waitErr error) (jobstore.Status, string) {

@@ -611,6 +611,9 @@ func notificationTone(kind string, attrs map[string]string, status string) strin
 		// job's ending is what it observed.
 		return "neutral"
 	}
+	if completedHeadSampleNotification(attrs, status) {
+		return "success"
+	}
 	switch {
 	case status == "command_exited_nonzero",
 		status == "command_killed",
@@ -630,6 +633,13 @@ func notificationTone(kind string, attrs map[string]string, status string) strin
 		return "error"
 	}
 	return "neutral"
+}
+
+// completedHeadSampleNotification recognizes the one completed tuple that
+// keeps exit 141 as evidence of the producer's SIGPIPE: a verified head sample.
+func completedHeadSampleNotification(attrs map[string]string, status string) bool {
+	return status == "completed" && attrs["reason"] == "head_sample_141" &&
+		strings.TrimSpace(attrs["exit_code"]) == "141"
 }
 
 // watchDeliveryFailure reports whether a watch frame's reason names a failed

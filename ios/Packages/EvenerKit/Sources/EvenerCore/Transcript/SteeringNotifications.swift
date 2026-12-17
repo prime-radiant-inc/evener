@@ -492,11 +492,20 @@ private func jobDisposition(_ attrs: [String: String], _ communicate: Communicat
     } else if status == "stopped" {
         disposition = .stopped
     } else if status == "completed" || status == "done" {
-        disposition = nonzero ? .failure : .success
+        disposition = nonzero && !isCompletedHeadSample(status, attrs["reason"] ?? "", exitCode)
+            ? .failure : .success
     } else {
         disposition = nonzero ? .failure : .unknown
     }
     return (disposition, exitCode)
+}
+
+// The one completed tuple exempt from the numeric failure check: a verified
+// head sample keeps raw exit 141 as evidence of the producer's SIGPIPE.
+private func isCompletedHeadSample(_ status: String, _ reason: String, _ exitCode: Int?) -> Bool {
+    status.trimmed.lowercased() == "completed"
+        && decodeAttributeEntities(reason).trimmed == "head_sample_141"
+        && exitCode == 141
 }
 
 private func isLongRunningJobsReminder(_ attrs: [String: String], _ source: SteeringNotification.Source) -> Bool {
@@ -562,7 +571,8 @@ private func jobHeadline(
     // words of its own; -1 is the signalled-not-exited sentinel, and the job
     // system's own statuses keep theirs.
     if let exit = optionalSignedInteger(attrs["exit_code"]), exit != 0, exit != -1,
-        !["failed", "stopped", "cancelled", "exhausted"].contains(status)
+        !["failed", "stopped", "cancelled", "exhausted"].contains(status),
+        !isCompletedHeadSample(status, attrs["reason"] ?? "", exit)
     {
         return .jobEnded(.commandFailed)
     }

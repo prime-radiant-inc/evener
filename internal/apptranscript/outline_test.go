@@ -1431,3 +1431,19 @@ func TestExtractOutlineMetaRunCodeCountsAndPhase(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationToneCompletedHeadSample(t *testing.T) {
+	t.Parallel()
+	attrs := map[string]string{"status": "completed", "reason": "head_sample_141", "exit_code": "141"}
+	if got := notificationTone("job", attrs, "completed"); got != "success" {
+		t.Fatalf("completed head sample tone = %q, want success", got)
+	}
+	ordinary := map[string]string{"status": "completed", "reason": "exit_zero", "exit_code": "141"}
+	if got := notificationTone("job", ordinary, "completed"); got != "error" {
+		t.Fatalf("ordinary completed exit 141 tone = %q, want error", got)
+	}
+	wrongExit := map[string]string{"status": "completed", "reason": "head_sample_141", "exit_code": "143"}
+	if got := notificationTone("job", wrongExit, "completed"); got != "error" {
+		t.Fatalf("head sample with exit 143 tone = %q, want error", got)
+	}
+}

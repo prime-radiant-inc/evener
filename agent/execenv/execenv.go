@@ -325,6 +325,9 @@ type StreamHandle struct {
 	Wait       func() (exitCode int, err error)
 	Signal     func()
 	SignalName func() string
+	// HeadSampleLines is the requested head line count for a recognized
+	// producer|head pipeline, or zero when the command has no such evidence.
+	HeadSampleLines int
 }
 
 // ExecutionEnvironment abstracts the filesystem and command runner used by tools.
