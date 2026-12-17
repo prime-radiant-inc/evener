@@ -214,7 +214,7 @@ func srspCloseWorktree(t *testing.T) {
 	h.s.worktreeCurrentManaged = false
 	h.s.worktreeRestoreEnv = nil
 	h.s.mu.Unlock()
-	h.s.applyInitInsideWorktreeLock()
+	h.s.applyInitInsideWorktreeLock(false)
 	if got, want := entry.lockReason, worktree.FormatSessionMarker(h.s.ID()); got != want {
 		t.Fatalf("init occupancy lock = %q, want %q", got, want)
 	}
@@ -237,12 +237,12 @@ func srspInitWorktree(t *testing.T, mode byte) {
 	if mode == 0 {
 		// The launch cwd is a Git checkout but not under a managed lane: the
 		// containment check makes this a no-op.
-		h.s.applyInitInsideWorktreeLock()
+		h.s.applyInitInsideWorktreeLock(false)
 		return
 	}
 	if mode == 1 {
 		h.s.cfg.spawn.parentSessionID = "parent"
-		h.s.applyInitInsideWorktreeLock()
+		h.s.applyInitInsideWorktreeLock(false)
 		return
 	}
 	path := scriptedCreate(t, h, "srsp-init")
@@ -270,7 +270,7 @@ func srspInitWorktree(t *testing.T, mode byte) {
 	case 7:
 		h.s.worktreeCurrentPath = path
 	}
-	h.s.applyInitInsideWorktreeLock()
+	h.s.applyInitInsideWorktreeLock(false)
 	if mode == 5 && h.s.worktreeCurrentPath != path {
 		t.Fatalf("own init lock was not adopted: %q, want %q", h.s.worktreeCurrentPath, path)
 	}
