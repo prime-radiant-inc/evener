@@ -339,6 +339,21 @@ func TestCodeWorkerSeatbeltPolicyNoInterpolationAndNonSymlink(t *testing.T) {
 	}
 }
 
+func TestCodeWorkerSeatbeltPolicyGrantsRootDirectoryRead(t *testing.T) {
+	t.Parallel()
+	policy, _ := CodeWorkerSeatbeltPolicy("/opt/evener", identityCanon)
+	for _, section := range strings.Split(policy, "\n\n") {
+		if !strings.HasPrefix(section, "(allow file-read* file-test-existence") {
+			continue
+		}
+		if !strings.Contains(section, `(literal "/")`) {
+			t.Fatalf("file-read* allow must grant the root directory read for dyld startup:\n%s", section)
+		}
+		return
+	}
+	t.Fatal("code-worker Seatbelt policy is missing its file-read* allow section")
+}
+
 func TestCodeWorkerWrapperLinuxBwrapRecheckStates(t *testing.T) {
 	t.Parallel()
 	exe := filepath.Join(t.TempDir(), "evener")
