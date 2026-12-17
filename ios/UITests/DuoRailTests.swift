@@ -4,7 +4,7 @@ import XCTest
 /// The layout has no rail on a phone, so the test skips there.
 final class DuoRailTests: EvenerUITestCase {
     func testTheRailControlOpensTheDeckHead() throws {
-        launch("-demo", "busy", "-session", "working")
+        launch("-demo", "-session", "working")
         let triage = waitFor("conversation.needsYou")
         waitFor("transcript")
         let overview = waitFor("conversation.overview")
