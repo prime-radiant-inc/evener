@@ -518,13 +518,29 @@ func projectDisplayName(workingDir string, project identifier.Project) string {
 		workingDir = project.CanonicalPath
 	}
 	if workingDir == "" {
+		if project.ID != "" {
+			return project.ID
+		}
 		return "(no project)"
 	}
 	return filepath.Base(workingDir)
 }
 
+// advertisedProjectIdentity returns the owning hub's project identity carried
+// by an in-memory remote row whose canonical path is unavailable.
+func advertisedProjectIdentity(m schema.SessionMeta) (identifier.Project, bool) {
+	id := strings.TrimSpace(m.AdvertisedProjectID)
+	if id == "" || identifier.ValidateProjectID(id) != nil {
+		return identifier.Project{}, false
+	}
+	return identifier.Project{ID: id, CanonicalPath: strings.TrimSpace(m.ProjectDir)}, true
+}
+
 // projectName returns the sidebar project label for a session meta.
 func projectName(m schema.SessionMeta) string {
+	if project, ok := advertisedProjectIdentity(m); ok {
+		return projectDisplayName(project.CanonicalPath, project)
+	}
 	return projectDisplayName(EffectiveWorkingDir(m), identifier.Project{})
 }
 
@@ -1064,12 +1080,26 @@ func (b *treeBuilder) markArchivedTree(nodes []TreeNode, projectKeyFor func(Tree
 // that are not grouped under one project: Live and Needs you.
 func (b *treeBuilder) nodeProjectKey(node TreeNode) string {
 	if m, ok := b.lv.metaMap[node.ID]; ok {
+		if project, ok := advertisedProjectIdentity(*m); ok {
+			return project.ID
+		}
 		return projectKeyForPath(EffectiveWorkingDir(*m), b.resolvedProjects)
 	}
 	if entry, ok := b.lv.liveMap[node.ID]; ok {
+		if entry.Project.ID != "" {
+			return entry.Project.ID
+		}
 		return projectKeyForPath(entry.WorkingDir, b.resolvedProjects)
 	}
 	return "no-project"
+}
+
+func (b *treeBuilder) projectForMeta(m schema.SessionMeta) (identifier.Project, string) {
+	if project, ok := advertisedProjectIdentity(m); ok {
+		return project, project.CanonicalPath
+	}
+	path := EffectiveWorkingDir(m)
+	return b.resolveProject(path), path
 }
 
 func (b *treeBuilder) resolveProject(path string) identifier.Project {
@@ -1093,8 +1123,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if b.isSubagent(m.ID) {
 			continue
 		}
-		path := EffectiveWorkingDir(m)
-		project := b.resolveProject(path)
+		project, path := b.projectForMeta(m)
 		groupKey := path
 		if project.ID != "" {
 			groupKey = project.ID
@@ -1583,6 +1612,9 @@ func BuildProjectTreeAt(metas []schema.SessionMeta, live []LiveEntry, decisions 
 			}
 			seen[parent.ID] = true
 			m = parent
+		}
+		if project, ok := advertisedProjectIdentity(m); ok {
+			return project.ID == projectID
 		}
 		return projectKeyForPath(EffectiveWorkingDir(m), resolvedProjects) == projectID
 	}

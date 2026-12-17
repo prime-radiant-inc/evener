@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 )
@@ -145,11 +146,17 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 
 // forkInheritedWorkingDir returns the runtime directory a fork child inherited
 // from its parent when the fork has no worktree re-entry record of its own.
-func forkInheritedWorkingDir(meta schema.SessionMeta) string {
-	if !meta.InheritsWorktreeWorkingDir() {
+// The fork transcript header records that directory at creation so a later
+// one-off --dir resume cannot replace it in the saved meta.
+func forkInheritedWorkingDir(stateDir string, meta schema.SessionMeta) string {
+	if !meta.InheritsWorktreeWorkingDir() || stateDir == "" || meta.ID == "" {
 		return ""
 	}
-	path := strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	header, err := transcript.ReadHeaderFile(schema.SessionTranscriptPath(stateDir, meta.ID))
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimSpace(header.WorkingDir)
 	if path == "" || !filepath.IsAbs(path) {
 		return ""
 	}
@@ -162,21 +169,21 @@ func forkInheritedWorkingDir(meta schema.SessionMeta) string {
 // session; when it does not (a one-off --dir in another project, a repointed
 // path, or a missing directory), the recorded home remains the resume target.
 func adoptedForkWorkingDir(resolution resumeResolution, homeDir string) (string, identifier.Project, bool, error) {
-	inherited := forkInheritedWorkingDir(resolution.meta)
+	inherited := forkInheritedWorkingDir(resolution.stateDir, resolution.meta)
 	if inherited == "" {
 		return "", identifier.Project{}, false, nil
 	}
 	canonical, inheritedProject, err := adoptedHomeProject(resolution, inherited)
-	if err != nil {
-		return "", identifier.Project{}, false, nil
-	}
-	project := inheritedProject
-	if homeDir != "" && filepath.IsAbs(homeDir) {
-		if _, homeProject, homeErr := adoptedHomeProject(resolution, homeDir); homeErr == nil {
-			project = homeProject
+	if err == nil {
+		project := inheritedProject
+		if homeDir != "" && filepath.IsAbs(homeDir) {
+			if _, homeProject, homeErr := adoptedHomeProject(resolution, homeDir); homeErr == nil {
+				project = homeProject
+			}
 		}
+		return canonical, project, true, nil
 	}
-	return canonical, project, true, nil
+	return "", identifier.Project{}, false, nil
 }
 
 // adoptedHomeProject canonicalizes the directory a resumed record saved and

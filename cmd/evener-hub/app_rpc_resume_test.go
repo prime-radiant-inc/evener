@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -24,6 +26,7 @@ import (
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -227,22 +230,52 @@ func TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, workingDir, wantDir string }{
-		{name: "inherited linked worktree", workingDir: linkedWorktree, wantDir: linkedWorktree},
-		{name: "one-off dir in another project", workingDir: t.TempDir(), wantDir: mainCheckout},
+	oneOffSubdir := filepath.Join(linkedWorktree, "one-off")
+	if err := os.MkdirAll(oneOffSubdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, runtimeDir, savedDir, wantDir string }{
+		{name: "inherited linked worktree", runtimeDir: linkedWorktree, savedDir: linkedWorktree, wantDir: linkedWorktree},
+		{name: "one-off dir in another project", runtimeDir: t.TempDir(), wantDir: mainCheckout},
+		{name: "one-off dir in same project after fork", runtimeDir: linkedWorktree, savedDir: oneOffSubdir, wantDir: linkedWorktree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			sessionID := identifier.MustNewSessionID()
 			stateDir := filepath.Join(root, "projects", "project-fork-0000000000")
 			now := time.Now().UTC()
+			parentID := identifier.MustNewSessionID()
 			if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
-				ID: sessionID, ProfileID: "openai", Model: "gpt-4o",
-				ParentSessionID: identifier.MustNewSessionID(), DivergenceTurn: 1,
-				ProjectDir: mainCheckout, EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.workingDir},
+				ID: parentID, ProfileID: "openai", Model: "gpt-4o",
+				ProjectDir: mainCheckout, EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.runtimeDir},
 				CreatedAt: now, UpdatedAt: now,
 			}); err != nil {
 				t.Fatal(err)
+			}
+			writer, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, parentID), transcript.Header{
+				SessionID: parentID, ProfileID: "openai", Model: "gpt-4o", WorkingDir: mainCheckout,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("parent")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			sessionID, err := agent.ForkSession(stateDir, parentID, 1, "fork", "")
+			if err != nil {
+				t.Fatalf("ForkSession: %v", err)
+			}
+			if tc.savedDir != "" {
+				meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				meta.EnvInfo.WorkingDir = tc.savedDir
+				if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+					t.Fatal(err)
+				}
 			}
 			past := newRebuiltPastIndex(t, filepath.Join(root, "projects", "*"))
 			req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)

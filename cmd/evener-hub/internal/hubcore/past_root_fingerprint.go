@@ -53,6 +53,7 @@ var notShownMetaFields = []string{
 	"WorkMillis", "JobTreeRevision", "ScratchTempDir", "ScratchTreeRootID",
 	"ScratchDirSessionID", "LaunchEnvBaseline",
 	"LaunchSystemPrompt",
+	"AdvertisedProjectID",
 	"EnvInfo.Platform", "EnvInfo.OSVersion", "EnvInfo.Today", "EnvInfo.KnowledgeCutoff",
 	"EnvInfo.IsGitRepo", "EnvInfo.GitModifiedFiles",
 	"EnvInfo.GitUntrackedFiles", "EnvInfo.GitStatusUnknown", "EnvInfo.GitRecentCommitTitles",

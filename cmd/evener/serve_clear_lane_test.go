@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 	"primeradiant.com/evener/server"
@@ -135,14 +136,8 @@ type clearLaneFixture struct {
 
 func seedClearLaneSession(t *testing.T) clearLaneFixture {
 	t.Helper()
-	repo, err := filepath.EvalSymlinks(newClearLaneRepo(t))
-	if err != nil {
-		t.Fatalf("canonicalize repo: %v", err)
-	}
-	stateDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("canonicalize state dir: %v", err)
-	}
+	repo := newClearLaneRepo(t)
+	stateDir := testfs.CanonicalTempDir(t)
 	project, err := identifier.ResolveProject(repo)
 	if err != nil {
 		t.Fatalf("resolve project: %v", err)
@@ -242,10 +237,7 @@ func runResumedClear(t *testing.T, f clearLaneFixture, chosen, mutation string) 
 
 func TestRunServeClearAfterExplicitDirResumeStaysInRuntimeDir(t *testing.T) {
 	f := seedClearLaneSession(t)
-	chosenDir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("canonicalize chosen dir: %v", err)
-	}
+	chosenDir := testfs.CanonicalTempDir(t)
 	obs := runResumedClear(t, f, chosenDir, "clear-resumed-dir")
 	if obs.liveLock == "" {
 		t.Fatal("retained lane was not locked while the resumed session was live")
@@ -433,7 +425,7 @@ func manageWorktreeExitCall(t *testing.T) llm.ToolCallData {
 
 func newClearLaneRepo(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testfs.CanonicalTempDir(t)
 	run := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)

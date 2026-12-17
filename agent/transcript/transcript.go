@@ -244,6 +244,16 @@ func ReadHeader(ctx context.Context, reader *bufio.Reader, maxLineBytes int) (He
 	}
 }
 
+// ReadHeaderFile reads the header line of the transcript at path.
+func ReadHeaderFile(path string) (Header, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Header{}, err
+	}
+	defer func() { _ = f.Close() }()
+	return ReadHeader(context.Background(), bufio.NewReader(f), DefaultMaxLineBytes)
+}
+
 // DecodeEntry strictly decodes one semantic v2 entry. Raw entry bytes are safe
 // to pass to a projector only after this function succeeds.
 func DecodeEntry(line []byte) (Entry, error) {

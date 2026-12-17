@@ -3,10 +3,11 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"testing"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/gittest"
-	"testing"
 )
 
 func TestRestoreExplicitDirKeepsProjectDirAcrossAutosave(t *testing.T) {

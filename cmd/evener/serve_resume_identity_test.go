@@ -19,6 +19,10 @@ import (
 // seedResumableSession writes a session meta and a two-entry transcript that
 // a real --resume can restore.
 func seedResumableSession(t *testing.T, stateDir, sessionID string, headerSessionID string) {
+	seedResumableSessionWithWorkingDir(t, stateDir, sessionID, headerSessionID, stateDir)
+}
+
+func seedResumableSessionWithWorkingDir(t *testing.T, stateDir, sessionID, headerSessionID, workingDir string) {
 	t.Helper()
 	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
 		ID: sessionID, ProfileID: "openai", Model: "gpt-test",
@@ -31,7 +35,7 @@ func seedResumableSession(t *testing.T, stateDir, sessionID string, headerSessio
 		SessionID:  headerSessionID,
 		ProfileID:  "openai",
 		Model:      "gpt-test",
-		WorkingDir: stateDir,
+		WorkingDir: workingDir,
 	})
 	if err != nil {
 		t.Fatalf("NewWriter: %v", err)

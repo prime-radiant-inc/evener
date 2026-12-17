@@ -351,6 +351,9 @@ func (lv *treeLive) fieldsFor(id string) TreeNode {
 // working directory falls back to its own basename, and an empty one keeps
 // the existing no-project label.
 func (lv *treeLive) projectName(m schema.SessionMeta) string {
+	if project, ok := advertisedProjectIdentity(m); ok {
+		return projectDisplayName(project.CanonicalPath, project)
+	}
 	workingDir := EffectiveWorkingDir(m)
 	return projectDisplayName(workingDir, lv.resolvedProjects[workingDir])
 }

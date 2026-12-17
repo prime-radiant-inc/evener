@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent"
 	agentsandbox "primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
@@ -1740,14 +1741,19 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 }
 
 // forkInheritedResumeDir returns a worktree fork child's inherited runtime
-// directory only when it still belongs to the session's recorded home or state
-// bucket. A one-off --dir saved into another project falls back to HomeDir so
-// a later bare resume does not launch in that foreign directory.
+// directory from its transcript header only when it still belongs to the
+// session's recorded home or state bucket. The header records the directory at
+// fork creation, so a later one-off --dir resume saved in the meta cannot
+// replace it.
 func forkInheritedResumeDir(resolve func(string) (identifier.Project, error), meta schema.SessionMeta, stateDir string) string {
-	if !meta.InheritsWorktreeWorkingDir() {
+	if !meta.InheritsWorktreeWorkingDir() || stateDir == "" || meta.ID == "" {
 		return ""
 	}
-	inherited := strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	header, err := transcript.ReadHeaderFile(schema.SessionTranscriptPath(stateDir, meta.ID))
+	if err != nil {
+		return ""
+	}
+	inherited := strings.TrimSpace(header.WorkingDir)
 	if inherited == "" || !filepath.IsAbs(inherited) {
 		return ""
 	}

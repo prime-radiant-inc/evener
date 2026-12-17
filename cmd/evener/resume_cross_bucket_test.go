@@ -67,8 +67,12 @@ func newCrossBucketHome(t *testing.T) crossBucketHome {
 // the caller shape its metadata. The transcript must exist for a bare selector
 // sweep to see the session, so seedResumableSession writes it first.
 func seedCrossBucketSession(t *testing.T, bucketDir, sessionID string, mutate func(*schema.SessionMeta)) {
+	seedCrossBucketSessionWithWorkingDir(t, bucketDir, sessionID, bucketDir, mutate)
+}
+
+func seedCrossBucketSessionWithWorkingDir(t *testing.T, bucketDir, sessionID, workingDir string, mutate func(*schema.SessionMeta)) {
 	t.Helper()
-	seedResumableSession(t, bucketDir, sessionID, sessionID)
+	seedResumableSessionWithWorkingDir(t, bucketDir, sessionID, sessionID, workingDir)
 	meta, err := schema.LoadSessionMeta(bucketDir, sessionID)
 	if err != nil {
 		t.Fatalf("load seeded meta: %v", err)
@@ -469,13 +473,26 @@ func TestResumeAdoptsInheritedWorkingDirForWorktreeFork(t *testing.T) {
 		t.Fatalf("canonicalize linked worktree: %v", err)
 	}
 	seedCrossBucketSession(t, bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
-		m.ParentSessionID = identifier.MustNewSessionID()
-		m.DivergenceTurn = 1
 		m.ProjectDir = mainCheckout
 		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: linkedWorktree}
-		m.WorktreePath = ""
 	})
-	runCrossBucketBoth(t, projectB, func(t *testing.T, capture *resumeCapture) {
+	childID, err := agent.ForkSession(bucketA, crossBucketSessionID, 1, "one-off", "")
+	if err != nil {
+		t.Fatalf("ForkSession: %v", err)
+	}
+	oneOffDir := filepath.Join(linkedWorktree, "one-off")
+	if err := os.MkdirAll(oneOffDir, 0o755); err != nil {
+		t.Fatalf("create one-off dir: %v", err)
+	}
+	childMeta, err := schema.LoadSessionMeta(bucketA, childID)
+	if err != nil {
+		t.Fatalf("load fork meta: %v", err)
+	}
+	childMeta.EnvInfo.WorkingDir = oneOffDir
+	if err := schema.SaveSessionMeta(bucketA, childMeta); err != nil {
+		t.Fatalf("save one-off resume: %v", err)
+	}
+	runCrossBucketBoth(t, projectB, childID, func(t *testing.T, capture *resumeCapture) {
 		if capture.stateDir != bucketA || capture.workingDir != wantWorktree ||
 			capture.project.ID != mainProject.ID || capture.project.CanonicalPath != mainProject.CanonicalPath {
 			t.Errorf("resumed state=%q dir=%q project=%+v, want bucket %q inheritance %q project %+v", capture.stateDir, capture.workingDir, capture.project, bucketA, wantWorktree, mainProject)
@@ -506,13 +523,13 @@ func TestResumeForkFallsBackToRecordedHomeForForeignInheritedDir(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := newCrossBucketHome(t)
-			seedCrossBucketSession(t, home.bucketA, crossBucketSessionID, func(m *schema.SessionMeta) {
+			seedCrossBucketSessionWithWorkingDir(t, home.bucketA, crossBucketSessionID, tc.inherited(t, home), func(m *schema.SessionMeta) {
 				m.ParentSessionID = identifier.MustNewSessionID()
 				m.DivergenceTurn = 1
 				m.ProjectDir = home.projectA
-				m.EnvInfo = schema.EnvironmentInfo{WorkingDir: tc.inherited(t, home)}
+				m.EnvInfo = schema.EnvironmentInfo{WorkingDir: home.projectA}
 			})
-			runCrossBucketBoth(t, home.projectB, func(t *testing.T, capture *resumeCapture) {
+			runCrossBucketBoth(t, home.projectB, crossBucketSessionID, func(t *testing.T, capture *resumeCapture) {
 				if capture.stateDir != home.bucketA || capture.workingDir != home.projectA || capture.project.ID != home.projectAID {
 					t.Errorf("resumed state=%q dir=%q project=%q, want bucket %q home %q project %q", capture.stateDir, capture.workingDir, capture.project.ID, home.bucketA, home.projectA, home.projectAID)
 				}
@@ -521,18 +538,18 @@ func TestResumeForkFallsBackToRecordedHomeForForeignInheritedDir(t *testing.T) {
 	}
 }
 
-func runCrossBucketBoth(t *testing.T, cwd string, check func(*testing.T, *resumeCapture)) {
+func runCrossBucketBoth(t *testing.T, cwd, sessionID string, check func(*testing.T, *resumeCapture)) {
 	t.Helper()
 	t.Run("serve", func(t *testing.T) {
 		capture := &resumeCapture{}
-		if err := runServeCrossBucket(t, []string{"--resume", crossBucketSessionID}, cwd, capture); !errors.Is(err, errCrossBucketStop) {
+		if err := runServeCrossBucket(t, []string{"--resume", sessionID}, cwd, capture); !errors.Is(err, errCrossBucketStop) {
 			t.Fatalf("serve --resume = %v, want the restore fixture", err)
 		}
 		check(t, capture)
 	})
 	t.Run("run", func(t *testing.T) {
 		capture := &resumeCapture{}
-		if err := runCrossBucket(t, runConfig{resume: crossBucketSessionID}, cwd, capture); !errors.Is(err, errCrossBucketStop) {
+		if err := runCrossBucket(t, runConfig{resume: sessionID}, cwd, capture); !errors.Is(err, errCrossBucketStop) {
 			t.Fatalf("run --resume = %v, want the restore fixture", err)
 		}
 		check(t, capture)

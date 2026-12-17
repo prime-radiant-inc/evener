@@ -357,6 +357,50 @@ func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectPath(t *testing.T) {
 	}
 }
 
+func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectIDWithoutPath(t *testing.T) {
+	root := t.TempDir()
+	runtimeDir, runtimeProject := navProjectDir(t, root, "runtime-checkout")
+	homeProject := identifier.Project{ID: "aaa-removed-home-0000000000"}
+	now := time.Now().UTC()
+	localID := identifier.MustNewSessionID()
+	past, _, _ := seedPastProjectState(t, "runtime-local", localID, schema.SessionMeta{
+		CreatedAt: now, UpdatedAt: now, OriginalPrompt: "runtime session",
+		ProjectDir: runtimeDir, EnvInfo: schema.EnvironmentInfo{WorkingDir: runtimeDir},
+	}, func(string, string) {})
+	thread := navRemoteThread("remote-thread", runtimeDir, "")
+	thread.ProjectID, thread.ProjectPath = homeProject.ID, ""
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{Past: past, RemoteThreadCache: navRemoteCache(thread)})
+	snapshot := web.navigationSnapshot(t.Context())
+	var remoteMeta schema.SessionMeta
+	for _, meta := range snapshot.metas {
+		if meta.ID == "remote:remote-thread" {
+			remoteMeta = meta
+		}
+	}
+	if remoteMeta.ID == "" || remoteMeta.ProjectDir != "" || remoteMeta.EnvInfo.WorkingDir != runtimeDir {
+		t.Fatalf("remote meta = %+v, want runtime %q with no project path", remoteMeta, runtimeDir)
+	}
+	if len(snapshot.live) != 1 || snapshot.live[0].Project.ID != homeProject.ID || snapshot.live[0].WorkingDir != runtimeDir {
+		t.Fatalf("live entries = %+v, want advertised project %q at runtime dir %q", snapshot.live, homeProject.ID, runtimeDir)
+	}
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
+	byKey := map[string]hubcore.TreeProject{}
+	for _, project := range tree.Projects {
+		byKey[project.Key] = project
+	}
+	home, homeOK := byKey[homeProject.ID]
+	runtimeProjection, runtimeOK := byKey[runtimeProject.ID]
+	if !homeOK || !runtimeOK {
+		t.Fatalf("tree projects = %+v, want advertised %q and runtime %q", tree.Projects, homeProject.ID, runtimeProject.ID)
+	}
+	if home.WorkingDir != "" || len(home.Current) != 1 || home.Current[0].ID != "remote:remote-thread" {
+		t.Fatalf("advertised project = %+v, want runtime row %q with no project path", home, "remote:remote-thread")
+	}
+	if len(runtimeProjection.Current) != 1 || runtimeProjection.Current[0].ID != localID {
+		t.Fatalf("runtime project sessions = %+v, want local session %q", runtimeProjection.Current, localID)
+	}
+}
+
 func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()

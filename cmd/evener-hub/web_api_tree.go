@@ -512,9 +512,6 @@ func (s *WebServer) navigationSnapshotInputs(ctx context.Context) navigationSnap
 		}
 		if entry.Project.ID != "" && identifier.ValidateProjectID(entry.Project.ID) == nil {
 			target := strings.TrimSpace(entry.Project.CanonicalPath)
-			if target == "" {
-				target = strings.TrimSpace(entry.WorkingDir)
-			}
 			if target != "" {
 				addNavigationProjectCandidate(carriedProjectCandidates, target, entry.Project)
 			}
@@ -1158,7 +1155,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		return schema.SessionMeta{}, hubcore.LiveEntry{}, false
 	}
 	project := identifier.Project{}
-	if thread.ProjectPath != "" && identifier.ValidateProjectID(thread.ProjectID) == nil {
+	if identifier.ValidateProjectID(thread.ProjectID) == nil {
 		project = identifier.Project{ID: thread.ProjectID, CanonicalPath: thread.ProjectPath}
 	}
 	refText := ref.String()
@@ -1175,10 +1172,11 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 		EnvInfo: schema.EnvironmentInfo{
 			WorkingDir: thread.CWD,
 		},
-		ProjectDir:      project.CanonicalPath,
-		ParentSessionID: appThreadTreeParentSessionID(thread, ref),
-		IsSubagent:      thread.Evener.Kind == "subagent",
-		ForkLabel:       thread.Evener.ForkLabel,
+		ProjectDir:          project.CanonicalPath,
+		AdvertisedProjectID: project.ID,
+		ParentSessionID:     appThreadTreeParentSessionID(thread, ref),
+		IsSubagent:          thread.Evener.Kind == "subagent",
+		ForkLabel:           thread.Evener.ForkLabel,
 		// The row's last message reaches the tree through the meta too, so an
 		// offline host's last-known row, which is not live, keeps it (S1d).
 		LastMessage: thread.Evener.LastMessage,

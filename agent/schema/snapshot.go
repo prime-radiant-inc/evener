@@ -258,6 +258,10 @@ type SessionMeta struct {
 	// written before it existed; HomeDir falls back to the older worktree
 	// restore-root rule, then EnvInfo.WorkingDir.
 	ProjectDir string `json:"project_dir,omitempty"`
+	// AdvertisedProjectID is the owning hub's project identity for an
+	// in-memory remote navigation row whose project path is unavailable. It is
+	// never persisted; local sessions derive identity from ProjectDir.
+	AdvertisedProjectID string `json:"-"`
 	// WorktreePath is the absolute path of the managed or path-entered
 	// worktree the session's env is currently rooted in via manage_worktree,
 	// empty when the session is at its main/restore root. Both switch modes —

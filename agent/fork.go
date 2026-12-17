@@ -376,13 +376,17 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 			return schema.LoadSessionMetaWithFS(fs, stateDir, id)
 		}, parentMeta, parentHeader.SystemPrompt)
 	}
+	workingDir := strings.TrimSpace(parentMeta.EnvInfo.WorkingDir)
+	if workingDir == "" {
+		workingDir = parentHeader.WorkingDir
+	}
 	childHeader := transcript.Header{
 		SessionID:        childID,
 		ParentSessionID:  parentID,
 		CreatedAt:        now,
 		ProfileID:        childHeaderProfileID,
 		Model:            childHeaderModel,
-		WorkingDir:       parentHeader.WorkingDir,
+		WorkingDir:       workingDir,
 		Depth:            parentHeader.Depth,
 		BuildVersion:     parentHeader.BuildVersion,
 		SystemPrompt:     inherited,

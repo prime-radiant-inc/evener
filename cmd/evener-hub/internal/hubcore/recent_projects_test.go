@@ -195,7 +195,7 @@ func TestPastIndex_RecentProjectDirs_UsesRecordedHomeForResumedSession(t *testin
 			meta.ID, meta.UpdatedAt = "02wMz5TxvResumedHomeProject", now
 			idx.SeedForTest([]schema.SessionMeta{
 				meta,
-				schema.SessionMeta{ID: "02wMz5TxvOlderProjectDir001", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: older}},
+				{ID: "02wMz5TxvOlderProjectDir001", UpdatedAt: now.Add(-time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: older}},
 			})
 			if got := idx.RecentProjectDirs(15); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("RecentProjectDirs(15) = %v, want %v", got, tc.want)
