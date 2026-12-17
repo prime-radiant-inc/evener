@@ -218,11 +218,11 @@ func wppGitSnapshot(t *testing.T, token string) {
 		t.Fatalf("mkdir nested: %v", err)
 	}
 	env := &wppEnv{workDir: nested, replies: map[string]wppReply{
-		"git remote get-url origin":             {result: execenv.ExecResult{Stdout: " https://example.invalid/" + token + ".git \n"}},
-		"git rev-parse --is-inside-work-tree":   {result: execenv.ExecResult{Stdout: "true\n"}},
-		"git rev-parse --abbrev-ref HEAD":       {result: execenv.ExecResult{Stdout: " feature/" + token + " \n"}},
-		"git status --porcelain":                {result: execenv.ExecResult{Stdout: " M tracked\r\n?? one\nA  staged\n?? two\n\n"}},
-		"git log -n 5 --pretty=format:%h%x20%s": {result: execenv.ExecResult{Stdout: "abc first\r\ndef second\n"}},
+		"git remote get-url origin":                      {result: execenv.ExecResult{Stdout: " https://example.invalid/" + token + ".git \n"}},
+		"git rev-parse --is-inside-work-tree":            {result: execenv.ExecResult{Stdout: "true\n"}},
+		"git rev-parse --abbrev-ref HEAD":                {result: execenv.ExecResult{Stdout: " feature/" + token + " \n"}},
+		"git -c core.fsmonitor=false status --porcelain": {result: execenv.ExecResult{Stdout: " M tracked\r\n?? one\nA  staged\n?? two\n\n"}},
+		"git log -n 5 --pretty=format:%h%x20%s":          {result: execenv.ExecResult{Stdout: "abc first\r\ndef second\n"}},
 	}}
 	if gitExecTimeoutMS() <= 0 {
 		t.Fatal("git execution timeout must be positive")
@@ -234,7 +234,7 @@ func wppGitSnapshot(t *testing.T, token string) {
 	if !inRepo || branch != "feature/"+token || modified != 2 || untracked != 2 || strings.Join(commits, ",") != "abc first,def second" {
 		t.Fatalf("snapshot = repo:%v branch:%q modified:%d untracked:%d commits:%#v", inRepo, branch, modified, untracked, commits)
 	}
-	if got := snapshotGitTrace(env.calls); got != "git remote get-url origin|git rev-parse --is-inside-work-tree|git rev-parse --abbrev-ref HEAD|git status --porcelain|git log -n 5 --pretty=format:%h%x20%s" {
+	if got := snapshotGitTrace(env.calls); got != "git remote get-url origin|git rev-parse --is-inside-work-tree|git rev-parse --abbrev-ref HEAD|git -c core.fsmonitor=false status --porcelain|git log -n 5 --pretty=format:%h%x20%s" {
 		t.Fatalf("scripted git call order = %q", got)
 	}
 
@@ -260,11 +260,11 @@ func wppGitSnapshot(t *testing.T, token string) {
 		t.Fatalf("false inside-work-tree snapshot = repo:%v calls:%#v", inRepo, insideFalse.calls)
 	}
 	partial := &wppEnv{workDir: nested, replies: map[string]wppReply{
-		"git remote get-url origin":             {err: errors.New("scripted origin failure")},
-		"git rev-parse --is-inside-work-tree":   {result: execenv.ExecResult{Stdout: "true"}},
-		"git rev-parse --abbrev-ref HEAD":       {result: execenv.ExecResult{ExitCode: 1}},
-		"git status --porcelain":                {err: errors.New("scripted status failure")},
-		"git log -n 5 --pretty=format:%h%x20%s": {result: execenv.ExecResult{ExitCode: 1}},
+		"git remote get-url origin":                      {err: errors.New("scripted origin failure")},
+		"git rev-parse --is-inside-work-tree":            {result: execenv.ExecResult{Stdout: "true"}},
+		"git rev-parse --abbrev-ref HEAD":                {result: execenv.ExecResult{ExitCode: 1}},
+		"git -c core.fsmonitor=false status --porcelain": {err: errors.New("scripted status failure")},
+		"git log -n 5 --pretty=format:%h%x20%s":          {result: execenv.ExecResult{ExitCode: 1}},
 	}}
 	if origin := gitOriginURL(context.Background(), partial, nested); origin != "" {
 		t.Fatalf("failed origin = %q", origin)

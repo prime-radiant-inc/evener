@@ -57,10 +57,10 @@ func TestSnapshotGitRefusesATruncatedStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
-		"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
-		"status --porcelain":                {Stdout: " M a\n?? b\n", StdoutTruncated: true},
-		"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", StdoutTruncated: true},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
 	}}
 	inRepo, branch, mod, untracked, _, statusKnown, _ := snapshotGit(context.Background(), env, root)
 	if !inRepo || branch != "main" {
@@ -87,10 +87,10 @@ func TestSnapshotGitKeepsCountsWhenOnlyStderrTrippedTheCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
-		"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
-		"status --porcelain":                {Stdout: " M a\n?? b\n", StderrTruncated: true},
-		"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n", StderrTruncated: true},
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", StderrTruncated: true},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n", StderrTruncated: true},
 	}}
 	inRepo, branch, mod, untracked, commits, statusKnown, _ := snapshotGit(context.Background(), env, root)
 	if !inRepo || branch != "main" {
@@ -244,10 +244,10 @@ func TestSnapshotGitReportsStatusKnownWhenTheStatusWasRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"rev-parse --is-inside-work-tree":   {Stdout: "true\n"},
-		"rev-parse --abbrev-ref HEAD":       {Stdout: "main\n"},
-		"status --porcelain":                {Stdout: " M a\n?? b\n"},
-		"log -n 5 --pretty=format:%h%x20%s": {Stdout: "abc first\n"},
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n"},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
 	}}
 	_, _, mod, untracked, _, statusKnown, _ := snapshotGit(context.Background(), env, root)
 	if !statusKnown {

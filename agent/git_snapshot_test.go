@@ -81,12 +81,48 @@ func isGitSnapshotCommand(command string) bool {
 	switch command {
 	case "git rev-parse --is-inside-work-tree",
 		"git rev-parse --abbrev-ref HEAD",
-		"git status --porcelain",
+		"git -c core.fsmonitor=false status --porcelain",
 		"git log -n 5 --pretty=format:%h%x20%s",
 		"git remote get-url origin":
 		return true
 	default:
 		return false
+	}
+}
+
+type statusArgvRecordingEnv struct {
+	truncationGitEnv
+	statusArgs []string
+}
+
+func (e *statusArgvRecordingEnv) ExecArgv(ctx context.Context, name string, args []string, timeoutMS int, workingDir string, envVars map[string]string) (execenv.ExecResult, error) {
+	if len(args) >= 2 && args[len(args)-2] == "status" {
+		e.statusArgs = append([]string(nil), args...)
+	}
+	return e.truncationGitEnv.ExecArgv(ctx, name, args, timeoutMS, workingDir, envVars)
+}
+
+// TestSnapshotGitStatusProbeDisablesFSMonitor pins that the status probe
+// disables core.fsmonitor so an fsmonitor daemon cannot hold the worktree open
+// and block git worktree remove.
+func TestSnapshotGitStatusProbeDisablesFSMonitor(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := &statusArgvRecordingEnv{truncationGitEnv: truncationGitEnv{results: map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n"},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+	}}}
+	_, _, mod, _, _, statusKnown, _ := snapshotGit(context.Background(), env, root)
+	if !statusKnown || mod != 1 {
+		t.Fatalf("status probe = known:%v modified:%d, want true/1", statusKnown, mod)
+	}
+	want := []string{"-c", "core.fsmonitor=false", "status", "--porcelain"}
+	if strings.Join(env.statusArgs, " ") != strings.Join(want, " ") {
+		t.Fatalf("status probe argv = %q, want %q", env.statusArgs, want)
 	}
 }
 
@@ -123,9 +159,9 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 	t.Run("empty log answer is not a probe failure", func(t *testing.T) {
 		t.Parallel()
 		env := truncationGitEnv{results: map[string]execenv.ExecResult{
-			"rev-parse --is-inside-work-tree": {Stdout: "true\n"},
-			"rev-parse --abbrev-ref HEAD":     {Stdout: "main\n"},
-			"status --porcelain":              {},
+			"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+			"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+			"-c core.fsmonitor=false status --porcelain": {},
 			// An empty repository's `git log` exits non-zero WITH an answer;
 			// that is an empty result, not "we could not ask".
 			"log -n 5 --pretty=format:%h%x20%s": {ExitCode: 128},
@@ -145,9 +181,9 @@ func TestSnapshotGitReportsAnExecFailureDistinctFromAnEmptyRepository(t *testing
 	t.Run("log exec failure is distinct", func(t *testing.T) {
 		t.Parallel()
 		env := truncationGitEnv{results: map[string]execenv.ExecResult{
-			"rev-parse --is-inside-work-tree": {Stdout: "true\n"},
-			"rev-parse --abbrev-ref HEAD":     {Stdout: "main\n"},
-			"status --porcelain":              {},
+			"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+			"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+			"-c core.fsmonitor=false status --porcelain": {},
 			// The log probe is deliberately unscripted: ExecArgv returns an
 			// error, so git never ran.
 		}}
