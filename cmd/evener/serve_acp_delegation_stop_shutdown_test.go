@@ -851,6 +851,42 @@ func delegationRefusalInfo(err error) string {
 	return string(data.EvenerErrorInfo)
 }
 
+// The boot client's read context is its own connection lifetime, not the
+// serve process's signal context. thread/shutdown cancels the process, so a
+// client bound to that cancellation closes its socket before reading the
+// shutdown reply. Verify the fixture client remains usable after serve's
+// deferred stopSignals cancels the process context.
+func TestServeACPBootClientSurvivesServeStop(t *testing.T) {
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer"))
+	serverStopped := make(chan struct{})
+	var stopServer context.CancelFunc
+	f.depsHook = func(deps serveDeps) serveDeps {
+		inner := deps.notifyContext
+		deps.notifyContext = func(ctx context.Context, sig ...os.Signal) (context.Context, context.CancelFunc) {
+			life, stop := inner(ctx, sig...)
+			stopServer = stop
+			return life, func() {
+				stop()
+				close(serverStopped)
+			}
+		}
+		return deps
+	}
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	defer closeOwner()
+	stopServer()
+	select {
+	case <-serverStopped:
+	case <-f.ctx.Done():
+		t.Fatal(f.ctx.Err())
+	}
+	var response appwire.EmptyResponse
+	if err := client.Request(f.ctx, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: entry.WorkspaceRef}, &response); err != nil {
+		t.Fatalf("thread/shutdown after the serve stop context was canceled: %v", err)
+	}
+}
+
 // TestServeACPDelegationShutdownFencesAndClosesChildren pins the shutdown
 // contract: once a shutdown starts, a concurrent turn/start answers the typed
 // shutting_down refusal, and the drain durably closes every running and idle

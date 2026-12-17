@@ -320,14 +320,14 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 	wd, state, run := testfs.CanonicalTempDir(t), t.TempDir(), t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
-	connect := func(life context.Context, entry rendezvous.Entry) *appwire.Client {
+	connect := func(clientCtx context.Context, entry rendezvous.Entry) *appwire.Client {
 		t.Helper()
 		transport, err := dialServeURL(ctx, entry.Endpoint, entry.HubToken)
 		if err != nil {
 			t.Fatal(err)
 		}
 		client := appwire.NewClient(transport)
-		client.Start(life)
+		client.Start(clientCtx)
 		initialized, err := client.Initialize(ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "wire-test", Version: "1"}})
 		if err != nil {
 			t.Fatal(err)
@@ -363,7 +363,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 			stop()
 			t.Fatal(ctx.Err())
 		}
-		client := connect(life, entry)
+		client := connect(ctx, entry)
 		closeOwner := sync.OnceFunc(func() {
 			client.Close()
 			stop()

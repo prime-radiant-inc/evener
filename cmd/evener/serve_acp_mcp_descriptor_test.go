@@ -170,13 +170,18 @@ func (f *acpMCPFixture) boot(extra ...string) (*appwire.Client, rendezvous.Entry
 		t.Fatal(err)
 	}
 	client := appwire.NewClient(transport)
-	client.Start(life)
+	// The serve process's stop context cancels on thread/shutdown; the client
+	// connection must outlive it long enough to read the shutdown reply, while
+	// keeping its own cancellation and the fixture's deadline.
+	clientCtx, stopClient := context.WithCancel(f.ctx)
+	client.Start(clientCtx)
 	if _, err := client.Initialize(f.ctx, appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "mcp-wire-test", Version: "1"}}); err != nil {
 		client.Close()
 		stop()
 		t.Fatal(err)
 	}
 	closeOwner := sync.OnceFunc(func() {
+		stopClient()
 		client.Close()
 		stop()
 		select {
