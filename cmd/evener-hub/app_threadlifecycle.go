@@ -1757,9 +1757,11 @@ func forkInheritedResumeDir(resolve func(string) (identifier.Project, error), me
 	if header.ForkWorkingDir != nil {
 		inherited = strings.TrimSpace(*header.ForkWorkingDir)
 	} else {
-		// Legacy headers recorded the parent's launch directory; the saved
-		// runtime directory is the inherited worktree checkout instead.
-		inherited = strings.TrimSpace(meta.EnvInfo.WorkingDir)
+		// Legacy headers recorded the parent's launch directory; a later
+		// autosave can move EnvInfo.WorkingDir to a one-off --dir, while
+		// HomeDir keeps the inherited checkout from ProjectDir or the saved
+		// record before that.
+		inherited = strings.TrimSpace(meta.HomeDir())
 	}
 	if inherited == "" || !filepath.IsAbs(inherited) {
 		return ""

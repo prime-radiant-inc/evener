@@ -241,7 +241,7 @@ func TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork(t *testing
 		{name: "inherited linked worktree", runtimeDir: linkedWorktree, savedDir: linkedWorktree, wantDir: linkedWorktree},
 		{name: "one-off dir in another project", runtimeDir: t.TempDir(), wantDir: mainCheckout},
 		{name: "one-off dir in same project after fork", runtimeDir: linkedWorktree, savedDir: oneOffSubdir, wantDir: linkedWorktree},
-		{name: "legacy header keeps saved inherited worktree", legacyHeader: true, runtimeDir: linkedWorktree, savedDir: linkedWorktree, wantDir: linkedWorktree},
+		{name: "legacy header keeps saved inherited worktree", legacyHeader: true, runtimeDir: linkedWorktree, savedDir: oneOffSubdir, wantDir: linkedWorktree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -272,7 +272,7 @@ func TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork(t *testing
 				sessionID = identifier.MustNewSessionID()
 				if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
 					ID: sessionID, ParentSessionID: parentID, ProfileID: "openai", Model: "gpt-4o",
-					ProjectDir: mainCheckout, EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.savedDir},
+					ProjectDir: tc.wantDir, EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.savedDir},
 					CreatedAt: now, UpdatedAt: now,
 				}); err != nil {
 					t.Fatal(err)

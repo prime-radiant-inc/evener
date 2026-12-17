@@ -161,9 +161,11 @@ func forkInheritedWorkingDir(stateDir string, meta schema.SessionMeta) string {
 	if header.ForkWorkingDir != nil {
 		path = strings.TrimSpace(*header.ForkWorkingDir)
 	} else {
-		// Legacy headers recorded the parent's launch directory; the saved
-		// runtime directory is the inherited worktree checkout instead.
-		path = strings.TrimSpace(meta.EnvInfo.WorkingDir)
+		// Legacy headers recorded the parent's launch directory; a later
+		// autosave can move EnvInfo.WorkingDir to a one-off --dir, while
+		// HomeDir keeps the inherited checkout from ProjectDir or the saved
+		// record before that.
+		path = strings.TrimSpace(meta.HomeDir())
 	}
 	if path == "" || !filepath.IsAbs(path) {
 		return ""

@@ -486,7 +486,7 @@ func TestResumeAdoptsInheritedWorkingDirForWorktreeFork(t *testing.T) {
 		savedDir string
 	}{
 		{name: "new fork header ignores one-off dir", savedDir: oneOffDir},
-		{name: "legacy fork header keeps saved inherited worktree", legacy: true, savedDir: linkedWorktree},
+		{name: "legacy fork header keeps saved inherited worktree", legacy: true, savedDir: oneOffDir},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var childID string
@@ -494,7 +494,7 @@ func TestResumeAdoptsInheritedWorkingDirForWorktreeFork(t *testing.T) {
 				childID = identifier.MustNewSessionID()
 				seedCrossBucketSessionWithWorkingDir(t, bucketA, childID, mainCheckout, func(m *schema.SessionMeta) {
 					m.ParentSessionID = crossBucketSessionID
-					m.ProjectDir = mainCheckout
+					m.ProjectDir = wantWorktree
 					m.EnvInfo = schema.EnvironmentInfo{WorkingDir: tc.savedDir}
 				})
 			} else {
