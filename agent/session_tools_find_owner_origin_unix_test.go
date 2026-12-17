@@ -279,3 +279,28 @@ func TestFind_ProjectName_VerifiedParentOriginDoesNotResolveTheParentPaths(t *te
 		t.Fatalf("the lookup resolved %d recorded path(s) before answering from the verified parent's saved origin; reading the parent's record walks a checkout an unavailable mount stalls, and the origin needed no walk at all", resolver.pathResolutions)
 	}
 }
+
+// A legacy row has no ProjectDir separating its recorded home from its runtime
+// checkout. Its saved origin is therefore the project label without resolving
+// either path, even when a saved worktree restore root differs from the runtime
+// directory.
+func TestFind_ProjectName_LegacyRowUsesSavedOriginWithoutResolvingPaths(t *testing.T) {
+	t.Parallel()
+	restoreRoot, runtimeDir := t.TempDir(), t.TempDir()
+	row := schema.SessionMeta{
+		WorktreePath:        filepath.Join(restoreRoot, "lane"),
+		WorktreeManaged:     true,
+		WorktreeRestoreRoot: restoreRoot,
+		EnvInfo: schema.EnvironmentInfo{
+			WorkingDir:   runtimeDir,
+			GitOriginURL: "git@github.com:owner/legacy-origin-repo.git",
+		},
+	}
+	resolver := newProjectNameResolver()
+	if got, want := resolver.projectName(row, t.TempDir()), "legacy-origin-repo"; got != want {
+		t.Fatalf("projectName(legacy row with saved origin) = %q, want %q", got, want)
+	}
+	if resolver.pathResolutions != 0 {
+		t.Fatalf("the legacy row resolved %d recorded path(s) before returning its saved origin", resolver.pathResolutions)
+	}
+}

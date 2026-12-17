@@ -1010,20 +1010,21 @@ id,
 name,
 original_prompt,
 working_dir,
+project_dir,
 state_dir UNINDEXED,
 sort_rank UNINDEXED,
 tokenize='trigram remove_diacritics 1'
 )`
 
-// dropForeignFTSTokenizer drops a mirror built with any other tokenizer.
-// SQLite keeps a virtual table's tokenizer in the table's schema, so changing
-// createPastSessionsFTS alone would leave an existing install on the old
-// token-prefix contract forever. The match names the whole tokenizer setting,
-// not just trigram, so a mirror built before diacritic folding is replaced
-// too. Dropping is safe whenever the table's DDL is not the one above: the
-// first write after startup is a full rebuild from the scan (the
-// in-memory baseline starts empty), so no delta can reach a table this
-// function dropped.
+// dropForeignFTSTokenizer drops a mirror built with another tokenizer or
+// column set. SQLite keeps a virtual table's schema in the table itself, so
+// changing createPastSessionsFTS alone would leave an existing install on the
+// old contract forever. The checks name the whole tokenizer setting and the
+// project_dir column, so a mirror built before diacritic folding or recorded
+// project-dir matching is replaced too. Dropping is safe whenever the table's
+// DDL is not the one above: the first write after startup is a full rebuild
+// from the scan (the in-memory baseline starts empty), so no delta can reach a
+// table this function dropped.
 func dropForeignFTSTokenizer(db *sql.DB) error {
 	var ddl string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'past_sessions_fts'`).Scan(&ddl) //nolint:noctx
@@ -1033,14 +1034,14 @@ func dropForeignFTSTokenizer(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(ddl, "trigram remove_diacritics 1") {
+	if strings.Contains(ddl, "trigram remove_diacritics 1") && strings.Contains(ddl, "project_dir") {
 		return nil
 	}
 	_, err = db.Exec(`DROP TABLE past_sessions_fts`) //nolint:noctx
 	return err
 }
 
-const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?)`
+const insertPastSessionsFTS = `INSERT INTO past_sessions_fts(id, name, original_prompt, working_dir, project_dir, state_dir, sort_rank) VALUES (?, ?, ?, ?, ?, ?, ?)`
 
 // FTS5's default columnsize setting stores one small docsize row per document.
 // SQLite can count that B-tree without walking the virtual table's prompts.
@@ -1151,6 +1152,7 @@ func (i *PastIndex) ftsRowEqual(a, b PastEntry) bool {
 		ar.PromptPrefix == br.PromptPrefix &&
 		a.promptID == b.promptID &&
 		ar.WorkingDir == br.WorkingDir &&
+		ar.ProjectDir == br.ProjectDir &&
 		a.StateDir == b.StateDir
 }
 
@@ -1369,7 +1371,7 @@ func (i *PastIndex) execInsertPastSessionsFTS(stmt *sql.Stmt, entry PastEntry, p
 	if id := sha256.Sum256([]byte(prompt)); id != entry.promptID {
 		i.promptIDs[row.ID] = id
 	}
-	result, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), entry.StateDir, rank) //nolint:noctx
+	result, err := stmt.Exec(row.ID, searchFold(row.Name), searchFold(prompt), searchFold(row.WorkingDir), searchFold(row.ProjectDir), entry.StateDir, rank) //nolint:noctx
 	if err != nil {
 		return err
 	}
@@ -1659,6 +1661,7 @@ func matches(row PastRow, query string) bool {
 		searchFold(row.PromptPrefix),
 		searchFold(row.ID),
 		searchFold(row.WorkingDir),
+		searchFold(row.ProjectDir),
 	}
 	for _, term := range terms {
 		found := false

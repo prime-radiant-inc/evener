@@ -993,8 +993,9 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 	// An origin whose last segment is empty once ".git" is stripped names no
 	// repository, so it is no evidence. Returning it would answer the row with an
 	// empty name and skip every field after it that still can. The saved origin
-	// is runtime workspace metadata, so it labels the row only when it describes
-	// the recorded home repository.
+	// is runtime workspace metadata: legacy rows without ProjectDir take it
+	// directly, while rows that separate ProjectDir from the runtime checkout
+	// keep it only when it describes the recorded home.
 	if origin := strings.TrimSpace(m.EnvInfo.GitOriginURL); origin != "" {
 		if name := repoBasename(origin); name != "" && r.originDescribesRecordedHome(m, bucketDir) {
 			return name
@@ -1163,23 +1164,28 @@ func (r *projectNameResolver) projectName(m schema.SessionMeta, bucketDir string
 }
 
 // originDescribesRecordedHome reports whether the saved runtime Git origin
-// can name this session's recorded home project. When the runtime working
-// directory is the recorded home (or no runtime path is recorded), the origin
-// describes it directly. Otherwise the two paths must resolve to the same
-// project: a same-repo worktree or subdirectory keeps its origin label, while
-// an explicit --dir in another repository does not leak its origin onto the
-// recorded home.
+// can name this session's recorded home project. Legacy rows without
+// ProjectDir have no recorded home distinct from their runtime workspace, so
+// their saved origin labels them without touching either path. Otherwise the
+// recorded home and runtime checkout must resolve to the same project: a
+// same-repo worktree or subdirectory keeps its origin label, while an explicit
+// --dir in another repository does not leak its origin onto the recorded home.
 func (r *projectNameResolver) originDescribesRecordedHome(m schema.SessionMeta, bucketDir string) bool {
+	if strings.TrimSpace(m.ProjectDir) == "" {
+		return true
+	}
 	home := strings.TrimSpace(m.HomeDir())
 	runtime := strings.TrimSpace(m.EnvInfo.WorkingDir)
 	if home == "" || runtime == "" || filepath.Clean(home) == filepath.Clean(runtime) {
 		return true
 	}
 	_, homeID, homeOK, _, _ := r.projectAt(home, bucketDir)
+	r.pathResolutions++
 	if !homeOK || homeID == "" {
 		return false
 	}
 	_, runtimeID, runtimeOK, _, _ := r.projectAt(runtime, bucketDir)
+	r.pathResolutions++
 	return runtimeOK && runtimeID == homeID
 }
 

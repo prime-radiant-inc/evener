@@ -1714,6 +1714,11 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 			}
 			project, projectErr := identifier.ResolveProject(req.WorkingDir)
 			if projectErr != nil {
+				if fallback, fallbackProject, ok := survivingWorktreeResumeDir(meta, pe.StateDir); ok {
+					req.WorkingDir, project, projectErr = fallback, fallbackProject, nil
+				}
+			}
+			if projectErr != nil {
 				return hubcore.ResumeRequest{}, fmt.Errorf("resolve resume project: %w", projectErr)
 			}
 			req.Project = project
@@ -1738,6 +1743,28 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 		}
 	}
 	return req, nil
+}
+
+// survivingWorktreeResumeDir returns a saved worktree path that still resolves
+// to the session's indexed project bucket, so a resume can re-enter it when the
+// recorded home directory is gone.
+func survivingWorktreeResumeDir(meta schema.SessionMeta, stateDir string) (string, identifier.Project, bool) {
+	bucketID, ok := stateDirProjectID(stateDir)
+	if !ok {
+		return "", identifier.Project{}, false
+	}
+	for _, candidate := range []string{meta.WorktreePath, meta.WorktreeRestoreRoot} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || !filepath.IsAbs(candidate) {
+			continue
+		}
+		project, err := identifier.ResolveProject(candidate)
+		if err != nil || project.ID == "" || project.ID != bucketID {
+			continue
+		}
+		return candidate, project, true
+	}
+	return "", identifier.Project{}, false
 }
 
 // forkInheritedResumeDir returns a worktree fork child's inherited runtime

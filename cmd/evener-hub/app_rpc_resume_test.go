@@ -124,6 +124,30 @@ func TestResumeRequestForConfigPassesThroughCustomProfileID(t *testing.T) {
 	}
 }
 
+func TestResumeRequestDeletedRecordedHomeUsesSurvivingWorktree(t *testing.T) {
+	mainCheckout, linkedWorktree := gittest.NewLinkedWorktree(t)
+	project, err := identifier.ResolveProject(mainCheckout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	sessionID := identifier.MustNewSessionID()
+	past, _, _ := seedPastProjectStateAt(t, root, filepath.Join(root, "projects", project.ID), sessionID, schema.SessionMeta{
+		ProfileID: "openai", Model: "gpt-4o",
+		CreatedAt: time.Unix(1700000000, 0).UTC(), UpdatedAt: time.Unix(1700000000, 0).UTC(),
+		ProjectDir: filepath.Join(mainCheckout, "deleted-subdir"), WorktreePath: linkedWorktree,
+		WorktreeManaged: true, WorktreeRestoreRoot: mainCheckout,
+		EnvInfo: schema.EnvironmentInfo{WorkingDir: filepath.Join(root, "gone-runtime")},
+	}, func(string, string) {})
+	req, err := resumeRequestForConfig(hubcore.WebConfig{Past: past}, sessionID)
+	if err != nil {
+		t.Fatalf("resumeRequestForConfig: %v", err)
+	}
+	if req.WorkingDir != linkedWorktree || req.Project.ID != project.ID {
+		t.Fatalf("resume dir=%q project=%+v, want surviving lane %q in project %q", req.WorkingDir, req.Project, linkedWorktree, project.ID)
+	}
+}
+
 func TestResumeRequestForConfigErrorsOnEmptyProfileID(t *testing.T) {
 	root := t.TempDir()
 	sessionID := "02wMz5Txv47YP64RR3B9YJ"

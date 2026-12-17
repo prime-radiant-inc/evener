@@ -2468,7 +2468,7 @@ func fuzzScenarioPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
 		{"foreign000000000000000A", "foreign-one", "foreign text one"},
 		{"foreign000000000000000B", "foreign-two", "foreign text two"},
 	} {
-		if _, err := stmt.Exec(row.id, row.name, row.prompt, "/foreign", "/foreign", 0); err != nil {
+		if _, err := stmt.Exec(row.id, row.name, row.prompt, "/foreign", "/foreign", "/foreign", 0); err != nil {
 			t.Fatal(err)
 		}
 	}

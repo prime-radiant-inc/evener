@@ -94,6 +94,55 @@ func TestHubSearchLabelsResumedSessionByRecordedHome(t *testing.T) {
 	}
 }
 
+func TestHubSearchRecordedProjectDirMatchBeforeAndAfterOverride(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	projectsRoot := filepath.Join(t.TempDir(), "projects")
+	stateDir := hubtest.ProjectDir(t, projectsRoot, "bucket")
+	home := filepath.Join(t.TempDir(), "zulu-home")
+	runtimeDir := filepath.Join(t.TempDir(), "yankee-run")
+	endedID, liveID := hubtest.SessionID(t), hubtest.SessionID(t)
+	metas := []schema.SessionMeta{
+		{ID: endedID, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-time.Hour), Name: "Ended session", ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: home}},
+		{ID: liveID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now, Name: "Live session", ProjectDir: home, EnvInfo: schema.EnvironmentInfo{WorkingDir: home}},
+	}
+	for _, meta := range metas {
+		if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := newRebuiltPastIndex(t, filepath.Join(projectsRoot, "*"))
+	roster := hubcore.NewRosterWithEntries(hubcore.LiveEntry{PID: 1, WorkingDir: home, SessionID: liveID, Status: appwire.ThreadStatusActive})
+	check := func(stage, query string) {
+		t.Helper()
+		resp, err := hubSearch(context.Background(), hubcore.WebConfig{Past: past, Roster: roster}, appwire.SearchParams{Query: query}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := searchIDs(resp.Live); !slices.Contains(got, liveID) {
+			t.Fatalf("%s query %q: live = %v, want %s", stage, query, got, liveID)
+		}
+		if got := searchIDs(resp.Past); !slices.Contains(got, endedID) {
+			t.Fatalf("%s query %q: past = %v, want %s", stage, query, got, endedID)
+		}
+	}
+	for _, query := range []string{"zulu-home", "/z"} {
+		check("before --dir", query)
+	}
+	for i := range metas {
+		metas[i].EnvInfo.WorkingDir = runtimeDir
+		if err := schema.SaveSessionMeta(stateDir, metas[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{PID: 1, WorkingDir: runtimeDir, SessionID: liveID, Status: appwire.ThreadStatusActive})
+	for _, query := range []string{"zulu-home", "/z", "yankee-run", "/y"} {
+		check("after --dir", query)
+	}
+}
+
 // A bounded past fetch must not crowd out a live session's own prompt match:
 // more than searchPastLimit other past-only sessions also matching the query,
 // all newer than the live session's own past-index entry, must not push that

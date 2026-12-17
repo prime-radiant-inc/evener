@@ -896,6 +896,9 @@ tokenize='unicode61 remove_diacritics 2')`,
 		"trigram-without-diacritics": `CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
 id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED,
 tokenize='trigram')`,
+		"trigram-without-project-dir": `CREATE VIRTUAL TABLE past_sessions_fts USING fts5(
+id, name, original_prompt, working_dir, state_dir UNINDEXED, sort_rank UNINDEXED,
+tokenize='trigram remove_diacritics 1')`,
 	}
 	for name, ddl := range legacyDDLs {
 		t.Run(name, func(t *testing.T) {
