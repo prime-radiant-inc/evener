@@ -859,28 +859,24 @@ func delegationRefusalInfo(err error) string {
 func TestServeACPBootClientSurvivesServeStop(t *testing.T) {
 	f := newACPMCPFixture(t)
 	f.writeHarnesses(f.wireHarness("acp-wire-peer"))
-	serverStopped := make(chan struct{})
-	var stopServer context.CancelFunc
+	runCtx, cancelRun := context.WithCancel(t.Context())
+	t.Cleanup(cancelRun)
+	var stopSignals context.CancelFunc
 	f.depsHook = func(deps serveDeps) serveDeps {
 		inner := deps.notifyContext
 		deps.notifyContext = func(ctx context.Context, sig ...os.Signal) (context.Context, context.CancelFunc) {
 			life, stop := inner(ctx, sig...)
-			stopServer = stop
-			return life, func() {
-				stop()
-				close(serverStopped)
-			}
+			stopSignals = stop
+			return life, stop
+		}
+		deps.runContext = func(context.Context) (context.Context, context.CancelFunc) {
+			return runCtx, cancelRun
 		}
 		return deps
 	}
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer closeOwner()
-	stopServer()
-	select {
-	case <-serverStopped:
-	case <-f.ctx.Done():
-		t.Fatal(f.ctx.Err())
-	}
+	stopSignals()
 	var response appwire.EmptyResponse
 	if err := client.Request(f.ctx, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: entry.WorkspaceRef}, &response); err != nil {
 		t.Fatalf("thread/shutdown after the serve stop context was canceled: %v", err)
