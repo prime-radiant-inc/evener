@@ -801,7 +801,8 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// boundary: that parked turn still owns the slot until it unwinds, but
 		// the answer moves the session and takes the slot over.
 		replacesAnswerableTurn = snapshot.ActiveTurnID != "" &&
-			snapshot.ActiveTurnID == answerableTurnID
+			snapshot.ActiveTurnID == answerableTurnID &&
+			!pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID)
 		if snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) && !replacesAnswerableTurn {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
@@ -848,7 +849,9 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// repointing the slot at it would aim a Stop at the wrong turn and clear
 		// the guard the follow-up was admitted through. claimClientMutationStart
 		// names the follow-up when it is claimed, and there it is authoritative.
-		if snapshot.ActiveTurnID == "" || replacesAnswerableTurn {
+		keepQueuedTurnSlot := replacesAnswerableTurn &&
+			activeTurnNamesQueuedMutation(snapshot, snapshot.ActiveTurnID)
+		if snapshot.ActiveTurnID == "" || (replacesAnswerableTurn && !keepQueuedTurnSlot) {
 			snapshot.ActiveTurnID = record.StableTurnID
 		}
 		snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
@@ -948,13 +951,14 @@ func (s *Session) answerableActiveTurnID() string {
 	}
 	parked := false
 	for _, question := range s.askPending {
-		if question.TurnID == "" || question.TurnID == s.execution.turnID || question.TurnID == s.execution.slotID {
+		if question.TurnID != "" &&
+			(question.TurnID == s.execution.turnID || question.TurnID == s.execution.slotID) {
 			parked = true
 			break
 		}
 	}
-	if !parked && s.awaitingAnswer &&
-		(s.awaitingAnswerTurnID == "" || s.awaitingAnswerTurnID == s.execution.turnID || s.awaitingAnswerTurnID == s.execution.slotID) {
+	if !parked && s.awaitingAnswer && s.awaitingAnswerTurnID != "" &&
+		(s.awaitingAnswerTurnID == s.execution.turnID || s.awaitingAnswerTurnID == s.execution.slotID) {
 		parked = true
 	}
 	if !parked {
@@ -964,6 +968,40 @@ func (s *Session) answerableActiveTurnID() string {
 		return s.execution.slotID
 	}
 	return s.execution.turnID
+}
+
+// pendingStartOutsideActive reports whether another turn/start is already
+// admitted beside the active slot. For a parked turn/start the slot names that
+// same start, so only a different pending start blocks an answer; for a parked
+// queued turn the first accepted answer is such a pending start, and a second
+// answer must wait for settlement instead of taking the slot over again.
+func pendingStartOutsideActive(snapshot *clientMutationSnapshot, activeTurnID string) bool {
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method != clientMutationMethodStart || pending.TurnID == activeTurnID {
+			continue
+		}
+		if pending.ExecutionState == "accepted" || pending.ExecutionState == "claimed" {
+			return true
+		}
+	}
+	return false
+}
+
+// activeTurnNamesQueuedMutation reports whether activeTurnID is the durable
+// turn of a queued input that has been claimed or incorporated. A queued
+// turn's pending row keeps its own turn id as the recovery key, so an answer
+// takes the slot only when the queued turn itself settles.
+func activeTurnNamesQueuedMutation(snapshot *clientMutationSnapshot, activeTurnID string) bool {
+	if activeTurnID == "" {
+		return false
+	}
+	for _, pending := range snapshot.PendingExecutions {
+		if pending.Method == clientMutationMethodQueue && pending.TurnID == activeTurnID &&
+			(pending.ExecutionState == "claimed" || pending.ExecutionState == "incorporated") {
+			return true
+		}
+	}
+	return false
 }
 
 // claimableClientMutationStartIDs returns the mutation ids of the starts the

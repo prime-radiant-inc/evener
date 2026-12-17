@@ -187,3 +187,153 @@ func TestAskAnswerStartRejectsFollowUpWhileAnswerTurnClearsOldAsk(t *testing.T) 
 		t.Fatalf("ActiveTurnID = %q, want the answer turn %q unchanged", got, answer.Turn.ID)
 	}
 }
+
+// TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds covers the
+// communicate(next="send_and_await_answer") pause, which carries no ask_user
+// question. Its free-form reply must be admitted while the paused turn still
+// holds the active slot, and a second reply must conflict.
+func TestAwaitAnswerStartAdmittedWhileAwaitingTurnUnwinds(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	adapter := newFakeAdapter("openai", awaitAnswerCall("await"))
+	sess := newSession(t, withAdapter(adapter), withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+	t.Cleanup(sess.Close)
+	installCommunicateStopHook(sess, func() string { return `{}` })
+
+	var answer appwire.TurnStartResponse
+	var answerErr error
+	var secondErr error
+	sess.cfg.testOnly.afterCommunicateBoundary = func(s *Session) {
+		s.cfg.testOnly.afterCommunicateBoundary = nil
+		awaiting, turnID := s.AwaitingAnswerState()
+		if !awaiting || turnID == "" {
+			t.Errorf("AwaitingAnswerState() = (%v, %q), want awaiting with a turn id", awaiting, turnID)
+		}
+		answer, answerErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+			ClientMutationID: "await-answer",
+			Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
+		})
+		_, secondErr = s.AcceptClientMutationStart(appwire.TurnStartParams{
+			ClientMutationID: "second-await-answer",
+			Input:            []appwire.InputItem{{Type: "text", Text: "SQLite"}},
+		})
+	}
+	if _, err := sess.ProcessInput(tripwireCtx(t), "ask and wait", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if answerErr != nil {
+		t.Fatalf("turn/start answering the awaited reply at its boundary = %v, want accepted", answerErr)
+	}
+	if !isClientMutationConflict(secondErr) {
+		t.Fatalf("second concurrent awaited answer = %v, want Conflict(\"turn is already active\")", secondErr)
+	}
+	if answer.Turn.ID == "" {
+		t.Fatal("answer turn id is empty")
+	}
+	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+		t.Fatalf("ActiveTurnID = %q, want the answer turn %q", got, answer.Turn.ID)
+	}
+}
+
+// A restored question without a recorded turn id cannot prove it belongs to
+// the running answer turn, so a follow-up must not take over that turn's slot.
+func TestAskAnswerStartRejectsFollowUpWithCalllessRestoredAsk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+	t.Cleanup(sess.Close)
+	answer, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "answer-turn",
+		Input:            []appwire.InputItem{{Type: "text", Text: "Postgres"}},
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationStart(answer-turn): %v", err)
+	}
+	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		pending := snapshot.PendingExecutions["answer-turn"]
+		pending.ExecutionState = "claimed"
+		snapshot.PendingExecutions["answer-turn"] = pending
+		return nil
+	}); err != nil {
+		t.Fatalf("mark answer turn claimed: %v", err)
+	}
+	sess.beginExecution(answer.Turn.ID)
+	sess.mu.Lock()
+	sess.setAskPendingLocked([]askQuestion{{CallID: "legacy-ask", Question: "Old question?"}})
+	sess.mu.Unlock()
+
+	_, err = sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "follow-up",
+		Input:            []appwire.InputItem{{Type: "text", Text: "follow up"}},
+	})
+	if !isClientMutationConflict(err) {
+		t.Fatalf("follow-up with a callless restored ask = %v, want Conflict(\"turn is already active\")", err)
+	}
+	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+		t.Fatalf("ActiveTurnID = %q, want the answer turn %q unchanged", got, answer.Turn.ID)
+	}
+}
+
+// A queued turn parked on a question keeps its durable slot until it settles;
+// the accepted answer takes the slot only when the normal claim path names it.
+func TestAskAnswerStartKeepsQueuedTurnSlotUntilSettled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{StateDir: dir}))
+	t.Cleanup(sess.Close)
+	if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "queued-turn",
+		Input:            []appwire.InputItem{{Type: "text", Text: "ask me from the queue"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	queued := sess.popQueueHead()
+	if queued.ClientMutationID != "queued-turn" || queued.StableTurnID == "" {
+		t.Fatalf("popQueueHead = %#v, want the queued turn", queued)
+	}
+	sess.beginExecution(queued.StableTurnID)
+	sess.mu.Lock()
+	sess.setAskPendingLocked([]askQuestion{{TurnID: queued.StableTurnID, CallID: "queue-ask", Question: "Continue?"}})
+	sess.mu.Unlock()
+
+	answer, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "queued-answer",
+		Input:            []appwire.InputItem{{Type: "text", Text: "yes"}},
+	})
+	if err != nil {
+		t.Fatalf("answer the queued turn's question: %v", err)
+	}
+	if got := sess.clientMutations.snapshot().ActiveTurnID; got != queued.StableTurnID {
+		t.Fatalf("ActiveTurnID = %q, want the queued turn %q until it settles", got, queued.StableTurnID)
+	}
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: "second-queued-answer",
+		Input:            []appwire.InputItem{{Type: "text", Text: "no"}},
+	}); !isClientMutationConflict(err) {
+		t.Fatalf("second answer during the queued turn unwind = %v, want Conflict(\"turn is already active\")", err)
+	}
+	if err := sess.clientMutations.mutate(func(snapshot *clientMutationSnapshot) error {
+		pending := snapshot.PendingExecutions["queued-turn"]
+		pending.ExecutionState = "incorporated"
+		snapshot.PendingExecutions["queued-turn"] = pending
+		return nil
+	}); err != nil {
+		t.Fatalf("mark queued turn incorporated: %v", err)
+	}
+	if _, err := sess.completeClientMutationTurnWithState("queued-turn", "completed"); err != nil {
+		t.Fatalf("settle queued turn: %v", err)
+	}
+	if got := sess.clientMutations.snapshot().ActiveTurnID; got != "" {
+		t.Fatalf("ActiveTurnID after queued turn settles = %q, want empty before the answer is claimed", got)
+	}
+	claimed, ok, err := sess.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claim accepted answer after queued turn settles: ok=%v err=%v", ok, err)
+	}
+	if claimed.ClientMutationID != "queued-answer" || claimed.StableTurnID != answer.Turn.ID {
+		t.Fatalf("claimed = %#v, want the accepted answer %q", claimed, answer.Turn.ID)
+	}
+	if got := sess.clientMutations.snapshot().ActiveTurnID; got != answer.Turn.ID {
+		t.Fatalf("ActiveTurnID after answer claim = %q, want the answer turn %q", got, answer.Turn.ID)
+	}
+}
