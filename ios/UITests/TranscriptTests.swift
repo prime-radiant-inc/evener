@@ -1257,9 +1257,31 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertGreaterThan(pill.frame.midX, transcript.frame.midX, "the way back is on the trailing side")
         // The long conversation's dock holds the floating triage button
         // over its transcript, at the same trailing edge. Beside a rail the
-        // button is in the rail, outside the transcript, and shares nothing.
+        // button is in the rail, outside the reading column, and shares
+        // nothing with the way back.
         let triage = waitFor("conversation.needsYou")
-        if transcript.frame.contains(triage.frame) {
+        let send = waitFor("dock.send")
+        let overview = waitFor("conversation.overview")
+        let find = waitFor("conversation.find")
+        let besideRail = abs(overview.frame.midX - find.frame.midX) <= 8
+            && abs(overview.frame.minY - find.frame.minY) > 20
+        if besideRail {
+            // The rail carries the triage button in its column, on whichever
+            // edge it sits. The way back stays at the reading edge, clear of
+            // the rail.
+            XCTAssertLessThanOrEqual(abs(triage.frame.midX - find.frame.midX), 8, "the triage button is in the rail")
+            XCTAssertLessThanOrEqual(abs(pill.frame.maxX - send.frame.maxX), 8, "the way back stays at the reading edge")
+            XCTAssertFalse(pill.frame.intersects(triage.frame))
+            if triage.frame.midX > transcript.frame.midX {
+                XCTAssertGreaterThanOrEqual(
+                    triage.frame.minX, transcript.frame.maxX - 84, "the triage button is in the trailing rail")
+                XCTAssertGreaterThanOrEqual(triage.frame.minX, send.frame.maxX, "the triage button is outside the reading edge")
+            } else {
+                XCTAssertLessThanOrEqual(
+                    triage.frame.maxX, transcript.frame.minX + 84, "the triage button is in the leading rail")
+                XCTAssertLessThanOrEqual(triage.frame.maxX, send.frame.minX, "the triage button is outside the reading edge")
+            }
+        } else {
             XCTAssertLessThanOrEqual(abs(pill.frame.maxX - triage.frame.maxX), 8, "the two share one edge")
             XCTAssertFalse(pill.frame.intersects(triage.frame))
             XCTAssertLessThanOrEqual(pill.frame.maxY, triage.frame.minY, "the way back stacks above the triage button")
