@@ -761,9 +761,10 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 	// Sampled before the serializer: its callbacks must never wait on s.mu.
 	// The execution parking on an ask or awaited answer still holds the active
 	// turn slot until its turn unwinds, but the human's answer is the input
-	// that moves the session and must not lose to that slot.
+	// that moves the session and must not lose to that slot. The parked turn
+	// keeps the slot through settlement; the claim path names the answer.
 	answerableTurnID := s.answerableActiveTurnID()
-	replacesAnswerableTurn := false
+	answerPromptPending := s.hasPendingAnswerPrompt()
 	lookup, err := s.acceptClientMutation(clientMutationSpec{
 		actor:         actor,
 		method:        clientMutationMethodStart,
@@ -798,12 +799,16 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		// processes a wake only after the current turn returns, so this accepted
 		// start is claimed after the recovered turn finishes. The one other
 		// admitted shape is the human's answer to an ask or awaited-answer
-		// boundary: that parked turn still owns the slot until it unwinds, but
-		// the answer moves the session and takes the slot over.
-		replacesAnswerableTurn = snapshot.ActiveTurnID != "" &&
-			snapshot.ActiveTurnID == answerableTurnID &&
-			!pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID)
-		if snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) && !replacesAnswerableTurn {
+		// boundary: that parked turn still owns the slot until it unwinds, and
+		// only one answer may queue behind it. Once the parked turn settles the
+		// slot clears before the accepted answer is claimed, so the still-pending
+		// question or awaited reply and that pending start refuse a second reply
+		// through the empty-slot window too.
+		blockedByActive := snapshot.ActiveTurnID != "" && !s.recoveredTurnRunning(snapshot) &&
+			(snapshot.ActiveTurnID != answerableTurnID || pendingStartOutsideActive(snapshot, snapshot.ActiveTurnID))
+		blockedSecondReply := snapshot.ActiveTurnID == "" && answerPromptPending &&
+			pendingStartOutsideActive(snapshot, "")
+		if blockedByActive || blockedSecondReply {
 			rejectClientMutation(record, appwire.Conflict("turn is already active"))
 			return nil
 		}
@@ -842,14 +847,13 @@ func (s *Session) AcceptClientMutationStartAs(params appwire.TurnStartParams, ac
 		if marshalErr != nil {
 			return marshalErr
 		}
-		// Name the new turn only when the slot is free or the answerable parked
-		// turn handed it over. The slot names the turn that is RUNNING, and a
-		// running turn keeps its name: an accepted
-		// follow-up admitted behind the recovered turn has not run yet, so
-		// repointing the slot at it would aim a Stop at the wrong turn and clear
-		// the guard the follow-up was admitted through. claimClientMutationStart
-		// names the follow-up when it is claimed, and there it is authoritative.
-		if snapshot.ActiveTurnID == "" || (replacesAnswerableTurn && !keepActiveTurnSlotForReply(snapshot, s.recoveredTurnID)) {
+		// Name the new turn only when the slot is free. The slot names the turn
+		// that is RUNNING, and a running turn keeps its name: an accepted reply
+		// or follow-up admitted beside it has not run yet, so repointing the slot
+		// at it would aim a Stop at the wrong turn and clear the guard it was
+		// admitted through. claimClientMutationStart names the pending turn when
+		// it is claimed, and there it is authoritative.
+		if snapshot.ActiveTurnID == "" {
 			snapshot.ActiveTurnID = record.StableTurnID
 		}
 		snapshot.PendingExecutions[record.ClientMutationID] = appwire.PendingMutation{
@@ -934,8 +938,8 @@ func (s *Session) recoveredTurnRunning(snapshot *clientMutationSnapshot) bool {
 }
 
 // answerableActiveTurnID returns the execution's durable active-slot id when
-// this session is parked on a human answer, so a start carrying that answer
-// can take over the active slot before the parked turn finishes unwinding.
+// this session is parked on a human answer, so a start carrying that answer is
+// admitted beside the parked turn until it finishes unwinding.
 // The parked ask or awaited reply must belong to this execution: after an
 // answer turn begins, the previous turn's pending ask stays visible until the
 // answer is recorded and must not let a follow-up steal the new turn's slot.
@@ -985,30 +989,13 @@ func pendingStartOutsideActive(snapshot *clientMutationSnapshot, activeTurnID st
 	return false
 }
 
-// activeTurnNamesQueuedMutation reports whether activeTurnID is the durable
-// turn of a queued input that has been claimed or incorporated. A queued
-// turn's pending row keeps its own turn id as the recovery key, so an answer
-// takes the slot only when the queued turn itself settles.
-func activeTurnNamesQueuedMutation(snapshot *clientMutationSnapshot, activeTurnID string) bool {
-	if activeTurnID == "" {
-		return false
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.Method == clientMutationMethodQueue && pending.TurnID == activeTurnID &&
-			(pending.ExecutionState == "claimed" || pending.ExecutionState == "incorporated") {
-			return true
-		}
-	}
-	return false
-}
-
-// keepActiveTurnSlotForReply reports whether a reply to the parked turn must
-// leave the parked turn in the active slot until it settles. A queue-origin
-// turn keeps the slot as its recovery key, and a restored inherited turn keeps
-// it so restart ordering still names the inherited turn rather than the reply.
-func keepActiveTurnSlotForReply(snapshot *clientMutationSnapshot, recoveredTurnID string) bool {
-	return activeTurnNamesQueuedMutation(snapshot, snapshot.ActiveTurnID) ||
-		(recoveredTurnID != "" && snapshot.ActiveTurnID == recoveredTurnID)
+// hasPendingAnswerPrompt reports whether a pending question or awaited reply is
+// still waiting for the human's answer. It is sampled before entering the
+// mutation serializer, like answerableActiveTurnID.
+func (s *Session) hasPendingAnswerPrompt() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.askPending) > 0 || s.awaitingAnswer || s.awaitingAnswerTurnID != ""
 }
 
 // activeIncorporatedQueueMutation finds the incorporated queue row that owns
