@@ -60,11 +60,14 @@ func CodeWorkerSeatbeltPolicy(exePath string, canon Canonicalizer) (string, []Di
 			exeBlock + ")",
 		}, "\n"),
 		// Read-only system runtime, dyld shared cache, timezone data, and worker binary.
+		// dyld reads the root directory itself during startup; without it dyld aborts
+		// before main. The restricted Seatbelt defaults carry the same root grant.
 		strings.Join([]string{
 			"(allow file-read* file-test-existence",
 			dyldSubpaths,
 			`  (subpath "/private/var/db/timezone")`,
 			`  (literal "/private/etc/localtime")`,
+			`  (literal "/")`,
 			exeBlock + ")",
 		}, "\n"),
 		// Resolve top-level /etc and /var symlinks used by timezone lookup without exposing contents.
