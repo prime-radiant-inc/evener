@@ -393,7 +393,6 @@ type CellRequest struct {
 	Lease     *WorkerLease
 	Host      BridgeHost
 	Catalog   *Catalog
-	Budget    *RootCodeBudget
 	Workspace *WorkspaceStore
 	Limits    CellLimits
 	Clock     clock.Clock
@@ -965,9 +964,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 	evalReqID := fmt.Sprintf("cell_%d_%d", epoch, cellGen)
 
 	cellCtx, cellCancel := context.WithCancel(outerTurnCtx)
-	if req.Budget != nil {
-		cellCtx = WithRootBudget(cellCtx, req.Budget)
-	}
 	// reacquireCtx wakes a goroutine blocked reacquiring the CPU permit as soon
 	// as the cell stops, times out, or a hook asks it to stop.
 	reacquireCtx, reacquireCancel := context.WithCancel(cellCtx)
@@ -1325,13 +1321,6 @@ func ExecuteCell(outerTurnCtx context.Context, req CellRequest) CellResult {
 				return
 			}
 			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(dts)})
-			return
-		case "budget":
-			var snap BudgetSnapshot
-			if req.Budget != nil {
-				snap = req.Budget.Snapshot()
-			}
-			_ = writeHostResponse(hostReply{reqID: frame.ReqID, payload: okJSONResponse(snap)})
 			return
 		case "phase":
 			var args struct {
@@ -2179,7 +2168,6 @@ loop:
 			ErrorCode:         res.ErrorCode,
 			ErrorMessage:      res.ErrorMessage,
 			TimeoutMS:         finalTimeoutMS,
-			Budget:            req.Budget,
 			CancelledInFlight: cancelledInFlight,
 		})
 	}
@@ -2601,9 +2589,6 @@ func agentCallRecord(aRes BridgeAgentResult) (schema.CodeAgentCallRecord, bool) 
 }
 
 func classifyCommonCallError(err error, rawReply string) (codemodewire.HostResponsePayload, bool) {
-	if errors.Is(err, ErrBudgetExceeded) {
-		return limitErrorResponse("budget_exceeded", err.Error()), true
-	}
 	if sv, ok := errors.AsType[*singlecall.SchemaValidationError](err); ok {
 		msg, structured := EnrichSchemaValidationError(sv, rawReply)
 		return codemodewire.HostResponsePayload{

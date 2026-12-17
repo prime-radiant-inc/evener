@@ -117,9 +117,9 @@ const verified = await pipeline(
 return { kept: verified.filter((r) => r.ok && r.value.confirmed).map((r) => r.value.finding) };
 ```
 
-## 4. Exhaustive loop-until-dry and budget-guarded convergence
+## 4. Exhaustive loop-until-dry and bounded convergence
 
-Always deduplicate new findings against **all previously seen findings** (both confirmed and rejected) so rejected false positives never cycle forever. Guard every loop on `await workspace.budget()` and log any deliberate top-N cap explicitly so nothing is silently truncated.
+Always deduplicate new findings against **all previously seen findings** (both confirmed and rejected) so rejected false positives never cycle forever. Log any deliberate top-N cap explicitly so nothing is silently truncated.
 
 ```js
 const MAX_WAVES = 4;
@@ -132,11 +132,6 @@ if (allFiles.length > cap) {
 const scopedFiles = allFiles.slice(0, cap);
 
 for (let wave = 1; wave <= MAX_WAVES; wave++) {
-  const b = await workspace.budget();
-  if (b.llm_queries_remaining < 1 || b.agent_runs_remaining < 2) {
-    log(`stopping before wave ${wave}: low budget`);
-    break;
-  }
   const res = await agents.run({
     agent_type: "explorer",
     delegation_allowance: 0,

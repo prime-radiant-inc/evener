@@ -238,10 +238,6 @@ Best when auditing several packages while implementing fixes in 2+ independent p
 
 ```js
 phase("decompose-audits-and-fixes");
-const budget = await workspace.budget();
-if (budget.agent_runs_remaining < 5) {
-  return { ok: false, reason: "insufficient_agent_budget", budget };
-}
 
 const leakSchema = {
   type: "object",
@@ -302,7 +298,7 @@ return { ok: summary.every((x) => x.ok), lanes: summary };
 Best when the number of subtasks is only known after probing the repo. Ask `llm.query(..., { schema })` to partition work into `<= 4` disjoint groups, then dispatch `agents.run` via `pipeline(groups, fn, { concurrency: 4, on_error: "collect" })`.
 
 ### Topology D: Native-compute evaluator-optimizer convergence loop
-Best for iterative optimization or test-fix loops with a fast deterministic oracle (benchmark, unit test, linter). Bound iterations (`MAX_ITERS = 3`), check `await workspace.budget()`, exit immediately on `exit_code === 0`, and break early if the exact same failure repeats (`if (err === lastErr) break`).
+Best for iterative optimization or test-fix loops with a fast deterministic oracle (benchmark, unit test, linter). Bound iterations (`MAX_ITERS = 3`), exit immediately on `exit_code === 0`, and break early if the exact same failure repeats (`if (err === lastErr) break`).
 
 ---
 

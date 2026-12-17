@@ -3,7 +3,6 @@
 
   const PASSTHRU_KINDS = {
     cancelled: true,
-    budget: true,
     policy: true,
     approval: true,
     limit: true,
@@ -12,7 +11,6 @@
   function __evenerErrorKind__(name, code, tool) {
     const c = String(code || "").toLowerCase();
     if (c === "canceled" || c === "cancelled") return "cancelled";
-    if (c === "budget" || c === "budget_exceeded") return "budget";
     if (c === "policy" || c === "policy_denied" || c === "sandbox_denied" || c === "forbidden") return "policy";
     if (c === "approval" || c === "approval_denied") return "approval";
     if (c === "timeout" || c === "run_timeout") return "timeout";
@@ -1101,13 +1099,10 @@
   }
 
   if (globalThis.workspace && typeof globalThis.workspace === "object") {
-    globalThis.workspace.budget = function () {
-      return globalThis.__hostCall("budget", "{}");
-    };
     globalThis.workspace = __evenerMakeNamespaceProxy__(
       "workspace",
       globalThis.workspace,
-      "keys(), reset(), budget() (top-level store(key, val), load(key))",
+      "keys(), reset() (top-level store(key, val), load(key))",
       {
         get: "top-level load(key)",
         read: "top-level load(key)",

@@ -188,8 +188,8 @@ return {
 		if !out.SameRefs {
 			t.Fatal("Promise.resolve(namespace) did not resolve to the namespace proxy itself")
 		}
-		if strings.Join(out.WSKeys, ",") != "budget,keys,reset" {
-			t.Fatalf("workspace keys = %v, want [budget keys reset]", out.WSKeys)
+		if strings.Join(out.WSKeys, ",") != "keys,reset" {
+			t.Fatalf("workspace keys = %v, want [keys reset]", out.WSKeys)
 		}
 		if strings.Join(out.ArtKeys, ",") != "last,lines,list,read,search,stat" {
 			t.Fatalf("artifacts keys = %v, want [last lines list read search stat]", out.ArtKeys)
@@ -284,14 +284,13 @@ return { st, rd, ln, sr, ls, lt };
 	t.Run("llm.query accepts object-form arguments, forwards repair, and rejects malformed objects", func(t *testing.T) {
 		done, calls := evalWithRealBootstrap(t, h, nextGen(), `
 const res = await llm.query({ prompt: "classify log", model: "fast", max_tokens: 256, repair: false, intent: "Classify" });
-const budgetSnap = await workspace.budget();
-return { res, budgetSnap };
+return { res };
 `)
 		if !done.OK {
-			t.Fatalf("object-form llm.query / workspace.budget failed: %+v", done)
+			t.Fatalf("object-form llm.query failed: %+v", done)
 		}
-		if len(calls) != 2 || calls[0].Method != "llm_query" || calls[1].Method != "budget" {
-			t.Fatalf("calls = %+v, want [llm_query, budget]", calls)
+		if len(calls) != 1 || calls[0].Method != "llm_query" {
+			t.Fatalf("calls = %+v, want [llm_query]", calls)
 		}
 		var sent struct {
 			Prompt    string `json:"prompt"`
@@ -586,7 +585,7 @@ return { cycleRan, cycleErr, missingErr, events, out, ranDownstream, collected }
 
 	t.Run("pass-through errors rethrow even under on_error collect and parallel handles array and object shapes", func(t *testing.T) {
 		done, _ := evalWithRealBootstrap(t, h, nextGen(), `
-const lim = new LimitError("budget exhausted", { code: "budget_exceeded" });
+const lim = new LimitError("limit exceeded", { code: "max_llm_queries" });
 const toolErr = new ToolError("transient", { tool: "shell", code: "tool_error" });
 const cancelErr = new ToolError("canceled", { tool: "llm.query", code: "canceled" });
 
@@ -642,7 +641,7 @@ return {
 		if !out.PtLim || out.PtTool || !out.PtCancel {
 			t.Fatalf("passThrough flags = %+v, want true/false/true", out)
 		}
-		if out.PipeRethrew != "LimitError:budget" || out.DagRethrew != "ToolError:cancelled" {
+		if out.PipeRethrew != "LimitError:limit" || out.DagRethrew != "ToolError:cancelled" {
 			t.Fatalf("rethrow = pipe:%q dag:%q", out.PipeRethrew, out.DagRethrew)
 		}
 		if len(out.ParArr) != 2 || out.ParArr[0] != 1 || out.ParArr[1] != 2 || out.ParObj["first"] != "a" || out.ParObj["second"] != "b" {

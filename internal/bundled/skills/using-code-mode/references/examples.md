@@ -181,10 +181,6 @@ Launch independent specialists concurrently, keep writers isolated in git worktr
 
 ```js
 phase("delegate-investigation");
-const budget = await workspace.budget();
-if (budget.agent_runs_remaining < 2) {
-  return { skipped: true, reason: "insufficient agent budget", budget };
-}
 
 const auditSchema = {
   type: "object",

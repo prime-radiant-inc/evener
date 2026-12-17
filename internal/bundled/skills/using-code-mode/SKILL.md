@@ -38,7 +38,7 @@ When direct tools (`read_file`, `apply_patch`/`edit_file`, `shell`/`exec_command
 | Prior result includes `[workspace] varName:...` with data you need | **Cross-Turn Reuse Cell:** compute on `varName` directly in JS without re-reading the file or re-running the probe. |
 | CPU-heavy loops (>100K iterations), crypto/search, binary files, or native libs (`gcc`, `python3`, `sqlite3`, `z3`) | **Native Compute Cell:** write a focused C or Python script with `tools.write_file`, compile/run it with `tools.shell`, and inspect output in the same cell (QuickJS is un-JITted). |
 | Truncated tool output (`r.artifactRef`) or >30 KB unstructured log/corpus needing semantic classification | **RLM Map-Reduce Cell:** inspect `r.artifactRef` with `artifacts.search(ref, pat, { limit, contextLines })` or `artifacts.lines(ref, { startLine, count })`. Parse structured logs (`JSON`, `CSV`, `key=value`) directly in JS first and return that reduction; escalate to `llm.map(..., { model: "fast", schema, concurrency: 6, on_error: "collect" })` in a follow-up cell ONLY for unstructured prose/code that remains >30 KB after JS filtering. |
-| 2+ independent packages/subtasks needing separate tool loops or concurrent edits | **Parallel Subagent Fan-Out Cell:** check `await workspace.budget()`, fan out in `Promise.allSettled([...])`: use `agent_type: "explorer"` for read-only audits; pass `tools: ["read_file", "grep", "glob", "list_dir", "run_code"]` when strict shell-less read-only confinement is needed; use `agent_type: "subagent"` with mandatory `isolation: "worktree"` for every concurrent writer in a git repo. |
+| 2+ independent packages/subtasks needing separate tool loops or concurrent edits | **Parallel Subagent Fan-Out Cell:** fan out in `Promise.allSettled([...])`: use `agent_type: "explorer"` for read-only audits; pass `tools: ["read_file", "grep", "glob", "list_dir", "run_code"]` when strict shell-less read-only confinement is needed; use `agent_type: "subagent"` with mandatory `isolation: "worktree"` for every concurrent writer in a git repo. |
 
 ## Core tool and runtime contracts (exact keys and return shapes)
 
@@ -117,14 +117,12 @@ return { batches: batches.length, partial: found.truncated || failedBatches > 0,
 ```js
 // Parallel task decomposition: explorer for read-only audits + mandatory worktree-isolated subagent writers
 phase("decompose");
-const budget = await workspace.budget();
 const settled = await Promise.allSettled([
   agents.run({ agent_type: "explorer", prompt: "Audit pkg A for leaks", schema: auditSchema, intent: "Audit pkg A" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg B", intent: "Fix pkg B" }),
   agents.run({ agent_type: "subagent", isolation: "worktree", prompt: "Fix and test pkg C", intent: "Fix pkg C" }),
 ]);
 return {
-  budget_left: budget.agent_runs_remaining,
   lanes: settled.map((s, i) => {
     if (s.status !== "fulfilled") return { i, ok: false, err: String(s.reason) };
     const r = s.value;
@@ -134,5 +132,5 @@ return {
 };
 ```
 
-Helpers: `pipeline`, `scheduleDAG`, `parallel`, `checkpoint`, `chunks`, `lines`, `grepLines`, `store`/`load`, `image`, `exit`, `workspace.budget()`.
+Helpers: `pipeline`, `scheduleDAG`, `parallel`, `checkpoint`, `chunks`, `lines`, `grepLines`, `store`/`load`, `image`, `exit`.
 Companion docs load via `use_skill(skill_name="using-code-mode", doc=...)`: `references/{tutorial.md,api-reference.md,examples.md,workflows.md}`; skills: `writing-code-workflows`, `building-js-workbenches`.

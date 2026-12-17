@@ -98,35 +98,6 @@ func resolveCodeWorkerPool(cfg SessionConfig, env execenv.ExecutionEnvironment) 
 	return codemode.NewWorkerPool(poolCfg), true
 }
 
-func resolveRootCodeBudget(cfg SessionConfig, workerPool *codemode.WorkerPool) *codemode.RootCodeBudget {
-	if cfg.rootCodeBudgetInherited {
-		return cfg.rootCodeBudget
-	}
-	if cfg.rootCodeBudget != nil {
-		return cfg.rootCodeBudget
-	}
-	mode, err := NormalizeToolMode(cfg.ToolMode)
-	if err != nil {
-		mode = ToolModeHybrid
-	}
-	if cfg.CodeMode && mode != ToolModeDirect && workerPool != nil && workerPool.HasSpawnFn() {
-		return codemode.NewRootCodeBudget(codemode.BudgetConfig{})
-	}
-	return nil
-}
-
-// effectiveRootCodeBudget returns the active tree-wide RootCodeBudget from ctx
-// or this session, or nil for ordinary sessions without a code budget (zero overhead).
-func (s *Session) effectiveRootCodeBudget(ctx context.Context) *codemode.RootCodeBudget {
-	if b := codemode.RootBudgetFromContext(ctx); b != nil {
-		return b
-	}
-	if s != nil {
-		return s.rootCodeBudget
-	}
-	return nil
-}
-
 // canRunCode reports whether run_code is enabled AND backed by a configured
 // worker spawn capability.
 func (s *Session) canRunCode() bool {
@@ -148,7 +119,7 @@ APIs (pass intent on nested calls; call phase(name) at stage boundaries):
 - artifacts.stat(ref) | artifacts.read(ref,{offsetBytes?,maxBytes?}) | artifacts.lines(ref,{startLine?,count?}) | artifacts.search(ref,pat,{offsetBytes?,limit?,ignoreCase?,contextLines?}) | artifacts.list({limit?}) | artifacts.last(tool?) — ref accepts artifact:<id>, job:<job_id>, call:<tool_call_id>, or "last"/"last:<tool>"; artifacts.last(tool?) and artifacts.list() are outer-call lookups (prior outer turns before switching modes or outer allowed tools), resolving to {bytes,callId,data,ref,tool,truncated} with .stdout aliasing .data for outer shell calls
 - llm.query(prompt,{system?,model?,schema?,max_tokens?,repair?,intent?}) | llm.map(items,buildPrompt,{concurrency?,on_error?,...})
 - agents.run(opts) awaits one delegate; const h = await agents.spawn(opts); await h.wait() in the same cell (spawn handles are cell-scoped; unawaited spawns are torn down at cell exit); agents.send(id,msg) resumes a settled delegate. Scope delegate checks to owned paths; run the full suite once in the root.
-- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel, workspace.budget().
+- helpers: phase, log, globalThis.image, sleep, setTimeout, globalThis.chunks, lines, grepLines, store/load, checkpoint, pipeline, scheduleDAG, parallel.
 Reach for this on repeated loops (multi-step build/diff/verify harnesses, cross-file scans/rewrites, combinatoric checks) and keep parsed datasets in named top-level [workspace] variables across turns.`
 )
 
@@ -253,7 +224,6 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		Lease:           lease,
 		Host:            host,
 		Catalog:         s.buildCodeCatalog(),
-		Budget:          s.effectiveRootCodeBudget(outerTurnCtx),
 		Workspace:       ws,
 		Clock:           s.sclock(),
 	})

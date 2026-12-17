@@ -79,11 +79,9 @@ type Request struct {
 	Schema           map[string]any
 	MaxTokens        int
 	MaxSchemaRepairs int
-	// AdmitAttempt, when set, admits budget for each attempt of this query.
-	AdmitAttempt AttemptAdmitter
-	QueryID      string
-	CellID       string
-	ParentCallID string
+	QueryID          string
+	CellID           string
+	ParentCallID     string
 }
 
 // Result holds the outcome, parsed data, route provenance, attempt-group ID,
@@ -102,12 +100,6 @@ type Result struct {
 // RouteResolver resolves an explicit model reference ("provider/model" or bare
 // "model") relative to the active session profile.
 type RouteResolver func(ctx context.Context, base *provider.Profile, ref string) (*provider.Profile, error)
-
-// AttemptAdmitter optionally admits budget for one single-shot attempt right
-// before dispatch. isRepair is true on the 1-shot schema-repair follow-up,
-// which shares the query slot of the attempt it repairs. The returned record
-// function accounts the attempt's actual usage.
-type AttemptAdmitter func(isRepair bool) (record func(llm.Usage), err error)
 
 // Config configures a singlecall Caller.
 type Config struct {
@@ -220,15 +212,6 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 	llmReq := c.buildAllowlistRequest(req, target, normalizedEffort, wireSchema)
 
 	start := c.now()
-	admitAttempt := req.AdmitAttempt
-	var recordAttempt func(llm.Usage)
-	if admitAttempt != nil {
-		var aErr error
-		recordAttempt, aErr = admitAttempt(false)
-		if aErr != nil {
-			return Result{RequestedRoute: requestedRoute, Err: aErr}
-		}
-	}
 	// One logical group spans the query and its optional schema repair, so the
 	// canonical attempt log links both dispatches to the combined usage.
 	groupID := identifier.MustNewAgentCallID()
@@ -239,9 +222,6 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 
 	resp, actualRoute, callErr := c.executeAttempt(callCtx, base, target, requestedRoute, llmReq)
 	lastAPIErr = callErr
-	if recordAttempt != nil {
-		recordAttempt(resp.Usage)
-	}
 
 	res := Result{
 		RequestedRoute: requestedRoute,
@@ -271,19 +251,7 @@ func (c *Caller) Query(ctx context.Context, req Request) Result {
 			)
 			repairReq.Messages = repairMsgs
 
-			var recordRepair func(llm.Usage)
-			if admitAttempt != nil {
-				var aErr error
-				recordRepair, aErr = admitAttempt(true)
-				if aErr != nil {
-					res.Err = aErr
-					return res
-				}
-			}
 			repairResp, repairRoute, repairErr := c.executeAttempt(callCtx, base, target, requestedRoute, repairReq)
-			if recordRepair != nil {
-				recordRepair(repairResp.Usage)
-			}
 			lastAPIErr = repairErr
 			res.Usage = res.Usage.Add(repairResp.Usage)
 			res.DurationMS = max(c.now().Sub(start).Milliseconds(), 0)

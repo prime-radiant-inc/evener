@@ -30,7 +30,6 @@ type CellErrorContext struct {
 	ErrorCode         string
 	ErrorMessage      string
 	TimeoutMS         int
-	Budget            *RootCodeBudget
 	CancelledInFlight []string
 }
 
@@ -289,15 +288,6 @@ func formatLimitDiagnostics(ctx CellErrorContext) string {
 
 	var parts []string
 	parts = append(parts, "limit="+limitLabel)
-	if ctx.Budget != nil {
-		snap := ctx.Budget.Snapshot()
-		budgetStr := fmt.Sprintf("budget(llm_queries_remaining=%d/%d agent_runs_remaining=%d/%d",
-			snap.LLMQueriesRemaining, snap.MaxLLMQueries,
-			snap.AgentRunsRemaining, snap.MaxAgentRuns,
-		)
-		budgetStr += ")"
-		parts = append(parts, budgetStr)
-	}
 	if len(ctx.CancelledInFlight) > 0 {
 		sorted := slices.Clone(ctx.CancelledInFlight)
 		slices.Sort(sorted)

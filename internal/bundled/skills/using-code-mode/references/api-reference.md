@@ -21,7 +21,6 @@ The `run_code` runtime executes an async JavaScript function body inside a sandb
 - `store(key, val)` / `load(key)` — Explicit persistent key-value helpers backed by the session workspace. Merge-safe helpers: `store.append(key, item)` (grow-only array append), `store.addSet(key, item, keyFn?)` (deduplicated set union), and `store.merge(key, delta, joinFn?)` (object spread or custom join).
 - `workspace.keys()` — Sorted array of persisted workspace variable names.
 - `workspace.reset()` — Clears all persisted workspace variables.
-- `await workspace.budget()` — Returns `{ llm_queries_used, llm_queries_remaining, max_llm_queries, agent_runs_used, agent_runs_remaining, max_agent_runs }`. The tree-wide `RootCodeBudget` resets its counters at each root turn, so its caps refuse further nested/child calls without aborting the root outer turn that already started.
 
 ## `tools.*` — Session tool bridge
 
@@ -63,13 +62,13 @@ Reads `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"` refere
 - `await llm.map(items, buildPrompt, opts?)` — Bounded concurrent fan-out over `items`.
   - `buildPrompt(item, index)` returns a prompt string or `{ prompt, system?, model?, schema?, reasoning_effort?, max_tokens?, repair?, intent?, phase? }`.
   - `opts`: `{ concurrency?: number (default 8, max 16), on_error?: "throw" | "collect" (default "throw"), system?, model?, schema?, reasoning_effort?, max_tokens?, repair?, intent?, phase? }`.
-  - With `on_error: "collect"`, ordinary item failures resolve to `{ ok: false, error }`, while pass-through control errors (`cancelled`, `budget`, `policy`, `approval`, `LimitError`) abort and rethrow immediately.
+  - With `on_error: "collect"`, ordinary item failures resolve to `{ ok: false, error }`, while pass-through control errors (`cancelled`, `policy`, `approval`, `LimitError`) abort and rethrow immediately.
 
 ## `agents.*` — Cell-owned inline delegates
 
 - `await agents.run(opts)` — Runs an inline delegate to completion and returns `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }`. When `schema` is requested, always check `res.structured_valid` before consuming `res.data` (a child whose final structured output fails schema validation still returns its decoded `data` with `structured_valid: false` rather than throwing).
 - `const h = await agents.spawn(opts)` — Starts an inline delegate without blocking and returns `{ id, transcript_ref, wait(), stop() }`. Always `await h.wait()` inside the same cell: unfinished spawned delegates are automatically stopped when the cell exits (emitting a `[torn_down_agents]` notice), and calling `h.wait()` from a later cell throws an error. Use `agents.send(id, message)` to resume a settled delegate across turns.
-- `await agents.send(delegate_id, message, opts?)` — Resumes a settled child delegate in place with a follow-up message and waits inline for its next reply, returning the same `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }` shape; counts against the per-cell `MaxAgentRuns` cap (64) and tree token budget without consuming a tree-wide `RootCodeBudget` agent-run slot. `opts`: `{ timeout_ms?, intent?, phase? }`.
+- `await agents.send(delegate_id, message, opts?)` — Resumes a settled child delegate in place with a follow-up message and waits inline for its next reply, returning the same `{ delegate_id, status, text, data?, structured_valid?, artifacts_dir?, transcript_ref?, worktree?, usage, warnings? }` shape; counts against the per-cell `MaxAgentRuns` cap (64). `opts`: `{ timeout_ms?, intent?, phase? }`.
 - `opts` for `run`/`spawn`: `{ prompt, agent_type? (default "default"; also "explorer", "subagent", "doctor", or plugin roles), model?, reasoning_effort?, delegation_allowance? (0 enforces a strict leaf that cannot spawn subagents), schema?, isolation? ("worktree"), tools? (string[] narrowing the parent ceiling), sandbox?, timeout_ms?, intent?, phase? }`.
 
 ## Pure JS helpers
@@ -81,7 +80,7 @@ Reads `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"` refere
 - `await scheduleDAG(tasks, opts)` — Dependency-graph scheduler with upfront Kahn cycle detection (`DAGError` before running any task) and maximal concurrency. `opts`: `{ run: (task, depResults) => value, id? (default t => t.id), deps?/by? (default t => t.deps || []), concurrency? (default 8), on_error?: "throw" | "collect" }`. Returns `{ [taskId]: result }`; under `on_error: "collect"`, failed tasks resolve to `{ ok: false, error }` and downstream dependents resolve to `{ ok: false, skipped: true, blockedBy }`.
 - `await parallel(tasks)` — Runs an array or plain object of thunks or promises concurrently as a barrier, preserving order or keys.
 - `await checkpoint(key, fn)` — Semantic-key memoization backed by the persistent workspace (`store`/`load`), surviving cross-turn calls, worker respawns, and compaction (including falsy cached values `0`, `false`, `null`, `""`). Helpers: `checkpoint.has(key)`, `checkpoint.keys()`, and `checkpoint.clear(prefix?)`.
-- `isPassThroughError(err)` — Returns `true` for non-retryable control errors (`cancelled`, `budget`, `policy`, `approval`, `limit` / `LimitError`) that retry/fallback loops must rethrow.
+- `isPassThroughError(err)` — Returns `true` for non-retryable control errors (`cancelled`, `policy`, `approval`, `limit` / `LimitError`) that retry/fallback loops must rethrow.
 
 ## Default budgets and error classes
 
@@ -91,10 +90,9 @@ Reads `artifact:<id>`, `job:<job_id>`, `call:<tool_call_id>`, or `"last"` refere
 | Per-cell `llm.query` calls | 64 (max 16 concurrent, 120,000 chars/prompt) |
 | Per-cell `agents.*` runs | 64 (max 8 concurrent across `agents.run`, `agents.spawn`, and `agents.send`) |
 | Per-cell timeout / output | 300,000 ms (max 1,800,000 ms) / 4,000 tokens (max 16,000) |
-| Tree-wide `RootCodeBudget` | 256 `llm.query`, 128 `agents.*` (counters reset per root turn; caps nested/child calls without aborting root outer turns) |
 
 - **`ToolError`** (`err.tool`, `err.code`, `err.kind`, `err.passThrough`, `err.structuredContent?`, `err.artifactRef?`): Raised when a tool call fails, is rejected, or has invalid arguments. Unknown-tool errors suggest top BM25 matches; validation errors append the tool's compact `.d.ts` signature; `artifacts.*` unknown/snake_case options reject with exact camelCase hints.
 - **`SchemaValidationError`** (`err.code`, `err.kind === "schema"`, `err.structuredContent?`): Raised when `llm.query` or `llm.map` output still fails the requested JSON Schema after lossless coercion and 1-shot repair. (`agents.run` and `agents.send` instead report schema validity on the result via `structured_valid`.)
-- **`LimitError`** (`err.code`, `err.kind` `"budget"`/`"limit"`, `err.passThrough === true`, `err.structuredContent?`): Raised when a per-cell or tree-wide limit or timeout is exceeded.
+- **`LimitError`** (`err.code`, `err.kind` `"limit"`, `err.passThrough === true`, `err.structuredContent?`): Raised when a per-cell limit or timeout is exceeded.
 - **`DAGError`** (`err.code === "dag"`, `err.kind === "dag"`, `err.cycle?`, `err.missing?`): Raised upfront by `scheduleDAG` when task IDs collide, dependencies are missing, or a cycle exists.
 - **Namespace `Proxy` diagnostics:** `artifacts`, `llm`, `agents`, and `workspace` are `Proxy`-guarded; calling a misspelled or unfamiliar method (such as `llm.query_batched`, `artifacts.readLines`, `agents.delegate`, or `workspace.get`) throws a `TypeError` naming the closest valid method and full namespace signatures.
