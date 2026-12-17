@@ -401,6 +401,36 @@ func TestNavigationTreeGroupsRemoteRowByAdvertisedProjectIDWithoutPath(t *testin
 	}
 }
 
+func TestNavigationRemoteSavedProjectWithoutPathKeepsFavoriteAuthority(t *testing.T) {
+	root := t.TempDir()
+	runtimeDir, _ := navProjectDir(t, root, "runtime-checkout")
+	homeProject := identifier.Project{ID: "aaa-removed-home-0000000000"}
+	thread := navRemoteThread("remote-thread", runtimeDir, "")
+	thread.ProjectID, thread.ProjectPath, thread.Status.Type = homeProject.ID, "", appwire.ThreadStatusNotLoaded
+	web := newTestWebServerWithConfig(t, hubcore.WebConfig{RemoteThreadCache: navRemoteCache(thread)})
+	snapshot := web.navigationSnapshot(t.Context())
+	authority, _ := web.favoriteAuthorityForReferences(snapshot, nil)
+	decision := hubcore.ArchiveKey{Kind: "project", ID: homeProject.ID, Source: "remote"}
+	classified := hubcore.ClassifyFavoriteDecisions(map[hubcore.ArchiveKey]bool{decision: true}, authority)
+	if classified.Classifications[decision].State != hubcore.FavoriteDecisionValid {
+		t.Fatalf("remote saved project favorite = %+v, want valid authority %+v", classified.Classifications[decision], authority.Projects)
+	}
+	tree := hubBuildNavigationTree(snapshot.metas, snapshot.live, nil, snapshot.projects)
+	var savedProject *hubcore.TreeProject
+	for i := range tree.Projects {
+		if tree.Projects[i].Key == homeProject.ID {
+			savedProject = &tree.Projects[i]
+		}
+	}
+	if savedProject == nil || savedProject.WorkingDir != "" {
+		t.Fatalf("tree projects = %+v, want %q with empty launch path", tree.Projects, homeProject.ID)
+	}
+	inputs := navigationBuildInputsFromTreeSnapshot("generation", 1, hubcore.Tree{}, nil, hubapi.AttentionSummary{}, nil, nil, projectFavoritePresentation(classified.Presentation), nil, nil, nil)
+	if !projectFavoriteForSources(inputs.ProjectFavorite, *savedProject) {
+		t.Fatalf("favorite presentation = %v, want remote project %q", inputs.ProjectFavorite, homeProject.ID)
+	}
+}
+
 func TestNavigationTreeKeepsRemoteProjectOffRuntimeCWD(t *testing.T) {
 	now := time.Now()
 	root := t.TempDir()

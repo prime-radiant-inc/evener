@@ -387,6 +387,7 @@ func writeForkChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHead
 		ProfileID:        childHeaderProfileID,
 		Model:            childHeaderModel,
 		WorkingDir:       workingDir,
+		ForkWorkingDir:   &workingDir,
 		Depth:            parentHeader.Depth,
 		BuildVersion:     parentHeader.BuildVersion,
 		SystemPrompt:     inherited,

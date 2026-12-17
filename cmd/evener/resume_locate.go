@@ -146,8 +146,9 @@ func adoptResumedWorkingDir(resolution resumeResolution, explicitDir, wd string,
 
 // forkInheritedWorkingDir returns the runtime directory a fork child inherited
 // from its parent when the fork has no worktree re-entry record of its own.
-// The fork transcript header records that directory at creation so a later
-// one-off --dir resume cannot replace it in the saved meta.
+// New headers carry the fork-time directory in fork_working_dir so a later
+// one-off --dir resume cannot replace it in the saved meta; headers without
+// that field use the saved runtime directory instead.
 func forkInheritedWorkingDir(stateDir string, meta schema.SessionMeta) string {
 	if !meta.InheritsWorktreeWorkingDir() || stateDir == "" || meta.ID == "" {
 		return ""
@@ -156,7 +157,14 @@ func forkInheritedWorkingDir(stateDir string, meta schema.SessionMeta) string {
 	if err != nil {
 		return ""
 	}
-	path := strings.TrimSpace(header.WorkingDir)
+	path := ""
+	if header.ForkWorkingDir != nil {
+		path = strings.TrimSpace(*header.ForkWorkingDir)
+	} else {
+		// Legacy headers recorded the parent's launch directory; the saved
+		// runtime directory is the inherited worktree checkout instead.
+		path = strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	}
 	if path == "" || !filepath.IsAbs(path) {
 		return ""
 	}

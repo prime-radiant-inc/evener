@@ -234,10 +234,14 @@ func TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork(t *testing
 	if err := os.MkdirAll(oneOffSubdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, runtimeDir, savedDir, wantDir string }{
+	for _, tc := range []struct {
+		name, runtimeDir, savedDir, wantDir string
+		legacyHeader                        bool
+	}{
 		{name: "inherited linked worktree", runtimeDir: linkedWorktree, savedDir: linkedWorktree, wantDir: linkedWorktree},
 		{name: "one-off dir in another project", runtimeDir: t.TempDir(), wantDir: mainCheckout},
 		{name: "one-off dir in same project after fork", runtimeDir: linkedWorktree, savedDir: oneOffSubdir, wantDir: linkedWorktree},
+		{name: "legacy header keeps saved inherited worktree", legacyHeader: true, runtimeDir: linkedWorktree, savedDir: linkedWorktree, wantDir: linkedWorktree},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -263,11 +267,43 @@ func TestResumeRequestForConfigUsesInheritedRuntimeDirForWorktreeFork(t *testing
 			if err := writer.Close(); err != nil {
 				t.Fatal(err)
 			}
-			sessionID, err := agent.ForkSession(stateDir, parentID, 1, "fork", "")
-			if err != nil {
-				t.Fatalf("ForkSession: %v", err)
+			var sessionID string
+			if tc.legacyHeader {
+				sessionID = identifier.MustNewSessionID()
+				if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{
+					ID: sessionID, ParentSessionID: parentID, ProfileID: "openai", Model: "gpt-4o",
+					ProjectDir: mainCheckout, EnvInfo: schema.EnvironmentInfo{WorkingDir: tc.savedDir},
+					CreatedAt: now, UpdatedAt: now,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				writer, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, sessionID), transcript.Header{
+					SessionID: sessionID, ParentSessionID: parentID, ProfileID: "openai", Model: "gpt-4o", WorkingDir: mainCheckout,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.Record(schema.NewTurn(schema.TurnUserInput, llm.User("fork")), transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var err error
+				sessionID, err = agent.ForkSession(stateDir, parentID, 1, "fork", "")
+				if err != nil {
+					t.Fatalf("ForkSession: %v", err)
+				}
+				header, err := transcript.ReadHeaderFile(schema.SessionTranscriptPath(stateDir, sessionID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if header.ForkWorkingDir == nil || *header.ForkWorkingDir != tc.runtimeDir {
+					t.Fatalf("new fork header fork_working_dir = %v, want %q", header.ForkWorkingDir, tc.runtimeDir)
+				}
 			}
-			if tc.savedDir != "" {
+			if tc.savedDir != "" && !tc.legacyHeader {
 				meta, err := schema.LoadSessionMeta(stateDir, sessionID)
 				if err != nil {
 					t.Fatal(err)

@@ -1536,6 +1536,27 @@ func uniqueStrings(values []string) []string {
 
 func favoriteProjectAuthorities(snapshot navigationSnapshot) []hubcore.FavoriteProjectAuthority {
 	claims := make(map[string]hubcore.FavoriteProjectAuthority)
+	covered := make(map[string]struct{})
+	addClaim := func(projectID, canonicalPath, source string, evidence favoriteProjectOwnerEvidence, conflicted bool) {
+		quality := evidence.quality
+		if !evidence.hasIdentity || conflicted {
+			quality = mergeFavoriteAuthorityQuality(quality, hubcore.FavoriteAuthorityIncomplete)
+		}
+		claimKey := canonicalPath + "\x00" + source
+		key := projectID + "\x00" + claimKey
+		if previous, ok := claims[key]; ok {
+			previous.Quality = mergeFavoriteAuthorityQuality(previous.Quality, quality)
+			claims[key] = previous
+		} else {
+			claims[key] = hubcore.FavoriteProjectAuthority{
+				ID:       projectID,
+				Quality:  quality,
+				ClaimKey: claimKey,
+				Source:   hubcore.NormalizeDecisionSource(source),
+			}
+		}
+		covered[projectID+"\x00"+source] = struct{}{}
+	}
 	projectIdentities := snapshot.projectIdentities
 	if projectIdentities == nil {
 		projectIdentities = make(map[string][]identifier.Project, len(snapshot.projects))
@@ -1570,24 +1591,30 @@ func favoriteProjectAuthorities(snapshot navigationSnapshot) []hubcore.FavoriteP
 				canonicalPath = path
 			}
 			for source, evidence := range owners {
-				quality := evidence.quality
-				if !evidence.hasIdentity || snapshot.projectConflicts[path] {
-					quality = mergeFavoriteAuthorityQuality(quality, hubcore.FavoriteAuthorityIncomplete)
-				}
-				claimKey := canonicalPath + "\x00" + source
-				key := project.ID + "\x00" + claimKey
-				if previous, ok := claims[key]; ok {
-					previous.Quality = mergeFavoriteAuthorityQuality(previous.Quality, quality)
-					claims[key] = previous
-				} else {
-					claims[key] = hubcore.FavoriteProjectAuthority{
-						ID:       project.ID,
-						Quality:  quality,
-						ClaimKey: claimKey,
-						Source:   hubcore.NormalizeDecisionSource(source),
-					}
-				}
+				addClaim(project.ID, canonicalPath, source, evidence, snapshot.projectConflicts[path])
 			}
+		}
+	}
+	// A remote project with no usable path is absent from projectIdentities;
+	// collect its source-qualified authority directly from the reported rows.
+	pathlessOwners := make(map[string]map[string]favoriteProjectOwnerEvidence)
+	for sessionID, project := range snapshot.reportedProjects {
+		if project.ID == "" || identifier.ValidateProjectID(project.ID) != nil || strings.TrimSpace(project.CanonicalPath) != "" {
+			continue
+		}
+		owners := pathlessOwners[project.ID]
+		if owners == nil {
+			owners = make(map[string]favoriteProjectOwnerEvidence)
+			pathlessOwners[project.ID] = owners
+		}
+		favoriteProjectOwnerEvidenceAdd(owners, sessionID, snapshot)
+	}
+	for projectID, owners := range pathlessOwners {
+		for source, evidence := range owners {
+			if _, ok := covered[projectID+"\x00"+source]; ok {
+				continue
+			}
+			addClaim(projectID, "", source, evidence, false)
 		}
 	}
 	projects := make([]hubcore.FavoriteProjectAuthority, 0, len(claims))

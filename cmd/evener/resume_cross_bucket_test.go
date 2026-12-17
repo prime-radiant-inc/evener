@@ -476,28 +476,50 @@ func TestResumeAdoptsInheritedWorkingDirForWorktreeFork(t *testing.T) {
 		m.ProjectDir = mainCheckout
 		m.EnvInfo = schema.EnvironmentInfo{WorkingDir: linkedWorktree}
 	})
-	childID, err := agent.ForkSession(bucketA, crossBucketSessionID, 1, "one-off", "")
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
 	oneOffDir := filepath.Join(linkedWorktree, "one-off")
 	if err := os.MkdirAll(oneOffDir, 0o755); err != nil {
 		t.Fatalf("create one-off dir: %v", err)
 	}
-	childMeta, err := schema.LoadSessionMeta(bucketA, childID)
-	if err != nil {
-		t.Fatalf("load fork meta: %v", err)
+	for _, tc := range []struct {
+		name     string
+		legacy   bool
+		savedDir string
+	}{
+		{name: "new fork header ignores one-off dir", savedDir: oneOffDir},
+		{name: "legacy fork header keeps saved inherited worktree", legacy: true, savedDir: linkedWorktree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var childID string
+			if tc.legacy {
+				childID = identifier.MustNewSessionID()
+				seedCrossBucketSessionWithWorkingDir(t, bucketA, childID, mainCheckout, func(m *schema.SessionMeta) {
+					m.ParentSessionID = crossBucketSessionID
+					m.ProjectDir = mainCheckout
+					m.EnvInfo = schema.EnvironmentInfo{WorkingDir: tc.savedDir}
+				})
+			} else {
+				var err error
+				childID, err = agent.ForkSession(bucketA, crossBucketSessionID, 1, "one-off", "")
+				if err != nil {
+					t.Fatalf("ForkSession: %v", err)
+				}
+				childMeta, err := schema.LoadSessionMeta(bucketA, childID)
+				if err != nil {
+					t.Fatalf("load fork meta: %v", err)
+				}
+				childMeta.EnvInfo.WorkingDir = tc.savedDir
+				if err := schema.SaveSessionMeta(bucketA, childMeta); err != nil {
+					t.Fatalf("save one-off resume: %v", err)
+				}
+			}
+			runCrossBucketBoth(t, projectB, childID, func(t *testing.T, capture *resumeCapture) {
+				if capture.stateDir != bucketA || capture.workingDir != wantWorktree ||
+					capture.project.ID != mainProject.ID || capture.project.CanonicalPath != mainProject.CanonicalPath {
+					t.Errorf("resumed state=%q dir=%q project=%+v, want bucket %q inheritance %q project %+v", capture.stateDir, capture.workingDir, capture.project, bucketA, wantWorktree, mainProject)
+				}
+			})
+		})
 	}
-	childMeta.EnvInfo.WorkingDir = oneOffDir
-	if err := schema.SaveSessionMeta(bucketA, childMeta); err != nil {
-		t.Fatalf("save one-off resume: %v", err)
-	}
-	runCrossBucketBoth(t, projectB, childID, func(t *testing.T, capture *resumeCapture) {
-		if capture.stateDir != bucketA || capture.workingDir != wantWorktree ||
-			capture.project.ID != mainProject.ID || capture.project.CanonicalPath != mainProject.CanonicalPath {
-			t.Errorf("resumed state=%q dir=%q project=%+v, want bucket %q inheritance %q project %+v", capture.stateDir, capture.workingDir, capture.project, bucketA, wantWorktree, mainProject)
-		}
-	})
 }
 
 func TestResumeForkFallsBackToRecordedHomeForForeignInheritedDir(t *testing.T) {

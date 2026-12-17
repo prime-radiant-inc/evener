@@ -1741,10 +1741,10 @@ func resumeRequestForConfig(cfg hubcore.WebConfig, id string) (hubcore.ResumeReq
 }
 
 // forkInheritedResumeDir returns a worktree fork child's inherited runtime
-// directory from its transcript header only when it still belongs to the
-// session's recorded home or state bucket. The header records the directory at
-// fork creation, so a later one-off --dir resume saved in the meta cannot
-// replace it.
+// directory when it still belongs to the session's recorded home or state
+// bucket. New headers carry the fork-time directory in fork_working_dir so a
+// later one-off --dir resume saved in the meta cannot replace it; headers
+// without that field use the saved runtime directory instead.
 func forkInheritedResumeDir(resolve func(string) (identifier.Project, error), meta schema.SessionMeta, stateDir string) string {
 	if !meta.InheritsWorktreeWorkingDir() || stateDir == "" || meta.ID == "" {
 		return ""
@@ -1753,7 +1753,14 @@ func forkInheritedResumeDir(resolve func(string) (identifier.Project, error), me
 	if err != nil {
 		return ""
 	}
-	inherited := strings.TrimSpace(header.WorkingDir)
+	inherited := ""
+	if header.ForkWorkingDir != nil {
+		inherited = strings.TrimSpace(*header.ForkWorkingDir)
+	} else {
+		// Legacy headers recorded the parent's launch directory; the saved
+		// runtime directory is the inherited worktree checkout instead.
+		inherited = strings.TrimSpace(meta.EnvInfo.WorkingDir)
+	}
 	if inherited == "" || !filepath.IsAbs(inherited) {
 		return ""
 	}
