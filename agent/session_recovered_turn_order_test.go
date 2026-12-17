@@ -95,12 +95,13 @@ func TestClaimOrdersTheOlderFollowUpWhenANewerOneIsCapturedAsInherited(t *testin
 	}
 }
 
-// TestRunnableNamesTheStartTheClaimTakesWhenAQueueEntryIsAlsoClaimable pins the
-// runnable predicate to the claim path's precedence. With a claimable start AND
-// a claimable queue entry present, the claim path takes the ordered start head;
-// a predicate that answered from the map's iteration order could name the queue
-// turn instead, arming cancellation for a turn the claim does not take.
-func TestRunnableNamesTheStartTheClaimTakesWhenAQueueEntryIsAlsoClaimable(t *testing.T) {
+// TestRunnableNamesTheIncorporatedQueueTurnTheClaimTakesWhenAStartIsAlsoClaimable
+// pins the runnable predicate to the claim path's precedence. With a claimable
+// start AND an incorporated queue turn that owns the active slot, the claim
+// path resumes the queue turn first; a predicate that answered from the map's
+// iteration order could name a different turn, arming cancellation for a turn
+// the claim does not take.
+func TestRunnableNamesTheIncorporatedQueueTurnTheClaimTakesWhenAStartIsAlsoClaimable(t *testing.T) {
 	t.Parallel()
 	sess := newQueuePersistTestSession(t, t.TempDir())
 	t.Cleanup(sess.Close)
@@ -140,10 +141,10 @@ func TestRunnableNamesTheStartTheClaimTakesWhenAQueueEntryIsAlsoClaimable(t *tes
 
 	named, runnable := sess.runnableClientMutationStartTurnID()
 	if !runnable {
-		t.Fatal("the claimable start was not reported runnable")
+		t.Fatal("the incorporated queue turn was not reported runnable")
 	}
-	if named != startTurnID {
-		t.Fatalf("runnable named %q, want the claimable start %q, not the queue entry %q", named, startTurnID, queueTurnID)
+	if named != queueTurnID {
+		t.Fatalf("runnable named %q, want the incorporated queue turn %q that owns the active slot, not the start %q", named, queueTurnID, startTurnID)
 	}
 
 	claimed, ok, err := sess.claimClientMutationStart()
@@ -153,7 +154,7 @@ func TestRunnableNamesTheStartTheClaimTakesWhenAQueueEntryIsAlsoClaimable(t *tes
 	if claimed.StableTurnID != named {
 		t.Fatalf("the claim took %q but the runnable predicate named %q", claimed.StableTurnID, named)
 	}
-	if claimed.StableTurnID != startTurnID {
-		t.Fatalf("claim = %q, want the start %q the predicate named", claimed.StableTurnID, startTurnID)
+	if claimed.StableTurnID != queueTurnID {
+		t.Fatalf("claim = %q, want the incorporated queue turn %q the predicate named", claimed.StableTurnID, queueTurnID)
 	}
 }
