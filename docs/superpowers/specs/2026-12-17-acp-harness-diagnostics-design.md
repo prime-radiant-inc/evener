@@ -58,7 +58,7 @@ Jesse chose approach 2 and asked for the diagnostics to appear in the UIs.
 - `docs/product/acp-harnesses.md`: "The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics." Vendor diagnostics now reach the host's admin surfaces, New Session failures and doctor. Rewritten in the same change as phase 1.
 - `rpcError`'s invariant ("without returning the peer's error message or data"): the sentinel errors stay message-free; the peer's message and data move into the diagnostic, which has the audience below.
 - 2026-12-05 harness-admin design: "Do not display arbitrary adapter output." Superseded for failed launches.
-- **Decided (Jesse, 2026-12-17):** an error reply to `session/new` is a refused start. The adapter answered definitively and returned no session id, so the worker never opened an owner store and there is no Evener thread to duplicate. The worker exits 81 for it, the person's draft stays retryable, and the comment on `acpStartRefusalExitCode` changes from "never reached session/new" to "provably created no session." A timeout or transport close at `session/new` stays uncertain.
+- **Decided (Jesse, 2026-12-17):** an error reply to `session/new` is a refused start. The adapter answered definitively and returned no session id, so the worker never opened an owner store and there is no Evener thread to duplicate. The worker exits 81 for it, the person's draft stays retryable, and the comment on `acpStartRefusalExitCode` changes from "never reached session/new" to "provably created no session." A timeout or transport close at `session/new` stays uncertain. The rule covers fresh starts only, since only they send `session/new`: a session start, and a delegated child's start, whose `delegate_start` answers a refusal. A `session/resume` error on an existing thread keeps today's handling.
 - Unchanged: exit code 80, `errors.Is` on `ErrAuthenticationRequired`, `ErrStartAuthRequired` and `ErrStartFailed`.
 
 ## The diagnostic
@@ -68,7 +68,7 @@ One Go type (in `internal/acpprofile` or a small sibling package) and one AppWir
 **Resolution**
 - `source`: `manual` (with the registry path) or `path` (with the winning `PATH` directory).
 - `command` (absolute) and `realPath` (symlinks resolved; Homebrew Cellar paths carry the version).
-- `candidates`: every location resolution considered, in order, each `missing`, `not_executable`, `chosen` or `shadowed`. A manual profile with an explicit command has one candidate. The single resolution function #9020 leaves behind builds this list and takes its choice from it, so the diagnostic and the launcher cannot disagree.
+- `candidates`: every location resolution considered, in order, each `missing`, `not_executable`, `chosen` or `shadowed`. A manual profile with an explicit command has one candidate. The single resolution function #9020 leaves behind builds this list and takes its choice from it, so the diagnostic and the launcher cannot disagree. If that function does not already report what it visited, phase 1 extends it to; which candidate wins does not change.
 - `args` for built-in recipes only (fixed, public). A manual entry shows its registry path, as Settings does today; its arguments may carry operator secrets.
 
 **Environment**
@@ -82,7 +82,7 @@ One Go type (in `internal/acpprofile` or a small sibling package) and one AppWir
 **Outcome**
 - `step`: `resolve`, `spawn`, `initialize`, `session_new`, `session_resume`, or `running`.
 - `elapsed` at failure.
-- `exit`: who ended the process, and the code or signal from `Wait`. `supervise` already waits on two channels before killing: `conn.Done()` (the transport closed) and `life.Done()` (Evener's shutdown, a step deadline, or `Close`). Whichever fired first decides: `life.Done()` first is `evener`, recorded with the step it followed (`after session_new error`, `at the initialize deadline`); `conn.Done()` first is `harness`.
+- `exit`: who ended the process, and the code or signal from `Wait`. `supervise` already waits on two channels before killing: `conn.Done()` (the transport closed) and `life.Done()` (Evener's shutdown, a step deadline, or `Close`). Whichever fired first decides: `life.Done()` first is `evener`, recorded with the step it followed (`after session_new error`, `at the initialize deadline`); `conn.Done()` first is `harness`. `exit` is a recorded fact; the class comes from the table below, so a peer error classifies as `adapter_error` whichever side ended the process.
 - `peerError`: the JSON-RPC code, message, and data (data capped at 4 KiB).
 - `stderrTail`: the last 16 KiB of stderr.
 
@@ -113,15 +113,16 @@ One Go type (in `internal/acpprofile` or a small sibling package) and one AppWir
 
 - Records live under `userdirs.DefaultStateRoot()`, the host root the registry already uses, independent of the project and `EVENER_STATE_DIR`.
 - One file per profile, `harness-diagnostics/<id>.json`, mode 0600, written atomically with `fsatomic`. It holds `lastFailure` (a full diagnostic stamped with time and fingerprint) and `lastSuccessAt`.
+- The process that ran the launch writes the record. A worker (session, resume, delegate) already resolves `userdirs.DefaultStateRoot()` and writes the advertised-options cache and turn observations there (`cmd/evener/serve_acp.go`); the hub writes it for Settings checks. A failed write produces one diagnostic-output line and never changes the launch outcome.
 - A failed session, resume, delegate or Settings check writes `lastFailure`. A successful one writes `lastSuccessAt`, the same way a successful turn clears the login-required marker (`RecordLoginRequired(false)`, `observation.go`). The CLI check writes neither (below).
-- The profile reads as failing only when `lastFailure` is newer than `lastSuccessAt` and carries the current fingerprint. A failure from an older fingerprint shows as "from a previous installation." The failure detail stays readable after recovery, so an agent can still see what happened.
+- The profile reads as failing when a registered profile currently does not resolve to a launchable command (computed live, so `not_found` and `not_executable` need no fingerprint), or when `lastFailure` is newer than `lastSuccessAt` and carries the current fingerprint. A failure from an older fingerprint shows as "from a previous installation." The failure detail stays readable after recovery, so an agent can still see what happened.
 - The hub log gets one line per failure: profile id, class, step, exit, record path. No harness output.
 
 ## Delivery
 
 **Fresh starts.** Before exiting on a failed start, the worker writes the diagnostic's summary (class, step, exit, source, command, adapter version, time) as one JSON line with a fixed prefix on its diagnostic output. The hub already keeps the last 64 KiB of that output for the start failure. It takes the last prefixed line, removes it from the human-readable text, and attaches the summary to whichever wire error it returns (`HubLaunchError(...).NotAccepted` or `MutationUnknown`). The JSON encoding escapes newlines, so harness text cannot forge a prefixed line. Full details come from the admin read below.
 
-**Threads.** When an existing session's harness exits or its resume fails, the thread's ended or failed-resume state gains the same summary, placed where the thread already explains a failed resume. Placement follows `docs/product/session-activity.md`. Full details come from the admin read.
+**Threads.** When an existing session's harness exits or its resume fails, the worker that owns the session observes it and persists the summary in that thread's ACP owner store (`internal/acpbridge`), so it belongs to the thread and survives later launches. The thread's ended or failed-resume state carries it, placed where the thread already explains a failed resume, following `docs/product/session-activity.md`. Full details come from the admin read, which returns the profile's latest failure; that may be a later launch, and it is shown with its time.
 
 **Delegated children.** A failed child writes the profile record. The parent's `delegate_start` refusal carries the class, so the parent harness can say why.
 
@@ -153,7 +154,7 @@ Pi   Not starting                                         Check again
 
 **Thread whose harness died or could not resume (web and phone).** The summary renders with the existing explanation; details fetch the full diagnostic.
 
-**`evener doctor harnesses [--harness <id>] [--json]`.** Read-only and selectorless. Prints current resolution (with candidates) and each profile's record. It resolves under the environment it runs in and reports when that resolves a different command or `PATH` than the recorded launch used, which covers both a terminal and an agent session whose environment differs from the hub's. Exits non-zero when a registered harness does not resolve or reads as failing. The `doctor_evener` tool exposes it as a selectorless command that reads the host root rather than the session's state root (`agent/session_tools_doctor.go`), and its definition text follows `docs/developing-evener/system-prompting.md`.
+**`evener doctor harnesses [--harness <id>] [--json]`.** Read-only and selectorless. Prints current resolution (with candidates) and each profile's record. It resolves under the environment it runs in and reports when that resolves a different command or `PATH` than the recorded launch used, which covers both a terminal and an agent session whose environment differs from the hub's. Exits non-zero when a registered harness does not resolve or reads as failing. The `doctor_evener` tool runs in-process in the session's daemon as the host account, so it exposes the subcommand as a selectorless command that reads the host root directly rather than the session's state root (`agent/session_tools_doctor.go`), and its definition text follows `docs/developing-evener/system-prompting.md`.
 
 **`evener harness check <id> [--json]`.** Runs the launch-and-capture core of Settings' Check connection from the terminal and prints the diagnostic. The core moves to shared code; the hub's sandbox admission stays in the hub, so the CLI check skips it and says so. It runs with the calling shell's environment, says so, and writes no record, so a shell result can neither mask nor clear a failure under the hub's environment. Kept out of doctor so doctor stays read-only and safe as an agent tool. Doctor's environment comparison tells the agent whether a shell result is representative.
 
