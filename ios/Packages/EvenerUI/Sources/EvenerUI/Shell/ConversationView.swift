@@ -73,11 +73,7 @@ struct ConversationView: View {
             } catch { quoteFailed = true }
         }, select: { selecting = MessageSelection(source: $0, scope: scope) }))
         .environment(\.quoteFocus, $quoteFocus)
-        // The rail takes 84 pt of the trailing safe area on a Duo cover or
-        // open pose. Nothing else on a supported device insets the trailing
-        // edge this much: a slab phone's largest trailing inset is its notch
-        // in landscape, which stays under 70 pt.
-        .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing > 70 } action: { rail in
+        .onGeometryChange(for: Bool.self) { ConversationRail.sitsBeside($0.safeAreaInsets) } action: { rail in
             duoRail = rail
         }
         .conversationChrome(scope: scope, rail: duoRail)
@@ -100,6 +96,16 @@ struct ConversationView: View {
         if scope.presentation.find != nil { scope.presentation.endFind() }
         scope.presentation.leaveLocatedHistory()
         quoteFocus = true
+    }
+}
+
+/// Whether a conversation sits beside the system's vertical rail, which
+/// takes 84 pt of the leading or trailing safe area on the Duo cover and
+/// open poses. Nothing else on a supported device insets a side this much:
+/// a slab phone's largest side inset is its landscape notch, under 70 pt.
+enum ConversationRail {
+    static func sitsBeside(_ insets: EdgeInsets) -> Bool {
+        insets.leading > 70 || insets.trailing > 70
     }
 }
 

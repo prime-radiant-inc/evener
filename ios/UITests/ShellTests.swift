@@ -57,7 +57,7 @@ final class ShellTests: EvenerUITestCase {
         let composer = waitFor("dock.composer").frame
         let next = waitFor("conversation.needsYou")
         XCTAssertTrue(next.isHittable)
-        if next.frame.minX >= composer.maxX {
+        if next.frame.maxX <= composer.minX || next.frame.minX >= composer.maxX {
             XCTAssertEqual(waitFor("dock.send").frame.midY, next.frame.midY, accuracy: 1)
         } else {
             XCTAssertLessThanOrEqual(next.frame.maxY, composer.minY)
