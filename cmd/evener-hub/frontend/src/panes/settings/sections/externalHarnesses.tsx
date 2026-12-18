@@ -368,8 +368,8 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
             )
           ) : confirm.action === "remove" ? (
             <p>
-              Evener deletes the connector files it manages for this harness. The enabled selection and saved sessions
-              are unaffected.
+              Evener deletes this harness’s managed directory and everything in it, including any files an earlier
+              installation left behind. The enabled selection and saved sessions are unaffected.
             </p>
           ) : (
             <p>
