@@ -824,6 +824,45 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// The space between the top of `row` and the bottom of the frame of the
+    /// reply paragraph on screen nearest above it. A paragraph's frame runs
+    /// past its words by the same amount under every paragraph, so only the
+    /// difference between two such gaps is a distance between words.
+    private func gapFromTheReplyAbove(_ row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws
+        -> CGFloat
+    {
+        waitUntilStill(waitFor("transcript", file: file, line: line), "the transcript is at rest")
+        let reply = try XCTUnwrap(
+            onScreen(NSPredicate(format: "identifier == 'transcript.row.assistant'"))
+                .filter { $0.frame.minY < row.frame.minY }.last,
+            "no reply stands on screen above \(row.identifier)", file: file, line: line)
+        return row.frame.minY - reply.frame.maxY
+    }
+
+    /// A turn's gap, the space a row's slot keeps above its words, and the
+    /// space between a reply and a row of its own turn, at the default text
+    /// size.
+    private static let turnGap: CGFloat = 24
+    private static let rowLineInset: CGFloat = 12
+    private static let proseToRow: CGFloat = 4
+
+    func testATurnThatOpensWithARowStandsATurnsGapFromTheReplyAbove() throws {
+        // The last turn opens with the race run's ending, straight under the
+        // turn before's reply; in that turn the watch's match sits under its
+        // own turn's reply.
+        launch("-fresh", "-demo", "transcript-rows", "-session", "transcript-rows")
+        let ending = visibleTranscriptAction("transcript.go.job", searchEarlier: true)
+        let betweenTurns = try gapFromTheReplyAbove(ending)
+        shot("turn-gap")
+        let match = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
+        let withinTurn = try gapFromTheReplyAbove(match)
+        XCTAssertGreaterThan(betweenTurns, withinTurn + 0.5, "a new turn's row stands as close as its own turn's row")
+        // Above its slot the new turn's row keeps a turn's gap less what the
+        // slot brings; its own turn's row keeps 4.
+        XCTAssertGreaterThanOrEqual(betweenTurns - withinTurn, Self.turnGap - Self.rowLineInset - Self.proseToRow - 0.5,
+                                    "a new turn's row stands less than a turn's gap from the reply above")
+    }
+
     func testToolsShowsTheInputAndActivityAlsoShowsTheResult() {
         openRoundingConversation("tools")
         waitFor("transcript.step.input")

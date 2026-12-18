@@ -4,7 +4,8 @@ import Foundation
 // A session shaped like a real hub's transcript, where the rows are less
 // tidy than the authored stories: a watch with nothing to open, a failed
 // call inside an action group, a hook that exited nonzero, notices in a run,
-// and a watch whose note is a whole sentence. Only the `transcriptRows`
+// a watch whose note is a whole sentence, and a job's ending that starts a
+// turn of its own. Only the `transcriptRows`
 // scenario holds it.
 
 extension DemoHub {
@@ -67,6 +68,12 @@ extension DemoWorld {
                                                reason: "output_match: --- FAIL: TestRetryBudget/endpoint_07 (0.00s)",
                                                note: note)],
                       prose: "The run failed on endpoint 07, as the watch said."),
+        ]),
+        // The race run's ending reaches the agent as a turn of its own,
+        // whose first row stands straight under the last turn's reply.
+        DemoTurnScript(input: .none, rounds: [
+            DemoRound(preface: [Self.jobEnded(session.jobs.last!)],
+                      prose: "The race run has ended; endpoint 07 is its only failure."),
         ])])
         markSeen(session)
     }
