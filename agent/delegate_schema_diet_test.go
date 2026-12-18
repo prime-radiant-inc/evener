@@ -193,7 +193,7 @@ func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 		t.Fatalf("requests = %d, want 7", len(reqs))
 	}
 
-	// delegate_send stays an empty deferred stub across all captured provider requests.
+	// delegate_send stays a minimal deferred stub across all captured provider requests.
 	initialTools, err := json.Marshal(reqs[0].Tools)
 	if err != nil {
 		t.Fatal(err)
