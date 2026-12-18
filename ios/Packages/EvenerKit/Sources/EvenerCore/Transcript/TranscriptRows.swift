@@ -655,10 +655,11 @@ private func timelineEntries(
                 row: row, clusterFamily: clusterFamily(row, itemType: entry.item.type),
                 images: redactedThought ? [] : itemImages(entry.item)))
     }
-    guard !verbosity.chatOnly else { return entries }
+    // A failed turn shows at every level; Chat leaves out the turn's numbers.
     if let error = turn.error {
         entries.append(TimelineEntry(row: turnFailureRow(error, turnId: turn.id), clusterFamily: nil, images: []))
     }
+    guard !verbosity.chatOnly else { return entries }
     let flags = verbosity.advanced
     let duration = flags.roundTimings ? turn.durationMs : nil
     let usage = flags.tokenCounts ? turn.usage : nil

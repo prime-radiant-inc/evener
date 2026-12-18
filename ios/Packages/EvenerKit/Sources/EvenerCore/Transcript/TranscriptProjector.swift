@@ -116,6 +116,18 @@ private func systemDecision(_ item: ItemModel, verbosity: TranscriptVerbosity) -
     return advanced.systemEvents ? .item : .hidden
 }
 
+/// An item Chat shows although it shows no other machinery: an approval
+/// decision, a warning, an error, a hook that exited nonzero, a quiet note.
+private func keptAtChat(_ item: ItemModel) -> Bool {
+    if item.type == "warning" { return true }
+    guard item.type == "systemMessage", let kind = item.eventKind else { return false }
+    switch kind {
+    case .approvalDecision, .quietYield, .error, .warning: return true
+    case .hookCompleted: return isNonZeroExit(item.exitCode)
+    default: return false
+    }
+}
+
 private func decision(for item: ItemModel, in turn: TurnModel, verbosity: TranscriptVerbosity) -> Decision {
     if verbosity.chatOnly {
         if item.type == "userMessage" || item.type == "agentMessage" { return .item }
@@ -131,7 +143,10 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
         if item.type == "systemMessage", item.eventKind == .hookCompleted, isNonZeroExit(item.exitCode) {
             return .critical
         }
-        return .hidden
+        // What a person must not miss stays: a decision they made, a warning,
+        // an error, a hook that failed, and the agent's quiet note. Each is
+        // then shown as the other levels show it.
+        guard keptAtChat(item) else { return .hidden }
     }
     if item.type == "userMessage" || item.type == "agentMessage" { return .item }
     if item.type == "commandExecution" {
