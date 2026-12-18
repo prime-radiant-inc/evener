@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,9 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
@@ -2207,4 +2210,137 @@ func TestHubSpawnerFastCheapCredentialPreflight(t *testing.T) {
 			})
 		}
 	})
+}
+
+const diagnosticMarker = "STDERR-MARKER-9f3a"
+
+// diagnosticWritingWorker is a stub `evener serve` that behaves like a worker
+// whose fresh ACP start failed: it saves the diagnostic to the file the hub
+// named, says the marker on stderr, and exits as a refused start.
+func diagnosticWritingWorker(t *testing.T, dir string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "fake-evener")
+	writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = --acp-diagnostic-file ]; then file="$2"; fi
+  shift
+done
+printf '%%s' '{"id":"pi","class":"harness_error","step":"session_new","exit":{"code":3,"confirmed":true},"stderr":"%[1]s"}' > "$file"
+echo %[1]s >&2
+exit %[2]d
+`, diagnosticMarker, cmdutil.ExitACPStartRefused))
+	return bin
+}
+
+func spawnACPFresh(bin, runDir string, hubLog io.Writer) error {
+	_, err := spawnDaemonWithProviderConfig(context.Background(), bin, runDir, hubcore.SpawnRequest{ACPHarness: "pi"}, 60*time.Second, hubLog, nil)
+	return err
+}
+
+func launchDiagnosticFiles(t *testing.T, runDir string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(runDir, daemonLogDirName, "*.diagnostic.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestSpawnACPFailureConsumesLaunchDiagnostic(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	err = spawnACPFresh(diagnosticWritingWorker(t, dir), runDir, io.Discard)
+	if !spawnRefusedBeforeCreation(err, "pi") {
+		t.Fatalf("spawn error = %v", err)
+	}
+	d, found, loadErr := acpdiag.Load(root, "pi")
+	if loadErr != nil || !found {
+		t.Fatalf("Load = %v, %v", found, loadErr)
+	}
+	if d.Class != acpdiag.ClassHarnessError || d.Step != "session_new" {
+		t.Fatalf("recorded diagnostic = %+v", d)
+	}
+	if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
+		t.Fatalf("launch files left behind: %v", files)
+	}
+}
+
+func TestSpawnACPSuccessLeavesNoLaunchFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	bin := filepath.Join(dir, "fake-evener")
+	writeFakeEvener(t, bin, registeringFakeEvener(runDir, "033z7k96Nj0LLiLImAqa9s", "out", "err"))
+	if err := spawnACPFresh(bin, runDir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
+		t.Fatalf("launch files left behind: %v", files)
+	}
+}
+
+func TestSpawnACPArgsCarryDiagnosticFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	argsOut := filepath.Join(dir, "args")
+	bin := filepath.Join(dir, "fake-evener")
+	writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > "%[1]s"
+mkdir -p "%[2]s"
+cat > "%[2]s/$$.json" <<RENDEZVOUS
+{"pid":$$,"address":"127.0.0.1:1","session_id":"033z7k96Nj0LLiLImAqa9s","started_at":"2999-01-01T00:00:00Z"}
+RENDEZVOUS
+sleep 1
+`, argsOut, runDir))
+	launchArgs := func(launch func() error) []string {
+		t.Helper()
+		if err := launch(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(argsOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(data))
+	}
+	spawn := func(req hubcore.SpawnRequest) func() error {
+		return func() error {
+			_, err := spawnDaemonWithProviderConfig(context.Background(), bin, runDir, req, 60*time.Second, io.Discard, nil)
+			return err
+		}
+	}
+	if args := launchArgs(spawn(hubcore.SpawnRequest{ACPHarness: "pi"})); !slices.Contains(args, "--acp-diagnostic-file") {
+		t.Fatalf("ACP fresh start args = %v", args)
+	}
+	if args := launchArgs(spawn(hubcore.SpawnRequest{})); slices.Contains(args, "--acp-diagnostic-file") {
+		t.Fatalf("native start args = %v", args)
+	}
+	resume := func() error {
+		_, err := resumeDaemon(context.Background(), bin, runDir, hubcore.ResumeRequest{SessionID: "sess_old", ACPHarness: "pi"}, 60*time.Second, io.Discard)
+		return err
+	}
+	if args := launchArgs(resume); slices.Contains(args, "--acp-diagnostic-file") {
+		t.Fatalf("ACP resume args = %v", args)
+	}
+}
+
+func TestHubLogLineCarriesNoHarnessOutput(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	var hubLog bytes.Buffer
+	_ = spawnACPFresh(diagnosticWritingWorker(t, dir), filepath.Join(dir, "run"), &hubLog)
+	for _, want := range []string{"id=pi", string(acpdiag.ClassHarnessError), "session_new"} {
+		if !strings.Contains(hubLog.String(), want) {
+			t.Fatalf("hub log lacks %q:\n%s", want, hubLog.String())
+		}
+	}
+	if strings.Contains(hubLog.String(), diagnosticMarker) {
+		t.Fatalf("harness output reached the hub log:\n%s", hubLog.String())
+	}
 }

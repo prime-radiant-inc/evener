@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
@@ -32,10 +34,18 @@ func prepareACPProbeDir(cfg hubcore.WebConfig) (dir string, cleanup func(), sand
 	return canonical, cleanup, false, nil
 }
 
-func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile acpprofile.Profile) string {
+// probeResolvedHarness opens the profile's harness once. outcome is "opened",
+// "loginRequired" or "failed". record is true when d describes a harness
+// failure, a login requirement included; a refusal by sandbox admission or a
+// probe directory that could not be made ran no harness and records nothing.
+func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile acpprofile.Profile) (outcome string, d acpdiag.Diagnostic, record bool) {
+	root, rootErr := userdirs.DefaultStateRoot()
+	if rootErr != nil {
+		return "failed", acpdiag.Diagnostic{}, false
+	}
 	dir, cleanup, _, err := prepareACPProbeDir(cfg)
 	if err != nil {
-		return "failed"
+		return "failed", acpdiag.Diagnostic{}, false
 	}
 	defer cleanup()
 	cmd := profile.NewCommand(ctx, dir)
@@ -44,20 +54,23 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 		// Open kept the handle because its close could not confirm exit.
 		_ = child.Close()
 	}
-	if errors.Is(err, acpclient.ErrStartAuthRequired) {
-		return "loginRequired"
-	}
-	if err != nil {
-		return "failed"
-	}
-	closeErr := child.Close()
-	// A successful check also refreshes the config options this installation
-	// advertises, so New Session selectors stay current without a launch.
-	if root, rootErr := userdirs.DefaultStateRoot(); rootErr == nil {
+	if err == nil {
+		err = child.Close()
+		// A successful check also refreshes the config options this
+		// installation advertises, so New Session selectors stay current
+		// without a launch.
 		_ = acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), acpprofile.FromSessionConfigOptions(child.ConfigOptions()))
+		if err == nil {
+			return "opened", acpdiag.Diagnostic{}, false
+		}
 	}
-	if closeErr != nil {
-		return "failed"
+	outcome = "failed"
+	if errors.Is(err, acpclient.ErrStartAuthRequired) {
+		outcome = "loginRequired"
 	}
-	return "opened"
+	d, record = acpdiag.Build(ctx, acpdiag.Input{
+		Root: root, ID: profile.ID, Profile: profile, Resolved: true,
+		Env: cmd.Env, Launcher: acpdiag.LauncherCheck, WorkingDir: dir, Err: err, Now: time.Now(),
+	})
+	return outcome, d, record
 }

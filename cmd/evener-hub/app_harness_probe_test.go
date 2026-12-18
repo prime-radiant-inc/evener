@@ -144,7 +144,7 @@ func TestHarnessProbe(t *testing.T) {
 				defer cancel()
 			}
 			start := time.Now()
-			if got := probeResolvedHarness(ctx, cfg, profile); got != tc.want {
+			if got, _, _ := probeResolvedHarness(ctx, cfg, profile); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
 			}
 			if !observation.LoginRequired() {
@@ -211,7 +211,7 @@ func TestHarnessProbeRefreshesAdvertisedOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := probeResolvedHarness(t.Context(), cfg, profile); got != "opened" {
+	if got, _, _ := probeResolvedHarness(t.Context(), cfg, profile); got != "opened" {
 		t.Fatal(got)
 	}
 	cached := acpprofile.AdvertisedOptionsFor(root, "probe", profile.Fingerprint())

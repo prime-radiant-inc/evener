@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -423,6 +424,101 @@ func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
 	}
 	if e := row(); e.Connection != "" || e.Operation != nil {
 		t.Fatalf("superseded profile retained old check: %+v", e)
+	}
+}
+
+// runCheck runs Check connection for id and waits for the operation to finish.
+func runCheck(t *testing.T, h *harnessAdmin, row func() appwire.HarnessEntry, id string) appwire.HarnessOperation {
+	t.Helper()
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: id, Action: "check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "check completion", func() bool {
+		e := row()
+		return e.Operation != nil && e.Operation.ID == result.Operation.ID && (e.Operation.Stage == "complete" || e.Operation.Stage == "failed")
+	})
+	return *row().Operation
+}
+
+func TestHarnessCheckFailureRecordsHistory(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "CHECK-STDERR-MARKER-5c1e"
+	script := filepath.Join(t.TempDir(), "harness")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho "+marker+" >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(fmt.Sprintf("[[harness]]\nid='fixture'\ncommand=%q\n", script)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logs := new(logCapture)
+	h := &harnessAdmin{cfg: hubcore.WebConfig{Log: logs.logger()}}
+	row := harnessRow(t, h, "fixture")
+	if op := runCheck(t, h, row, "fixture"); op.Stage != "failed" {
+		t.Fatalf("check = %+v", op)
+	}
+	d, found, err := acpdiag.Load(root, "fixture")
+	if err != nil || !found {
+		t.Fatalf("Load = %v, %v", found, err)
+	}
+	if d.Launcher != acpdiag.LauncherCheck || d.Class == "" || d.Step == "" {
+		t.Fatalf("recorded diagnostic = %+v", d)
+	}
+	if logs.len() != 1 {
+		t.Fatalf("hub log lines = %+v", logs.all())
+	}
+	if line := fmt.Sprint(logs.all()[0]); strings.Contains(line, marker) {
+		t.Fatalf("harness output reached the hub log: %s", line)
+	}
+}
+
+func TestHarnessCheckSuccessClearsHistory(t *testing.T) {
+	h, _, row := managedCodex(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acpdiag.Record(root, acpdiag.Diagnostic{ID: "codex", Class: acpdiag.ClassExited}); err != nil {
+		t.Fatal(err)
+	}
+	if op := runCheck(t, h, row, "codex"); op.Stage != "complete" {
+		t.Fatalf("check = %+v", op)
+	}
+	if _, found, err := acpdiag.Load(root, "codex"); err != nil || found {
+		t.Fatalf("Load after a successful check = %v, %v", found, err)
+	}
+}
+
+// A profile that does not resolve has no harness to probe, so a Check attempt
+// leaves the history alone.
+func TestHarnessCheckLookupFailureRecordsNothing(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses-managed.toml"), []byte("enabled = [\"pi\"]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	row := harnessRow(t, h, "pi")
+	if e := row(); !e.Registered || e.Installed {
+		t.Fatalf("fixture row = %+v", e)
+	}
+	// Admission may refuse the action outright; if it starts, it must fail.
+	if result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "pi", Action: "check"}); err == nil {
+		testwait.Until(t, "check completion", func() bool {
+			e := row()
+			return e.Operation != nil && e.Operation.ID == result.Operation.ID && e.Operation.Stage == "failed"
+		})
+	}
+	if _, found, err := acpdiag.Load(root, "pi"); err != nil || found {
+		t.Fatalf("Load after a lookup failure = %v, %v", found, err)
 	}
 }
 
