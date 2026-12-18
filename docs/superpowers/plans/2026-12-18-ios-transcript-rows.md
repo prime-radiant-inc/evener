@@ -116,6 +116,12 @@ Each slice is one pull request against `main`, built on the one before it.
   intent can still be read in place.
 - A notice with nothing to open is never cut, because there would be no way
   to read the rest.
-- What a row opens starts 4 points under the row's line, inside the row's
+- Words a row opens start 4 points under the row's line, inside the row's
   44 point slot. The row keeps its whole slot as its tap target, so the top
-  8 points of the first opened line toggle the row.
+  8 points of the first opened line toggle the row. An opened call, whose
+  first line holds buttons, starts under the slot instead, so each button
+  keeps a whole 44 point target.
+- A link row with nowhere to go is never cut either: the conversation is the
+  only place its name can be read.
+- A row's chevron follows the app's reading text size, as its words and its
+  glyph do.

@@ -295,8 +295,10 @@ tap target tall. Rows share one edge for their words, a step in from the
 replies, and the column ahead of the words holds one mark: the kind of call,
 or a status mark. A row that opens or goes somewhere is one line while it is
 folded, cut at its end; opening it shows all of its words, and at
-accessibility text sizes they always wrap. A notice with nothing to open
-shows all of its words. A warning is an amber chip.
+accessibility text sizes the words wrap instead of being cut. A folded
+thought is the exception: it shows only its opening words at every size. A
+row with nothing to open and nowhere to go shows all of its words. A warning
+is an amber chip.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a
@@ -459,7 +461,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run and a watch with a long note. |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a watch with nothing to open, a failed call inside an action group, a failed hook, notices in a run and a watch with a long note. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |

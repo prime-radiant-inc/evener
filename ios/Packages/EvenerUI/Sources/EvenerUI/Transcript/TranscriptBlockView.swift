@@ -248,30 +248,17 @@ struct TranscriptBlockView: View, Equatable {
         toggle()
     }
 
-    /// The space above the block at the default text size.
-    ///
     /// The space above the block. Gaps are set at the default text size and
     /// grow with the text; the space a row's slot brings does not.
-    private var topSpace: CGFloat {
-        let scale = unit * (comfortableSpacing ? 1 : 0.65)
-        if block.lead == .followsRow, !isProse {
-            // A different kind of thing stands a turn's gap from the words
-            // of the row above it, whose slot is already part of that.
-            return max(0, apart * scale - Metrics.rowLineInset)
-        }
-        return gap * scale
-    }
-
-    private var isProse: Bool {
-        if case .prose = block.content { true } else { false }
-    }
-
+    ///
     /// Rows touch: a row's slot is a tap target tall and brings the space
     /// above and below its words, so a reply stands close beside one and
     /// that reads as a paragraph's gap. Small things that are not rows sit a
     /// small gap apart. A different kind of thing stands a turn's gap from
-    /// its neighbours.
-    private var gap: CGFloat {
+    /// its neighbours, measured from the words of a row above it, whose slot
+    /// is already part of that gap.
+    private var topSpace: CGFloat {
+        let scale = unit * (comfortableSpacing ? 1 : 0.65)
         switch block.lead {
         case .first, .besideRow:
             return 0
@@ -280,15 +267,16 @@ struct TranscriptBlockView: View, Equatable {
             switch block.content {
             // A reply's rows bring the gaps their Markdown calls for.
             case .prose: return 0
-            case .moreQueued: return 6
-            default: return Space.s
+            case .moreQueued: return 6 * scale
+            default: return Space.s * scale
             }
         case .followsAside:
-            return Space.s
+            return Space.s * scale
         case .followsRow:
-            return isProse ? Space.xs : apart
+            if case .prose = block.content { return Space.xs * scale }
+            return max(0, apart * scale - Metrics.rowLineInset)
         case .follows:
-            return block.content.takesSlot ? Space.xs : apart
+            return (block.content.takesSlot ? Space.xs : apart) * scale
         }
     }
 

@@ -95,22 +95,27 @@ extension View {
     /// Places what a row opened: under the row's words, starting close under
     /// its line and ending a row's own space above the next one, so it
     /// belongs to its line and not to the row that follows.
-    func underRow() -> some View {
-        modifier(UnderRow())
+    ///
+    /// Words start inside the row's own space. What holds controls on its
+    /// first line starts `clearOfRow`, under that space, so each control
+    /// keeps its whole tap target.
+    func underRow(clearOfRow: Bool = false) -> some View {
+        modifier(UnderRow(clearOfRow: clearOfRow))
     }
 }
 
 private struct UnderRow: ViewModifier {
+    let clearOfRow: Bool
     private let column = MarkColumn()
 
     func body(content: Content) -> some View {
         content
             .padding(.leading, column.width)
-            .padding(.top, Space.xs - Metrics.rowLineInset)
+            .padding(.top, clearOfRow ? 0 : Space.xs - Metrics.rowLineInset)
             .padding(.bottom, Metrics.rowLineInset)
-            // It starts inside the row's own space, and text that can be
-            // selected takes touches a little beyond itself. Behind the row,
-            // it leaves the row's whole slot to the row.
+            // Text that can be selected takes touches a little beyond
+            // itself. Behind the row, what starts inside the row's own space
+            // leaves the row's whole slot to the row.
             .zIndex(-1)
     }
 }

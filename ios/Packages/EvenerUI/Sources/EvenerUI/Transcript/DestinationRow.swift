@@ -45,6 +45,7 @@ struct DestinationRow<Evidence: View>: View {
     let go: (() -> Void)?
     @ViewBuilder var evidence: Evidence
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.readingTextScale) private var readingScale
 
     /// The space above and below the words of a row inside another row,
     /// which they fill only at the largest text sizes.
@@ -87,21 +88,33 @@ struct DestinationRow<Evidence: View>: View {
                     .textStyle(standsAlone ? .row : .supporting)
                     .foregroundStyle(signal?.ink ?? Theme.inkSecondary)
                     .multilineTextAlignment(.leading)
-                    // A name can be a whole sentence; the row stays a glance.
-                    // One of the conversation's own rows is one line, as
-                    // every row there is.
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (standsAlone ? 1 : 2))
+                    .lineLimit(nameLines(goes: goes))
                     .fixedSize(horizontal: false, vertical: true)
                 evidence
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if goes {
                 Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
+                    // Beside a conversation's row it follows the reading
+                    // text size, as the row's words do.
+                    .font(standsAlone ? TextStyle.mark.font.scaled(by: readingScale) : TextStyle.mark.font)
                     .foregroundStyle(Theme.inkTertiary)
                     .accessibilityHidden(true)
             }
         }
+    }
+
+    /// How many lines the row's words may take; nil is all they need.
+    ///
+    /// A name can be a whole sentence, and the row stays a glance: one line
+    /// among a conversation's rows, as every row there is, and two inside
+    /// another row. At accessibility sizes a line holds only a few words, so
+    /// they wrap. A conversation's row that goes nowhere is the only place
+    /// its words can be read, so it shows them all.
+    private func nameLines(goes: Bool) -> Int? {
+        if dynamicTypeSize.isAccessibilitySize { return nil }
+        guard standsAlone else { return 2 }
+        return goes ? 1 : nil
     }
 
     private var words: Text {

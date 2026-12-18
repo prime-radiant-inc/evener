@@ -202,12 +202,14 @@ extension DemoWorld {
     }
 
     /// The daemon sends the matched bytes in the reason even when it sends no separate excerpt.
-    static func watchFire(jobID: String, watchID: String, reason: String,
+    /// A firing that names no watch has no details to open.
+    static func watchFire(jobID: String, watchID: String?, reason: String,
                           note: String = "Tell me if the race run fails") -> ThreadItem {
-        ThreadItem(
+        let watch = watchID.map { " watch_id=\"\($0)\"" } ?? ""
+        return ThreadItem(
             type: DemoValue.steering,
             text: """
-                <job-notification job_id="\(jobID)" event="watch" status="watch" reason="\(reason)" output_bytes="0" watch_id="\(watchID)">
+                <job-notification job_id="\(jobID)" event="watch" status="watch" reason="\(reason)" output_bytes="0"\(watch)>
                 Job \(jobID) watch.
                 Note: \(note)
                 </job-notification>

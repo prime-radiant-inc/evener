@@ -24,71 +24,77 @@ struct StepLine: View, Equatable {
         if case .activity(let activity) = step.content {
             let words = StepWords(activity, cwd: scope.thread.model?.cwd)
             let failed = activity.state == .failed
-            Button(action: toggle) {
-                // The kind of errand leads the row, as it does on the web: a
-                // run of calls then reads as its kinds before its words. A
-                // call that failed shows that where its kind would be.
-                RowSlot {
-                    if failed { StatusMark(.failed) } else { RowGlyph(symbol: activity.symbol) }
-                } words: {
-                    // The agent's own words, so New York, but a row's size:
-                    // its errands read quieter than its replies.
-                    FoldLine(
-                        words: Text(verbatim: words.intent).italic(),
-                        kept: failed
-                            ? Text("· failed", comment: "After a tool call's words in the transcript, when the call failed.")
-                                .foregroundStyle(Signal.failed.ink)
-                            : nil,
-                        style: .rowAside, isOpen: isOpen)
+            // The row and what it opens are one stack, so nothing but the
+            // row's own space stands between them.
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: toggle) {
+                    // The kind of errand leads the row, as it does on the web: a
+                    // run of calls then reads as its kinds before its words. A
+                    // call that failed shows that where its kind would be.
+                    RowSlot {
+                        if failed { StatusMark(.failed) } else { RowGlyph(symbol: activity.symbol) }
+                    } words: {
+                        // The agent's own words, so New York, but a row's size:
+                        // its errands read quieter than its replies.
+                        FoldLine(
+                            words: Text(verbatim: words.intent).italic(),
+                            kept: failed
+                                ? Text("· failed", comment: "After a tool call's words in the transcript, when the call failed.")
+                                    .foregroundStyle(Signal.failed.ink)
+                                : nil,
+                            style: .rowAside, isOpen: isOpen)
+                    }
                 }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(failed ? Text("\(words.intent). Failed") : Text(verbatim: words.intent))
-            .accessibilityValue(foldedValue(isOpen))
-            .accessibilityIdentifier("transcript.step")
+                .buttonStyle(.plain)
+                .accessibilityLabel(failed ? Text("\(words.intent). Failed") : Text(verbatim: words.intent))
+                .accessibilityValue(foldedValue(isOpen))
+                .accessibilityIdentifier("transcript.step")
 
-            if !activity.intentOnly || isOpen {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        let input = StepInput(activity: activity, words: words)
-                        if isOpen, case .message = activity.summary, let agent = agents.first {
-                            DestinationRow(kind: .agent, event: Text("Message to"), name: agent.name,
-                                           identifier: DestinationKind.agent.identifier("transcript", agent.id),
-                                           go: { openAgent(agent) })
-                        } else if let file, isOpen {
-                            Button { openFile(file) } label: {
-                                input.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle())
+                if !activity.intentOnly || isOpen {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            let input = StepInput(activity: activity, words: words)
+                            if isOpen, case .message = activity.summary, let agent = agents.first {
+                                DestinationRow(kind: .agent, event: Text("Message to"), name: agent.name,
+                                               identifier: DestinationKind.agent.identifier("transcript", agent.id),
+                                               go: { openAgent(agent) })
+                            } else if let file, isOpen {
+                                Button { openFile(file) } label: {
+                                    input.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.accentInk)
+                                .accessibilityHint(Text("Opens the current working file"))
+                                .accessibilityIdentifier("transcript.step.file." + file.name)
+                            } else {
+                                input.foregroundStyle(Theme.inkSecondary)
+                                    .accessibilityIdentifier("transcript.step.input")
                             }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Theme.accentInk)
-                            .accessibilityHint(Text("Opens the current working file"))
-                            .accessibilityIdentifier("transcript.step.file." + file.name)
-                        } else {
-                            input.foregroundStyle(Theme.inkSecondary)
-                                .accessibilityIdentifier("transcript.step.input")
+                            if isOpen {
+                                Spacer(minLength: 0)
+                                Button(action: openEvidence) {
+                                    Label("Full tool details", systemImage: "doc.text.magnifyingglass")
+                                        .labelStyle(.iconOnly)
+                                        .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .accessibilityIdentifier("transcript.step.evidence")
+                            }
                         }
+                        if isOpen { result(activity) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 6)
+                    .background {
                         if isOpen {
-                            Spacer(minLength: 0)
-                            Button(action: openEvidence) {
-                                Label("Full tool details", systemImage: "doc.text.magnifyingglass")
-                                    .labelStyle(.iconOnly)
-                                    .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Theme.inkSecondary)
-                            .accessibilityIdentifier("transcript.step.evidence")
+                            RoundedRectangle(cornerRadius: 8).fill(Theme.inset).padding(.horizontal, -6)
                         }
                     }
-                    if isOpen { result(activity) }
+                    // Open, its first line holds controls.
+                    .underRow(clearOfRow: isOpen)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 6)
-                .background {
-                    if isOpen {
-                        RoundedRectangle(cornerRadius: 8).fill(Theme.inset).padding(.horizontal, -6)
-                    }
-                }
-                .underRow()
             }
         }
     }
@@ -257,11 +263,33 @@ struct FoldLine: View {
     /// The row's words and its chevron as one text, so the chevron follows
     /// the last word however the words wrap.
     static func text(_ words: Text, style: TextStyle = .row, isOpen: Bool, folds: Bool = true) -> some View {
-        let mark = Text(FoldMark(isOpen: isOpen).image).font(TextStyle.mark.font).foregroundStyle(FoldMark.ink)
-        return (folds ? Text("\(words)\u{00A0}\(mark)") : words)
+        FoldRun(words: words, style: style, mark: folds ? FoldMark(isOpen: isOpen) : nil)
+    }
+}
+
+/// A row's words with its chevron after the last of them, as one text.
+private struct FoldRun: View {
+    let words: Text
+    let style: TextStyle
+    /// The chevron, which a row with nothing to open has none of.
+    let mark: FoldMark?
+    @Environment(\.readingTextScale) private var readingScale
+
+    var body: some View {
+        text
             .textStyle(style)
             .foregroundStyle(Theme.inkSecondary)
             .multilineTextAlignment(.leading)
+    }
+
+    private var text: Text {
+        guard let mark else { return words }
+        // Inside a text the chevron takes no size from the words' style, so
+        // it is sized here as a chevron beside a row's words is.
+        let chevron = Text(mark.image)
+            .font(TextStyle.mark.font.scaled(by: readingScale))
+            .foregroundStyle(FoldMark.ink)
+        return Text("\(words)\u{00A0}\(chevron)")
     }
 }
 
