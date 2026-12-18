@@ -627,8 +627,9 @@ func TestServeACPMCPSettingsManagedOptInKeepsGate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['codex']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	f.installOperatorAgent("codex")
 	baseline := inventoryRow(t, f.root, "codex")
-	if !baseline.Registered || !baseline.Installed || !baseline.PrivateExecutable {
+	if !baseline.Registered || !baseline.Installed || !baseline.ManagedConnector {
 		t.Fatalf("baseline managed codex row = %+v, want registered, installed from its private bin directory", gateShapeOf(baseline))
 	}
 
@@ -639,7 +640,7 @@ func TestServeACPMCPSettingsManagedOptInKeepsGate(t *testing.T) {
 	f.completeTurn(client, entry, "codex-managed")
 
 	after := inventoryRow(t, f.root, "codex")
-	if after.PrivateExecutable != baseline.PrivateExecutable ||
+	if after.ManagedConnector != baseline.ManagedConnector ||
 		after.LaunchBlocked != baseline.LaunchBlocked ||
 		after.Registered != baseline.Registered ||
 		after.Installed != baseline.Installed {
@@ -649,18 +650,18 @@ func TestServeACPMCPSettingsManagedOptInKeepsGate(t *testing.T) {
 }
 
 type gateShape struct {
-	PrivateExecutable bool
-	LaunchBlocked     bool
-	Registered        bool
-	Installed         bool
+	ManagedConnector bool
+	LaunchBlocked    bool
+	Registered       bool
+	Installed        bool
 }
 
 func gateShapeOf(entry acpprofile.InventoryEntry) gateShape {
 	return gateShape{
-		PrivateExecutable: entry.PrivateExecutable,
-		LaunchBlocked:     entry.LaunchBlocked,
-		Registered:        entry.Registered,
-		Installed:         entry.Installed,
+		ManagedConnector: entry.ManagedConnector,
+		LaunchBlocked:    entry.LaunchBlocked,
+		Registered:       entry.Registered,
+		Installed:        entry.Installed,
 	}
 }
 

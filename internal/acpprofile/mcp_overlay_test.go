@@ -18,6 +18,8 @@ func mcpIsolationRoot(t *testing.T) string {
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)
 	installAdapter(t, filepath.Join(root, "harnesses", "pi", "bin"), "pi-acp")
+	installAdapter(t, bin, "pi")
+	installAdapter(t, bin, "node")
 	if err := os.WriteFile(filepath.Join(root, managedFile), []byte("enabled=['pi']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +49,7 @@ func witnessMCPIsolationOverlay(t *testing.T, prefix, extra string) {
 	t.Helper()
 	root := mcpIsolationRoot(t)
 	healthyManaged := inventoryByID(t, root, "pi")
-	if !healthyManaged.PrivateExecutable {
+	if !healthyManaged.ManagedConnector {
 		t.Fatalf("baseline managed row lost its private executable: %+v", healthyManaged)
 	}
 	writeRegistry(t, root, prefix+mcpIsolationRegistry+extra)
@@ -76,7 +78,7 @@ func witnessMCPIsolationOverlay(t *testing.T, prefix, extra string) {
 		t.Fatalf("manual sibling not intact: %+v", got)
 	}
 	got := inventoryByID(t, root, "pi")
-	if got.PrivateExecutable != healthyManaged.PrivateExecutable || got.LaunchBlocked != healthyManaged.LaunchBlocked || !got.Registered || !got.Installed {
+	if got.ManagedConnector != healthyManaged.ManagedConnector || got.LaunchBlocked != healthyManaged.LaunchBlocked || !got.Registered || !got.Installed {
 		t.Fatalf("managed row changed by the overlay: got %+v want %+v", got, healthyManaged)
 	}
 }

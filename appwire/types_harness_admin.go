@@ -32,6 +32,22 @@ type HarnessEntry struct {
 	RepairRequired    bool              `json:"repairRequired,omitempty"`
 	RepairComponent   string            `json:"repairComponent,omitempty"`
 	Inspecting        bool              `json:"inspecting,omitempty"`
+	Connector         string            `json:"connector,omitempty"`
+	ConnectorVersion  string            `json:"connectorVersion,omitempty"`
+	Agent             string            `json:"agent,omitempty"`
+	AgentPath         string            `json:"agentPath,omitempty"`
+	AgentSource       string            `json:"agentSource,omitempty"`
+	AgentVersion      string            `json:"agentVersion,omitempty"`
+	Missing           *HarnessMissing   `json:"missing,omitempty"`
+	Leftover          bool              `json:"leftover,omitempty"`
+}
+
+// HarnessMissing names a program a harness needs and the vendor source that
+// installs it. Connectors carry no install pointer because Settings installs
+// them.
+type HarnessMissing struct {
+	Program string `json:"program"`
+	Install string `json:"install,omitempty"`
 }
 
 type HarnessRecipe struct {

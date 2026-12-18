@@ -15,12 +15,13 @@ import (
 )
 
 type Profile struct {
-	ID, Label, Command string
-	Args               []string
-	env                []string
-	binDir             string
-	mcpTools           bool
-	mcpChildren        []string
+	ID, Label, Command, Agent string
+	Args                      []string
+	env                       []string
+	binDir                    string
+	agentPath                 string
+	mcpTools                  bool
+	mcpChildren               []string
 }
 
 // MCPToolsEnabled reports whether this profile opted in to session-supplied
@@ -33,11 +34,11 @@ func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
 func (p Profile) MCPChildren() []string { return slices.Clone(p.mcpChildren) }
 
 var recipes = map[string]Profile{
-	"opencode":    {Label: "OpenCode", Command: "opencode", Args: []string{"acp"}},
-	"pi":          {Label: "Pi", Command: "pi-acp"},
-	"antigravity": {Label: "Antigravity", Command: "agy", Args: []string{"acp"}},
-	"claude":      {Label: "Claude", Command: "claude-agent-acp"},
-	"codex":       {Label: "Codex", Command: "codex-acp"},
+	"opencode":    {Label: "OpenCode", Command: "opencode", Agent: "opencode", Args: []string{"acp"}},
+	"pi":          {Label: "Pi", Command: "pi-acp", Agent: "pi"},
+	"antigravity": {Label: "Antigravity", Command: "agy", Agent: "agy", Args: []string{"acp"}},
+	"claude":      {Label: "Claude", Command: "claude-agent-acp", Agent: "claude"},
+	"codex":       {Label: "Codex", Command: "codex-acp", Agent: "codex"},
 }
 
 var profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -51,7 +52,7 @@ func Load(stateDir string) ([]Profile, error) {
 	}
 	var out []Profile
 	for _, row := range rows {
-		if row.registered && row.Command != "" && !row.launchBlocked {
+		if row.registered && row.installed() && !row.launchBlocked {
 			out = append(out, row.Profile)
 		}
 	}
@@ -97,6 +98,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 	}
 	seen := map[string]bool{}
 	var out []Profile
+	dirs := absolutePathEntries(os.Getenv("PATH"))
 	for _, h := range config.Harness {
 		if !profileID.MatchString(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
 			return nil, nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
@@ -115,10 +117,11 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 				return nil, nil, fmt.Errorf("ACP profile %q needs an explicit executable", h.ID)
 			}
 			p.Args = slices.Clone(recipe.Args)
+			p.Agent = recipe.Agent
 			if p.Label == "" {
 				p.Label = recipe.Label
 			}
-			p.Command = resolveCommand(recipe.Command, absolutePathEntries(os.Getenv("PATH")))
+			p.Command = resolveCommand(recipe.Command, dirs)
 		}
 		if p.Label == "" {
 			p.Label = h.ID
@@ -169,14 +172,27 @@ func decodeMCPBlock(md *toml.MetaData, block toml.Primitive) (mcpPolicy, bool) {
 }
 
 func Lookup(stateDir, id string) (Profile, error) {
-	ps, err := Load(stateDir)
+	rows, _, err := registry(stateDir)
 	if err != nil {
 		return Profile{}, err
 	}
-	for _, p := range ps {
-		if p.ID == id {
-			return p, nil
+	for _, row := range rows {
+		if row.ID != id {
+			continue
 		}
+		if row.registered {
+			if row.installed() && !row.launchBlocked {
+				return row.Profile, nil
+			}
+			// A blocked launch still names the operator program the harness
+			// needs: installing it is the one action the operator can take,
+			// while the stale publication keeps the launch blocked until the
+			// connector is repaired or replaced.
+			if missing := row.missing(); missing != nil {
+				return Profile{}, &MissingError{ID: id, Missing: *missing}
+			}
+		}
+		break
 	}
 	return Profile{}, fmt.Errorf("ACP profile %q is not available on this host: %w", id, os.ErrNotExist)
 }
@@ -202,9 +218,6 @@ func (p Profile) Environment(parent []string) []string {
 			if len(dirs) == 0 {
 				dirs = []string{"/usr/bin", "/bin"}
 			}
-			if p.binDir != "" {
-				dirs = append([]string{p.binDir}, dirs...)
-			}
 			entry = "PATH=" + strings.Join(dirs, string(os.PathListSeparator))
 		case "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR":
 			if !filepath.IsAbs(value) {
@@ -218,11 +231,11 @@ func (p Profile) Environment(parent []string) []string {
 		}
 		out = append(out, entry)
 	}
-	if !hasPath && p.binDir != "" {
-		out = append(out, "PATH="+p.binDir+":/usr/bin:/bin")
+	if !hasPath {
+		out = append(out, "PATH=/usr/bin:/bin")
 	}
-	if p.ID == "codex" && p.binDir != "" {
-		out = append(out, "CODEX_PATH="+filepath.Join(p.binDir, "codex"))
+	if p.ID == "codex" && p.agentPath != "" {
+		out = append(out, "CODEX_PATH="+p.agentPath)
 	}
 	return out
 }
@@ -239,6 +252,6 @@ func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []st
 	}
 	owner := parent
 	owner.env = declared
-	owner.binDir = ""
+	owner.agentPath = ""
 	return owner.Environment(hostEnv)
 }

@@ -27,7 +27,7 @@ func hubHarnessOptions(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	}
 	profile, err := lookupACPProfile(id)
 	if err != nil {
-		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable(err.Error())
+		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, harnessLaunchRefusal(err)
 	}
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {

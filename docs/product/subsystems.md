@@ -454,9 +454,13 @@ clients use the same grouping even when an older hub supplies a separate
 catalog. See the [navigation boundary](session-activity.md#navigation-boundary)
 for how clients route reads back to the right project.
 
-See [ACP harnesses](acp-harnesses.md) for host-owned installation and registration
-from External harnesses in Settings, manual profile precedence, detached session
-ownership, permission requests on connected hubs, vendor session recovery, and
+See [ACP harnesses](acp-harnesses.md) for the two-layer harness split: External
+harnesses in Settings install and repair only Evener's pinned ACP connector
+(`claude-agent-acp`, `codex-acp`, `pi-acp`), while the operator's own agent and
+Node resolve on the host service's `PATH`, and OpenCode and Antigravity speak
+ACP natively. The guide covers manual profile precedence, detached session
+ownership, permission requests on connected hubs, vendor session recovery,
+leftover pre-upgrade managed files and their confirm-guarded Remove action, and
 the optional MCP tool surface. New Session offers a harness's advertised config
 option selectors, and a `thread/start` for an ACP harness carries the chosen
 values to its worker.

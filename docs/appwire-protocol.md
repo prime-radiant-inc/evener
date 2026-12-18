@@ -1723,6 +1723,14 @@ Underlying Go kind: `string` (no struct fields).
 | `repairRequired` | bool | yes |  |
 | `repairComponent` | string | yes |  |
 | `inspecting` | bool | yes |  |
+| `connector` | string | yes |  |
+| `connectorVersion` | string | yes |  |
+| `agent` | string | yes |  |
+| `agentPath` | string | yes |  |
+| `agentSource` | string | yes |  |
+| `agentVersion` | string | yes |  |
+| `missing` | \*[appwire.HarnessMissing](#harnessmissing) | yes |  |
+| `leftover` | bool | yes |  |
 
 
 ### `HarnessInventoryResponse`
@@ -1744,6 +1752,14 @@ Underlying Go kind: `struct` (no struct fields).
 | Field | Go type | Omitempty | Embedded |
 |-------|---------|-----------|----------|
 | `data` | [][appwire.HarnessDescriptor](#harnessdescriptor) |  |  |
+
+
+### `HarnessMissing`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `program` | string |  |  |
+| `install` | string | yes |  |
 
 
 ### `HarnessOperation`

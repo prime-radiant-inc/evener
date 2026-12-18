@@ -41,25 +41,33 @@ func TestLinuxRuntimeAdmission(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				for id, minimum := range map[string]int{"antigravity": 0, "opencode": 17, "claude": 26, "pi": 28, "codex": 28} {
-					supported := minor >= minimum
+				// A node-based connector runs on the operator's Node, so only
+				// the connector Evener ships as a native binary has a floor.
+				for _, id := range []string{"pi", "codex"} {
 					r, known := h.describe(id)
-					if !known || r.Supported != supported {
-						t.Errorf("%s/%q: supported = %v, want %v", id, version, r.Supported, supported)
+					if !known || !r.Supported || r.UnsupportedReason != "" {
+						t.Errorf("%s/%q: supported=%v reason=%q, want an ungated recipe", id, version, r.Supported, r.UnsupportedReason)
 					}
-					if !supported {
-						observed := version
-						if minor == 0 {
-							observed = path
-						}
-						if !strings.Contains(r.UnsupportedReason, observed) || !strings.Contains(r.UnsupportedReason, fmt.Sprintf("2.%d", minimum)) {
-							t.Errorf("%s: diagnostic omitted observed or required runtime: %s", id, r.UnsupportedReason)
-						}
+				}
+				supported := minor >= 26
+				r, known := h.describe("claude")
+				if !known || r.Supported != supported {
+					t.Errorf("claude/%q: supported = %v, want %v", version, r.Supported, supported)
+				}
+				if !supported {
+					observed := version
+					if minor == 0 {
+						observed = path
 					}
+					if !strings.Contains(r.UnsupportedReason, observed) || !strings.Contains(r.UnsupportedReason, "2.26") {
+						t.Errorf("claude: diagnostic omitted observed or required runtime: %s", r.UnsupportedReason)
+					}
+				}
+				for id, wantDownload := range map[string]bool{"pi": true, "codex": true, "claude": supported} {
 					requests = 0
 					err := h.install(t.Context(), t.TempDir(), id)
-					if err == nil || (requests != 0) != supported {
-						t.Errorf("%s/%q: download attempts=%d, err=%v, want download=%v", id, version, requests, err, supported)
+					if err == nil || (requests != 0) != wantDownload {
+						t.Errorf("%s/%q: download attempts=%d, err=%v, want download=%v", id, version, requests, err, wantDownload)
 					}
 				}
 			}
@@ -83,7 +91,15 @@ func TestInventorySharesLoaderObservation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	setVersion("2.26")
+	launchCount := func() int {
+		t.Helper()
+		runs, err := os.ReadFile(filepath.Join(h.root, "launches"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(runs), "\n")
+	}
+	setVersion("2.28")
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := h.install(canceled, t.TempDir(), "claude"); err == nil {
@@ -91,24 +107,28 @@ func TestInventorySharesLoaderObservation(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for range 3 {
-		for _, id := range []string{"pi", "codex", "claude", "opencode", "antigravity"} {
+		for _, id := range []string{"pi", "codex", "claude"} {
 			wg.Go(func() {
 				r, _ := h.describe(id)
-				if want := id != "pi" && id != "codex"; r.Supported != want {
-					t.Errorf("%s supported=%t, want %t", id, r.Supported, want)
+				if !r.Supported {
+					t.Errorf("%s supported=false, want true", id)
 				}
 			})
 		}
 	}
 	wg.Wait()
-	runs, err := os.ReadFile(filepath.Join(h.root, "launches"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count := strings.Count(string(runs), "\n"); count != 1 {
+	if count := launchCount(); count != 1 {
 		t.Fatalf("inventory launched loader %d times, want 1", count)
 	}
 	setVersion("2.17")
+	// A warm observation outlives the on-disk downgrade; an install probes
+	// afresh and refuses before it downloads anything.
+	if r, _ := h.describe("claude"); !r.Supported {
+		t.Fatal("warm inventory unexpectedly probed again")
+	}
+	if count := launchCount(); count != 1 {
+		t.Fatalf("warm inventory launched loader %d times, want 1", count)
+	}
 	var requests blockedDownload
 	original := http.DefaultTransport
 	http.DefaultTransport = &requests
@@ -116,15 +136,11 @@ func TestInventorySharesLoaderObservation(t *testing.T) {
 	if err := h.install(t.Context(), t.TempDir(), "claude"); err == nil || requests != 0 {
 		t.Fatalf("install reused a stale inventory offer: err=%v, downloads=%d", err, requests)
 	}
-	setVersion("2.28")
-	if r, _ := h.describe("pi"); r.Supported {
-		t.Fatal("warm inventory unexpectedly probed again")
-	}
 	if ttl := time.Until(h.loaderCache.expires); ttl <= 0 || ttl > time.Minute {
 		t.Fatalf("inventory observation expiry: %v", ttl)
 	}
 	h.loaderCache.expires = time.Now().Add(-time.Second)
-	if r, _ := h.describe("pi"); !r.Supported {
-		t.Fatal("expired inventory did not discover upgraded libc")
+	if r, _ := h.describe("claude"); r.Supported {
+		t.Fatal("expired inventory did not discover downgraded libc")
 	}
 }

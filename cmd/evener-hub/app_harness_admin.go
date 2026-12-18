@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/user"
 	"slices"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -28,12 +31,20 @@ type harnessAdmin struct {
 	operations  map[string]appwire.HarnessOperation
 	checks      map[string]harnessCheck
 }
-type harnessCheck struct{ opID, profile, result string }
+type harnessCheck struct {
+	opID, profile, result, agentVersion string
+}
 
 func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r := appwire.HarnessEntry{ID: e.ID, Label: e.Label, BuiltIn: e.BuiltIn, Manual: e.Manual, Registered: e.Registered, Installed: e.Installed, ConfigPath: e.ConfigPath}
 	r.LoginCommand = e.LoginCommand
 	r.LaunchBlocked = e.LaunchBlocked
+	r.Connector, r.ConnectorVersion = e.Connector, e.ConnectorVersion
+	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
+	r.Leftover = e.Leftover
+	if e.Missing != nil {
+		r.Missing = &appwire.HarnessMissing{Program: e.Missing.Program, Install: e.Missing.Install}
+	}
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
 		r.Recipe = &appwire.HarnessRecipe{
 			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),
@@ -73,7 +84,7 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	result.Entries = make([]appwire.HarnessEntry, 0, len(entries))
 	for _, entry := range entries {
 		r := harnessEntry(entry)
-		h.recovery(root, entry.PrivateExecutable, &r)
+		h.recovery(root, entry.ManagedConnector, &r)
 		h.mu.Lock()
 		op, hasOp := h.operations[r.ID]
 		check := h.checks[r.ID]
@@ -82,11 +93,12 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 			r.Operation = &op
 		}
 		if r.Installed && r.Registered {
-			if p, err := acpprofile.Lookup(root, r.ID); err == nil {
-				r.TurnLoginRequired = p.TurnObservation(root).LoginRequired()
-				if check.result != "" && p.Fingerprint() == check.profile {
+			r.TurnLoginRequired = entry.TurnLoginRequired
+			if entry.Fingerprint == check.profile {
+				if check.result != "" {
 					r.Connection = check.result
 				}
+				r.AgentVersion = check.agentVersion
 			}
 		}
 		if hasOp && op.ID == check.opID && r.Connection == "" {
@@ -103,13 +115,20 @@ func harnessActionAllowed(entry appwire.HarnessEntry, action string) bool {
 	}
 	switch action {
 	case "install":
-		return !entry.Manual && !entry.Installed && !entry.RepairRequired && entry.Recipe != nil && entry.Recipe.Supported
+		// Evener installs only the connector, so a present agent never hides
+		// the button and a missing agent never makes the connector present.
+		return !entry.Manual && !entry.RepairRequired && entry.Recipe != nil && entry.Recipe.Supported && entry.Connector == ""
 	case "enable":
 		return entry.BuiltIn && !entry.Manual && entry.Installed && !entry.Registered && !entry.RepairRequired
 	case "disable":
 		return !entry.Manual && entry.Registered
 	case "check":
 		return entry.RepairRequired || entry.Registered && entry.Installed
+	case "remove":
+		// Remove clears what Evener owns under the managed directory: a
+		// connector publication, a damaged one, a pre-upgrade leftover, or a
+		// repair that no other action can start.
+		return !entry.Manual && (entry.Connector != "" || entry.LaunchBlocked || entry.Leftover || entry.RepairRequired)
 	}
 	return false
 }
@@ -128,10 +147,13 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 	if idx := slices.IndexFunc(entries, func(e acpprofile.InventoryEntry) bool { return e.ID == p.ID }); idx >= 0 {
 		e := entries[idx]
 		r := harnessEntry(e)
-		h.recovery(root, e.PrivateExecutable, &r)
+		h.recovery(root, e.ManagedConnector, &r)
+		// Session meta lives on disk: read it before taking h.mu so inventory
+		// never waits on these loads.
+		live := p.Action == "remove" && h.liveHarness(p.ID)
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if op, ok := h.operations[p.ID]; ok && op.Stage != "failed" && op.Stage != "complete" {
+		if op, ok := h.operations[p.ID]; ok && operationActive(op) {
 			if op.Action != p.Action {
 				return result, appwire.HostBusyOperation(op.ID, "A harness action is running.")
 			}
@@ -140,6 +162,9 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 		}
 		if !harnessActionAllowed(r, p.Action) {
 			return result, unavailable
+		}
+		if live {
+			return result, appwire.Conflict("Close the running harness session before removing its installation.")
 		}
 		op := appwire.HarnessOperation{ID: uuid.NewString(), Action: p.Action, Stage: "queued"}
 		if h.operations == nil {
@@ -156,6 +181,61 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 	return result, unavailable
 }
 
+// liveHarness reports whether a session the hub still owns runs harness id. It
+// reads one roster publication and loads session meta without the roster lock;
+// a session whose ownership cannot be confirmed counts as live, because removal
+// must not delete a publication out from under a process it cannot identify.
+func (h *harnessAdmin) liveHarness(id string) bool {
+	if h.cfg.Roster == nil {
+		return false
+	}
+	snap := h.cfg.Roster.Snapshot()
+	for _, entry := range snap.Live {
+		if entry.Crashed {
+			// A retained record outlives its daemon: nothing is left to close.
+			continue
+		}
+		if sessionOwnedByHarness(entry.StateDir, entry.SessionID, id) {
+			return true
+		}
+		for _, child := range entry.RunningSubagentIDs {
+			if sessionOwnedByHarness(entry.StateDir, child, id) {
+				return true
+			}
+		}
+	}
+	for _, claim := range snap.Unconfirmed {
+		if sessionOwnedByHarness(claim.StateDir, claim.SessionID, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionOwnedByHarness reports whether a session names harness id as its ACP
+// harness. A meta the hub cannot read leaves ownership unconfirmed, and an
+// unconfirmed owner counts as live.
+func sessionOwnedByHarness(stateDir, sessionID, id string) bool {
+	if stateDir == "" || sessionID == "" {
+		return false
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return meta.ACPHarness == id
+}
+
+// installHarness publishes a connector. Tests replace it to exercise an
+// install that completes without reaching the network.
+var installHarness = acpinstall.Install
+
+// operationActive reports whether an operation still owns its harness: a
+// queued or running stage, as opposed to a finished receipt.
+func operationActive(op appwire.HarnessOperation) bool {
+	return op.ID != "" && op.Stage != "failed" && op.Stage != "complete"
+}
+
 // Re-read manual overrides and PATH after dispatch; never overwrite an installation.
 func installAvailableHarness(ctx context.Context, root, id string) error {
 	entries, err := acpprofile.Inventory(root)
@@ -164,7 +244,7 @@ func installAvailableHarness(ctx context.Context, root, id string) error {
 	}
 	for _, entry := range entries {
 		if entry.ID == id && harnessActionAllowed(harnessEntry(entry), "install") {
-			return acpinstall.Install(ctx, root, id)
+			return installHarness(ctx, root, id)
 		}
 	}
 	return appwire.InvalidParams("Installation is unavailable.")
@@ -185,26 +265,32 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 	case "install":
 		stage("installing")
 		err = installAvailableHarness(ctx, root, id)
-		if err != nil {
-			break
+		// Install publishes the connector and stops there: registering the
+		// harness is the operator's next act, once the agent and runtime are
+		// in place.
+		if err == nil {
+			var complete bool
+			complete, err = h.inspect(root, id, nil)
+			if err == nil && !complete {
+				err = appwire.Unavailable("Installation requires repair.")
+			}
 		}
-		fallthrough
 	case "enable":
 		stage("enabling")
-		var complete bool
-		complete, err = h.inspect(root, id, nil)
-		if op.Action == "install" && !complete && err == nil {
-			err = appwire.Unavailable("Installation requires repair.")
+		// Native recipes have no managed publication to inspect; the
+		// profile's own PATH resolution decides whether they can launch.
+		if entry.Recipe != nil {
+			if _, err = h.inspect(root, id, nil); err != nil {
+				break
+			}
 		}
-		if err == nil {
-			err = acpprofile.Enable(root, id)
-		}
+		err = acpprofile.Enable(root, id)
 	case "disable":
 		stage("disabling")
 		err = acpprofile.Disable(root, id)
 	case "check":
 		stage("checking")
-		if !entry.Manual {
+		if entry.Recipe != nil {
 			_, err = h.inspect(root, id, nil)
 			if err != nil || !entry.Registered {
 				break
@@ -217,14 +303,31 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		}
 		key := p.Fingerprint()
 		outcome := probeResolvedHarness(ctx, h.cfg, p)
+		agentVersion := ""
+		if outcome == "opened" || outcome == "loginRequired" {
+			agentVersion = p.Version(ctx)
+		}
 		h.mu.Lock()
 		if h.checks == nil {
 			h.checks = make(map[string]harnessCheck)
 		}
-		h.checks[id] = harnessCheck{op.ID, key, outcome}
+		h.checks[id] = harnessCheck{opID: op.ID, profile: key, result: outcome, agentVersion: agentVersion}
 		h.mu.Unlock()
 		if outcome != "opened" {
 			err = appwire.Unavailable("Connection did not open.")
+		}
+	case "remove":
+		stage("removing")
+		// Inspections read the same bytes removal deletes; holding hashMu keeps
+		// a concurrent verification off the half-removed tree.
+		h.hashMu.Lock()
+		err = acpinstall.Remove(root, id)
+		h.hashMu.Unlock()
+		if err == nil {
+			h.mu.Lock()
+			delete(h.inspections, id)
+			delete(h.checks, id)
+			h.mu.Unlock()
 		}
 	}
 	if err != nil {

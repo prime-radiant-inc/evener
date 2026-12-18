@@ -40,3 +40,25 @@ func TestTurnObservationFollowsResolvedProfile(t *testing.T) {
 		t.Fatal("success did not clear refusal")
 	}
 }
+
+// TestFingerprintTracksTheAgentBytes pins cache invalidation for an in-place
+// agent upgrade: the connector path is unchanged, but the operator's package
+// manager replaced the bytes behind it, so the cached check and advertised
+// options no longer describe the launch.
+func TestFingerprintTracksTheAgentBytes(t *testing.T) {
+	root := t.TempDir()
+	command, agent := filepath.Join(root, "connector"), filepath.Join(root, "agent")
+	for _, path := range []string{command, agent} {
+		if err := os.WriteFile(path, []byte("installed"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := Profile{ID: "codex", Command: command, agentPath: agent}
+	before := p.Fingerprint()
+	if err := os.WriteFile(agent, []byte("upgraded in place with more bytes"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Fingerprint(); got == before {
+		t.Fatal("an in-place agent upgrade left the fingerprint unchanged")
+	}
+}

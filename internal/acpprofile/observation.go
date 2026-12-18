@@ -9,11 +9,20 @@ import (
 )
 
 // Fingerprint identifies a resolved launch without exposing profile arguments or environment.
+// The agent's own bytes are folded in beside the command's: an operator upgrade
+// in place (brew, npm) keeps the same path but changes the launch, so a cached
+// check or advertised-options entry pinned to the old bytes must not survive it.
 func (p Profile) Fingerprint() string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%#v", p)
-	if info, err := os.Stat(p.Command); err == nil {
-		_, _ = fmt.Fprintf(h, "/%d/%d", info.Size(), info.ModTime().UnixNano())
+	paths := []string{p.Command}
+	if p.agentPath != "" && p.agentPath != p.Command {
+		paths = append(paths, p.agentPath)
+	}
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil {
+			_, _ = fmt.Fprintf(h, "/%d/%d", info.Size(), info.ModTime().UnixNano())
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -36,10 +36,31 @@ type Recipe struct {
 }
 
 var catalogs = map[string]func(string, string, string) []artifact{
-	"opencode": openCodex, "codex": openCodex, "pi": piClaude, "claude": piClaude, "antigravity": antigravity,
+	"codex": openCodex, "pi": piClaude, "claude": piClaude,
 }
 
 func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
+
+// Connector names the catalog artifact that speaks ACP for an adapter recipe.
+// Each catalog's first artifact is its connector entry point; a harness that
+// speaks ACP natively has no connector.
+func Connector(id string) (name, version string, ok bool) {
+	if catalogs[id] == nil {
+		return "", "", false
+	}
+	arts := components(id)
+	if len(arts) == 0 {
+		return "", "", false
+	}
+	return arts[0].name, arts[0].version, true
+}
+
+// ConnectorNeedsNode reports whether a connector's entry point runs on the
+// operator's Node from PATH. codex-acp and pi-acp are Node programs;
+// claude-agent-acp is a native binary.
+func ConnectorNeedsNode(id string) bool {
+	return id == "codex" || id == "pi"
+}
 
 func Describe(id string) (Recipe, bool) {
 	return localPlatform.describe(id)
@@ -93,6 +114,34 @@ func harnessDir(stateDir string) (string, error) {
 		return "", errors.New("expected a managed harnesses directory")
 	}
 	return parent, nil
+}
+
+// Remove deletes the managed directory for id, whatever the catalog says: a
+// native harness has no connector, but a pre-upgrade bundle may still occupy
+// its directory. It keeps the same directory discipline as installation: a
+// harnesses parent that is not a real directory is refused, and deletion stays
+// rooted there so a symlinked child cannot redirect it. An absent publication
+// is not an error.
+func Remove(stateDir, id string) error {
+	parent, err := harnessDir(stateDir)
+	if err != nil {
+		return err
+	}
+	dst := filepath.Join(parent, id)
+	root, err := os.OpenRoot(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		damaged.Delete(dst)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.RemoveAll(id); err != nil {
+		return err
+	}
+	damaged.Delete(dst)
+	return nil
 }
 
 // Inspect verifies installed bytes without starting a vendor process. An absent
@@ -172,6 +221,11 @@ type missingBinaryError struct{ repair }
 func (m missingBinaryError) Unwrap() error { return m.repair }
 
 func LaunchBlocked(stateDir, id string) bool {
+	if catalogs[id] == nil {
+		// A harness that speaks ACP natively has no connector to block; a
+		// managed directory left from before the split is a leftover.
+		return false
+	}
 	dst, err := location(stateDir, id)
 	if err != nil {
 		return true
@@ -199,6 +253,18 @@ func LaunchBlocked(stateDir, id string) bool {
 		return true
 	}
 	if !known {
+		// A first launch can arrive before Settings has ever inspected the
+		// installation, and the recorded shape above is stat-only, so a
+		// pre-upgrade bundle still carrying its private-node launcher would
+		// execute the bundled Node the connector split retired. The same
+		// single-file comparison Inspect runs refuses that launcher before it
+		// can execute and shares the recorded-damage guards, so the row routes
+		// to repair; a launcher in the current PATH-based shape stays eligible
+		// without a prior Settings visit.
+		if err := verifyLauncher(filepath.Join(dst, "bin"), components(id)); err != nil {
+			damaged.LoadOrStore(dst, observedDamage(stateDir, id, err))
+			return true
+		}
 		return false
 	}
 	d := previous.(damage)
@@ -206,6 +272,27 @@ func LaunchBlocked(stateDir, id string) bool {
 		return true
 	}
 	return !d.recheck()
+}
+
+// Leftover reports managed files no current catalog component accounts for: a
+// pre-upgrade receipt naming removed components, or any managed directory for
+// a harness that speaks ACP natively. Leftovers are reported, never treated as
+// damage and never removed automatically.
+func Leftover(stateDir, id string) bool {
+	parent, err := harnessDir(stateDir)
+	if err != nil {
+		return false
+	}
+	dst := filepath.Join(parent, id)
+	if catalogs[id] == nil {
+		_, err := os.Lstat(dst)
+		return err == nil
+	}
+	sums, err := readReceipt(dst)
+	if err != nil {
+		return false
+	}
+	return removedReceipt(components(id), sums)
 }
 
 // Install publishes a complete installation or leaves the destination untouched.
@@ -268,9 +355,6 @@ func install(ctx context.Context, dst string, arts []artifact) error {
 			return fmt.Errorf("extract %s: %w", a.name, err)
 		}
 	}
-	if err := probeRuntimes(ctx, bin, work, arts); err != nil {
-		return err
-	}
 	sums, err := snapshot(bin, arts)
 	if err != nil {
 		return err
@@ -299,24 +383,6 @@ func RepairComponent(err error) string {
 	return string(r)
 }
 
-func probeRuntimes(ctx context.Context, bin, home string, arts []artifact) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	for _, a := range arts {
-		switch a.name {
-		case "node", "pi", "claude", "opencode", "agy", "codex":
-		default:
-			continue
-		}
-		cmd := exec.CommandContext(ctx, filepath.Join(bin, a.name), "--version")
-		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + home}
-		if err := cmd.Run(); err != nil {
-			return repair(a.name)
-		}
-	}
-	return nil
-}
-
 func inspect(dst string, arts []artifact) (bool, error) {
 	st, err := os.Lstat(dst)
 	if errors.Is(err, os.ErrNotExist) {
@@ -337,6 +403,12 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := verifyLauncher(bin, arts); err != nil {
+		return false, err
+	}
+	stale := removedReceipt(arts, sums)
+	dropRemoved(sums, arts, stale)
+	dropRemoved(got, arts, stale)
 	for name, sum := range sums {
 		if got[name] != sum {
 			mismatch := fmt.Errorf("changed component: %s", name)
@@ -362,13 +434,77 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		// Every recorded name matched above, so the extra length is an
 		// unrecorded file; guard on the first one's bytes like a change.
 		for _, name := range slices.Sorted(maps.Keys(got)) {
-			if _, recorded := sums[name]; !recorded {
+			if _, known := sums[name]; !known {
 				return false, &changedFileError{errors.New("unexpected installation files"), filepath.Join(bin, name), got[name]}
 			}
 		}
 		return false, errors.New("unexpected installation files")
 	}
 	return true, nil
+}
+
+// verifyLauncher pins a connector whose executable bytes the installer writes
+// rather than extracts. A pre-split Pi receipt matches its own private-node
+// launcher, so only a comparison with the current shape finds it and routes
+// the installation to repair.
+func verifyLauncher(bin string, arts []artifact) error {
+	if len(arts) == 0 || arts[0].format != "npm-lock" {
+		return nil
+	}
+	path := filepath.Join(bin, arts[0].name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return &absentFileError{repair(arts[0].name), path}
+	}
+	if string(data) == piLauncher {
+		return nil
+	}
+	return &changedFileError{repair(arts[0].name), path, fmt.Sprintf("%x", sha256.Sum256(data))}
+}
+
+// removedReceipt reports whether the receipt names a component the current
+// catalog no longer ships. A pre-upgrade bundle keeps those on disk until an
+// explicit removal, so their recorded files are inert rather than damage.
+func removedReceipt(arts []artifact, sums map[string]string) bool {
+	for name := range sums {
+		if component, ok := strings.CutPrefix(name, "@"); ok && !ownedByCurrent("@"+component, arts) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownedByCurrent reports whether a recorded name belongs to a component the
+// current catalog still ships: its executable, its pin, a subtree it extracted,
+// or its package. A pre-upgrade bundle recorded files no current component
+// produces — the Pi tarball's own package tree at the bin root, a private Node —
+// and those belong to none of these names.
+func ownedByCurrent(name string, arts []artifact) bool {
+	for _, a := range arts {
+		if name == a.name || name == "@"+a.name || strings.HasPrefix(name, a.name+"/") || strings.HasPrefix(name, "node_modules/"+a.name+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyReceiptName reports whether a recorded name belongs to a removed
+// component once the receipt names one. Without a removed component every
+// recorded file keeps its damage rule.
+func legacyReceiptName(name string, arts []artifact, stale bool) bool {
+	return stale && !ownedByCurrent(name, arts)
+}
+
+// dropRemoved deletes the names a stale receipt records for removed components.
+func dropRemoved(names map[string]string, arts []artifact, stale bool) {
+	if !stale {
+		return
+	}
+	for name := range names {
+		if legacyReceiptName(name, arts, stale) {
+			delete(names, name)
+		}
+	}
 }
 
 func readReceipt(dst string) (map[string]string, error) {
@@ -407,7 +543,10 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 	if err != nil {
 		return ""
 	}
-	for _, a := range components(id) {
+	arts := components(id)
+	stale := removedReceipt(arts, sums)
+	dropRemoved(sums, arts, stale)
+	for _, a := range arts {
 		delete(sums, "@"+a.name)
 	}
 	bin, err := os.OpenRoot(filepath.Join(dst, "bin"))

@@ -273,6 +273,10 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(HarnessListParams.self, from: json)
     case "HarnessListResponse":
         return try reencode(HarnessListResponse.self, from: json)
+    case "HarnessMissing":
+        return try reencode(HarnessMissing.self, from: json)
+    case "HarnessMissingErrorData":
+        return try reencode(HarnessMissingErrorData.self, from: json)
     case "HarnessOperation":
         return try reencode(HarnessOperation.self, from: json)
     case "HarnessOptionsParams":
@@ -2291,6 +2295,8 @@ func generatedTypeNamesAreUnambiguous() {
     let _: HarnessInventoryResponse? = nil
     let _: HarnessListParams? = nil
     let _: HarnessListResponse? = nil
+    let _: HarnessMissing? = nil
+    let _: HarnessMissingErrorData? = nil
     let _: HarnessOperation? = nil
     let _: HarnessOptionsParams? = nil
     let _: HarnessOptionsResponse? = nil

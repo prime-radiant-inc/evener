@@ -4,23 +4,23 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 	const token = "receiver-test-capability"
 	acpTestHost(t)
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin)
+	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\nexit 1\n"))
+	stageOperatorPATH(t, "codex", "node")
 	receiver := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, LocalHostName: "recipe-receiver"})
 	handler := receiver.Handler()
 	unauthenticated := httptest.NewRequest(http.MethodGet, "/rpc", nil)
@@ -55,8 +55,23 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 	if inventory.Host != "recipe-receiver" || inventory.Account == "" || len(inventory.Entries) == 0 {
 		t.Fatalf("selected host inventory = %+v", inventory)
 	}
+	// Inspection runs before an enable, so wait for the first pass to settle
+	// instead of racing it: the hub correctly refuses Enable while the row is
+	// still being verified.
+	testwait.Until(t, "initial inspection", func() bool {
+		var scan appwire.HarnessInventoryResponse
+		if err := forward(appwire.MethodEvenerHarnessList, "{}", &scan); err != nil {
+			return false
+		}
+		for _, e := range scan.Entries {
+			if e.ID == "codex" {
+				return e.Installed && !e.Inspecting && !e.RepairRequired
+			}
+		}
+		return false
+	})
 	var accepted appwire.HarnessActionResponse
-	if err := forward(appwire.MethodEvenerHarnessAction, `{"id":"opencode","action":"enable"}`, &accepted); err != nil || accepted.Operation.ID == "" {
+	if err := forward(appwire.MethodEvenerHarnessAction, `{"id":"codex","action":"enable"}`, &accepted); err != nil || accepted.Operation.ID == "" {
 		t.Fatalf("remote enable = %+v, %v", accepted, err)
 	}
 	testwait.Until(t, "receiver to record the forwarded enable", func() bool {
@@ -65,7 +80,7 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, e := range actual.Entries {
-			if e.ID == "opencode" && e.Operation != nil && e.Operation.ID == accepted.Operation.ID && e.Operation.Stage == "complete" && e.Registered {
+			if e.ID == "codex" && e.Operation != nil && e.Operation.ID == accepted.Operation.ID && e.Operation.Stage == "complete" && e.Registered {
 				return true
 			}
 		}

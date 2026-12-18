@@ -1,9 +1,9 @@
-import { type AppwireClientLike, HOST_POLL_MS, hostRequest, type MethodTypes } from "@evener/appwire-client";
+import { type AppwireClientLike, HOST_POLL_MS, hostRequest, type MethodTypes, WireError } from "@evener/appwire-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionStore } from "../../../stores/connection";
 import { OPERATION_POLL_MS } from "../../../stores/hostOps";
 import { useHostAttachEpoch } from "../../../stores/hosts";
-import { Button, ConfirmDialog, InlineNotice, Loader, PropertyList } from "../../../widgets";
+import { Button, ConfirmDialog, InlineNotice, isWebHref, Loader, PropertyList } from "../../../widgets";
 import styles from "./externalHarnesses.module.css";
 import { HostScopedSurface } from "./hostScopedSurface";
 import { useSettingsPoll } from "./useSettingsPoll";
@@ -11,19 +11,33 @@ import { useSettingsPoll } from "./useSettingsPoll";
 type Inventory = MethodTypes["evener/harness/list"]["result"];
 type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
-const verbs = { install: "Install and enable", enable: "Enable", disable: "Stop offering", check: "Check connection" };
+const verbs = {
+  install: "Install connector",
+  enable: "Enable",
+  disable: "Stop offering",
+  check: "Check connection",
+  remove: "Remove",
+};
 const stages: Record<string, string> = {
   queued: "Queued",
   installing: "Installing",
   enabling: "Enabling",
   disabling: "Removing selection",
   checking: "Checking connection",
+  removing: "Removing",
   complete: "Complete",
   failed: "Failed",
 };
 function active(entry: Entry) {
   const stage = entry.operation?.stage;
   return entry.inspecting || (stage !== undefined && stage !== "complete" && stage !== "failed");
+}
+// isConflict recognizes the hub's definite refusal of an action because a live
+// session runs the harness (appwire.Conflict: data.evenerErrorInfo "conflict",
+// appwire/errors.go). The discriminator, never the shared code, so a sibling
+// conflict keeps its own handling.
+function isConflict(err: unknown) {
+  return err instanceof WireError && err.evenerErrorInfo === "conflict";
 }
 function actions(entry: Entry): Action[] {
   if (active(entry)) return [];
@@ -33,8 +47,35 @@ function actions(entry: Entry): Action[] {
   if (entry.installed && !entry.repairRequired) {
     if (entry.builtIn && !entry.registered && !entry.manual) result.push("enable");
     if (entry.registered) result.push("check");
-  } else if (entry.builtIn && !entry.manual && !entry.repairRequired && entry.recipe?.supported) result.push("install");
+  }
+  // Evener installs only the connector, so a resolved agent never hides
+  // Install and a missing agent never makes the connector present. Installed
+  // also gates it: a hub running an older release never sends the connector
+  // field, and an installed row from that host must not offer an install the
+  // host cannot perform.
+  if (!entry.manual && !entry.installed && !entry.repairRequired && entry.recipe?.supported && !entry.connector)
+    result.push("install");
+  // A damaged managed publication is removable too: Remove is how an operator
+  // clears a connector repair cannot fix.
+  if (!entry.manual && (entry.connector || entry.launchBlocked || entry.leftover || entry.repairRequired)) {
+    result.push("remove");
+  }
   return result;
+}
+function connectorName(entry: Entry) {
+  const path = entry.connector ?? "";
+  return path.slice(path.lastIndexOf("/") + 1) || entry.recipe?.packages[0] || "";
+}
+// Current built-in rows always report the resolved agent's source. A hub on
+// the previous release never sends it, and its install downloads the full
+// bundle and enables the selection, so the connector-only wording would
+// misdescribe what that host does.
+function installVerb(entry: Entry) {
+  return entry.agentSource ? verbs.install : "Install and enable";
+}
+function confirmTitle(entry: Entry, action: "install" | "disable" | "remove") {
+  if (action === "install") return `${installVerb(entry)} ${entry.agentSource ? "for " : ""}${entry.label}?`;
+  return `${verbs[action]} ${entry.label}?`;
 }
 function stageLabel(stage: string) {
   return Object.hasOwn(stages, stage) ? stages[stage] : "Setup";
@@ -55,13 +96,13 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
   const [result, setResult] = useState<Inventory | "unavailable" | null>(null);
   const unavailable = result === "unavailable";
   const inventory = unavailable ? null : result;
-  const [uncertain, setUncertain] = useState(false);
+  const [refusal, setRefusal] = useState<"conflict" | "uncertain" | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<{
     entry: Entry;
     account: string;
     host: string;
-    action: "install" | "disable";
+    action: "install" | "disable" | "remove";
   } | null>(null);
   const [instructions, setInstructions] = useState("");
   const seq = useRef(0);
@@ -104,12 +145,14 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     reading.current = false;
     setBusy(true);
     setConfirm(null);
-    setUncertain(false);
+    setRefusal(null);
     const ticket = ++seq.current;
     try {
       await hostRequest(client, host, "evener/harness/action", { id: entry.id, action });
-    } catch {
-      if (ticket === seq.current) setUncertain(true);
+    } catch (err) {
+      // A live session running the harness is a definite refusal, not an
+      // unknown outcome: the hub stamps the conflict discriminator on it.
+      if (ticket === seq.current) setRefusal(isConflict(err) ? "conflict" : "uncertain");
     }
     if (ticket !== seq.current) return;
     // Even a lost reply may have started the operation. Read the host before
@@ -122,9 +165,11 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     <>
       <h2>External harnesses</h2>
       <p>Manage the adapters offered in New Session. Checking opens an ACP session without sending a prompt.</p>
-      {uncertain && (
-        <InlineNotice>
-          The host did not confirm the action. Check the current installation and operation below before trying again.
+      {refusal && (
+        <InlineNotice data-reason={refusal}>
+          {refusal === "conflict"
+            ? "A session is running this harness on the host, so the host refused to remove it. Stop that session, then remove again."
+            : "The host did not confirm the action. Check the current installation and operation below before trying again."}
         </InlineNotice>
       )}
       {unavailable ? (
@@ -154,14 +199,74 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                     {entry.installed ? "Installed" : "Not installed"} ·{" "}
                     {entry.registered ? "Registered" : "Not registered"}
                   </div>
+                  {connectorName(entry) && (
+                    <div data-connector>
+                      Connector <code>{connectorName(entry)}</code>
+                      {entry.connectorVersion && (
+                        <>
+                          {" "}
+                          <span data-connector-version>{entry.connectorVersion}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {entry.agent && (
+                    <div data-agent>
+                      Agent {entry.agent}
+                      {entry.agentVersion && (
+                        <>
+                          {" "}
+                          <span data-agent-version>{entry.agentVersion}</span>
+                        </>
+                      )}
+                      {entry.agentSource && (
+                        <>
+                          {" "}
+                          <span data-agent-source>({entry.agentSource})</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {entry.agentPath && (
+                    <div>
+                      <code data-agent-path>{entry.agentPath}</code>
+                    </div>
+                  )}
+                  {entry.missing && (
+                    <div data-missing>
+                      Needs <code>{entry.missing.program}</code>.{" "}
+                      {entry.missing.install && (
+                        <>
+                          Install it from{" "}
+                          {isWebHref(entry.missing.install) ? (
+                            <a href={entry.missing.install} target="_blank" rel="noreferrer">
+                              {entry.missing.install}
+                            </a>
+                          ) : (
+                            <code data-missing-install>{entry.missing.install}</code>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {entry.leftover && (
+                    <div data-leftover>
+                      Evener no longer uses files in this harness’s managed directory.
+                      {/* Manual rows never offer Remove, so their leftover note names no
+                          action the row cannot perform. */}
+                      {!entry.manual && " Remove clears them."}
+                    </div>
+                  )}
                   {entry.registered && entry.installed && !entry.launchBlocked && (
                     <div data-launch-available>Available in New Session</div>
                   )}
                   {entry.inspecting && <div role="status">Verifying installed components…</div>}
                   {entry.configPath && <code>{entry.configPath}</code>}
                   {!entry.installed && entry.manual && <div>Repair the executable in the manual configuration.</div>}
-                  {!entry.manual && !entry.installed && !entry.recipe?.supported && (
-                    <div>{entry.recipe?.unsupportedReason ?? "No supported installer on this host."}</div>
+                  {!entry.manual && !entry.installed && entry.recipe && !entry.recipe.supported && (
+                    <div data-installer-note>
+                      {entry.recipe.unsupportedReason ?? "No supported installer on this host."}
+                    </div>
                   )}
                   {entry.repairRequired && (
                     <div>
@@ -223,12 +328,16 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       data-action={action}
                       disabled={busy}
                       onClick={() =>
-                        action === "install" || action === "disable"
-                          ? setConfirm({ entry, action, host: inventory.host, account: inventory.account })
-                          : void run(entry, action)
+                        action === "enable" || action === "check"
+                          ? void run(entry, action)
+                          : setConfirm({ entry, action, host: inventory.host, account: inventory.account })
                       }
                     >
-                      {action === "check" && (needsLogin || entry.repairRequired) ? "Check again" : verbs[action]}
+                      {action === "check" && (needsLogin || entry.repairRequired)
+                        ? "Check again"
+                        : action === "install"
+                          ? installVerb(entry)
+                          : verbs[action]}
                     </Button>
                   ))}
                 </div>
@@ -240,9 +349,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
       {confirm && inventory?.entries.includes(confirm.entry) && (
         <ConfirmDialog
           open
-          title={`${verbs[confirm.action]} ${confirm.entry.label}?`}
-          confirmLabel={verbs[confirm.action]}
-          destructive={confirm.action === "disable"}
+          title={confirmTitle(confirm.entry, confirm.action)}
+          confirmLabel={confirm.action === "install" ? installVerb(confirm.entry) : verbs[confirm.action]}
+          destructive={confirm.action !== "install"}
           onCancel={() => setConfirm(null)}
           onConfirm={() => void run(confirm.entry, confirm.action)}
         >
@@ -260,6 +369,11 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                 ]}
               />
             )
+          ) : confirm.action === "remove" ? (
+            <p>
+              Evener deletes this harness’s managed directory and everything in it, including any files an earlier
+              installation left behind. The enabled selection and saved sessions are unaffected.
+            </p>
           ) : (
             <p>
               Running sessions and history stay intact. To resume a stopped session, you may need to enable this harness

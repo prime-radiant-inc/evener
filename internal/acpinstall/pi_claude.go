@@ -25,6 +25,9 @@ func piPackage(p [3]string) artifact {
 	return artifact{name: p[0], version: p[1], url: "https://registry.npmjs.org/" + p[0] + "/-/" + path.Base(p[0]) + "-" + p[1] + ".tgz", sha256: p[2], member: "package/", format: "tgz-tree"}
 }
 
+// piLauncher runs the pinned adapter on the operator's Node from PATH.
+const piLauncher = "#!/bin/sh\nexec node \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
+
 func installLockedPi(ctx context.Context, bin string) error {
 	for _, p := range piAdapterPackages {
 		a := piPackage(p)
@@ -36,18 +39,17 @@ func installLockedPi(ctx context.Context, bin string) error {
 			return err
 		}
 	}
-	const launch = "#!/bin/sh\nexec \"${0%/*}/node\" \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
-	return os.WriteFile(filepath.Join(bin, "pi-acp"), []byte(launch), 0700)
+	return os.WriteFile(filepath.Join(bin, "pi-acp"), []byte(piLauncher), 0700)
 }
 
 func piClaude(id, goos, goarch string) []artifact {
-	sums, ok := map[string][2]string{
-		"linux/amd64":  {"494e498f47d74d21f40b3386f6a5e921a3d49531a169cab55bbdaca0ea1fe25a", "493595c4caef6dfb5d20f187ae96f887188262a281b0db95bb794d1977ddaf02"},
-		"linux/arm64":  {"042d20ae885ee4f3b102815f3280b962c377b2e9fb44de4037908cc530eae4d4", "b695145e2ef07bb8ff9ce8aa9277e5538ff834a6c625fc4b5710116ded228abf"},
-		"darwin/amd64": {"adb918b845625f184d8bea408d55eacaf21aa87238793c0f5b4f3b9737bce62b", "3ecfe12daa3171bc9a2dbdb07b616ac053e360aa548f69c61f051b8450d9078b"},
-		"darwin/arm64": {"d5f70e3c0cf7398eac239fd0261ee074d98b7ba7f6b43fe3617f052ed5b79d06", "68064a101b35cb4b671861270909435c083fdcd35701043394d6e376b192b482"},
+	sum := map[string]string{
+		"linux/amd64":  "493595c4caef6dfb5d20f187ae96f887188262a281b0db95bb794d1977ddaf02",
+		"linux/arm64":  "b695145e2ef07bb8ff9ce8aa9277e5538ff834a6c625fc4b5710116ded228abf",
+		"darwin/amd64": "3ecfe12daa3171bc9a2dbdb07b616ac053e360aa548f69c61f051b8450d9078b",
+		"darwin/arm64": "68064a101b35cb4b671861270909435c083fdcd35701043394d6e376b192b482",
 	}[goos+"/"+goarch]
-	if !ok {
+	if sum == "" {
 		return nil
 	}
 	arch := goarch
@@ -59,14 +61,14 @@ func piClaude(id, goos, goarch string) []artifact {
 	case "pi":
 		a := piPackage(piAdapterPackages[0])
 		a.format = "npm-lock"
-		return []artifact{a, {name: "pi", version: "0.85.1", url: "https://github.com/earendil-works/pi/releases/download/v0.85.1/pi-" + platform + ".tar.gz", sha256: sums[0], member: "pi/", format: "tgz-tree"}, nodeArtifact(goos, arch)}
+		return []artifact{a}
 	case "claude":
 		ext, format := ".tar.gz", "tgz"
 		if goos == "darwin" {
 			ext, format = ".zip", "zip"
 		}
 		url := "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.113.0/claude-agent-acp-" + platform + ext
-		return []artifact{{name: "claude-agent-acp", version: "0.113.0", url: url, sha256: sums[1], member: "claude-agent-acp", format: format}, {name: "claude", version: "2.1.331", url: url, sha256: sums[1], member: "claude", format: format}}
+		return []artifact{{name: "claude-agent-acp", version: "0.113.0", url: url, sha256: sum, member: "claude-agent-acp", format: format}}
 	}
 	return nil
 }

@@ -1,28 +1,278 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
 )
+
+func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
+	entry := harnessEntry(acpprofile.InventoryEntry{
+		ID: "codex", BuiltIn: true,
+		Connector: "/state/harnesses/codex/bin/codex-acp", ConnectorVersion: "2.12.1",
+		Agent: "codex", AgentPath: "/usr/local/bin/codex", AgentSource: "path",
+		Missing:  &acpprofile.MissingFact{Program: "node", Install: "https://nodejs.org/"},
+		Leftover: true,
+	})
+	if entry.Connector != "/state/harnesses/codex/bin/codex-acp" || entry.ConnectorVersion != "2.12.1" {
+		t.Fatalf("connector facts: %+v", entry)
+	}
+	if entry.Agent != "codex" || entry.AgentPath != "/usr/local/bin/codex" || entry.AgentSource != "path" {
+		t.Fatalf("agent facts: %+v", entry)
+	}
+	if entry.Missing == nil || entry.Missing.Program != "node" || entry.Missing.Install != "https://nodejs.org/" {
+		t.Fatalf("missing fact: %+v", entry.Missing)
+	}
+	if !entry.Leftover {
+		t.Fatalf("leftover fact: %+v", entry)
+	}
+}
+
+func TestHarnessInstallGatesOnTheConnector(t *testing.T) {
+	supported := &appwire.HarnessRecipe{Supported: true}
+	entry := func(mutate func(*appwire.HarnessEntry)) appwire.HarnessEntry {
+		e := appwire.HarnessEntry{ID: "codex", BuiltIn: true, Recipe: supported}
+		mutate(&e)
+		return e
+	}
+	for _, tc := range []struct {
+		name string
+		got  appwire.HarnessEntry
+		want bool
+	}{
+		{"connector missing, agent present", entry(func(e *appwire.HarnessEntry) { e.Agent, e.AgentPath = "codex", "/usr/bin/codex" }), true},
+		{"connector missing, agent missing", entry(func(e *appwire.HarnessEntry) {
+			e.Missing = &appwire.HarnessMissing{Program: "codex"}
+		}), true},
+		{"connector present, agent missing", entry(func(e *appwire.HarnessEntry) {
+			e.Connector = "/state/harnesses/codex/bin/codex-acp"
+			e.Missing = &appwire.HarnessMissing{Program: "codex"}
+		}), false},
+		{"connector present, launchable", entry(func(e *appwire.HarnessEntry) {
+			e.Connector, e.Installed = "/state/harnesses/codex/bin/codex-acp", true
+		}), false},
+		{"manual", entry(func(e *appwire.HarnessEntry) { e.Manual = true }), false},
+		{"no connector recipe", entry(func(e *appwire.HarnessEntry) { e.Recipe = nil }), false},
+		{"unsupported recipe", entry(func(e *appwire.HarnessEntry) { e.Recipe = &appwire.HarnessRecipe{} }), false},
+		{"repair required", entry(func(e *appwire.HarnessEntry) { e.RepairRequired = true }), false},
+	} {
+		if got := harnessActionAllowed(tc.got, "install"); got != tc.want {
+			t.Errorf("%s: install allowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestHarnessNativeRecipeEnablesAndChecksFromPath(t *testing.T) {
+	dir := acpTestHost(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	body := fmt.Sprintf("#!/bin/sh\nexport PROBE_TRACE=%q\nexec %q -test.run=^TestHarnessProbePeer$ -- harness-probe-peer\n", filepath.Join(dir, "trace"), exe)
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	h := new(harnessAdmin)
+	h.cfg.LaunchConfigRoot = t.TempDir()
+	row := harnessRow(t, h, "opencode")
+	if e := row(); !e.Installed || e.Connector != "" || e.Leftover || e.Recipe != nil {
+		t.Fatalf("native inventory = %+v", e)
+	}
+	op := func(action string) appwire.HarnessOperation {
+		t.Helper()
+		result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, action+" completion", func() bool {
+			e := row().Operation
+			return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+		})
+		return *row().Operation
+	}
+	if op := op("enable"); op.Stage != "complete" || !row().Registered {
+		t.Fatalf("native enable = %+v", op)
+	}
+	if op := op("check"); op.Stage != "complete" || row().Connection != "opened" {
+		t.Fatalf("native check = %+v", op)
+	}
+}
+
+func TestHarnessRemoveRequiresManagedFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		entry appwire.HarnessEntry
+		want  bool
+	}{
+		{"connector present", appwire.HarnessEntry{ID: "codex", BuiltIn: true, Connector: "/state/harnesses/codex/bin/codex-acp"}, true},
+		{"damaged connector install", appwire.HarnessEntry{ID: "codex", BuiltIn: true, LaunchBlocked: true}, true},
+		{"damaged publication without a connector", appwire.HarnessEntry{ID: "codex", BuiltIn: true, RepairRequired: true}, true},
+		{"pre-upgrade leftover", appwire.HarnessEntry{ID: "opencode", BuiltIn: true, Leftover: true}, true},
+		{"nothing managed", appwire.HarnessEntry{ID: "opencode", BuiltIn: true}, false},
+		{"manual", appwire.HarnessEntry{ID: "mine", Manual: true, Connector: "/bin/sh"}, false},
+	} {
+		if got := harnessActionAllowed(tc.entry, "remove"); got != tc.want {
+			t.Errorf("%s: remove allowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestHarnessRemoveDeletesOnlyItsManagedDirectory(t *testing.T) {
+	h, bin, row := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	sibling := filepath.Join(root, "harnesses", "sibling")
+	if err := os.MkdirAll(sibling, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A check result describes the publication that removal deletes.
+	h.mu.Lock()
+	h.checks = map[string]harnessCheck{"codex": {opID: "stale", profile: "stale", result: "opened", agentVersion: "9.9.9"}}
+	h.mu.Unlock()
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "remove completion", func() bool {
+		h.mu.Lock()
+		op, ok := h.operations["codex"]
+		h.mu.Unlock()
+		return ok && op.ID == result.Operation.ID && (op.Stage == "complete" || op.Stage == "failed")
+	})
+	// Removal retires the cached publication state: a check result describes
+	// the directory that is now gone.
+	h.mu.Lock()
+	op := h.operations["codex"]
+	_, checked := h.checks["codex"]
+	_, inspected := h.inspections["codex"]
+	h.mu.Unlock()
+	if op.Stage != "complete" {
+		t.Fatalf("remove operation = %+v", op)
+	}
+	if checked || inspected {
+		t.Fatalf("removal kept cached publication state: check=%v inspection=%v", checked, inspected)
+	}
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed directory survived: %v", err)
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("remove touched a sibling: %v", err)
+	}
+	if e := row(); !e.Registered || e.Installed || e.Connector != "" {
+		t.Fatalf("row after remove = %+v", e)
+	}
+	registry, err := os.ReadFile(filepath.Join(root, "acp-harnesses-managed.toml"))
+	if err != nil || !strings.Contains(string(registry), "codex") {
+		t.Fatalf("enabled state did not survive: %q, %v", registry, err)
+	}
+}
+
+// A native harness has no connector, but a managed directory left by a
+// pre-upgrade bundle is still a leftover the operator can clear: Remove is
+// filesystem work and must not need a connector catalog.
+func TestHarnessRemoveClearsANativeLeftover(t *testing.T) {
+	acpTestHost(t)
+	t.Setenv("PATH", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := filepath.Join(root, "harnesses", "opencode")
+	if err := os.MkdirAll(filepath.Join(published, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(published, "bin", "opencode"), []byte("pre-upgrade"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	h.cfg.LaunchConfigRoot = t.TempDir()
+	row := harnessRow(t, h, "opencode")
+	if e := row(); !e.Leftover || e.Connector != "" {
+		t.Fatalf("native leftover inventory = %+v", e)
+	}
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: "remove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "native leftover removal", func() bool {
+		e := row().Operation
+		return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+	})
+	if op := row().Operation; op == nil || op.Stage != "complete" {
+		t.Fatalf("remove operation = %+v", op)
+	}
+	if _, err := os.Stat(published); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover directory survived removal: %v", err)
+	}
+}
+
+func TestHarnessRemoveRefusesWhileTheHarnessRuns(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	stateDir, sessionID := t.TempDir(), "live-codex"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ACPHarness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, SourceID: "local",
+		ThreadID: sessionID, SessionID: sessionID, StateDir: stateDir, WorkingDir: t.TempDir(),
+	})
+	roster := hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusActive})
+	roster.Refresh()
+	h.cfg.Roster = roster
+	_, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("remove under a live session = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "harnesses", "codex")); statErr != nil {
+		t.Fatalf("remove deleted a running installation: %v", statErr)
+	}
+}
+
+func TestHarnessRemoveRefusesWhileAnotherOperationRuns(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	h.mu.Lock()
+	h.operations = map[string]appwire.HarnessOperation{"codex": {ID: "running", Action: "install", Stage: "installing"}}
+	h.mu.Unlock()
+	_, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("remove beside a running operation = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "harnesses", "codex")); statErr != nil {
+		t.Fatalf("remove raced a running operation: %v", statErr)
+	}
+}
 
 func TestHarnessFailedInstallReceipt(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
 	deny := installDenyTransport(t)
 	h := harnessAdmin{operations: map[string]appwire.HarnessOperation{}}
-	h.run(root, appwire.HarnessEntry{ID: "antigravity"}, appwire.HarnessOperation{Action: "install"})
+	h.run(root, appwire.HarnessEntry{ID: "codex"}, appwire.HarnessOperation{Action: "install"})
 	if len(deny.Attempts()) != 1 {
 		t.Fatalf("download attempts: %v", deny.Attempts())
 	}
-	b, err := json.Marshal(h.operations["antigravity"])
+	b, err := json.Marshal(h.operations["codex"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,18 +287,20 @@ func TestHarnessFailedInstallReceipt(t *testing.T) {
 
 func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	acpTestHost(t)
-	bin := t.TempDir()
-	marker := filepath.Join(bin, "executed")
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin)
+	bin := stageOperatorPATH(t, "codex", "node")
+	marker := filepath.Join(bin, "executed")
+	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\n: >"+marker+"\n"))
 	host := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{LocalHostName: "selected-host"}))
 	defer host.Close()
 	client := dialHubRPCInitialized(t, host)
 	type row struct {
 		ID                            string
 		Manual, Installed, Registered bool
+		Inspecting, RepairRequired    bool
 		Operation                     *struct{ ID, Stage string }
 	}
 	list := func() map[string]row {
@@ -64,7 +316,7 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Host != "selected-host" || result.Account == "" || strings.Contains(string(raw), "OWNER_OUTPUT") || strings.Contains(string(raw), "/bin/sh") {
+		if result.Host != "selected-host" || result.Account == "" || strings.Contains(string(raw), "OWNER_OUTPUT") {
 			t.Fatalf("unsafe or unbound inventory: %s", raw)
 		}
 		rows := map[string]row{}
@@ -74,12 +326,19 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 		return rows
 	}
 	rows := list()
-	if len(rows) != 6 || !rows["fixture"].Manual || !rows["fixture"].Registered || !rows["opencode"].Installed || rows["opencode"].Registered {
+	if len(rows) != 6 || !rows["fixture"].Manual || !rows["fixture"].Registered || !rows["codex"].Installed || rows["codex"].Registered {
 		t.Fatalf("wrong inventory: %+v", rows)
 	}
+	// Inspection runs before an enable, so wait for the first pass to settle
+	// instead of racing it: the hub correctly refuses Enable while the row is
+	// still being verified.
+	testwait.Until(t, "initial inspection", func() bool {
+		r := list()["codex"]
+		return r.Installed && !r.Inspecting && !r.RepairRequired
+	})
 	for _, action := range []string{"enable", "disable"} {
 		var result struct{ Operation struct{ ID, Action string } }
-		if err := client.Request(t.Context(), "evener/harness/action", map[string]string{"id": "opencode", "action": action}, &result); err != nil {
+		if err := client.Request(t.Context(), "evener/harness/action", map[string]string{"id": "codex", "action": action}, &result); err != nil {
 			t.Fatal(err)
 		}
 		if result.Operation.ID == "" || result.Operation.Action != action {
@@ -88,18 +347,43 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 		client.Close()
 		client = dialHubRPCInitialized(t, host)
 		testwait.Until(t, "operation receipt after reconnect", func() bool {
-			r := list()["opencode"]
+			r := list()["codex"]
 			return r.Operation != nil && r.Operation.ID == result.Operation.ID && r.Operation.Stage == "complete" && r.Registered == (action == "enable")
 		})
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Errorf("inventory or registry edit launched executable: %v", err)
 	}
-	for _, a := range []map[string]string{{"id": "fixture", "action": "install"}, {"id": "fixture", "action": "disable"}, {"id": "../bad", "action": "install"}, {"id": "opencode", "action": "install"}, {"id": "opencode", "action": "upgrade"}} {
+	for _, a := range []map[string]string{{"id": "fixture", "action": "install"}, {"id": "fixture", "action": "disable"}, {"id": "../bad", "action": "install"}, {"id": "codex", "action": "install"}, {"id": "codex", "action": "upgrade"}} {
 		if err := client.Request(t.Context(), "evener/harness/action", a, nil); err == nil {
 			t.Fatalf("accepted %v", a)
 		}
 	}
+}
+
+func TestHarnessCheckCachesAgentVersion(t *testing.T) {
+	h, _, row := managedCodex(t)
+	agent := filepath.Join(os.Getenv("PATH"), "codex")
+	check := func(version, body string) {
+		t.Helper()
+		if err := os.WriteFile(agent, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "check"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "check completion", func() bool {
+			e := row()
+			return e.Operation != nil && e.Operation.ID == result.Operation.ID && e.Operation.Stage == "complete"
+		})
+		if e := row(); e.AgentVersion != version {
+			t.Fatalf("cached agent version = %+v", e)
+		}
+	}
+	check("9.9.9", "#!/bin/sh\necho 9.9.9\n")
+	check("1.2.3", "#!/bin/sh\necho 1.2.3\n")
+	check("", "#!/bin/sh\nexit 1\n")
 }
 
 func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
@@ -140,4 +424,135 @@ func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
 	if e := row(); e.Connection != "" || e.Operation != nil {
 		t.Fatalf("superseded profile retained old check: %+v", e)
 	}
+}
+
+// An install publishes the connector and stops there: it does not register the
+// harness, because the operator's agent and runtime may still be missing.
+func TestHarnessInstallPublishesWithoutEnabling(t *testing.T) {
+	acpTestHost(t)
+	// Neither the agent nor the Node runtime is on PATH.
+	t.Setenv("PATH", t.TempDir())
+	orig := installHarness
+	installHarness = func(_ context.Context, stateDir, id string) error {
+		stageManagedConnector(t, stateDir, id, "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\nexit 0\n"))
+		return nil
+	}
+	t.Cleanup(func() { installHarness = orig })
+	h := new(harnessAdmin)
+	h.cfg.LaunchConfigRoot = t.TempDir()
+	row := harnessRow(t, h, "codex")
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "install"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "install completion", func() bool {
+		e := row()
+		return e.Operation != nil && e.Operation.ID == result.Operation.ID && (e.Operation.Stage == "complete" || e.Operation.Stage == "failed")
+	})
+	if op := row().Operation; op == nil || op.Stage != "complete" {
+		t.Fatalf("install operation = %+v", op)
+	}
+	if e := row(); e.Connector == "" || e.Registered {
+		t.Fatalf("row after install = %+v", e)
+	}
+}
+
+// A retained record outlives its daemon; there is no process left to close, so
+// it must not hold the managed directory for the retention window.
+func TestHarnessRemoveIgnoresACrashedRecord(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	stateDir, sessionID := t.TempDir(), "crashed-codex"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ACPHarness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		PID: os.Getpid(), StateDir: stateDir, SessionID: sessionID, Crashed: true,
+	})
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "remove completion", func() bool {
+		e := rowOperation(h, "codex")
+		return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+	})
+	if op := rowOperation(h, "codex"); op == nil || op.Stage != "complete" {
+		t.Fatalf("remove operation = %+v", op)
+	}
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a crashed record blocked removal: %v", err)
+	}
+}
+
+// A claim the hub cannot identify is still a process that may be running this
+// harness: removal must count it as live rather than delete underneath it.
+func TestHarnessRemoveTreatsAnUnconfirmedOwnerAsLive(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	stateDir, sessionID := t.TempDir(), "unconfirmed-codex"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ACPHarness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, SourceID: "local",
+		ThreadID: sessionID, SessionID: sessionID, StateDir: stateDir, WorkingDir: t.TempDir(),
+	})
+	roster := hubcore.NewRoster(runDir, fakeProber{shouldFail: true})
+	roster.SetProcessIdentity(func(rendezvous.Entry) hubcore.ProcessIdentity { return hubcore.ProcessIdentityUnknown })
+	roster.Refresh()
+	if len(roster.Snapshot().Unconfirmed) == 0 {
+		t.Fatalf("fixture is not unconfirmed: %+v", roster.Snapshot())
+	}
+	h.cfg.Roster = roster
+	_, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("remove under an unconfirmed owner = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "harnesses", "codex")); statErr != nil {
+		t.Fatalf("remove deleted a possibly running installation: %v", statErr)
+	}
+}
+
+// rowOperation reads the receipt the inventory publishes for id.
+func rowOperation(h *harnessAdmin, id string) *appwire.HarnessOperation {
+	result, err := h.list(context.Background(), appwire.EmptyParams{})
+	if err != nil {
+		return nil
+	}
+	for _, e := range result.Entries {
+		if e.ID == id {
+			return e.Operation
+		}
+	}
+	return nil
+}
+
+// An operation rewrites the tree it owns; a scan started inside that window
+// would record the intermediate state as damage.
+func TestHarnessRecoveryWaitsForAnActiveOperation(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "harnesses", "codex", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := new(harnessAdmin)
+		h.operations = map[string]appwire.HarnessOperation{"codex": {ID: "op", Action: "remove", Stage: "removing"}}
+		row := harnessRow(t, h, "codex")
+		time.Sleep(10 * time.Second)
+		row()
+		synctest.Wait()
+		h.mu.Lock()
+		i := h.inspections["codex"]
+		h.mu.Unlock()
+		if i == nil || !i.pending {
+			t.Fatalf("recovery verified a tree under an active operation")
+		}
+	})
 }
