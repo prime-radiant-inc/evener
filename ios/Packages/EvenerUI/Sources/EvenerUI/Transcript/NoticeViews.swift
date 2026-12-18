@@ -197,6 +197,12 @@ struct NotificationRow: View {
                     kind: kind, event: words.event, name: facts.name, signal: words.signal,
                     identifier: identifier(kind), go: destination?.go
                 ) {
+                    if let detail = facts.detail {
+                        Text(verbatim: detail)
+                            .textStyle(.supporting)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .multilineTextAlignment(.leading)
+                    }
                     NotificationEvidence(evidence: facts.evidence, complete: destination == nil)
                     ForEach(facts.concerns, id: \.self) { concern in
                         Text(verbatim: String(MarkdownLinks.inline(concern).characters))

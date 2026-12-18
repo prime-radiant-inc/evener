@@ -131,6 +131,9 @@ private func notifications(_ fragments: [SteeringFragment]) -> [SteeringNotifica
         #expect(headSample.tone == .success)
         #expect(headSample.exitCode == 141)
         #expect(headSample.headline == .jobEnded(.other("completed")))
+        #expect(headSample.reason == "head_sample_141")
+        #expect(headSample.excerpt == "item\nitem")
+        #expect(headSample.prose != nil)
 
         let ordinary141 = try #require(
             notifications(

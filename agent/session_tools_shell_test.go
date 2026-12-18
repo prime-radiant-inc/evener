@@ -2815,6 +2815,16 @@ func TestShellHeadSampleResultPresentationAndRetention(t *testing.T) {
 	if strings.Count(strings.ToLower(smallResult.Output), strings.ToLower(headSampleNote)) != 1 {
 		t.Fatalf("small output note count != 1: %q", smallResult.Output)
 	}
+	smallStructured, ok := smallResult.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("small structured type = %T, want map[string]any", smallResult.StructuredValue)
+	}
+	if smallStructured["status"] != string(jobstore.StatusCompleted) || smallStructured["exit_code"] != 141 || smallStructured["reason"] != headSampleReason {
+		t.Fatalf("small structured = %#v, want completed/%s/141", smallStructured, headSampleReason)
+	}
+	if output, _ := smallStructured["output"].(string); strings.Contains(strings.ToLower(output), strings.ToLower(headSampleNote)) || strings.Count(output, "item") != 2 {
+		t.Fatalf("small structured output = %q, want raw sample without footer", output)
+	}
 
 	large := runShell(context.Background(), jm, env, shellArgs{Command: "yes item | head -2000", BlockTimeoutMS: 5000})
 	largeResult, err := marshalShellToolResult(large, shellToolResultDefaultMaxChars, 200, false, "")
@@ -2839,5 +2849,15 @@ func TestShellHeadSampleResultPresentationAndRetention(t *testing.T) {
 	}
 	if strings.Count(strings.ToLower(largeResult.Output), strings.ToLower(headSampleNote)) != 1 {
 		t.Fatalf("large output note count != 1: %q", largeResult.Output)
+	}
+	largeStructured, ok := largeResult.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("large structured type = %T, want map[string]any", largeResult.StructuredValue)
+	}
+	if largeStructured["status"] != string(jobstore.StatusCompleted) || largeStructured["exit_code"] != 141 || largeStructured["reason"] != headSampleReason {
+		t.Fatalf("large structured = %#v, want completed/%s/141", largeStructured, headSampleReason)
+	}
+	if output, _ := largeStructured["output"].(string); strings.Contains(strings.ToLower(output), strings.ToLower(headSampleNote)) {
+		t.Fatalf("large structured output carries footer text")
 	}
 }

@@ -148,6 +148,21 @@ private func watchFire(reason: String, note: String? = "Tell me if the race run 
         #expect(facts.evidence == nil)
     }
 
+    @Test func aCompletedHeadSampleExplainsItsExitBesideTheSample() throws {
+        let frame = """
+            <job-notification job_id="job_9" event="completed" job_type="shell" description="" status="completed" reason="head_sample_141" intent="Sample the build log" output_bytes="12" exit_code="141" transcript_ref="job:job_9">
+            Job job_9 completed. Complete output below. Sample detail sentinel.
+            excerpt:
+            item
+            item
+            </job-notification>
+            """
+        let facts = NotificationRowFacts(try notification(frame))
+        #expect(facts.evidence == .output("item"))
+        #expect(facts.detail?.contains("Sample detail sentinel") == true)
+        #expect(facts.searchText.contains("Sample detail sentinel"))
+    }
+
     @Test func anAgentsReportShowsItsOwnWords() throws {
         let frame = #"<delegate-notification delegate_id="dlg_1" name="retry-survey" kind="update" authority="x">Found three endpoints.</delegate-notification>"#
         let facts = NotificationRowFacts(try notification(frame))

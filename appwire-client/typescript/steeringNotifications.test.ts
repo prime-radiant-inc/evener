@@ -2017,9 +2017,17 @@ test("a background job's frames parse their outcome", () => {
 });
 
 test("a completed head sample keeps its raw exit 141 without reading as failure", () => {
-  expect(wireNotifications("job-shell-head-sample")).toMatchObject([
-    { type: "job", outcome: "completed", tone: "success", title: "Job completed", exitCode: 141 },
-  ]);
+  const [headSample] = wireNotifications("job-shell-head-sample");
+  expect(headSample).toMatchObject({
+    type: "job",
+    outcome: "completed",
+    tone: "success",
+    title: "Job completed",
+    reason: "head_sample_141",
+    exitCode: 141,
+    excerpt: "item\nitem",
+  });
+  expect(headSample?.prose).toBeTruthy();
   const ordinary = notif(
     notificationsOf(
       parseSteeringNotifications(
@@ -2035,6 +2043,7 @@ test("a completed head sample keeps its raw exit 141 without reading as failure"
     outcome: "failed",
     exitCode: 141,
   });
+  expect(ordinary.prose).toBeUndefined();
 });
 
 test("the daemon's other endings parse to their outcomes", () => {

@@ -1118,7 +1118,11 @@ func TestRunShellHeadSampleExit141(t *testing.T) {
 		{"extra line", scriptedHeadSampleExecutor{output: header + "c\n", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
 		{"partial final line", scriptedHeadSampleExecutor{output: "one\ntwo", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
 		{"not found diagnostic", scriptedHeadSampleExecutor{output: "grep: missing: No such file or directory\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
-		{"not found phrase", scriptedHeadSampleExecutor{output: "needle not found\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"ripgrep not found diagnostic", scriptedHeadSampleExecutor{output: "rg: missing: No such file or directory (os error 2)\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"sched not found diagnostic", scriptedHeadSampleExecutor{output: "sched: missing schedule: not found\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"not found phrase", scriptedHeadSampleExecutor{output: "needle not found\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
+		{"no such file phrase", scriptedHeadSampleExecutor{output: "config: no such file or directory in log\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
+		{"embedded diagnostic wording", scriptedHeadSampleExecutor{output: "log: grep: missing: No such file or directory\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
 		{"wait failure", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: 141, lines: 2, waitErr: errors.New("wait failed")}, jobstore.StatusFailed, "wait_failed"},
 		{"negative signal", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: -141, lines: 2}, jobstore.StatusCommandKilled, "killed_by_signal"},
 		{"exit one", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: 1, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
@@ -1160,5 +1164,31 @@ func TestShellTerminalHeadSampleStopAndTimeoutPrecedence(t *testing.T) {
 	run.stopStatus, run.stopReason = "", ""
 	if status, reason, _ := jm.shellTerminalWithSignal(run, wait, true); status != jobstore.StatusStopped || reason != "run_timeout" {
 		t.Fatalf("timeout precedence = %s/%s", status, reason)
+	}
+
+	bigLine := strings.Repeat("a", 99) + "\n"
+	const bigLines = 3000
+	bigOut, err := jm.createOutput(filepath.Join(t.TempDir(), "big"), maxJobOutputRetentionBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bigOut.Append([]byte(strings.Repeat(bigLine, bigLines))); err != nil {
+		t.Fatal(err)
+	}
+	bigRun := &runningJob{rec: &jobstore.JobRecord{JobID: "job_big"}, output: bigOut, done: make(chan struct{})}
+	if status, reason, code := jm.shellTerminalWithSignal(bigRun, shellWaitResult{exitCode: 141, headSampleLines: bigLines}, false); status != jobstore.StatusCompleted || reason != headSampleReason || code == nil || *code != 141 {
+		t.Fatalf("sample over structured limit = %s/%s/%v, want completed/%s/141", status, reason, code, headSampleReason)
+	}
+
+	prunedOut, err := jm.createOutput(filepath.Join(t.TempDir(), "pruned"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prunedOut.Append([]byte(strings.Repeat("one\ntwo\n", 20))); err != nil {
+		t.Fatal(err)
+	}
+	prunedRun := &runningJob{rec: &jobstore.JobRecord{JobID: "job_pruned"}, output: prunedOut, done: make(chan struct{})}
+	if status, reason, _ := jm.shellTerminalWithSignal(prunedRun, shellWaitResult{exitCode: 141, headSampleLines: 40}, false); status != jobstore.StatusCommandExitedNonzero || reason != "exit_nonzero" {
+		t.Fatalf("pruned sample = %s/%s, want command_exited_nonzero/exit_nonzero", status, reason)
 	}
 }

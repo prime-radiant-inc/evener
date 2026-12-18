@@ -19,6 +19,9 @@ public struct NotificationRowFacts: Equatable, Sendable {
     /// name. Nil when nothing names it.
     public var name: String?
     public var evidence: Evidence?
+    /// The explanation a row carries beside its evidence, such as why a
+    /// completed job kept a nonzero exit code.
+    public var detail: String?
     /// What a report says may be wrong, which shows under its words in the
     /// attention ink.
     public var concerns: [String]
@@ -35,6 +38,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
     public init(_ notification: SteeringNotification, watchedJobName: String? = nil) {
         let excerpt = plainOutput(notification.excerpt)
         evidence = nil
+        detail = nil
         concerns = notification.concerns
         isNotice = false
         switch notification.source {
@@ -56,6 +60,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
             // A delegate's job frame carries its words; a shell job's, its output.
             evidence = notification.message?.nonBlank.map { .report($0.trimmed) }
                 ?? excerpt.flatMap(lastLine).map(Evidence.output)
+            detail = notification.prose?.nonBlank?.trimmed
         case .watch, .watchSend, .observerCallback:
             var watchedJob: String?
             if let job = notification.jobId, job != "self" {
@@ -100,6 +105,7 @@ public struct NotificationRowFacts: Equatable, Sendable {
         case .output(let text), .report(let text), .words(let text): fields.append(text)
         case nil: break
         }
+        fields.append(detail)
         return (fields.compactMap { $0 } + concerns).joined(separator: "\n")
     }
 }

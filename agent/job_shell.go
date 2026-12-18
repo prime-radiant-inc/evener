@@ -819,17 +819,39 @@ func (jm *jobManager) shellTerminalWithSignal(run *runningJob, wait shellWaitRes
 }
 
 // completeHeadSample verifies that the retained output is exactly the complete
-// head sample: unpruned, newline-terminated, with the requested line count and
-// no merged not-found diagnostic standing in for a match.
+// head sample: unpruned within the job retention bound, newline-terminated,
+// with the requested line count and no producer missing-file diagnostic
+// standing in for a match.
 func completeHeadSample(run *runningJob, lines int) bool {
-	b, total, truncated, err := run.output.Tail(maxShellStructuredBytes)
+	b, total, truncated, err := run.output.Tail(maxJobOutputRetentionBytes)
 	if err != nil || truncated || int64(len(b)) != total || !bytes.HasSuffix(b, []byte("\n")) ||
 		bytes.Count(b, []byte("\n")) != lines {
 		return false
 	}
-	lower := bytes.ToLower(b)
-	return !bytes.Contains(lower, []byte("no such file or directory")) &&
-		!bytes.Contains(lower, []byte("not found"))
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if headSampleProducerDiagnostic(line) {
+			return false
+		}
+	}
+	return true
+}
+
+// headSampleProducerDiagnostic reports whether line is a missing-file
+// diagnostic from one of the recognized pipeline producers, rather than
+// ordinary matching output that happens to contain the same words.
+func headSampleProducerDiagnostic(line []byte) bool {
+	producer, rest, ok := bytes.Cut(bytes.TrimSpace(line), []byte(": "))
+	if !ok {
+		return false
+	}
+	switch string(producer) {
+	case "grep", "rg", "sched":
+	default:
+		return false
+	}
+	lower := bytes.ToLower(rest)
+	return bytes.Contains(lower, []byte("no such file or directory")) ||
+		bytes.Contains(lower, []byte("not found"))
 }
 
 func shellTerminalDecisionWithSignal(stopStatus jobstore.Status, stopReason string, exitCode int, signalName string, timedOut bool, waitErr error) (jobstore.Status, string) {
