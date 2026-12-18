@@ -978,12 +978,16 @@ public final class TranscriptPresentation {
             shown.insert(row.key)
             if case .run(let run) = row.content { shown.formUnion(run.steps.map(\.key)) }
         }
-        func visible(_ row: TranscriptRow) -> Bool {
-            shown.contains(row.key) || TranscriptMatch.exists(for: query, in: row)
+        func visible(_ row: TranscriptRow) -> TranscriptRow? {
+            if shown.contains(row.key) { return row }
+            guard TranscriptMatch.exists(for: query, in: row) else { return nil }
+            var revealed = row
+            revealed.revealedByFind = true
+            return revealed
         }
         return all.compactMap { row in
-            guard case .run(var run) = row.content else { return visible(row) ? row : nil }
-            run.steps = run.steps.filter(visible)
+            guard case .run(var run) = row.content else { return visible(row) }
+            run.steps = run.steps.compactMap(visible)
             guard !run.steps.isEmpty else { return nil }
             var row = row
             row.content = .run(run)

@@ -628,7 +628,12 @@ extension TranscriptRow {
     var joinsActionStretch: Bool { isOrdinaryAction || isStretchNotice || isThought }
 
     /// Whether the row is one of the actions its stretch's count line counts.
-    var countsAsAction: Bool {
+    /// A row Find reveals is listed in its stretch and never counted.
+    var countsAsAction: Bool { isActionKind && !revealedByFind }
+
+    /// Whether the row is the kind of action a count line counts: an
+    /// ordinary call, a hook's result or handed-over notes.
+    private var isActionKind: Bool {
         if isOrdinaryAction { return true }
         guard case .notice(let notice) = content else { return false }
         return notice.isHookResult || notice.isNotesHandOver
@@ -645,7 +650,7 @@ extension TranscriptRow {
     /// nudge or a reminder.
     fileprivate var isStretchNotice: Bool {
         guard case .notice(let notice) = content else { return false }
-        return countsAsAction || notice.isNudgeOrReminder
+        return isActionKind || notice.isNudgeOrReminder
     }
 
     /// A call or thought still at work.

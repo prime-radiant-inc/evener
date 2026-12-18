@@ -136,4 +136,48 @@ import Testing
         guard let row = row(in: block), case .notice(let notice) = row.content else { return nil }
         return notice
     }
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func findRevealsWhatTheLevelHidesWithoutChangingACount(_ level: TranscriptVerbosity) async throws {
+        let (harness, presentation) = try await transcriptRows(at: level)
+        defer { withExtendedLifetime(harness) {} }
+        let scope = try #require(harness.app.hub?.conversation)
+        func counts() -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: presentation.blocks.compactMap { block in
+                block.actionTally.map { (block.id, $0.count) }
+            })
+        }
+        let before = counts()
+        try #require(!before.isEmpty)
+
+        func everyRow(_ rows: [TranscriptRow]) -> [TranscriptRow] {
+            rows.flatMap { row -> [TranscriptRow] in
+                if case .run(let run) = row.content { return run.steps }
+                return [row]
+            }
+        }
+        presentation.beginFind()
+        // Any words make Find read every row, the hidden ones included.
+        presentation.setFindQuery("e", near: nil)
+        let shown = Set(everyRow(scope.transcript.rows).map(\.key))
+        let hidden = everyRow(scope.transcript.searchRows ?? []).filter { !shown.contains($0.key) }
+        try #require(!hidden.isEmpty)
+        for row in hidden {
+            // The row's own first words find it.
+            guard let words = row.searchText(isOpen: true).split(separator: "\n").first.map({ String($0.prefix(40)) }),
+                  !words.trimmingCharacters(in: .whitespaces).isEmpty
+            else { continue }
+            presentation.setFindQuery(words, near: nil)
+            let during = counts()
+            #expect(during.filter { before[$0.key] != nil } == before, "revealing \(row.key)")
+            #expect(Set(during.keys).isSuperset(of: before.keys), "revealing \(row.key) renames no group")
+            if row.joinsActionStretch, let revealed = presentation.blocks.first(where: { $0.rowKey == row.key }),
+               revealed.actionTally == nil
+            {
+                #expect(revealed.memberOf != nil, "revealing \(row.key) lists it in its stretch")
+            }
+        }
+        presentation.endFind()
+        #expect(counts() == before)
+    }
 }
