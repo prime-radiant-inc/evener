@@ -160,7 +160,11 @@ final class BoardTests: EvenerUITestCase {
         let jump = element("transcript.jumpToApproval")
         waitUntil("the approval decision is in view") { allow.isHittable && !jump.exists }
         shot("board-approval-opened")
-        waitFor("transcript").swipeDown()
+        // The conversation is only a little taller than the screen, and one
+        // flick can coast short of taking the whole decision with it, so
+        // scroll back as the person would until it has gone.
+        let transcript = waitFor("transcript")
+        for _ in 0..<3 where allow.isHittable { transcript.swipeDown() }
         waitUntil("the decision has scrolled out of reach") { !allow.isHittable && jump.isHittable }
 
         pressShortcut("k", modifiers: .command)
