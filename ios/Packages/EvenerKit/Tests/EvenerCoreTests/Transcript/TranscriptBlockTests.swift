@@ -1182,24 +1182,6 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(stepBlocks(blocks).map { $0.row.id } == ["a", "b", "future", "c"])
     }
 
-    @Test func aWarningBetweenMembersDoesNotKeepTheLaterCallOpen() async throws {
-        let calls = [tool("a"), tool("b"), tool("c"), makeItem("future", "futureItem")]
-        let warning = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "a")
-
-        let blocks = await arrange([makeTurn(calls)], verbosity: .intent, warnings: [warning])
-        let group = try #require(actionGroup(blocks))
-        let steps = stepBlocks(blocks)
-        #expect(steps.map { $0.row.id } == ["a", "b", "c", "future"])
-        #expect(blocks.contains { if case .warning = $0.content { true } else { false } })
-        let future = try #require(steps.last)
-        let opened = Set([group.block.id] + steps.map(\.row.key))
-
-        let cleared = TranscriptPresentation.openedAfterClearingMembers(
-            of: group.block.id, in: blocks, opened: opened)
-
-        #expect(cleared == Set([group.block.id, future.row.key]))
-    }
-
     @Test func theActionGroupKeepsItsIdentityWhileTheRunGrows() async throws {
         let calls = [tool("a"), tool("b"), tool("c"), tool("d"), tool("e")]
         let two = await arrange([makeTurn(Array(calls.prefix(2)))], verbosity: .chat)
@@ -1363,25 +1345,6 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent, warnings: [warning])
         #expect(shape(closed) == ["user", "actions:2:closed", "warning", "prose0"])
         #expect(closed[2].memberOf == nil)
-    }
-
-    @Test func closingAGroupFoldsEveryThoughtAndCallItLists() async throws {
-        let turn = makeTurn([
-            thought("t1"), tool("a"), thought("t2"), tool("b"), thought("t3"), makeItem("future", "futureItem"), tool("c"),
-            tool("d"),
-        ])
-        let blocks = await arrange([turn], verbosity: .intent)
-        #expect(shape(blocks) == [
-            "actions:2:open", "thought:t1", "step:a:closed", "thought:t2", "step:b:closed", "thought:t3",
-            "step:future:closed", "actions:2:open", "step:c:closed", "step:d:closed",
-        ])
-        let everything = Set(blocks.map(\.id))
-
-        let cleared = TranscriptPresentation.openedAfterClearingMembers(of: blocks[0].id, in: blocks, opened: everything)
-
-        // The first group's thoughts and calls, trailing thought included,
-        // fold; the lone call after it and the next group keep theirs.
-        #expect(cleared == everything.subtracting(blocks[1...5].map(\.id)))
     }
 
     @Test func findOpensTheGroupThatHidesItsMatch() async throws {

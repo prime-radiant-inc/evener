@@ -155,7 +155,6 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        clearMembers(of: blockID)
         if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
             find?.manuallyToggledCalls.insert(blockID)
             let wantsOpen = !isOpen
@@ -169,22 +168,6 @@ public final class TranscriptPresentation {
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
             Task { await hydrateVisible([body]) }
         }
-    }
-
-    /// Collapsing a group hides its calls and thoughts; reopening starts them
-    /// folded. Only the blocks the group lists are its members, so a
-    /// standalone step that follows a closed group keeps its own disclosure.
-    private func clearMembers(of blockID: String) {
-        opened = Self.openedAfterClearingMembers(of: blockID, in: blocks, opened: opened)
-    }
-
-    static func openedAfterClearingMembers(
-        of blockID: String, in blocks: [TranscriptBlock], opened: Set<String>
-    ) -> Set<String> {
-        guard let index = blocks.firstIndex(where: { $0.id == blockID }),
-              case .actionGroup(_, true) = blocks[index].content
-        else { return opened }
-        return opened.subtracting(blocks[(index + 1)...].lazy.filter { $0.memberOf == blockID }.map(\.id))
     }
 
     // MARK: Where the person is reading
