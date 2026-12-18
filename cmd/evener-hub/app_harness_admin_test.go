@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,44 @@ func TestHarnessInstallGatesOnTheConnector(t *testing.T) {
 		if got := harnessActionAllowed(tc.got, "install"); got != tc.want {
 			t.Errorf("%s: install allowed = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestHarnessNativeRecipeEnablesAndChecksFromPath(t *testing.T) {
+	dir := acpTestHost(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	body := fmt.Sprintf("#!/bin/sh\nexport PROBE_TRACE=%q\nexec %q -test.run=^TestHarnessProbePeer$ -- harness-probe-peer\n", filepath.Join(dir, "trace"), exe)
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	h := new(harnessAdmin)
+	h.cfg.LaunchConfigRoot = t.TempDir()
+	row := harnessRow(t, h, "opencode")
+	if e := row(); !e.Installed || e.Connector != "" || e.Leftover || e.Recipe != nil {
+		t.Fatalf("native inventory = %+v", e)
+	}
+	op := func(action string) appwire.HarnessOperation {
+		t.Helper()
+		result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: action})
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, action+" completion", func() bool {
+			e := row().Operation
+			return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+		})
+		return *row().Operation
+	}
+	if op := op("enable"); op.Stage != "complete" || !row().Registered {
+		t.Fatalf("native enable = %+v", op)
+	}
+	if op := op("check"); op.Stage != "complete" || row().Connection != "opened" {
+		t.Fatalf("native check = %+v", op)
 	}
 }
 

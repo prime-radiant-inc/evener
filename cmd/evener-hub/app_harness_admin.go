@@ -205,7 +205,11 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 	case "enable":
 		stage("enabling")
 		var complete bool
-		complete, err = h.inspect(root, id, nil)
+		// Native recipes have no managed publication to inspect; the
+		// profile's own PATH resolution decides whether they can launch.
+		if entry.Recipe != nil {
+			complete, err = h.inspect(root, id, nil)
+		}
 		if op.Action == "install" && !complete && err == nil {
 			err = appwire.Unavailable("Installation requires repair.")
 		}
@@ -217,7 +221,7 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		err = acpprofile.Disable(root, id)
 	case "check":
 		stage("checking")
-		if !entry.Manual {
+		if entry.Recipe != nil {
 			_, err = h.inspect(root, id, nil)
 			if err != nil || !entry.Registered {
 				break
