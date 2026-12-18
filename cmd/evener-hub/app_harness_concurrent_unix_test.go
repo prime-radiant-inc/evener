@@ -16,19 +16,12 @@ import (
 
 func TestHarnessActionSharesBusyOperationAcrossConnections(t *testing.T) {
 	acpTestHost(t)
-	bin := t.TempDir()
-	t.Setenv("PATH", bin)
+	stageOperatorPATH(t, "codex", "node")
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
 	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", nil)
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("operator runtime"), 0700); err != nil {
-		t.Fatal(err)
-	}
 	// Inspection runs before an enable, so wait for the first pass to settle.
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{}))
 	defer hub.Close()

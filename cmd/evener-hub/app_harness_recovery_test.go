@@ -25,17 +25,24 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+// stageOperatorPATH points PATH at a fresh directory holding a 0700 operator
+// stub for each name. Nothing reads the stub bodies; resolution only stats them.
+func stageOperatorPATH(t *testing.T, names ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("operator "+name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	return dir
+}
+
 func managedCodex(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEntry) {
 	t.Helper()
 	acpTestHost(t)
-	pathDir := t.TempDir()
-	t.Setenv("PATH", pathDir)
-	if err := os.WriteFile(filepath.Join(pathDir, "codex"), []byte("operator agent"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pathDir, "node"), []byte("operator runtime"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	stageOperatorPATH(t, "codex", "node")
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -128,14 +135,7 @@ const piLauncherFixture = "#!/bin/sh\nexec node \"${0%/*}/node_modules/pi-acp/di
 func managedPi(t *testing.T) (root, bin string) {
 	t.Helper()
 	acpTestHost(t)
-	pathDir := t.TempDir()
-	t.Setenv("PATH", pathDir)
-	if err := os.WriteFile(filepath.Join(pathDir, "pi"), []byte("operator agent"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(pathDir, "node"), []byte("operator runtime"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	stageOperatorPATH(t, "pi", "node")
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)

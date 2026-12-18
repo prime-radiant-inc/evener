@@ -727,7 +727,7 @@ func TestServeACPDelegationStartRefusalMatrix(t *testing.T) {
 			seedDamagedManagedPi(t, f.root)
 			f.installOperatorAgent("pi")
 			row := inventoryRow(t, f.root, "pi")
-			if !row.Registered || !row.Installed || !row.PrivateExecutable || !row.LaunchBlocked {
+			if !row.Registered || !row.Installed || !row.ManagedConnector || !row.LaunchBlocked {
 				t.Fatalf("fixture managed Pi row = %+v, want a blocked private install", row)
 			}
 		})

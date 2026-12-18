@@ -84,7 +84,7 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	result.Entries = make([]appwire.HarnessEntry, 0, len(entries))
 	for _, entry := range entries {
 		r := harnessEntry(entry)
-		h.recovery(root, entry.PrivateExecutable, &r)
+		h.recovery(root, entry.ManagedConnector, &r)
 		h.mu.Lock()
 		op, hasOp := h.operations[r.ID]
 		check := h.checks[r.ID]
@@ -93,14 +93,12 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 			r.Operation = &op
 		}
 		if r.Installed && r.Registered {
-			if p, err := acpprofile.Lookup(root, r.ID); err == nil {
-				r.TurnLoginRequired = p.TurnObservation(root).LoginRequired()
-				if p.Fingerprint() == check.profile {
-					if check.result != "" {
-						r.Connection = check.result
-					}
-					r.AgentVersion = check.agentVersion
+			r.TurnLoginRequired = entry.TurnLoginRequired
+			if entry.Fingerprint == check.profile {
+				if check.result != "" {
+					r.Connection = check.result
 				}
+				r.AgentVersion = check.agentVersion
 			}
 		}
 		if hasOp && op.ID == check.opID && r.Connection == "" {
@@ -149,7 +147,7 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 	if idx := slices.IndexFunc(entries, func(e acpprofile.InventoryEntry) bool { return e.ID == p.ID }); idx >= 0 {
 		e := entries[idx]
 		r := harnessEntry(e)
-		h.recovery(root, e.PrivateExecutable, &r)
+		h.recovery(root, e.ManagedConnector, &r)
 		// Session meta lives on disk: read it before taking h.mu so inventory
 		// never waits on these loads.
 		live := p.Action == "remove" && h.liveHarness(p.ID)

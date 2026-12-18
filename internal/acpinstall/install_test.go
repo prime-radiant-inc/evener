@@ -229,42 +229,6 @@ func TestRecordedFilesFingerprintCarriesPermissionIdentity(t *testing.T) {
 	}
 }
 
-// seedPreUpgradePi writes the managed directory shape the pre-split bundle
-// left behind: the current connector plus the pi and node components and Node
-// runtime the catalog no longer ships, all recorded in one receipt.
-func seedPreUpgradePi(t *testing.T, keepLegacy bool) (root string) {
-	t.Helper()
-	arts := components("pi")
-	if len(arts) == 0 {
-		t.Skip("pi connector is unavailable on this platform")
-	}
-	root = t.TempDir()
-	bin := filepath.Join(root, "harnesses", "pi", "bin")
-	if err := os.MkdirAll(filepath.Join(bin, "node_modules", "pi-acp", "dist"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	receipt := map[string]string{"@pi-acp": arts[0].sha256, "@pi": "pin", "@node": "pin"}
-	files := map[string]string{"pi-acp": piLauncher, piEntryPoint: "entrypoint"}
-	if keepLegacy {
-		files["pi"], files["node"] = "agent", "runtime"
-	}
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0700); err != nil {
-			t.Fatal(err)
-		}
-		receipt[name] = sum(data)
-	}
-	data, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
 // TestPreUpgradeReceiptComponentsAreLeftovers pins the migration contract: a
 // receipt naming components the current catalog no longer ships is inert. The
 // recorded pi and node files are never damage, whether the old bundle's files
@@ -273,7 +237,11 @@ func seedPreUpgradePi(t *testing.T, keepLegacy bool) (root string) {
 func TestPreUpgradeReceiptComponentsAreLeftovers(t *testing.T) {
 	for _, keepLegacy := range []bool{true, false} {
 		t.Run(fmt.Sprintf("legacy-files-present=%t", keepLegacy), func(t *testing.T) {
-			root := seedPreUpgradePi(t, keepLegacy)
+			extra := map[string]string(nil)
+			if keepLegacy {
+				extra = map[string]string{"pi": "agent", "node": "runtime"}
+			}
+			root := seedPiBundle(t, piLauncher, extra)
 			if ok, err := Inspect(root, "pi"); !ok || err != nil {
 				t.Fatalf("pre-upgrade receipt failed inspection: ok=%v err=%v", ok, err)
 			}
@@ -291,7 +259,7 @@ func TestPreUpgradeReceiptComponentsAreLeftovers(t *testing.T) {
 // component the catalog still ships keeps every existing damage rule even
 // beside leftovers.
 func TestPreUpgradeReceiptKeepsCurrentComponentDamage(t *testing.T) {
-	root := seedPreUpgradePi(t, true)
+	root := seedPiBundle(t, piLauncher, map[string]string{"pi": "agent", "node": "runtime"})
 	path := filepath.Join(root, "harnesses", "pi", "bin", "pi-acp")
 	if err := os.WriteFile(path, []byte("tampered"), 0700); err != nil {
 		t.Fatal(err)
@@ -303,7 +271,7 @@ func TestPreUpgradeReceiptKeepsCurrentComponentDamage(t *testing.T) {
 
 func TestLeftoverReportsPreUpgradeBundleAndNativeDirectories(t *testing.T) {
 	t.Run("pre-upgrade receipt", func(t *testing.T) {
-		if root := seedPreUpgradePi(t, true); !Leftover(root, "pi") {
+		if root := seedPiBundle(t, piLauncher, map[string]string{"pi": "agent", "node": "runtime"}); !Leftover(root, "pi") {
 			t.Fatal("pre-upgrade components were not reported as leftovers")
 		}
 	})

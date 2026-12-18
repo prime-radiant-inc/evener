@@ -1,6 +1,12 @@
 // startThread is the canonical launch seam: it starts a real session over
 // AppWire "thread/start" and returns the created thread's ref.
-import type { AppwireClientLike, ComposerMention, LaunchConfigLayer, ThreadStartParams } from "@evener/appwire-client";
+import type {
+  AppwireClientLike,
+  ComposerMention,
+  HarnessMissing,
+  LaunchConfigLayer,
+  ThreadStartParams,
+} from "@evener/appwire-client";
 import {
   buildComposerInput,
   errorKind,
@@ -201,16 +207,11 @@ export function classifyStartFailure(err: unknown, context: StartFailureContext)
 const RETRY_CHECK_GUIDANCE = "Press Start again to check and open it without creating a duplicate.";
 const MANUAL_CHECK_GUIDANCE = "Check the session list before starting again.";
 
-export interface HarnessMissing {
-  program: string;
-  install?: string;
-}
-
 // harnessMissing reads the typed missing fact a harness launch refusal carries
 // (appwire.HarnessMissingErrorData: the absent program and the vendor source
 // that installs it). Only an http(s) pointer is offered: a host could otherwise
 // name any scheme, and this text reaches the person as an address to visit.
-export function harnessMissing(error: unknown): HarnessMissing | undefined {
+function harnessMissing(error: unknown): HarnessMissing | undefined {
   if (!(error instanceof WireError) || !error.data || typeof error.data !== "object") return undefined;
   const data = error.data as Record<string, unknown>;
   if (typeof data.program !== "string" || data.program === "") return undefined;
@@ -218,15 +219,12 @@ export function harnessMissing(error: unknown): HarnessMissing | undefined {
   return isWebHref(install) ? { program: data.program, install } : { program: data.program };
 }
 
-function harnessMissingDetail(error: unknown): string {
-  const missing = harnessMissing(error);
-  if (!missing) return "";
-  return missing.install ? ` Install ${missing.program} from ${missing.install}.` : ` Install ${missing.program}.`;
-}
-
 function withMissingDetail(message: string, error: unknown): string {
-  const detail = harnessMissingDetail(error);
-  if (!detail) return message;
+  const missing = harnessMissing(error);
+  if (!missing) return message;
+  const detail = missing.install
+    ? ` Install ${missing.program} from ${missing.install}.`
+    : ` Install ${missing.program}.`;
   return `${message}${/[.!?]$/.test(message) ? "" : "."}${detail}`;
 }
 

@@ -28,9 +28,6 @@ type Profile struct {
 // MCP tool surfaces.
 func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
 
-// AgentPath is the resolved operator-owned agent executable this profile runs.
-func (p Profile) AgentPath() string { return p.agentPath }
-
 // MCPChildren returns the harness ids this profile's [mcp.<id>] block names as
 // child surfaces. It is the configured allowlist, not a check of what is
 // installed; discovery never strips an id.
@@ -101,6 +98,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 	}
 	seen := map[string]bool{}
 	var out []Profile
+	dirs := absolutePathEntries(os.Getenv("PATH"))
 	for _, h := range config.Harness {
 		if !profileID.MatchString(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
 			return nil, nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
@@ -123,7 +121,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 			if p.Label == "" {
 				p.Label = recipe.Label
 			}
-			p.Command = resolveCommand(recipe.Command, absolutePathEntries(os.Getenv("PATH")))
+			p.Command = resolveCommand(recipe.Command, dirs)
 		}
 		if p.Label == "" {
 			p.Label = h.ID

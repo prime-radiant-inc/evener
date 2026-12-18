@@ -2,6 +2,7 @@ package acpprofile
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"os"
 	"os/exec"
@@ -25,10 +26,7 @@ const versionProbeOutput = 4096
 // no agent path, so its command is the agent. A failed, silent, or slow probe
 // degrades to no version: an agent without a working --version still launches.
 func (p Profile) Version(ctx context.Context) string {
-	path := p.agentPath
-	if path == "" {
-		path = p.Command
-	}
+	path := cmp.Or(p.agentPath, p.Command)
 	if path == "" {
 		return ""
 	}
@@ -61,13 +59,8 @@ func (p Profile) Version(ctx context.Context) string {
 type boundedBuffer struct{ buf bytes.Buffer }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if remaining := versionProbeOutput - b.buf.Len(); remaining > 0 {
-		if len(p) > remaining {
-			_, _ = b.buf.Write(p[:remaining])
-		} else {
-			_, _ = b.buf.Write(p)
-		}
-	}
+	remaining := max(versionProbeOutput-b.buf.Len(), 0)
+	_, _ = b.buf.Write(p[:min(len(p), remaining)])
 	return len(p), nil
 }
 

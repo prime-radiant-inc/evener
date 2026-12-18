@@ -291,16 +291,9 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
+	bin := stageOperatorPATH(t, "codex", "node")
 	marker := filepath.Join(bin, "executed")
 	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\n: >"+marker+"\n"))
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("operator runtime"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
 	host := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{LocalHostName: "selected-host"}))
 	defer host.Close()
 	client := dialHubRPCInitialized(t, host)

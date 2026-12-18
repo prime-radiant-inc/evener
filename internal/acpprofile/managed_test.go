@@ -53,7 +53,7 @@ func TestManagedConnectorResolvesPrivatelyWhileAgentUsesPath(t *testing.T) {
 	}
 
 	row := inventoryByID(t, root, "pi")
-	if !row.BuiltIn || !row.Registered || !row.Installed || !row.PrivateExecutable || row.LaunchBlocked || row.Leftover {
+	if !row.BuiltIn || !row.Registered || !row.Installed || !row.ManagedConnector || row.LaunchBlocked || row.Leftover {
 		t.Fatalf("managed pi row = %+v", row)
 	}
 	if row.Connector != connector || row.ConnectorVersion != "0.0.35" || row.Agent != "pi" || row.AgentPath != agent || row.AgentSource != "path" || row.Missing != nil {
@@ -101,7 +101,7 @@ func TestAdapterWithoutConnectorIsNotAMissingOperatorProgram(t *testing.T) {
 		t.Fatalf("enable without the connector = %v", err)
 	}
 	row := inventoryByID(t, root, "codex")
-	if row.Installed || row.PrivateExecutable || row.Missing != nil {
+	if row.Installed || row.ManagedConnector || row.Missing != nil {
 		t.Fatalf("missing connector facts = %+v", row)
 	}
 }
@@ -161,7 +161,7 @@ func TestBuiltInNativeResolvesOnlyOperatorPath(t *testing.T) {
 		t.Fatalf("native lookup consulted the managed directory: %+v, %v", p, err)
 	}
 	row := inventoryByID(t, root, "opencode")
-	if !row.Installed || row.PrivateExecutable || row.LaunchBlocked || row.Connector != "" || row.ConnectorVersion != "" {
+	if !row.Installed || row.ManagedConnector || row.LaunchBlocked || row.Connector != "" || row.ConnectorVersion != "" {
 		t.Fatalf("native facts = %+v", row)
 	}
 	if row.Agent != "opencode" || row.AgentPath != operator || row.AgentSource != "path" || !row.Leftover || row.Missing != nil {
@@ -210,7 +210,7 @@ func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T)
 	codex := installAdapter(t, pathDir, "codex")
 	opencode := installAdapter(t, pathDir, "opencode")
 
-	got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand()
+	got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand(absolutePathEntries(os.Getenv("PATH")))
 	if !strings.Contains(got, piConnector) || !strings.Contains(got, "--terminal-login") || !strings.HasPrefix(got, "PATH=") {
 		t.Fatalf("pi login = %q", got)
 	}
@@ -224,17 +224,17 @@ func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T)
 	if !strings.Contains(printedPath, pathDir) {
 		t.Fatalf("operator PATH missing from the login command: %q", got)
 	}
-	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); !strings.Contains(got, codex) || strings.Contains(got, filepath.Dir(codexConnector)) {
+	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(absolutePathEntries(os.Getenv("PATH"))); !strings.Contains(got, codex) || strings.Contains(got, filepath.Dir(codexConnector)) {
 		t.Fatalf("codex login resolved outside PATH: %q", got)
 	}
-	if got := (Profile{ID: "opencode", Command: opencode}).loginCommand(); !strings.Contains(got, opencode) {
+	if got := (Profile{ID: "opencode", Command: opencode}).loginCommand(absolutePathEntries(os.Getenv("PATH"))); !strings.Contains(got, opencode) {
 		t.Fatalf("opencode login = %q", got)
 	}
-	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); got == "" {
+	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(absolutePathEntries(os.Getenv("PATH"))); got == "" {
 		t.Fatal("installed codex has no login command")
 	}
 	t.Setenv("PATH", t.TempDir())
-	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); got != "" {
+	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(absolutePathEntries(os.Getenv("PATH"))); got != "" {
 		t.Fatalf("login resolved an agent absent from PATH: %q", got)
 	}
 }

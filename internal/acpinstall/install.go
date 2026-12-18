@@ -42,7 +42,8 @@ var catalogs = map[string]func(string, string, string) []artifact{
 func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
 
 // Connector names the catalog artifact that speaks ACP for an adapter recipe.
-// A harness that speaks ACP natively has no connector.
+// Each catalog's first artifact is its connector entry point; a harness that
+// speaks ACP natively has no connector.
 func Connector(id string) (name, version string, ok bool) {
 	if catalogs[id] == nil {
 		return "", "", false
@@ -52,6 +53,13 @@ func Connector(id string) (name, version string, ok bool) {
 		return "", "", false
 	}
 	return arts[0].name, arts[0].version, true
+}
+
+// ConnectorNeedsNode reports whether a connector's entry point runs on the
+// operator's Node from PATH. codex-acp and pi-acp are Node programs;
+// claude-agent-acp is a native binary.
+func ConnectorNeedsNode(id string) bool {
+	return id == "codex" || id == "pi"
 }
 
 func Describe(id string) (Recipe, bool) {
@@ -272,7 +280,7 @@ func Leftover(stateDir, id string) bool {
 	if err != nil {
 		return false
 	}
-	return len(historicalComponents(components(id), sums)) > 0
+	return removedReceipt(components(id), sums)
 }
 
 // Install publishes a complete installation or leaves the destination untouched.
@@ -386,13 +394,10 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err := verifyLauncher(bin, arts); err != nil {
 		return false, err
 	}
-	legacy := historicalComponents(arts, sums)
-	recorded := 0
+	stale := removedReceipt(arts, sums)
+	dropRemoved(sums, arts, stale)
+	dropRemoved(got, arts, stale)
 	for name, sum := range sums {
-		if legacyReceiptName(name, arts, legacy) {
-			continue
-		}
-		recorded++
 		if got[name] != sum {
 			mismatch := fmt.Errorf("changed component: %s", name)
 			for _, a := range arts {
@@ -413,16 +418,11 @@ func inspect(dst string, arts []artifact) (bool, error) {
 			return false, mismatch
 		}
 	}
-	for name := range got {
-		if legacyReceiptName(name, arts, legacy) {
-			delete(got, name)
-		}
-	}
-	if len(got) != recorded {
+	if len(got) != len(sums) {
 		// Every recorded name matched above, so the extra length is an
 		// unrecorded file; guard on the first one's bytes like a change.
 		for _, name := range slices.Sorted(maps.Keys(got)) {
-			if _, recorded := sums[name]; !recorded {
+			if _, known := sums[name]; !known {
 				return false, &changedFileError{errors.New("unexpected installation files"), filepath.Join(bin, name), got[name]}
 			}
 		}
@@ -450,31 +450,26 @@ func verifyLauncher(bin string, arts []artifact) error {
 	return &changedFileError{repair(arts[0].name), path, fmt.Sprintf("%x", sha256.Sum256(data))}
 }
 
-// historicalComponents names receipt-pinned components the current catalog no
-// longer ships. A pre-upgrade bundle keeps them on disk until an explicit
-// removal, so their recorded files are inert rather than damage.
-func historicalComponents(arts []artifact, sums map[string]string) map[string]bool {
-	current := map[string]bool{}
-	for _, a := range arts {
-		current[a.name] = true
-	}
-	historical := map[string]bool{}
+// removedReceipt reports whether the receipt names a component the current
+// catalog no longer ships. A pre-upgrade bundle keeps those on disk until an
+// explicit removal, so their recorded files are inert rather than damage.
+func removedReceipt(arts []artifact, sums map[string]string) bool {
 	for name := range sums {
-		if component, ok := strings.CutPrefix(name, "@"); ok && !current[component] {
-			historical[component] = true
+		if component, ok := strings.CutPrefix(name, "@"); ok && !ownedByCurrent("@"+component, arts) {
+			return true
 		}
 	}
-	return historical
+	return false
 }
 
-// ownedByCurrent reports whether a recorded file belongs to a component the
-// current catalog still ships: its executable, a subtree it extracted, or its
-// package. A pre-upgrade bundle recorded files no current component produces —
-// the Pi tarball's own package tree at the bin root, a private Node — and those
-// belong to none of these names.
+// ownedByCurrent reports whether a recorded name belongs to a component the
+// current catalog still ships: its executable, its pin, a subtree it extracted,
+// or its package. A pre-upgrade bundle recorded files no current component
+// produces — the Pi tarball's own package tree at the bin root, a private Node —
+// and those belong to none of these names.
 func ownedByCurrent(name string, arts []artifact) bool {
 	for _, a := range arts {
-		if name == a.name || strings.HasPrefix(name, a.name+"/") || strings.HasPrefix(name, "node_modules/"+a.name+"/") {
+		if name == a.name || name == "@"+a.name || strings.HasPrefix(name, a.name+"/") || strings.HasPrefix(name, "node_modules/"+a.name+"/") {
 			return true
 		}
 	}
@@ -482,14 +477,22 @@ func ownedByCurrent(name string, arts []artifact) bool {
 }
 
 // legacyReceiptName reports whether a recorded name belongs to a removed
-// component: one of its pins, or a file outside every current component once
-// the receipt names a removed one. Without a removed pin every recorded file
-// keeps its damage rule.
-func legacyReceiptName(name string, arts []artifact, historical map[string]bool) bool {
-	if component, ok := strings.CutPrefix(name, "@"); ok {
-		return historical[component]
+// component once the receipt names one. Without a removed component every
+// recorded file keeps its damage rule.
+func legacyReceiptName(name string, arts []artifact, stale bool) bool {
+	return stale && !ownedByCurrent(name, arts)
+}
+
+// dropRemoved deletes the names a stale receipt records for removed components.
+func dropRemoved(names map[string]string, arts []artifact, stale bool) {
+	if !stale {
+		return
 	}
-	return len(historical) > 0 && !ownedByCurrent(name, arts)
+	for name := range names {
+		if legacyReceiptName(name, arts, stale) {
+			delete(names, name)
+		}
+	}
 }
 
 func readReceipt(dst string) (map[string]string, error) {
@@ -529,12 +532,8 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 		return ""
 	}
 	arts := components(id)
-	legacy := historicalComponents(arts, sums)
-	for name := range sums {
-		if legacyReceiptName(name, arts, legacy) {
-			delete(sums, name)
-		}
-	}
+	stale := removedReceipt(arts, sums)
+	dropRemoved(sums, arts, stale)
 	for _, a := range arts {
 		delete(sums, "@"+a.name)
 	}

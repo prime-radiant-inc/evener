@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -22,14 +20,7 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\nexit 1\n"))
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("operator runtime"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
+	stageOperatorPATH(t, "codex", "node")
 	receiver := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, LocalHostName: "recipe-receiver"})
 	handler := receiver.Handler()
 	unauthenticated := httptest.NewRequest(http.MethodGet, "/rpc", nil)
