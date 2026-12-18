@@ -296,7 +296,7 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        let arrangement = arrangedRows(rows, verbosity: verbosity, dividerTurnId: dividerTurnId)
+        let arrangement = arrangedRows(rows, verbosity: verbosity)
         for (index, arranged) in arrangement.enumerated() {
             let head = arranged.firstRow
             upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
@@ -453,11 +453,11 @@ func actionGroupID(_ key: String) -> String {
 /// `rows` as `verbosity` lays them out. Where action groups are arranged,
 /// each unbroken stretch of thoughts and ordinary calls that holds a
 /// call is one group. Anything else ends a stretch: a reply, a message, a
-/// notice, a non-ordinary call, a call that is a row of its own, the unread
-/// divider. A stretch of thoughts alone leaves them rows of their own, and a
+/// notice, a non-ordinary call, a call that is a row of its own, the end of
+/// its turn. A stretch of thoughts alone leaves them rows of their own, and a
 /// lone call where groups start open is a line of its own, since an open
 /// header would say nothing the line does not.
-func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String?) -> [ArrangedRow] {
+func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [ArrangedRow] {
     guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
     var arranged: [ArrangedRow] = []
     // The stretch so far, how many calls it holds, and its id once a call
@@ -480,7 +480,9 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, divid
         id = nil
     }
     for row in rows {
-        if let last = stretch.last, row.turnId == dividerTurnId, last.turnId != dividerTurnId { close() }
+        // A stretch belongs to one turn, so the unread divider, which
+        // stands between turns, never splits one.
+        if let last = stretch.last, row.turnId != last.turnId { close() }
         if row.isThought {
             stretch.append(row)
             continue

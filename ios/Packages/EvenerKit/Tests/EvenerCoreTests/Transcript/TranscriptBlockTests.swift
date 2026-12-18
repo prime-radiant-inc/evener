@@ -674,7 +674,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let chat = await arrange([first, second], verbosity: .chat)
 
         #expect(shape(chat) == [
-            "actions:2:closed", "prose0", "actions:2:closed",
+            "actions:2:closed", "prose0", "actions:1:closed", "actions:1:closed",
         ])
 
         let decision = makeItem("decision", "systemMessage") { $0.eventKind = .approvalDecision }
@@ -684,7 +684,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(shape(intent) == ["step:e:closed", "row", "step:f:closed"])
     }
 
-    @Test func adjacentOrdinaryCallsAcrossTurnsStayOneGroupUntilTheUnreadDivider() async throws {
+    @Test func aStretchBelongsToOneTurn() async throws {
         func timedTurn(_ id: String, _ calls: ClosedRange<Int>, start: TimeInterval, end: TimeInterval) -> TurnModel {
             var turn = makeTurn(calls.map { tool("t\($0)", turnId: id) }, id: id)
             turn.startedAt = Date(timeIntervalSince1970: start)
@@ -699,34 +699,37 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             third,
         ]
 
-        // A quiet gap between turns leaves no clock and no new group.
+        // The agent's next turn starts a stretch of its own, however close
+        // its calls stand to the last turn's.
         let whole = await arrange(turns, verbosity: .chat)
-        #expect(groupedActions(whole).map(\.count) == [14])
+        #expect(groupedActions(whole).map(\.count) == [6, 5, 3])
+        #expect(Set(whole.filter { if case .actionGroup = $0.content { true } else { false } }.map(\.turnId))
+            == ["turn-1", "turn-2", "turn-3"])
 
-        // The unread boundary is a real group boundary.
+        // The unread divider stands between two turns' stretches.
         let split = await arrange(turns, verbosity: .chat, dividerTurnId: "turn-3")
         let groups = split.compactMap { block -> (id: String, count: Int)? in
             guard case .actionGroup(let count, _) = block.content else { return nil }
             return (block.id, count)
         }
-        #expect(groups.map(\.count) == [11, 3])
-        #expect(Set(groups.map(\.id)).count == 2)
+        try #require(groups.map(\.count) == [6, 5, 3])
+        #expect(Set(groups.map(\.id)).count == 3)
         let divider = try #require(split.firstIndex { block in
             if case .seenDivider = block.content { true } else { false }
         })
-        let firstGroup = try #require(split.firstIndex { $0.id == groups[0].id })
-        let secondGroup = try #require(split.firstIndex { $0.id == groups[1].id })
+        let firstGroup = try #require(split.firstIndex { $0.id == groups[1].id })
+        let secondGroup = try #require(split.firstIndex { $0.id == groups[2].id })
         #expect(firstGroup < divider && divider < secondGroup)
 
         // Find opens the far group, which hides the matching call, and only it.
-        let farGroupID = groups[1].id
+        let farGroupID = groups[2].id
         #expect(farGroupID == actionGroupID("step:call-t12"))
         let found = await arrange(turns, findDisclosures: [farGroupID: true], verbosity: .chat, dividerTurnId: "turn-3")
         #expect(found.first { $0.id == farGroupID }?.content == .actionGroup(count: 3, isOpen: true))
         let farMembers = found.filter { $0.memberOf == farGroupID }
         #expect(stepBlocks(farMembers).map { $0.row.id } == ["t12", "t13", "t14"])
         #expect(farMembers.contains { $0.searchText.contains("far side needle") })
-        #expect(!found.contains { $0.memberOf == groups[0].id })
+        #expect(!found.contains { $0.memberOf == groups[0].id || $0.memberOf == groups[1].id })
     }
 
     @Test func recordedTimesArriveOnceOnTheMessageTheSplitReplyAndTheGroup() async throws {
@@ -932,7 +935,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             "actions:1:open", "thought:t1", "step:a:closed", "prose0",
             "actions:3:open", "thought:t2", "step:b:closed", "activity", "thought:t3", "step:c:closed", "activity",
             "actions:1:open", "thought:t4", "step:e:closed", "step:future:closed",
-            "actions:2:open", "thought:t5", "step:g:closed", "thought:t6", "thought:t7", "step:h:closed",
+            "actions:1:open", "thought:t5", "step:g:closed", "thought:t6",
+            // The next turn starts a stretch of its own.
+            "actions:1:open", "thought:t7", "step:h:closed",
             // Thoughts with no call between them make no group.
             "thought:t8", "prose0",
         ])
