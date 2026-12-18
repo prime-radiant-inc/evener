@@ -38,4 +38,11 @@ Orchestrate multi-step work in deterministic ES2020 JavaScript inside `run_code`
 - **Never swallow pass-through errors:** `cancelled`, `policy`, `approval`, and `LimitError` (`isPassThroughError(err)`) must abort loops and retries immediately (`pipeline`, `llm.map`, and `scheduleDAG` rethrow them automatically even under `on_error: "collect"`).
 - **Split human-review checkpoints across turns:** there is no interactive approval pause inside a cell; end the cell with a compact structured summary and checkpointed state so the outer turn and human partner can review before launching the next phase.
 
+## Contract-first sharding
+
+- **Commit the shape before fan-out:** recon existing public constructors, signatures, tests, and event ordering first. Write a shared contract module or document listing exact interfaces, invariants, test commands, and acceptance checks, and commit it on the base branch before calling `agents.spawn` with worktree isolation. Worktrees fork committed HEAD, so uncommitted root files are invisible to shards.
+- **Give every shard the real contract:** each prompt cites the contract commit and owned paths, requires existing tests for those paths plus new tests, and forbids inventing new public constructor arguments or cross-module dependencies. Keep tightly coupled modules under one owner; prefer fewer, interface-coherent shards.
+- **Verify through public modules:** the root integration test must instantiate real public modules, not fake wiring assembled around an invented interface. Never edit a test expectation to match the implementation; send a contract mismatch back to the shard.
+- **State terminal behavior explicitly:** for abort or cancellation paths, specify which completion signals must still fire once, which events are suppressed, and that abort/cancel methods are idempotent and return the promised type. Client send paths must preserve ready/queue guards.
+
 For complete runnable JS patterns (including multi-stage `pipeline`, adversarial verify, loop-until-dry, and implement-review-resume with `agents.send`), load `use_skill(skill_name="using-code-mode", doc="references/workflows.md")` and `use_skill(skill_name="using-code-mode", doc="references/api-reference.md")`.
