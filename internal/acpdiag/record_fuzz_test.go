@@ -1,6 +1,7 @@
 package acpdiag
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -49,7 +50,7 @@ func FuzzConsumeLaunchFile(f *testing.F) {
 		}
 		want, _ := json.Marshal(d)
 		have, _ := json.Marshal(got)
-		if string(want) != string(have) {
+		if !bytes.Equal(want, have) {
 			t.Fatalf("history changed the diagnostic:\n%s\n%s", want, have)
 		}
 	})
