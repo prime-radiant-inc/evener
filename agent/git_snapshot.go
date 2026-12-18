@@ -162,7 +162,9 @@ func snapshotGit(ctx context.Context, env execenv.ExecutionEnvironment, cwd stri
 	// wrong one (#4568 round 2). A capped STDERR is not the status parser's
 	// business — it reads stdout — so a noisy stderr no longer discards counts
 	// that were read whole (#4621 round 15).
-	if st, err := run("status", "--porcelain"); err != nil && !gitExited(err) {
+	// -c core.fsmonitor=false keeps status from starting an fsmonitor daemon
+	// that can hold the worktree open and block a later git worktree remove.
+	if st, err := run("-c", "core.fsmonitor=false", "status", "--porcelain"); err != nil && !gitExited(err) {
 		probeFailed = true
 	} else if err == nil && st.ExitCode == 0 && !st.StdoutTruncated {
 		statusKnown = true
