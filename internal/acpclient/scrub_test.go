@@ -117,3 +117,20 @@ func TestScrubJSONKeepsValidJSONAndScrubsEscapedValues(t *testing.T) {
 		t.Fatal("kept a document that does not parse")
 	}
 }
+
+func TestInitializeIdentityIsScrubbedAndCapped(t *testing.T) {
+	const secret = "agent-secret-0123"
+	// Each 3-byte rune straddles the 256-byte cap.
+	name := "\x1b[31m" + secret + "\x01" + strings.Repeat("\u20ac", 200)
+	cmd := command(t, "reject:session/new")
+	rejectWith(cmd, "-32603")
+	cmd.Env = append(cmd.Env, "EVENER_ACP_TEST_AGENT_NAME="+name)
+	_, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, map[string]string{secret: "$AGENT"})
+	le := asLaunchError(t, err)
+	if strings.ContainsAny(le.InitializeName, "\x1b\x01") || strings.Contains(le.InitializeName, secret) || !strings.HasPrefix(le.InitializeName, "$AGENT") {
+		t.Fatalf("name %q", le.InitializeName)
+	}
+	if len(le.InitializeName) > maxIdentityLen || !utf8.ValidString(le.InitializeName) {
+		t.Fatalf("name is %d bytes, valid utf8 %v", len(le.InitializeName), utf8.ValidString(le.InitializeName))
+	}
+}

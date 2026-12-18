@@ -127,7 +127,12 @@ func peer(mode string) int {
 			if mode == "options-gate" {
 				caps = `{"loadSession":true,"sessionCapabilities":{"options":{}}}`
 			}
-			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"agentInfo":{"name":"peer-agent","version":"1.2"},"authMethods":[]}`, version, caps))
+			agentName := "peer-agent"
+			if named := os.Getenv("EVENER_ACP_TEST_AGENT_NAME"); named != "" {
+				agentName = named
+			}
+			name, _ := json.Marshal(agentName)
+			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"agentInfo":{"name":%s,"version":"1.2"},"authMethods":[]}`, version, caps, name))
 			if mode == "last-line" {
 				fmt.Fprint(os.Stderr, "final-canary\n")
 				return 3

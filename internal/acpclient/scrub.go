@@ -61,6 +61,19 @@ func secretReplacer(secrets map[string]string) *strings.Replacer {
 	return strings.NewReplacer(pairs...)
 }
 
+// maxIdentityLen bounds the harness name and version kept for diagnosis.
+const maxIdentityLen = 256
+
+// scrubIdentity scrubs a harness name or version and caps it at maxIdentityLen
+// bytes, cutting on a UTF-8 boundary.
+func scrubIdentity(text string, secrets map[string]string) string {
+	text = scrub(text, secrets, false)
+	if len(text) <= maxIdentityLen {
+		return text
+	}
+	return strings.ToValidUTF8(text[:maxIdentityLen], "")
+}
+
 // scrubJSON scrubs every string in a JSON document and keeps it valid JSON.
 // Scrubbing the encoded text could miss a secret split by JSON escaping. A
 // document that does not parse is dropped.
@@ -99,6 +112,8 @@ func scrubValue(v any, secrets map[string]string) any {
 // never holds raw harness output. stderrWrapped says the stderr tail lost its start.
 func (e *LaunchError) scrub(secrets map[string]string, stderrWrapped bool) {
 	e.Stderr = scrub(e.Stderr, secrets, stderrWrapped)
+	e.InitializeName = scrubIdentity(e.InitializeName, secrets)
+	e.InitializeVersion = scrubIdentity(e.InitializeVersion, secrets)
 	if e.Peer != nil {
 		peer := *e.Peer
 		peer.Message = scrub(peer.Message, secrets, false)
