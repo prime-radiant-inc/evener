@@ -244,7 +244,7 @@ func Leftover(stateDir, id string) bool {
 	if err != nil {
 		return false
 	}
-	return len(legacyComponents(components(id), sums)) > 0
+	return len(historicalComponents(components(id), sums)) > 0
 }
 
 // Install publishes a complete installation or leaves the destination untouched.
@@ -358,10 +358,13 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	legacy := legacyComponents(arts, sums)
+	if err := verifyLauncher(bin, arts); err != nil {
+		return false, err
+	}
+	legacy := historicalComponents(arts, sums)
 	recorded := 0
 	for name, sum := range sums {
-		if legacyReceiptName(name, legacy) {
+		if legacyReceiptName(name, arts, legacy) {
 			continue
 		}
 		recorded++
@@ -386,7 +389,7 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		}
 	}
 	for name := range got {
-		if legacyFile(name, legacy) {
+		if legacyReceiptName(name, arts, legacy) {
 			delete(got, name)
 		}
 	}
@@ -403,39 +406,65 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	return true, nil
 }
 
-// legacyComponents names receipt-recorded components the current catalog no
+// verifyLauncher pins a connector whose executable bytes the installer writes
+// rather than extracts. A pre-split Pi receipt matches its own private-node
+// launcher, so only a comparison with the current shape finds it and routes
+// the installation to repair.
+func verifyLauncher(bin string, arts []artifact) error {
+	if len(arts) == 0 || arts[0].format != "npm-lock" {
+		return nil
+	}
+	path := filepath.Join(bin, arts[0].name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return &absentFileError{repair(arts[0].name), path}
+	}
+	if string(data) == piLauncher {
+		return nil
+	}
+	return &changedFileError{repair(arts[0].name), path, fmt.Sprintf("%x", sha256.Sum256(data))}
+}
+
+// historicalComponents names receipt-pinned components the current catalog no
 // longer ships. A pre-upgrade bundle keeps them on disk until an explicit
 // removal, so their recorded files are inert rather than damage.
-func legacyComponents(arts []artifact, sums map[string]string) map[string]bool {
+func historicalComponents(arts []artifact, sums map[string]string) map[string]bool {
 	current := map[string]bool{}
 	for _, a := range arts {
 		current[a.name] = true
 	}
-	legacy := map[string]bool{}
+	historical := map[string]bool{}
 	for name := range sums {
 		if component, ok := strings.CutPrefix(name, "@"); ok && !current[component] {
-			legacy[component] = true
+			historical[component] = true
 		}
 	}
-	return legacy
+	return historical
 }
 
-func legacyReceiptName(name string, legacy map[string]bool) bool {
-	if component, ok := strings.CutPrefix(name, "@"); ok {
-		return legacy[component]
-	}
-	return legacyFile(name, legacy)
-}
-
-// legacyFile reports whether a recorded path belongs to a removed component:
-// the component's own executable, a subtree it extracted, or its package.
-func legacyFile(name string, legacy map[string]bool) bool {
-	for component := range legacy {
-		if name == component || strings.HasPrefix(name, component+"/") || strings.HasPrefix(name, "node_modules/"+component+"/") {
+// ownedByCurrent reports whether a recorded file belongs to a component the
+// current catalog still ships: its executable, a subtree it extracted, or its
+// package. A pre-upgrade bundle recorded files no current component produces —
+// the Pi tarball's own package tree at the bin root, a private Node — and those
+// belong to none of these names.
+func ownedByCurrent(name string, arts []artifact) bool {
+	for _, a := range arts {
+		if name == a.name || strings.HasPrefix(name, a.name+"/") || strings.HasPrefix(name, "node_modules/"+a.name+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// legacyReceiptName reports whether a recorded name belongs to a removed
+// component: one of its pins, or a file outside every current component once
+// the receipt names a removed one. Without a removed pin every recorded file
+// keeps its damage rule.
+func legacyReceiptName(name string, arts []artifact, historical map[string]bool) bool {
+	if component, ok := strings.CutPrefix(name, "@"); ok {
+		return historical[component]
+	}
+	return len(historical) > 0 && !ownedByCurrent(name, arts)
 }
 
 func readReceipt(dst string) (map[string]string, error) {
@@ -475,9 +504,9 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 		return ""
 	}
 	arts := components(id)
-	legacy := legacyComponents(arts, sums)
+	legacy := historicalComponents(arts, sums)
 	for name := range sums {
-		if legacyReceiptName(name, legacy) {
+		if legacyReceiptName(name, arts, legacy) {
 			delete(sums, name)
 		}
 	}

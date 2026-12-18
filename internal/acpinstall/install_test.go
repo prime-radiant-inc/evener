@@ -245,7 +245,7 @@ func seedPreUpgradePi(t *testing.T, keepLegacy bool) (root string) {
 	}
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 	receipt := map[string]string{"@pi-acp": arts[0].sha256, "@pi": "pin", "@node": "pin"}
-	files := map[string]string{"pi-acp": "connector", piEntryPoint: "entrypoint"}
+	files := map[string]string{"pi-acp": piLauncher, piEntryPoint: "entrypoint"}
 	if keepLegacy {
 		files["pi"], files["node"] = "agent", "runtime"
 	}
@@ -483,5 +483,153 @@ func TestInstallLeavesUnmanagedDirectoryAlone(t *testing.T) {
 	names, err := os.ReadDir(dst)
 	if err != nil || len(names) != 0 {
 		t.Fatal(names, err)
+	}
+}
+
+// oldPiLauncher is the pre-split launcher: it execs the Node runtime the old
+// bundle shipped beside the adapter.
+const oldPiLauncher = "#!/bin/sh\nexec \"${0%/*}/node\" \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
+
+// seedPiBundle writes one managed Pi directory with the given launcher and
+// extra recorded files, under a receipt that pins the connector plus the
+// removed pi and node components the old bundle shipped.
+func seedPiBundle(t *testing.T, launcher string, extra map[string]string) (root string) {
+	t.Helper()
+	arts := components("pi")
+	if len(arts) == 0 {
+		t.Skip("pi connector is unavailable on this platform")
+	}
+	root = t.TempDir()
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	receipt := map[string]string{"@pi-acp": arts[0].sha256, "@pi": "pin", "@node": "pin"}
+	files := map[string]string{"pi-acp": launcher, piEntryPoint: "entrypoint"}
+	for name, data := range extra {
+		files[name] = data
+	}
+	for name, data := range files {
+		path := filepath.Join(bin, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+		receipt[name] = sum(data)
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// TestPreUpgradePiLauncherIsDamage pins the launcher repair: the old bundle's
+// receipt matches its own private-node launcher, so only a comparison against
+// the current launcher shape catches it and routes the row to repair.
+func TestPreUpgradePiLauncherIsDamage(t *testing.T) {
+	root := seedPiBundle(t, oldPiLauncher, nil)
+	if ok, err := Inspect(root, "pi"); ok || RepairComponent(err) != "pi-acp" {
+		t.Fatalf("pre-upgrade launcher: ok=%v err=%v", ok, err)
+	}
+	// The launcher the installer writes today is admitted.
+	current := seedPiBundle(t, piLauncher, nil)
+	if ok, err := Inspect(current, "pi"); !ok || err != nil {
+		t.Fatalf("current launcher: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestPreUpgradePiTarballTreeFilesAreLeftovers pins the migration classification:
+// the old pi tarball unpacked its own package tree at the managed bin root, and
+// none of those files belongs to a component the catalog still ships. Deleting
+// or rewriting one is inert, so it never blocks the connector.
+func TestPreUpgradePiTarballTreeFilesAreLeftovers(t *testing.T) {
+	root := seedPiBundle(t, piLauncher, map[string]string{
+		"package.json":           "{}",
+		"photon_rs_bg.wasm":      "wasm",
+		"README.md":              "readme",
+		"CHANGELOG.md":           "changes",
+		"assets/logo.png":        "png",
+		"docs/guide.md":          "guide",
+		"examples/demo.sh":       "#!/bin/sh\n",
+		"export-html/index.html": "<html></html>",
+		"theme/dark.json":        "{}",
+		"node_modules/@mariozechner/packages/package.json": "{}",
+	})
+	if !Leftover(root, "pi") {
+		t.Fatal("pre-split tree was not reported as a leftover")
+	}
+	before := RecordedFilesFingerprint(root, "pi")
+	if before == "" {
+		t.Fatal("pre-split tree has no readable recorded shape")
+	}
+	if ok, err := Inspect(root, "pi"); !ok || err != nil {
+		t.Fatalf("current connector with a pre-split tree: ok=%v err=%v", ok, err)
+	}
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	for _, name := range []string{"package.json", "assets/logo.png", "node_modules/@mariozechner/packages/package.json"} {
+		if err := os.Remove(filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "README.md"), []byte("rewritten and longer"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := RecordedFilesFingerprint(root, "pi"); got != before {
+		t.Fatal("a leftover changed the recorded shape")
+	}
+	if ok, err := Inspect(root, "pi"); !ok || err != nil {
+		t.Fatalf("a leftover was treated as damage: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestPreUpgradeCodexAgentFileIsALeftover is the same contract for the old
+// @openai/codex package: its recorded files are inert beside the current
+// connector, and only files the current catalog ships keep a damage rule.
+func TestPreUpgradeCodexAgentFileIsALeftover(t *testing.T) {
+	arts := components("codex")
+	if len(arts) == 0 {
+		t.Skip("codex connector is unavailable on this platform")
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "harnesses", "codex", "bin")
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	files := map[string]string{
+		"codex-acp": "connector",
+		"node_modules/@openai/codex/package.json": "{}",
+	}
+	receipt := map[string]string{"@codex-acp": arts[0].sha256, "@@openai/codex": "pin"}
+	for name, data := range files {
+		path := filepath.Join(bin, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+		receipt[name] = sum(data)
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "codex", "receipt.json"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := RecordedFilesFingerprint(root, "codex")
+	if before == "" {
+		t.Fatal("old codex package has no readable recorded shape")
+	}
+	if err := os.Remove(filepath.Join(bin, "node_modules/@openai/codex/package.json")); err != nil {
+		t.Fatal(err)
+	}
+	if got := RecordedFilesFingerprint(root, "codex"); got != before {
+		t.Fatal("the old agent package changed the recorded shape")
+	}
+	if ok, err := Inspect(root, "codex"); !ok || err != nil {
+		t.Fatalf("the old agent package was treated as damage: ok=%v err=%v", ok, err)
 	}
 }
