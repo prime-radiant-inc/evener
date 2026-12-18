@@ -152,7 +152,9 @@ func TestCompactionRedisclosesDeferredToolDisclosedButNeverCalled(t *testing.T) 
 // call the first fold already removed.
 func TestCompactionRedisclosesDeferredToolSchemaAcrossSecondFold(t *testing.T) {
 	t.Parallel()
-	sess, _ := newRedisclosureSession(t, summarizeStep(), summarizeStep())
+	sess, _ := newRedisclosureSession(t, summarizeStep(), func(llm.Request) llm.Response {
+		return agenttest.FinalResponse("second summary of earlier turns")
+	})
 	defer sess.Close()
 
 	seedNumberedSessionHistory(t, sess, 12)
