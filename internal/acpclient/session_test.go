@@ -194,6 +194,8 @@ func peer(mode string) int {
 					response(f.ID, `{}`)
 				case "undecodable-session-id":
 					response(f.ID, `{"sessionId":5}`)
+				case "undecodable-session-id-null-error":
+					fmt.Fprintf(os.Stdout, `{"id":%s,"result":{"sessionId":5},"error":null}`+"\n", f.ID)
 				case "advertise":
 					response(f.ID, `{"sessionId":"vendor-7","configOptions":[`+
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+

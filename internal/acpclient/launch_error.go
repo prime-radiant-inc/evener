@@ -138,13 +138,22 @@ func (w *replyWatcher) scan(chunk []byte) {
 		}
 		var f struct {
 			Method string
+			ID     json.RawMessage `json:"id"`
 			Error  json.RawMessage
 		}
-		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && f.Error != nil {
+		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) && isJSONValue(f.Error) {
 			w.errorReplies.Add(1)
 		}
 		w.partial = w.partial[end+1:]
 	}
+}
+
+// isJSONValue reports whether a field is present and not JSON null. The SDK
+// reads a null "error" as absent and a null "id" as no reply to any request,
+// so neither makes a frame an error reply.
+func isJSONValue(raw json.RawMessage) bool {
+	v := bytes.TrimSpace(raw)
+	return len(v) > 0 && !bytes.Equal(v, []byte("null"))
 }
 
 // stop ends watching; frames after a binding are not parsed.

@@ -215,6 +215,13 @@ func TestUndecodableSuccessReplyIsUncertain(t *testing.T) {
 	}
 }
 
+func TestNullErrorOnSuccessReplyIsNotAnErrorReply(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "undecodable-session-id-null-error"), "")
+	if le.Refused() || le.Peer != nil || le.SessionNew != SessionNewPending {
+		t.Fatalf("session/new %v refused %v peer %+v: \"error\":null is a success reply", le.SessionNew, le.Refused(), le.Peer)
+	}
+}
+
 func TestResumeFailureIsNeverRefused(t *testing.T) {
 	cmd := command(t, "reject:session/resume")
 	rejectWith(cmd, "-32603")
