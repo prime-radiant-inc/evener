@@ -5,12 +5,12 @@ import Testing
 @testable import EvenerCore
 
 /// Two stretches of one turn, each a call and the agent's words after it.
-private let twoStretches = Kit.turn("turn-1", 5, [
-    Kit.item("turn-1", 0) { $0.type = "userMessage"; $0.text = "Read both notes" },
-    Kit.item("turn-1", 1) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-1" },
-    Kit.item("turn-1", 2) { $0.text = "The first note is read." },
-    Kit.item("turn-1", 3) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-3" },
-    Kit.item("turn-1", 4) { $0.text = "Both notes are read." },
+private let twoStretches = Kit.turn("turn-1", 15, [
+    Kit.item("turn-1", 10) { $0.type = "userMessage"; $0.text = "Read both notes" },
+    Kit.item("turn-1", 11) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-1" },
+    Kit.item("turn-1", 12) { $0.text = "The first note is read." },
+    Kit.item("turn-1", 13) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-3" },
+    Kit.item("turn-1", 14) { $0.text = "Both notes are read." },
 ])
 
 /// A conversation read over a scripted hub whose app keeps what it saves in
@@ -18,7 +18,7 @@ private let twoStretches = Kit.turn("turn-1", 5, [
 /// app after a relaunch.
 @MainActor
 private func readConversation(
-    on storage: InMemoryPersistence, hub saved: SavedHub? = nil
+    on storage: InMemoryPersistence, hub saved: SavedHub? = nil, olderCursor: String = ""
 ) async throws -> (BoardHarness, HubScope, SessionScope) {
     let wire = try BoardHarness(saved: saved)
     let hub = HubScope(
@@ -30,7 +30,7 @@ private func readConversation(
     let scope = try #require(hub.conversation)
     let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
     let params = try frame.params(as: ThreadReadParams.self)
-    wire.reply(frame, Kit.read([twoStretches], requestGeneration: params.requestGeneration))
+    wire.reply(frame, Kit.read([twoStretches], requestGeneration: params.requestGeneration, olderCursor: olderCursor))
     try await settled("the conversation is arranged") {
         scope.presentation.isReady && scope.presentation.blocks.filter(isActionGroup).count == 2
     }
@@ -106,5 +106,65 @@ struct FoldStateTests {
         defer { relaunched.shutDown() }
         #expect(folds(reopened.presentation) == toggled)
         await again.close()
+    }
+
+    @Test func nothingButTheReadingItselfMovesWhatThePersonOpened() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage, olderCursor: "previous")
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let groups = presentation.blocks.filter(isActionGroup)
+        let first = try #require(presentation.blocks.first { $0.memberOf == groups[0].id })
+        presentation.toggle(first.id)
+        presentation.toggle(groups[1].id)
+        let toggled = folds(presentation)
+        func unchanged() -> Bool { folds(presentation).filter { toggled[$0.key] != nil } == toggled }
+
+        // Older history loads above.
+        let leave = scope.thread.olderPages.activate("reader")
+        defer { leave() }
+        _ = scope.thread.olderPages.request("reader")
+        let page = try #require(await wire.next(WireMethod.evenerThreadHistoryTurnsList.name))
+        wire.reply(page, Kit.page([Kit.turn("turn-0", 2, [Kit.item("turn-0", 1)])]))
+        try await settled("the older turn is arranged") { presentation.blocks.contains { $0.turnId == "turn-0" } }
+        #expect(unchanged())
+
+        // New rows arrive: the agent's next turn.
+        let next = Kit.item("turn-2", 15) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-5" }
+        scope.thread.receive(Kit.updated([next], [Kit.turn("turn-2", 16)]))
+        try await settled("the next turn is arranged") { presentation.blocks.contains { $0.turnId == "turn-2" } }
+        #expect(unchanged())
+
+        // Find reveals and opens, then puts everything back.
+        presentation.beginFind()
+        presentation.setFindQuery("read", near: nil)
+        presentation.endFind()
+        #expect(unchanged())
+
+        // The person leaves and comes back, which moves the unread divider.
+        scope.transcript.leftFront()
+        scope.transcript.cameToFront(openAtUnread: true)
+        try await settled("the conversation is arranged again") { presentation.isReady }
+        #expect(unchanged())
+
+        // The connection drops and comes back, and the thread is read again.
+        await wire.drop()
+        try await wire.connect()
+        let reread = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
+        let params = try reread.params(as: ThreadReadParams.self)
+        var latest = Kit.turn("turn-2", 16, [next])
+        latest.status = "completed"
+        wire.reply(reread, Kit.read([twoStretches, latest], requestGeneration: params.requestGeneration))
+        try await settled("the reread is arranged") { !scope.thread.isReading && presentation.isReady }
+        #expect(unchanged())
+
+        // A level the person picks on the phone sets every fold to its default.
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the phone's level applies") { presentation.arrangedVerbosity == .intent }
+        hub.transcriptDisplay.setLocal(.tools)
+        try await settled("the phone's level applies again") { presentation.arrangedVerbosity == .tools }
+        #expect(folds(presentation)[first.id] == false)
+        #expect(folds(presentation)[groups[1].id] == true)
+        await wire.close()
     }
 }
