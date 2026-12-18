@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"primeradiant.com/evener/envvars/userdirs"
@@ -73,7 +75,11 @@ func runHarnessCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), harnessCheckTimeout)
+	// Ctrl-C cancels the check, so the harness is torn down and the deferred
+	// removal of the disposable directory runs.
+	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(interrupted, harnessCheckTimeout)
 	defer cancel()
 
 	profile, err := acpprofile.Lookup(root, id)

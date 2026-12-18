@@ -387,6 +387,43 @@ func TestHarnessCheckCachesAgentVersion(t *testing.T) {
 	check("", "#!/bin/sh\nexit 1\n")
 }
 
+// A check that finds the harness signed out reuses the version its diagnostic
+// already probed, so the agent runs once, not twice.
+func TestHarnessCheckLoginRequiredProbesVersionOnce(t *testing.T) {
+	h, _, row := managedCodex(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "probe-mode"), []byte("login"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	count := filepath.Join(t.TempDir(), "version-probes")
+	agent := filepath.Join(os.Getenv("PATH"), "codex")
+	script := fmt.Sprintf("#!/bin/sh\necho x >> %q\necho 4.5.6\n", count)
+	if err := os.WriteFile(agent, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "check completion", func() bool {
+		e := row()
+		return e.Operation != nil && e.Operation.ID == result.Operation.ID && e.Operation.Stage == "failed"
+	})
+	if e := row(); e.AgentVersion != "4.5.6" {
+		t.Fatalf("cached agent version = %q", e.AgentVersion)
+	}
+	probes, err := os.ReadFile(count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(probes), "\n"); n != 1 {
+		t.Fatalf("version probed %d times, want 1", n)
+	}
+}
+
 func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
 	acpTestHost(t)
 	root, err := userdirs.DefaultStateRoot()

@@ -373,18 +373,22 @@ func checkACPPermissionNavigation(ctx context.Context, t *testing.T, client *app
 func checkACPStartBeforeSignIn(ctx context.Context, t *testing.T, client *appwire.Client, state string, params appwire.ThreadStartParams) {
 	t.Helper()
 	const genericKey = "ambiguous-start"
-	refusal := filepath.Join(params.CWD, "session-new-error.json")
+	// The first start's harness exits after receiving session/new without
+	// answering, so a session may exist and the outcome is unknown. The second
+	// is answered with a refusal, which created no session.
 	for _, tc := range []struct {
-		code        int
+		peerFile    string
+		peerContent string
 		wireCode    int
 		key         string
 		outcome     appwire.MutationOutcome
 		disposition appwire.RetryDisposition
 	}{
-		{-32603, appwire.CodeInternalError, genericKey, appwire.MutationOutcomeUnknown, appwire.RetryDispositionBlocked},
-		{-32000, appwire.CodeUnavailable, params.ClientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionNone},
+		{"session-new-exit", "1", appwire.CodeInternalError, genericKey, appwire.MutationOutcomeUnknown, appwire.RetryDispositionBlocked},
+		{"session-new-error.json", `{"code":-32000,"message":"fixture"}`, appwire.CodeUnavailable, params.ClientMutationID, appwire.MutationOutcomeNotAccepted, appwire.RetryDispositionNone},
 	} {
-		if err := os.WriteFile(refusal, fmt.Appendf(nil, `{"code":%d,"message":"fixture"}`, tc.code), 0600); err != nil {
+		steer := filepath.Join(params.CWD, tc.peerFile)
+		if err := os.WriteFile(steer, []byte(tc.peerContent), 0600); err != nil {
 			t.Fatal(err)
 		}
 		request := params
@@ -392,7 +396,10 @@ func checkACPStartBeforeSignIn(ctx context.Context, t *testing.T, client *appwir
 		_, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, request)
 		wire, data := wireErrorData(t, err)
 		if wire.Code != tc.wireCode || data.ClientMutationID != tc.key || data.MutationOutcome != tc.outcome || data.RetryDisposition != tc.disposition {
-			t.Fatalf("ACP error %d: wire code=%d data=%+v", tc.code, wire.Code, data)
+			t.Fatalf("ACP start with %s: wire code=%d data=%+v", tc.peerFile, wire.Code, data)
+		}
+		if err := os.Remove(steer); err != nil {
+			t.Fatal(err)
 		}
 	}
 	owners, err := rendezvous.ListStrict(filepath.Join(state, "run"))
@@ -409,8 +416,5 @@ func checkACPStartBeforeSignIn(ctx context.Context, t *testing.T, client *appwir
 	}
 	if len(journal.Records) != 1 || journal.Records[0].ClientMutationID != genericKey || journal.Records[0].State != hubcore.CreationStateUncertain {
 		t.Fatalf("creation records after refusals: %+v", journal.Records)
-	}
-	if err := os.Remove(refusal); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -317,7 +317,11 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 			}
 		}
 		agentVersion := ""
-		if outcome == "opened" || outcome == "loginRequired" {
+		switch {
+		case record:
+			// The diagnostic already probed the version.
+			agentVersion = diagnostic.AgentVersion
+		case outcome == "opened" || outcome == "loginRequired":
 			agentVersion = p.Version(ctx)
 		}
 		h.mu.Lock()

@@ -59,7 +59,15 @@ func TestHarnessProbePeer(t *testing.T) {
 			if r.Params.Cwd != cwd || len(r.Params.McpServers) != 0 {
 				os.Exit(4)
 			}
-			switch os.Getenv("PROBE_MODE") {
+			mode := os.Getenv("PROBE_MODE")
+			if mode == "" {
+				// A managed connector's environment is filtered, so a test steers
+				// the peer through a file beside its trace.
+				if steered, err := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("PROBE_TRACE")), "probe-mode")); err == nil {
+					mode = string(steered)
+				}
+			}
+			switch mode {
 			case "login":
 				result = `"error":{"code":-32000,"message":"private vendor data"}`
 			case "broken":

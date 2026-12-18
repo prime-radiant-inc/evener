@@ -134,6 +134,10 @@ func TestServeACPWirePeer(t *testing.T) {
 				}
 				select {}
 			}
+			if _, err := os.Stat("session-new-exit"); err == nil {
+				// The harness dies with session/new unanswered: a session may exist.
+				os.Exit(17)
+			}
 			if refusal, err := os.ReadFile("session-new-error.json"); err == nil {
 				send(map[string]any{"id": msg.ID, "error": json.RawMessage(refusal)})
 				continue
@@ -1042,6 +1046,89 @@ func TestACPStartHangAtSessionNewStaysUncertain(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+// A start the caller cancels is not a harness failure: nothing is recorded and
+// no diagnostic file is written.
+func TestACPStartCancelledByCallerRecordsNothing(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "session-new-hang", "1")
+	file := filepath.Join(t.TempDir(), "diagnostic.json")
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	done, stop, _ := r.start(t, nil, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
+	testwait.Until(t, "the peer to receive session/new", func() bool {
+		_, err := os.Stat(filepath.Join(r.wd, "session-new-received"))
+		return err == nil
+	})
+	stop()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	requireNoHistory(t, r.root, "fixture")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("a cancelled start wrote a diagnostic file: %v", err)
+	}
+}
+
+// A failed resume goes to the profile's history under the resume launcher,
+// even when the caller names a diagnostic file; only a fresh start hands its
+// diagnostic to the hub through that file.
+func TestACPResumeFailureRecordsHistoryNotLaunchFile(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	sessions := make(chan string, 1)
+	done, stop, _ := r.start(t, func(deps *serveDeps) {
+		realRegister := deps.register
+		deps.register = func(reg *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+			if err := realRegister(reg, dir, entry); err != nil {
+				return err
+			}
+			sessions <- entry.SessionID
+			return nil
+		}
+	}, "--acp-harness", "fixture")
+	var sessionID string
+	select {
+	case sessionID = <-sessions:
+	case err := <-done:
+		t.Fatalf("worker exited before registering: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("worker shutdown: %v", err)
+	}
+
+	// The harness now dies at launch, so the resume cannot bind.
+	launcher := filepath.Join(t.TempDir(), "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, launcher, nil)
+	file := filepath.Join(t.TempDir(), "diagnostic.json")
+	// A worker whose resume failed keeps serving the archived thread, so the
+	// test waits for the record and then stops it.
+	resumed, stopResumed, _ := r.start(t, nil, "--resume", sessionID, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
+	testwait.Until(t, "the failed resume to be recorded", func() bool {
+		_, found, err := acpdiag.Load(r.root, "fixture")
+		return err == nil && found
+	})
+	stopResumed()
+	<-resumed
+	got, _, loadErr := acpdiag.Load(r.root, "fixture")
+	if loadErr != nil || got.Launcher != acpdiag.LauncherResume {
+		t.Fatalf("history err=%v launcher=%q, want a %q record", loadErr, got.Launcher, acpdiag.LauncherResume)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("a failed resume wrote the launch file: %v", err)
 	}
 }
 

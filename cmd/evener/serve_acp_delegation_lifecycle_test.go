@@ -856,6 +856,26 @@ func TestDelegateChildFailureRecordsHistory(t *testing.T) {
 	}
 }
 
+// A child that launches clears its profile's earlier failure record.
+func TestDelegateChildSuccessClearsHistory(t *testing.T) {
+	const harnessID = "child-healthy"
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, t.TempDir(), "echo-brief") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	if err := acpdiag.Record(f.root, acpdiag.Diagnostic{ID: harnessID, Class: acpdiag.ClassExited, Launcher: acpdiag.LauncherDelegate}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	start := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "healthy", "brief": "launch fine", "request_id": "req-healthy-1",
+	})
+	waitDelegationSettled(t, session, 20, start.Run)
+	requireNoHistory(t, f.root, harnessID)
+}
+
 // delegationOutcomeRow is one row of the terminal outcome table: how the child
 // peer ends, and the status, reason, disposition and packet kind the parent's
 // delegate journal must record for that ending.
