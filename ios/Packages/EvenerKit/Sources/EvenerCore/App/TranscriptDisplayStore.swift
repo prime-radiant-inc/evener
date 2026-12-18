@@ -49,13 +49,16 @@ public final class TranscriptDisplayStore {
     }
 
     public var local: TranscriptDisplayConfig? { saved.choseLocal ? saved.local : settings.transcriptOverride }
-    /// This phone's own level, else the mobile default it saved and the hub
-    /// has not confirmed yet, else the hub's confirmed mobile default.
+    /// This phone's own level, else the mobile default it saved that is
+    /// still on its way to the hub, else the hub's confirmed mobile default.
+    /// A save the hub refused, or one another device's default overtook,
+    /// stays a draft in Settings and is not shown.
     public var effective: TranscriptDisplayConfig {
         local ?? submittedDraft(.mobile) ?? confirmed(.mobile).config
     }
     private func submittedDraft(_ layout: TranscriptViewportClass) -> TranscriptDisplayConfig? {
-        guard let draft = saved.drafts[layout], draft.submitted else { return nil }
+        guard let draft = saved.drafts[layout], draft.submitted,
+              !failed.contains(layout), !conflicted(layout) else { return nil }
         return draft.config
     }
     public var unsupported: Bool { session.isConnectionReady && !session.features.transcriptDisplaySettings }

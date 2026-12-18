@@ -394,4 +394,41 @@ struct FoldStateTests {
         #expect(folds(presentation).filter { toggled[$0.key] != nil } == toggled)
         await wire.close()
     }
+
+    /// The hub refuses a mobile default this phone saved, outright or because
+    /// another device's came first: what the phone shows falls back to the
+    /// hub's default, which no phone action brought, so the open conversation
+    /// keeps its level until it next comes to the front.
+    @Test(arguments: [false, true])
+    func aRefusedSaveLeavesTheOpenConversationUntilItsNextOpen(_ conflict: Bool) async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(
+            on: storage, level: nil, hubDefaults: true, mobileDefault: .tools)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let display = hub.transcriptDisplay
+        display.edit(.mobile, .intent)
+        display.save(.mobile)
+        let patch = try #require(await wire.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        try await settled("the saved default applies at once") { presentation.arrangedVerbosity == .intent }
+
+        let hubs: TranscriptVerbosity = conflict ? .full : .tools
+        if conflict {
+            wire.fail(patch, data: TranscriptDisplayConflictData(
+                evenerErrorInfo: .conflict, layout: .mobile, current: .init(revision: 3, config: .full)))
+        } else {
+            wire.fail(patch)
+        }
+        try await settled("the refusal lands") { display.failed.contains(.mobile) && display.effective == hubs }
+        try await arrangeAnotherTurn(scope)
+        #expect(presentation.arrangedVerbosity == .intent)
+
+        hub.show(nil)
+        hub.show(Kit.ref)
+        let reopened = try #require(hub.conversation)
+        try await settled("the hub's default applies on the next open") {
+            reopened.presentation.arrangedVerbosity == hubs
+        }
+        await wire.close()
+    }
 }

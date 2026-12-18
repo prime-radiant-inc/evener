@@ -106,4 +106,68 @@ import Testing
         store.close()
         await harness.close()
     }
+
+    /// A store connected to a scripted hub whose defaults it has read: Intent
+    /// on mobile, at revision 0.
+    private func connectedStore() async throws -> (BoardHarness, TranscriptDisplayStore) {
+        let harness = try BoardHarness(features: #"{"transcriptDisplaySettings":true}"#)
+        let disk = InMemoryPersistence()
+        let store = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        store.start()
+        try await harness.connect()
+        harness.reply(await harness.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                      TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent)))
+        try await settled("the defaults are read") { store.online }
+        return (harness, store)
+    }
+
+    @Test func aSaveTheHubRefusesStopsShowingOnThisPhone() async throws {
+        let (harness, store) = try await connectedStore()
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(store.effective == .chat)
+        harness.fail(request)
+        try await settled("the refusal lands") { store.failed.contains(.mobile) }
+        #expect(store.effective == .intent)
+        #expect(store.draft(.mobile) == .chat)
+        store.close()
+        await harness.close()
+    }
+
+    @Test func aSaveThatMeetsAnotherDevicesDefaultShowsTheHubs() async throws {
+        let (harness, store) = try await connectedStore()
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(store.effective == .chat)
+        harness.fail(request, data: TranscriptDisplayConflictData(
+            evenerErrorInfo: .conflict, layout: .mobile, current: .init(revision: 3, config: .full)))
+        try await settled("the conflict lands") { store.conflicted(.mobile) }
+        #expect(store.effective == .full)
+        #expect(store.draft(.mobile) == .chat)
+        store.close()
+        await harness.close()
+    }
+
+    @Test func aSaveMadeOfflineShowsUntilTheHubConfirmsIt() async throws {
+        let (harness, store) = try await connectedStore()
+        await harness.drop()
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        #expect(store.waitingToSave(.mobile))
+        #expect(store.effective == .chat)
+
+        try await harness.connect()
+        harness.reply(await harness.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                      TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent)))
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(store.effective == .chat)
+        harness.reply(request, TranscriptDisplayPatchResponse(layout: .mobile, revision: 1, config: .chat))
+        try await settled("the hub confirms the save") { store.draft(.mobile) == nil && store.saving.isEmpty }
+        #expect(store.effective == .chat)
+        #expect(store.confirmed(.mobile).config == .chat)
+        store.close()
+        await harness.close()
+    }
 }
