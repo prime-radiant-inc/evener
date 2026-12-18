@@ -19,11 +19,7 @@ type EnvInputs struct {
 	// EVENER_HUB_STATE_ROOT so the child's sandbox can mask it. It is
 	// independent of StateDir, the child's own project state directory.
 	HubStateRoot string
-	// MCPOAuthStoreRoot is the hub's resolved host-local MCP OAuth credential
-	// store root, passed as EVENER_MCP_OAUTH_STORE_ROOT. It is hub-owned:
-	// launch and parent entries cannot redirect it.
-	MCPOAuthStoreRoot string
-	HubToken          string
+	HubToken     string
 	// ProvidersConfigPath is passed as EVENER_PROVIDERS_CONFIG so the child
 	// reads the same user layer the hub does. NoUserLayer overrides it.
 	ProvidersConfigPath string
@@ -107,9 +103,6 @@ func ToEnv(in EnvInputs) []string {
 	// the launch environment intact.
 	if in.HubStateRoot != "" {
 		out = setEnvEverywhere(out, envvars.EVENERHubStateRoot.Name, in.HubStateRoot)
-	}
-	if in.MCPOAuthStoreRoot != "" {
-		out = setEnvEverywhere(out, envvars.EVENERMCPOAuthStoreRoot.Name, in.MCPOAuthStoreRoot)
 	}
 	return out
 }

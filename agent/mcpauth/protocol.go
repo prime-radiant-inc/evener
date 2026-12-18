@@ -438,14 +438,27 @@ func (p *challengeParser) readParamValue() (string, int, bool) {
 	return "", -1, false
 }
 
-// BearerChallenge returns the first valid Bearer challenge across headers.
+// BearerChallenge returns the first valid Bearer challenge carrying a
+// resource_metadata or scope parameter, falling back to the first valid Bearer
+// challenge across headers when none carries either.
 func BearerChallenge(headers []string) (Challenge, bool) {
+	var (
+		fallback Challenge
+		hasFirst bool
+	)
 	for _, challenge := range ParseWWWAuthenticate(headers) {
-		if strings.EqualFold(challenge.Scheme, "bearer") {
+		if !strings.EqualFold(challenge.Scheme, "bearer") {
+			continue
+		}
+		if challenge.Params["resource_metadata"] != "" || challenge.Params["scope"] != "" {
 			return challenge, true
 		}
+		if !hasFirst {
+			fallback = challenge
+			hasFirst = true
+		}
 	}
-	return Challenge{}, false
+	return fallback, hasFirst
 }
 
 // InsufficientScopeScopes returns the scope list from an insufficient-scope

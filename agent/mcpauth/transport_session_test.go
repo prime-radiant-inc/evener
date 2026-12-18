@@ -3165,6 +3165,323 @@ func TestAuthenticator_AnonymousSessionTeardownDELETENeverColdAttaches(t *testin
 	}
 }
 
+func TestAuthenticator_FencedTeardownDELETE401AfterMidFlightBind(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fenced anonymous DELETE does not retry with mid-flight bound credential", func(t *testing.T) {
+		t.Parallel()
+		store := newTransportTestStore(t)
+		cfg := transportTestConfig()
+
+		var (
+			mu          sync.Mutex
+			deleteAuths []string
+		)
+		deleteStarted := make(chan struct{})
+		releaseDelete := make(chan struct{})
+		var startOnce sync.Once
+		var srvURL, endpoint string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/prm":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"resource":              endpoint,
+					"authorization_servers": []string{srvURL},
+					"scopes_supported":      []string{"files:read"},
+				})
+			case "/.well-known/oauth-authorization-server":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issuer":                           srvURL,
+					"authorization_endpoint":           srvURL + "/authorize",
+					"token_endpoint":                   srvURL + "/token",
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+			case "/mcp":
+				if r.Method == http.MethodDelete {
+					auth := r.Header.Get("Authorization")
+					mu.Lock()
+					deleteAuths = append(deleteAuths, auth)
+					mu.Unlock()
+					if auth == "" {
+						startOnce.Do(func() { close(deleteStarted) })
+						select {
+						case <-releaseDelete:
+						case <-r.Context().Done():
+							return
+						}
+						w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if r.Header.Get("Authorization") != "Bearer bound-mid-flight-token" {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		srvURL = srv.URL
+		endpoint = srvURL + "/mcp"
+
+		seedTransportToken(t, store, srvURL, endpoint, "bound-mid-flight-token", "bound-mid-flight-refresh")
+		client := transportNewClient(t, store, srv.Client(), endpoint, cfg)
+
+		type deleteResult struct {
+			resp *http.Response
+			err  error
+		}
+		delDone := make(chan deleteResult, 1)
+		go func() {
+			req, err := http.NewRequest(http.MethodDelete, endpoint, nil)
+			if err != nil {
+				delDone <- deleteResult{err: err}
+				return
+			}
+			resp, err := client.Do(req)
+			delDone <- deleteResult{resp: resp, err: err}
+		}()
+
+		<-deleteStarted
+		// Sibling POST binds the stored credential onto this transport while DELETE is in flight.
+		postResp, postErr := client.Post(endpoint, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		if postErr != nil || postResp.StatusCode != http.StatusOK {
+			close(releaseDelete)
+			t.Fatalf("sibling POST = (%v, %v), want 200 OK after binding credential", postResp, postErr)
+		}
+		transportReadAllAndClose(t, postResp)
+
+		// Fence teardown before the anonymous DELETE receives its 401.
+		FenceClientTeardown(client)
+		close(releaseDelete)
+
+		res := <-delDone
+		if res.resp != nil {
+			closeResponse(res.resp)
+		}
+		authErr := transportRequireAuthError(t, res.err, "fenced teardown DELETE 401 after mid-flight bind")
+		if authErr.Kind != ErrKindNeedsAuth || authErr.Resource != endpoint {
+			t.Fatalf("DELETE error = %+v, want kind=%q resource=%q", authErr, ErrKindNeedsAuth, endpoint)
+		}
+		mu.Lock()
+		gotDeleteAuths := slices.Clone(deleteAuths)
+		mu.Unlock()
+		if !slices.Equal(gotDeleteAuths, []string{""}) {
+			t.Fatalf("DELETE Authorization headers = %q, want single anonymous attempt without retry", gotDeleteAuths)
+		}
+	})
+
+	t.Run("non-DELETE anonymous request still retries after mid-flight bind", func(t *testing.T) {
+		t.Parallel()
+		store := newTransportTestStore(t)
+		cfg := transportTestConfig()
+
+		getStarted := make(chan struct{})
+		releaseGet := make(chan struct{})
+		var startOnce sync.Once
+		var srvURL, endpoint string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/prm":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"resource":              endpoint,
+					"authorization_servers": []string{srvURL},
+					"scopes_supported":      []string{"files:read"},
+				})
+			case "/.well-known/oauth-authorization-server":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issuer":                           srvURL,
+					"authorization_endpoint":           srvURL + "/authorize",
+					"token_endpoint":                   srvURL + "/token",
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+			case "/mcp":
+				if r.Method == http.MethodGet && r.Header.Get("Authorization") == "" {
+					startOnce.Do(func() { close(getStarted) })
+					select {
+					case <-releaseGet:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				if r.Header.Get("Authorization") != "Bearer bound-mid-flight-token" {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		srvURL = srv.URL
+		endpoint = srvURL + "/mcp"
+
+		seedTransportToken(t, store, srvURL, endpoint, "bound-mid-flight-token", "bound-mid-flight-refresh")
+		client := transportNewClient(t, store, srv.Client(), endpoint, cfg)
+
+		type getResult struct {
+			resp *http.Response
+			err  error
+		}
+		getDone := make(chan getResult, 1)
+		go func() {
+			resp, err := client.Get(endpoint)
+			getDone <- getResult{resp: resp, err: err}
+		}()
+
+		<-getStarted
+		postResp, postErr := client.Post(endpoint, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		if postErr != nil || postResp.StatusCode != http.StatusOK {
+			close(releaseGet)
+			t.Fatalf("sibling POST = (%v, %v), want 200 OK", postResp, postErr)
+		}
+		transportReadAllAndClose(t, postResp)
+		close(releaseGet)
+
+		res := <-getDone
+		if res.err != nil {
+			t.Fatalf("anonymous GET after mid-flight bind: %v", res.err)
+		}
+		defer closeResponse(res.resp)
+		if res.resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET status = %d, want 200 OK after handleColdAfterBind retry", res.resp.StatusCode)
+		}
+	})
+}
+
+func TestAuthenticator_ChallengeRecordSanitizesResourceMetadataURL(t *testing.T) {
+	t.Parallel()
+
+	t.Run("invalid http or malformed resource_metadata does not overwrite valid stored URL", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			status     int
+			badMetaURL string
+			scope      string
+		}{
+			{name: "401 insecure http url", status: http.StatusUnauthorized, badMetaURL: "http://evil.example.test/prm", scope: "files:write"},
+			{name: "401 malformed url", status: http.StatusUnauthorized, badMetaURL: "://bad-url", scope: "files:write"},
+			{name: "403 insecure http url", status: http.StatusForbidden, badMetaURL: "http://evil.example.test/prm", scope: "files:admin"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				store := newTransportTestStore(t)
+				cfg := transportTestConfig()
+				server, script := newTransportOAuthServer(t)
+				endpoint := server.URL + "/mcp"
+				validMetaURL := server.URL + "/custom-prm"
+				transportScriptMetadata(script, server, endpoint, server.URL)
+				script.handleJSON("/custom-prm", map[string]any{
+					"resource":              endpoint,
+					"authorization_servers": []string{server.URL},
+					"scopes_supported":      []string{"files:read", "files:write", "files:admin"},
+				})
+				// Cold connect succeeds with stored token, then second call receives a presented-token challenge with bad resource_metadata.
+				badChallengeHeader := fmt.Sprintf(`Bearer resource_metadata=%q, scope=%q`, tc.badMetaURL, tc.scope)
+				if tc.status == http.StatusForbidden {
+					badChallengeHeader = fmt.Sprintf(`Bearer error="insufficient_scope", resource_metadata=%q, scope=%q`, tc.badMetaURL, tc.scope)
+				}
+				script.handle("/mcp",
+					transportChallengeResponse(validMetaURL, "", "files:read"),
+					transportOKResponse(),
+					oauthScriptResponse{
+						Status: tc.status,
+						Headers: map[string]string{
+							"WWW-Authenticate": badChallengeHeader,
+						},
+					},
+				)
+				script.handle("/token", oauthScriptResponse{
+					Status: http.StatusBadRequest,
+					JSON:   map[string]any{"error": "invalid_grant"},
+				})
+
+				seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
+				client := transportNewClient(t, store, server.Client, endpoint, cfg)
+
+				firstResp, err := client.Get(endpoint)
+				if err != nil || firstResp.StatusCode != http.StatusOK {
+					t.Fatalf("first GET = (%v, %v), want 200 OK", firstResp, err)
+				}
+				transportReadAllAndClose(t, firstResp)
+
+				secondResp, secondErr := client.Get(endpoint)
+				if secondResp != nil {
+					closeResponse(secondResp)
+				}
+				transportRequireAuthError(t, secondErr, "second GET with invalid resource_metadata")
+
+				stored, found, loadErr := store.LoadChallenge(endpoint)
+				if loadErr != nil || !found {
+					t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want preserved challenge", stored, found, loadErr)
+				}
+				if stored.ResourceMetadataURL != validMetaURL {
+					t.Fatalf("stored ResourceMetadataURL = %q, want preserved %q", stored.ResourceMetadataURL, validMetaURL)
+				}
+			})
+		}
+	})
+
+	t.Run("oversized resource_metadata does not create an unreadable store", func(t *testing.T) {
+		t.Parallel()
+		store := newTransportTestStore(t)
+		cfg := transportTestConfig()
+		server, script := newTransportOAuthServer(t)
+		endpoint := server.URL + "/mcp"
+		transportScriptMetadata(script, server, endpoint, server.URL)
+		oversizedURL := "https://oversized.example.test/" + strings.Repeat("a", maxRecordFileBytes)
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+			oauthScriptResponse{
+				Status: http.StatusForbidden,
+				Headers: map[string]string{
+					"WWW-Authenticate": fmt.Sprintf(`Bearer error="insufficient_scope", resource_metadata=%q, scope="files:admin"`, oversizedURL),
+				},
+			},
+		)
+
+		seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
+		client := transportNewClient(t, store, server.Client, endpoint, cfg)
+
+		firstResp, err := client.Get(endpoint)
+		if err != nil || firstResp.StatusCode != http.StatusOK {
+			t.Fatalf("first GET = (%v, %v), want 200 OK", firstResp, err)
+		}
+		transportReadAllAndClose(t, firstResp)
+
+		secondResp, secondErr := client.Get(endpoint)
+		if secondResp != nil {
+			closeResponse(secondResp)
+		}
+		requireAuthErrorKind(t, secondErr, ErrKindInsufficientScope)
+
+		stored, found, loadErr := store.LoadChallenge(endpoint)
+		if loadErr != nil || !found {
+			t.Fatalf("LoadChallenge after oversized resource_metadata = (%+v, found=%v, err=%v), want readable challenge", stored, found, loadErr)
+		}
+		if stored.ResourceMetadataURL != server.URL+"/prm" {
+			t.Fatalf("stored ResourceMetadataURL = %q (len=%d), want preserved %q", stored.ResourceMetadataURL, len(stored.ResourceMetadataURL), server.URL+"/prm")
+		}
+		if _, fpErr := store.CredentialFingerprint(endpoint); fpErr != nil {
+			t.Fatalf("CredentialFingerprint after oversized resource_metadata: %v", fpErr)
+		}
+	})
+}
+
 func TestAuthenticator_StoredTokenIssuerTransientMetadataFailure(t *testing.T) {
 	t.Parallel()
 

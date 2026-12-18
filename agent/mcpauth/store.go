@@ -30,6 +30,9 @@ import (
 
 const (
 	storeDirName = "mcp-oauth"
+	// ChallengeRecordTTL is the lifetime of a stored endpoint challenge
+	// observation before login and status treat it as expired.
+	ChallengeRecordTTL = 15 * time.Minute
 	// tokenLockWaitTimeout bounds AcquireTokenLock when the caller's context
 	// carries no earlier deadline, so a wedged holder cannot wait forever.
 	tokenLockWaitTimeout   = 30 * time.Second
@@ -1147,6 +1150,25 @@ func (s *Store) LoadChallenge(canonicalEndpoint string) (*ChallengeRecord, bool,
 	return &record, true, nil
 }
 
+// LoadLiveChallenge returns the live challenge record for canonicalEndpoint
+// when it matches configFingerprint and is within ChallengeRecordTTL of now.
+// An invalid stored resource_metadata_url is cleared rather than failing the
+// read so callers can probe or fall back to well-known discovery.
+func (s *Store) LoadLiveChallenge(canonicalEndpoint, configFingerprint string, now time.Time) (*ChallengeRecord, error) {
+	record, found, err := s.LoadChallenge(canonicalEndpoint)
+	if err != nil || !found {
+		return nil, err
+	}
+	if record.Endpoint != canonicalEndpoint || record.ConfigFingerprint != configFingerprint {
+		return nil, nil
+	}
+	if now.Sub(record.ObservedAt) >= ChallengeRecordTTL {
+		return nil, nil
+	}
+	record.ResourceMetadataURL = sanitizeChallengeResourceMetadataURL(record.ResourceMetadataURL, canonicalEndpoint)
+	return record, nil
+}
+
 // SaveChallenge validates and atomically writes a challenge record.
 func (s *Store) SaveChallenge(record ChallengeRecord) error {
 	if record.Version == 0 {
@@ -1154,6 +1176,11 @@ func (s *Store) SaveChallenge(record ChallengeRecord) error {
 	}
 	if err := validateChallengeRecord(record); err != nil {
 		return fmt.Errorf("mcpauth: invalid challenge record: %w", err)
+	}
+	if record.ResourceMetadataURL != "" {
+		if err := validateChallengeResourceMetadataURL(record.ResourceMetadataURL, record.Endpoint); err != nil {
+			return fmt.Errorf("mcpauth: invalid challenge record: %w", err)
+		}
 	}
 	return s.saveRecord(s.challengePath(record.Endpoint), record)
 }

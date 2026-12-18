@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1390,6 +1391,92 @@ func TestOpenStore_EnforcesOwnerOnlyDirectoryPermissions(t *testing.T) {
 		}
 		if _, _, err := store.LoadToken(storeTestIssuer, storeTestEndpoint); err == nil {
 			t.Fatal("LoadToken accepted a symlinked record file")
+		}
+	})
+}
+
+func TestStoreChallengeResourceMetadataValidation(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newStoreTestRoot(t)
+	httpsEndpoint := "https://mcp.example.test/api"
+	loopbackEndpoint := "http://127.0.0.1:8080/mcp"
+
+	invalidCases := []struct {
+		name     string
+		endpoint string
+		url      string
+	}{
+		{name: "http url on https endpoint", endpoint: httpsEndpoint, url: "http://mcp.example.test/.well-known/oauth-protected-resource"},
+		{name: "loopback http url on https endpoint", endpoint: httpsEndpoint, url: "http://127.0.0.1:8080/.well-known/oauth-protected-resource"},
+		{name: "different port loopback http url", endpoint: loopbackEndpoint, url: "http://127.0.0.1:9999/.well-known/oauth-protected-resource"},
+		{name: "malformed url", endpoint: httpsEndpoint, url: "://bad-url"},
+		{name: "url with fragment", endpoint: httpsEndpoint, url: "https://mcp.example.test/prm#frag"},
+		{name: "url with whitespace", endpoint: httpsEndpoint, url: "https://mcp.example.test/prm bad"},
+		{name: "oversized url", endpoint: httpsEndpoint, url: "https://mcp.example.test/" + strings.Repeat("a", 8192)},
+	}
+	for _, tc := range invalidCases {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			rec := storeTestChallengeRecord(tc.endpoint)
+			rec.ResourceMetadataURL = tc.url
+			if err := store.SaveChallenge(rec); err == nil {
+				t.Fatalf("SaveChallenge accepted invalid resource_metadata_url %q", tc.name)
+			}
+		})
+	}
+
+	validCases := []struct {
+		name     string
+		endpoint string
+		url      string
+	}{
+		{name: "https url on https endpoint", endpoint: httpsEndpoint, url: "https://mcp.example.test/.well-known/oauth-protected-resource"},
+		{name: "same origin loopback http url", endpoint: loopbackEndpoint, url: "http://127.0.0.1:8080/.well-known/oauth-protected-resource"},
+	}
+	for _, tc := range validCases {
+		t.Run("accepts "+tc.name, func(t *testing.T) {
+			rec := storeTestChallengeRecord(tc.endpoint)
+			rec.ResourceMetadataURL = tc.url
+			if err := store.SaveChallenge(rec); err != nil {
+				t.Fatalf("SaveChallenge(%s): %v", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("LoadLiveChallenge revalidates stored URL and enforces TTL and fingerprint", func(t *testing.T) {
+		liveStore, liveRoot := newStoreTestRoot(t)
+		observedAt := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+		fp := EndpointFingerprint(httpsEndpoint, &Config{})
+		rawRec := ChallengeRecord{
+			Version:             recordVersion,
+			Endpoint:            httpsEndpoint,
+			ConfigFingerprint:   fp,
+			ResourceMetadataURL: "http://evil.example.test/prm",
+			Scopes:              []string{"files:read"},
+			ObservedAt:          observedAt,
+		}
+		writeStoreTestRawJSON(t, storeTestChallengePath(liveRoot, httpsEndpoint), rawRec)
+
+		got, err := liveStore.LoadLiveChallenge(httpsEndpoint, fp, observedAt.Add(ChallengeRecordTTL-time.Second))
+		if err != nil || got == nil {
+			t.Fatalf("LoadLiveChallenge live = (%+v, %v), want live record", got, err)
+		}
+		if got.ResourceMetadataURL != "" {
+			t.Fatalf("LoadLiveChallenge ResourceMetadataURL = %q, want cleared invalid URL", got.ResourceMetadataURL)
+		}
+		if !slices.Equal(got.Scopes, []string{"files:read"}) {
+			t.Fatalf("LoadLiveChallenge Scopes = %v, want [files:read]", got.Scopes)
+		}
+		if wrongFP, err := liveStore.LoadLiveChallenge(httpsEndpoint, "other-fingerprint", observedAt); err != nil || wrongFP != nil {
+			t.Fatalf("LoadLiveChallenge wrong fingerprint = (%+v, %v), want (nil, nil)", wrongFP, err)
+		}
+		if expired, err := liveStore.LoadLiveChallenge(httpsEndpoint, fp, observedAt.Add(ChallengeRecordTTL)); err != nil || expired != nil {
+			t.Fatalf("LoadLiveChallenge expired = (%+v, %v), want (nil, nil)", expired, err)
+		}
+		rawRec.ResourceMetadataURL = "https://mcp.example.test/" + strings.Repeat("a", maxChallengeResourceMetadataURLLength)
+		writeStoreTestRawJSON(t, storeTestChallengePath(liveRoot, httpsEndpoint), rawRec)
+		if _, err := liveStore.LoadLiveChallenge(httpsEndpoint, fp, observedAt); err == nil {
+			t.Fatal("LoadLiveChallenge accepted oversized stored resource_metadata_url")
 		}
 	})
 }

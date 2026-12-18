@@ -963,7 +963,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		}
 	})
 
-	t.Run("configured client metadata document wins over manual cache", func(t *testing.T) {
+	t.Run("cached manual registration wins over configured client metadata document", func(t *testing.T) {
 		t.Parallel()
 		server := startTLSOAuthTestServer(t, newOAuthScript().
 			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
@@ -981,15 +981,15 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
-		if got.Source != ClientSourceConfig || got.ClientID != cfg.ClientMetadataURL || got.RedirectURI != DefaultRedirectURI || got.ClientSecret != "" {
-			t.Fatalf("client record = %+v, want configured CIMD client %q", got, cfg.ClientMetadataURL)
+		if !reflect.DeepEqual(got, manual) {
+			t.Fatalf("client record = %+v, want cached manual client %+v", got, manual)
 		}
-		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/client.json"}) {
-			t.Fatalf("request paths = %v, want [/client.json]", paths)
+		if paths := server.RequestPaths(); len(paths) != 0 {
+			t.Fatalf("request paths = %v, want none when cached manual registration wins", paths)
 		}
 	})
 
-	t.Run("configured CIMD failure does not fall back to cached manual client", func(t *testing.T) {
+	t.Run("cached manual registration wins when configured CIMD is invalid, unreachable, or unsupported", func(t *testing.T) {
 		t.Parallel()
 		server := startTLSOAuthTestServer(t, newOAuthScript().
 			handleJSON("/client.json", map[string]any{
@@ -1006,22 +1006,55 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
-		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
-		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if authErr.Issuer != meta.Issuer {
-			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
-		}
-		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/client.json"}) {
-			t.Fatalf("request paths = %v, want [/client.json]", paths)
-		}
 
-		meta.ClientIDMetadataDocumentSupported = false
-		server.ResetRequests()
-		_, err = ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		closed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		unreachableCIMD := closed.URL + "/client.json"
+		closed.Close()
+
+		cases := []struct {
+			name      string
+			supported bool
+			cimdURL   string
+		}{
+			{name: "invalid CIMD document", supported: true, cimdURL: server.URL + "/client.json"},
+			{name: "unreachable CIMD URL", supported: true, cimdURL: unreachableCIMD},
+			{name: "CIMD unsupported by server", supported: false, cimdURL: server.URL + "/client.json"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				caseMeta := meta
+				caseMeta.ClientIDMetadataDocumentSupported = tc.supported
+				server.ResetRequests()
+				got, err := ResolveClient(context.Background(), server.Client, store, caseMeta, Config{ClientMetadataURL: tc.cimdURL}, DefaultRedirectURI)
+				if err != nil {
+					t.Fatalf("ResolveClient: %v", err)
+				}
+				if !reflect.DeepEqual(got, manual) {
+					t.Fatalf("client record = %+v, want cached manual client %+v", got, manual)
+				}
+				if paths := server.RequestPaths(); len(paths) != 0 {
+					t.Fatalf("request paths = %v, want none", paths)
+				}
+			})
+		}
+	})
+
+	t.Run("cached manual registration requires issuer identification even when CIMD is configured", func(t *testing.T) {
+		t.Parallel()
+		server := startTLSOAuthTestServer(t, newOAuthScript().
+			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)))
+		meta := registrationTestMeta(server)
+		meta.ClientIDMetadataDocumentSupported = true
+		meta.AuthorizationResponseISSParameterSupported = false
+		store := newRegistrationTestStore(t)
+		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+		if err := store.SaveClient(manual); err != nil {
+			t.Fatalf("SaveClient: %v", err)
+		}
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
 		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if paths := server.RequestPaths(); len(paths) != 0 {
-			t.Fatalf("request paths = %v, want none when CIMD unsupported", paths)
+			t.Fatalf("request paths = %v, want none", paths)
 		}
 	})
 

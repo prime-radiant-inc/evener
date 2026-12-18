@@ -14,17 +14,19 @@ import (
 )
 
 const (
-	protectedResourceWellKnownPath   = "/.well-known/oauth-protected-resource"
-	authorizationServerWellKnownPath = "/.well-known/oauth-authorization-server"
-	openIDConfigurationWellKnownPath = "/.well-known/openid-configuration"
-	maxMetadataResponseBytes         = 1 << 20
+	protectedResourceWellKnownPath        = "/.well-known/oauth-protected-resource"
+	authorizationServerWellKnownPath      = "/.well-known/oauth-authorization-server"
+	openIDConfigurationWellKnownPath      = "/.well-known/openid-configuration"
+	maxMetadataResponseBytes              = 1 << 20
+	maxChallengeResourceMetadataURLLength = 8192
 )
 
 var (
-	errMetadataTooLarge = errors.New("oauth: metadata response too large")
-	errInsecureRedirect = errors.New("oauth: insecure metadata redirect refused")
-	errTooManyRedirects = errors.New("oauth: too many metadata redirects")
-	errIssuerMismatch   = errors.New("oauth: authorization server metadata issuer mismatch")
+	errMetadataTooLarge      = errors.New("oauth: metadata response too large")
+	errInsecureRedirect      = errors.New("oauth: insecure metadata redirect refused")
+	errTooManyRedirects      = errors.New("oauth: too many metadata redirects")
+	errIssuerMismatch        = errors.New("oauth: authorization server metadata issuer mismatch")
+	errInvalidRedirectIssuer = errors.New("oauth: authorization redirect issuer parameter is invalid")
 )
 
 // ProtectedResource is validated protected-resource metadata (RFC 9728).
@@ -284,72 +286,97 @@ func DiscoverAuthServer(ctx context.Context, client *http.Client, issuer string)
 // verifying it targets expectedRedirectURI exactly. It performs no network
 // exchange.
 func ParseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI string) (AuthorizationResponse, error) {
+	resp, issErr, err := parseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI)
+	if err != nil {
+		return AuthorizationResponse{}, err
+	}
+	if issErr != nil {
+		return AuthorizationResponse{}, issErr
+	}
+	return resp, nil
+}
+
+// parseAuthorizationRedirect parses the redirect target and query while
+// returning invalid iss parameter errors separately so CompleteLogin can check
+// state ownership first and still consume the flow on empty or duplicate iss.
+func parseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI string) (AuthorizationResponse, error, error) {
 	if err := validateRedirectURI(expectedRedirectURI); err != nil {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "expected redirect URI is invalid",
 		}
 	}
 	if rawRedirectURL == "" || strings.IndexFunc(rawRedirectURL, unicode.IsSpace) >= 0 {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL is invalid",
 		}
 	}
 	expected, err := url.Parse(expectedRedirectURI)
 	if err != nil {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "expected redirect URI is invalid",
 		}
 	}
 	raw, err := url.Parse(rawRedirectURL)
 	if err != nil {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL is invalid",
 		}
 	}
 	if raw.User != nil || raw.Fragment != "" || strings.Contains(rawRedirectURL, "#") {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL does not match expected redirect URI",
 		}
 	}
 	if !sameRedirectTarget(raw, expected) {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL does not match expected redirect URI",
 		}
 	}
 	query, err := url.ParseQuery(raw.RawQuery)
 	if err != nil {
-		return AuthorizationResponse{}, &AuthError{
+		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect query is invalid",
 		}
 	}
-	for _, name := range []string{"code", "state", "iss", "error", "error_description"} {
+	for _, name := range []string{"code", "state", "error", "error_description"} {
 		if values, present := query[name]; present && len(values) > 1 {
-			return AuthorizationResponse{}, &AuthError{
+			return AuthorizationResponse{}, nil, &AuthError{
 				Kind:    ErrKindConfiguration,
 				Message: "authorization redirect contains duplicate parameters",
 			}
 		}
 	}
-	if values, present := query["iss"]; present && (len(values) == 0 || values[0] == "") {
-		return AuthorizationResponse{}, &AuthError{
-			Kind:    ErrKindConfiguration,
-			Message: "authorization redirect issuer is empty",
-		}
-	}
-	return AuthorizationResponse{
+	resp := AuthorizationResponse{
 		Code:             query.Get("code"),
 		State:            query.Get("state"),
-		Issuer:           query.Get("iss"),
 		Error:            query.Get("error"),
 		ErrorDescription: query.Get("error_description"),
-	}, nil
+	}
+	if values, present := query["iss"]; present {
+		if len(values) > 1 {
+			return resp, &AuthError{
+				Kind:    ErrKindConfiguration,
+				Message: "authorization redirect contains duplicate parameters",
+				Err:     errInvalidRedirectIssuer,
+			}, nil
+		}
+		if len(values) == 0 || values[0] == "" {
+			return resp, &AuthError{
+				Kind:    ErrKindConfiguration,
+				Message: "authorization redirect issuer is empty",
+				Err:     errInvalidRedirectIssuer,
+			}, nil
+		}
+		resp.Issuer = values[0]
+	}
+	return resp, nil, nil
 }
 
 // ValidateAuthorizationResponseIssuer checks RFC 9207 issuer identification
@@ -427,7 +454,7 @@ func getMetadata(ctx context.Context, client *http.Client, rawURL string, valida
 }
 
 func validateProtectedResourceMetadataURL(raw string, endpointURL *url.URL) error {
-	if raw == "" || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+	if raw == "" || len(raw) > maxChallengeResourceMetadataURLLength || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
 		return errors.New("oauth: resource metadata URL is invalid")
 	}
 	parsed, err := url.Parse(raw)
@@ -451,6 +478,28 @@ func validateProtectedResourceMetadataURL(raw string, endpointURL *url.URL) erro
 		}
 	}
 	return nil
+}
+
+func validateChallengeResourceMetadataURL(raw, canonicalEndpoint string) error {
+	endpointID, err := CanonicalEndpoint(canonicalEndpoint)
+	if err != nil {
+		return err
+	}
+	endpointURL, err := url.Parse(endpointID)
+	if err != nil {
+		return err
+	}
+	return validateProtectedResourceMetadataURL(raw, endpointURL)
+}
+
+func sanitizeChallengeResourceMetadataURL(raw, canonicalEndpoint string) string {
+	if raw == "" {
+		return ""
+	}
+	if err := validateChallengeResourceMetadataURL(raw, canonicalEndpoint); err != nil {
+		return ""
+	}
+	return raw
 }
 
 func validateHTTPSURL(raw string) error {

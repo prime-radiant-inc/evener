@@ -25,7 +25,7 @@ import (
 
 const (
 	// mcpOAuthRecordTTL matches the hub flow and challenge expiration.
-	mcpOAuthRecordTTL = 15 * time.Minute
+	mcpOAuthRecordTTL = mcpauth.ChallengeRecordTTL
 	// mcpOAuthHTTPTimeout bounds metadata, registration, token, and revocation
 	// requests made by the CLI commands.
 	mcpOAuthHTTPTimeout = 30 * time.Second

@@ -214,19 +214,26 @@ func configuredClientMatches(cfg Config, record TokenRecord) bool {
 }
 
 func configuredClientMismatch(cfg Config, record TokenRecord) *AuthError {
-	configuredClient := cfg.ClientID
-	if configuredClient == "" {
-		configuredClient = cfg.ClientMetadataURL
+	if cfg.ClientID != "" {
+		if cfg.ClientID == record.ClientID {
+			return nil
+		}
+		return &AuthError{
+			Kind:     ErrKindNeedsAuth,
+			Issuer:   record.Issuer,
+			Resource: record.Resource,
+			Message:  "stored credential does not match the configured OAuth client",
+		}
 	}
-	if configuredClient == "" || configuredClient == record.ClientID {
-		return nil
+	if cfg.ClientMetadataURL != "" && record.ClientSource != ClientSourceManual && cfg.ClientMetadataURL != record.ClientID {
+		return &AuthError{
+			Kind:     ErrKindNeedsAuth,
+			Issuer:   record.Issuer,
+			Resource: record.Resource,
+			Message:  "stored credential does not match the configured OAuth client",
+		}
 	}
-	return &AuthError{
-		Kind:     ErrKindNeedsAuth,
-		Issuer:   record.Issuer,
-		Resource: record.Resource,
-		Message:  "stored credential does not match the configured OAuth client",
-	}
+	return nil
 }
 
 type refreshOptions struct {

@@ -18,23 +18,21 @@ func checkToEnv_BaselineSetsRunStateAndToken(t *testing.T) {
 	parent := []string{"PATH=/usr/bin"}
 	r := Resolved{Effective: Layer{Model: "anthropic/claude-1", Env: map[string]string{"FOO": "bar"}}}
 	got := ToEnv(EnvInputs{
-		Resolved:          r,
-		ParentEnv:         parent,
-		RunDir:            "/run",
-		StateDir:          "/state",
-		HubStateRoot:      "/hub-state",
-		MCPOAuthStoreRoot: "/oauth-store",
-		HubToken:          "tok",
+		Resolved:     r,
+		ParentEnv:    parent,
+		RunDir:       "/run",
+		StateDir:     "/state",
+		HubStateRoot: "/hub-state",
+		HubToken:     "tok",
 	})
 	want := map[string]string{
-		"PATH":                        "/usr/bin",
-		"FOO":                         "bar",
-		"EVENER_HUB_SPAWNED":          "1",
-		"EVENER_RUN_DIR":              "/run",
-		"EVENER_STATE_DIR":            "/state",
-		"EVENER_HUB_STATE_ROOT":       "/hub-state",
-		"EVENER_MCP_OAUTH_STORE_ROOT": "/oauth-store",
-		"EVENER_HUB_TOKEN":            "tok",
+		"PATH":                  "/usr/bin",
+		"FOO":                   "bar",
+		"EVENER_HUB_SPAWNED":    "1",
+		"EVENER_RUN_DIR":        "/run",
+		"EVENER_STATE_DIR":      "/state",
+		"EVENER_HUB_STATE_ROOT": "/hub-state",
+		"EVENER_HUB_TOKEN":      "tok",
 	}
 	gotMap := envSliceToMap(got)
 	for k, v := range want {
@@ -67,32 +65,6 @@ func checkToEnv_HubStateRootWinsOverLaunchAndParent(t *testing.T) {
 	}
 	if !slices.Contains(got, "UNRELATED=kept") {
 		t.Errorf("unrelated launch env override was not preserved: %q", got)
-	}
-}
-
-func TestToEnvPinsMCPOAuthStoreRootOverOverlay(t *testing.T) {
-	got := ToEnv(EnvInputs{
-		Resolved: Resolved{Effective: Layer{Env: map[string]string{
-			"EVENER_MCP_OAUTH_STORE_ROOT": "/launch-override",
-			"UNRELATED":                   "kept",
-		}}},
-		ParentEnv: []string{
-			"EVENER_MCP_OAUTH_STORE_ROOT=/parent-a",
-			"EVENER_MCP_OAUTH_STORE_ROOT=/parent-b",
-		},
-		MCPOAuthStoreRoot: "/pinned/store",
-	})
-	var entries []string
-	for _, kv := range got {
-		if strings.HasPrefix(kv, "EVENER_MCP_OAUTH_STORE_ROOT=") {
-			entries = append(entries, kv)
-		}
-	}
-	if len(entries) != 1 || entries[0] != "EVENER_MCP_OAUTH_STORE_ROOT=/pinned/store" {
-		t.Fatalf("MCP OAuth store root entries = %q, want only the pinned value", entries)
-	}
-	if !slices.Contains(got, "UNRELATED=kept") {
-		t.Fatalf("unrelated launch env override was not preserved: %q", got)
 	}
 }
 

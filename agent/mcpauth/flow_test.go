@@ -1636,6 +1636,135 @@ func TestServiceScopeAssembly(t *testing.T) {
 	})
 }
 
+func TestService_BeginLoginHonorsInjectedClockForDCRSecretExpiry(t *testing.T) {
+	t.Parallel()
+
+	expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	script := newOAuthScript().
+		handleJSON("/.well-known/oauth-protected-resource", flowTestProtectedResource("{{base}}", []string{"files:read"}, "{{base}}")).
+		handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
+			meta["authorization_response_iss_parameter_supported"] = true
+			meta["registration_endpoint"] = "{{base}}/register"
+		})).
+		handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "reregistered-dcr-client"))
+	server := startTLSOAuthTestServer(t, script)
+	endpoint := server.URL + "/mcp"
+	resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+		return flowTestResolved(t, name, endpoint, Config{}), nil
+	}}
+	svc, store, _, clock := newFlowTestService(t, server, resolver)
+	clock.Advance(expiry.Sub(clock.Now()) - time.Second)
+
+	cached := ClientRecord{
+		Version:                 recordVersion,
+		Issuer:                  server.URL,
+		Source:                  ClientSourceDCR,
+		ClientID:                "cached-dcr-client",
+		ClientSecret:            "cached-dcr-secret",
+		RedirectURI:             DefaultRedirectURI,
+		TokenEndpointAuthMethod: authMethodClientSecretBasic,
+		RevocationAuthMethod:    authMethodClientSecretBasic,
+		GrantTypes:              []string{grantTypeAuthorizationCode, grantTypeRefreshToken},
+		ResponseTypes:           []string{"code"},
+		ClientSecretExpiresAt:   &expiry,
+	}
+	if err := store.SaveClient(cached); err != nil {
+		t.Fatalf("SaveClient: %v", err)
+	}
+
+	beforeResp, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
+	if err != nil {
+		t.Fatalf("BeginLogin before secret expiry: %v", err)
+	}
+	if got := flowTestAuthQuery(t, beforeResp.AuthURL).Get("client_id"); got != cached.ClientID {
+		t.Fatalf("client_id before expiry = %q, want cached %q", got, cached.ClientID)
+	}
+	if regReqs := flowTestRequestsAt(server, "/register"); len(regReqs) != 0 {
+		t.Fatalf("/register received %d requests before expiry, want 0", len(regReqs))
+	}
+
+	clock.Advance(time.Second)
+	atExpiryResp, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
+	if err != nil {
+		t.Fatalf("BeginLogin at secret expiry: %v", err)
+	}
+	if got := flowTestAuthQuery(t, atExpiryResp.AuthURL).Get("client_id"); got != "reregistered-dcr-client" {
+		t.Fatalf("client_id at expiry = %q, want reregistered-dcr-client", got)
+	}
+	if regReqs := flowTestRequestsAt(server, "/register"); len(regReqs) != 1 {
+		t.Fatalf("/register received %d requests at expiry, want 1", len(regReqs))
+	}
+}
+
+func TestService_BeginLoginRevalidatesStoredInvalidChallengeMetadataURL(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		badMetaURL string
+	}{
+		{name: "insecure http url", badMetaURL: "http://evil.example.test/prm"},
+		{name: "malformed url", badMetaURL: "://bad-url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := Config{ClientID: "live-client"}
+			script := newOAuthScript().
+				handleJSON("/probed-prm", flowTestProtectedResource("{{base}}/mcp", []string{"probe:read"}, "{{base}}")).
+				handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
+					meta["authorization_response_iss_parameter_supported"] = true
+				}))
+			server := startTLSOAuthTestServer(t, script)
+			script.handle("/mcp", oauthScriptResponse{
+				Status: http.StatusUnauthorized,
+				Headers: map[string]string{
+					"WWW-Authenticate": `Bearer resource_metadata="` + server.URL + `/probed-prm", scope="probe:read"`,
+				},
+			})
+			endpoint := server.URL + "/mcp"
+			resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+				return flowTestResolved(t, name, endpoint, cfg), nil
+			}}
+			svc, store, _, clock := newFlowTestService(t, server, resolver)
+			fingerprint := EndpointFingerprint(endpoint, &cfg)
+
+			// Seed a raw on-disk challenge file containing an invalid resource_metadata_url.
+			rawChallenge, err := json.Marshal(ChallengeRecord{
+				Version:             recordVersion,
+				Endpoint:            endpoint,
+				ConfigFingerprint:   fingerprint,
+				ResourceMetadataURL: tc.badMetaURL,
+				Scopes:              []string{"live:read"},
+				ObservedAt:          clock.Now(),
+			})
+			if err != nil {
+				t.Fatalf("marshal raw challenge: %v", err)
+			}
+			if err := os.WriteFile(store.challengePath(endpoint), rawChallenge, 0o600); err != nil {
+				t.Fatalf("write raw challenge: %v", err)
+			}
+
+			login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
+			if err != nil {
+				t.Fatalf("BeginLogin with invalid stored challenge URL: %v", err)
+			}
+			if login.Issuer != server.URL || login.Resource != endpoint {
+				t.Fatalf("login = %+v, want issuer %q resource %q", login, server.URL, endpoint)
+			}
+			if !slices.Contains(login.Scopes, "live:read") || !slices.Contains(login.Scopes, "probe:read") {
+				t.Fatalf("login scopes = %v, want union containing live:read and probe:read", login.Scopes)
+			}
+			if mcpReqs := flowTestRequestsAt(server, "/mcp"); len(mcpReqs) != 1 {
+				t.Fatalf("/mcp received %d probe requests, want 1 when stored resource_metadata_url is invalid", len(mcpReqs))
+			}
+			repaired, found, loadErr := store.LoadChallenge(endpoint)
+			if loadErr != nil || !found || repaired.ResourceMetadataURL != server.URL+"/probed-prm" {
+				t.Fatalf("repaired stored challenge = (%+v, found=%v, err=%v), want probed-prm", repaired, found, loadErr)
+			}
+		})
+	}
+}
+
 func TestService_CompleteLoginPostCommitChallengeCleanupFailure(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -3118,6 +3247,92 @@ func TestServiceCompletionValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("empty or duplicate iss consumes flow without exchange while malformed state remains live", func(t *testing.T) {
+		t.Parallel()
+		server, svc, store, _, _ := newValidationEnv(t, Config{ClientID: "validation-client"}, nil)
+
+		consumingCases := []struct {
+			name        string
+			redirectURL func(base, state string) string
+		}{
+			{
+				name: "empty iss",
+				redirectURL: func(base, state string) string {
+					return base + "?code=code-empty-iss&state=" + url.QueryEscape(state) + "&iss="
+				},
+			},
+			{
+				name: "bare iss without value",
+				redirectURL: func(base, state string) string {
+					return base + "?code=code-bare-iss&state=" + url.QueryEscape(state) + "&iss"
+				},
+			},
+			{
+				name: "duplicate iss",
+				redirectURL: func(base, state string) string {
+					return base + "?code=code-dup-iss&state=" + url.QueryEscape(state) +
+						"&iss=" + url.QueryEscape(server.URL) +
+						"&iss=" + url.QueryEscape("https://other-issuer.example.test")
+				},
+			},
+			{
+				name: "empty iss before duplicate iss",
+				redirectURL: func(base, state string) string {
+					return base + "?code=code-dup-empty-iss&state=" + url.QueryEscape(state) +
+						"&iss=&iss=" + url.QueryEscape(server.URL)
+				},
+			},
+		}
+		for _, tc := range consumingCases {
+			login, flow := beginValidationFlow(t, svc)
+			_, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+				Name:        flowTestName,
+				FlowID:      login.FlowID,
+				RedirectURL: tc.redirectURL(login.RedirectURI, flow.state),
+			})
+			requireAuthErrorKind(t, err, ErrKindConfiguration)
+			if flowTestFlowCount(svc) != 0 {
+				t.Fatalf("%s: flow was not consumed", tc.name)
+			}
+			if len(flowTestRequestsAt(server, "/token")) != 0 {
+				t.Fatalf("%s: token exchange ran on invalid iss", tc.name)
+			}
+			_, err = svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+				Name:        flowTestName,
+				FlowID:      login.FlowID,
+				RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, "code-retry", flow.state, server.URL),
+			})
+			requireAuthErrorKind(t, err, ErrKindFlowExpired)
+		}
+
+		login, flow := beginValidationFlow(t, svc)
+		for _, badRedirect := range []string{
+			login.RedirectURI + "?code=c&state=wrong-state&iss=",
+			login.RedirectURI + "?code=c&state=" + url.QueryEscape(flow.state) + "&state=dup&iss=" + url.QueryEscape(server.URL),
+		} {
+			_, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+				Name:        flowTestName,
+				FlowID:      login.FlowID,
+				RedirectURL: badRedirect,
+			})
+			requireAuthErrorKind(t, err, ErrKindConfiguration)
+			if flowTestFlowCount(svc) != 1 {
+				t.Fatalf("malformed/mismatched state redirect %q consumed live flow", badRedirect)
+			}
+		}
+		complete, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      login.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, "code-valid", flow.state, server.URL),
+		})
+		if err != nil || complete != (CompleteResponse{Name: flowTestName}) {
+			t.Fatalf("CompleteLogin after retryable state error = (%+v, %v), want success", complete, err)
+		}
+		if record, found, loadErr := store.LoadToken(server.URL, flowTestEndpoint); loadErr != nil || !found || record.AccessToken != "validation-access" {
+			t.Fatalf("stored token = (%+v, found=%v, err=%v), want validation-access", record, found, loadErr)
+		}
+	})
+
 	t.Run("returned issuer is verified when not required", func(t *testing.T) {
 		t.Parallel()
 		script := newOAuthScript().
@@ -3157,6 +3372,20 @@ func TestServiceCompletionValidation(t *testing.T) {
 		}
 		if len(flowTestRequestsAt(server, "/token")) != 0 {
 			t.Fatal("token exchange ran with wrong returned issuer")
+		}
+
+		login, flow = beginValidationFlow(t, svc)
+		_, err = svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      login.FlowID,
+			RedirectURL: derived + "?code=code-empty-returned-iss&state=" + url.QueryEscape(flow.state) + "&iss=",
+		})
+		requireAuthErrorKind(t, err, ErrKindConfiguration)
+		if flowTestFlowCount(svc) != 0 {
+			t.Fatal("flow was not consumed by an empty returned issuer")
+		}
+		if len(flowTestRequestsAt(server, "/token")) != 0 {
+			t.Fatal("token exchange ran with empty returned issuer")
 		}
 	})
 
@@ -4118,7 +4347,7 @@ func TestServiceDCRRegistrationUsesContinuationAndCache(t *testing.T) {
 		svc, store, _, clock := newFlowTestService(t, server, resolver)
 		fingerprint := EndpointFingerprint(flowTestEndpoint, &Config{})
 		saveFlowTestChallenge(t, store, flowTestChallenge(flowTestEndpoint, fingerprint, server.URL+"/prm", nil, nil, clock.Now()))
-		expired := time.Now().Add(-time.Hour)
+		expired := clock.Now().Add(-time.Hour)
 		if err := store.SaveClient(ClientRecord{
 			Version:                 recordVersion,
 			Issuer:                  server.URL,

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultFlowTTL           = 15 * time.Minute
+	defaultFlowTTL           = ChallengeRecordTTL
 	defaultLoginProbeTimeout = 5 * time.Second
 	loginProbeInitializeBody = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"evener","version":"1.0"}}}`
 )
@@ -398,21 +398,23 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 		return LoginResponse{}, err
 	}
 	reusedChallenge := challenge != nil
-	if continuation != nil && continuation.prmURL != "" {
-		if challenge == nil {
-			challenge = &ChallengeRecord{
-				Version:             recordVersion,
-				Endpoint:            endpoint,
-				ConfigFingerprint:   fingerprint,
-				ResourceMetadataURL: continuation.prmURL,
-				ObservedAt:          now,
+	if continuation != nil {
+		if continuationPRM := sanitizeChallengeResourceMetadataURL(continuation.prmURL, endpoint); continuationPRM != "" {
+			if challenge == nil {
+				challenge = &ChallengeRecord{
+					Version:             recordVersion,
+					Endpoint:            endpoint,
+					ConfigFingerprint:   fingerprint,
+					ResourceMetadataURL: continuationPRM,
+					ObservedAt:          now,
+				}
+				reusedChallenge = true
+			} else if challenge.ResourceMetadataURL == "" {
+				copied := *challenge
+				copied.ResourceMetadataURL = continuationPRM
+				challenge = &copied
+				reusedChallenge = true
 			}
-			reusedChallenge = true
-		} else if challenge.ResourceMetadataURL == "" {
-			copied := *challenge
-			copied.ResourceMetadataURL = continuation.prmURL
-			challenge = &copied
-			reusedChallenge = true
 		}
 	}
 	probedChallenge := false
@@ -485,7 +487,7 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 			failures = append(failures, flowConfigurationError(issuer, endpoint, "requested scopes are invalid", err))
 			continue
 		}
-		clientRecord, err := resolveFlowClient(ctx, s.httpClient(), store, meta, resolved.OAuth, req, redirectBase)
+		clientRecord, err := s.resolveFlowClient(ctx, s.httpClient(), store, meta, resolved.OAuth, req, redirectBase)
 		if err != nil {
 			if authErr, ok := errors.AsType[*AuthError](err); ok && authErr.Kind == ErrKindClientRequired {
 				prmURL := ""
@@ -637,18 +639,9 @@ func loginIssuerCandidates(advertised []string, pinned string, records []TokenRe
 }
 
 func (s *Service) loadLiveChallenge(store *Store, endpoint, fingerprint string, now time.Time) (*ChallengeRecord, error) {
-	record, found, err := store.LoadChallenge(endpoint)
+	record, err := store.LoadLiveChallenge(endpoint, fingerprint, now)
 	if err != nil {
 		return nil, storageAuthError("", endpoint, "challenge record could not be read", err)
-	}
-	if !found {
-		return nil, nil
-	}
-	if record.Endpoint != endpoint || record.ConfigFingerprint != fingerprint {
-		return nil, nil
-	}
-	if now.Sub(record.ObservedAt) >= defaultFlowTTL {
-		return nil, nil
 	}
 	return record, nil
 }
@@ -724,7 +717,7 @@ func (s *Service) probeLoginChallenge(ctx context.Context, resolved ResolvedServ
 		if !ok {
 			return nil
 		}
-		metadataURL := ch.Params["resource_metadata"]
+		metadataURL := sanitizeChallengeResourceMetadataURL(ch.Params["resource_metadata"], endpoint)
 		scopes := challengeScopes(ch, true)
 		if metadataURL == "" && len(scopes) == 0 {
 			return nil
@@ -746,7 +739,7 @@ func (s *Service) probeLoginChallenge(ctx context.Context, resolved ResolvedServ
 			Version:             recordVersion,
 			Endpoint:            endpoint,
 			ConfigFingerprint:   fingerprint,
-			ResourceMetadataURL: ch.Params["resource_metadata"],
+			ResourceMetadataURL: sanitizeChallengeResourceMetadataURL(ch.Params["resource_metadata"], endpoint),
 			RequiredScopes:      slices.Clone(required),
 			ObservedAt:          now,
 		}
@@ -853,7 +846,7 @@ func validateManualClientInput(cfg Config, req BeginLoginRequest, endpoint strin
 	return nil
 }
 
-func resolveFlowClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, req BeginLoginRequest, redirectBase string) (ClientRecord, error) {
+func (s *Service) resolveFlowClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, req BeginLoginRequest, redirectBase string) (ClientRecord, error) {
 	if err := validateManualClientInput(cfg, req, ""); err != nil {
 		return ClientRecord{}, err
 	}
@@ -864,7 +857,7 @@ func resolveFlowClient(ctx context.Context, client *http.Client, store *Store, m
 		effective.ClientSecret = req.ClientSecret
 		manual = true
 	}
-	record, err := ResolveClient(ctx, client, store, meta, effective, redirectBase)
+	record, err := resolveClientAt(ctx, client, store, meta, effective, redirectBase, s.nowTime())
 	if err != nil {
 		return ClientRecord{}, err
 	}
@@ -913,7 +906,7 @@ func (s *Service) CompleteLogin(ctx context.Context, req CompleteLoginRequest) (
 	if req.Name != "" && req.Name != flow.name {
 		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "sign-in flow does not match server", nil)
 	}
-	response, err := ParseAuthorizationRedirect(req.RedirectURL, flow.redirectURI)
+	response, issErr, err := parseAuthorizationRedirect(req.RedirectURL, flow.redirectURI)
 	if err != nil {
 		return CompleteResponse{}, err
 	}
@@ -922,6 +915,12 @@ func (s *Service) CompleteLogin(ctx context.Context, req CompleteLoginRequest) (
 	}
 	if response.Code == "" && response.Error == "" {
 		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response is missing an authorization code", nil)
+	}
+	if issErr != nil {
+		if !s.consumeLiveFlow(flowID, ttl) {
+			return CompleteResponse{}, flowExpiredError()
+		}
+		return CompleteResponse{}, authErrorWithIssuer(issErr, flow.issuer)
 	}
 
 	resolved, err := s.Resolve(ctx, flow.name, flow.cwd)
@@ -1123,6 +1122,7 @@ func (s *Service) acquireEndpointLock(ctx context.Context, store *Store, endpoin
 }
 
 func (s *Service) saveProbedChallenge(ctx context.Context, store *Store, record ChallengeRecord, expectedGen challengeClearGen) error {
+	record.ResourceMetadataURL = sanitizeChallengeResourceMetadataURL(record.ResourceMetadataURL, record.Endpoint)
 	lock, err := s.acquireChallengeLock(ctx, store, record.Endpoint)
 	if err != nil {
 		return err
@@ -1144,7 +1144,7 @@ func (s *Service) saveProbedChallenge(ctx context.Context, store *Store, record 
 	}
 	if found && existing.ConfigFingerprint == record.ConfigFingerprint && record.ObservedAt.Sub(existing.ObservedAt) < defaultFlowTTL {
 		if record.ResourceMetadataURL == "" {
-			record.ResourceMetadataURL = existing.ResourceMetadataURL
+			record.ResourceMetadataURL = sanitizeChallengeResourceMetadataURL(existing.ResourceMetadataURL, record.Endpoint)
 		}
 		record.Scopes = sanitizeChallengeScopes(mergeScopeLists(existing.Scopes, record.Scopes))
 		record.RequiredScopes = sanitizeChallengeScopes(mergeScopeLists(existing.RequiredScopes, record.RequiredScopes))
@@ -1411,14 +1411,16 @@ func (s *Service) clearLoginChallenge(ctx context.Context, store *Store, endpoin
 		}
 		return nil
 	}
-	if existing.ConfigFingerprint == fingerprint && existing.ResourceMetadataURL != "" && now.Sub(existing.ObservedAt) < defaultFlowTTL {
-		if len(existing.Scopes) == 0 && len(existing.RequiredScopes) == 0 {
+	validMetadataURL := sanitizeChallengeResourceMetadataURL(existing.ResourceMetadataURL, endpoint)
+	if existing.ConfigFingerprint == fingerprint && validMetadataURL != "" && now.Sub(existing.ObservedAt) < defaultFlowTTL {
+		if existing.ResourceMetadataURL == validMetadataURL && len(existing.Scopes) == 0 && len(existing.RequiredScopes) == 0 {
 			if bumpErr := lock.bumpClearGeneration(); bumpErr != nil {
 				return challengeGenUpdateAuthError(endpoint, bumpErr)
 			}
 			return nil
 		}
 		cleaned := *existing
+		cleaned.ResourceMetadataURL = validMetadataURL
 		cleaned.Scopes = nil
 		cleaned.RequiredScopes = nil
 		if err := lock.Save(cleaned); err != nil {

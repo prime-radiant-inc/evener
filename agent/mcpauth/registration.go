@@ -473,12 +473,16 @@ func postRegistration(ctx context.Context, client *http.Client, endpoint string,
 }
 
 // ResolveClient selects the OAuth client for meta and redirectURI in the MCP
-// priority order: configured pre-registered credentials or a configured Client
-// ID Metadata Document when advertised, then a cached manual registration,
+// priority order: configured pre-registered credentials or a cached manual
+// registration, then a configured Client ID Metadata Document when advertised,
 // then a cached DCR registration or dynamic registration. It returns a typed
 // clientRequired error when no client is available and a configuration error
 // for invalid or unsupported client configuration.
 func ResolveClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, redirectURI string) (ClientRecord, error) {
+	return resolveClientAt(ctx, client, store, meta, cfg, redirectURI, time.Now())
+}
+
+func resolveClientAt(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, redirectURI string, now time.Time) (ClientRecord, error) {
 	if err := ValidateConfig(&cfg); err != nil {
 		return ClientRecord{}, &AuthError{
 			Kind:    ErrKindConfiguration,
@@ -516,6 +520,40 @@ func ResolveClient(ctx context.Context, client *http.Client, store *Store, meta 
 		}, nil
 	}
 
+	var heldLock *ClientLock
+	defer func() {
+		if heldLock != nil {
+			heldLock.Unlock()
+		}
+	}()
+
+	if store != nil {
+		manualLock, err := store.AcquireClientLock(ctx, meta.Issuer, redirectURI)
+		if err != nil {
+			return ClientRecord{}, lockWaitAuthError(meta.Issuer, "", err)
+		}
+		heldLock = manualLock
+		manual, found, err := manualLock.Load()
+		if err != nil {
+			return ClientRecord{}, &AuthError{
+				Kind:    ErrKindConfiguration,
+				Issuer:  meta.Issuer,
+				Message: "cached client registration could not be read",
+				Err:     err,
+			}
+		}
+		if found && manual.Source == ClientSourceManual {
+			if !meta.AuthorizationResponseISSParameterSupported {
+				return ClientRecord{}, issuerIdentificationRequiredError(meta.Issuer)
+			}
+			return manual, nil
+		}
+		if cfg.ClientMetadataURL != "" {
+			heldLock.Unlock()
+			heldLock = nil
+		}
+	}
+
 	if cfg.ClientMetadataURL != "" {
 		if !meta.ClientIDMetadataDocumentSupported {
 			return ClientRecord{}, &AuthError{
@@ -550,34 +588,7 @@ func ResolveClient(ctx context.Context, client *http.Client, store *Store, meta 
 		return ClientRecord{}, err
 	}
 
-	var heldLock *ClientLock
-	defer func() {
-		if heldLock != nil {
-			heldLock.Unlock()
-		}
-	}()
-
 	if store != nil {
-		manualLock, err := store.AcquireClientLock(ctx, meta.Issuer, redirectURI)
-		if err != nil {
-			return ClientRecord{}, lockWaitAuthError(meta.Issuer, "", err)
-		}
-		heldLock = manualLock
-		manual, found, err := manualLock.Load()
-		if err != nil {
-			return ClientRecord{}, &AuthError{
-				Kind:    ErrKindConfiguration,
-				Issuer:  meta.Issuer,
-				Message: "cached client registration could not be read",
-				Err:     err,
-			}
-		}
-		if found && manual.Source == ClientSourceManual {
-			if !meta.AuthorizationResponseISSParameterSupported {
-				return ClientRecord{}, issuerIdentificationRequiredError(meta.Issuer)
-			}
-			return manual, nil
-		}
 		if effectiveRedirect != redirectURI {
 			heldLock.Unlock()
 			heldLock = nil
@@ -597,7 +608,7 @@ func ResolveClient(ctx context.Context, client *http.Client, store *Store, meta 
 			}
 		}
 		if found && cached.Source == ClientSourceDCR {
-			if !clientSecretExpired(cached, time.Now()) {
+			if !clientSecretExpired(cached, now) {
 				return cached, nil
 			}
 			if err := heldLock.Delete(); err != nil {

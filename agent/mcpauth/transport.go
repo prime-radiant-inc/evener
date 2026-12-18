@@ -752,9 +752,6 @@ func (t *authenticatingTransport) RoundTrip(request *http.Request) (*http.Respon
 			closeResponse(response)
 			return nil, t.clearedCredentialError(clearedIssuer, clearedKind)
 		}
-		if existing != nil {
-			return t.handleColdAfterBind(request.Context(), response, attempt, existing, preColdTokensFP, preColdTokensErr, preChallengeGen)
-		}
 		if request.Method == http.MethodDelete && t.deleteColdAttachFenced() {
 			// This transport already established an anonymous session, held a
 			// cleared credential, or was fenced for teardown; never cold-attach
@@ -765,6 +762,9 @@ func (t *authenticatingTransport) RoundTrip(request *http.Request) (*http.Respon
 				Resource: t.endpoint,
 				Message:  "stored credential cleared before session cleanup",
 			}
+		}
+		if existing != nil {
+			return t.handleColdAfterBind(request.Context(), response, attempt, existing, preColdTokensFP, preColdTokensErr, preChallengeGen)
 		}
 		return t.handleColdChallenge(request.Context(), response, attempt, preColdTokensFP, preColdTokensErr, preChallengeGen)
 	}
@@ -1094,12 +1094,12 @@ func (t *authenticatingTransport) handlePresentedCredentialChallenge(ctx context
 			return response, nil
 		}
 		closeResponse(response)
-		mergedChallenge := mergeAuthChallenge(priorChallenge, priorHasChallenge, scopeChallenge)
+		mergedChallenge := mergeAuthChallenge(t.endpoint, priorChallenge, priorHasChallenge, scopeChallenge)
 		priorScopes := challengeScopes(priorChallenge, priorHasChallenge)
 		return nil, t.handlePresentedInsufficientScope(ctx, credential, "", mergedChallenge, required, priorScopes, preChallengeGen, true)
 	}
 	nextChallenge, nextHasChallenge := BearerChallenge(headers)
-	challenge, hasChallenge := mergeOptionalAuthChallenge(priorChallenge, priorHasChallenge, nextChallenge, nextHasChallenge)
+	challenge, hasChallenge := mergeOptionalAuthChallenge(t.endpoint, priorChallenge, priorHasChallenge, nextChallenge, nextHasChallenge)
 
 	closeResponse(response)
 	matchedBefore := t.snapshotMatchesBound()
@@ -1169,7 +1169,7 @@ func (t *authenticatingTransport) handlePresentedCredentialChallenge(ctx context
 			return retryResponse, err
 		}
 		credential = newer
-		challenge, hasChallenge = mergeOptionalAuthChallenge(challenge, hasChallenge, rejectedChallenge, rejectedHasChallenge)
+		challenge, hasChallenge = mergeOptionalAuthChallenge(t.endpoint, challenge, hasChallenge, rejectedChallenge, rejectedHasChallenge)
 	}
 
 	return t.refreshAndRetry(ctx, attempt, credential, "", challenge, hasChallenge, status, preChallengeGen, updateBound)
@@ -1230,7 +1230,7 @@ func (t *authenticatingTransport) refreshAndRetry(ctx context.Context, attempt *
 		}
 		status = http.StatusUnauthorized
 		credential = updated
-		challenge, hasChallenge = mergeOptionalAuthChallenge(challenge, hasChallenge, rejectedChallenge, rejectedHasChallenge)
+		challenge, hasChallenge = mergeOptionalAuthChallenge(t.endpoint, challenge, hasChallenge, rejectedChallenge, rejectedHasChallenge)
 	}
 	return nil, &AuthError{
 		Kind:     ErrKindReauthRequired,
@@ -1351,7 +1351,7 @@ func (t *authenticatingTransport) retryOnceWithCredential(ctx context.Context, a
 		retryHeaders := retryResponse.Header.Values("WWW-Authenticate")
 		retryChallenge, retryHasChallenge := BearerChallenge(retryHeaders)
 		closeResponse(retryResponse)
-		mergedChallenge, mergedHasChallenge := mergeOptionalAuthChallenge(priorChallenge, priorHasChallenge, retryChallenge, retryHasChallenge)
+		mergedChallenge, mergedHasChallenge := mergeOptionalAuthChallenge(t.endpoint, priorChallenge, priorHasChallenge, retryChallenge, retryHasChallenge)
 		if deferOn401 {
 			return nil, mergedChallenge, mergedHasChallenge, true, nil
 		}
@@ -1408,7 +1408,7 @@ func (t *authenticatingTransport) retryOnceWithCredential(ctx context.Context, a
 	case http.StatusForbidden:
 		if scopeChallenge, required, ok := insufficientScopeChallenge(retryResponse.Header.Values("WWW-Authenticate")); ok {
 			closeResponse(retryResponse)
-			mergedChallenge := mergeAuthChallenge(priorChallenge, priorHasChallenge, scopeChallenge)
+			mergedChallenge := mergeAuthChallenge(t.endpoint, priorChallenge, priorHasChallenge, scopeChallenge)
 			priorScopes := challengeScopes(priorChallenge, priorHasChallenge)
 			return nil, Challenge{}, false, false, t.handlePresentedInsufficientScope(ctx, credential, expectedOtherFP, mergedChallenge, required, priorScopes, preChallengeGen, updateBound)
 		}
@@ -1743,11 +1743,11 @@ func usableTokenRecord(cfg Config, record TokenRecord, now time.Time) bool {
 	return configuredClientMismatch(cfg, record) == nil
 }
 
-func challengeHasMetadataOrScopes(challenge Challenge, hasChallenge bool) bool {
-	return hasChallenge && (challenge.Params["resource_metadata"] != "" || len(challengeScopes(challenge, true)) > 0)
+func challengeHasMetadataOrScopes(endpoint string, challenge Challenge, hasChallenge bool) bool {
+	return hasChallenge && (sanitizeChallengeResourceMetadataURL(challenge.Params["resource_metadata"], endpoint) != "" || len(challengeScopes(challenge, true)) > 0)
 }
 
-func mergeAuthChallenge(prev Challenge, prevHas bool, next Challenge) Challenge {
+func mergeAuthChallenge(endpoint string, prev Challenge, prevHas bool, next Challenge) Challenge {
 	if !prevHas {
 		return next
 	}
@@ -1759,11 +1759,23 @@ func mergeAuthChallenge(prev Challenge, prevHas bool, next Challenge) Challenge 
 		merged.Scheme = prev.Scheme
 	}
 	for k, v := range prev.Params {
+		if k == "resource_metadata" {
+			if valid := sanitizeChallengeResourceMetadataURL(v, endpoint); valid != "" {
+				merged.Params[k] = valid
+			}
+			continue
+		}
 		if v != "" {
 			merged.Params[k] = v
 		}
 	}
 	for k, v := range next.Params {
+		if k == "resource_metadata" {
+			if valid := sanitizeChallengeResourceMetadataURL(v, endpoint); valid != "" {
+				merged.Params[k] = valid
+			}
+			continue
+		}
 		if v != "" || (k != "resource_metadata" && k != "scope") {
 			merged.Params[k] = v
 		}
@@ -1771,15 +1783,15 @@ func mergeAuthChallenge(prev Challenge, prevHas bool, next Challenge) Challenge 
 	return merged
 }
 
-func mergeOptionalAuthChallenge(prev Challenge, prevHas bool, next Challenge, nextHas bool) (Challenge, bool) {
+func mergeOptionalAuthChallenge(endpoint string, prev Challenge, prevHas bool, next Challenge, nextHas bool) (Challenge, bool) {
 	if !nextHas {
 		return prev, prevHas
 	}
-	return mergeAuthChallenge(prev, prevHas, next), true
+	return mergeAuthChallenge(endpoint, prev, prevHas, next), true
 }
 
 func (t *authenticatingTransport) recordBoundChallengeBestEffort(ctx context.Context, credential *authCredential, expectedOtherFP string, requireExactToken bool, challenge Challenge, hasChallenge bool, status int, preChallengeGen challengeClearGen, updateBound, captureFP bool) error {
-	if !updateBound || status == 0 || !challengeHasMetadataOrScopes(challenge, hasChallenge) {
+	if !updateBound || status == 0 || !challengeHasMetadataOrScopes(t.endpoint, challenge, hasChallenge) {
 		return nil
 	}
 	allowChallenge := func() bool {
@@ -1834,7 +1846,7 @@ func (t *authenticatingTransport) recordChallengeWithScopes(ctx context.Context,
 		ObservedAt:        t.auth.nowTime(),
 	}
 	if hasChallenge {
-		record.ResourceMetadataURL = challenge.Params["resource_metadata"]
+		record.ResourceMetadataURL = sanitizeChallengeResourceMetadataURL(challenge.Params["resource_metadata"], t.endpoint)
 		if status != http.StatusForbidden && len(required) == 0 {
 			record.Scopes = challengeScopes(challenge, true)
 		}
@@ -1869,7 +1881,7 @@ func (t *authenticatingTransport) recordChallengeWithScopes(ctx context.Context,
 	}
 	if found && existing.ConfigFingerprint == record.ConfigFingerprint && record.ObservedAt.Sub(existing.ObservedAt) < defaultFlowTTL {
 		if record.ResourceMetadataURL == "" {
-			record.ResourceMetadataURL = existing.ResourceMetadataURL
+			record.ResourceMetadataURL = sanitizeChallengeResourceMetadataURL(existing.ResourceMetadataURL, t.endpoint)
 		}
 		record.Scopes = sanitizeChallengeScopes(mergeScopeLists(existing.Scopes, record.Scopes))
 		record.RequiredScopes = sanitizeChallengeScopes(mergeScopeLists(existing.RequiredScopes, record.RequiredScopes))

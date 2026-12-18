@@ -187,6 +187,8 @@ func validateChallengeRecord(record ChallengeRecord) error {
 		return errors.New("challenge record config fingerprint is required")
 	case record.ObservedAt.IsZero():
 		return errors.New("challenge record observed at is required")
+	case len(record.ResourceMetadataURL) > maxChallengeResourceMetadataURLLength:
+		return errors.New("challenge record resource metadata URL exceeds maximum length")
 	}
 	if err := validateChallengeScopeList(record.Scopes); err != nil {
 		return err

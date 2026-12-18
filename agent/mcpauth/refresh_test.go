@@ -1845,6 +1845,103 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 	})
 }
 
+func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cached manual token stays usable for status and refresh when CIMD is configured", func(t *testing.T) {
+		t.Parallel()
+		server := startTLSOAuthTestServer(t, newOAuthScript().
+			handleJSON("/token", tokenManagerSuccessJSON("manual-refreshed-access", "manual-refreshed-refresh")))
+		store, _ := newStoreTestRoot(t)
+		manualClient := ClientRecord{
+			Version:                 recordVersion,
+			Issuer:                  tokenManagerTestIssuer,
+			Source:                  ClientSourceManual,
+			ClientID:                "manual-client-1",
+			ClientSecret:            "manual-secret-1",
+			RedirectURI:             tokenManagerTestRedirect,
+			TokenEndpointAuthMethod: authMethodClientSecretBasic,
+			RevocationAuthMethod:    authMethodClientSecretBasic,
+		}
+		if err := store.SaveClient(manualClient); err != nil {
+			t.Fatalf("SaveClient: %v", err)
+		}
+		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+		record.ClientID = manualClient.ClientID
+		record.ClientSource = ClientSourceManual
+		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
+		saveTokenManagerRecord(t, store, record)
+
+		cimdCfg := Config{ClientMetadataURL: "https://client.example.test/metadata.json"}
+		manager := NewTokenManager(store, ManagerOptions{
+			HTTPClient: server.Client,
+			Now:        func() time.Time { return tokenManagerTestNow },
+		})
+
+		status, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, cimdCfg)
+		if err != nil {
+			t.Fatalf("StatusForConfig: %v", err)
+		}
+		if status.State != AuthStateSignedIn || status.Issuer != tokenManagerTestIssuer {
+			t.Fatalf("StatusForConfig = %+v, want signed_in for %q", status, tokenManagerTestIssuer)
+		}
+
+		refreshed, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", cimdCfg)
+		if err != nil {
+			t.Fatalf("Refresh with configured CIMD and manual token: %v", err)
+		}
+		if refreshed.AccessToken != "manual-refreshed-access" || refreshed.ClientID != manualClient.ClientID || refreshed.ClientSource != ClientSourceManual {
+			t.Fatalf("refreshed record = %+v", refreshed)
+		}
+		requests := server.Requests()
+		if len(requests) != 1 {
+			t.Fatalf("token requests = %d, want 1", len(requests))
+		}
+		if id, secret, ok := (&http.Request{Header: requests[0].Header}).BasicAuth(); !ok || id != manualClient.ClientID || secret != manualClient.ClientSecret {
+			t.Fatalf("token request BasicAuth = (%q, %q, %v), want manual client credentials", id, secret, ok)
+		}
+	})
+
+	t.Run("explicit clientId conflicts with manual token and CIMD conflicts with DCR token", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name   string
+			source ClientSource
+			cfg    Config
+		}{
+			{name: "explicit clientId vs manual", source: ClientSourceManual, cfg: Config{ClientID: "explicit-client"}},
+			{name: "CIMD vs DCR", source: ClientSourceDCR, cfg: Config{ClientMetadataURL: "https://client.example.test/metadata.json"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				server := startTLSOAuthTestServer(t, newOAuthScript().
+					handleJSON("/token", tokenManagerSuccessJSON("unexpected-access", "unexpected-refresh")))
+				store, _ := newStoreTestRoot(t)
+				record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+				record.ClientSource = tc.source
+				saveTokenManagerRecord(t, store, record)
+				manager := NewTokenManager(store, ManagerOptions{
+					HTTPClient: server.Client,
+					Now:        func() time.Time { return tokenManagerTestNow },
+				})
+				status, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, tc.cfg)
+				if err != nil {
+					t.Fatalf("StatusForConfig: %v", err)
+				}
+				if status.State != AuthStateUnsigned {
+					t.Fatalf("StatusForConfig = %+v, want unsigned on mismatch", status)
+				}
+				_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", tc.cfg)
+				requireAuthErrorKind(t, err, ErrKindNeedsAuth)
+				if len(server.Requests()) != 0 {
+					t.Fatalf("token requests = %d, want 0 on mismatch", len(server.Requests()))
+				}
+			})
+		}
+	})
+}
+
 func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 	t.Parallel()
 

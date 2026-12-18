@@ -2178,6 +2178,64 @@ func TestMCPStatusDegradesUnreadableRowAndFlushes(t *testing.T) {
 	}
 }
 
+func TestMCPStatusUsesSharedLiveChallengeValidation(t *testing.T) {
+	// Not parallel: injects TLS CA into http.DefaultTransport.
+	invalidURLSrv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+	oversizedURLSrv := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+	trustMCPTestServers(t, invalidURLSrv, oversizedURLSrv)
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	if _, err := mcpauth.OpenStore(storeRoot); err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+
+	writeRawChallenge := func(endpoint, metadataURL string, scopes []string) {
+		t.Helper()
+		data, err := json.Marshal(mcpauth.ChallengeRecord{
+			Version:             1,
+			Endpoint:            endpoint,
+			ConfigFingerprint:   mcpauth.EndpointFingerprint(endpoint, &mcpauth.Config{}),
+			ResourceMetadataURL: metadataURL,
+			Scopes:              scopes,
+			ObservedAt:          time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("marshal challenge: %v", err)
+		}
+		path := filepath.Join(storeRoot, "challenges", mcpauth.EndpointKey(endpoint)+".json")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("write raw challenge: %v", err)
+		}
+	}
+
+	invalidEndpoint := mcpCanonicalEndpoint(t, invalidURLSrv.Endpoint)
+	writeRawChallenge(invalidEndpoint, "http://evil.example.test/prm", []string{"files:read"})
+
+	oversizedEndpoint := mcpCanonicalEndpoint(t, oversizedURLSrv.Endpoint)
+	writeRawChallenge(oversizedEndpoint, "https://oversized.example.test/"+strings.Repeat("a", 8192), []string{"files:write"})
+
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"invalid-url":   {"type": "http", "url": invalidURLSrv.Endpoint},
+		"oversized-url": {"type": "http", "url": oversizedURLSrv.Endpoint},
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ := parseMCPStatusOutput(t, stdout.String())
+	if got := rows["invalid-url"]; got["oauth"] != "needs_auth" || got["pending_scopes"] != "files:read" || got["error"] != "" {
+		t.Fatalf("invalid-url row = %v, want oauth=needs_auth pending_scopes=files:read without error", got)
+	}
+	if got := rows["oversized-url"]; got["error"] != "challenge_unreadable" {
+		t.Fatalf("oversized-url row = %v, want error=challenge_unreadable", got)
+	}
+}
+
 func TestMCPStatusEmitsResolverWarningsAndProbeErrorsAndFlushes(t *testing.T) {
 	// Not parallel: mutates process-wide XDG_CONFIG_HOME and injects TLS CA.
 	healthy := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})

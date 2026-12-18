@@ -147,7 +147,7 @@ func fillMCPCLIOAuthRow(ctx context.Context, runtime *mcpCLIRuntime, row *mcpSta
 	oauthCfg := mcpOAuthConfig(cfg)
 	fingerprint := mcpauth.EndpointFingerprint(endpoint, &oauthCfg)
 	status, statusErr := runtime.tokens.StatusForConfig(ctx, endpoint, oauthCfg)
-	challenge, challengeErr := mcpCLILiveChallenge(runtime.store, endpoint, fingerprint, time.Now())
+	challenge, challengeErr := runtime.store.LoadLiveChallenge(endpoint, fingerprint, time.Now())
 	if statusErr != nil {
 		row.OAuth = "error"
 		row.ErrorCode = "status_unreadable"
@@ -240,20 +240,6 @@ func formatMCPDeniedScopeSets(sets [][]string) string {
 		parts = append(parts, strings.Join(set, "+"))
 	}
 	return strings.Join(parts, ",")
-}
-
-func mcpCLILiveChallenge(store *mcpauth.Store, endpoint, fingerprint string, now time.Time) (*mcpauth.ChallengeRecord, error) {
-	record, found, err := store.LoadChallenge(endpoint)
-	if err != nil || !found {
-		return nil, err
-	}
-	if record.Endpoint != endpoint || record.ConfigFingerprint != fingerprint {
-		return nil, nil
-	}
-	if now.Sub(record.ObservedAt) >= mcpOAuthRecordTTL {
-		return nil, nil
-	}
-	return record, nil
 }
 
 func mcpCLIRequiredScopes(status mcpauth.Status, state mcpauth.ServerAuthState, challenge *mcpauth.ChallengeRecord) []string {

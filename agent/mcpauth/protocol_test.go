@@ -292,6 +292,52 @@ func TestParseWWWAuthenticate(t *testing.T) {
 			wantBearerOK: true,
 		},
 		{
+			name: "two Bearer headers prefers second carrying resource_metadata and scope",
+			headers: []string{
+				`Bearer realm="proxy"`,
+				`Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource", scope="files:read"`,
+			},
+			want: []Challenge{
+				{Scheme: "bearer", Params: map[string]string{"realm": "proxy"}},
+				{Scheme: "bearer", Params: map[string]string{"resource_metadata": "https://mcp.example.test/.well-known/oauth-protected-resource", "scope": "files:read"}},
+			},
+			wantBearer:   Challenge{Scheme: "bearer", Params: map[string]string{"resource_metadata": "https://mcp.example.test/.well-known/oauth-protected-resource", "scope": "files:read"}},
+			wantBearerOK: true,
+		},
+		{
+			name:    "bare proxy Bearer before scope-only Bearer prefers challenge with scope",
+			headers: []string{`Bearer`, `Bearer scope="files:read"`},
+			want: []Challenge{
+				{Scheme: "bearer", Params: map[string]string{}},
+				{Scheme: "bearer", Params: map[string]string{"scope": "files:read"}},
+			},
+			wantBearer:   Challenge{Scheme: "bearer", Params: map[string]string{"scope": "files:read"}},
+			wantBearerOK: true,
+		},
+		{
+			name:    "two Bearer headers without resource_metadata or scope falls back to first",
+			headers: []string{`Bearer realm="proxy"`, `Bearer error="invalid_token"`},
+			want: []Challenge{
+				{Scheme: "bearer", Params: map[string]string{"realm": "proxy"}},
+				{Scheme: "bearer", Params: map[string]string{"error": "invalid_token"}},
+			},
+			wantBearer:   Challenge{Scheme: "bearer", Params: map[string]string{"realm": "proxy"}},
+			wantBearerOK: true,
+		},
+		{
+			name: "first Bearer carrying resource_metadata wins over later Bearer carrying scope",
+			headers: []string{
+				`Bearer resource_metadata="https://mcp.example.test/prm"`,
+				`Bearer scope="files:read"`,
+			},
+			want: []Challenge{
+				{Scheme: "bearer", Params: map[string]string{"resource_metadata": "https://mcp.example.test/prm"}},
+				{Scheme: "bearer", Params: map[string]string{"scope": "files:read"}},
+			},
+			wantBearer:   Challenge{Scheme: "bearer", Params: map[string]string{"resource_metadata": "https://mcp.example.test/prm"}},
+			wantBearerOK: true,
+		},
+		{
 			name:         "no headers",
 			want:         []Challenge{},
 			wantBearerOK: false,
