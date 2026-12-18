@@ -343,3 +343,44 @@ func TestProtocolMismatchIsRefused(t *testing.T) {
 		t.Fatalf("mismatch %v step %q refused %v", le.ProtocolMismatch, le.Step, le.Refused())
 	}
 }
+
+// reapedState runs argv to completion and returns its process state, killing
+// the process first when kill is set.
+func reapedState(t *testing.T, kill bool, argv ...string) *os.ProcessState {
+	t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if kill {
+		_ = cmd.Process.Kill()
+	}
+	_ = cmd.Wait()
+	return cmd.ProcessState
+}
+
+// A kill Evener sent to a harness that had already exited on its own did not
+// end it: only a process that died to that kill, or one Evener's own command
+// cancellation stopped, is Evener's doing.
+func TestExitIsAttributedToEvenerOnlyWhenItsStopEndedTheProcess(t *testing.T) {
+	exitedOnItsOwn := reapedState(t, false, "sh", "-c", "exit 7")
+	killed := reapedState(t, true, "sleep", "30")
+	for _, tc := range []struct {
+		name             string
+		state            *os.ProcessState
+		canceled, killed bool
+		want             bool
+	}{
+		{"exited on its own before teardown's kill", exitedOnItsOwn, false, true, false},
+		{"killed by teardown", killed, false, true, true},
+		{"cancel that the harness answered by exiting", exitedOnItsOwn, true, false, true},
+		{"no stop attempt", exitedOnItsOwn, false, false, false},
+		{"died to a signal nobody sent", killed, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := exitOf(tc.state, tc.canceled, tc.killed).ByEvener; got != tc.want {
+				t.Fatalf("ByEvener = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

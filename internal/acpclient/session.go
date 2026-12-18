@@ -55,10 +55,12 @@ type Session struct {
 	stderrTail    *tailbuf.Buffer
 	stderrDone    chan struct{}
 	stderrRelease sync.Once
-	// evenerKilled is set before Evener kills the harness; exit is written by
+	// evenerCanceled is set when the command's own cancellation runs, and
+	// evenerKilled before teardown kills the harness; exit is written by
 	// supervise before done closes.
-	evenerKilled atomic.Bool
-	exit         Exit
+	evenerCanceled atomic.Bool
+	evenerKilled   atomic.Bool
+	exit           Exit
 }
 
 // launchTrace is what binding learned, for a LaunchError.
@@ -236,7 +238,7 @@ func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, obse
 		// A command built with a context kills its own process; that is still
 		// Evener's doing.
 		cmd.Cancel = func() error {
-			s.evenerKilled.Store(true)
+			s.evenerCanceled.Store(true)
 			return cancel()
 		}
 	}
@@ -417,7 +419,7 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 		_ = cmd.Process.Kill()
 	}()
 	_ = cmd.Wait() // No exec copy goroutines; descendants cannot delay the reap.
-	s.exit = exitOf(cmd.ProcessState, s.evenerKilled.Load())
+	s.exit = exitOf(cmd.ProcessState, s.evenerCanceled.Load(), s.evenerKilled.Load())
 	procgroup.KillGroupAfterReap(cmd.Process.Pid)
 	// Drain the child's last frames without depending on escaped descendants.
 	select {
@@ -430,15 +432,19 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	close(s.done)
 }
 
-// exitOf describes a reaped process. Whatever signal or status followed, an
-// exit after Evener asked for the kill is Evener's doing.
-func exitOf(state *os.ProcessState, evenerKilled bool) Exit {
+// exitOf describes a reaped process. An exit after the command's own
+// cancellation ran is Evener's doing whatever status followed. Teardown's
+// SIGKILL is Evener's doing only when the process died to it: a harness that
+// had already exited on its own is reaped with its own status, however the
+// race between its exit and the kill fell.
+func exitOf(state *os.ProcessState, canceled, killed bool) Exit {
 	if state == nil {
-		return Exit{ByEvener: evenerKilled}
+		return Exit{ByEvener: canceled || killed}
 	}
-	exit := Exit{Code: state.ExitCode(), ByEvener: evenerKilled}
+	exit := Exit{Code: state.ExitCode(), ByEvener: canceled}
 	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		exit.Signal = status.Signal().String()
+		exit.ByEvener = exit.ByEvener || killed && status.Signal() == syscall.SIGKILL
 	}
 	return exit
 }
