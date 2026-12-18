@@ -251,7 +251,10 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   )}
                   {entry.leftover && (
                     <div data-leftover>
-                      Evener no longer uses files in this harness’s managed directory. Remove clears them.
+                      Evener no longer uses files in this harness’s managed directory.
+                      {/* Manual rows never offer Remove, so their leftover note names no
+                          action the row cannot perform. */}
+                      {!entry.manual && " Remove clears them."}
                     </div>
                   )}
                   {entry.registered && entry.installed && !entry.launchBlocked && (
