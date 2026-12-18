@@ -429,7 +429,7 @@ final class TranscriptTests: EvenerUITestCase {
     /// holds a watch's progress and its output match.
     func testNotificationsAreRowsAtTheReadingEdge() {
         launch("-demo", "-session", "long")
-        let report = scrollBack(to: "transcript.go.agent")
+        scrollBack(to: "transcript.go.agent")
         // The audit's own calls are just above its reports.
         let transcript = waitFor("transcript")
         for _ in 0..<4 where onScreen("transcript.step") == nil {
@@ -437,11 +437,10 @@ final class TranscriptTests: EvenerUITestCase {
             waitUntilStill(transcript, "the transcript is at rest")
         }
         let edge = readingEdge()
-        let first = onScreen("transcript.go.agent") ?? report
-        var rows = readNotifications("notifications-delegates-and-jobs", from: first)
+        var rows = readNotifications("notifications-delegates-and-jobs", from: "transcript.go.agent")
         readBackFromLiveWatch()
-        rows += readNotifications(
-            "notifications-watch", from: visibleTranscriptAction("transcript.watch.progress", searchEarlier: true))
+        _ = visibleTranscriptAction("transcript.watch.progress", searchEarlier: true)
+        rows += readNotifications("notifications-watch", from: "transcript.watch.progress")
 
         XCTAssertGreaterThanOrEqual(rows.count, 6, "not every kind of notification was seen")
         for row in rows {
@@ -495,7 +494,8 @@ final class TranscriptTests: EvenerUITestCase {
             drag(transcript, by: 480)
             report = onScreen("transcript.go.agent")
         }
-        let rows = readNotifications("notifications-largest-text", from: report ?? element("transcript.go.agent"))
+        XCTAssertNotNil(report, "no delegate's report came into view")
+        let rows = readNotifications("notifications-largest-text", from: "transcript.go.agent")
         XCTAssertFalse(rows.isEmpty)
         for row in rows {
             XCTAssertGreaterThanOrEqual(row.target.height, 43.5, "\(row.name)'s target is under 44 points")
@@ -512,16 +512,20 @@ final class TranscriptTests: EvenerUITestCase {
         let buttons: Int
     }
 
-    /// Reads the notification rows a few steps down from `first`, keeping
-    /// each once its first line is on screen, and saves each step as
-    /// `<name>-<step>.png`. Prints every row's height.
-    private func readNotifications(_ name: String, from first: XCUIElement) -> [NotificationRow] {
+    /// Reads the notification rows a few steps down from the topmost
+    /// element on screen with the identifier `first`, keeping each once its
+    /// first line is on screen, and saves each step as `<name>-<step>.png`.
+    /// Prints every row's height.
+    private func readNotifications(_ name: String, from first: String) -> [NotificationRow] {
         let transcript = waitFor("transcript")
         // The first row to read starts near the top, so the steps down pass
-        // every row after it.
+        // every row after it. It is found again after each drag: the
+        // transcript lets go of rows that leave the screen, and an element
+        // found by its place among them is then another row or none.
         for _ in 0..<3 {
             waitUntilStill(transcript, "the transcript is at rest")
-            let rise = first.frame.minY - (readableArea().minY + 24)
+            guard let row = onScreen(first) else { break }
+            let rise = row.frame.minY - (readableArea().minY + 24)
             if abs(rise) < 30 { break }
             drag(transcript, by: -max(-260, min(260, rise)))
         }
