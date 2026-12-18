@@ -93,14 +93,14 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(shape(rows) == ["u", "r"])
     }
 
-    @Test func theRunningStepAndALiveThoughtAreLeftToTheLivenessLine() {
+    @Test func aRunningCallIsListedFromItsStartAndALiveThoughtIsLeftToTheLivenessLine() {
         let rows = session(
             [
                 tool("a", "read_file"), tool("live", "shell", status: "inProgress"),
                 makeItem("think", "reasoning", turnId: "turn_1", status: "inProgress"),
             ], status: "inProgress")
-        #expect(shape(rows) == ["run:a"])
-        #expect(session([tool("live", "shell", status: "inProgress")], status: "inProgress").isEmpty)
+        #expect(shape(rows) == ["run:a,live"])
+        #expect(shape(session([tool("live", "shell", status: "inProgress")], status: "inProgress")) == ["run:live"])
     }
 
     @Test func aStepsImagesRideWithTheStep() {
@@ -125,15 +125,17 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         }
         let midway = session([read("a", "inProgress"), read("b", "completed")], status: "inProgress")
         let settled = session([read("a", "completed"), read("b", "completed")], status: "inProgress")
-        #expect(shape(midway) == ["run:b"])
+        #expect(shape(midway) == ["run:a,b"])
         #expect(shape(settled) == ["run:a,b"])
         #expect(midway.first?.key == settled.first?.key)
     }
 
     @Test func aRunDoesNotTakeTheKeyOfARunningStepARowSeparatesItFrom() {
+        // An item of a type this build does not know waits in the liveness
+        // line while it runs.
         let rows = session(
             [
-                tool("a", "read_file", status: "inProgress") { $0.callId = "call_a" },
+                makeItem("a", "futureItem", turnId: "turn_1", status: "inProgress") { $0.callId = "call_a" },
                 makeItem("r", "agentMessage", turnId: "turn_1", text: "x"),
                 tool("b", "grep") { $0.callId = "call_b" },
             ], status: "inProgress")

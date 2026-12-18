@@ -975,7 +975,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let arrivals: [(items: [ItemModel], shape: [String])] = [
             ([u, running(t1)], ["user"]),
             ([u, t1], ["user", "thought:t1"]),
-            ([u, t1, running(a)], ["user", "thought:t1"]),
+            // A call is listed, and counted, from its start.
+            ([u, t1, running(a)], ["user", "actions:1:open", "thought:t1", "step:a:closed"]),
             ([u, t1, a], ["user", "actions:1:open", "thought:t1", "step:a:closed"]),
             ([u, t1, a, b], ["user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed"]),
             ([u, t1, a, b, running(t2)], ["user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed"]),
@@ -983,7 +984,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
                 "user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2",
             ]),
             ([u, t1, a, b, t2, running(c)], [
-                "user", "actions:2:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2",
+                "user", "actions:3:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2", "step:c:closed",
             ]),
             ([u, t1, a, b, t2, c], [
                 "user", "actions:3:open", "thought:t1", "step:a:closed", "step:b:closed", "thought:t2", "step:c:closed",
