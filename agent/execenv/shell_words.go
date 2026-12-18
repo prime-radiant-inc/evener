@@ -93,15 +93,15 @@ func headSampleLines(command string, env []string) int {
 	if runtimeGOOS == "windows" || bashEnvSet(env) {
 		return 0
 	}
-	pipe := strings.LastIndexByte(command, '|')
-	if pipe < 0 {
+	before, after, ok := strings.CutLast(command, "|")
+	if !ok {
 		return 0
 	}
-	lines, ok := headSampleLimit(strings.Trim(command[pipe+1:], " \t"))
+	lines, ok := headSampleLimit(strings.Trim(after, " \t"))
 	if !ok || exportedFunctionShadows("head", env) {
 		return 0
 	}
-	prefix := strings.Trim(command[:pipe], " \t")
+	prefix := strings.Trim(before, " \t")
 	merged := false
 	const merge = "2>&1"
 	if strings.HasSuffix(prefix, merge) {

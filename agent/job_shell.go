@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -828,12 +829,7 @@ func completeHeadSample(run *runningJob, lines int) bool {
 		bytes.Count(b, []byte("\n")) != lines {
 		return false
 	}
-	for _, line := range bytes.Split(b, []byte("\n")) {
-		if headSampleProducerDiagnostic(line) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(bytes.Split(b, []byte("\n")), headSampleProducerDiagnostic)
 }
 
 // headSampleProducerDiagnostic reports whether line is a missing-file
