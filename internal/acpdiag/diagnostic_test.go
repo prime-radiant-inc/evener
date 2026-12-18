@@ -148,6 +148,22 @@ func TestBuildSkipsCancellation(t *testing.T) {
 	}
 }
 
+// A caller that asks to keep cancelled launches still gets a diagnostic for a
+// cancellation, and none for a launch with no error.
+func TestBuildKeepsCancellationWhenAsked(t *testing.T) {
+	for _, err := range []error{context.Canceled, errors.Join(errors.New("x"), context.Canceled)} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		d, ok := Build(ctx, Input{Root: t.TempDir(), ID: "pi", Err: err, KeepCancelled: true})
+		if !ok || d.Error == "" {
+			t.Fatalf("Build = %+v, %v for %v", d, ok, err)
+		}
+	}
+	if _, ok := Build(context.Background(), Input{Root: t.TempDir(), ID: "pi", KeepCancelled: true}); ok {
+		t.Fatal("Build produced a diagnostic for no error")
+	}
+}
+
 func TestBuildKeepsEvenerSideErrorAndNextStep(t *testing.T) {
 	root := t.TempDir()
 	d, ok := Build(context.Background(), Input{Root: root, ID: "x", Err: errors.New("mcp setup failed: boom")})

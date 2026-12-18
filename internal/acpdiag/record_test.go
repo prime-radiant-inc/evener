@@ -182,6 +182,36 @@ func TestConsumeLaunchFileRecordsAndRemoves(t *testing.T) {
 	}
 }
 
+// A launch the hub stopped for its startup deadline keeps what the worker
+// saw, under the timed-out class and that class's next step.
+func TestConsumeTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(t.TempDir(), "launch.json")
+	saved := sampleDiagnostic()
+	saved.Class = ClassUnknown
+	saved.NextStep = nextStep(saved)
+	if err := WriteLaunchFile(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ConsumeTimedOutLaunchFile(root, path)
+	if err != nil || !ok {
+		t.Fatalf("ConsumeTimedOutLaunchFile = %+v, %v, %v", got, ok, err)
+	}
+	want := saved
+	want.Class = ClassTimedOut
+	want.NextStep = nextStep(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("diagnostic = %+v, want %+v", got, want)
+	}
+	recorded, found, err := Load(root, "pi")
+	if err != nil || !found || !reflect.DeepEqual(recorded, want) {
+		t.Fatalf("history = %+v, %v, %v", recorded, found, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("launch file still present: %v", err)
+	}
+}
+
 func TestInvalidIDsNeverReachTheFilesystem(t *testing.T) {
 	for _, id := range []string{"../escape", "a/b", ""} {
 		t.Run(id, func(t *testing.T) {

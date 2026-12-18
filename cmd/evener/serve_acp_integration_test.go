@@ -1059,29 +1059,42 @@ func TestACPStartHangAtSessionNewStaysUncertain(t *testing.T) {
 	}
 }
 
-// A start the caller cancels is not a harness failure: with no hub-named
-// launch file, nothing is recorded.
-func TestACPStartCancelledByCallerRecordsNothing(t *testing.T) {
-	r := newACPStartRun(t)
-	r.registerWirePeer(t)
-	r.writePeerFile(t, "session-new-hang", "1")
-	file := filepath.Join(t.TempDir(), "diagnostic.json")
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
-	defer cancel()
-	done, stop, _ := r.start(t, nil, "--acp-harness", "fixture")
-	testwait.Until(t, "the peer to receive session/new", func() bool {
-		_, err := os.Stat(filepath.Join(r.wd, "session-new-received"))
-		return err == nil
-	})
-	stop()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	requireNoHistory(t, r.root, "fixture")
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Fatalf("a cancelled start wrote a diagnostic file: %v", err)
+// A start cancelled from outside is not a harness failure for the profile's
+// history. Only a hub-named launch file gets its diagnostic, because the hub
+// that stopped the worker decides whether the stop was a startup timeout.
+func TestACPStartCancelledSavesDiagnosticOnlyForHubLaunchFile(t *testing.T) {
+	for _, hubNamed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hub_named=%t", hubNamed), func(t *testing.T) {
+			r := newACPStartRun(t)
+			r.registerWirePeer(t)
+			r.writePeerFile(t, "session-new-hang", "1")
+			file := filepath.Join(t.TempDir(), "diagnostic.json")
+			if hubNamed {
+				file = hubLaunchFile(t)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+			defer cancel()
+			done, stop, _ := r.start(t, nil, "--acp-harness", "fixture")
+			testwait.Until(t, "the peer to receive session/new", func() bool {
+				_, err := os.Stat(filepath.Join(r.wd, "session-new-received"))
+				return err == nil
+			})
+			stop()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			requireNoHistory(t, r.root, "fixture")
+			_, err := os.Stat(file)
+			if hubNamed {
+				if got := readLaunchFile(t, file); got.Launcher != acpdiag.LauncherSession || got.Error == "" {
+					t.Fatalf("launch file diagnostic = %+v", got)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("a cancelled start wrote a diagnostic file: %v", err)
+			}
+		})
 	}
 }
 

@@ -120,15 +120,23 @@ type Input struct {
 	WorkingDir string
 	Err        error
 	Now        time.Time
+	// KeepCancelled reports a cancelled launch too, for a caller that is
+	// stopped from outside and whose stopper decides what the stop means.
+	KeepCancelled bool
 }
 
 // Build classifies a failed launch from the profile's inventory facts and the
 // launch error. It returns false when there is nothing to report: no error, or
-// a launch the caller cancelled. When the profile did not resolve there is no
-// profile to probe, so Build never runs the agent.
+// a launch the caller cancelled unless Input.KeepCancelled is set. When the
+// profile did not resolve there is no profile to probe, so Build never runs
+// the agent.
 func Build(ctx context.Context, in Input) (Diagnostic, bool) {
-	if in.Err == nil || errors.Is(in.Err, context.Canceled) {
+	if in.Err == nil || (errors.Is(in.Err, context.Canceled) && !in.KeepCancelled) {
 		return Diagnostic{}, false
+	}
+	if in.KeepCancelled {
+		// The probes below must outlive the cancellation they report.
+		ctx = context.WithoutCancel(ctx)
 	}
 	d := Diagnostic{ID: in.ID, Time: in.Now, Launcher: in.Launcher, WorkingDir: in.WorkingDir, Error: in.Err.Error()}
 	d.PATH, _ = lookupEnv(in.Env, "PATH")

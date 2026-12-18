@@ -2308,6 +2308,90 @@ func TestSpawnACPSuccessLeavesNoLaunchFile(t *testing.T) {
 	}
 }
 
+// stalledACPWorker is a stub worker still negotiating with its harness: it
+// reports ready once it handles SIGTERM, and on SIGTERM saves the diagnostic
+// of a cancelled start to the launch file, as a real worker does.
+func stalledACPWorker(t *testing.T, dir string) (bin, ready string) {
+	t.Helper()
+	bin = filepath.Join(dir, "fake-evener")
+	ready = filepath.Join(dir, "ready")
+	writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
+trap 'printf "%%s" "{\"id\":\"pi\",\"class\":\"unknown\",\"step\":\"initialize\",\"elapsed_ms\":1200,\"exit\":{\"by_evener\":true,\"confirmed\":true},\"stderr\":\"%[1]s\"}" > "$%[2]s"; exit 1' TERM
+: > "%[3]s"
+while :; do sleep 0.05; done
+`, diagnosticMarker, envvars.EVENERACPDiagnosticFile.Name, ready))
+	return bin, ready
+}
+
+// A worker the hub stops at its startup deadline has not failed on its own, so
+// its diagnostic is recorded as a timeout and keeps what the worker saw.
+func TestSpawnACPStartupTimeoutRecordsTimedOut(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	bin, _ := stalledACPWorker(t, dir)
+	_, err = spawnDaemonWithProviderConfig(context.Background(), bin, runDir, hubcore.SpawnRequest{ACPHarness: "pi"}, 500*time.Millisecond, io.Discard, nil)
+	if err == nil {
+		t.Fatal("a stalled worker produced a rendezvous")
+	}
+	d, found, loadErr := acpdiag.Load(root, "pi")
+	if loadErr != nil || !found {
+		t.Fatalf("Load = %v, %v", found, loadErr)
+	}
+	if d.Class != acpdiag.ClassTimedOut || d.Step != "initialize" || d.ElapsedMS != 1200 || !d.Exit.ByEvener || d.Stderr != diagnosticMarker {
+		t.Fatalf("recorded diagnostic = %+v", d)
+	}
+	if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
+		t.Fatalf("launch files left behind: %v", files)
+	}
+}
+
+// A caller that gives up on the start is not a harness failure.
+func TestSpawnACPCallerCancelRecordsNothing(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	bin, ready := stalledACPWorker(t, dir)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	// The caller gives up once the worker handles SIGTERM, so the signal the
+	// hub sends is never lost before the worker can answer it.
+	go func() {
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	_, err = spawnDaemonWithProviderConfig(ctx, bin, runDir, hubcore.SpawnRequest{ACPHarness: "pi"}, 60*time.Second, io.Discard, nil)
+	if ctx.Err() != context.Canceled {
+		t.Fatalf("the spawn ended on %v, not on the caller's cancellation", ctx.Err())
+	}
+	if err == nil {
+		t.Fatal("a cancelled spawn produced a rendezvous")
+	}
+	if _, found, loadErr := acpdiag.Load(root, "pi"); loadErr != nil || found {
+		t.Fatalf("history for pi: found=%t err=%v, want none", found, loadErr)
+	}
+	if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
+		t.Fatalf("launch files left behind: %v", files)
+	}
+}
+
 // The launch file's path reaches only a fresh ACP worker, and through its
 // environment: a worker from an earlier release rejects an unknown flag, and
 // the same hub spawns it.

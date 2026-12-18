@@ -676,12 +676,15 @@ func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, pro
 		Env: env, Launcher: launcher, WorkingDir: cwd, Err: openErr,
 	}
 	// The hub that spawned a fresh start takes the diagnostic from the file it
-	// named; every other failure goes to the history.
+	// named; every other failure goes to the history. The hub also stops a
+	// worker that outlasts its startup deadline, so a cancelled start still
+	// leaves its diagnostic for the hub to classify.
 	if resume != "" || diagnosticFile == "" {
 		recordLaunchDiagnostic(ctx, out, in)
 		return
 	}
 	in.Now = time.Now()
+	in.KeepCancelled = true
 	if d, ok := acpdiag.Build(ctx, in); ok {
 		reportDiagnosticFailure(out, profileID, acpdiag.WriteLaunchFile(diagnosticFile, d))
 	}

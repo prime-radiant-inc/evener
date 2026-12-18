@@ -83,10 +83,26 @@ func WriteLaunchFile(path string, d Diagnostic) error {
 // reports that it could not be recorded, in which case the launch file is
 // kept and the history is stale.
 func ConsumeLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
+	return consumeLaunchFile(root, path, func(d Diagnostic) Diagnostic { return d })
+}
+
+// ConsumeTimedOutLaunchFile is ConsumeLaunchFile for a launch the hub stopped
+// at its startup deadline: the recorded class is timed_out, and everything the
+// worker saw is kept.
+func ConsumeTimedOutLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
+	return consumeLaunchFile(root, path, func(d Diagnostic) Diagnostic {
+		d.Class = ClassTimedOut
+		d.NextStep = nextStep(d)
+		return d
+	})
+}
+
+func consumeLaunchFile(root, path string, adjust func(Diagnostic) Diagnostic) (d Diagnostic, ok bool, err error) {
 	d, err = read(path)
 	if err != nil {
 		return Diagnostic{}, false, nil //nolint:nilerr // a missing or unreadable launch file means the worker wrote no diagnostic; ok=false reports that
 	}
+	d = adjust(d)
 	if err := Record(root, d); err != nil {
 		return d, true, err
 	}

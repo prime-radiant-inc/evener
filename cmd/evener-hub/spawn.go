@@ -777,7 +777,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			// failure must not sit through the teardown wait.
 			tail := dlog.tail(daemonLaunchOutputLimit)
 			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
-			consumeLaunchDiagnostic(hubLog, diagnosticFile)
+			consumeLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.ConsumeLaunchFile)
 			dlog.removeIfPending()
 			return rendezvous.Entry{}, failure
 		}
@@ -803,7 +803,16 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		// not get, so nothing will ever read it again (kata dd8d).
 		tail := dlog.tail(daemonLaunchOutputLimit)
 		failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
-		consumeLaunchDiagnostic(hubLog, diagnosticFile)
+		if ctx.Err() != nil {
+			// The caller gave up on the launch: the worker's stop is not a
+			// harness failure.
+			if diagnosticFile != "" {
+				_ = os.Remove(diagnosticFile)
+			}
+		} else {
+			// The rendezvous deadline stopped a worker still negotiating.
+			consumeLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.ConsumeTimedOutLaunchFile)
+		}
 		dlog.removeIfPending()
 		return rendezvous.Entry{}, failure
 	}
@@ -817,11 +826,12 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 
 // consumeLaunchDiagnostic moves the diagnostic a failed ACP worker left at path
 // into the profile's history and notes it in the hub log. It runs on every
-// failure before rendezvous and never changes the launch's outcome: a path of
+// failure before rendezvous that the caller did not cancel, through consume,
+// and never changes the launch's outcome: a path of
 // "" (not an ACP launch) or a worker that wrote nothing is a no-op. The log
 // lines carry the profile id, class, step and exit code only, never harness
 // output.
-func consumeLaunchDiagnostic(hubLog io.Writer, path string) {
+func consumeLaunchDiagnostic(hubLog io.Writer, path string, consume func(root, path string) (acpdiag.Diagnostic, bool, error)) {
 	if path == "" {
 		return
 	}
@@ -833,7 +843,7 @@ func consumeLaunchDiagnostic(hubLog io.Writer, path string) {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic not recorded: %v", err))
 		return
 	}
-	d, ok, err := acpdiag.ConsumeLaunchFile(root, path)
+	d, ok, err := consume(root, path)
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s not recorded: %v", d.ID, err))
 		return

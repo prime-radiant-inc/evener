@@ -96,7 +96,7 @@ One Go type and one AppWire type, `HarnessDiagnostic`, in two tiers. `Summary()`
 
 Classes 2 to 5 come from the inventory facts when `Lookup` fails, so they agree with what Settings shows for the row.
 
-A launch the caller cancelled (`errSpawnCancelled`, a hub operation's context) produces no diagnostic.
+A launch the caller cancelled (`errSpawnCancelled`, a hub operation's context) produces no diagnostic. A worker the hub stops at its rendezvous deadline is not a caller cancellation: a worker with a hub-named launch file saves its diagnostic even when cancelled, and the hub records it with class `timed_out`, keeping the worker's step, elapsed time, exit and stderr. When the caller's own context is done, the hub removes the launch file without recording. A worker with no hub-named launch file (standalone `serve`, resume, delegates) records nothing on cancellation.
 
 ## Capture
 
