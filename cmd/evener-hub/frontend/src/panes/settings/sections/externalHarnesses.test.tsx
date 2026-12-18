@@ -36,6 +36,15 @@ function mount() {
 function action(name: string, entry = id) {
   return document.querySelector<HTMLButtonElement>(`[data-harness="${entry}"] [data-action="${name}"]`);
 }
+function row(entry = id) {
+  return document.querySelector<HTMLElement>(`[data-harness="${entry}"]`)!;
+}
+// The overlay's dismiss control renders in its own seat after the footer, so
+// the footer's confirm verb is the button before it.
+function confirmButton() {
+  const buttons = within(screen.getByRole("dialog")).getAllByRole("button");
+  return buttons[buttons.length - 2]!;
+}
 afterEach(() => {
   cleanup();
   resetConnectionStoreForTests();
@@ -59,7 +68,18 @@ test.each([false, true])(
         throw new Error(secret);
       }
       if (mutations.length > 0 && ++reads === 1) throw new Error(secret);
-      return { host: "beta", account, entries: [{ ...pi, installed: reads > 1, diagnostics: secret }] } as never;
+      return {
+        host: "beta",
+        account,
+        entries: [
+          {
+            ...pi,
+            installed: reads > 1,
+            connector: reads > 1 ? "/state/harnesses/pi/bin/pi-acp" : "",
+            diagnostics: secret,
+          },
+        ],
+      } as never;
     });
     mount();
     await screen.findByText(pi.label);
@@ -135,6 +155,7 @@ test("shows independent connection, turn refusal, manual override and operation 
   expect(document.querySelector('[data-connection="opened"]')).toBeTruthy();
   expect(screen.getByText("/srv/acp-harnesses.toml")).toBeTruthy();
   for (const name of ["manual", "busy", "repair", "unsupported"]) expect(action("install", name)).toBeNull();
+  expect(action("remove", "manual")).toBeNull();
   expect(screen.getByText(unsupportedReason)).toBeTruthy();
   expect(document.body.textContent).not.toContain(secret);
 });
@@ -302,4 +323,124 @@ test("returning to an idle Settings view reads registration changes and ordinary
   }
   await waitFor(() => expect(action("enable")).toBeTruthy());
   expect(action("instructions", "other")).toBeTruthy();
+});
+
+test("a row reports the resolved connector and agent facts from the wire", async () => {
+  const connector = "/state/harnesses/pi/bin/pi-acp-binary";
+  const agentPath = "/opt/homebrew/bin/pi-agent-fixture";
+  const fake = start(false);
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [
+          {
+            ...pi,
+            installed: true,
+            registered: true,
+            connector,
+            connectorVersion: "0.0.35",
+            agent: "pi-agent-fixture",
+            agentPath,
+            agentSource: "path",
+            agentVersion: "0.85.1",
+          },
+        ],
+      }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  const facts = row();
+  expect(facts.querySelector("[data-connector] code")?.textContent).toBe("pi-acp-binary");
+  expect(facts.querySelector("[data-connector-version]")?.textContent).toBe("0.0.35");
+  expect(facts.querySelector("[data-agent]")?.textContent).toContain("pi-agent-fixture");
+  expect(facts.querySelector("[data-agent-version]")?.textContent).toBe("0.85.1");
+  expect(facts.querySelector("[data-agent-path]")?.textContent).toBe(agentPath);
+  expect(facts.querySelector("[data-missing]")).toBeNull();
+  expect(action("remove")).toBeTruthy();
+});
+
+test("an absent connector still names its expected package and offers Install", async () => {
+  const fake = start(false);
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [{ ...pi, agent: "pi-agent-fixture", agentPath: "/opt/bin/pi-agent-fixture", agentSource: "path" }],
+      }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  expect(action("install")).toBeTruthy();
+  expect(row().querySelector("[data-connector] code")?.textContent).toBe(pi.recipe.packages[0]);
+  expect(row().querySelector("[data-missing]")).toBeNull();
+  // An agent that was never probed carries no version and no warning.
+  expect(row().querySelector("[data-agent-version]")).toBeNull();
+  expect(action("remove")).toBeNull();
+});
+
+test("a present connector with a missing agent shows the program and its install pointer", async () => {
+  const program = "pi-agent-fixture";
+  const install = "https://vendor.example/pi/install";
+  const fake = start(false);
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [
+          {
+            ...pi,
+            connector: "/state/harnesses/pi/bin/pi-acp",
+            connectorVersion: "0.0.35",
+            agent: program,
+            missing: { program, install },
+          },
+        ],
+      }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  expect(action("install")).toBeNull();
+  const missing = row().querySelector("[data-missing]")!;
+  expect(missing.textContent).toContain(program);
+  expect(missing.textContent).toContain(install);
+  expect(missing.querySelector("a")?.getAttribute("href")).toBe(install);
+});
+
+test("a leftover row notes the managed files and offers Remove behind the confirm", async () => {
+  const leftover = { ...pi, id: "opencode", label: "Leftover fixture", leftover: true, recipe: undefined };
+  const mutations: unknown[] = [];
+  const fake = start(false);
+  fake.on("evener/host/request", (p) => {
+    if (p.method === "evener/harness/action") mutations.push(p.params);
+    return { host: "beta", account, entries: [leftover] } as never;
+  });
+  mount();
+  await screen.findByText(leftover.label);
+  expect(action("install", leftover.id)).toBeNull();
+  expect(row(leftover.id).querySelector("[data-leftover]")).toBeTruthy();
+  fireEvent.click(action("remove", leftover.id)!);
+  expect(screen.getByRole("dialog").textContent).toContain(leftover.label);
+  expect(mutations).toHaveLength(0);
+});
+
+test("confirming Remove sends the remove action for that harness", async () => {
+  const leftover = { ...pi, id: "opencode", label: "Leftover fixture", leftover: true, recipe: undefined };
+  const mutations: unknown[] = [];
+  const fake = start(false);
+  fake.on("evener/host/request", (p) => {
+    if (p.method === "evener/harness/action") mutations.push(p.params);
+    return { host: "beta", account, entries: [leftover] } as never;
+  });
+  mount();
+  await screen.findByText(leftover.label);
+  fireEvent.click(action("remove", leftover.id)!);
+  fireEvent.click(confirmButton());
+  await waitFor(() => expect(mutations).toEqual([{ id: leftover.id, action: "remove" }]));
 });

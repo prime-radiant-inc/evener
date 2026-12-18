@@ -11,7 +11,13 @@ import { useSettingsPoll } from "./useSettingsPoll";
 type Inventory = MethodTypes["evener/harness/list"]["result"];
 type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
-const verbs = { install: "Install and enable", enable: "Enable", disable: "Stop offering", check: "Check connection" };
+const verbs = {
+  install: "Install connector",
+  enable: "Enable",
+  disable: "Stop offering",
+  check: "Check connection",
+  remove: "Remove",
+};
 const stages: Record<string, string> = {
   queued: "Queued",
   installing: "Installing",
@@ -33,8 +39,19 @@ function actions(entry: Entry): Action[] {
   if (entry.installed && !entry.repairRequired) {
     if (entry.builtIn && !entry.registered && !entry.manual) result.push("enable");
     if (entry.registered) result.push("check");
-  } else if (entry.builtIn && !entry.manual && !entry.repairRequired && entry.recipe?.supported) result.push("install");
+  }
+  // Evener installs only the connector, so a resolved agent never hides
+  // Install and a missing agent never makes the connector present.
+  if (!entry.manual && !entry.repairRequired && entry.recipe?.supported && !entry.connector) result.push("install");
+  if (!entry.manual && (entry.connector || entry.launchBlocked || entry.leftover)) result.push("remove");
   return result;
+}
+function connectorName(entry: Entry) {
+  const path = entry.connector ?? "";
+  return path.slice(path.lastIndexOf("/") + 1) || entry.recipe?.packages[0] || "";
+}
+function confirmTitle(entry: Entry, action: "install" | "disable" | "remove") {
+  return action === "install" ? `Install connector for ${entry.label}?` : `${verbs[action]} ${entry.label}?`;
 }
 function stageLabel(stage: string) {
   return Object.hasOwn(stages, stage) ? stages[stage] : "Setup";
@@ -61,7 +78,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
     entry: Entry;
     account: string;
     host: string;
-    action: "install" | "disable";
+    action: "install" | "disable" | "remove";
   } | null>(null);
   const [instructions, setInstructions] = useState("");
   const seq = useRef(0);
@@ -154,6 +171,51 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                     {entry.installed ? "Installed" : "Not installed"} ·{" "}
                     {entry.registered ? "Registered" : "Not registered"}
                   </div>
+                  {connectorName(entry) && (
+                    <div data-connector>
+                      Connector <code>{connectorName(entry)}</code>
+                      {entry.connectorVersion && (
+                        <>
+                          {" "}
+                          <span data-connector-version>{entry.connectorVersion}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {entry.agent && (
+                    <div data-agent>
+                      Agent {entry.agent}
+                      {entry.agentVersion && (
+                        <>
+                          {" "}
+                          <span data-agent-version>{entry.agentVersion}</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {entry.agentPath && (
+                    <div>
+                      <code data-agent-path>{entry.agentPath}</code>
+                    </div>
+                  )}
+                  {entry.missing && (
+                    <div data-missing>
+                      Needs <code>{entry.missing.program}</code>.{" "}
+                      {entry.missing.install && (
+                        <>
+                          Install it from{" "}
+                          <a href={entry.missing.install} target="_blank" rel="noreferrer">
+                            {entry.missing.install}
+                          </a>
+                        </>
+                      )}
+                    </div>
+                  )}
+                  {entry.leftover && (
+                    <div data-leftover>
+                      Evener no longer uses files in this harness’s managed directory. Remove clears them.
+                    </div>
+                  )}
                   {entry.registered && entry.installed && !entry.launchBlocked && (
                     <div data-launch-available>Available in New Session</div>
                   )}
@@ -223,9 +285,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       data-action={action}
                       disabled={busy}
                       onClick={() =>
-                        action === "install" || action === "disable"
-                          ? setConfirm({ entry, action, host: inventory.host, account: inventory.account })
-                          : void run(entry, action)
+                        action === "enable" || action === "check"
+                          ? void run(entry, action)
+                          : setConfirm({ entry, action, host: inventory.host, account: inventory.account })
                       }
                     >
                       {action === "check" && (needsLogin || entry.repairRequired) ? "Check again" : verbs[action]}
@@ -240,9 +302,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
       {confirm && inventory?.entries.includes(confirm.entry) && (
         <ConfirmDialog
           open
-          title={`${verbs[confirm.action]} ${confirm.entry.label}?`}
+          title={confirmTitle(confirm.entry, confirm.action)}
           confirmLabel={verbs[confirm.action]}
-          destructive={confirm.action === "disable"}
+          destructive={confirm.action !== "install"}
           onCancel={() => setConfirm(null)}
           onConfirm={() => void run(confirm.entry, confirm.action)}
         >
@@ -260,6 +322,11 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                 ]}
               />
             )
+          ) : confirm.action === "remove" ? (
+            <p>
+              Evener deletes the connector files it manages for this harness. The enabled selection and saved sessions
+              are unaffected.
+            </p>
           ) : (
             <p>
               Running sessions and history stay intact. To resume a stopped session, you may need to enable this harness
