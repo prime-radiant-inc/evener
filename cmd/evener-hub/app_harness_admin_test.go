@@ -18,11 +18,11 @@ func TestHarnessFailedInstallReceipt(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	deny := installDenyTransport(t)
 	h := harnessAdmin{operations: map[string]appwire.HarnessOperation{}}
-	h.run(root, appwire.HarnessEntry{ID: "antigravity"}, appwire.HarnessOperation{Action: "install"})
+	h.run(root, appwire.HarnessEntry{ID: "codex"}, appwire.HarnessOperation{Action: "install"})
 	if len(deny.Attempts()) != 1 {
 		t.Fatalf("download attempts: %v", deny.Attempts())
 	}
-	b, err := json.Marshal(h.operations["antigravity"])
+	b, err := json.Marshal(h.operations["codex"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	acpTestHost(t)
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "executed")
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -74,12 +74,12 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 		return rows
 	}
 	rows := list()
-	if len(rows) != 6 || !rows["fixture"].Manual || !rows["fixture"].Registered || !rows["opencode"].Installed || rows["opencode"].Registered {
+	if len(rows) != 6 || !rows["fixture"].Manual || !rows["fixture"].Registered || !rows["codex"].Installed || rows["codex"].Registered {
 		t.Fatalf("wrong inventory: %+v", rows)
 	}
 	for _, action := range []string{"enable", "disable"} {
 		var result struct{ Operation struct{ ID, Action string } }
-		if err := client.Request(t.Context(), "evener/harness/action", map[string]string{"id": "opencode", "action": action}, &result); err != nil {
+		if err := client.Request(t.Context(), "evener/harness/action", map[string]string{"id": "codex", "action": action}, &result); err != nil {
 			t.Fatal(err)
 		}
 		if result.Operation.ID == "" || result.Operation.Action != action {
@@ -88,14 +88,14 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 		client.Close()
 		client = dialHubRPCInitialized(t, host)
 		testwait.Until(t, "operation receipt after reconnect", func() bool {
-			r := list()["opencode"]
+			r := list()["codex"]
 			return r.Operation != nil && r.Operation.ID == result.Operation.ID && r.Operation.Stage == "complete" && r.Registered == (action == "enable")
 		})
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Errorf("inventory or registry edit launched executable: %v", err)
 	}
-	for _, a := range []map[string]string{{"id": "fixture", "action": "install"}, {"id": "fixture", "action": "disable"}, {"id": "../bad", "action": "install"}, {"id": "opencode", "action": "install"}, {"id": "opencode", "action": "upgrade"}} {
+	for _, a := range []map[string]string{{"id": "fixture", "action": "install"}, {"id": "fixture", "action": "disable"}, {"id": "../bad", "action": "install"}, {"id": "codex", "action": "install"}, {"id": "codex", "action": "upgrade"}} {
 		if err := client.Request(t.Context(), "evener/harness/action", a, nil); err == nil {
 			t.Fatalf("accepted %v", a)
 		}

@@ -12,20 +12,17 @@ import (
 	"time"
 )
 
-// The Linux pins import versioned glibc symbols. Pi and Codex both ship Node,
-// which raises their minimum above that of their native harness executable.
+// Only a connector Evener ships as a native binary carries a glibc floor.
+// Node-based connectors run on the operator's Node, which the operator's own
+// package management keeps compatible.
 func (h *platform) prerequisite(ctx context.Context, id string, inventory bool) string {
 	if h.os != "linux" {
 		return ""
 	}
 	var minor int
 	switch id {
-	case "opencode":
-		minor = 17
 	case "claude":
 		minor = 26
-	case "pi", "codex":
-		minor = 28
 	default:
 		return ""
 	}

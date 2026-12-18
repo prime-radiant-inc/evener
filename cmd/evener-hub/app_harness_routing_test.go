@@ -17,7 +17,7 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 	const token = "receiver-test-capability"
 	acpTestHost(t)
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -56,7 +56,7 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 		t.Fatalf("selected host inventory = %+v", inventory)
 	}
 	var accepted appwire.HarnessActionResponse
-	if err := forward(appwire.MethodEvenerHarnessAction, `{"id":"opencode","action":"enable"}`, &accepted); err != nil || accepted.Operation.ID == "" {
+	if err := forward(appwire.MethodEvenerHarnessAction, `{"id":"codex","action":"enable"}`, &accepted); err != nil || accepted.Operation.ID == "" {
 		t.Fatalf("remote enable = %+v, %v", accepted, err)
 	}
 	testwait.Until(t, "receiver to record the forwarded enable", func() bool {
@@ -65,7 +65,7 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, e := range actual.Entries {
-			if e.ID == "opencode" && e.Operation != nil && e.Operation.ID == accepted.Operation.ID && e.Operation.Stage == "complete" && e.Registered {
+			if e.ID == "codex" && e.Operation != nil && e.Operation.ID == accepted.Operation.ID && e.Operation.Stage == "complete" && e.Registered {
 				return true
 			}
 		}

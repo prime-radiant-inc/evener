@@ -18,7 +18,7 @@ func TestHarnessActionSharesBusyOperationAcrossConnections(t *testing.T) {
 	acpTestHost(t)
 	bin := t.TempDir()
 	t.Setenv("PATH", bin)
-	if err := os.WriteFile(filepath.Join(bin, "opencode"), nil, 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), nil, 0700); err != nil {
 		t.Fatal(err)
 	}
 	root, err := userdirs.DefaultStateRoot()
@@ -41,7 +41,7 @@ func TestHarnessActionSharesBusyOperationAcrossConnections(t *testing.T) {
 		c := dialHubRPCInitialized(t, hub)
 		defer c.Close()
 		var r appwire.HarnessActionResponse
-		if err := c.Request(t.Context(), "evener/harness/action", map[string]string{"id": "opencode", "action": "enable"}, &r); err != nil {
+		if err := c.Request(t.Context(), "evener/harness/action", map[string]string{"id": "codex", "action": "enable"}, &r); err != nil {
 			t.Fatal(err)
 		}
 		return r.Operation
@@ -62,7 +62,7 @@ func TestHarnessActionSharesBusyOperationAcrossConnections(t *testing.T) {
 			return false
 		}
 		for _, e := range r.Entries {
-			if e.ID == "opencode" {
+			if e.ID == "codex" {
 				return e.Registered && e.Operation != nil && e.Operation.Stage == "complete" && e.Operation.ID == first.ID
 			}
 		}

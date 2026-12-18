@@ -670,8 +670,8 @@ func seedDamagedManagedPi(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	receipt := map[string]string{"@pi-acp": "pin", "@pi": "pin", "@node": "pin"}
-	for _, name := range []string{"pi-acp", "pi", "node", "node_modules/pi-acp/dist/index.js"} {
+	receipt := map[string]string{"@pi-acp": "pin"}
+	for _, name := range []string{"pi-acp", "node_modules/pi-acp/dist/index.js"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -955,10 +955,9 @@ func runDelegationOutcome(t *testing.T, row delegationOutcomeRow) {
 	}
 }
 
-// managedAdapterRows names the four Settings-managed adapters and the recipe
-// command each one resolves on the host's own PATH.
+// managedAdapterRows names the three Settings-managed connectors and the
+// recipe command each one resolves on the host's own PATH.
 var managedAdapterRows = []struct{ id, command string }{
-	{"opencode", "opencode"},
 	{"pi", "pi-acp"},
 	{"claude", "claude-agent-acp"},
 	{"codex", "codex-acp"},

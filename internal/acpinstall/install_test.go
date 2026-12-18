@@ -129,8 +129,8 @@ func seedManagedPi(t *testing.T) (root, entry string) {
 		t.Fatal(err)
 	}
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	receipt := map[string]string{"@pi-acp": "pin", "@pi": "pin", "@node": "pin"}
-	for _, name := range []string{"pi-acp", "pi", "node", piEntryPoint} {
+	receipt := map[string]string{"@pi-acp": "pin"}
+	for _, name := range []string{"pi-acp", piEntryPoint} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(name), 0700); err != nil {
 			t.Fatal(err)
 		}

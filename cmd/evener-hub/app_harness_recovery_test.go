@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -26,7 +25,7 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
-func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEntry) {
+func managedCodex(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEntry) {
 	t.Helper()
 	acpTestHost(t)
 	t.Setenv("PATH", t.TempDir())
@@ -34,7 +33,7 @@ func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.Harnes
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "harnesses", "opencode")
+	dir := filepath.Join(root, "harnesses", "codex")
 	bin := filepath.Join(dir, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
@@ -43,18 +42,9 @@ func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.Harnes
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := map[string]string{
-		"darwin/amd64": "5f08d3f7d7555fdef8025f57aef89c5bc2448460827d4e225f815a308ce6976b",
-		"darwin/arm64": "c0be3f34dde2fdcb31b25120f303c6ed5b69b828f16e5e0fbecff21a882adda1",
-		"linux/amd64":  "8443113b3f3dfebf8b0fa91c4377e5519a62b9231732d9344a5df001e4a852b3",
-		"linux/arm64":  "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac",
-	}[runtime.GOOS+"/"+runtime.GOARCH]
-	if pin == "" {
-		t.Skip("no managed OpenCode distribution")
-	}
-	receipt := map[string]string{"@opencode": pin}
+	receipt := map[string]string{"@codex-acp": "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce"}
 	launcher := fmt.Sprintf("#!/bin/sh\nexport PROBE_TRACE=%q\nexec %q -test.run=^TestHarnessProbePeer$ -- harness-probe-peer\n", filepath.Join(root, "trace"), exe)
-	for name, data := range map[string]string{"opencode": launcher, "companion": "dependency"} {
+	for name, data := range map[string]string{"codex-acp": launcher, "companion": "dependency"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -67,12 +57,12 @@ func managedOpenCode(t *testing.T) (*harnessAdmin, string, func() appwire.Harnes
 	if err := os.WriteFile(filepath.Join(dir, "receipt.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := acpprofile.Enable(root, "opencode"); err != nil {
+	if err := acpprofile.Enable(root, "codex"); err != nil {
 		t.Fatal(err)
 	}
 	h := new(harnessAdmin)
 	h.cfg.LaunchConfigRoot = t.TempDir()
-	row := harnessRow(t, h, "opencode")
+	row := harnessRow(t, h, "codex")
 	testwait.Until(t, "initial inspection", func() bool { return !row().Inspecting })
 	if e := row(); !e.Installed || e.RepairRequired {
 		t.Fatalf("fixture failed inspection: %+v", e)
@@ -112,17 +102,8 @@ func managedPi(t *testing.T) (root, bin string) {
 	if err := os.MkdirAll(filepath.Dir(entrypoint), 0700); err != nil {
 		t.Fatal(err)
 	}
-	pins := map[string][2]string{
-		"darwin/amd64": {"adb918b845625f184d8bea408d55eacaf21aa87238793c0f5b4f3b9737bce62b", "8a677b0219178efd6eb0e475457c4afb452b521a92f6e67845a73bd85727f2a8"},
-		"darwin/arm64": {"d5f70e3c0cf7398eac239fd0261ee074d98b7ba7f6b43fe3617f052ed5b79d06", "23b25245dcfb9af7262f8ff142e9e2e0af025368117329e7a7458a51e5922f53"},
-		"linux/amd64":  {"494e498f47d74d21f40b3386f6a5e921a3d49531a169cab55bbdaca0ea1fe25a", "1084aa36196bba4c3a5e69a1ee388a6e4ff729dad09445fbcd434b28fe3c24af"},
-		"linux/arm64":  {"042d20ae885ee4f3b102815f3280b962c377b2e9fb44de4037908cc530eae4d4", "5ced2d48d1d7198739b7f86804de0171aefb6823b684b12341d3321afc3cb0b2"},
-	}[runtime.GOOS+"/"+runtime.GOARCH]
-	if pins[0] == "" {
-		t.Skip("no managed Pi distribution")
-	}
-	receipt := map[string]string{"@pi-acp": "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e", "@pi": pins[0], "@node": pins[1]}
-	for _, name := range []string{"pi-acp", "pi", "node", piMain} {
+	receipt := map[string]string{"@pi-acp": "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e"}
+	for _, name := range []string{"pi-acp", piMain} {
 		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(name), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -252,8 +233,8 @@ func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 		}
 	}
 	catalog("evener", "fixture", "pi")
-	node := filepath.Join(bin, "node")
-	if err := os.Remove(node); err != nil {
+	entrypoint := filepath.Join(bin, piMain)
+	if err := os.Remove(entrypoint); err != nil {
 		t.Fatal(err)
 	}
 	catalog("evener", "fixture")
@@ -283,7 +264,7 @@ func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 		}
 		return false
 	})
-	if err := os.WriteFile(node, []byte("node"), 0700); err != nil {
+	if err := os.WriteFile(entrypoint, []byte(piMain), 0700); err != nil {
 		t.Fatal(err)
 	}
 	started, err := appwiretest.ThreadStart(t.Context(), client, params)
@@ -340,20 +321,20 @@ func BenchmarkManagedPiInventory(b *testing.B) {
 func TestHarnessMissingExecutableDisallowsInstall(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
-			h, bin, row := managedOpenCode(t)
+			h, bin, row := managedCodex(t)
 			if fallback {
-				if err := os.Symlink("/bin/sh", filepath.Join(os.Getenv("PATH"), "opencode")); err != nil {
+				if err := os.Symlink("/bin/sh", filepath.Join(os.Getenv("PATH"), "codex-acp")); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := os.Remove(filepath.Join(bin, "opencode")); err != nil {
+			if err := os.Remove(filepath.Join(bin, "codex-acp")); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: "install"}); err == nil {
+			if _, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "install"}); err == nil {
 				t.Fatal("accepted install over a damaged publication")
 			}
 			testwait.Until(t, "missing executable inspection", func() bool { return !row().Inspecting })
-			if e := row(); e.Installed != fallback || !e.RepairRequired || e.RepairComponent != "opencode" {
+			if e := row(); e.Installed != fallback || !e.RepairRequired || e.RepairComponent != "codex-acp" {
 				t.Fatalf("missing executable: %+v", e)
 			}
 		})
@@ -361,10 +342,10 @@ func TestHarnessMissingExecutableDisallowsInstall(t *testing.T) {
 }
 
 func TestHarnessFailedVerificationSupersedesOpenedConnection(t *testing.T) {
-	h, bin, row := managedOpenCode(t)
+	h, bin, row := managedCodex(t)
 	check := func() appwire.HarnessEntry {
 		t.Helper()
-		r, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: "check"})
+		r, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "check"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -391,16 +372,16 @@ func TestHarnessInspectionRecoversWithoutExecutingDamagedComponent(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, "harnesses", "opencode", "bin")
+	path := filepath.Join(root, "harnesses", "codex", "bin")
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(root, "launched")
-	if err := os.WriteFile(filepath.Join(path, "opencode"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(path, "codex-acp"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	h := new(harnessAdmin)
-	row := harnessRow(t, h, "opencode")
+	row := harnessRow(t, h, "codex")
 	h.hashMu.Lock()
 	first := row()
 	h.hashMu.Unlock()
@@ -415,11 +396,11 @@ func TestHarnessInspectionRecoversWithoutExecutingDamagedComponent(t *testing.T)
 		t.Fatalf("poll restarted unchanged inspection: %+v", next)
 	}
 	for _, action := range []string{"install", "enable"} {
-		if _, err := h.action(t.Context(), appwire.HarnessActionParams{Action: action, ID: "opencode"}); err == nil {
+		if _, err := h.action(t.Context(), appwire.HarnessActionParams{Action: action, ID: "codex"}); err == nil {
 			t.Fatalf("accepted %s of damaged harness", action)
 		}
 	}
-	result, err := h.action(t.Context(), appwire.HarnessActionParams{Action: "check", ID: "opencode"})
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{Action: "check", ID: "codex"})
 	if err != nil {
 		t.Fatal(err)
 	}

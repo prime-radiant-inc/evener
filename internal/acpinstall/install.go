@@ -36,7 +36,7 @@ type Recipe struct {
 }
 
 var catalogs = map[string]func(string, string, string) []artifact{
-	"opencode": openCodex, "codex": openCodex, "pi": piClaude, "claude": piClaude, "antigravity": antigravity,
+	"codex": openCodex, "pi": piClaude, "claude": piClaude,
 }
 
 func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
