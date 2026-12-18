@@ -120,6 +120,11 @@ func harnessRow(t *testing.T, h *harnessAdmin, id string) func() appwire.Harness
 
 const piMain = "node_modules/pi-acp/dist/index.js"
 
+// piLauncherFixture mirrors the launcher acpinstall publishes for the pinned
+// adapter. Inspection compares the connector's bytes with that shape, so this
+// fixture must match it.
+const piLauncherFixture = "#!/bin/sh\nexec node \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
+
 func managedPi(t *testing.T) (root, bin string) {
 	t.Helper()
 	acpTestHost(t)
@@ -141,11 +146,11 @@ func managedPi(t *testing.T) (root, bin string) {
 		t.Fatal(err)
 	}
 	receipt := map[string]string{"@pi-acp": "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e"}
-	for _, name := range []string{"pi-acp", piMain} {
-		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(name), 0700); err != nil {
+	for name, body := range map[string]string{"pi-acp": piLauncherFixture, piMain: piMain} {
+		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(body), 0700); err != nil {
 			t.Fatal(err)
 		}
-		receipt[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
+		receipt[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
 	}
 	data, err := json.Marshal(receipt)
 	if err != nil {
