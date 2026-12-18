@@ -363,9 +363,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         func foldingNotice(_ id: String) -> TranscriptRow {
             TranscriptRow(
                 id: id, content: .notice(Notice(
-                    origin: .steering, family: .informational, tone: .info, steeringKind: "hook-context",
-                    labelledSteeringKind: .hookContext, fromParent: false, eventKind: nil, exitCode: nil,
-                    text: "Run make lint.", event: nil, notifications: nil, hint: nil, decidedAt: nil)),
+                    origin: .steering, family: .informational, tone: .info, steeringKind: "goal-objective",
+                    labelledSteeringKind: .goalObjective, fromParent: false, eventKind: nil, exitCode: nil,
+                    text: "Ship the replay fix.", event: nil, notifications: nil, hint: nil, decidedAt: nil)),
                 turnId: "turn-1")
         }
         let thoughts = sessionRows([makeTurn([thought("t")])], verbosity: .intent)
@@ -797,6 +797,68 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         // Only a group's count line has a tally.
         let blocks = await arrange([done], verbosity: .intent)
         #expect(blocks.filter { $0.actionTally != nil }.count == 1)
+    }
+
+    @Test func hookResultsAndHandedOverNotesAreCountedMembersOfTheirStretch() async throws {
+        func steer(_ id: String, _ kind: SteeringKind) -> ItemModel {
+            makeItem(id, "steering", text: "Keep it short.") { $0.steeringKind = kind.rawValue }
+        }
+        func hook(_ id: String, exitCode: Int) -> ItemModel {
+            makeItem(id, "systemMessage", text: "hook output") {
+                $0.eventKind = .hookCompleted
+                $0.exitCode = exitCode
+            }
+        }
+        let turn = makeTurn([
+            user("u"), tool("a"), hook("hook-failed", exitCode: 127), steer("context", .hookContext),
+            steer("nudge", .noToolCalls), hook("hook", exitCode: 0), steer("handoff", .noteHandoff),
+            steer("reminder", .tasksDone), thought("t"), tool("b"), reply("r", "Done."),
+        ])
+        var level = TranscriptVerbosity.intent
+        level.advanced.hookExits = .all
+
+        let blocks = await arrange([turn], verbosity: level)
+
+        let group = try #require(actionGroup(blocks))
+        let members = blocks.filter { $0.memberOf == group.block.id }
+        // Every hook result and the notes hand-over are listed among the
+        // calls, in order; so are the nudge, the reminder and the thought.
+        #expect(members.map(\.id) == [
+            "step:call-a", "hook-failed", "context", "nudge", "hook", "handoff", "reminder", "round:round-t:reasoning",
+            "step:call-b",
+        ])
+        #expect(members.map(\.countsAsAction) == [true, true, true, false, true, true, false, false, true])
+        // The failed hook counts as a failure.
+        #expect(group.block.actionTally == ActionTally(count: 6, failed: 1, isRunning: false))
+        #expect(blocks.last.map { shape([$0]) } == ["prose0"])
+
+        // Closed, the group still counts them.
+        let closed = await arrange([turn], opened: [group.block.id], verbosity: level)
+        #expect(shape(closed) == ["user", "actions:6:closed", "prose0"])
+    }
+
+    @Test func hookResultsAloneMakeAStretch() async throws {
+        let turn = makeTurn([
+            user("u"),
+            makeItem("context", "steering", text: "Run make lint.") { $0.steeringKind = SteeringKind.hookContext.rawValue },
+            makeItem("handoff", "steering", text: "Keep it short.") { $0.steeringKind = SteeringKind.noteHandoff.rawValue },
+            reply("r", "Done."),
+        ])
+
+        let blocks = await arrange([turn], verbosity: .intent)
+
+        #expect(shape(blocks) == ["user", "actions:2:open", "row", "row", "prose0"])
+        let group = try #require(actionGroup(blocks))
+        #expect(group.block.rowKey == "context")
+        #expect(group.block.actionTally == ActionTally(count: 2, failed: 0, isRunning: false))
+
+        // A nudge alone is no action, so it stays a row of its own.
+        let nudged = makeTurn([
+            user("u"),
+            makeItem("nudge", "steering", text: "Keep going.") { $0.steeringKind = SteeringKind.noToolCalls.rawValue },
+            reply("r", "Done."),
+        ])
+        #expect(shape(await arrange([nudged], verbosity: .intent)) == ["user", "row", "prose0"])
     }
 
     @Test func failedCallsStayInsideActionGroups() async throws {

@@ -88,6 +88,16 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
 
+    /// Whether the block is one of the actions its group's count line
+    /// counts: a call, failed or not, a hook's result, or notes handed over.
+    /// A thought, a nudge or a reminder is listed among them uncounted.
+    public var countsAsAction: Bool {
+        switch content {
+        case .step(let row, _), .row(let row, _): row.countsAsAction
+        default: false
+        }
+    }
+
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
         switch content {
@@ -311,9 +321,9 @@ extension TranscriptBlock {
                 appendStep(step)
             case .group(let id, let members, let tally):
                 let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
-                // The header stands for its first call, as it does at levels
-                // and in Find states that show no thought before that call.
-                let call = members.first { !$0.isThought } ?? head
+                // The header stands for its first action, as it does at
+                // levels and in Find states that show no thought before it.
+                let call = members.first { $0.countsAsAction } ?? head
                 append(id, .actionGroup(count: tally.count, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
                 blocks[header].actionTally = tally
@@ -324,7 +334,7 @@ extension TranscriptBlock {
                         continue
                     }
                     let first = blocks.count
-                    if member.isThought { appendRow(member) } else { appendStep(member) }
+                    if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
                     for index in first..<blocks.count { blocks[index].memberOf = id }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
@@ -411,6 +421,32 @@ extension TranscriptBlock {
     }
 }
 
+extension Notice {
+    /// A hook's result: the context a hook added, or its exit, failed or not.
+    fileprivate var isHookResult: Bool {
+        switch origin {
+        case .system: return eventKind == .hookCompleted
+        case .steering: return daemonSteerKind == .hookContext || daemonSteerKind == .precompactHook
+        }
+    }
+
+    /// The agent's notes, handed over to it.
+    fileprivate var isNotesHandOver: Bool { daemonSteerKind == .noteHandoff }
+
+    /// A nudge or a reminder the daemon gave the agent mid-turn.
+    fileprivate var isNudgeOrReminder: Bool {
+        guard let kind = daemonSteerKind else { return false }
+        return [.compactNudge, .noToolCalls, .delegateNudge, .tasksDone, .taskInactive].contains(kind)
+    }
+
+    /// The kind of a plain daemon steer; nil for a parent's message and for
+    /// a steer that delivers notifications, which are rows of their own.
+    private var daemonSteerKind: SteeringKind? {
+        guard origin == .steering, !fromParent, notifications == nil else { return nil }
+        return labelledSteeringKind
+    }
+}
+
 /// What `TranscriptRows` ends the id of a row of images with.
 private let attachmentsSuffix = ":attachments"
 
@@ -450,11 +486,12 @@ func actionGroupID(_ key: String) -> String {
 }
 
 /// `rows` as an action group lays them out, at every level: each unbroken
-/// stretch of thoughts and ordinary calls that holds a call is one group.
-/// Anything else ends a stretch: a reply, a message, a notice, a
-/// non-ordinary call, a call that is a row of its own, the end of its turn.
-/// A stretch of thoughts alone leaves them rows of their own. A lone call is
-/// a group too, so a second call changes only its count.
+/// stretch of ordinary calls, hook results, handed-over notes, nudges,
+/// reminders and thoughts that holds an action is one group. Anything else
+/// ends a stretch: a reply, a message, any other notice, a non-ordinary
+/// call, a call that is a row of its own, the end of its turn. A stretch
+/// with no action leaves its rows as they are. A lone action is a group
+/// too, so a second one changes only its count.
 func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
     // The stretch so far, and its id once a call has joined it.
@@ -473,7 +510,8 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
         // A stretch belongs to one turn, so the unread divider, which
         // stands between turns, never splits one.
         if let last = stretch.last, row.turnId != last.turnId { close() }
-        if row.isThought {
+        if row.isThought || row.isStretchNotice {
+            if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
             stretch.append(row)
             continue
         }
@@ -523,10 +561,24 @@ extension TranscriptRow {
     var joinsActionStretch: Bool { isThought || isOrdinaryAction }
 
     /// Whether the row is one of the actions its stretch's count line counts.
-    var countsAsAction: Bool { isOrdinaryAction }
+    var countsAsAction: Bool {
+        if isOrdinaryAction { return true }
+        guard case .notice(let notice) = content else { return false }
+        return notice.isHookResult || notice.isNotesHandOver
+    }
 
-    /// A counted action that failed.
-    fileprivate var isFailedAction: Bool { countsAsAction && isFailedStep }
+    /// A counted action that failed: a call, or a hook that exited nonzero.
+    fileprivate var isFailedAction: Bool {
+        if case .notice(let notice) = content { return notice.failedHook }
+        return countsAsAction && isFailedStep
+    }
+
+    /// A notice its stretch lists among its calls: a hook's result, notes
+    /// handed over, a nudge or a reminder.
+    fileprivate var isStretchNotice: Bool {
+        guard case .notice(let notice) = content else { return false }
+        return notice.isHookResult || notice.isNotesHandOver || notice.isNudgeOrReminder
+    }
 
     /// A call or thought still at work.
     fileprivate var isRunningWork: Bool {
