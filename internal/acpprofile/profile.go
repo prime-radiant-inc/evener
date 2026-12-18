@@ -28,6 +28,9 @@ type Profile struct {
 // MCP tool surfaces.
 func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
 
+// AgentPath is the resolved operator-owned agent executable this profile runs.
+func (p Profile) AgentPath() string { return p.agentPath }
+
 // MCPChildren returns the harness ids this profile's [mcp.<id>] block names as
 // child surfaces. It is the configured allowlist, not a check of what is
 // installed; discovery never strips an id.

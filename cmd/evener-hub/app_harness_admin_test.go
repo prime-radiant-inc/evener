@@ -133,6 +133,31 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	}
 }
 
+func TestHarnessCheckCachesAgentVersion(t *testing.T) {
+	h, _, row := managedCodex(t)
+	agent := filepath.Join(os.Getenv("PATH"), "codex")
+	check := func(version, body string) {
+		t.Helper()
+		if err := os.WriteFile(agent, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+		result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "check"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "check completion", func() bool {
+			e := row()
+			return e.Operation != nil && e.Operation.ID == result.Operation.ID && e.Operation.Stage == "complete"
+		})
+		if e := row(); e.AgentVersion != version {
+			t.Fatalf("cached agent version = %+v", e)
+		}
+	}
+	check("9.9.9", "#!/bin/sh\necho 9.9.9\n")
+	check("1.2.3", "#!/bin/sh\necho 1.2.3\n")
+	check("", "#!/bin/sh\nexit 1\n")
+}
+
 func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
 	acpTestHost(t)
 	root, err := userdirs.DefaultStateRoot()

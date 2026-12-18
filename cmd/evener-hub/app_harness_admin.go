@@ -28,7 +28,9 @@ type harnessAdmin struct {
 	operations  map[string]appwire.HarnessOperation
 	checks      map[string]harnessCheck
 }
-type harnessCheck struct{ opID, profile, result string }
+type harnessCheck struct {
+	opID, profile, result, agentVersion string
+}
 
 func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r := appwire.HarnessEntry{ID: e.ID, Label: e.Label, BuiltIn: e.BuiltIn, Manual: e.Manual, Registered: e.Registered, Installed: e.Installed, ConfigPath: e.ConfigPath}
@@ -90,8 +92,11 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 		if r.Installed && r.Registered {
 			if p, err := acpprofile.Lookup(root, r.ID); err == nil {
 				r.TurnLoginRequired = p.TurnObservation(root).LoginRequired()
-				if check.result != "" && p.Fingerprint() == check.profile {
-					r.Connection = check.result
+				if p.Fingerprint() == check.profile {
+					if check.result != "" {
+						r.Connection = check.result
+					}
+					r.AgentVersion = check.agentVersion
 				}
 			}
 		}
@@ -223,11 +228,15 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		}
 		key := p.Fingerprint()
 		outcome := probeResolvedHarness(ctx, h.cfg, p)
+		agentVersion := ""
+		if outcome == "opened" || outcome == "loginRequired" {
+			agentVersion = acpprofile.Version(ctx, p.AgentPath())
+		}
 		h.mu.Lock()
 		if h.checks == nil {
 			h.checks = make(map[string]harnessCheck)
 		}
-		h.checks[id] = harnessCheck{op.ID, key, outcome}
+		h.checks[id] = harnessCheck{opID: op.ID, profile: key, result: outcome, agentVersion: agentVersion}
 		h.mu.Unlock()
 		if outcome != "opened" {
 			err = appwire.Unavailable("Connection did not open.")
