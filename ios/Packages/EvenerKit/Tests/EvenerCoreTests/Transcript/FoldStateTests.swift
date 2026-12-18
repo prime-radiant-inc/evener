@@ -300,4 +300,27 @@ struct FoldStateTests {
         #expect(steer()?.openNotifications.isEmpty == true)
         await wire.close()
     }
+
+    @Test func aGrownPreviewIsKeptAndResetAsFoldsAre() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage)
+        let groups = scope.presentation.blocks.filter(isActionGroup)
+        let call = try #require(scope.presentation.blocks.first { $0.memberOf == groups[0].id })
+        scope.presentation.toggle(call.id)
+        #expect(scope.presentation.previewGrowth[call.id] == nil)
+        scope.presentation.growPreview(call.id)
+        scope.presentation.growPreview(call.id)
+        #expect(scope.presentation.previewGrowth[call.id] == 2)
+        hub.shutDown()
+        await wire.close()
+
+        let (again, relaunched, reopened) = try await readConversation(on: storage, hub: wire.session.hub)
+        defer { relaunched.shutDown() }
+        #expect(reopened.presentation.previewGrowth[call.id] == 2)
+
+        relaunched.transcriptDisplay.setLocal(.activity)
+        try await settled("the phone's level applies") { reopened.presentation.arrangedVerbosity == .activity }
+        #expect(reopened.presentation.previewGrowth.isEmpty)
+        await again.close()
+    }
 }

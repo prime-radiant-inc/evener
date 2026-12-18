@@ -93,13 +93,15 @@ public final class SessionTranscript {
         var folds: Folds?
     }
 
-    /// What the person opened or closed away from a level's defaults, with
-    /// the level whose defaults they are.
+    /// What the person opened or closed away from a level's defaults, and
+    /// the previews they grew, with the level whose defaults they are.
     struct Folds: Codable, Equatable {
         var level: TranscriptVerbosity
         /// The disclosures toggled away from the level's default, by
         /// `TranscriptBlock.id`.
         var toggled: Set<String> = []
+        /// How far the person grew each opened call's preview.
+        var grown: [String: Int] = [:]
     }
 
     init(

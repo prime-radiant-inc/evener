@@ -102,6 +102,9 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var replies: [String: Reply] = [:]
     /// Disclosures the person toggled away from `foldsLevel`'s defaults.
     @ObservationIgnored private var opened: Set<String> = []
+    /// How many times the person asked an opened call's preview for more,
+    /// by `TranscriptBlock.id`. It is kept and reset as folds are.
+    public private(set) var previewGrowth: [String: Int] = [:]
     /// The level whose defaults `opened` departs from.
     @ObservationIgnored private var foldsLevel: TranscriptVerbosity?
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
@@ -132,6 +135,7 @@ public final class TranscriptPresentation {
         isFollowing = transcript.readingAnchor == nil
         if let folds = transcript.folds {
             opened = folds.toggled
+            previewGrowth = folds.grown
             foldsLevel = folds.level
         }
         arrange()
@@ -175,6 +179,12 @@ public final class TranscriptPresentation {
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
             Task { await hydrateVisible([body]) }
         }
+    }
+
+    /// The person asked the opened call's preview for more.
+    public func growPreview(_ blockID: String) {
+        previewGrowth[blockID, default: 0] += 1
+        saveFolds()
     }
 
     // MARK: Where the person is reading
@@ -891,8 +901,9 @@ public final class TranscriptPresentation {
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
         if foldsLevel != transcript.verbosity {
-            // A new level sets every fold to its own default.
+            // A new level sets every fold and preview to its own default.
             opened.removeAll()
+            if !previewGrowth.isEmpty { previewGrowth.removeAll() }
             foldsLevel = transcript.verbosity
             saveFolds()
         }
@@ -942,7 +953,8 @@ public final class TranscriptPresentation {
 
     private func saveFolds() {
         guard let foldsLevel else { return }
-        transcript.folds = opened.isEmpty ? nil : SessionTranscript.Folds(level: foldsLevel, toggled: opened)
+        transcript.folds = opened.isEmpty && previewGrowth.isEmpty
+            ? nil : SessionTranscript.Folds(level: foldsLevel, toggled: opened, grown: previewGrowth)
     }
 
     /// The turn whose failure Retry can act on: the latest turn, while it is
