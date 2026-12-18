@@ -111,11 +111,12 @@ func TestSnapshotGitStatusProbeDisablesFSMonitor(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := &statusArgvRecordingEnv{truncationGitEnv: truncationGitEnv{results: map[string]execenv.ExecResult{
+	base := truncationGitEnv{results: map[string]execenv.ExecResult{
 		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
 		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n"},
 		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
-	}}}
+	}}
+	env := &statusArgvRecordingEnv{truncationGitEnv: base}
 	_, _, mod, _, _, statusKnown, _ := snapshotGit(context.Background(), env, root)
 	if !statusKnown || mod != 1 {
 		t.Fatalf("status probe = known:%v modified:%d, want true/1", statusKnown, mod)
