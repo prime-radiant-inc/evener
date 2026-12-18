@@ -538,9 +538,7 @@ func minimalDeferredParameters(full map[string]any) map[string]any {
 		if name == "" || slices.Contains(requiredNames, name) {
 			continue
 		}
-		if _, exposed := properties[name]; exposed {
-			requiredNames = append(requiredNames, name)
-		}
+		requiredNames = append(requiredNames, name)
 	}
 	if len(requiredNames) > 0 {
 		params["required"] = requiredNames

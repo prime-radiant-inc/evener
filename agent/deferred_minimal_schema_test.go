@@ -152,14 +152,14 @@ func TestDeferredStubProjectsAllTopLevelProperties(t *testing.T) {
 			gotProp, _ := gotRaw.(map[string]any)
 			assertMinimalProjection(t, canonical, name, fullProp, gotProp)
 		}
-		wantRequired := hubListStrings(full.Parameters["required"])
-		wantRequired = slices.DeleteFunc(slices.Clone(wantRequired), func(name string) bool {
-			_, exposed := fullProps[name]
-			return !exposed
-		})
+		wantRequired := make([]string, 0)
+		for _, name := range hubListStrings(full.Parameters["required"]) {
+			if name == "" || slices.Contains(wantRequired, name) {
+				continue
+			}
+			wantRequired = append(wantRequired, name)
+		}
 		gotRequired := hubListStrings(stub.Parameters["required"])
-		slices.Sort(wantRequired)
-		slices.Sort(gotRequired)
 		if !slices.Equal(gotRequired, wantRequired) {
 			t.Errorf("stub %q required = %v, want %v", canonical, gotRequired, wantRequired)
 		}
@@ -205,6 +205,19 @@ func TestDeferredStubProjectsAllTopLevelProperties(t *testing.T) {
 	}
 	if err := urlsSchema.Validate(map[string]any{"label": "evidence", "intent": "save link"}); err == nil {
 		t.Error("urls_add stub accepted missing required url")
+	}
+}
+
+func TestMinimalDeferredParametersPreservesUndeclaredRequiredKeys(t *testing.T) {
+	params := minimalDeferredParameters(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"a": map[string]any{"type": "string"},
+		},
+		"required": []string{"a", "b"},
+	})
+	if got := hubListStrings(params["required"]); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("required = %v, want [a b]", got)
 	}
 }
 
