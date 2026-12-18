@@ -602,3 +602,27 @@ test("formatStartFailureToast preserves server sentinels and avoids raw transpor
   expect(timeoutMsg).not.toBe(genericMsg);
   expect(droppedMsg).not.toBe(genericMsg);
 });
+
+// A harness launch the hub refused for a missing program carries a typed fact
+// (appwire.HarnessMissingErrorData). Dropping it leaves the person with prose
+// that never says which program is absent or where it comes from.
+test("a missing harness launch names the program and offers only a web install pointer", () => {
+  const missing = new WireError('ACP profile "codex" cannot launch', -32014, {
+    evenerErrorInfo: "actionUnavailable",
+    program: "absent-program-fixture",
+    install: "https://vendor.example/install",
+  });
+  const context = { startDispatched: false, retryablePendingStart: false };
+  const message = formatStartFailureToast(classifyStartFailure(missing, context), missing);
+  expect(message).toContain("absent-program-fixture");
+  expect(message).toContain("https://vendor.example/install");
+
+  const hostile = new WireError('ACP profile "codex" cannot launch', -32014, {
+    evenerErrorInfo: "actionUnavailable",
+    program: "absent-program-fixture",
+    install: "javascript:alert(1)",
+  });
+  const guarded = formatStartFailureToast(classifyStartFailure(hostile, context), hostile);
+  expect(guarded).toContain("absent-program-fixture");
+  expect(guarded).not.toContain("javascript:");
+});

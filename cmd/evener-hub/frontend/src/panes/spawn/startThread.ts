@@ -12,6 +12,7 @@ import {
 } from "@evener/appwire-client";
 import { hydrateInputAttachmentsForWire, type WebInputAttachment } from "../../stores/attachmentHydration";
 import type { InputAttachment } from "../../stores/threads";
+import { isWebHref } from "../../widgets/webHref";
 import { mergeAccessModeSandbox } from "./accessMode";
 
 export interface SpawnRequest {
@@ -200,11 +201,40 @@ export function classifyStartFailure(err: unknown, context: StartFailureContext)
 const RETRY_CHECK_GUIDANCE = "Press Start again to check and open it without creating a duplicate.";
 const MANUAL_CHECK_GUIDANCE = "Check the session list before starting again.";
 
+export interface HarnessMissing {
+  program: string;
+  install?: string;
+}
+
+// harnessMissing reads the typed missing fact a harness launch refusal carries
+// (appwire.HarnessMissingErrorData: the absent program and the vendor source
+// that installs it). Only an http(s) pointer is offered: a host could otherwise
+// name any scheme, and this text reaches the person as an address to visit.
+export function harnessMissing(error: unknown): HarnessMissing | undefined {
+  if (!(error instanceof WireError) || !error.data || typeof error.data !== "object") return undefined;
+  const data = error.data as Record<string, unknown>;
+  if (typeof data.program !== "string" || data.program === "") return undefined;
+  const install = typeof data.install === "string" ? data.install : undefined;
+  return isWebHref(install) ? { program: data.program, install } : { program: data.program };
+}
+
+function harnessMissingDetail(error: unknown): string {
+  const missing = harnessMissing(error);
+  if (!missing) return "";
+  return missing.install ? ` Install ${missing.program} from ${missing.install}.` : ` Install ${missing.program}.`;
+}
+
+function withMissingDetail(message: string, error: unknown): string {
+  const detail = harnessMissingDetail(error);
+  if (!detail) return message;
+  return `${message}${/[.!?]$/.test(message) ? "" : "."}${detail}`;
+}
+
 export function formatStartFailureToast(outcome: StartFailureOutcome, err: unknown): string {
   const guidance = outcome.retryable ? RETRY_CHECK_GUIDANCE : MANUAL_CHECK_GUIDANCE;
   switch (outcome.kind) {
     case "failed":
-      return `Start failed: ${friendlyLaunchErrorMessage(err)}`;
+      return withMissingDetail(`Start failed: ${friendlyLaunchErrorMessage(err)}`, err);
     case "uncertain-timeout":
       return `Session start timed out, but it may still have started. ${guidance}`;
     case "uncertain-disconnected":
@@ -212,7 +242,10 @@ export function formatStartFailureToast(outcome: StartFailureOutcome, err: unkno
     case "uncertain-partial": {
       const detail = friendlyLaunchErrorMessage(err);
       const separator = /[.!?]$/.test(detail) ? " " : ". ";
-      return `Start did not finish: ${detail}${separator}Press Start again to retry without creating a duplicate.`;
+      return withMissingDetail(
+        `Start did not finish: ${detail}${separator}Press Start again to retry without creating a duplicate.`,
+        err,
+      );
     }
     case "uncertain":
       return `Could not confirm whether the session started. ${RETRY_CHECK_GUIDANCE}`;
