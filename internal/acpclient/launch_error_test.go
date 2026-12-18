@@ -17,7 +17,7 @@ import (
 // *LaunchError the failure carries.
 func openFailure(t *testing.T, ctx context.Context, cmd *exec.Cmd, resumeID string) (*LaunchError, error) {
 	t.Helper()
-	s, err := Open(ctx, cmd, cmd.Dir, resumeID, nil, nil)
+	s, err := Open(ctx, cmd, cmd.Dir, resumeID, nil, nil, nil)
 	if err == nil {
 		_ = s.Close()
 		t.Fatal("opened a session that should have failed")
@@ -79,7 +79,7 @@ func TestSessionNewErrorIsRefusedAndPrivate(t *testing.T) {
 
 func TestInitializeAgentInfoIsReported(t *testing.T) {
 	cmd := command(t, "stream")
-	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestLastStderrLineIsCaptured(t *testing.T) {
 
 func TestChattyStderrDoesNotBlockOpen(t *testing.T) {
 	cmd := command(t, "chatty-stderr")
-	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestEvenerCancelThatTerminatesIsAttributedToEvener(t *testing.T) {
 
 func TestCleanCloseDoesNotWaitForStderr(t *testing.T) {
 	cmd := command(t, "stream")
-	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

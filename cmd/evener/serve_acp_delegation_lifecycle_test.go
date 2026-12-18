@@ -1043,7 +1043,7 @@ func TestServeACPDelegationInstalledAdapterOpensSession(t *testing.T) {
 			}
 			cwd := testfs.CanonicalTempDir(t)
 			cmd := profile.NewCommand(f.ctx, cwd)
-			session, err := acpclient.Open(f.ctx, cmd, cwd, "", nil, nil)
+			session, err := acpclient.Open(f.ctx, cmd, cwd, "", nil, nil, nil)
 			if err != nil {
 				t.Fatalf("%s adapter did not open an ACP session without a prompt: %v", row.id, err)
 			}

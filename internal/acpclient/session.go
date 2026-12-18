@@ -127,11 +127,13 @@ func rpcError(err error, fallback string) error {
 
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
+// secrets maps a secret value to its placeholder; with the values of the MCP
+// servers' env, they are replaced in the diagnostics a *LaunchError carries.
 // initialConfig carries the config option values a new session should start
 // with; the harness ignores values it does not know. A failed launch returns a
 // *LaunchError, and the session alongside it only when its close could not
 // confirm the harness exited, so the caller can finish that teardown.
-func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, secrets map[string]string, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
 	begin := time.Now()
 	if mcpServers == nil {
 		mcpServers = []acp.McpServer{}
@@ -153,6 +155,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 		closeErr := closeSessionForOpen(s)
 		ctxErr := ctx.Err()
 		le := s.launchError(resumeID == "", closeErr == nil, errors.Is(ctxErr, context.DeadlineExceeded))
+		le.scrub(mcpEnvSecrets(secrets, mcpServers), s.stderrTail.Wrapped())
 		le.Elapsed = time.Since(begin)
 		if err == nil {
 			// The binding succeeded and only the deadline came late: the harness

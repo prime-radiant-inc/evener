@@ -22,7 +22,7 @@ func TestSessionSupportsResumeReadsInitializeCapabilities(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := deadline(t)
 			cmd := command(t, tc.mode)
-			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
 			if err != nil {
 				t.Fatalf("open the %s peer: %v", tc.mode, err)
 			}
