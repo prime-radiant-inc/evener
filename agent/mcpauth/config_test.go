@@ -58,20 +58,10 @@ func TestValidateConfig(t *testing.T) {
 		{name: "loopback http redirect with query", cfg: &Config{RedirectURI: "http://localhost:18901/callback?mode=paste"}},
 		{name: "client metadata document with query", cfg: &Config{ClientMetadataURL: "https://client.example.test/client.json?v=1"}},
 		{name: "scopes", cfg: &Config{ClientID: "client-1", Scopes: []string{"files:read", "files:write"}}},
+		// Exhaustive CIMD URL validation lives in TestValidateCIMDURL; keep
+		// representative rows here to prove ValidateConfig delegates to it.
 		{name: "metadata http scheme", cfg: &Config{ClientMetadataURL: "http://client.example.test/client.json"}, wantErr: true},
-		{name: "metadata missing host", cfg: &Config{ClientMetadataURL: "https:///client.json"}, wantErr: true},
-		{name: "metadata missing path", cfg: &Config{ClientMetadataURL: "https://client.example.test"}, wantErr: true},
-		{name: "metadata single dot segment", cfg: &Config{ClientMetadataURL: "https://client.example.test/./client.json"}, wantErr: true},
 		{name: "metadata double dot segment", cfg: &Config{ClientMetadataURL: "https://client.example.test/a/../client.json"}, wantErr: true},
-		{name: "metadata encoded double dot segment", cfg: &Config{ClientMetadataURL: "https://client.example.test/a/%2e%2e/client.json"}, wantErr: true},
-		{name: "metadata fragment", cfg: &Config{ClientMetadataURL: "https://client.example.test/client.json#section"}, wantErr: true},
-		{name: "metadata bare fragment", cfg: &Config{ClientMetadataURL: "https://client.example.test/client.json#"}, wantErr: true},
-		{name: "metadata userinfo", cfg: &Config{ClientMetadataURL: "https://user:pass@client.example.test/client.json"}, wantErr: true},
-		{name: "metadata username only", cfg: &Config{ClientMetadataURL: "https://user@client.example.test/client.json"}, wantErr: true},
-		{name: "metadata leading whitespace", cfg: &Config{ClientMetadataURL: " https://client.example.test/client.json"}, wantErr: true},
-		{name: "metadata trailing whitespace", cfg: &Config{ClientMetadataURL: "https://client.example.test/client.json "}, wantErr: true},
-		{name: "metadata embedded space", cfg: &Config{ClientMetadataURL: "https://client.example.test/client file.json"}, wantErr: true},
-		{name: "metadata invalid url", cfg: &Config{ClientMetadataURL: "https://client.example.test/%zz"}, wantErr: true},
 		{name: "non-loopback http redirect", cfg: &Config{RedirectURI: "http://client.example.test/callback"}, wantErr: true},
 		{name: "loopback prefix host redirect", cfg: &Config{RedirectURI: "http://127.0.0.1.example.test/callback"}, wantErr: true},
 		{name: "https redirect fragment", cfg: &Config{RedirectURI: "https://client.example.test/callback#frag"}, wantErr: true},
@@ -91,8 +81,8 @@ func TestValidateConfig(t *testing.T) {
 		{name: "scope with invalid token char", cfg: &Config{ClientID: "client-1", Scopes: []string{`files:"read"`}}, wantErr: true},
 		{name: "blank client id", cfg: &Config{ClientID: "   "}, wantErr: true},
 		{name: "blank client secret", cfg: &Config{ClientID: "client-1", ClientSecret: "   "}, wantErr: true},
+		// Exhaustive field-relationship checks live in TestValidateConfigShape.
 		{name: "secret without client id", cfg: &Config{ClientSecret: "secret-1"}, wantErr: true},
-		{name: "metadata with client id", cfg: &Config{ClientMetadataURL: "https://client.example.test/client.json", ClientID: "client-1"}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

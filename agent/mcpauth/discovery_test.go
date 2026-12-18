@@ -3,7 +3,6 @@ package mcpauth
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,21 +14,6 @@ import (
 	"testing"
 	"time"
 )
-
-func requireAuthErrorKind(t *testing.T, err error, want AuthErrorKind) *AuthError {
-	t.Helper()
-	if err == nil {
-		t.Fatalf("expected %s error, got nil", want)
-	}
-	var authErr *AuthError
-	if !errors.As(err, &authErr) {
-		t.Fatalf("error %v is not *AuthError", err)
-	}
-	if authErr.Kind != want {
-		t.Fatalf("AuthError kind = %q, want %q (error: %v)", authErr.Kind, want, err)
-	}
-	return authErr
-}
 
 func assertNoAuthorizationSent(t *testing.T, server *oauthTestServer) {
 	t.Helper()
@@ -981,79 +965,75 @@ func TestDiscoverAuthServer_MetadataValidation(t *testing.T) {
 	t.Run("failures are typed and sanitized", func(t *testing.T) {
 		t.Parallel()
 		const marker = "upstream-secret-marker"
-
-		t.Run("authorization server metadata HTTP error is transient", func(t *testing.T) {
-			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().
-				handle("/.well-known/oauth-authorization-server", oauthScriptResponse{Status: http.StatusInternalServerError, Body: marker}).
-				handle("/.well-known/openid-configuration", oauthScriptResponse{Status: http.StatusNotFound, Body: marker}))
-			_, err := DiscoverAuthServer(context.Background(), server.Client, server.URL)
-			authErr := requireAuthErrorKind(t, err, ErrKindTransient)
-			if authErr.Issuer != server.URL {
-				t.Fatalf("AuthError.Issuer = %q, want %q", authErr.Issuer, server.URL)
-			}
-			if strings.Contains(err.Error(), marker) {
-				t.Fatalf("error leaked upstream body: %v", err)
-			}
-		})
-
-		t.Run("authorization server malformed metadata is configuration error", func(t *testing.T) {
-			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().
-				handle("/.well-known/oauth-authorization-server", oauthScriptResponse{Body: marker + "-not-json"}))
-			_, err := DiscoverAuthServer(context.Background(), server.Client, server.URL)
-			requireAuthErrorKind(t, err, ErrKindConfiguration)
-			if strings.Contains(err.Error(), marker) {
-				t.Fatalf("error leaked upstream body: %v", err)
-			}
-		})
-
-		t.Run("authorization server network failure is transient", func(t *testing.T) {
-			t.Parallel()
-			address := closedLoopbackAddress(t)
-			client := &http.Client{Timeout: 2 * time.Second}
-			_, err := DiscoverAuthServer(context.Background(), client, "https://"+address)
-			requireAuthErrorKind(t, err, ErrKindTransient)
-		})
-
-		t.Run("protected resource HTTP error is transient", func(t *testing.T) {
-			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().
-				handle("/prm", oauthScriptResponse{Status: http.StatusBadGateway, Body: marker}))
-			challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-				"resource_metadata": server.URL + "/prm",
-			}}
-			_, err := DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp", challenge)
-			requireAuthErrorKind(t, err, ErrKindTransient)
-			if strings.Contains(err.Error(), marker) {
-				t.Fatalf("error leaked upstream body: %v", err)
-			}
-		})
-
-		t.Run("protected resource malformed metadata is configuration error", func(t *testing.T) {
-			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().
-				handle("/prm", oauthScriptResponse{Body: `{"resource":"` + marker}))
-			challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-				"resource_metadata": server.URL + "/prm",
-			}}
-			_, err := DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp", challenge)
-			requireAuthErrorKind(t, err, ErrKindConfiguration)
-			if strings.Contains(err.Error(), marker) {
-				t.Fatalf("error leaked upstream body: %v", err)
-			}
-		})
-
-		t.Run("protected resource network failure is transient", func(t *testing.T) {
-			t.Parallel()
-			address := closedLoopbackAddress(t)
-			client := &http.Client{Timeout: 2 * time.Second}
-			challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-				"resource_metadata": "https://" + address + "/prm",
-			}}
-			_, err := DiscoverProtectedResource(context.Background(), client, "https://mcp.example.test/mcp", challenge)
-			requireAuthErrorKind(t, err, ErrKindTransient)
-		})
+		for _, tc := range []struct {
+			name      string
+			isAS      bool
+			network   bool
+			script    func() *oauthScript
+			wantKind  AuthErrorKind
+			checkBody bool
+		}{
+			{
+				name: "authorization server metadata HTTP error is transient", isAS: true, wantKind: ErrKindTransient, checkBody: true,
+				script: func() *oauthScript {
+					return newOAuthScript().
+						handle("/.well-known/oauth-authorization-server", oauthScriptResponse{Status: http.StatusInternalServerError, Body: marker}).
+						handle("/.well-known/openid-configuration", oauthScriptResponse{Status: http.StatusNotFound, Body: marker})
+				},
+			},
+			{
+				name: "authorization server malformed metadata is configuration error", isAS: true, wantKind: ErrKindConfiguration, checkBody: true,
+				script: func() *oauthScript {
+					return newOAuthScript().handle("/.well-known/oauth-authorization-server", oauthScriptResponse{Body: marker + "-not-json"})
+				},
+			},
+			{name: "authorization server network failure is transient", isAS: true, network: true, wantKind: ErrKindTransient},
+			{
+				name: "protected resource HTTP error is transient", wantKind: ErrKindTransient, checkBody: true,
+				script: func() *oauthScript {
+					return newOAuthScript().handle("/prm", oauthScriptResponse{Status: http.StatusBadGateway, Body: marker})
+				},
+			},
+			{
+				name: "protected resource malformed metadata is configuration error", wantKind: ErrKindConfiguration, checkBody: true,
+				script: func() *oauthScript {
+					return newOAuthScript().handle("/prm", oauthScriptResponse{Body: `{"resource":"` + marker})
+				},
+			},
+			{name: "protected resource network failure is transient", network: true, wantKind: ErrKindTransient},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var err error
+				var wantIssuer string
+				if tc.network {
+					address := closedLoopbackAddress(t)
+					client := &http.Client{Timeout: 2 * time.Second}
+					if tc.isAS {
+						_, err = DiscoverAuthServer(context.Background(), client, "https://"+address)
+					} else {
+						_, err = DiscoverProtectedResource(context.Background(), client, "https://mcp.example.test/mcp",
+							&Challenge{Scheme: "bearer", Params: map[string]string{"resource_metadata": "https://" + address + "/prm"}})
+					}
+				} else {
+					server := startTLSOAuthTestServer(t, tc.script())
+					if tc.isAS {
+						wantIssuer = server.URL
+						_, err = DiscoverAuthServer(context.Background(), server.Client, server.URL)
+					} else {
+						_, err = DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp",
+							&Challenge{Scheme: "bearer", Params: map[string]string{"resource_metadata": server.URL + "/prm"}})
+					}
+				}
+				authErr := requireAuthErrorKind(t, err, tc.wantKind)
+				if wantIssuer != "" && authErr.Issuer != wantIssuer {
+					t.Fatalf("AuthError.Issuer = %q, want %q", authErr.Issuer, wantIssuer)
+				}
+				if tc.checkBody && strings.Contains(err.Error(), marker) {
+					t.Fatalf("error leaked upstream body: %v", err)
+				}
+			})
+		}
 	})
 }
 
@@ -1297,105 +1277,44 @@ func startRedirectTestServer(t *testing.T, location string) *httptest.Server {
 
 func TestDiscoverProtectedResource_MetadataFetchGuards(t *testing.T) {
 	t.Parallel()
-
-	t.Run("HTTPS PRM redirect to HTTP is refused", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handle("/prm", oauthScriptResponse{
-				Status:  http.StatusFound,
-				Headers: map[string]string{"Location": "http://127.0.0.1:1234/redirected"},
-			}))
-		challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-			"resource_metadata": server.URL + "/prm",
-		}}
-		_, err := DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp", challenge)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-	})
-
-	t.Run("loopback HTTP PRM redirect to another loopback port is refused", func(t *testing.T) {
-		t.Parallel()
-		server := startRedirectTestServer(t, "http://127.0.0.1:1/redirected")
-		challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-			"resource_metadata": server.URL + "/prm",
-		}}
-		_, err := DiscoverProtectedResource(context.Background(), server.Client(), server.URL+"/mcp", challenge)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-	})
-
-	t.Run("loopback HTTP PRM redirect to non-loopback HTTP is refused", func(t *testing.T) {
-		t.Parallel()
-		server := startRedirectTestServer(t, "http://metadata.example.test/redirected")
-		challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-			"resource_metadata": server.URL + "/prm",
-		}}
-		_, err := DiscoverProtectedResource(context.Background(), server.Client(), server.URL+"/mcp", challenge)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-	})
-
-	t.Run("oversized PRM metadata response is refused", func(t *testing.T) {
-		t.Parallel()
-		body := "secret-marker" + strings.Repeat("x", maxMetadataResponseBytes)
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handle("/prm", oauthScriptResponse{Body: body}))
-		challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-			"resource_metadata": server.URL + "/prm",
-		}}
-		_, err := DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp", challenge)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if strings.Contains(err.Error(), "secret-marker") {
-			t.Fatalf("error leaked upstream body: %v", err)
-		}
-	})
-
-	t.Run("too many PRM redirects are refused", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handle("/loop", oauthScriptResponse{
-				Status:  http.StatusFound,
-				Headers: map[string]string{"Location": "/loop"},
-			}))
-		challenge := &Challenge{Scheme: "bearer", Params: map[string]string{
-			"resource_metadata": server.URL + "/loop",
-		}}
-		_, err := DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp", challenge)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-	})
-}
-
-func TestDiscoverAuthServer_MetadataFetchGuards(t *testing.T) {
-	t.Parallel()
-
-	t.Run("AS metadata redirect to HTTP is refused", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handle("/.well-known/oauth-authorization-server", oauthScriptResponse{
-				Status:  http.StatusFound,
-				Headers: map[string]string{"Location": "http://127.0.0.1:1234/redirected"},
-			}))
-		_, err := DiscoverAuthServer(context.Background(), server.Client, server.URL)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-	})
-
-	t.Run("oversized AS metadata response is refused", func(t *testing.T) {
-		t.Parallel()
-		body := "secret-marker" + strings.Repeat("x", maxMetadataResponseBytes)
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handle("/.well-known/oauth-authorization-server", oauthScriptResponse{Body: body}))
-		_, err := DiscoverAuthServer(context.Background(), server.Client, server.URL)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-		if strings.Contains(err.Error(), "secret-marker") {
-			t.Fatalf("error leaked upstream body: %v", err)
-		}
-	})
-
-	t.Run("too many AS metadata redirects are refused", func(t *testing.T) {
-		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handle("/.well-known/oauth-authorization-server", oauthScriptResponse{
-				Status:  http.StatusFound,
-				Headers: map[string]string{"Location": "/.well-known/oauth-authorization-server"},
-			}))
-		_, err := DiscoverAuthServer(context.Background(), server.Client, server.URL)
-		requireAuthErrorKind(t, err, ErrKindConfiguration)
-	})
+	oversized := "secret-marker" + strings.Repeat("x", maxMetadataResponseBytes)
+	for _, tc := range []struct {
+		name         string
+		isAS         bool
+		httpRedirect string
+		path         string
+		resp         oauthScriptResponse
+		checkLeak    bool
+	}{
+		{name: "HTTPS PRM redirect to HTTP is refused", path: "/prm", resp: oauthScriptResponse{Status: http.StatusFound, Headers: map[string]string{"Location": "http://127.0.0.1:1234/redirected"}}},
+		{name: "loopback HTTP PRM redirect to another loopback port is refused", httpRedirect: "http://127.0.0.1:1/redirected"},
+		{name: "loopback HTTP PRM redirect to non-loopback HTTP is refused", httpRedirect: "http://metadata.example.test/redirected"},
+		{name: "oversized PRM metadata response is refused", path: "/prm", resp: oauthScriptResponse{Body: oversized}, checkLeak: true},
+		{name: "too many PRM redirects are refused", path: "/loop", resp: oauthScriptResponse{Status: http.StatusFound, Headers: map[string]string{"Location": "/loop"}}},
+		{name: "AS metadata redirect to HTTP is refused", isAS: true, path: "/.well-known/oauth-authorization-server", resp: oauthScriptResponse{Status: http.StatusFound, Headers: map[string]string{"Location": "http://127.0.0.1:1234/redirected"}}},
+		{name: "oversized AS metadata response is refused", isAS: true, path: "/.well-known/oauth-authorization-server", resp: oauthScriptResponse{Body: oversized}, checkLeak: true},
+		{name: "too many AS metadata redirects are refused", isAS: true, path: "/.well-known/oauth-authorization-server", resp: oauthScriptResponse{Status: http.StatusFound, Headers: map[string]string{"Location": "/.well-known/oauth-authorization-server"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var err error
+			switch {
+			case tc.httpRedirect != "":
+				server := startRedirectTestServer(t, tc.httpRedirect)
+				_, err = DiscoverProtectedResource(context.Background(), server.Client(), server.URL+"/mcp",
+					&Challenge{Scheme: "bearer", Params: map[string]string{"resource_metadata": server.URL + "/prm"}})
+			case tc.isAS:
+				server := startTLSOAuthTestServer(t, newOAuthScript().handle(tc.path, tc.resp))
+				_, err = DiscoverAuthServer(context.Background(), server.Client, server.URL)
+			default:
+				server := startTLSOAuthTestServer(t, newOAuthScript().handle(tc.path, tc.resp))
+				_, err = DiscoverProtectedResource(context.Background(), server.Client, "https://mcp.example.test/mcp",
+					&Challenge{Scheme: "bearer", Params: map[string]string{"resource_metadata": server.URL + tc.path}})
+			}
+			requireAuthErrorKind(t, err, ErrKindConfiguration)
+			if tc.checkLeak && strings.Contains(err.Error(), "secret-marker") {
+				t.Fatalf("error leaked upstream body: %v", err)
+			}
+		})
+	}
 }

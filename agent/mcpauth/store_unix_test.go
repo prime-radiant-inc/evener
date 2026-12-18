@@ -40,11 +40,7 @@ func runBoundedNoHang(t *testing.T, label string, fn func()) {
 		defer close(done)
 		fn()
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s hung instead of failing immediately", label)
-	}
+	awaitSignal(t, done, label+" failing immediately")
 }
 
 func TestStore_LockAndGenerationHardening(t *testing.T) {
@@ -362,10 +358,7 @@ func TestAuthenticator_WarmRequestTokenStorageErrors(t *testing.T) {
 			if resp2 != nil {
 				closeResponse(resp2)
 			}
-			authErr := transportRequireAuthError(t, err2, "warm RoundTrip "+tc.name)
-			if authErr.Kind != ErrKindConfiguration {
-				t.Fatalf("warm RoundTrip (%s) kind = %q, want %q (err=%v)", tc.name, authErr.Kind, ErrKindConfiguration, err2)
-			}
+			authErr := requireAuthErrorKind(t, err2, ErrKindConfiguration)
 			if tc.wantUnsafe && !isUnsafeStoreFileError(err2) {
 				t.Fatalf("warm RoundTrip (%s) err = %v, want wrapped unsafeStoreFileError", tc.name, err2)
 			}
@@ -380,10 +373,7 @@ func TestAuthenticator_WarmRequestTokenStorageErrors(t *testing.T) {
 			if resp3 != nil {
 				closeResponse(resp3)
 			}
-			followErr := transportRequireAuthError(t, err3, "cleared follow-up "+tc.name)
-			if followErr.Kind != ErrKindConfiguration {
-				t.Fatalf("follow-up after %s kind = %q, want %q", tc.name, followErr.Kind, ErrKindConfiguration)
-			}
+			requireAuthErrorKind(t, err3, ErrKindConfiguration)
 		})
 
 		t.Run("handleColdAfterBind and reconcileColdTarget "+tc.name, func(t *testing.T) {
@@ -436,8 +426,8 @@ func TestAuthenticator_WarmRequestTokenStorageErrors(t *testing.T) {
 			if gotResp != nil {
 				closeResponse(gotResp)
 			}
-			bindAuthErr := transportRequireAuthError(t, bindErr, "handleColdAfterBind "+tc.name)
-			if bindAuthErr.Kind != ErrKindConfiguration || bindAuthErr.Err == nil || (tc.wantUnsafe && !isUnsafeStoreFileError(bindErr)) {
+			bindAuthErr := requireAuthErrorKind(t, bindErr, ErrKindConfiguration)
+			if bindAuthErr.Err == nil || (tc.wantUnsafe && !isUnsafeStoreFileError(bindErr)) {
 				t.Fatalf("handleColdAfterBind (%s) = %#v, want configuration error (unsafe=%v) with cause", tc.name, bindAuthErr, tc.wantUnsafe)
 			}
 		})
@@ -528,7 +518,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		oauthServer, script := newTransportOAuthServer(t)
 		endpoint := oauthServer.URL + "/mcp"
 		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
-		script.handleJSON("/.well-known/oauth-authorization-server", testCustomASMetadata(oauthServer.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
 		script.handle("/mcp", transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"))
 
 		releaseGlobal, err := store.acquireGlobalChallengeLock(context.Background())
@@ -546,9 +536,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if resp != nil {
 			closeResponse(resp)
 		}
-		reqAuthErr := transportRequireAuthError(t, reqErr, "RoundTrip global lock timeout")
-		if reqAuthErr.Kind != ErrKindTransient || !errors.Is(reqErr, context.DeadlineExceeded) {
-			t.Fatalf("RoundTrip global lock timeout = %v (kind=%q), want transient wrapping DeadlineExceeded", reqErr, reqAuthErr.Kind)
+		requireAuthErrorKind(t, reqErr, ErrKindTransient)
+		if !errors.Is(reqErr, context.DeadlineExceeded) {
+			t.Fatalf("RoundTrip global lock timeout = %v, want DeadlineExceeded", reqErr)
 		}
 
 		svc := NewService(store, oauthServer.Client, func(_ context.Context, name, _ string) (ResolvedServer, error) {
@@ -604,7 +594,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 				oauthServer, script := newTransportOAuthServer(t)
 				endpoint := oauthServer.URL + "/mcp"
 				script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
-				script.handleJSON("/.well-known/oauth-authorization-server", testCustomASMetadata(oauthServer.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
 				script.handle("/mcp", transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"))
 
 				locksDir := filepath.Join(root, "locks")
@@ -619,9 +609,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 				if resp != nil {
 					closeResponse(resp)
 				}
-				reqAuthErr := transportRequireAuthError(t, reqErr, "RoundTrip unsafe locks/")
-				if reqAuthErr.Kind != ErrKindConfiguration || !isUnsafeStoreFileError(reqErr) {
-					t.Fatalf("RoundTrip unsafe locks/ = %v (kind=%q, unsafe=%v), want configuration unsafeStoreFileError", reqErr, reqAuthErr.Kind, isUnsafeStoreFileError(reqErr))
+				reqAuthErr := requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
+				if !isUnsafeStoreFileError(reqErr) {
+					t.Fatalf("RoundTrip unsafe locks/ = %v, want unsafeStoreFileError", reqErr)
 				}
 				if strings.Contains(reqAuthErr.Error(), root) {
 					t.Fatalf("RoundTrip unsafe locks/ leaked store root: %v", reqAuthErr)
@@ -665,10 +655,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if resp != nil {
 			closeResponse(resp)
 		}
-		reqAuthErr := transportRequireAuthError(t, reqErr, "RoundTrip 0500 locks/")
-		if reqAuthErr.Kind != ErrKindConfiguration {
-			t.Fatalf("RoundTrip 0500 locks/ kind = %q, want configuration", reqAuthErr.Kind)
-		}
+		requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
 	})
 
 	t.Run("ChallengeLock clearGeneration read and safety errors surface instead of silently dropping challenge", func(t *testing.T) {
@@ -679,7 +666,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		oauthServer, script := newTransportOAuthServer(t)
 		endpoint := oauthServer.URL + "/mcp"
 		script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
-		script.handleJSON("/.well-known/oauth-authorization-server", testCustomASMetadata(oauthServer.URL))
+		script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
 
 		preGen, err := store.challengeClearGeneration(context.Background(), endpoint)
 		if err != nil || preGen.unusable {
@@ -784,7 +771,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read"}, srv.URL))
 			case "/.well-known/oauth-authorization-server":
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(testCustomASMetadata(srv.URL))
+				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(srv.URL, srv.URL))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -803,9 +790,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if !isUnsafeStoreFileError(reqErr) {
 			t.Fatalf("RoundTrip mid-request unsafe gen err = %v, want wrapped unsafeStoreFileError", reqErr)
 		}
-		primary := transportRequireAuthError(t, reqErr, "cold 401 loose gen primary")
-		if primary.Kind != ErrKindConfiguration || authErrorKind(reqErr) != ErrKindConfiguration {
-			t.Fatalf("cold 401 loose gen primary kind = %q (authErrorKind=%q), want %q", primary.Kind, authErrorKind(reqErr), ErrKindConfiguration)
+		requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
+		if authErrorKind(reqErr) != ErrKindConfiguration {
+			t.Fatalf("cold 401 loose gen authErrorKind = %q, want %q", authErrorKind(reqErr), ErrKindConfiguration)
 		}
 	})
 
@@ -838,9 +825,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if resp != nil {
 			closeResponse(resp)
 		}
-		primary := transportRequireAuthError(t, reqErr, "cold 403 loose gen")
-		if primary.Kind != ErrKindConfiguration || authErrorKind(reqErr) != ErrKindConfiguration || !isUnsafeStoreFileError(reqErr) {
-			t.Fatalf("cold 403 loose gen = (kind=%q, authErrorKind=%q, err=%v), want configuration + unsafeStoreFileError", primary.Kind, authErrorKind(reqErr), reqErr)
+		requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
+		if authErrorKind(reqErr) != ErrKindConfiguration || !isUnsafeStoreFileError(reqErr) {
+			t.Fatalf("cold 403 loose gen = (authErrorKind=%q, err=%v), want configuration + unsafeStoreFileError", authErrorKind(reqErr), reqErr)
 		}
 
 		// Pure transient challenge-generation contention on cold 401 keeps needs_auth primary.
@@ -865,7 +852,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read"}, contendSrv.URL))
 			case "/.well-known/oauth-authorization-server":
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(testCustomASMetadata(contendSrv.URL))
+				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(contendSrv.URL, contendSrv.URL))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -883,9 +870,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if contendResp != nil {
 			closeResponse(contendResp)
 		}
-		contendPrimary := transportRequireAuthError(t, contendErr, "cold 401 transient gen contention")
-		if contendPrimary.Kind != ErrKindNeedsAuth || authErrorKind(contendErr) != ErrKindNeedsAuth {
-			t.Fatalf("cold 401 transient gen contention = (kind=%q, authErrorKind=%q, err=%v), want needs_auth", contendPrimary.Kind, authErrorKind(contendErr), contendErr)
+		requireAuthErrorKind(t, contendErr, ErrKindNeedsAuth)
+		if authErrorKind(contendErr) != ErrKindNeedsAuth {
+			t.Fatalf("cold 401 transient gen contention authErrorKind = %q, want needs_auth (err=%v)", authErrorKind(contendErr), contendErr)
 		}
 	})
 
@@ -946,7 +933,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read"}, srv.URL))
 			case "/.well-known/oauth-authorization-server":
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(testCustomASMetadata(srv.URL))
+				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(srv.URL, srv.URL))
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -966,9 +953,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if reqErr == nil {
 			t.Fatal("cold attach with usable token returned nil error despite loose generation file")
 		}
-		authErr := transportRequireAuthError(t, reqErr, "cold attach loose gen")
-		if authErr.Kind != ErrKindConfiguration || !isUnsafeStoreFileError(reqErr) {
-			t.Fatalf("cold attach err = (kind=%q, err=%v), want configuration + unsafeStoreFileError", authErr.Kind, reqErr)
+		requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
+		if !isUnsafeStoreFileError(reqErr) {
+			t.Fatalf("cold attach err = %v, want unsafeStoreFileError", reqErr)
 		}
 	})
 
@@ -1038,7 +1025,7 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(endpoint, []string{"files:read"}, srv.URL))
 			case "/.well-known/oauth-authorization-server":
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(testCustomASMetadata(srv.URL))
+				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(srv.URL, srv.URL))
 			case "/token":
 				epGenPath := store.challengeGenPathForKey(EndpointKey(endpoint))
 				if err := os.WriteFile(epGenPath, []byte("0"), 0o600); err != nil {
@@ -1074,9 +1061,9 @@ func TestStore_ChallengeGenerationErrorsSurfaceInsteadOfDropping(t *testing.T) {
 		if reqErr == nil {
 			t.Fatal("refreshAndRetry returned nil error despite loose generation file")
 		}
-		authErr := transportRequireAuthError(t, reqErr, "refreshAndRetry loose gen")
-		if authErr.Kind != ErrKindConfiguration || !isUnsafeStoreFileError(reqErr) {
-			t.Fatalf("refreshAndRetry err = (kind=%q, err=%v), want configuration + unsafeStoreFileError", authErr.Kind, reqErr)
+		requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
+		if !isUnsafeStoreFileError(reqErr) {
+			t.Fatalf("refreshAndRetry err = %v, want unsafeStoreFileError", reqErr)
 		}
 	})
 }
@@ -1101,7 +1088,7 @@ func TestStore_CorruptChallengeGenerationSelfHealsWithoutResurrection(t *testing
 			oauthServer, script := newTransportOAuthServer(t)
 			endpoint := oauthServer.URL + "/mcp"
 			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, oauthServer.URL))
-			script.handleJSON("/.well-known/oauth-authorization-server", testCustomASMetadata(oauthServer.URL))
+			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(oauthServer.URL, oauthServer.URL))
 			script.handle("/mcp",
 				transportOKResponse(),
 			)
@@ -1252,10 +1239,9 @@ func TestStore_CorruptChallengeGenerationSelfHealsWithoutResurrection(t *testing
 				if resp != nil {
 					closeResponse(resp)
 				}
-				reqAuthErr := transportRequireAuthError(t, reqErr, "RoundTrip unsafe gen")
-				if reqAuthErr.Kind != ErrKindConfiguration || !isUnsafeStoreFileError(reqErr) {
-					t.Fatalf("RoundTrip unsafe gen err = %v (kind=%q, unsafe=%v), want configuration wrapping unsafeStoreFileError",
-						reqErr, reqAuthErr.Kind, isUnsafeStoreFileError(reqErr))
+				reqAuthErr := requireAuthErrorKind(t, reqErr, ErrKindConfiguration)
+				if !isUnsafeStoreFileError(reqErr) {
+					t.Fatalf("RoundTrip unsafe gen err = %v, want wrapped unsafeStoreFileError", reqErr)
 				}
 				if strings.Contains(reqAuthErr.Error(), root) {
 					t.Fatalf("RoundTrip unsafe gen error leaked store root: %v", reqAuthErr)

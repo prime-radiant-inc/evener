@@ -2,14 +2,21 @@ package mcpauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // oauthScriptResponse describes one scripted response from an oauthTestServer.
@@ -31,7 +38,9 @@ type oauthScript struct {
 }
 
 func newOAuthScript() *oauthScript {
-	return &oauthScript{routes: make(map[string][]oauthScriptResponse)}
+	return &oauthScript{
+		routes: make(map[string][]oauthScriptResponse),
+	}
 }
 
 // handle scripts one or more responses for the exact request path.
@@ -64,6 +73,112 @@ func oauthAuthServerMetadata(issuer string) map[string]any {
 		"authorization_endpoint":           "{{base}}/authorize",
 		"token_endpoint":                   "{{base}}/token",
 		"code_challenge_methods_supported": []string{"S256"},
+	}
+}
+
+// oauthAuthServerMetadataAt returns an authorization server metadata document
+// advertising RFC 9207 iss support whose endpoints live under base.
+func oauthAuthServerMetadataAt(base, issuer string) map[string]any {
+	return map[string]any{
+		"issuer":                           issuer,
+		"authorization_endpoint":           base + "/authorize",
+		"token_endpoint":                   base + "/token",
+		"code_challenge_methods_supported": []string{"S256"},
+		"authorization_response_iss_parameter_supported": true,
+	}
+}
+
+// flowTestTokenSuccess returns a standard OAuth token success JSON payload.
+func flowTestTokenSuccess(accessToken, refreshToken, scope string) map[string]any {
+	body := map[string]any{
+		"access_token": accessToken,
+		"token_type":   "Bearer",
+		"expires_in":   3600,
+	}
+	if refreshToken != "" {
+		body["refresh_token"] = refreshToken
+	}
+	if scope != "" {
+		body["scope"] = scope
+	}
+	return body
+}
+
+// newQuietTLSServer starts a local TLS server with suppressed stdlib ErrorLog.
+func newQuietTLSServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newStoreTestRoot(t *testing.T) (*Store, string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "mcp-oauth")
+	store, err := OpenStore(root)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	return store, root
+}
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	store, _ := newStoreTestRoot(t)
+	return store
+}
+
+func saveStoreTestToken(t *testing.T, store *Store, record TokenRecord) {
+	t.Helper()
+	lock, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
+	if err != nil {
+		t.Fatalf("AcquireTokenLock: %v", err)
+	}
+	defer lock.Unlock()
+	if err := lock.Save(record); err != nil {
+		t.Fatalf("TokenLock.Save: %v", err)
+	}
+}
+
+func requireAuthErrorKind(t *testing.T, err error, want ...AuthErrorKind) *AuthError {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected *AuthError (%v), got nil", want)
+	}
+	authErr, ok := errors.AsType[*AuthError](err)
+	if !ok {
+		t.Fatalf("error %v is not *AuthError", err)
+	}
+	if len(want) > 0 && !slices.Contains(want, authErr.Kind) {
+		t.Fatalf("AuthError kind = %q, want %v (error: %v)", authErr.Kind, want, err)
+	}
+	return authErr
+}
+
+func awaitSignal(t testing.TB, ch <-chan struct{}, what string) {
+	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func awaitValue[T any](t testing.TB, ch <-chan T, what string) T {
+	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
 	}
 }
 
@@ -102,10 +217,9 @@ func startTLSOAuthTestServer(t *testing.T, script *oauthScript) *oauthTestServer
 		t:      t,
 		served: make(map[string]int),
 	}
-	httpServer := httptest.NewTLSServer(http.HandlerFunc(server.handle))
+	httpServer := newQuietTLSServer(t, http.HandlerFunc(server.handle))
 	server.URL = httpServer.URL
 	server.Client = httpServer.Client()
-	t.Cleanup(httpServer.Close)
 	return server
 }
 
@@ -174,6 +288,17 @@ func (s *oauthTestServer) Requests() []oauthRecordedRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.requests)
+}
+
+// RequestsAt returns a snapshot of requests received for exact path.
+func (s *oauthTestServer) RequestsAt(path string) []oauthRecordedRequest {
+	var matched []oauthRecordedRequest
+	for _, request := range s.Requests() {
+		if request.Path == path {
+			matched = append(matched, request)
+		}
+	}
+	return matched
 }
 
 // RequestPaths returns the request paths in arrival order.

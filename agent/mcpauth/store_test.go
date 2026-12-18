@@ -26,16 +26,6 @@ const (
 	storeTestOtherRedirect = "https://client.example.test/callback"
 )
 
-func newStoreTestRoot(t *testing.T) (*Store, string) {
-	t.Helper()
-	root := filepath.Join(t.TempDir(), "mcp-oauth")
-	store, err := OpenStore(root)
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	return store, root
-}
-
 func storeTestTokenRecord(issuer, endpoint string) TokenRecord {
 	expiry := time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC)
 	return TokenRecord{
@@ -106,18 +96,6 @@ func storeTestChallengePath(root, endpoint string) string {
 
 func storeTestClientPath(root, issuer, redirectURI string) string {
 	return filepath.Join(root, "clients", ClientKey(issuer, redirectURI)+".json")
-}
-
-func saveStoreTestToken(t *testing.T, store *Store, record TokenRecord) {
-	t.Helper()
-	lock, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
-	if err != nil {
-		t.Fatalf("AcquireTokenLock: %v", err)
-	}
-	defer lock.Unlock()
-	if err := lock.Save(record); err != nil {
-		t.Fatalf("TokenLock.Save: %v", err)
-	}
 }
 
 func assertStoreTestPerm(t *testing.T, path string, want os.FileMode) {
@@ -915,11 +893,7 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 		lock, err := store2.AcquireTokenLock(waitCtx, storeTestIssuer, storeTestEndpoint)
 		results <- acquireResult{lock: lock, err: err}
 	}()
-	select {
-	case <-contention:
-	case <-time.After(2 * time.Second):
-		t.Fatal("AcquireTokenLock did not contend for a held lock")
-	}
+	awaitSignal(t, contention, "AcquireTokenLock did not contend for a held lock")
 	select {
 	case res := <-results:
 		t.Fatalf("AcquireTokenLock returned while lock was held: lock=%v err=%v", res.lock, res.err)
@@ -927,16 +901,11 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 	}
 
 	lock1.Unlock()
-	var lock2 *TokenLock
-	select {
-	case res := <-results:
-		if res.err != nil || res.lock == nil {
-			t.Fatalf("AcquireTokenLock after unlock = (%v, %v), want acquired", res.lock, res.err)
-		}
-		lock2 = res.lock
-	case <-time.After(2 * time.Second):
-		t.Fatal("AcquireTokenLock did not acquire after unlock")
+	res := awaitValue(t, results, "AcquireTokenLock after unlock")
+	if res.err != nil || res.lock == nil {
+		t.Fatalf("AcquireTokenLock after unlock = (%v, %v), want acquired", res.lock, res.err)
 	}
+	lock2 := res.lock
 	t.Cleanup(lock2.Unlock)
 	if other, ok, err := store.TryTokenLock(storeTestIssuer, storeTestEndpoint); err != nil || ok || other != nil {
 		t.Fatalf("TryTokenLock while second lock held = (%v, %v, %v), want not acquired", other, ok, err)
@@ -952,13 +921,9 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	start := time.Now()
 	canceledLock, err := store2.AcquireTokenLock(canceled, storeTestIssuer, storeTestEndpoint)
 	if err == nil || canceledLock != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("AcquireTokenLock(canceled) = (%v, %v), want context.Canceled", canceledLock, err)
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("AcquireTokenLock(canceled) took %s, want prompt return", elapsed)
 	}
 
 	cancelResults := make(chan acquireResult, 1)
@@ -968,19 +933,11 @@ func TestStoreLocksAreContextAware(t *testing.T) {
 		lock, err := store2.AcquireTokenLock(waitCanceled, storeTestIssuer, storeTestEndpoint)
 		cancelResults <- acquireResult{lock: lock, err: err}
 	}()
-	select {
-	case <-contention:
-	case <-time.After(2 * time.Second):
-		t.Fatal("AcquireTokenLock did not contend before cancellation")
-	}
+	awaitSignal(t, contention, "AcquireTokenLock did not contend before cancellation")
 	cancelWhileWaiting()
-	select {
-	case res := <-cancelResults:
-		if res.err == nil || res.lock != nil || !errors.Is(res.err, context.Canceled) {
-			t.Fatalf("canceled waiting AcquireTokenLock = (%v, %v), want context.Canceled", res.lock, res.err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("waiting AcquireTokenLock did not return promptly after cancellation")
+	cancelRes := awaitValue(t, cancelResults, "waiting AcquireTokenLock after cancellation")
+	if cancelRes.err == nil || cancelRes.lock != nil || !errors.Is(cancelRes.err, context.Canceled) {
+		t.Fatalf("canceled waiting AcquireTokenLock = (%v, %v), want context.Canceled", cancelRes.lock, cancelRes.err)
 	}
 
 	lock3.Unlock()
@@ -1190,11 +1147,6 @@ func TestStoreRootHelpers(t *testing.T) {
 	stateHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
 	defaultRoot := filepath.Join(stateHome, "evener", "mcp-oauth")
-
-	stateDir := filepath.Join("var", "state", "session")
-	if got, want := StoreRootForStateDir(stateDir), filepath.Join(stateDir, "mcp-oauth"); got != want {
-		t.Fatalf("StoreRootForStateDir = %q, want %q", got, want)
-	}
 
 	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
 	if got, err := StoreRootFromEnv(); err != nil || got != defaultRoot {

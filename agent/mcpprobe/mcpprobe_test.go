@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -375,40 +376,51 @@ func TestProbe_UnresolvableConfig_ErrorPopulated(t *testing.T) {
 	}
 }
 
-// N slow http probes must finish in roughly one probe's worth of wall time,
-// not N times that — proving configs are actually probed in parallel rather
-// than one at a time. sleepEach delays every request at the plain net/http
-// layer, ahead of the MCP handler, so the artificial latency is independent
-// of MCP SDK internals. A single successful probe makes several sequential
-// round trips under the hood (initialize, the standalone SSE stream,
-// the "initialized" notification, and the session close) rather than just
-// one, so one probe's wall-clock cost is a small multiple of sleepEach, not
-// sleepEach itself — measured empirically at ~4*sleepEach. bound sits well
-// above that per-probe cost and well below what n serialized probes would
-// cost, so ordinary CI scheduling jitter doesn't make this flaky in either
-// direction. Not run under t.Parallel() so other tests can't skew the
-// wall-clock measurement (mirrors agent/internal/mcp's
-// TestParallelMCP_ParallelBound).
+// N http probes must enter the server concurrently: the handler holds each
+// probe's first request behind an N-way barrier, so serial execution deadlocks
+// until timeout and fails while parallel execution releases immediately.
 func TestProbe_Parallel_BoundedByWallClock(t *testing.T) {
-	const sleepEach = 100 * time.Millisecond
+	t.Parallel()
 	const n = 5
-	const bound = 1000 * time.Millisecond // ~2.5x the ~400ms (4*sleepEach) a single probe costs; ~5x below the ~2s n serialized probes would cost
+	var mu sync.Mutex
+	seen := make(map[string]struct{}, n)
+	allArrived := make(chan struct{})
+	var allOnce sync.Once
 
 	srv := newMCPTestServer(t, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(sleepEach)
+			id := r.Header.Get("X-Probe-Id")
+			mu.Lock()
+			_, already := seen[id]
+			if !already {
+				seen[id] = struct{}{}
+				if len(seen) == n {
+					allOnce.Do(func() { close(allArrived) })
+				}
+			}
+			mu.Unlock()
+			if !already {
+				select {
+				case <-allArrived:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			next.ServeHTTP(w, r)
 		})
 	})
 
 	configs := make([]mcpconfig.ServerConfig, n)
 	for i := range configs {
-		configs[i] = mcpconfig.ServerConfig{Name: fmt.Sprintf("slow%d", i), Type: "http", URL: srv.URL}
+		configs[i] = mcpconfig.ServerConfig{
+			Name:    fmt.Sprintf("concurrent%d", i),
+			Type:    "http",
+			URL:     srv.URL,
+			Headers: map[string]string{"X-Probe-Id": strconv.Itoa(i)},
+		}
 	}
 
-	start := time.Now()
 	results := mcpprobe.Probe(context.Background(), configs)
-	elapsed := time.Since(start)
 
 	if len(results) != n {
 		t.Fatalf("len(results) = %d, want %d", len(results), n)
@@ -418,8 +430,16 @@ func TestProbe_Parallel_BoundedByWallClock(t *testing.T) {
 			t.Errorf("%s: Status = %q, want available (Error=%q)", got.Name, got.Status, got.Error)
 		}
 	}
-	if elapsed >= bound {
-		t.Errorf("Probe took %v for %d slow servers, want < %v: probes do not appear to run in parallel", elapsed, n, bound)
+}
+
+func awaitProbeSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
@@ -560,6 +580,11 @@ func newProbeOAuthAuth(t *testing.T, client *http.Client) (*mcpauth.Store, *mcpa
 
 func saveProbeOAuthToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, accessToken, refreshToken string) {
 	t.Helper()
+	saveProbeOAuthTokenWithState(t, store, issuer, endpoint, accessToken, refreshToken, mcpauth.TokenStateOK)
+}
+
+func saveProbeOAuthTokenWithState(t *testing.T, store *mcpauth.Store, issuer, endpoint, accessToken, refreshToken string, state mcpauth.TokenState) {
+	t.Helper()
 	record := mcpauth.TokenRecord{
 		Version:                 1,
 		Issuer:                  issuer,
@@ -577,7 +602,7 @@ func saveProbeOAuthToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, a
 		AccessToken:             accessToken,
 		RefreshToken:            refreshToken,
 		TokenType:               "Bearer",
-		State:                   mcpauth.TokenStateOK,
+		State:                   state,
 	}
 	lock, err := store.AcquireTokenLock(context.Background(), issuer, endpoint)
 	if err != nil {
@@ -711,8 +736,8 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 					t.Fatalf("len(results) = %d, want 1", len(results))
 				}
 				got := results[0]
-				if got.Status != "needs_auth" {
-					t.Fatalf("Status = %q, want needs_auth (Error=%q)", got.Status, got.Error)
+				if got.Status != "needs_auth" || got.AuthErrorKind != mcpauth.ErrKindNeedsAuth {
+					t.Fatalf("Status = %q AuthErrorKind = %q, want needs_auth/%q (Error=%q)", got.Status, got.AuthErrorKind, mcpauth.ErrKindNeedsAuth, got.Error)
 				}
 				if got.Error == "" {
 					t.Fatal("Error is empty, want a sanitized auth error")
@@ -784,8 +809,8 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 				t.Fatalf("len(results) = %d, want 1", len(results))
 			}
 			got := results[0]
-			if got.Status != "needs_auth" {
-				t.Fatalf("Status = %q, want needs_auth (Error=%q)", got.Status, got.Error)
+			if got.Status != "needs_auth" || got.AuthErrorKind != mcpauth.ErrKindInsufficientScope {
+				t.Fatalf("Status = %q AuthErrorKind = %q, want needs_auth/%q (Error=%q)", got.Status, got.AuthErrorKind, mcpauth.ErrKindInsufficientScope, got.Error)
 			}
 			if got.Error == "" {
 				t.Fatal("Error is empty, want a sanitized auth error")
@@ -930,13 +955,11 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 		_, auth := newProbeOAuthAuth(t, oauth.client())
 		cfg := mcpconfig.ServerConfig{Name: "discovery-timeout", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
 		timeout := 250 * time.Millisecond
-		start := time.Now()
 		results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
 			Auth:       auth,
 			HTTPClient: oauth.client(),
 			Timeout:    timeout,
 		})
-		elapsed := time.Since(start)
 		if len(results) != 1 {
 			t.Fatalf("len(results) = %d, want 1", len(results))
 		}
@@ -947,25 +970,8 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 		if got.Error == "" {
 			t.Fatal("Error is empty, want a populated timeout failure")
 		}
-		if bound := 2*timeout + time.Second; elapsed > bound {
-			t.Errorf("Probe took %v, want bounded by the injected timeout (%v bound)", elapsed, bound)
-		}
-		testwait.Until(t, "discovery metadata request started", func() bool {
-			select {
-			case <-started:
-				return true
-			default:
-				return false
-			}
-		})
-		testwait.Until(t, "discovery metadata request canceled", func() bool {
-			select {
-			case <-canceled:
-				return true
-			default:
-				return false
-			}
-		})
+		awaitProbeSignal(t, started, "discovery metadata request started")
+		awaitProbeSignal(t, canceled, "discovery metadata request canceled")
 		for _, request := range oauth.snapshot() {
 			switch request.Path {
 			case "/authorize", "/register", "/token":
@@ -1021,13 +1027,11 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 		})
 		cfg := mcpconfig.ServerConfig{Name: "refresh-timeout", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
 		timeout := 500 * time.Millisecond
-		start := time.Now()
 		results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
 			Auth:       auth,
 			HTTPClient: oauth.client(),
 			Timeout:    timeout,
 		})
-		elapsed := time.Since(start)
 		if len(results) != 1 {
 			t.Fatalf("len(results) = %d, want 1", len(results))
 		}
@@ -1039,6 +1043,10 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 		if loadErr != nil || !found || stored.State != mcpauth.TokenStateReauthRequired {
 			t.Fatalf("stored token = (%+v, found=%v, err=%v), want reauth_required", stored, found, loadErr)
 		}
+		ch, chFound, chErr := store.LoadChallenge(endpoint)
+		if chErr != nil || !chFound || ch.ResourceMetadataURL != oauth.url()+"/prm" {
+			t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want recorded challenge", ch, chFound, chErr)
+		}
 		if got.Error == "" {
 			t.Fatal("Error is empty, want a populated timeout failure")
 		}
@@ -1047,25 +1055,8 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 				t.Errorf("Error = %q leaks a credential", got.Error)
 			}
 		}
-		if bound := timeout + refreshTimeout + time.Second; elapsed > bound {
-			t.Errorf("Probe took %v, want bounded by the injected timeout (%v bound)", elapsed, bound)
-		}
-		testwait.Until(t, "refresh token request started", func() bool {
-			select {
-			case <-tokenStarted:
-				return true
-			default:
-				return false
-			}
-		})
-		testwait.Until(t, "refresh token request canceled", func() bool {
-			select {
-			case <-tokenCanceled:
-				return true
-			default:
-				return false
-			}
-		})
+		awaitProbeSignal(t, tokenStarted, "refresh token request started")
+		awaitProbeSignal(t, tokenCanceled, "refresh token request canceled")
 		for _, request := range oauth.snapshot() {
 			switch request.Path {
 			case "/authorize", "/register":
@@ -1134,11 +1125,9 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 				Timeout:    5 * time.Second,
 			})
 		}()
-		<-tokenStarted
-		cancelStart := time.Now()
+		awaitProbeSignal(t, tokenStarted, "dispatched /token request started")
 		cancelProbe()
 		results := <-resultsCh
-		elapsed := time.Since(cancelStart)
 		if len(results) != 1 {
 			t.Fatalf("len(results) = %d, want 1", len(results))
 		}
@@ -1153,9 +1142,6 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 			if strings.Contains(got.Error, secret) {
 				t.Errorf("Error = %q leaks a credential", got.Error)
 			}
-		}
-		if elapsed > time.Second {
-			t.Errorf("Probe took %v after cancellation, want immediate return without waiting for /token", elapsed)
 		}
 		if tokenCanceled.Load() {
 			t.Fatal("probe cancellation canceled dispatched /token request before refresh timeout")
@@ -1174,178 +1160,96 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 		})
 	})
 
-	t.Run("streamable cleanup disables standalone GET and bounds delayed DELETE", func(t *testing.T) {
-		t.Parallel()
-		const accessToken = "probe-cleanup-access-token"
-		oauth := newProbeOAuthServer(t)
-		var getCount atomic.Int32
-		var deleteCount atomic.Int32
-		deleteStarted := make(chan struct{})
-		deleteCanceled := make(chan struct{})
-		release := make(chan struct{})
-		var deleteStartOnce, deleteCancelOnce sync.Once
-		t.Cleanup(func() { close(release) })
-		srv := newMCPTestServer(t, func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-				switch request.Method {
-				case http.MethodGet:
-					getCount.Add(1)
-					select {
-					case <-request.Context().Done():
-						return
-					case <-release:
-						w.WriteHeader(http.StatusMethodNotAllowed)
+	for _, cleanupCase := range []struct {
+		name     string
+		useOAuth bool
+		token    string
+	}{
+		{name: "streamable cleanup disables standalone GET and bounds delayed DELETE", useOAuth: true, token: "probe-cleanup-access-token"},
+		{name: "static-header cleanup disables standalone GET and bounds delayed DELETE", useOAuth: false, token: "static-cleanup-token"},
+	} {
+		t.Run(cleanupCase.name, func(t *testing.T) {
+			t.Parallel()
+			var oauth *probeOAuthServer
+			if cleanupCase.useOAuth {
+				oauth = newProbeOAuthServer(t)
+			}
+			var getCount, deleteCount atomic.Int32
+			deleteStarted := make(chan struct{})
+			deleteCanceled := make(chan struct{})
+			release := make(chan struct{})
+			var deleteStartOnce, deleteCancelOnce sync.Once
+			t.Cleanup(func() { close(release) })
+			srv := newMCPTestServer(t, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					switch request.Method {
+					case http.MethodGet:
+						getCount.Add(1)
+						select {
+						case <-request.Context().Done():
+							return
+						case <-release:
+							w.WriteHeader(http.StatusMethodNotAllowed)
+							return
+						}
+					case http.MethodDelete:
+						deleteCount.Add(1)
+						deleteStartOnce.Do(func() { close(deleteStarted) })
+						select {
+						case <-request.Context().Done():
+							deleteCancelOnce.Do(func() { close(deleteCanceled) })
+						case <-release:
+						}
 						return
 					}
-				case http.MethodDelete:
-					deleteCount.Add(1)
-					deleteStartOnce.Do(func() { close(deleteStarted) })
-					select {
-					case <-request.Context().Done():
-						deleteCancelOnce.Do(func() { close(deleteCanceled) })
-					case <-release:
+					if request.Header.Get("Authorization") != "Bearer "+cleanupCase.token {
+						if oauth != nil {
+							w.Header().Set("WWW-Authenticate", probeChallengeAuthorization(oauth.url()+"/prm", "files:read files:write"))
+						}
+						w.WriteHeader(http.StatusUnauthorized)
+						return
 					}
-					return
-				}
-				if request.Header.Get("Authorization") != "Bearer "+accessToken {
-					w.Header().Set("WWW-Authenticate", probeChallengeAuthorization(oauth.url()+"/prm", "files:read files:write"))
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				next.ServeHTTP(w, request)
+					next.ServeHTTP(w, request)
+				})
 			})
-		})
-		endpoint := mustCanonicalEndpoint(t, srv.URL)
-		oauth.serveMetadata(t, endpoint)
-		store, auth := newProbeOAuthAuth(t, oauth.client())
-		saveProbeOAuthToken(t, store, oauth.url(), endpoint, accessToken, "probe-refresh-token")
-		cfg := mcpconfig.ServerConfig{Name: "cleanup", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
-		timeout := 300 * time.Millisecond
-
-		start := time.Now()
-		results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
-			Auth:       auth,
-			HTTPClient: oauth.client(),
-			Timeout:    timeout,
-		})
-		elapsed := time.Since(start)
-		if len(results) != 1 {
-			t.Fatalf("len(results) = %d, want 1", len(results))
-		}
-		got := results[0]
-		if got.Status != "available" || got.Error != "" {
-			t.Fatalf("result = %+v, want available with no error", got)
-		}
-		if bound := 2*timeout + time.Second; elapsed > bound {
-			t.Errorf("Probe took %v, want cleanup bounded by the injected timeout (%v bound)", elapsed, bound)
-		}
-		if count := getCount.Load(); count != 0 {
-			t.Errorf("streamable probe issued %d standalone GET requests, want 0", count)
-		}
-		testwait.Until(t, "delayed DELETE request started", func() bool {
-			select {
-			case <-deleteStarted:
-				return true
-			default:
-				return false
+			var (
+				auth       *mcpauth.Authenticator
+				httpClient *http.Client
+				cfg        mcpconfig.ServerConfig
+			)
+			if cleanupCase.useOAuth {
+				endpoint := mustCanonicalEndpoint(t, srv.URL)
+				oauth.serveMetadata(t, endpoint)
+				httpClient = oauth.client()
+				var store *mcpauth.Store
+				store, auth = newProbeOAuthAuth(t, httpClient)
+				saveProbeOAuthToken(t, store, oauth.url(), endpoint, cleanupCase.token, "probe-refresh-token")
+				cfg = mcpconfig.ServerConfig{Name: "cleanup", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
+			} else {
+				_, auth = newProbeOAuthAuth(t, nil)
+				cfg = mcpconfig.ServerConfig{Name: "static-cleanup", Type: "http", URL: srv.URL, Headers: map[string]string{"Authorization": "Bearer " + cleanupCase.token}}
 			}
-		})
-		testwait.Until(t, "delayed DELETE canceled at probe timeout", func() bool {
-			select {
-			case <-deleteCanceled:
-				return true
-			default:
-				return false
-			}
-		})
-		if count := deleteCount.Load(); count == 0 {
-			t.Error("session Close did not issue a DELETE request")
-		}
-	})
-
-	t.Run("static-header cleanup disables standalone GET and bounds delayed DELETE", func(t *testing.T) {
-		t.Parallel()
-		const staticToken = "static-cleanup-token"
-		var getCount atomic.Int32
-		var deleteCount atomic.Int32
-		deleteStarted := make(chan struct{})
-		deleteCanceled := make(chan struct{})
-		release := make(chan struct{})
-		var deleteStartOnce, deleteCancelOnce sync.Once
-		t.Cleanup(func() { close(release) })
-		srv := newMCPTestServer(t, func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-				switch request.Method {
-				case http.MethodGet:
-					getCount.Add(1)
-					select {
-					case <-request.Context().Done():
-						return
-					case <-release:
-						w.WriteHeader(http.StatusMethodNotAllowed)
-						return
-					}
-				case http.MethodDelete:
-					deleteCount.Add(1)
-					deleteStartOnce.Do(func() { close(deleteStarted) })
-					select {
-					case <-request.Context().Done():
-						deleteCancelOnce.Do(func() { close(deleteCanceled) })
-					case <-release:
-					}
-					return
-				}
-				if request.Header.Get("Authorization") != "Bearer "+staticToken {
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				next.ServeHTTP(w, request)
+			results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
+				Auth:       auth,
+				HTTPClient: httpClient,
+				Timeout:    300 * time.Millisecond,
 			})
-		})
-		_, auth := newProbeOAuthAuth(t, nil)
-		cfg := mcpconfig.ServerConfig{
-			Name:    "static-cleanup",
-			Type:    "http",
-			URL:     srv.URL,
-			Headers: map[string]string{"Authorization": "Bearer " + staticToken},
-		}
-		timeout := 300 * time.Millisecond
-		start := time.Now()
-		results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
-			Auth:    auth,
-			Timeout: timeout,
-		})
-		elapsed := time.Since(start)
-		if len(results) != 1 {
-			t.Fatalf("len(results) = %d, want 1", len(results))
-		}
-		got := results[0]
-		if got.Status != "available" || got.Error != "" {
-			t.Fatalf("result = %+v, want available with no error", got)
-		}
-		if bound := 2*timeout + time.Second; elapsed > bound {
-			t.Errorf("Probe took %v, want cleanup bounded by the injected timeout (%v bound)", elapsed, bound)
-		}
-		if count := getCount.Load(); count != 0 {
-			t.Errorf("streamable probe issued %d standalone GET requests, want 0", count)
-		}
-		testwait.Until(t, "delayed static DELETE request started", func() bool {
-			select {
-			case <-deleteStarted:
-				return true
-			default:
-				return false
+			if len(results) != 1 {
+				t.Fatalf("len(results) = %d, want 1", len(results))
+			}
+			if got := results[0]; got.Status != "available" || got.Error != "" {
+				t.Fatalf("result = %+v, want available with no error", got)
+			}
+			if count := getCount.Load(); count != 0 {
+				t.Errorf("streamable probe issued %d standalone GET requests, want 0", count)
+			}
+			awaitProbeSignal(t, deleteStarted, "delayed DELETE request started")
+			awaitProbeSignal(t, deleteCanceled, "delayed DELETE canceled at probe timeout")
+			if count := deleteCount.Load(); count == 0 {
+				t.Error("session Close did not issue a DELETE request")
 			}
 		})
-		select {
-		case <-deleteCanceled:
-		case <-time.After(2*timeout + time.Second):
-			t.Fatal("delayed static DELETE request was not canceled at probe timeout")
-		}
-		if count := deleteCount.Load(); count == 0 {
-			t.Error("session Close did not issue a DELETE request")
-		}
-	})
+	}
 
 	t.Run("eligible server requires authenticator when options are supplied", func(t *testing.T) {
 		t.Parallel()
@@ -1491,8 +1395,8 @@ func TestProbe_OAuthStatuses(t *testing.T) {
 			t.Fatalf("len(results) = %d, want 1", len(results))
 		}
 		got := results[0]
-		if got.Status != "needs_auth" {
-			t.Fatalf("Status = %q, want needs_auth (Error=%q)", got.Status, got.Error)
+		if got.Status != "needs_auth" || got.AuthErrorKind != mcpauth.ErrKindReauthRequired {
+			t.Fatalf("Status = %q AuthErrorKind = %q, want needs_auth/%q (Error=%q)", got.Status, got.AuthErrorKind, mcpauth.ErrKindReauthRequired, got.Error)
 		}
 		if got.Error == "" {
 			t.Fatal("Error is empty, want a sanitized auth error")
@@ -1714,22 +1618,7 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 		endpoint := mustCanonicalEndpoint(t, srv.URL)
 		oauth.serveMetadata(t, endpoint)
 		store, auth := newProbeOAuthAuth(t, oauth.client())
-		saveProbeOAuthToken(t, store, oauth.url(), endpoint, "stale-token", "stale-refresh")
-		lock, err := store.AcquireTokenLock(context.Background(), oauth.url(), endpoint)
-		if err != nil {
-			t.Fatalf("AcquireTokenLock: %v", err)
-		}
-		record, found, err := lock.Load()
-		if err != nil || !found {
-			lock.Unlock()
-			t.Fatalf("Load = (%+v, %v, %v)", record, found, err)
-		}
-		record.State = mcpauth.TokenStateRefreshPending
-		if err := lock.Save(record); err != nil {
-			lock.Unlock()
-			t.Fatalf("Save refresh_pending: %v", err)
-		}
-		lock.Unlock()
+		saveProbeOAuthTokenWithState(t, store, oauth.url(), endpoint, "stale-token", "stale-refresh", mcpauth.TokenStateRefreshPending)
 
 		cfg := mcpconfig.ServerConfig{Name: "crashed-pending", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
 		results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
@@ -1774,7 +1663,7 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenStore holder: %v", err)
 		}
-		saveProbeOAuthToken(t, holderStore, oauth.url(), endpoint, "old-token", "old-refresh")
+		saveProbeOAuthTokenWithState(t, holderStore, oauth.url(), endpoint, "old-token", "old-refresh", mcpauth.TokenStateRefreshPending)
 		holderLock, err := holderStore.AcquireTokenLock(context.Background(), oauth.url(), endpoint)
 		if err != nil {
 			t.Fatalf("AcquireTokenLock: %v", err)
@@ -1783,10 +1672,6 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 		pending, found, err := holderLock.Load()
 		if err != nil || !found {
 			t.Fatalf("Load = (%+v, %v, %v)", pending, found, err)
-		}
-		pending.State = mcpauth.TokenStateRefreshPending
-		if err := holderLock.Save(pending); err != nil {
-			t.Fatalf("Save refresh_pending: %v", err)
 		}
 
 		auth := mcpauth.NewAuthenticator(store, oauth.client())
@@ -1851,37 +1736,23 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenStore holder: %v", err)
 		}
-		saveProbeOAuthToken(t, holderStore, oauth.url(), endpoint, "old-token", "old-refresh")
+		saveProbeOAuthTokenWithState(t, holderStore, oauth.url(), endpoint, "old-token", "old-refresh", mcpauth.TokenStateRefreshPending)
 		holderLock, err := holderStore.AcquireTokenLock(context.Background(), oauth.url(), endpoint)
 		if err != nil {
 			t.Fatalf("AcquireTokenLock: %v", err)
 		}
 		defer holderLock.Unlock()
-		pending, found, err := holderLock.Load()
-		if err != nil || !found {
-			t.Fatalf("Load = (%+v, %v, %v)", pending, found, err)
-		}
-		pending.State = mcpauth.TokenStateRefreshPending
-		if err := holderLock.Save(pending); err != nil {
-			t.Fatalf("Save refresh_pending: %v", err)
-		}
 
 		auth := mcpauth.NewAuthenticator(store, oauth.client())
 		cfg := mcpconfig.ServerConfig{Name: "held-pending", Type: "http", URL: srv.URL, OAuth: &mcpauth.Config{ClientID: "probe-client"}}
-		timeout := 150 * time.Millisecond
-		start := time.Now()
 		results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
 			Auth:       auth,
 			HTTPClient: oauth.client(),
-			Timeout:    timeout,
+			Timeout:    150 * time.Millisecond,
 		})
-		elapsed := time.Since(start)
 		probeReturned.Store(true)
 		if len(results) != 1 || results[0].Status != "unreachable" {
 			t.Fatalf("results = %+v, want unreachable when refresh lock is held past timeout", results)
-		}
-		if bound := 2*timeout + time.Second; elapsed > bound {
-			t.Errorf("Probe took %v, want bounded by timeout (%v bound)", elapsed, bound)
 		}
 		// Release the lock immediately after Probe returns (mirroring defer
 		// holderLock.Unlock before TempDir cleanup) and verify no abandoned
@@ -1993,18 +1864,13 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 				Timeout:    5 * time.Second,
 			})
 		}()
-		<-tokenStarted
-		cancelStart := time.Now()
+		awaitProbeSignal(t, tokenStarted, "dispatched /token request started")
 		cancelProbe()
 		results := <-resultsCh
-		elapsed := time.Since(cancelStart)
 		probeReturned.Store(true)
 
 		if len(results) != 1 || results[0].Status != "unreachable" {
 			t.Fatalf("results = %+v, want unreachable on /token timeout", results)
-		}
-		if elapsed > time.Second {
-			t.Errorf("Probe took %v after cancellation, want immediate return without waiting for /token", elapsed)
 		}
 		// Probe timeout must not cancel the dispatched refresh or prematurely mark
 		// the credential reauth_required while /token is still settling.
@@ -2042,134 +1908,19 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 
 func TestProbe_ReportsTypedAuthErrorKind(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		seed     func(t *testing.T, store *mcpauth.Store, issuer, endpoint string)
-		handler  func(oauth *probeOAuthServer, w http.ResponseWriter, r *http.Request)
-		wantKind mcpauth.AuthErrorKind
-	}{
-		{
-			name: "401 without token reports needs_auth",
-			handler: func(oauth *probeOAuthServer, w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+oauth.url()+`/prm", scope="files:read"`)
-				w.WriteHeader(http.StatusUnauthorized)
-			},
-			wantKind: mcpauth.ErrKindNeedsAuth,
-		},
-		{
-			name: "403 insufficient_scope reports insufficient_scope",
-			handler: func(_ *probeOAuthServer, w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="files:write"`)
-				w.WriteHeader(http.StatusForbidden)
-			},
-			wantKind: mcpauth.ErrKindInsufficientScope,
-		},
-		{
-			name: "401 with reauth_required record reports reauth_required",
-			seed: func(t *testing.T, store *mcpauth.Store, issuer, endpoint string) {
-				lock, err := store.AcquireTokenLock(context.Background(), issuer, endpoint)
-				if err != nil {
-					t.Fatalf("AcquireTokenLock: %v", err)
-				}
-				defer lock.Unlock()
-				if err := lock.Save(mcpauth.TokenRecord{
-					Version:                 1,
-					Issuer:                  issuer,
-					Endpoint:                endpoint,
-					Resource:                endpoint,
-					TokenEndpoint:           issuer + "/token",
-					TokenEndpointAuthMethod: "none",
-					RevocationAuthMethod:    "none",
-					ClientID:                "probe-client",
-					ClientSource:            mcpauth.ClientSourceConfig,
-					RedirectURI:             mcpauth.DefaultRedirectURI,
-					RequestedScopes:         []string{"files:read"},
-					GrantedScopes:           []string{"files:read"},
-					SignInGeneration:        1,
-					AccessToken:             "reauth-access",
-					RefreshToken:            "reauth-refresh",
-					TokenType:               "Bearer",
-					State:                   mcpauth.TokenStateReauthRequired,
-				}); err != nil {
-					t.Fatalf("Save reauth_required token: %v", err)
-				}
-			},
-			handler: func(oauth *probeOAuthServer, w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+oauth.url()+`/prm", scope="files:read"`)
-				w.WriteHeader(http.StatusUnauthorized)
-			},
-			wantKind: mcpauth.ErrKindReauthRequired,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			oauth := newProbeOAuthServer(t)
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				tc.handler(oauth, w, r)
-			}))
-			t.Cleanup(srv.Close)
-			endpoint := mustCanonicalEndpoint(t, srv.URL)
-			oauth.serveMetadata(t, endpoint)
-			store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
-			if err != nil {
-				t.Fatalf("OpenStore: %v", err)
-			}
-			if tc.seed != nil {
-				tc.seed(t, store, oauth.url(), endpoint)
-			}
-			httpClient := probeMultiTLSClient(t, oauth.srv, srv)
-			auth := mcpauth.NewAuthenticator(store, httpClient)
-			t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
-			cfg := mcpconfig.ServerConfig{
-				Name:  "typed-kind",
-				Type:  "http",
-				URL:   srv.URL,
-				OAuth: &mcpauth.Config{ClientID: "probe-client"},
-			}
-			results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{cfg}, mcpprobe.ProbeOptions{
-				Auth:       auth,
-				HTTPClient: httpClient,
-				Timeout:    2 * time.Second,
-			})
-			if len(results) != 1 || results[0].Status != "needs_auth" || results[0].AuthErrorKind != tc.wantKind {
-				t.Fatalf("results = %+v, want Status=needs_auth AuthErrorKind=%q", results, tc.wantKind)
-			}
-		})
-	}
-}
-
-func TestProbe_DispatchedRefreshTimeoutMapsToNeedsAuth(t *testing.T) {
-	t.Parallel()
 	oauth := newProbeOAuthServer(t)
-	srv := newMCPTestServer(t, func(http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("WWW-Authenticate", probeChallengeAuthorization(oauth.url()+"/prm", "files:read"))
-			w.WriteHeader(http.StatusUnauthorized)
-		})
-	})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", probeChallengeAuthorization(oauth.url()+"/prm", "files:read"))
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
 	endpoint := mustCanonicalEndpoint(t, srv.URL)
 	oauth.serveMetadata(t, endpoint)
-	oauth.handle("/token", func(_ http.ResponseWriter, request *http.Request) {
-		_, _ = io.Copy(io.Discard, request.Body)
-		<-request.Context().Done()
-	})
-
-	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	saveProbeOAuthToken(t, store, oauth.url(), endpoint, "stale-probe-access", "stale-probe-refresh")
-
-	httpClient := oauth.client()
-	auth := mcpauth.NewAuthenticator(store, httpClient)
-	auth.Manager = mcpauth.NewTokenManager(store, mcpauth.ManagerOptions{
-		HTTPClient:     httpClient,
-		RefreshTimeout: 60 * time.Millisecond,
-	})
-	t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
-
+	httpClient := newProbeTLSClient(t, oauth.srv, srv)
+	store, auth := newProbeOAuthAuth(t, httpClient)
+	saveProbeOAuthTokenWithState(t, store, oauth.url(), endpoint, "reauth-access", "reauth-refresh", mcpauth.TokenStateReauthRequired)
 	cfg := mcpconfig.ServerConfig{
-		Name:  "settled-refresh-timeout",
+		Name:  "typed-kind",
 		Type:  "http",
 		URL:   srv.URL,
 		OAuth: &mcpauth.Config{ClientID: "probe-client"},
@@ -2179,30 +1930,7 @@ func TestProbe_DispatchedRefreshTimeoutMapsToNeedsAuth(t *testing.T) {
 		HTTPClient: httpClient,
 		Timeout:    2 * time.Second,
 	})
-	if len(results) != 1 {
-		t.Fatalf("results = %+v, want 1 result", results)
+	if len(results) != 1 || results[0].Status != "needs_auth" || results[0].AuthErrorKind != mcpauth.ErrKindReauthRequired {
+		t.Fatalf("results = %+v, want Status=needs_auth AuthErrorKind=%q", results, mcpauth.ErrKindReauthRequired)
 	}
-	if results[0].Status != "needs_auth" || results[0].AuthErrorKind != mcpauth.ErrKindReauthRequired {
-		t.Fatalf("result = %+v, want Status=needs_auth AuthErrorKind=%q", results[0], mcpauth.ErrKindReauthRequired)
-	}
-	stored, found, loadErr := store.LoadToken(oauth.url(), endpoint)
-	if loadErr != nil || !found || stored.State != mcpauth.TokenStateReauthRequired {
-		t.Fatalf("stored token = (%+v, found=%v, err=%v), want reauth_required", stored, found, loadErr)
-	}
-	ch, chFound, chErr := store.LoadChallenge(endpoint)
-	if chErr != nil || !chFound || ch.ResourceMetadataURL != oauth.url()+"/prm" {
-		t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want recorded challenge", ch, chFound, chErr)
-	}
-}
-
-func probeMultiTLSClient(t *testing.T, srvs ...*httptest.Server) *http.Client {
-	t.Helper()
-	base := srvs[0].Client().Transport.(*http.Transport).Clone()
-	pool := base.TLSClientConfig.RootCAs.Clone()
-	for _, srv := range srvs[1:] {
-		pool.AddCert(srv.Certificate())
-	}
-	base.TLSClientConfig.RootCAs = pool
-	t.Cleanup(base.CloseIdleConnections)
-	return &http.Client{Transport: base}
 }

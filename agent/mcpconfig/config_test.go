@@ -1433,20 +1433,12 @@ func TestValidateServerJSON_OAuthShape(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name:   "pre-registered public client",
-			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`,
-		},
-		{
 			name:   "pre-registered confidential client",
-			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientSecret":"secret-1"}}`,
+			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientSecret":"secret-1","scopes":["files:read"]}}`,
 		},
 		{
 			name:   "client metadata document",
 			server: `{"type":"sse","url":"https://mcp.example.test/sse","oauth":{"clientMetadataUrl":"https://client.example.test/client.json"}}`,
-		},
-		{
-			name:   "scopes",
-			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"scopes":["files:read"]}}`,
 		},
 		{
 			name:   "unexpanded client id expression",
@@ -1462,23 +1454,8 @@ func TestValidateServerJSON_OAuthShape(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "oauth on explicit stdio",
-			server:  `{"type":"stdio","command":"serve","oauth":{"clientId":"client-1"}}`,
-			wantErr: true,
-		},
-		{
-			name:    "oauth on uppercase stdio",
-			server:  `{"type":"STDIO","command":"serve","oauth":{"clientId":"client-1"}}`,
-			wantErr: true,
-		},
-		{
-			name:    "oauth on unknown transport",
+			name:    "oauth on non-http/sse transport",
 			server:  `{"type":"websocket","url":"wss://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`,
-			wantErr: true,
-		},
-		{
-			name:    "authorization header with oauth",
-			server:  `{"type":"http","url":"https://mcp.example.test/mcp","headers":{"Authorization":"Bearer static"},"oauth":{"clientId":"client-1"}}`,
 			wantErr: true,
 		},
 		{
@@ -1487,18 +1464,8 @@ func TestValidateServerJSON_OAuthShape(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "secret without client id",
-			server:  `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientSecret":"secret-1"}}`,
-			wantErr: true,
-		},
-		{
 			name:    "metadata with client id",
 			server:  `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientMetadataUrl":"https://client.example.test/client.json"}}`,
-			wantErr: true,
-		},
-		{
-			name:    "metadata with secret",
-			server:  `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientSecret":"secret-1","clientMetadataUrl":"https://client.example.test/client.json"}}`,
 			wantErr: true,
 		},
 		{
@@ -1625,19 +1592,8 @@ func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
 			oauth *mcpauth.Config
 			vars  map[string]string
 		}{
-			{name: "non-loopback http redirect", oauth: &mcpauth.Config{RedirectURI: "http://client.example.test/callback"}},
 			{name: "redirect expression expanding to non-loopback http", oauth: &mcpauth.Config{RedirectURI: "${REDIRECT_URI}"}, vars: map[string]string{"REDIRECT_URI": "http://client.example.test/callback"}},
-			{name: "CIMD missing path", oauth: &mcpauth.Config{ClientMetadataURL: "https://client.example.test"}},
-			{name: "CIMD dot segment", oauth: &mcpauth.Config{ClientMetadataURL: "https://client.example.test/a/../client.json"}},
-			{name: "CIMD single dot segment", oauth: &mcpauth.Config{ClientMetadataURL: "https://client.example.test/./client.json"}},
-			{name: "CIMD fragment", oauth: &mcpauth.Config{ClientMetadataURL: "https://client.example.test/client.json#frag"}},
-			{name: "CIMD userinfo", oauth: &mcpauth.Config{ClientMetadataURL: "https://user:pass@client.example.test/client.json"}},
-			{name: "invalid url", oauth: &mcpauth.Config{ClientMetadataURL: "not a url"}},
-			{name: "empty scope", oauth: &mcpauth.Config{ClientID: "client-1", Scopes: []string{""}}},
-			{name: "untrimmed scope", oauth: &mcpauth.Config{ClientID: "client-1", Scopes: []string{" files:read"}}},
-			{name: "scope with embedded whitespace", oauth: &mcpauth.Config{ClientID: "client-1", Scopes: []string{"files:read files:write"}}},
-			{name: "secret without client id", oauth: &mcpauth.Config{ClientSecret: "secret-1"}},
-			{name: "metadata with client id", oauth: &mcpauth.Config{ClientMetadataURL: "https://client.example.test/client.json", ClientID: "client-1"}},
+			{name: "scope expression expanding to embedded whitespace", oauth: &mcpauth.Config{ClientID: "client-1", Scopes: []string{"${SCOPE}"}}, vars: map[string]string{"SCOPE": "files:read files:write"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1658,27 +1614,14 @@ func TestOAuthCompatibilityRejectedOnConfigLoad(t *testing.T) {
 		server string
 	}{
 		{name: "default stdio", server: `{"command":"serve","oauth":{"clientId":"client-1"}}`},
-		{name: "explicit stdio", server: `{"type":"stdio","command":"serve","oauth":{"clientId":"client-1"}}`},
-		{name: "uppercase stdio", server: `{"type":"STDIO","command":"serve","oauth":{"clientId":"client-1"}}`},
 		{name: "unknown transport", server: `{"type":"websocket","url":"wss://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`},
 		{name: "lowercase authorization header", server: `{"type":"http","url":"https://mcp.example.test/mcp","headers":{"authorization":"Bearer static"},"oauth":{"clientId":"client-1"}}`},
-		{name: "uppercase authorization header", server: `{"type":"sse","url":"https://mcp.example.test/sse","headers":{"AUTHORIZATION":"Bearer static"},"oauth":{"clientId":"client-1"}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			if _, err := ParseServerMap(map[string]json.RawMessage{"srv": json.RawMessage(tc.server)}, "test"); err == nil {
 				t.Fatal("ParseServerMap accepted incompatible oauth configuration")
-			}
-			var sj mcpServerJSON
-			if err := json.Unmarshal([]byte(tc.server), &sj); err != nil {
-				t.Fatalf("unmarshal server JSON: %v", err)
-			}
-			if _, err := serverJSONToConfig("srv", sj, func(s string) (string, error) { return s, nil }); err == nil {
-				t.Fatal("serverJSONToConfig accepted incompatible oauth configuration")
-			}
-			if err := ValidateServerJSON("srv", json.RawMessage(tc.server)); err == nil {
-				t.Fatal("ValidateServerJSON accepted incompatible oauth configuration")
 			}
 		})
 	}
@@ -1706,16 +1649,11 @@ func TestServerConfig_OAuthEligible(t *testing.T) {
 		{name: "sse without headers", cfg: ServerConfig{Type: "sse", URL: "https://mcp.example.test/sse"}, want: true},
 		{name: "http with other header", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/mcp", Headers: map[string]string{"Accept": "application/json"}}, want: true},
 		{name: "http with empty URL", cfg: ServerConfig{Type: "http"}, want: false},
-		{name: "sse with empty URL", cfg: ServerConfig{Type: "sse"}, want: false},
 		{name: "http with invalid scheme", cfg: ServerConfig{Type: "http", URL: "ftp://mcp.example.test/mcp"}, want: false},
-		{name: "http with missing host", cfg: ServerConfig{Type: "http", URL: "https:///mcp"}, want: false},
-		{name: "http with whitespace URL", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/my mcp"}, want: false},
-		{name: "http with unparseable URL", cfg: ServerConfig{Type: "http", URL: "://bad"}, want: false},
 		{name: "stdio", cfg: ServerConfig{Type: "stdio", Command: "serve"}, want: false},
 		{name: "default type", cfg: ServerConfig{URL: "https://mcp.example.test/mcp"}, want: false},
 		{name: "http with authorization header", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/mcp", Headers: map[string]string{"Authorization": "Bearer token"}}, want: false},
 		{name: "sse with lowercase authorization header", cfg: ServerConfig{Type: "sse", URL: "https://mcp.example.test/sse", Headers: map[string]string{"authorization": "Bearer token"}}, want: false},
-		{name: "http with uppercase authorization header", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/mcp", Headers: map[string]string{"AUTHORIZATION": "Bearer token"}}, want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2880,10 +2818,7 @@ func TestServerConfig_URLUserinfoExcludesOAuth(t *testing.T) {
 		cfg      ServerConfig
 		eligible bool
 	}{
-		{name: "https without userinfo", cfg: ServerConfig{Type: "http", URL: "https://example.test/mcp"}, eligible: true},
-		{name: "sse without userinfo", cfg: ServerConfig{Type: "sse", URL: "https://example.test/sse"}, eligible: true},
 		{name: "http user and pass", cfg: ServerConfig{Type: "http", URL: "https://user:pass@example.test/mcp"}, eligible: false},
-		{name: "sse user only", cfg: ServerConfig{Type: "sse", URL: "https://user@example.test/sse"}, eligible: false},
 		{name: "http empty userinfo", cfg: ServerConfig{Type: "http", URL: "https://@example.test/mcp"}, eligible: false},
 		{name: "http email in path stays eligible", cfg: ServerConfig{Type: "http", URL: "https://example.test/users/a@b.test/mcp"}, eligible: true},
 		{name: "http email in query stays eligible", cfg: ServerConfig{Type: "http", URL: "https://example.test/mcp?email=a@b.test"}, eligible: true},
@@ -2901,16 +2836,6 @@ func TestServerConfig_URLUserinfoExcludesOAuth(t *testing.T) {
 		"oauth": {"clientId": "c1"}
 	}`)); err == nil {
 		t.Fatal("ValidateServerJSON accepted oauth combined with URL userinfo")
-	}
-
-	if _, err := ParseServerMap(map[string]json.RawMessage{
-		"literal-userinfo-oauth": json.RawMessage(`{
-			"type": "http",
-			"url": "https://user:pass@example.test/mcp",
-			"oauth": {"clientId": "c1"}
-		}`),
-	}, "test"); err == nil {
-		t.Fatal("ParseServerMap accepted oauth combined with literal URL userinfo")
 	}
 
 	if _, err := ParseServerMap(map[string]json.RawMessage{

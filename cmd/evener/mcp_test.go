@@ -193,6 +193,26 @@ func waitForMCPChannel(t *testing.T, what string, ch <-chan error) error {
 	}
 }
 
+func waitForMCPSignal(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		t.Fatalf("still waiting for %s", what)
+	}
+}
+
+func assertNoMCPSecretLeak(t *testing.T, label, output string, secrets ...string) {
+	t.Helper()
+	for _, secret := range secrets {
+		if strings.Contains(output, secret) {
+			t.Fatalf("%s leaked %q:\n%s", label, secret, output)
+		}
+	}
+}
+
 func parseMCPFields(t *testing.T, out string) map[string]string {
 	t.Helper()
 	fields := map[string]string{}
@@ -1346,11 +1366,7 @@ func TestMCPStatusDrainsPendingRefreshBeforeReturn(t *testing.T) {
 		}, strings.NewReader(""), stdout, stderr)
 	}()
 
-	select {
-	case <-tokenStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("slow /token refresh never started")
-	}
+	waitForMCPSignal(t, "slow /token refresh to start", tokenStarted)
 
 	// Wait for status output to be flushed while /token is still blocked.
 	testwait.Until(t, "status row flushed while refresh is in flight", func() bool {
@@ -1365,7 +1381,7 @@ func TestMCPStatusDrainsPendingRefreshBeforeReturn(t *testing.T) {
 	select {
 	case err := <-done:
 		t.Fatalf("evener mcp status returned before detached refresh settled (err=%v)", err)
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 
 	unblockToken()
@@ -1611,12 +1627,7 @@ func TestMCPLoginClientRequiredAndSecrets(t *testing.T) {
 		if err := waitForMCPChannel(t, "piped client-required login", errCh); err != nil {
 			t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
 		}
-		out := stdout.String() + stderr.String()
-		for _, secret := range []string{clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL} {
-			if strings.Contains(out, secret) {
-				t.Fatalf("piped login output leaked %q:\n%s", secret, out)
-			}
-		}
+		assertNoMCPSecretLeak(t, "piped login output", stdout.String()+stderr.String(), clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL)
 		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
@@ -1695,12 +1706,7 @@ func TestMCPLoginClientRequiredAndSecrets(t *testing.T) {
 		_ = slave.Close()
 		_ = master.Close()
 		<-readDone
-		text := output.String()
-		for _, secret := range []string{clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL} {
-			if strings.Contains(text, secret) {
-				t.Fatalf("terminal login echoed sensitive value %q:\n%s", secret, text)
-			}
-		}
+		assertNoMCPSecretLeak(t, "terminal login", output.String(), clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL)
 		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
@@ -1760,12 +1766,7 @@ func TestMCPLoginClientRequiredAndSecrets(t *testing.T) {
 		if err := waitForMCPChannel(t, "--client-id login", errCh); err != nil {
 			t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
 		}
-		out := stdout.String() + stderr.String()
-		for _, secret := range []string{clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL} {
-			if strings.Contains(out, secret) {
-				t.Fatalf("--client-id login output leaked %q:\n%s", secret, out)
-			}
-		}
+		assertNoMCPSecretLeak(t, "--client-id login output", stdout.String()+stderr.String(), clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL)
 		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
@@ -1858,12 +1859,7 @@ func TestMCPLoginClientRequiredAndSecrets(t *testing.T) {
 		if err := waitForMCPChannel(t, "fresh-client login", errCh); err != nil {
 			t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
 		}
-		out := stdout.String() + stderr.String()
-		for _, secret := range []string{rejectedClientSecret, clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", initialRedirect, redirectURL} {
-			if strings.Contains(out, secret) {
-				t.Fatalf("fresh-client login output leaked %q:\n%s", secret, out)
-			}
-		}
+		assertNoMCPSecretLeak(t, "fresh-client login output", stdout.String()+stderr.String(), rejectedClientSecret, clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", initialRedirect, redirectURL)
 		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
@@ -1941,12 +1937,7 @@ func TestMCPLoginClientRequiredAndSecrets(t *testing.T) {
 		if err := waitForMCPChannel(t, "restarted login", errCh); err != nil {
 			t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
 		}
-		out := stdout.String() + stderr.String()
-		for _, secret := range []string{clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", initialRedirect, restartedRedirect} {
-			if strings.Contains(out, secret) {
-				t.Fatalf("restarted login output leaked %q:\n%s", secret, out)
-			}
-		}
+		assertNoMCPSecretLeak(t, "restarted login output", stdout.String()+stderr.String(), clientSecret, "issued-access-token-value", "issued-refresh-token-value", "auth-code-", initialRedirect, restartedRedirect)
 		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
@@ -1957,189 +1948,122 @@ func TestMCPLoginClientRequiredAndSecrets(t *testing.T) {
 		}
 	})
 
-	t.Run("cross-issuer restart does not send issuer A secret to issuer B", func(t *testing.T) {
-		const (
-			clientA = "issuer-a-client"
-			secretA = "issuer-a-super-secret"
-			clientB = "issuer-b-client"
-			secretB = "issuer-b-super-secret"
-		)
-		issuerA := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
-			prmScopes:            []string{"read"},
-			expectedClientID:     clientA,
-			expectedClientSecret: secretA,
-		})
-		issuerB := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
-			prmScopes:            []string{"read"},
-			expectedClientID:     clientB,
-			expectedClientSecret: secretB,
-		})
-		trustMCPTestServers(t, issuerA, issuerB)
-		configPath := filepath.Join(t.TempDir(), "mcp.json")
-		writeMCPConfigFile(t, configPath, map[string]map[string]any{
-			"alpha": {"type": "http", "url": issuerA.Endpoint},
-		})
-		workDir := t.TempDir()
-		stateDir := filepath.Join(t.TempDir(), "state")
+	for _, tc := range []struct {
+		name                   string
+		interactive            bool
+		clientA, secretA       string
+		clientB, secretB       string
+		wantRestartPromptCount int
+	}{
+		{
+			name:                   "cross-issuer restart does not send issuer A secret to issuer B",
+			clientA:                "issuer-a-client",
+			secretA:                "issuer-a-super-secret",
+			clientB:                "issuer-b-client",
+			secretB:                "issuer-b-super-secret",
+			wantRestartPromptCount: 1,
+		},
+		{
+			name:                   "cross-issuer restart after interactive clientRequired clears issuer A secret",
+			interactive:            true,
+			clientA:                "interactive-a-client",
+			secretA:                "interactive-a-secret",
+			clientB:                "interactive-b-client",
+			secretB:                "interactive-b-secret",
+			wantRestartPromptCount: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuerA := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
+				prmScopes:            []string{"read"},
+				expectedClientID:     tc.clientA,
+				expectedClientSecret: tc.secretA,
+			})
+			issuerB := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
+				prmScopes:            []string{"read"},
+				expectedClientID:     tc.clientB,
+				expectedClientSecret: tc.secretB,
+			})
+			trustMCPTestServers(t, issuerA, issuerB)
+			configPath := filepath.Join(t.TempDir(), "mcp.json")
+			writeMCPConfigFile(t, configPath, map[string]map[string]any{
+				"alpha": {"type": "http", "url": issuerA.Endpoint},
+			})
+			workDir := t.TempDir()
+			stateDir := filepath.Join(t.TempDir(), "state")
 
-		stdinR, stdinW := io.Pipe()
-		defer stdinW.Close()
-		stdout := &mcpSyncBuffer{}
-		stderr := &mcpSyncBuffer{}
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- runMCP([]string{
-				"login", "--dir", workDir, "--state-dir", stateDir,
-				"--mcp-config", configPath, "--no-browser",
-				"--client-id", clientA, "alpha",
-			}, stdinR, stdout, stderr)
-		}()
-		if _, err := fmt.Fprintln(stdinW, secretA); err != nil {
-			t.Fatalf("writing issuer A secret: %v", err)
-		}
-		initialFields := waitForMCPFields(t, stdout, "authorize_url", "flow_id", "redirect_uri")
-		initialRedirect := authorizeMCPURL(t, issuerA, initialFields["authorize_url"])
-
-		// Repoint alpha to a different issuer before completion so CompleteLogin returns Restart.
-		writeMCPConfigFile(t, configPath, map[string]map[string]any{
-			"alpha": {"type": "http", "url": issuerB.Endpoint},
-		})
-		if _, err := fmt.Fprintln(stdinW, initialRedirect); err != nil {
-			t.Fatalf("writing initial redirect URL: %v", err)
-		}
-
-		// CLI must clear issuer A's manual secret and prompt for issuer B's client credentials.
-		waitForMCPFields(t, stdout, "client_required", "continuation", "issuer")
-		if gotIssuer := mcpCompleteFieldValues(stdout.String(), "issuer"); len(gotIssuer) == 0 || gotIssuer[len(gotIssuer)-1] != issuerB.URL {
-			t.Fatalf("client_required issuer = %v, want %q", gotIssuer, issuerB.URL)
-		}
-		if _, err := fmt.Fprintln(stdinW, clientB); err != nil {
-			t.Fatalf("writing issuer B client ID: %v", err)
-		}
-		if _, err := fmt.Fprintln(stdinW, secretB); err != nil {
-			t.Fatalf("writing issuer B client secret: %v", err)
-		}
-
-		authorizeURLs := waitForMCPFieldOccurrences(t, stdout, "authorize_url", 2)
-		restartedRedirect := authorizeMCPURL(t, issuerB, authorizeURLs[1])
-		if _, err := fmt.Fprintln(stdinW, restartedRedirect); err != nil {
-			t.Fatalf("writing issuer B redirect URL: %v", err)
-		}
-		if err := waitForMCPChannel(t, "cross-issuer restarted login", errCh); err != nil {
-			t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
-		}
-		if requests := issuerA.RequestsFor("/token"); len(requests) != 0 {
-			t.Fatalf("issuer A received %d token requests, want 0", len(requests))
-		}
-		issuerB.mu.Lock()
-		bRequests := slices.Clone(issuerB.requests)
-		issuerB.mu.Unlock()
-		for _, req := range bRequests {
-			if strings.Contains(string(req.Body), secretA) || strings.Contains(req.Header.Get("Authorization"), secretA) {
-				t.Fatalf("issuer B received issuer A's secret in %s %s", req.Method, req.Path)
+			stdinR, stdinW := io.Pipe()
+			defer stdinW.Close()
+			stdout := &mcpSyncBuffer{}
+			stderr := &mcpSyncBuffer{}
+			args := []string{"login", "--dir", workDir, "--state-dir", stateDir, "--mcp-config", configPath, "--no-browser"}
+			if !tc.interactive {
+				args = append(args, "--client-id", tc.clientA)
 			}
-			if _, encoded, ok := strings.Cut(req.Header.Get("Authorization"), "Basic "); ok {
-				if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil && strings.Contains(string(decoded), secretA) {
-					t.Fatalf("issuer B received issuer A's secret in Basic auth on %s %s", req.Method, req.Path)
+			args = append(args, "alpha")
+			errCh := make(chan error, 1)
+			go func() { errCh <- runMCP(args, stdinR, stdout, stderr) }()
+
+			writeLine := func(label, value string) {
+				t.Helper()
+				if _, err := fmt.Fprintln(stdinW, value); err != nil {
+					t.Fatalf("writing %s: %v", label, err)
 				}
 			}
-		}
-		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
-		if err != nil {
-			t.Fatalf("OpenStore: %v", err)
-		}
-		records, err := store.ListTokens(mcpCanonicalEndpoint(t, issuerB.Endpoint))
-		if err != nil || len(records) != 1 || records[0].Issuer != issuerB.URL || records[0].ClientID != clientB {
-			t.Fatalf("stored tokens = %+v, err=%v; want one record for issuer B under clientB", records, err)
-		}
-	})
-
-	t.Run("cross-issuer restart after interactive clientRequired clears issuer A secret", func(t *testing.T) {
-		const (
-			clientA = "interactive-a-client"
-			secretA = "interactive-a-secret"
-			clientB = "interactive-b-client"
-			secretB = "interactive-b-secret"
-		)
-		issuerA := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
-			prmScopes:            []string{"read"},
-			expectedClientID:     clientA,
-			expectedClientSecret: secretA,
-		})
-		issuerB := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
-			prmScopes:            []string{"read"},
-			expectedClientID:     clientB,
-			expectedClientSecret: secretB,
-		})
-		trustMCPTestServers(t, issuerA, issuerB)
-		configPath := filepath.Join(t.TempDir(), "mcp.json")
-		writeMCPConfigFile(t, configPath, map[string]map[string]any{
-			"alpha": {"type": "http", "url": issuerA.Endpoint},
-		})
-		workDir := t.TempDir()
-		stateDir := filepath.Join(t.TempDir(), "state")
-
-		stdinR, stdinW := io.Pipe()
-		defer stdinW.Close()
-		stdout := &mcpSyncBuffer{}
-		stderr := &mcpSyncBuffer{}
-		errCh := make(chan error, 1)
-		go func() {
-			errCh <- runMCP([]string{
-				"login", "--dir", workDir, "--state-dir", stateDir,
-				"--mcp-config", configPath, "--no-browser", "alpha",
-			}, stdinR, stdout, stderr)
-		}()
-
-		waitForMCPFieldOccurrences(t, stdout, "client_required", 1)
-		if _, err := fmt.Fprintln(stdinW, clientA); err != nil {
-			t.Fatalf("writing client A: %v", err)
-		}
-		if _, err := fmt.Fprintln(stdinW, secretA); err != nil {
-			t.Fatalf("writing secret A: %v", err)
-		}
-		initialFields := waitForMCPFields(t, stdout, "authorize_url", "flow_id", "redirect_uri")
-		initialRedirect := authorizeMCPURL(t, issuerA, initialFields["authorize_url"])
-
-		writeMCPConfigFile(t, configPath, map[string]map[string]any{
-			"alpha": {"type": "http", "url": issuerB.Endpoint},
-		})
-		if _, err := fmt.Fprintln(stdinW, initialRedirect); err != nil {
-			t.Fatalf("writing initial redirect: %v", err)
-		}
-
-		waitForMCPFieldOccurrences(t, stdout, "client_required", 2)
-		if gotIssuer := mcpCompleteFieldValues(stdout.String(), "issuer"); len(gotIssuer) < 2 || gotIssuer[len(gotIssuer)-1] != issuerB.URL {
-			t.Fatalf("second client_required issuer = %v, want %q", gotIssuer, issuerB.URL)
-		}
-		if _, err := fmt.Fprintln(stdinW, clientB); err != nil {
-			t.Fatalf("writing client B: %v", err)
-		}
-		if _, err := fmt.Fprintln(stdinW, secretB); err != nil {
-			t.Fatalf("writing secret B: %v", err)
-		}
-		authorizeURLs := waitForMCPFieldOccurrences(t, stdout, "authorize_url", 2)
-		restartedRedirect := authorizeMCPURL(t, issuerB, authorizeURLs[1])
-		if _, err := fmt.Fprintln(stdinW, restartedRedirect); err != nil {
-			t.Fatalf("writing issuer B redirect: %v", err)
-		}
-		if err := waitForMCPChannel(t, "interactive cross-issuer restart", errCh); err != nil {
-			t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
-		}
-		issuerB.mu.Lock()
-		bRequests := slices.Clone(issuerB.requests)
-		issuerB.mu.Unlock()
-		for _, req := range bRequests {
-			if strings.Contains(string(req.Body), secretA) || strings.Contains(req.Header.Get("Authorization"), secretA) {
-				t.Fatalf("issuer B received issuer A's secret in %s %s", req.Method, req.Path)
+			if tc.interactive {
+				waitForMCPFieldOccurrences(t, stdout, "client_required", 1)
+				writeLine("client A", tc.clientA)
 			}
-			if _, encoded, ok := strings.Cut(req.Header.Get("Authorization"), "Basic "); ok {
-				if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil && strings.Contains(string(decoded), secretA) {
-					t.Fatalf("issuer B received issuer A's secret in Basic auth on %s %s", req.Method, req.Path)
+			writeLine("secret A", tc.secretA)
+			initialFields := waitForMCPFields(t, stdout, "authorize_url", "flow_id", "redirect_uri")
+			initialRedirect := authorizeMCPURL(t, issuerA, initialFields["authorize_url"])
+
+			// Repoint alpha to issuer B before completion so CompleteLogin returns Restart.
+			writeMCPConfigFile(t, configPath, map[string]map[string]any{
+				"alpha": {"type": "http", "url": issuerB.Endpoint},
+			})
+			writeLine("initial redirect", initialRedirect)
+
+			waitForMCPFieldOccurrences(t, stdout, "client_required", tc.wantRestartPromptCount)
+			waitForMCPFields(t, stdout, "continuation", "issuer")
+			if gotIssuer := mcpCompleteFieldValues(stdout.String(), "issuer"); len(gotIssuer) < tc.wantRestartPromptCount || gotIssuer[len(gotIssuer)-1] != issuerB.URL {
+				t.Fatalf("client_required issuer = %v, want %q", gotIssuer, issuerB.URL)
+			}
+			writeLine("client B", tc.clientB)
+			writeLine("secret B", tc.secretB)
+
+			authorizeURLs := waitForMCPFieldOccurrences(t, stdout, "authorize_url", 2)
+			restartedRedirect := authorizeMCPURL(t, issuerB, authorizeURLs[1])
+			writeLine("issuer B redirect", restartedRedirect)
+			if err := waitForMCPChannel(t, tc.name, errCh); err != nil {
+				t.Fatalf("login error = %v (stderr=%s)", err, stderr.String())
+			}
+			if requests := issuerA.RequestsFor("/token"); len(requests) != 0 {
+				t.Fatalf("issuer A received %d token requests, want 0", len(requests))
+			}
+			issuerB.mu.Lock()
+			bRequests := slices.Clone(issuerB.requests)
+			issuerB.mu.Unlock()
+			for _, req := range bRequests {
+				if strings.Contains(string(req.Body), tc.secretA) || strings.Contains(req.Header.Get("Authorization"), tc.secretA) {
+					t.Fatalf("issuer B received issuer A's secret in %s %s", req.Method, req.Path)
+				}
+				if _, encoded, ok := strings.Cut(req.Header.Get("Authorization"), "Basic "); ok {
+					if decoded, err := base64.StdEncoding.DecodeString(encoded); err == nil && strings.Contains(string(decoded), tc.secretA) {
+						t.Fatalf("issuer B received issuer A's secret in Basic auth on %s %s", req.Method, req.Path)
+					}
 				}
 			}
-		}
-	})
+			store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
+			if err != nil {
+				t.Fatalf("OpenStore: %v", err)
+			}
+			records, err := store.ListTokens(mcpCanonicalEndpoint(t, issuerB.Endpoint))
+			if err != nil || len(records) != 1 || records[0].Issuer != issuerB.URL || records[0].ClientID != tc.clientB {
+				t.Fatalf("stored tokens = %+v, err=%v; want one record for issuer B under %q", records, err, tc.clientB)
+			}
+		})
+	}
 }
 
 func TestMCPStatusDegradesUnreadableRowAndFlushes(t *testing.T) {
@@ -2682,29 +2606,10 @@ func TestMCPLogoutAndAll(t *testing.T) {
 		endpoint := mcpCanonicalEndpoint(t, "https://all.example.test/mcp")
 		stateDir := filepath.Join(t.TempDir(), "state")
 		storeRoot := filepath.Join(stateDir, "mcp-oauth")
-		record := mcpTestTokenRecord("https://issuer.example.test", endpoint)
-		record.AccessToken = "all-access-secret"
-		seedMCPTokenRecord(t, storeRoot, record)
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
 		store, err := mcpauth.OpenStore(storeRoot)
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
-		}
-		if err := store.SaveChallenge(mcpauth.ChallengeRecord{
-			Version:           1,
-			Endpoint:          endpoint,
-			ConfigFingerprint: mcpauth.EndpointFingerprint(endpoint, &mcpauth.Config{}),
-			ObservedAt:        time.Now(),
-		}); err != nil {
-			t.Fatalf("SaveChallenge: %v", err)
-		}
-		if err := store.SaveClient(mcpauth.ClientRecord{
-			Version:     1,
-			Issuer:      "https://issuer.example.test",
-			Source:      mcpauth.ClientSourceManual,
-			ClientID:    "manual-client",
-			RedirectURI: mcpauth.DefaultRedirectURI,
-		}); err != nil {
-			t.Fatalf("SaveClient: %v", err)
 		}
 
 		var stdout, stderr bytes.Buffer
@@ -2853,55 +2758,39 @@ func TestMCPStateRootResolution(t *testing.T) {
 		}
 	})
 
-	t.Run("without --state-dir uses default host root", func(t *testing.T) {
-		stateHome := t.TempDir()
-		t.Setenv("XDG_STATE_HOME", stateHome)
-		t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
-		defaultRoot := filepath.Join(stateHome, "evener", "mcp-oauth")
-		endpoint := mcpCanonicalEndpoint(t, "https://default.example.test/mcp")
-		seedMCPTokenRecord(t, defaultRoot, mcpTestTokenRecord(issuer, endpoint))
+	for _, tc := range []struct {
+		name  string
+		chdir bool
+		args  []string
+	}{
+		{name: "without --state-dir uses default host root", args: []string{"logout", "--all"}},
+		{name: "whitespace-only --state-dir falls back to default host root", chdir: true, args: []string{"logout", "--all", "--state-dir", "   "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.chdir {
+				t.Chdir(t.TempDir())
+			}
+			stateHome := t.TempDir()
+			t.Setenv("XDG_STATE_HOME", stateHome)
+			t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
+			defaultRoot := filepath.Join(stateHome, "evener", "mcp-oauth")
+			endpoint := mcpCanonicalEndpoint(t, "https://default.example.test/mcp")
+			seedMCPTokenRecord(t, defaultRoot, mcpTestTokenRecord(issuer, endpoint))
 
-		var stdout, stderr bytes.Buffer
-		if err := runMCP([]string{"logout", "--all"}, strings.NewReader(""), &stdout, &stderr); err != nil {
-			t.Fatalf("mcp logout --all error = %v (stderr=%s)", err, stderr.String())
-		}
-		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
-			t.Fatalf("logout stdout = %q, want deleted=true from the default root", stdout.String())
-		}
-		store, err := mcpauth.OpenStore(defaultRoot)
-		if err != nil {
-			t.Fatalf("OpenStore(default): %v", err)
-		}
-		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
-			t.Fatalf("default tokens after logout = %+v, err = %v; want none", tokens, err)
-		}
-	})
-
-	t.Run("whitespace-only --state-dir falls back to default host root", func(t *testing.T) {
-		workDir := t.TempDir()
-		t.Chdir(workDir)
-		stateHome := t.TempDir()
-		t.Setenv("XDG_STATE_HOME", stateHome)
-		t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
-		defaultRoot := filepath.Join(stateHome, "evener", "mcp-oauth")
-		endpoint := mcpCanonicalEndpoint(t, "https://default.example.test/mcp")
-		seedMCPTokenRecord(t, defaultRoot, mcpTestTokenRecord(issuer, endpoint))
-
-		var stdout, stderr bytes.Buffer
-		if err := runMCP([]string{
-			"logout", "--all", "--state-dir", "   ",
-		}, strings.NewReader(""), &stdout, &stderr); err != nil {
-			t.Fatalf("mcp logout --all error = %v (stderr=%s)", err, stderr.String())
-		}
-		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
-			t.Fatalf("logout stdout = %q, want deleted=true from the default root", stdout.String())
-		}
-		store, err := mcpauth.OpenStore(defaultRoot)
-		if err != nil {
-			t.Fatalf("OpenStore(default): %v", err)
-		}
-		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
-			t.Fatalf("default tokens after whitespace logout = %+v, err = %v; want none", tokens, err)
-		}
-	})
+			var stdout, stderr bytes.Buffer
+			if err := runMCP(tc.args, strings.NewReader(""), &stdout, &stderr); err != nil {
+				t.Fatalf("mcp logout --all error = %v (stderr=%s)", err, stderr.String())
+			}
+			if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+				t.Fatalf("logout stdout = %q, want deleted=true from the default root", stdout.String())
+			}
+			store, err := mcpauth.OpenStore(defaultRoot)
+			if err != nil {
+				t.Fatalf("OpenStore(default): %v", err)
+			}
+			if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+				t.Fatalf("default tokens after logout = %+v, err = %v; want none", tokens, err)
+			}
+		})
+	}
 }

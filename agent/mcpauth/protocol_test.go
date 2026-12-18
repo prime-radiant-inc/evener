@@ -664,8 +664,10 @@ func TestAuthError(t *testing.T) {
 	if strings.Contains(err.Error(), "secret-token-marker") {
 		t.Fatalf("Error() leaked wrapped error text: %q", err.Error())
 	}
-	if !strings.Contains(err.Error(), "scopes=files:read,files:write") {
-		t.Fatalf("Error() = %q, want sanitized scopes=files:read,files:write", err.Error())
+	for _, scope := range []string{"files:read", "files:write"} {
+		if !strings.Contains(err.Error(), scope) {
+			t.Fatalf("Error() = %q, missing valid scope %q", err.Error(), scope)
+		}
 	}
 
 	dirtyScopes := &AuthError{
@@ -675,9 +677,17 @@ func TestAuthError(t *testing.T) {
 		Scopes:   []string{"files:read", "bad\nscope", "bad scope", `"quoted"`, "files:read", "files:admin"},
 		Message:  "additional scopes required",
 	}
+	if got := sanitizedErrorScopes(dirtyScopes.Scopes); !slices.Equal(got, []string{"files:read", "files:admin"}) {
+		t.Fatalf("sanitizedErrorScopes = %v, want [files:read files:admin]", got)
+	}
 	gotDirty := dirtyScopes.Error()
-	if !strings.Contains(gotDirty, "scopes=files:read,files:admin") {
-		t.Fatalf("dirtyScopes.Error() = %q, want sanitized scopes=files:read,files:admin", gotDirty)
+	for _, scope := range []string{"files:read", "files:admin"} {
+		if !strings.Contains(gotDirty, scope) {
+			t.Fatalf("dirtyScopes.Error() = %q, missing valid scope %q", gotDirty, scope)
+		}
+	}
+	if strings.Count(gotDirty, "files:read") != 1 {
+		t.Fatalf("dirtyScopes.Error() = %q, expected duplicate valid scope deduplicated", gotDirty)
 	}
 	for _, forbidden := range []string{"bad\nscope", "bad scope", `"quoted"`} {
 		if strings.Contains(gotDirty, forbidden) {

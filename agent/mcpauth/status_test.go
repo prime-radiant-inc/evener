@@ -2,7 +2,6 @@ package mcpauth
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -14,17 +13,6 @@ import (
 type tokenManagerStatusResult struct {
 	status Status
 	err    error
-}
-
-func awaitStatusResult(t *testing.T, results <-chan tokenManagerStatusResult) tokenManagerStatusResult {
-	t.Helper()
-	select {
-	case result := <-results:
-		return result
-	case <-time.After(2 * time.Second):
-		t.Fatal("Status blocked while probing refresh state")
-		return tokenManagerStatusResult{}
-	}
 }
 
 func assertStatusRecordFields(t *testing.T, status Status, record TokenRecord) {
@@ -68,7 +56,7 @@ func TestTokenManager_StatusRefreshPending(t *testing.T) {
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.PendingRequiredScopes = []string{"files:write"}
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		lock, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
 		if err != nil {
@@ -87,7 +75,7 @@ func TestTokenManager_StatusRefreshPending(t *testing.T) {
 			status, err := manager.Status(context.Background(), record.Endpoint)
 			results <- tokenManagerStatusResult{status: status, err: err}
 		}()
-		active := awaitStatusResult(t, results)
+		active := awaitValue(t, results, "Status while probing refresh state")
 		if active.err != nil {
 			lock.Unlock()
 			t.Fatalf("Status while refreshing: %v", active.err)
@@ -144,10 +132,10 @@ func TestTokenManager_StatusRefreshPending(t *testing.T) {
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.PendingRequiredScopes = []string{"files:write"}
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		crashed := record
 		crashed.State = TokenStateRefreshPending
-		saveTokenManagerRecord(t, store, crashed)
+		saveStoreTestToken(t, store, crashed)
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
 		status, err := manager.Status(context.Background(), record.Endpoint)
@@ -187,7 +175,7 @@ func TestTokenManager_StatusRefreshPending(t *testing.T) {
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.State = TokenStateReauthRequired
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{})
 		status, err := manager.Status(context.Background(), record.Endpoint)
 		if err != nil {
@@ -203,23 +191,14 @@ func TestTokenManager_StatusRefreshPending(t *testing.T) {
 		t.Parallel()
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		recordPath := store.tokenPath(record.Issuer, record.Endpoint)
 		if err := os.Chmod(recordPath, 0o644); err != nil {
 			t.Fatalf("chmod token record: %v", err)
 		}
 		manager := NewTokenManager(store, ManagerOptions{})
 		_, err := manager.Status(context.Background(), record.Endpoint)
-		if err == nil {
-			t.Fatal("Status succeeded with a loose permission record")
-		}
-		authErr, ok := errors.AsType[*AuthError](err)
-		if !ok {
-			t.Fatalf("Status read error = %T %v, want *AuthError", err, err)
-		}
-		if authErr.Kind != ErrKindConfiguration {
-			t.Fatalf("Status read error kind = %q, want %q", authErr.Kind, ErrKindConfiguration)
-		}
+		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if strings.Contains(err.Error(), recordPath) || strings.Contains(err.Error(), store.root) {
 			t.Fatalf("Status read error exposed filesystem path: %v", err)
 		}
@@ -241,13 +220,13 @@ func TestTokenManager_StatusForIssuer(t *testing.T) {
 	recA.GrantedScopes = []string{"files:read"}
 	recA.PendingRequiredScopes = []string{"files:write"}
 	recA.DeniedScopeSets = [][]string{{"admin:all"}}
-	saveTokenManagerRecord(t, store, recA)
+	saveStoreTestToken(t, store, recA)
 
 	recB := tokenManagerTestRecord(issuerB+"/token", issuerB, tokenManagerTestEndpoint)
 	recB.ClientID = "client-a"
 	recB.SignInGeneration = 2
 	recB.State = TokenStateOK
-	saveTokenManagerRecord(t, store, recB)
+	saveStoreTestToken(t, store, recB)
 
 	manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
@@ -291,8 +270,8 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 		recB := tokenManagerTestRecord(issuerB+"/token", issuerB, tokenManagerTestEndpoint)
 		recB.ClientID = cimdURL
 		recB.SignInGeneration = 2
-		saveTokenManagerRecord(t, store, recA)
-		saveTokenManagerRecord(t, store, recB)
+		saveStoreTestToken(t, store, recA)
+		saveStoreTestToken(t, store, recB)
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
 		statusA, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{ClientID: "client-a"})
@@ -350,8 +329,8 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 		recEarly.SignInGeneration = 2
 		recLate := tokenManagerTestRecord(laterIssuer+"/token", laterIssuer, tokenManagerTestEndpoint)
 		recLate.SignInGeneration = 2
-		saveTokenManagerRecord(t, store, recEarly)
-		saveTokenManagerRecord(t, store, recLate)
+		saveStoreTestToken(t, store, recEarly)
+		saveStoreTestToken(t, store, recLate)
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
 		status, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{})
@@ -365,7 +344,7 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 		}
 
 		recLate.SignInGeneration = 5
-		saveTokenManagerRecord(t, store, recLate)
+		saveStoreTestToken(t, store, recLate)
 		status, err = manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{})
 		if err != nil {
 			t.Fatalf("StatusForConfig(newer generation): %v", err)
@@ -381,7 +360,7 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.PendingRequiredScopes = []string{"files:write"}
 		record.DeniedScopeSets = [][]string{{"files:admin", "files:write"}}
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
 		status, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{ClientID: record.ClientID})
@@ -403,7 +382,7 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 
 		record.SignInGeneration++
 		record.DeniedScopeSets = nil
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		cleared, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{ClientID: record.ClientID})
 		if err != nil {
 			t.Fatalf("cleared StatusForConfig: %v", err)
@@ -426,8 +405,8 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 		newReauth := tokenManagerTestRecord(issuerNew+"/token", issuerNew, tokenManagerTestEndpoint)
 		newReauth.SignInGeneration = 2
 		newReauth.State = TokenStateReauthRequired
-		saveTokenManagerRecord(t, store, oldOK)
-		saveTokenManagerRecord(t, store, newReauth)
+		saveStoreTestToken(t, store, oldOK)
+		saveStoreTestToken(t, store, newReauth)
 
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 		status, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{})
@@ -440,7 +419,7 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 
 		// Equal generation prefers healthier state (ok before reauth_required).
 		oldOK.SignInGeneration = 2
-		saveTokenManagerRecord(t, store, oldOK)
+		saveStoreTestToken(t, store, oldOK)
 		status, err = manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{})
 		if err != nil {
 			t.Fatalf("StatusForConfig(equal gen): %v", err)
@@ -458,7 +437,7 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 		rec.State = TokenStateOK
 		rec.RefreshToken = ""
 		rec.Expiry = &past
-		saveTokenManagerRecord(t, store, rec)
+		saveStoreTestToken(t, store, rec)
 
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 		status, err := manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{})
@@ -471,7 +450,7 @@ func TestTokenManager_StatusForConfig(t *testing.T) {
 
 		// With a refresh token present, an expired ok token is still refreshable (signed_in).
 		rec.RefreshToken = "valid-refresh"
-		saveTokenManagerRecord(t, store, rec)
+		saveStoreTestToken(t, store, rec)
 		status, err = manager.StatusForConfig(context.Background(), tokenManagerTestEndpoint, Config{})
 		if err != nil {
 			t.Fatalf("StatusForConfig(expired refreshable): %v", err)

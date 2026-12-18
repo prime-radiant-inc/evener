@@ -69,58 +69,6 @@ func tokenManagerTestRecord(tokenEndpoint, issuer, endpoint string) TokenRecord 
 	}
 }
 
-func tokenManagerSuccessJSON(accessToken, refreshToken string) map[string]any {
-	body := map[string]any{
-		"access_token": accessToken,
-		"token_type":   "Bearer",
-		"expires_in":   3600,
-	}
-	if refreshToken != "" {
-		body["refresh_token"] = refreshToken
-	}
-	return body
-}
-
-func saveTokenManagerRecord(t *testing.T, store *Store, record TokenRecord) {
-	t.Helper()
-	lock, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
-	if err != nil {
-		t.Fatalf("AcquireTokenLock: %v", err)
-	}
-	defer lock.Unlock()
-	if err := lock.Save(record); err != nil {
-		t.Fatalf("TokenLock.Save: %v", err)
-	}
-}
-
-func startTokenManagerTLSServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *http.Client) {
-	t.Helper()
-	server := httptest.NewTLSServer(handler)
-	t.Cleanup(server.Close)
-	client := server.Client()
-	return server, client
-}
-
-func awaitManagerSignal(t *testing.T, signal <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-signal:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
-	}
-}
-
-func awaitRefreshResult(t *testing.T, results <-chan tokenManagerRefreshResult) tokenManagerRefreshResult {
-	t.Helper()
-	select {
-	case result := <-results:
-		return result
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for token refresh")
-		return tokenManagerRefreshResult{}
-	}
-}
-
 func writeTokenManagerJSON(w http.ResponseWriter, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
@@ -131,11 +79,11 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 
 	t.Run("second manager reuses rotated token", func(t *testing.T) {
 		t.Parallel()
-		script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("rotated-access-token", "rotated-refresh-token"))
+		script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("rotated-access-token", "rotated-refresh-token", ""))
 		server := startTLSOAuthTestServer(t, script)
 		store, root := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		secondStore, err := OpenStore(root)
 		if err != nil {
 			t.Fatalf("open second store: %v", err)
@@ -170,20 +118,20 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := firstManager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
 			firstResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitManagerSignal(t, entered, "first refresh request")
+		awaitSignal(t, entered, "first refresh request")
 		secondResults := make(chan tokenManagerRefreshResult, 1)
 		go func() {
 			updated, err := secondManager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
 			secondResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitManagerSignal(t, contended, "second refresh lock contention")
+		awaitSignal(t, contended, "second refresh lock contention")
 		close(release)
 
-		first := awaitRefreshResult(t, firstResults)
+		first := awaitValue(t, firstResults, "token refresh")
 		if first.err != nil {
 			t.Fatalf("first Refresh: %v", first.err)
 		}
-		second := awaitRefreshResult(t, secondResults)
+		second := awaitValue(t, secondResults, "token refresh")
 		if second.err != nil {
 			t.Fatalf("second Refresh: %v", second.err)
 		}
@@ -230,15 +178,16 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		var releaseOnce sync.Once
 		releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(releaseHandler)
-		server, client := startTokenManagerTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		server := newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/warmup" {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
 			seenOnce.Do(func() { close(seen) })
 			<-release
-			writeTokenManagerJSON(w, tokenManagerSuccessJSON("late-access-token", "late-refresh-token"))
-		})
+			writeTokenManagerJSON(w, flowTestTokenSuccess("late-access-token", "late-refresh-token", ""))
+		}))
+		client := server.Client()
 		// Warm the pooled TLS connection before starting the 50ms RefreshTimeout
 		// so cold TLS handshakes under -race load cannot expire before dispatch.
 		warmResp, err := client.Get(server.URL + "/warmup")
@@ -249,7 +198,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		_ = warmResp.Body.Close()
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient:     client,
 			Now:            func() time.Time { return tokenManagerTestNow },
@@ -267,7 +216,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for token request")
 		}
-		result := awaitRefreshResult(t, results)
+		result := awaitValue(t, results, "token refresh")
 		releaseHandler()
 		if result.err == nil {
 			t.Fatal("Refresh succeeded despite a hung token endpoint")
@@ -290,14 +239,15 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		var releaseOnce sync.Once
 		releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(releaseHandler)
-		server, client := startTokenManagerTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		server := newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			seenOnce.Do(func() { close(seen) })
 			<-release
-			writeTokenManagerJSON(w, tokenManagerSuccessJSON("detached-access-token", "detached-refresh-token"))
-		})
+			writeTokenManagerJSON(w, flowTestTokenSuccess("detached-access-token", "detached-refresh-token", ""))
+		}))
+		client := server.Client()
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: client,
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -309,10 +259,10 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := manager.Refresh(callerCtx, tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
 			results <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitManagerSignal(t, seen, "token request")
+		awaitSignal(t, seen, "token request")
 		cancel()
 		releaseHandler()
-		result := awaitRefreshResult(t, results)
+		result := awaitValue(t, results, "token refresh")
 		if result.err != nil {
 			t.Fatalf("Refresh after caller cancellation: %v", result.err)
 		}
@@ -428,7 +378,7 @@ func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("network-refreshed-access", "network-refreshed-refresh")))
+			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess("network-refreshed-access", "network-refreshed-refresh", "")))
 			store, root := newStoreTestRoot(t)
 			waiterStore, err := OpenStore(root)
 			if err != nil {
@@ -439,7 +389,7 @@ func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
 			accountA.SignInGeneration = tc.preGen
 			accountA.AccessToken = "account-a-access"
 			accountA.RefreshToken = "account-a-refresh"
-			saveTokenManagerRecord(t, store, accountA)
+			saveStoreTestToken(t, store, accountA)
 
 			holder, err := store.AcquireTokenLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestEndpoint)
 			if err != nil {
@@ -462,7 +412,7 @@ func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
 				rec, refreshErr := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, tc.failedAccessToken, Config{})
 				results <- tokenManagerRefreshResult{record: rec, err: refreshErr}
 			}()
-			awaitManagerSignal(t, contended, "public Refresh lock contention")
+			awaitSignal(t, contended, "public Refresh lock contention")
 
 			replacement := accountA
 			replacement.SignInID = tc.postSignInID
@@ -475,7 +425,7 @@ func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
 			}
 			holder.Unlock()
 
-			res := awaitRefreshResult(t, results)
+			res := awaitValue(t, results, "token refresh")
 			if gotReqs := len(server.Requests()); gotReqs != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0", gotReqs)
 			}
@@ -596,7 +546,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 		record.ClientSource = ClientSourceDCR
 		record.RedirectURI = DefaultRedirectURI
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		contended := make(chan struct{})
 		var contendOnce sync.Once
@@ -727,7 +677,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 		record.ClientSource = ClientSourceManual
 		record.RedirectURI = DefaultRedirectURI
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: srv.Client(),
@@ -823,7 +773,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 		record.ClientSource = ClientSourceDCR
 		record.RedirectURI = DefaultRedirectURI
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: srv.Client(),
@@ -929,7 +879,7 @@ func TestTokenManager_RefreshLegacySignInGuard(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("refreshed-access-token", "refreshed-refresh-token")))
+			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess("refreshed-access-token", "refreshed-refresh-token", "")))
 			store, _ := newStoreTestRoot(t)
 			record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 			record.SignInID = tc.diskSignInID
@@ -937,7 +887,7 @@ func TestTokenManager_RefreshLegacySignInGuard(t *testing.T) {
 			record.AccessToken = tc.diskAccessToken
 			record.RefreshToken = "disk-refresh-token"
 			record.Expiry = tc.diskExpiry
-			saveTokenManagerRecord(t, store, record)
+			saveStoreTestToken(t, store, record)
 
 			manager := NewTokenManager(store, ManagerOptions{
 				HTTPClient: server.Client,
@@ -979,7 +929,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		store, _ := newStoreTestRoot(t)
 		observed := make(chan tokenManagerObservedPending, 1)
 		var syncCalls atomic.Int32
-		server, client := startTokenManagerTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+		server := newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			data, err := os.ReadFile(store.tokenPath(tokenManagerTestIssuer, tokenManagerTestEndpoint))
 			var onDisk TokenRecord
 			if err == nil {
@@ -990,10 +940,11 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 				syncCalls: syncCalls.Load(),
 				err:       err,
 			}
-			writeTokenManagerJSON(w, tokenManagerSuccessJSON("pending-rotated-access", "pending-rotated-refresh"))
-		})
+			writeTokenManagerJSON(w, flowTestTokenSuccess("pending-rotated-access", "pending-rotated-refresh", ""))
+		}))
+		client := server.Client()
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		store.syncDir = func(string) error {
 			syncCalls.Add(1)
 			return nil
@@ -1006,12 +957,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
-		var obs tokenManagerObservedPending
-		select {
-		case obs = <-observed:
-		case <-time.After(5 * time.Second):
-			t.Fatal("token endpoint did not observe the refresh")
-		}
+		obs := awaitValue(t, observed, "token endpoint observing the refresh")
 		if obs.err != nil {
 			t.Fatalf("observe pending record: %v", obs.err)
 		}
@@ -1037,7 +983,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		store, _ := newStoreTestRoot(t)
 		tokenEndpoint := "https://" + closedLoopbackAddress(t) + "/token"
 		record := tokenManagerTestRecord(tokenEndpoint, tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: &http.Client{Timeout: 2 * time.Second},
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -1070,7 +1016,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.RefreshToken = "retained-refresh-token"
 		record.GrantedScopes = []string{"files:read"}
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -1107,228 +1053,118 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid_grant marks reauth_required", func(t *testing.T) {
-		script := newOAuthScript().handle("/token", oauthScriptResponse{
-			Status: http.StatusBadRequest,
-			JSON: map[string]any{
-				"error":             "invalid_grant",
-				"error_description": "secret-error-description-marker",
-			},
+	for _, tc := range []struct {
+		name   string
+		resp   oauthScriptResponse
+		secret string
+	}{
+		{
+			name:   "invalid_grant marks reauth_required",
+			resp:   oauthScriptResponse{Status: http.StatusBadRequest, JSON: map[string]any{"error": "invalid_grant", "error_description": "secret-error-description-marker"}},
+			secret: "secret-error-description-marker",
+		},
+		{
+			name:   "invalid_client marks reauth_required",
+			resp:   oauthScriptResponse{Status: http.StatusBadRequest, JSON: map[string]any{"error": "invalid_client", "error_description": "secret-client-error-marker"}},
+			secret: "secret-client-error-marker",
+		},
+		{
+			name: "malformed success response marks reauth_required",
+			resp: oauthScriptResponse{Status: http.StatusOK, Body: `{"access_token":`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startTLSOAuthTestServer(t, newOAuthScript().handle("/token", tc.resp))
+			store, _ := newStoreTestRoot(t)
+			saveStoreTestToken(t, store, tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint))
+			manager := NewTokenManager(store, ManagerOptions{
+				HTTPClient: server.Client,
+				Now:        func() time.Time { return tokenManagerTestNow },
+			})
+			_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+			requireAuthErrorKind(t, err, ErrKindReauthRequired)
+			if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("error leaked authorization server description: %v", err)
+			}
+			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if loadErr != nil || !found || stored.State != TokenStateReauthRequired {
+				t.Fatalf("stored = (%+v, found=%v, err=%v), want reauth_required", stored, found, loadErr)
+			}
 		})
-		server := startTLSOAuthTestServer(t, script)
-		store, _ := newStoreTestRoot(t)
-		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
-		manager := NewTokenManager(store, ManagerOptions{
-			HTTPClient: server.Client,
-			Now:        func() time.Time { return tokenManagerTestNow },
-		})
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
-		if err == nil {
-			t.Fatal("Refresh succeeded on invalid_grant")
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		if strings.Contains(err.Error(), "secret-error-description-marker") {
-			t.Fatalf("error leaked authorization server description: %v", err)
-		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
-		if stored.State != TokenStateReauthRequired {
-			t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
-		}
-	})
+	}
 
-	t.Run("invalid_client marks reauth_required", func(t *testing.T) {
-		script := newOAuthScript().handle("/token", oauthScriptResponse{
-			Status: http.StatusBadRequest,
-			JSON: map[string]any{
-				"error":             "invalid_client",
-				"error_description": "secret-client-error-marker",
-			},
-		})
-		server := startTLSOAuthTestServer(t, script)
-		store, _ := newStoreTestRoot(t)
-		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
-		manager := NewTokenManager(store, ManagerOptions{
-			HTTPClient: server.Client,
-			Now:        func() time.Time { return tokenManagerTestNow },
-		})
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
-		if err == nil {
-			t.Fatal("Refresh succeeded on invalid_client")
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
-		if stored.State != TokenStateReauthRequired {
-			t.Fatalf("stored state = %q, want %q", stored.State, TokenStateReauthRequired)
-		}
-	})
+	for _, tc := range []struct {
+		name          string
+		failSyncCall  int32
+		access, fresh string
+		secret        string
+	}{
+		{name: "published write without directory sync is live with warning", failSyncCall: 2, access: "published-access-token", fresh: "published-refresh-token", secret: "durability-client-secret-marker"},
+		{name: "refresh_pending write without directory sync continues refresh with warning", failSyncCall: 1, access: "pending-published-access", fresh: "pending-published-refresh", secret: "pending-sync-secret-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess(tc.access, tc.fresh, "")))
+			store, _ := newStoreTestRoot(t)
+			saveStoreTestToken(t, store, tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint))
+			var syncCalls atomic.Int32
+			store.syncDir = func(string) error {
+				if syncCalls.Add(1) == tc.failSyncCall {
+					return errors.New("injected directory sync failure")
+				}
+				return nil
+			}
+			previousLog := slog.Default()
+			var logBuf bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+			t.Cleanup(func() { slog.SetDefault(previousLog) })
 
-	t.Run("malformed success response marks reauth_required", func(t *testing.T) {
-		script := newOAuthScript().handle("/token", oauthScriptResponse{
-			Status: http.StatusOK,
-			Body:   `{"access_token":`,
+			manager := NewTokenManager(store, ManagerOptions{
+				HTTPClient: server.Client,
+				Now:        func() time.Time { return tokenManagerTestNow },
+			})
+			updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{
+				ClientID:     "client-1",
+				ClientSecret: tc.secret,
+			})
+			if err != nil {
+				t.Fatalf("Refresh after ErrPublished: %v", err)
+			}
+			if updated.State != TokenStateOK || updated.AccessToken != tc.access {
+				t.Fatalf("updated record = %+v, want live ok rotated record", updated)
+			}
+			stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			if loadErr != nil || !found || stored.State != TokenStateOK || stored.AccessToken != tc.access || stored.RefreshToken != tc.fresh {
+				t.Fatalf("stored record = (%+v, found=%v, err=%v), want live rotated record", stored, found, loadErr)
+			}
+			logText := logBuf.String()
+			sawWarning := false
+			for line := range strings.SplitSeq(strings.TrimSpace(logText), "\n") {
+				if line == "" {
+					continue
+				}
+				var entry struct {
+					Level string `json:"level"`
+				}
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("decode warning log entry: %v", err)
+				}
+				if entry.Level == "WARN" {
+					sawWarning = true
+				}
+			}
+			if !sawWarning {
+				t.Fatalf("logs = %q, want a WARN entry for durability warning", logText)
+			}
+			for _, secret := range []string{tc.access, tc.fresh, "old-refresh-token", tc.secret} {
+				if strings.Contains(logText, secret) {
+					t.Fatalf("warning log leaked credential marker %q: %s", secret, logText)
+				}
+			}
 		})
-		server := startTLSOAuthTestServer(t, script)
-		store, _ := newStoreTestRoot(t)
-		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
-		manager := NewTokenManager(store, ManagerOptions{
-			HTTPClient: server.Client,
-			Now:        func() time.Time { return tokenManagerTestNow },
-		})
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
-		if err == nil {
-			t.Fatal("Refresh succeeded on a malformed response")
-		}
-		requireAuthErrorKind(t, err, ErrKindReauthRequired)
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
-		if stored.State != TokenStateReauthRequired {
-			t.Fatalf("stored state = %q, want %q after an ambiguous response", stored.State, TokenStateReauthRequired)
-		}
-	})
-
-	t.Run("published write without directory sync is live with warning", func(t *testing.T) {
-		script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("published-access-token", "published-refresh-token"))
-		server := startTLSOAuthTestServer(t, script)
-		store, _ := newStoreTestRoot(t)
-		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
-		var syncCalls atomic.Int32
-		store.syncDir = func(string) error {
-			if syncCalls.Add(1) == 2 {
-				return errors.New("injected directory sync failure")
-			}
-			return nil
-		}
-		previousLog := slog.Default()
-		var logBuf bytes.Buffer
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
-		t.Cleanup(func() { slog.SetDefault(previousLog) })
-
-		manager := NewTokenManager(store, ManagerOptions{
-			HTTPClient: server.Client,
-			Now:        func() time.Time { return tokenManagerTestNow },
-		})
-		updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{
-			ClientID:     "client-1",
-			ClientSecret: "durability-client-secret-marker",
-		})
-		if err != nil {
-			t.Fatalf("Refresh after ErrPublished: %v", err)
-		}
-		if updated.State != TokenStateOK || updated.AccessToken != "published-access-token" {
-			t.Fatalf("updated record = %+v, want live ok rotated record", updated)
-		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
-		if stored.State != TokenStateOK || stored.AccessToken != "published-access-token" || stored.RefreshToken != "published-refresh-token" {
-			t.Fatalf("stored record = %+v, want live rotated record, never reauth_required", stored)
-		}
-		logText := logBuf.String()
-		sawWarning := false
-		for line := range strings.SplitSeq(strings.TrimSpace(logText), "\n") {
-			if line == "" {
-				continue
-			}
-			var entry struct {
-				Level string `json:"level"`
-			}
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				t.Fatalf("decode warning log entry: %v", err)
-			}
-			if entry.Level == "WARN" {
-				sawWarning = true
-			}
-		}
-		if !sawWarning {
-			t.Fatalf("logs = %q, want a WARN entry for the durability warning", logText)
-		}
-		for _, secret := range []string{"published-access-token", "published-refresh-token", "old-refresh-token", "durability-client-secret-marker"} {
-			if strings.Contains(logText, secret) {
-				t.Fatalf("warning log leaked credential marker %q: %s", secret, logText)
-			}
-		}
-	})
-
-	t.Run("refresh_pending write without directory sync continues refresh with warning", func(t *testing.T) {
-		script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("pending-published-access", "pending-published-refresh"))
-		server := startTLSOAuthTestServer(t, script)
-		store, _ := newStoreTestRoot(t)
-		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
-		var syncCalls atomic.Int32
-		store.syncDir = func(string) error {
-			if syncCalls.Add(1) == 1 {
-				return errors.New("injected pending directory sync failure")
-			}
-			return nil
-		}
-		previousLog := slog.Default()
-		var logBuf bytes.Buffer
-		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
-		t.Cleanup(func() { slog.SetDefault(previousLog) })
-
-		manager := NewTokenManager(store, ManagerOptions{
-			HTTPClient: server.Client,
-			Now:        func() time.Time { return tokenManagerTestNow },
-		})
-		updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{
-			ClientID:     "client-1",
-			ClientSecret: "pending-sync-secret-marker",
-		})
-		if err != nil {
-			t.Fatalf("Refresh after refresh_pending ErrPublished: %v", err)
-		}
-		if updated.State != TokenStateOK || updated.AccessToken != "pending-published-access" {
-			t.Fatalf("updated record = %+v, want live ok rotated record", updated)
-		}
-		stored, found, err := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = %+v, found=%v, err=%v", stored, found, err)
-		}
-		if stored.State != TokenStateOK || stored.AccessToken != "pending-published-access" || stored.RefreshToken != "pending-published-refresh" {
-			t.Fatalf("stored record = %+v, want live rotated record", stored)
-		}
-		logText := logBuf.String()
-		sawWarning := false
-		for line := range strings.SplitSeq(strings.TrimSpace(logText), "\n") {
-			if line == "" {
-				continue
-			}
-			var entry struct {
-				Level string `json:"level"`
-			}
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				t.Fatalf("decode warning log entry: %v", err)
-			}
-			if entry.Level == "WARN" {
-				sawWarning = true
-			}
-		}
-		if !sawWarning {
-			t.Fatalf("logs = %q, want a WARN entry for refresh_pending durability warning", logText)
-		}
-		for _, secret := range []string{"pending-published-access", "pending-published-refresh", "old-refresh-token", "pending-sync-secret-marker"} {
-			if strings.Contains(logText, secret) {
-				t.Fatalf("warning log leaked credential marker %q: %s", secret, logText)
-			}
-		}
-	})
+	}
 
 	t.Run("expired cached DCR secret marks reauth_required without request", func(t *testing.T) {
-		script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("never-access", "never-refresh"))
+		script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("never-access", "never-refresh", ""))
 		server := startTLSOAuthTestServer(t, script)
 		store, _ := newStoreTestRoot(t)
 		expiredAt := tokenManagerTestNow.Add(-time.Minute)
@@ -1350,7 +1186,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		record.ClientID = "dcr-client"
 		record.ClientSource = ClientSourceDCR
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -1386,7 +1222,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		record.RequestedScopes = []string{"files:read"}
 		record.GrantedScopes = []string{"files:read"}
 		record.PendingRequiredScopes = []string{"files:read"}
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		rotatedExpiry := tokenManagerTestNow.Add(3 * time.Hour)
 		rotated := record
 		rotated.AccessToken = "concurrent-rotated-access"
@@ -1412,19 +1248,14 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 			updated, err := manager.AddPendingScopes(context.Background(), record.Endpoint, record.Issuer, []string{"files:write"})
 			results <- pendingResult{record: updated, err: err}
 		}()
-		awaitManagerSignal(t, contended, "pending scope update lock contention")
+		awaitSignal(t, contended, "pending scope update lock contention")
 		if err := lock.Save(rotated); err != nil {
 			lock.Unlock()
 			t.Fatalf("save rotated record: %v", err)
 		}
 		lock.Unlock()
 
-		var result pendingResult
-		select {
-		case result = <-results:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for AddPendingScopes")
-		}
+		result := awaitValue(t, results, "AddPendingScopes")
 		if result.err != nil {
 			t.Fatalf("AddPendingScopes: %v", result.err)
 		}
@@ -1455,13 +1286,13 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 
 	t.Run("pending scopes survive refresh", func(t *testing.T) {
 		t.Parallel()
-		script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("scope-fresh-access", "scope-fresh-refresh"))
+		script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("scope-fresh-access", "scope-fresh-refresh", ""))
 		server := startTLSOAuthTestServer(t, script)
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.PendingRequiredScopes = []string{"files:write"}
 		record.DeniedScopeSets = [][]string{{"files:write"}}
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -1497,7 +1328,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		record.PendingRequiredScopes = nil
 		record.DeniedScopeSets = nil
 		record.SignInGeneration = 1
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
 		for range 2 {
@@ -1596,7 +1427,7 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 	store, _ := newStoreTestRoot(t)
 	record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 	record.PendingRequiredScopes = []string{"files:write"}
-	saveTokenManagerRecord(t, store, record)
+	saveStoreTestToken(t, store, record)
 	manager := NewTokenManager(store, ManagerOptions{})
 	if err := manager.MarkReauthRequired(context.Background(), record.Endpoint, record.Issuer, "", 0); err != nil {
 		t.Fatalf("MarkReauthRequired: %v", err)
@@ -1629,7 +1460,7 @@ func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 		t.Helper()
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: client,
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -1727,21 +1558,12 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 
 	newScriptServer := func(t *testing.T) *oauthTestServer {
 		t.Helper()
-		script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("mismatch-access-token", "mismatch-refresh-token"))
+		script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("mismatch-access-token", "mismatch-refresh-token", ""))
 		return startTLSOAuthTestServer(t, script)
 	}
 	assertMismatch := func(t *testing.T, err error, record TokenRecord) {
 		t.Helper()
-		if err == nil {
-			t.Fatal("Refresh succeeded with a mismatched configured client")
-		}
-		authErr, ok := errors.AsType[*AuthError](err)
-		if !ok {
-			t.Fatalf("Refresh mismatch error = %T %v, want *AuthError", err, err)
-		}
-		if authErr.Kind != ErrKindNeedsAuth {
-			t.Fatalf("Refresh mismatch error kind = %q, want %q", authErr.Kind, ErrKindNeedsAuth)
-		}
+		authErr := requireAuthErrorKind(t, err, ErrKindNeedsAuth)
 		if authErr.Issuer != record.Issuer || authErr.Resource != record.Resource {
 			t.Fatalf("Refresh mismatch error issuer/resource = %q/%q, want %q/%q", authErr.Issuer, authErr.Resource, record.Issuer, record.Resource)
 		}
@@ -1760,7 +1582,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 			server := newScriptServer(t)
 			store, _ := newStoreTestRoot(t)
 			record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			saveTokenManagerRecord(t, store, record)
+			saveStoreTestToken(t, store, record)
 			manager := NewTokenManager(store, ManagerOptions{
 				HTTPClient: server.Client,
 				Now:        func() time.Time { return tokenManagerTestNow },
@@ -1785,7 +1607,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 			server := newScriptServer(t)
 			store, _ := newStoreTestRoot(t)
 			record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			saveTokenManagerRecord(t, store, record)
+			saveStoreTestToken(t, store, record)
 			holder, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
 			if err != nil {
 				t.Fatalf("AcquireTokenLock: %v", err)
@@ -1804,7 +1626,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				updated, refreshErr := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", tc.cfg)
 				results <- tokenManagerRefreshResult{record: updated, err: refreshErr}
 			}()
-			awaitManagerSignal(t, contended, "mismatch refresh lock contention")
+			awaitSignal(t, contended, "mismatch refresh lock contention")
 			rotatedExpiry := tokenManagerTestNow.Add(time.Hour)
 			rotated := record
 			rotated.AccessToken = "rotated-access-token"
@@ -1815,7 +1637,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				t.Fatalf("save rotated record: %v", err)
 			}
 			holder.Unlock()
-			result := awaitRefreshResult(t, results)
+			result := awaitValue(t, results, "token refresh")
 			assertMismatch(t, result.err, record)
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0 on configured client mismatch", len(requests))
@@ -1835,7 +1657,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 		server := newScriptServer(t)
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		holder, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
 		if err != nil {
 			t.Fatalf("AcquireTokenLock: %v", err)
@@ -1847,13 +1669,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 			LockWaitTimeout: 50 * time.Millisecond,
 		})
 		_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{ClientSecret: "secret-without-client-id"})
-		if err == nil {
-			t.Fatal("Refresh succeeded with invalid OAuth configuration")
-		}
-		authErr, ok := errors.AsType[*AuthError](err)
-		if !ok || authErr.Kind != ErrKindConfiguration {
-			t.Fatalf("invalid config error = %T %v, want configuration *AuthError", err, err)
-		}
+		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Refresh waited for the lock before validating config: %v", err)
 		}
@@ -1869,7 +1685,7 @@ func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T)
 	t.Run("cached manual token stays usable for status and refresh when CIMD is configured", func(t *testing.T) {
 		t.Parallel()
 		server := startTLSOAuthTestServer(t, newOAuthScript().
-			handleJSON("/token", tokenManagerSuccessJSON("manual-refreshed-access", "manual-refreshed-refresh")))
+			handleJSON("/token", flowTestTokenSuccess("manual-refreshed-access", "manual-refreshed-refresh", "")))
 		store, _ := newStoreTestRoot(t)
 		manualClient := ClientRecord{
 			Version:                 recordVersion,
@@ -1888,7 +1704,7 @@ func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T)
 		record.ClientID = manualClient.ClientID
 		record.ClientSource = ClientSourceManual
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		cimdCfg := Config{ClientMetadataURL: "https://client.example.test/metadata.json"}
 		manager := NewTokenManager(store, ManagerOptions{
@@ -1934,11 +1750,11 @@ func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T)
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				server := startTLSOAuthTestServer(t, newOAuthScript().
-					handleJSON("/token", tokenManagerSuccessJSON("unexpected-access", "unexpected-refresh")))
+					handleJSON("/token", flowTestTokenSuccess("unexpected-access", "unexpected-refresh", "")))
 				store, _ := newStoreTestRoot(t)
 				record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 				record.ClientSource = tc.source
-				saveTokenManagerRecord(t, store, record)
+				saveStoreTestToken(t, store, record)
 				manager := NewTokenManager(store, ManagerOptions{
 					HTTPClient: server.Client,
 					Now:        func() time.Time { return tokenManagerTestNow },
@@ -1965,11 +1781,11 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 
 	t.Run("crashed refresh_pending marks reauth_required without request", func(t *testing.T) {
 		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("crashed-access-token", "crashed-refresh-token")))
+		server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess("crashed-access-token", "crashed-refresh-token", "")))
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		record.State = TokenStateRefreshPending
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		manager := NewTokenManager(store, ManagerOptions{
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
@@ -1996,10 +1812,10 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 
 	t.Run("lock wait timeout is a transient AuthError preserving deadline", func(t *testing.T) {
 		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("timeout-access-token", "timeout-refresh-token")))
+		server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess("timeout-access-token", "timeout-refresh-token", "")))
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 		holder, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
 		if err != nil {
 			t.Fatalf("AcquireTokenLock: %v", err)
@@ -2011,16 +1827,7 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 			LockWaitTimeout: 50 * time.Millisecond,
 		})
 		_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
-		if err == nil {
-			t.Fatal("Refresh succeeded while the record lock was held")
-		}
-		authErr, ok := errors.AsType[*AuthError](err)
-		if !ok {
-			t.Fatalf("lock wait error = %T %v, want *AuthError", err, err)
-		}
-		if authErr.Kind != ErrKindTransient {
-			t.Fatalf("lock wait error kind = %q, want %q", authErr.Kind, ErrKindTransient)
-		}
+		requireAuthErrorKind(t, err, ErrKindTransient)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("lock wait error does not preserve context deadline: %v", err)
 		}
@@ -2039,7 +1846,7 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 
 func TestTokenManager_RefreshDedupWithFailedAccessToken(t *testing.T) {
 	t.Parallel()
-	script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("double-rotated-token", "double-rotated-refresh"))
+	script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("double-rotated-token", "double-rotated-refresh", ""))
 	server := startTLSOAuthTestServer(t, script)
 	store, _ := newStoreTestRoot(t)
 	futureExpiry := tokenManagerTestNow.Add(time.Hour)
@@ -2047,7 +1854,7 @@ func TestTokenManager_RefreshDedupWithFailedAccessToken(t *testing.T) {
 	record.AccessToken = "already-rotated-access-token"
 	record.RefreshToken = "already-rotated-refresh-token"
 	record.Expiry = &futureExpiry
-	saveTokenManagerRecord(t, store, record)
+	saveStoreTestToken(t, store, record)
 
 	manager := NewTokenManager(store, ManagerOptions{
 		HTTPClient: server.Client,
@@ -2080,7 +1887,7 @@ func TestTokenManager_RefreshDedupWithFailedAccessToken(t *testing.T) {
 
 func TestTokenManager_RefreshExpiredNewerCredentialRefreshesInsteadOfReusing(t *testing.T) {
 	t.Parallel()
-	script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("fresh-t3-access", "fresh-t3-refresh"))
+	script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("fresh-t3-access", "fresh-t3-refresh", ""))
 	server := startTLSOAuthTestServer(t, script)
 	store, _ := newStoreTestRoot(t)
 	expiredAt := tokenManagerTestNow.Add(-time.Minute)
@@ -2088,7 +1895,7 @@ func TestTokenManager_RefreshExpiredNewerCredentialRefreshesInsteadOfReusing(t *
 	record.AccessToken = "expired-t2-access"
 	record.RefreshToken = "valid-r2-refresh"
 	record.Expiry = &expiredAt
-	saveTokenManagerRecord(t, store, record)
+	saveStoreTestToken(t, store, record)
 
 	manager := NewTokenManager(store, ManagerOptions{
 		HTTPClient: server.Client,
@@ -2180,11 +1987,11 @@ func TestTokenManager_RefreshMissingClientSecretMarksReauthRequired(t *testing.T
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			script := newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("never-access", "never-refresh"))
+			script := newOAuthScript().handleJSON("/token", flowTestTokenSuccess("never-access", "never-refresh", ""))
 			server := startTLSOAuthTestServer(t, script)
 			store, _ := newStoreTestRoot(t)
 			record, cfg := tc.setup(t, store, server.URL+"/token")
-			saveTokenManagerRecord(t, store, record)
+			saveStoreTestToken(t, store, record)
 
 			manager := NewTokenManager(store, ManagerOptions{
 				HTTPClient: server.Client,
@@ -2212,7 +2019,7 @@ func TestTokenManager_MarkReauthRequiredConditional(t *testing.T) {
 	record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 	record.AccessToken = "token-v2"
 	record.SignInGeneration = 2
-	saveTokenManagerRecord(t, store, record)
+	saveStoreTestToken(t, store, record)
 	manager := NewTokenManager(store, ManagerOptions{})
 
 	// Different access token is left untouched.
@@ -2253,7 +2060,7 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	record.GrantedScopes = []string{"files:read"}
 	record.PendingRequiredScopes = nil
 	record.DeniedScopeSets = nil
-	saveTokenManagerRecord(t, store, record)
+	saveStoreTestToken(t, store, record)
 	manager := NewTokenManager(store, ManagerOptions{})
 
 	// Stale access token from account A must not add pending or denied scopes to B.
@@ -2346,7 +2153,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 				return
 			}
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(tokenManagerSuccessJSON(freshAccess, freshRefresh))
+			_ = json.NewEncoder(w).Encode(flowTestTokenSuccess(freshAccess, freshRefresh, ""))
 		}))
 		t.Cleanup(srv.Close)
 
@@ -2368,7 +2175,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		record.ClientID = clientID
 		record.ClientSource = ClientSourceManual
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		holder, err := store.AcquireClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestRedirect)
 		if err != nil {
@@ -2430,7 +2237,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 
 	t.Run("client lock wait timeout returns transient AuthError preserving deadline without marking reauth_required", func(t *testing.T) {
 		t.Parallel()
-		server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", tokenManagerSuccessJSON("unused-access", "unused-refresh")))
+		server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess("unused-access", "unused-refresh", "")))
 		store, _ := newStoreTestRoot(t)
 		clientRec := ClientRecord{
 			Version:                 recordVersion,
@@ -2449,7 +2256,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		record.ClientID = clientRec.ClientID
 		record.ClientSource = ClientSourceManual
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
-		saveTokenManagerRecord(t, store, record)
+		saveStoreTestToken(t, store, record)
 
 		holder, err := store.AcquireClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestRedirect)
 		if err != nil {

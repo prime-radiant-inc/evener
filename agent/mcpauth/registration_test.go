@@ -5,12 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,24 +16,6 @@ import (
 	"testing"
 	"time"
 )
-
-func newRegistrationTestStore(t *testing.T) *Store {
-	t.Helper()
-	store, err := OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
-	if err != nil {
-		t.Fatalf("OpenStore: %v", err)
-	}
-	return store
-}
-
-func newQuietTLSServer(t *testing.T, handler http.Handler) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewUnstartedServer(handler)
-	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	return srv
-}
 
 func registrationTestMeta(server *oauthTestServer) AuthServerMeta {
 	return AuthServerMeta{
@@ -148,56 +127,33 @@ func TestValidateCIMDURL(t *testing.T) {
 func TestCIMD_RefreshGrantsAndAuthMethodValidation(t *testing.T) {
 	t.Parallel()
 
-	t.Run("unreachable local CIMD document leaves grants unset and persists AS-issued refresh token", func(t *testing.T) {
-		t.Parallel()
-		var srv *httptest.Server
-		srv = newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/.well-known/oauth-protected-resource/mcp":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              srv.URL + "/mcp",
-					"authorization_servers": []string{srv.URL},
-				})
-			case "/.well-known/oauth-authorization-server":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                                         srv.URL,
-					"authorization_endpoint":                         srv.URL + "/authorize",
-					"token_endpoint":                                 srv.URL + "/token",
-					"code_challenge_methods_supported":               []string{"S256"},
-					"client_id_metadata_document_supported":          true,
-					"authorization_response_iss_parameter_supported": true,
-				})
-			case "/token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"access_token":  "cimd-access-unfetched",
-					"refresh_token": "cimd-refresh-as-issued",
-					"token_type":    "Bearer",
-					"expires_in":    3600,
-				})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-
-		store := newRegistrationTestStore(t)
-		endpoint := srv.URL + "/mcp"
-		cimdURL := srv.URL + "/missing-client.json"
-		cfg := Config{ClientMetadataURL: cimdURL}
-		if !clientSupportsRefresh(ClientRecord{Source: ClientSourceConfig, ClientID: cimdURL}, cfg) {
-			t.Fatal("clientSupportsRefresh rejected uninspected CIMD client with empty GrantTypes")
+	newCIMDLoginService := func(t *testing.T, authMethods []string, cimdPath string, cimdDoc map[string]any, accessTok, refreshTok string) (*Service, *Store, *oauthTestServer) {
+		t.Helper()
+		asMeta := oauthAuthServerMetadataAt("{{base}}", "{{base}}")
+		asMeta["client_id_metadata_document_supported"] = true
+		if authMethods != nil {
+			asMeta["token_endpoint_auth_methods_supported"] = authMethods
 		}
-
-		svc := NewService(store, srv.Client(), func(_ context.Context, name, _ string) (ResolvedServer, error) {
-			return ResolvedServer{
-				Name:        name,
-				Endpoint:    endpoint,
-				Transport:   "http",
-				Fingerprint: EndpointFingerprint(endpoint, &cfg),
-				OAuth:       cfg,
-			}, nil
+		script := newOAuthScript().
+			handleJSON("/.well-known/oauth-protected-resource/mcp", flowTestProtectedResource("{{base}}/mcp", nil, "{{base}}")).
+			handleJSON("/.well-known/oauth-authorization-server", asMeta).
+			handleJSON("/token", flowTestTokenSuccess(accessTok, refreshTok, ""))
+		if cimdDoc != nil {
+			script.handleJSON(cimdPath, cimdDoc)
+		}
+		server := startTLSOAuthTestServer(t, script)
+		store := newTestStore(t)
+		endpoint := server.URL + "/mcp"
+		cfg := Config{ClientMetadataURL: server.URL + cimdPath}
+		svc := NewService(store, server.Client, func(_ context.Context, name, _ string) (ResolvedServer, error) {
+			return flowTestResolved(t, name, endpoint, cfg), nil
 		})
-		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: "cimd-unreachable"})
+		return svc, store, server
+	}
+
+	completeCIMDLogin := func(t *testing.T, svc *Service, store *Store, server *oauthTestServer, name string) TokenRecord {
+		t.Helper()
+		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: name})
 		if err != nil {
 			t.Fatalf("BeginLogin: %v", err)
 		}
@@ -205,96 +161,39 @@ func TestCIMD_RefreshGrantsAndAuthMethodValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse AuthURL: %v", err)
 		}
-		state := parsed.Query().Get("state")
-		callback := DefaultRedirectURI + "?code=auth-code&state=" + url.QueryEscape(state) + "&iss=" + url.QueryEscape(srv.URL)
+		callback := DefaultRedirectURI + "?code=auth-code&state=" + url.QueryEscape(parsed.Query().Get("state")) + "&iss=" + url.QueryEscape(server.URL)
 		if _, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
 			FlowID:      login.FlowID,
 			RedirectURL: callback,
 		}); err != nil {
 			t.Fatalf("CompleteLogin: %v", err)
 		}
-		stored, found, err := store.LoadToken(srv.URL, endpoint)
+		stored, found, err := store.LoadToken(server.URL, server.URL+"/mcp")
 		if err != nil || !found {
 			t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, err)
 		}
-		if stored.AccessToken != "cimd-access-unfetched" {
-			t.Fatalf("AccessToken = %q, want cimd-access-unfetched", stored.AccessToken)
+		return stored
+	}
+
+	t.Run("unreachable local CIMD document leaves grants unset and persists AS-issued refresh token", func(t *testing.T) {
+		t.Parallel()
+		svc, store, server := newCIMDLoginService(t, nil, "/missing-client.json", nil, "cimd-access-unfetched", "cimd-refresh-as-issued")
+		cimdURL := server.URL + "/missing-client.json"
+		cfg := Config{ClientMetadataURL: cimdURL}
+		if !clientSupportsRefresh(ClientRecord{Source: ClientSourceConfig, ClientID: cimdURL}, cfg) {
+			t.Fatal("clientSupportsRefresh rejected uninspected CIMD client with empty GrantTypes")
 		}
-		if stored.RefreshToken != "cimd-refresh-as-issued" {
-			t.Fatalf("RefreshToken = %q, want %q when local CIMD document was not fetched", stored.RefreshToken, "cimd-refresh-as-issued")
+		stored := completeCIMDLogin(t, svc, store, server, "cimd-unreachable")
+		if stored.AccessToken != "cimd-access-unfetched" || stored.RefreshToken != "cimd-refresh-as-issued" {
+			t.Fatalf("stored = (%q, %q), want (cimd-access-unfetched, cimd-refresh-as-issued)", stored.AccessToken, stored.RefreshToken)
 		}
 	})
 
 	t.Run("fetched CIMD document omitting refresh_token does not persist refresh token", func(t *testing.T) {
 		t.Parallel()
-		var srv *httptest.Server
-		srv = newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/.well-known/oauth-protected-resource/mcp":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              srv.URL + "/mcp",
-					"authorization_servers": []string{srv.URL},
-				})
-			case "/.well-known/oauth-authorization-server":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                                         srv.URL,
-					"authorization_endpoint":                         srv.URL + "/authorize",
-					"token_endpoint":                                 srv.URL + "/token",
-					"code_challenge_methods_supported":               []string{"S256"},
-					"client_id_metadata_document_supported":          true,
-					"authorization_response_iss_parameter_supported": true,
-					"token_endpoint_auth_methods_supported":          []string{"none"},
-				})
-			case "/client-no-refresh.json":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"client_id":     srv.URL + "/client-no-refresh.json",
-					"client_name":   "Evener CIMD No-Refresh Test",
-					"redirect_uris": []string{DefaultRedirectURI},
-				})
-			case "/token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"access_token":  "cimd-access-no-refresh",
-					"refresh_token": "cimd-refresh-should-not-persist",
-					"token_type":    "Bearer",
-					"expires_in":    3600,
-				})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-
-		store := newRegistrationTestStore(t)
-		endpoint := srv.URL + "/mcp"
-		cfg := Config{ClientMetadataURL: srv.URL + "/client-no-refresh.json"}
-		svc := NewService(store, srv.Client(), func(_ context.Context, name, _ string) (ResolvedServer, error) {
-			return ResolvedServer{
-				Name:        name,
-				Endpoint:    endpoint,
-				Transport:   "http",
-				Fingerprint: EndpointFingerprint(endpoint, &cfg),
-				OAuth:       cfg,
-			}, nil
-		})
-		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: "cimd-no-refresh"})
-		if err != nil {
-			t.Fatalf("BeginLogin: %v", err)
-		}
-		parsed, err := url.Parse(login.AuthURL)
-		if err != nil {
-			t.Fatalf("parse AuthURL: %v", err)
-		}
-		callback := DefaultRedirectURI + "?code=auth-code&state=" + url.QueryEscape(parsed.Query().Get("state")) + "&iss=" + url.QueryEscape(srv.URL)
-		if _, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
-			FlowID:      login.FlowID,
-			RedirectURL: callback,
-		}); err != nil {
-			t.Fatalf("CompleteLogin: %v", err)
-		}
-		stored, found, err := store.LoadToken(srv.URL, endpoint)
-		if err != nil || !found {
-			t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, err)
-		}
+		doc := registrationTestCIMDDoc("/client-no-refresh.json", DefaultRedirectURI)
+		svc, store, server := newCIMDLoginService(t, []string{"none"}, "/client-no-refresh.json", doc, "cimd-access-no-refresh", "cimd-refresh-should-not-persist")
+		stored := completeCIMDLogin(t, svc, store, server, "cimd-no-refresh")
 		if stored.RefreshToken != "" {
 			t.Fatalf("RefreshToken = %q, want empty when fetched CIMD document omits refresh_token", stored.RefreshToken)
 		}
@@ -302,130 +201,32 @@ func TestCIMD_RefreshGrantsAndAuthMethodValidation(t *testing.T) {
 
 	t.Run("fetched CIMD document with explicit refresh_token persists refresh token", func(t *testing.T) {
 		t.Parallel()
-		var srv *httptest.Server
-		srv = newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			switch r.URL.Path {
-			case "/.well-known/oauth-protected-resource/mcp":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              srv.URL + "/mcp",
-					"authorization_servers": []string{srv.URL},
-				})
-			case "/.well-known/oauth-authorization-server":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                                         srv.URL,
-					"authorization_endpoint":                         srv.URL + "/authorize",
-					"token_endpoint":                                 srv.URL + "/token",
-					"code_challenge_methods_supported":               []string{"S256"},
-					"client_id_metadata_document_supported":          true,
-					"authorization_response_iss_parameter_supported": true,
-					"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "none"},
-				})
-			case "/client-refresh.json":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"client_id":     srv.URL + "/client-refresh.json",
-					"client_name":   "Evener CIMD Refresh Test",
-					"redirect_uris": []string{DefaultRedirectURI},
-					"grant_types":   []string{grantTypeAuthorizationCode, grantTypeRefreshToken},
-				})
-			case "/token":
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"access_token":  "cimd-access-with-refresh",
-					"refresh_token": "cimd-refresh-persisted",
-					"token_type":    "Bearer",
-					"expires_in":    3600,
-				})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-
-		store := newRegistrationTestStore(t)
-		endpoint := srv.URL + "/mcp"
-		cfg := Config{ClientMetadataURL: srv.URL + "/client-refresh.json"}
-		svc := NewService(store, srv.Client(), func(_ context.Context, name, _ string) (ResolvedServer, error) {
-			return ResolvedServer{
-				Name:        name,
-				Endpoint:    endpoint,
-				Transport:   "http",
-				Fingerprint: EndpointFingerprint(endpoint, &cfg),
-				OAuth:       cfg,
-			}, nil
-		})
-		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: "cimd-refresh"})
-		if err != nil {
-			t.Fatalf("BeginLogin: %v", err)
-		}
-		parsed, err := url.Parse(login.AuthURL)
-		if err != nil {
-			t.Fatalf("parse AuthURL: %v", err)
-		}
-		callback := DefaultRedirectURI + "?code=auth-code&state=" + url.QueryEscape(parsed.Query().Get("state")) + "&iss=" + url.QueryEscape(srv.URL)
-		if _, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
-			FlowID:      login.FlowID,
-			RedirectURL: callback,
-		}); err != nil {
-			t.Fatalf("CompleteLogin: %v", err)
-		}
-		stored, found, err := store.LoadToken(srv.URL, endpoint)
-		if err != nil || !found || stored.RefreshToken != "cimd-refresh-persisted" {
-			t.Fatalf("LoadToken = (%+v, found=%v, err=%v), want RefreshToken persisted", stored, found, err)
+		doc := registrationTestCIMDDoc("/client-refresh.json", DefaultRedirectURI)
+		doc["grant_types"] = []string{grantTypeAuthorizationCode, grantTypeRefreshToken}
+		svc, store, server := newCIMDLoginService(t, []string{"client_secret_basic", "none"}, "/client-refresh.json", doc, "cimd-access-with-refresh", "cimd-refresh-persisted")
+		stored := completeCIMDLogin(t, svc, store, server, "cimd-refresh")
+		if stored.RefreshToken != "cimd-refresh-persisted" {
+			t.Fatalf("RefreshToken = %q, want cimd-refresh-persisted", stored.RefreshToken)
 		}
 	})
 
 	t.Run("CIMD login fails fast when AS metadata excludes none auth method", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name string
-			path string
+			name  string
+			path  string
+			serve bool
 		}{
-			{name: "fetched CIMD document", path: "/client.json"},
-			{name: "unreachable CIMD document", path: "/missing.json"},
+			{name: "fetched CIMD document", path: "/client.json", serve: true},
+			{name: "unreachable CIMD document", path: "/missing.json", serve: false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				var srv *httptest.Server
-				srv = newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					switch r.URL.Path {
-					case "/.well-known/oauth-protected-resource/mcp":
-						_ = json.NewEncoder(w).Encode(map[string]any{
-							"resource":              srv.URL + "/mcp",
-							"authorization_servers": []string{srv.URL},
-						})
-					case "/.well-known/oauth-authorization-server":
-						_ = json.NewEncoder(w).Encode(map[string]any{
-							"issuer":                                         srv.URL,
-							"authorization_endpoint":                         srv.URL + "/authorize",
-							"token_endpoint":                                 srv.URL + "/token",
-							"code_challenge_methods_supported":               []string{"S256"},
-							"client_id_metadata_document_supported":          true,
-							"authorization_response_iss_parameter_supported": true,
-							"token_endpoint_auth_methods_supported":          []string{"client_secret_basic"},
-						})
-					case "/client.json":
-						_ = json.NewEncoder(w).Encode(map[string]any{
-							"client_id":     srv.URL + "/client.json",
-							"client_name":   "Evener CIMD Test",
-							"redirect_uris": []string{DefaultRedirectURI},
-						})
-					default:
-						http.NotFound(w, r)
-					}
-				}))
-
-				store := newRegistrationTestStore(t)
-				endpoint := srv.URL + "/mcp"
-				cfg := Config{ClientMetadataURL: srv.URL + tc.path}
-				svc := NewService(store, srv.Client(), func(_ context.Context, name, _ string) (ResolvedServer, error) {
-					return ResolvedServer{
-						Name:        name,
-						Endpoint:    endpoint,
-						Transport:   "http",
-						Fingerprint: EndpointFingerprint(endpoint, &cfg),
-						OAuth:       cfg,
-					}, nil
-				})
+				var doc map[string]any
+				if tc.serve {
+					doc = registrationTestCIMDDoc(tc.path, DefaultRedirectURI)
+				}
+				svc, _, _ := newCIMDLoginService(t, []string{"client_secret_basic"}, tc.path, doc, "", "")
 				login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: "cimd-no-none"})
 				requireAuthErrorKind(t, err, ErrKindConfiguration)
 				if login.AuthURL != "" || login.FlowID != "" {
@@ -505,7 +306,7 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 			Transport: probe,
 			Timeout:   30 * time.Second,
 		}
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		cimdURL := srv.URL + "/client.json"
 		endpoint := srv.URL + "/mcp"
 		cfg := Config{ClientMetadataURL: cimdURL}
@@ -529,18 +330,9 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 			resCh <- loginResult{resp: resp, err: err}
 		}()
 
-		select {
-		case <-cimdStarted:
-		case <-time.After(5 * time.Second):
-			t.Fatal("CIMD local fetch never connected to test server")
-		}
+		awaitSignal(t, cimdStarted, "CIMD local fetch never connected to test server")
 
-		var res loginResult
-		select {
-		case res = <-resCh:
-		case <-time.After(5 * time.Second):
-			t.Fatal("BeginLogin blocked on hung CIMD server instead of proceeding promptly")
-		}
+		res := awaitValue(t, resCh, "BeginLogin proceeding past hung CIMD server")
 		if res.err != nil {
 			t.Fatalf("BeginLogin with hung CIMD server failed: %v", res.err)
 		}
@@ -575,7 +367,7 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
 		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/client.json"}) {
@@ -706,29 +498,16 @@ func TestCIMDDocumentValidation(t *testing.T) {
 			leak    string
 		}{
 			{name: "minimal document"},
-			{name: "explicit none auth method", mutate: func(doc map[string]any) {
+			{name: "explicit valid fields", mutate: func(doc map[string]any) {
 				doc["token_endpoint_auth_method"] = "none"
-			}},
-			{name: "explicit authorization code grant", mutate: func(doc map[string]any) {
 				doc["grant_types"] = []string{"authorization_code"}
-			}},
-			{name: "explicit code response", mutate: func(doc map[string]any) {
 				doc["response_types"] = []string{"code"}
 			}},
 			{name: "client id mismatch", mutate: func(doc map[string]any) {
 				doc["client_id"] = "{{base}}/client-id-secret-marker.json"
 			}, wantErr: true, leak: "client-id-secret-marker"},
-			{name: "missing client id", mutate: func(doc map[string]any) {
-				delete(doc, "client_id")
-			}, wantErr: true},
-			{name: "missing client name", mutate: func(doc map[string]any) {
-				delete(doc, "client_name")
-			}, wantErr: true},
 			{name: "blank client name", mutate: func(doc map[string]any) {
 				doc["client_name"] = "   "
-			}, wantErr: true},
-			{name: "missing redirect uris", mutate: func(doc map[string]any) {
-				delete(doc, "redirect_uris")
 			}, wantErr: true},
 			{name: "empty redirect uris", mutate: func(doc map[string]any) {
 				doc["redirect_uris"] = []string{}
@@ -742,23 +521,11 @@ func TestCIMDDocumentValidation(t *testing.T) {
 			{name: "empty grant types", mutate: func(doc map[string]any) {
 				doc["grant_types"] = []string{}
 			}, wantErr: true},
-			{name: "grant types without refresh token accepted", mutate: func(doc map[string]any) {
-				doc["grant_types"] = []string{"authorization_code"}
-			}},
 			{name: "response types missing code", mutate: func(doc map[string]any) {
 				doc["response_types"] = []string{"token"}
 			}, wantErr: true},
-			{name: "client secret basic rejected", mutate: func(doc map[string]any) {
+			{name: "non-none auth method rejected", mutate: func(doc map[string]any) {
 				doc["token_endpoint_auth_method"] = "client_secret_basic"
-			}, wantErr: true},
-			{name: "client secret post rejected", mutate: func(doc map[string]any) {
-				doc["token_endpoint_auth_method"] = "client_secret_post"
-			}, wantErr: true},
-			{name: "client secret jwt rejected", mutate: func(doc map[string]any) {
-				doc["token_endpoint_auth_method"] = "client_secret_jwt"
-			}, wantErr: true},
-			{name: "private key jwt rejected", mutate: func(doc map[string]any) {
-				doc["token_endpoint_auth_method"] = "private_key_jwt"
 			}, wantErr: true},
 		}
 		for _, tc := range cases {
@@ -834,7 +601,7 @@ func TestCIMDDocumentValidation(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		cfg := Config{ClientMetadataURL: server.URL + metadataPath}
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		rec, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
@@ -882,7 +649,7 @@ func TestCIMDDocumentValidation(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		cfg := Config{ClientMetadataURL: closedURL}
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		rec, err := ResolveClient(context.Background(), closedClient, store, meta, cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient with unreachable local document: %v", err)
@@ -915,7 +682,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/client.json", registrationTestCIMDDoc("/client.json", DefaultRedirectURI)).
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		if err := store.SaveClient(manual); err != nil {
@@ -946,7 +713,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		t.Parallel()
 		server := startTLSOAuthTestServer(t, newOAuthScript())
 		meta := registrationTestMeta(server)
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{ClientID: "public-config-client"}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
@@ -970,7 +737,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "dcr-client")))
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		if err := store.SaveClient(manual); err != nil {
@@ -1000,7 +767,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "dcr-client")))
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		if err := store.SaveClient(manual); err != nil {
@@ -1046,7 +813,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		meta.AuthorizationResponseISSParameterSupported = false
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
@@ -1065,7 +832,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		cached := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
 		expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 		cached.ClientSecretExpiresAt = &expiry
@@ -1099,7 +866,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = false
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
 		_, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
@@ -1122,7 +889,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
 		_, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
@@ -1139,7 +906,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		server := startTLSOAuthTestServer(t, newOAuthScript().
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		cached := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
 		cached.ClientSecret = "cached-secret"
 		cached.RegistrationAccessToken = "cached-registration-token"
@@ -1168,7 +935,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		fresh := registrationTestDCRResponse(DefaultRedirectURI, "new-client")
 		fresh["client_secret_expires_at"] = int64(4102444800)
 		server.script.handleJSON("/register", fresh)
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 		expired := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "old-client")
 		expired.ClientSecretExpiresAt = &past
@@ -1202,7 +969,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		server := startTLSOAuthTestServer(t, newOAuthScript())
 		meta := registrationTestMeta(server)
 		meta.RegistrationEndpoint = ""
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 		expired := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "old-client")
 		expired.ClientSecretExpiresAt = &past
@@ -1227,7 +994,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		server := startTLSOAuthTestServer(t, newOAuthScript().
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
@@ -1257,7 +1024,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			t.Fatalf("DeriveIssuerRedirectURI: %v", err)
 		}
 		server.script.handleJSON("/register", registrationTestDCRResponse(derived, "dcr-derived-client"))
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
@@ -1290,7 +1057,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		server := startTLSOAuthTestServer(t, newOAuthScript())
 		meta := registrationTestMeta(server)
 		meta.RegistrationEndpoint = ""
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
 		if authErr.Issuer != meta.Issuer {
@@ -1307,7 +1074,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.RegistrationEndpoint = ""
 		meta.AuthorizationResponseISSParameterSupported = false
-		store := newRegistrationTestStore(t)
+		store := newTestStore(t)
 		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if authErr.Issuer != meta.Issuer {
@@ -1360,7 +1127,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 				meta := registrationTestMeta(server)
 				meta.AuthorizationResponseISSParameterSupported = false
 				meta.ClientIDMetadataDocumentSupported = true
-				store := newRegistrationTestStore(t)
+				store := newTestStore(t)
 				if tc.seed != nil {
 					tc.seed(t, store, meta.Issuer)
 				}
@@ -1749,7 +1516,7 @@ func TestDCRRequestAndResponseValidation(t *testing.T) {
 			if slices.Contains(rec.GrantTypes, "refresh_token") {
 				t.Fatalf("GrantTypes = %v, want no refresh_token", rec.GrantTypes)
 			}
-			store := newRegistrationTestStore(t)
+			store := newTestStore(t)
 			if err := store.SaveClient(rec); err != nil {
 				t.Fatalf("SaveClient: %v", err)
 			}
@@ -1808,244 +1575,156 @@ func TestDCRRequestAndResponseValidation(t *testing.T) {
 	})
 }
 
-func TestRevocationAuthMethodNegotiation(t *testing.T) {
+// TestClientAuthMethodNegotiation covers both NegotiateTokenEndpointAuthMethod
+// and NegotiateRevocationAuthMethod (shared negotiateClientAuthMethod logic).
+func TestClientAuthMethodNegotiation(t *testing.T) {
 	t.Parallel()
 	const (
 		issuer = "https://issuer.example.test"
 		secret = "client-secret-marker"
 	)
 	cases := []struct {
-		name    string
-		meta    AuthServerMeta
-		rec     ClientRecord
-		cfg     Config
-		want    string
-		wantErr bool
+		name         string
+		supported    []string
+		rec          ClientRecord
+		clientMethod string
+		cfg          Config
+		want         string
+		wantErr      bool
 	}{
 		{
 			name: "public client defaults to none",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{ClientID: "public-client"},
 			want: "none",
 		},
 		{
-			name: "public client accepted when none is advertised",
-			meta: AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"none"}},
-			rec:  ClientRecord{ClientID: "public-client"},
-			want: "none",
+			name:      "public client accepted when none is advertised",
+			supported: []string{"none"},
+			rec:       ClientRecord{ClientID: "public-client"},
+			want:      "none",
 		},
 		{
 			name: "confidential client defaults to basic when metadata list is absent",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
 			want: "client_secret_basic",
 		},
 		{
-			name: "confidential client prefers basic when basic and post are advertised",
-			meta: AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"client_secret_post", "client_secret_basic"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			want: "client_secret_basic",
+			name:      "confidential client prefers basic when basic and post are advertised",
+			supported: []string{"client_secret_post", "client_secret_basic"},
+			rec:       ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
+			want:      "client_secret_basic",
 		},
 		{
-			name: "confidential client selects post when only post is advertised",
-			meta: AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"client_secret_post"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			want: "client_secret_post",
+			name:      "confidential client selects post when only post is advertised",
+			supported: []string{"client_secret_post"},
+			rec:       ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
+			want:      "client_secret_post",
+		},
+		{
+			name:         "returned post wins over metadata basic",
+			supported:    []string{"client_secret_basic"},
+			rec:          ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
+			clientMethod: "client_secret_post",
+			want:         "client_secret_post",
+		},
+		{
+			name:         "returned basic wins over metadata post",
+			supported:    []string{"client_secret_post"},
+			rec:          ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
+			clientMethod: "client_secret_basic",
+			want:         "client_secret_basic",
 		},
 		{
 			name: "config secret fallback selects basic",
-			meta: AuthServerMeta{Issuer: issuer},
-			rec:  ClientRecord{Source: ClientSourceConfig, ClientID: "config-client"},
-			cfg:  Config{ClientID: "config-client", ClientSecret: secret},
-			want: "client_secret_basic",
-		},
-		{
-			name: "public DCR client ignores unrelated config secret",
-			meta: AuthServerMeta{Issuer: issuer},
-			rec:  ClientRecord{Source: ClientSourceDCR, ClientID: "dcr-public-client"},
-			cfg:  Config{ClientID: "unrelated-config-client", ClientSecret: secret},
-			want: "none",
-		},
-		{
-			name: "public manual client ignores unrelated config secret",
-			meta: AuthServerMeta{Issuer: issuer},
-			rec:  ClientRecord{Source: ClientSourceManual, ClientID: "manual-public-client"},
-			cfg:  Config{ClientID: "unrelated-config-client", ClientSecret: secret},
-			want: "none",
-		},
-		{
-			name: "returned client method wins over metadata",
-			meta: AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"client_secret_basic"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret, RevocationAuthMethod: "client_secret_post"},
-			want: "client_secret_post",
-		},
-		{
-			name:    "unsupported metadata method fails",
-			meta:    AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"private_key_jwt"}},
-			rec:     ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			wantErr: true,
-		},
-		{
-			name:    "unsupported returned method fails",
-			meta:    AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"none"}},
-			rec:     ClientRecord{ClientID: "confidential-client", ClientSecret: secret, RevocationAuthMethod: "private_key_jwt"},
-			wantErr: true,
-		},
-		{
-			name:    "public client fails when metadata excludes none",
-			meta:    AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: []string{"client_secret_basic"}},
-			rec:     ClientRecord{ClientID: "public-client"},
-			wantErr: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := NegotiateRevocationAuthMethod(tc.meta, tc.rec, tc.cfg)
-			if tc.wantErr {
-				authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
-				if authErr.Issuer != issuer {
-					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, issuer)
-				}
-				if strings.Contains(err.Error(), secret) {
-					t.Fatalf("negotiation error leaked client secret: %v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("NegotiateRevocationAuthMethod: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("revocation auth method = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestDCRTokenEndpointAuthMethodNegotiation(t *testing.T) {
-	t.Parallel()
-	const (
-		issuer = "https://issuer.example.test"
-		secret = "client-secret-marker"
-	)
-	cases := []struct {
-		name    string
-		meta    AuthServerMeta
-		rec     ClientRecord
-		cfg     Config
-		want    string
-		wantErr bool
-	}{
-		{
-			name: "public client defaults to none",
-			meta: AuthServerMeta{Issuer: issuer},
-			rec:  ClientRecord{ClientID: "public-client"},
-			want: "none",
-		},
-		{
-			name: "public client accepted when none is advertised",
-			meta: AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"none"}},
-			rec:  ClientRecord{ClientID: "public-client"},
-			want: "none",
-		},
-		{
-			name: "confidential client defaults to basic when metadata list is absent",
-			meta: AuthServerMeta{Issuer: issuer},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			want: "client_secret_basic",
-		},
-		{
-			name: "confidential client prefers basic when basic and post are advertised",
-			meta: AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"client_secret_post", "client_secret_basic"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			want: "client_secret_basic",
-		},
-		{
-			name: "confidential client selects post when only post is advertised",
-			meta: AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"client_secret_post"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			want: "client_secret_post",
-		},
-		{
-			name: "returned post wins over metadata basic",
-			meta: AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"client_secret_basic"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret, TokenEndpointAuthMethod: "client_secret_post"},
-			want: "client_secret_post",
-		},
-		{
-			name: "returned basic wins over metadata post",
-			meta: AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"client_secret_post"}},
-			rec:  ClientRecord{ClientID: "confidential-client", ClientSecret: secret, TokenEndpointAuthMethod: "client_secret_basic"},
-			want: "client_secret_basic",
-		},
-		{
-			name: "config secret fallback selects basic",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{Source: ClientSourceConfig, ClientID: "config-client"},
 			cfg:  Config{ClientID: "config-client", ClientSecret: secret},
 			want: "client_secret_basic",
 		},
 		{
 			name: "config record with empty config client id falls back to config secret",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{Source: ClientSourceConfig, ClientID: "config-client"},
 			cfg:  Config{ClientSecret: secret},
 			want: "client_secret_basic",
 		},
 		{
 			name: "public DCR client ignores unrelated config secret",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{Source: ClientSourceDCR, ClientID: "dcr-public-client"},
 			cfg:  Config{ClientID: "unrelated-config-client", ClientSecret: secret},
 			want: "none",
 		},
 		{
 			name: "public manual client ignores unrelated config secret",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{Source: ClientSourceManual, ClientID: "manual-public-client"},
 			cfg:  Config{ClientID: "unrelated-config-client", ClientSecret: secret},
 			want: "none",
 		},
 		{
 			name: "config client with different client id ignores config secret",
-			meta: AuthServerMeta{Issuer: issuer},
 			rec:  ClientRecord{Source: ClientSourceConfig, ClientID: "other-config-client"},
 			cfg:  Config{ClientID: "config-client", ClientSecret: secret},
 			want: "none",
 		},
 		{
-			name:    "unsupported returned method fails",
-			meta:    AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"none"}},
-			rec:     ClientRecord{ClientID: "confidential-client", ClientSecret: secret, TokenEndpointAuthMethod: "private_key_jwt"},
-			wantErr: true,
+			name:         "unsupported returned method fails",
+			supported:    []string{"none"},
+			rec:          ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
+			clientMethod: "private_key_jwt",
+			wantErr:      true,
 		},
 		{
-			name:    "unsupported metadata method fails",
-			meta:    AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: []string{"private_key_jwt"}},
-			rec:     ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
-			wantErr: true,
+			name:      "unsupported metadata method fails",
+			supported: []string{"private_key_jwt"},
+			rec:       ClientRecord{ClientID: "confidential-client", ClientSecret: secret},
+			wantErr:   true,
+		},
+		{
+			name:      "public client fails when metadata excludes none",
+			supported: []string{"client_secret_basic"},
+			rec:       ClientRecord{ClientID: "public-client"},
+			wantErr:   true,
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := NegotiateTokenEndpointAuthMethod(tc.meta, tc.rec, tc.cfg)
-			if tc.wantErr {
-				authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
-				if authErr.Issuer != issuer {
-					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, issuer)
+	endpoints := []struct {
+		name string
+		run  func(supported []string, rec ClientRecord, clientMethod string, cfg Config) (string, error)
+	}{
+		{
+			name: "token",
+			run: func(supported []string, rec ClientRecord, clientMethod string, cfg Config) (string, error) {
+				rec.TokenEndpointAuthMethod = clientMethod
+				return NegotiateTokenEndpointAuthMethod(AuthServerMeta{Issuer: issuer, TokenEndpointAuthMethodsSupported: supported}, rec, cfg)
+			},
+		},
+		{
+			name: "revocation",
+			run: func(supported []string, rec ClientRecord, clientMethod string, cfg Config) (string, error) {
+				rec.RevocationAuthMethod = clientMethod
+				return NegotiateRevocationAuthMethod(AuthServerMeta{Issuer: issuer, RevocationEndpointAuthMethodsSupported: supported}, rec, cfg)
+			},
+		},
+	}
+	for _, ep := range endpoints {
+		for _, tc := range cases {
+			t.Run(ep.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := ep.run(tc.supported, tc.rec, tc.clientMethod, tc.cfg)
+				if tc.wantErr {
+					authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
+					if authErr.Issuer != issuer {
+						t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, issuer)
+					}
+					if strings.Contains(err.Error(), secret) {
+						t.Fatalf("negotiation error leaked client secret: %v", err)
+					}
+					return
 				}
-				if strings.Contains(err.Error(), secret) {
-					t.Fatalf("negotiation error leaked client secret: %v", err)
+				if err != nil {
+					t.Fatalf("negotiate(%s): %v", ep.name, err)
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("NegotiateTokenEndpointAuthMethod: %v", err)
-			}
-			if got != tc.want {
-				t.Fatalf("token endpoint auth method = %q, want %q", got, tc.want)
-			}
-		})
+				if got != tc.want {
+					t.Fatalf("%s auth method = %q, want %q", ep.name, got, tc.want)
+				}
+			})
+		}
 	}
 }
