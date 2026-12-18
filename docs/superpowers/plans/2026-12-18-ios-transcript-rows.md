@@ -66,7 +66,14 @@ Each slice is one pull request against `main`, built on the one before it.
    six lines and keeps the last three lines of output, then a "Full details"
    row in place of the magnifier button, carrying the facts (lines left, exit
    status and time, error). A patch previews as a diff. An error is code.
-3. **Notices, link rows, cards, the agent's voice.** Short notices take the
+3. **Grouping.** A stretch belongs to one turn. It exists from its first
+   action at every level, Custom included, closed at Chat and open elsewhere.
+   Every hook result (context added, or a failure) and handed-over notes are
+   counted members; thoughts, nudges and reminders are members that are not
+   counted. A failure inside a stretch, a failed hook included, shows on its
+   count line, and so does running work. A running call is listed from its
+   start. A failed member is a step like its neighbours.
+4. **Notices, link rows, cards, the agent's voice.** Short notices take the
    slot. A long notice folds behind its own first words. A failed hook is red
    with a diamond. A warning is a row with the needs-you dot. Job, watch and
    agent rows hang their one line of output or three lines of report from the
@@ -74,13 +81,6 @@ Each slice is one pull request against `main`, built on the one before it.
    row. A quiet note is a reply in secondary ink with its commentary under it,
    at every level. Chat also keeps decisions, warnings and errors. A turn's
    numbers are a marker. Notes are set in the agent's face.
-4. **Grouping.** A stretch belongs to one turn. It exists from its first
-   action at every level, Custom included, closed at Chat and open elsewhere.
-   Every hook result (context added, or a failure) and handed-over notes are
-   counted members; thoughts, nudges and reminders are members that are not
-   counted. A failure inside a stretch, a failed hook included, shows on its
-   count line, and so does running work. A running call is listed from its
-   start. A failed member is a step like its neighbours.
 5. **Taps and state.** Starting an agent and messaging one are link rows.
    Notifications delivered together fold alone. Folds persist with the reading
    position across leaving, reopening and a relaunch. Closing a stretch keeps
@@ -100,7 +100,7 @@ later slice is the right place to reshape it:
   space of its own, the pull under the row's line, the row staying in front,
   and whether the opened content starts with controls. It replaces
   `underRow(clearOfRow:)` and each row's own stack.
-- **Slice 3:** `DestinationRow` takes its frame (the transcript's slot, or
+- **Slice 4:** `DestinationRow` takes its frame (the transcript's slot, or
   the target of a row inside another row) from its caller, in place of
   `standsAlone`.
 - **Slice 6:** a folded thought cuts its words through `FoldLine`'s `kept`,
