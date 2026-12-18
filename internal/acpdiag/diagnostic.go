@@ -173,7 +173,8 @@ func Build(ctx context.Context, in Input) (Diagnostic, bool) {
 		d.InitializeName, d.InitializeVersion = le.InitializeName, le.InitializeVersion
 	}
 	if in.Resolved {
-		d.AgentVersion = in.Profile.Version(ctx)
+		secrets := in.Profile.Secrets(in.Profile.NewCommand(ctx, in.WorkingDir))
+		d.AgentVersion = acpclient.ScrubIdentity(in.Profile.Version(ctx), secrets)
 		for _, name := range in.Profile.DeclaredEnv() {
 			_, set := lookupEnv(in.Env, name)
 			d.DeclaredEnv = append(d.DeclaredEnv, EnvName{Name: name, Set: set})

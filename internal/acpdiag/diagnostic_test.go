@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpprofile"
@@ -99,6 +100,43 @@ func TestBuildCopiesLaunchFacts(t *testing.T) {
 	}
 	if d.AgentVersion != "" {
 		t.Fatalf("AgentVersion %q set for an unresolved profile", d.AgentVersion)
+	}
+}
+
+func TestBuildScrubsTheAgentVersion(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	const token = "tokenvalue123"
+	t.Setenv("PATH", bin)
+	t.Setenv("OFFICE_TOKEN", token)
+	agent := filepath.Join(bin, "office-agent")
+	script := "#!/bin/sh\nprintf '\\033[31mv1 \\001 %s ' \"$OFFICE_TOKEN\"\n" +
+		"i=0; while [ $i -lt 60 ]; do printf 'abcdefghi '; i=$((i+1)); done\necho\n"
+	if err := os.WriteFile(agent, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry := "[[harness]]\nid='office'\ncommand='" + agent + "'\nenv=['OFFICE_TOKEN']\n"
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(registry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := acpprofile.Lookup(root, "office")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, ok := Build(context.Background(), Input{
+		Root: root, ID: "office", Profile: profile, Resolved: true, Err: errors.New("failed"), Env: os.Environ(),
+	})
+	if !ok {
+		t.Fatal("Build declined a failure")
+	}
+	if d.AgentVersion == "" {
+		t.Fatal("AgentVersion is empty; the probe did not run")
+	}
+	if strings.ContainsAny(d.AgentVersion, "\x1b\x01") || strings.Contains(d.AgentVersion, token) {
+		t.Fatalf("AgentVersion kept harness output: %q", d.AgentVersion)
+	}
+	if len(d.AgentVersion) > 256 || !utf8.ValidString(d.AgentVersion) {
+		t.Fatalf("AgentVersion length %d, valid UTF-8 %v", len(d.AgentVersion), utf8.ValidString(d.AgentVersion))
 	}
 }
 
