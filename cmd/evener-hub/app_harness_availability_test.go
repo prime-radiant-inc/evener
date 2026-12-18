@@ -46,7 +46,7 @@ func TestKnownPrivateDamageInvalidatesAvailabilityAndCheck(t *testing.T) {
 }
 
 func TestDamagedPrivateRegistrationAllowsDisableAndIndependentSelection(t *testing.T) {
-	for _, source := range []string{"manual", "external", "disabled"} {
+	for _, source := range []string{"manual", "disabled"} {
 		t.Run(source, func(t *testing.T) {
 			h, bin, row := managedCodex(t)
 			root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
@@ -63,24 +63,40 @@ func TestDamagedPrivateRegistrationAllowsDisableAndIndependentSelection(t *testi
 				testwait.Until(t, "disable damaged registration", func() bool { return !row().Registered })
 				return
 			}
-			want := "/bin/sh"
-			if source == "manual" {
-				if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='codex'\ncommand='/bin/sh'\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				want = filepath.Join(os.Getenv("PATH"), "codex-acp")
-				if err := os.Symlink("/bin/sh", want); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Remove(filepath.Join(bin, "codex-acp")); err != nil {
-					t.Fatal(err)
-				}
+			if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='codex'\ncommand='/bin/sh'\n"), 0600); err != nil {
+				t.Fatal(err)
 			}
 			p, err := acpprofile.Lookup(root, "codex")
-			if e := row(); err != nil || p.Command != want || !e.Installed || !e.Registered || e.LaunchBlocked {
+			if e := row(); err != nil || p.Command != "/bin/sh" || !e.Installed || !e.Registered || e.LaunchBlocked {
 				t.Fatalf("independent selection: %+v, %v, %v", e, p, err)
 			}
 		})
+	}
+}
+
+// TestPathAdapterCannotReplaceDamagedManagedConnector pins the connector
+// precedence: a built-in recipe resolves its connector only from the managed
+// directory, so an adapter on PATH neither installs the row nor unblocks it.
+func TestPathAdapterCannotReplaceDamagedManagedConnector(t *testing.T) {
+	h, bin, row := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	if err := os.Remove(filepath.Join(bin, "codex-acp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.inspect(root, "codex", nil); err == nil {
+		t.Fatal("missing connector passed inspection")
+	}
+	if err := os.Symlink("/bin/sh", filepath.Join(os.Getenv("PATH"), "codex-acp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acpprofile.Lookup(root, "codex"); err == nil {
+		t.Fatal("adapter on PATH replaced the managed connector")
+	}
+	testwait.Until(t, "damage after connector removal", func() bool {
+		e := row()
+		return !e.Inspecting && e.RepairRequired
+	})
+	if e := row(); e.Installed {
+		t.Fatalf("path adapter changed the row: %+v", e)
 	}
 }

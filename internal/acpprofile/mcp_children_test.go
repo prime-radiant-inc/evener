@@ -12,6 +12,7 @@ func loadMCPBlockProfile(t *testing.T, block string) Profile {
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)
 	installAdapter(t, bin, "codex-acp")
+	installAdapter(t, bin, "codex")
 	writeRegistry(t, root, "[[harness]]\nid='codex'\n"+block)
 	profiles, err := Load(root)
 	if err != nil {

@@ -28,7 +28,11 @@ import (
 func managedCodex(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEntry) {
 	t.Helper()
 	acpTestHost(t)
-	t.Setenv("PATH", t.TempDir())
+	pathDir := t.TempDir()
+	t.Setenv("PATH", pathDir)
+	if err := os.WriteFile(filepath.Join(pathDir, "codex"), []byte("operator agent"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +74,30 @@ func managedCodex(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEn
 	return h, bin, row
 }
 
+// stageManagedConnector writes the connector and receipt a complete Settings
+// installation carries, so recovery sees a publication rather than a bare
+// operator-provided executable.
+func stageManagedConnector(t *testing.T, root, id, name, pin string, data []byte) string {
+	t.Helper()
+	dir := filepath.Join(root, "harnesses", id, "bin")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	receipt := map[string]string{"@" + name: pin, name: fmt.Sprintf("%x", sha256.Sum256(data))}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", id, "receipt.json"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func harnessRow(t *testing.T, h *harnessAdmin, id string) func() appwire.HarnessEntry {
 	return func() appwire.HarnessEntry {
 		t.Helper()
@@ -92,7 +120,11 @@ const piMain = "node_modules/pi-acp/dist/index.js"
 func managedPi(t *testing.T) (root, bin string) {
 	t.Helper()
 	acpTestHost(t)
-	t.Setenv("PATH", t.TempDir())
+	pathDir := t.TempDir()
+	t.Setenv("PATH", pathDir)
+	if err := os.WriteFile(filepath.Join(pathDir, "pi"), []byte("operator agent"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -319,25 +351,21 @@ func BenchmarkManagedPiInventory(b *testing.B) {
 }
 
 func TestHarnessMissingExecutableDisallowsInstall(t *testing.T) {
-	for _, fallback := range []bool{false, true} {
-		t.Run(fmt.Sprintf("fallback=%t", fallback), func(t *testing.T) {
-			h, bin, row := managedCodex(t)
-			if fallback {
-				if err := os.Symlink("/bin/sh", filepath.Join(os.Getenv("PATH"), "codex-acp")); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := os.Remove(filepath.Join(bin, "codex-acp")); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "install"}); err == nil {
-				t.Fatal("accepted install over a damaged publication")
-			}
-			testwait.Until(t, "missing executable inspection", func() bool { return !row().Inspecting })
-			if e := row(); e.Installed != fallback || !e.RepairRequired || e.RepairComponent != "codex-acp" {
-				t.Fatalf("missing executable: %+v", e)
-			}
-		})
+	h, bin, row := managedCodex(t)
+	// An adapter on PATH cannot replace the managed connector: the built-in
+	// connector resolves only from its managed directory.
+	if err := os.Symlink("/bin/sh", filepath.Join(os.Getenv("PATH"), "codex-acp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(bin, "codex-acp")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "install"}); err == nil {
+		t.Fatal("accepted install over a damaged publication")
+	}
+	testwait.Until(t, "missing executable inspection", func() bool { return !row().Inspecting })
+	if e := row(); e.Installed || !e.RepairRequired || e.RepairComponent != "codex-acp" {
+		t.Fatalf("missing executable: %+v", e)
 	}
 }
 

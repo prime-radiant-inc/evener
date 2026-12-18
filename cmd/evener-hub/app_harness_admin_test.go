@@ -37,9 +37,14 @@ func TestHarnessFailedInstallReceipt(t *testing.T) {
 
 func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "executed")
-	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("#!/bin/sh\n: >"+marker+"\n"), 0700); err != nil {
+	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\n: >"+marker+"\n"))
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)

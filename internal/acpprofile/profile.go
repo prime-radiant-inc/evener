@@ -15,12 +15,13 @@ import (
 )
 
 type Profile struct {
-	ID, Label, Command string
-	Args               []string
-	env                []string
-	binDir             string
-	mcpTools           bool
-	mcpChildren        []string
+	ID, Label, Command, Agent string
+	Args                      []string
+	env                       []string
+	binDir                    string
+	agentPath                 string
+	mcpTools                  bool
+	mcpChildren               []string
 }
 
 // MCPToolsEnabled reports whether this profile opted in to session-supplied
@@ -33,11 +34,11 @@ func (p Profile) MCPToolsEnabled() bool { return p.mcpTools }
 func (p Profile) MCPChildren() []string { return slices.Clone(p.mcpChildren) }
 
 var recipes = map[string]Profile{
-	"opencode":    {Label: "OpenCode", Command: "opencode", Args: []string{"acp"}},
-	"pi":          {Label: "Pi", Command: "pi-acp"},
-	"antigravity": {Label: "Antigravity", Command: "agy", Args: []string{"acp"}},
-	"claude":      {Label: "Claude", Command: "claude-agent-acp"},
-	"codex":       {Label: "Codex", Command: "codex-acp"},
+	"opencode":    {Label: "OpenCode", Command: "opencode", Agent: "opencode", Args: []string{"acp"}},
+	"pi":          {Label: "Pi", Command: "pi-acp", Agent: "pi"},
+	"antigravity": {Label: "Antigravity", Command: "agy", Agent: "agy", Args: []string{"acp"}},
+	"claude":      {Label: "Claude", Command: "claude-agent-acp", Agent: "claude"},
+	"codex":       {Label: "Codex", Command: "codex-acp", Agent: "codex"},
 }
 
 var profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -51,7 +52,7 @@ func Load(stateDir string) ([]Profile, error) {
 	}
 	var out []Profile
 	for _, row := range rows {
-		if row.registered && row.Command != "" && !row.launchBlocked {
+		if row.registered && row.installed() && !row.launchBlocked {
 			out = append(out, row.Profile)
 		}
 	}
@@ -115,6 +116,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 				return nil, nil, fmt.Errorf("ACP profile %q needs an explicit executable", h.ID)
 			}
 			p.Args = slices.Clone(recipe.Args)
+			p.Agent = recipe.Agent
 			if p.Label == "" {
 				p.Label = recipe.Label
 			}
@@ -202,9 +204,6 @@ func (p Profile) Environment(parent []string) []string {
 			if len(dirs) == 0 {
 				dirs = []string{"/usr/bin", "/bin"}
 			}
-			if p.binDir != "" {
-				dirs = append([]string{p.binDir}, dirs...)
-			}
 			entry = "PATH=" + strings.Join(dirs, string(os.PathListSeparator))
 		case "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR":
 			if !filepath.IsAbs(value) {
@@ -218,11 +217,11 @@ func (p Profile) Environment(parent []string) []string {
 		}
 		out = append(out, entry)
 	}
-	if !hasPath && p.binDir != "" {
-		out = append(out, "PATH="+p.binDir+":/usr/bin:/bin")
+	if !hasPath {
+		out = append(out, "PATH=/usr/bin:/bin")
 	}
-	if p.ID == "codex" && p.binDir != "" {
-		out = append(out, "CODEX_PATH="+filepath.Join(p.binDir, "codex"))
+	if p.ID == "codex" && p.agentPath != "" {
+		out = append(out, "CODEX_PATH="+p.agentPath)
 	}
 	return out
 }
@@ -240,5 +239,6 @@ func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []st
 	owner := parent
 	owner.env = declared
 	owner.binDir = ""
+	owner.agentPath = ""
 	return owner.Environment(hostEnv)
 }

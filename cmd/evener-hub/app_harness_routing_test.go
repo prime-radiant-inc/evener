@@ -10,14 +10,20 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 	const token = "receiver-test-capability"
 	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageManagedConnector(t, root, "codex", "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\nexit 1\n"))
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)

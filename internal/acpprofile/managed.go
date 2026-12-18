@@ -23,6 +23,64 @@ type registryRow struct {
 	manual, registered, launchBlocked bool
 }
 
+// installPointers names the vendor source that installs each operator-owned
+// agent program. A connector is Evener's, so it carries no pointer: Settings
+// installs it.
+var installPointers = map[string]string{
+	"claude":   "https://www.npmjs.com/package/@anthropic-ai/claude-code",
+	"codex":    "https://www.npmjs.com/package/@openai/codex",
+	"pi":       "https://github.com/earendil-works/pi",
+	"opencode": "https://github.com/anomalyco/opencode",
+	"agy":      "https://antigravity.google/docs/cli/acp",
+	"node":     "https://nodejs.org/",
+}
+
+// nodeConnectors run on the operator's Node from PATH.
+var nodeConnectors = map[string]bool{"pi": true, "codex": true}
+
+func connectorRecipe(id string) bool {
+	_, _, ok := acpinstall.Connector(id)
+	return ok
+}
+
+// MissingFact names a program a harness needs and the vendor source that
+// installs it. Connectors carry no install pointer.
+type MissingFact struct {
+	Program, Install string
+}
+
+func (r registryRow) installed() bool {
+	if r.Command == "" {
+		return false
+	}
+	if r.manual || !connectorRecipe(r.ID) {
+		return true
+	}
+	return r.agentPath != ""
+}
+
+// missing names the first program that keeps this row from launching. Node is
+// not part of installed: the brief's launchable contract is the connector plus
+// the agent, and a missing Node is reported as an operator fact.
+func (r registryRow) missing() *MissingFact {
+	if r.manual {
+		return nil
+	}
+	program := ""
+	switch {
+	case r.Command == "":
+		program = recipes[r.ID].Command
+	case connectorRecipe(r.ID) && r.agentPath == "":
+		program = r.Agent
+	case nodeConnectors[r.ID] && resolveCommand("node", absolutePathEntries(os.Getenv("PATH"))) == "":
+		program = "node"
+	}
+	if program == "" {
+		return nil
+	}
+	return &MissingFact{Program: program, Install: installPointers[program]}
+}
+
 func resolveCommand(name string, dirs []string) string {
 	for _, dir := range dirs {
 		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
@@ -81,12 +139,18 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 		p.mcpTools = policies[id].tools
 		p.mcpChildren = policies[id].children
 		dir := filepath.Join(root, "harnesses", id, "bin")
-		name := p.Command
-		p.Command = resolveCommand(name, []string{dir})
-		if p.Command != "" {
-			p.binDir = dir
+		if connectorRecipe(id) {
+			// The connector is Evener's and resolves only from its managed
+			// directory; the agent is the operator's and resolves on PATH.
+			p.Command = resolveCommand(p.Command, []string{dir})
+			if p.Command != "" {
+				p.binDir = dir
+			}
+			p.agentPath = resolveCommand(p.Agent, absolutePathEntries(os.Getenv("PATH")))
 		} else {
-			p.Command = resolveCommand(name, absolutePathEntries(os.Getenv("PATH")))
+			// A native harness has no connector: the agent is the command.
+			p.Command = resolveCommand(p.Command, absolutePathEntries(os.Getenv("PATH")))
+			p.agentPath = p.Command
 		}
 		rows = append(rows, registryRow{Profile: p, registered: enabled[id], launchBlocked: p.binDir != "" && acpinstall.LaunchBlocked(root, id)})
 	}
@@ -99,6 +163,10 @@ type InventoryEntry struct {
 	BuiltIn, Manual, Registered, Installed bool
 	PrivateExecutable                      bool
 	LaunchBlocked                          bool
+	Connector, ConnectorVersion            string
+	Agent, AgentPath, AgentSource          string
+	Missing                                *MissingFact
+	Leftover                               bool
 }
 
 var loginCommands = map[string][]string{
@@ -116,7 +184,9 @@ func (p Profile) loginCommand() string {
 	}
 	var dirs []string
 	pathSuffix := ""
-	if p.binDir != "" {
+	if p.binDir != "" && filepath.Base(p.Command) == args[0] {
+		// The login tool is the connector itself, so it resolves from the
+		// managed directory; its companions still come from PATH.
 		// A directory containing the path separator cannot be one PATH entry.
 		if strings.ContainsRune(p.binDir, os.PathListSeparator) {
 			return ""
@@ -165,14 +235,29 @@ func Inspect(root, id string) (entry InventoryEntry, found bool, err error) {
 
 func inventoryEntry(root string, row registryRow) InventoryEntry {
 	_, builtIn := recipes[row.ID]
-	entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.Command != ""}
+	entry := InventoryEntry{ID: row.ID, Label: row.Label, BuiltIn: builtIn, Manual: row.manual, Registered: row.registered, Installed: row.installed()}
 	entry.PrivateExecutable = row.binDir != ""
 	entry.LaunchBlocked = row.launchBlocked
+	if builtIn {
+		entry.Leftover = acpinstall.Leftover(root, row.ID)
+	}
 	if row.manual {
 		entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
-	} else {
-		entry.LoginCommand = row.loginCommand()
+		entry.AgentSource = "manual"
+		if row.Command != "" {
+			entry.Agent, entry.AgentPath = filepath.Base(row.Command), row.Command
+		}
+		return entry
 	}
+	entry.Agent, entry.AgentPath, entry.AgentSource = row.Agent, row.agentPath, "path"
+	if _, version, ok := acpinstall.Connector(row.ID); ok {
+		entry.ConnectorVersion = version
+		if row.Command != "" {
+			entry.Connector = row.Command
+		}
+	}
+	entry.Missing = row.missing()
+	entry.LoginCommand = row.loginCommand()
 	return entry
 }
 
@@ -207,8 +292,12 @@ func setEnabled(root, id string, enable bool) error {
 			if row.manual {
 				return fmt.Errorf("ACP profile %q belongs to the manual registry", id)
 			}
-			if enable && row.Command == "" {
-				return fmt.Errorf("ACP profile %q: %w", id, os.ErrNotExist)
+			if enable && !row.installed() {
+				program := id
+				if missing := row.missing(); missing != nil {
+					program = missing.Program
+				}
+				return fmt.Errorf("ACP profile %q needs %s: %w", id, program, os.ErrNotExist)
 			}
 			break
 		}

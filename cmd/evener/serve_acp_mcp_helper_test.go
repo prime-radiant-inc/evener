@@ -627,6 +627,7 @@ func TestServeACPMCPSettingsManagedOptInKeepsGate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['codex']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	f.installOperatorAgent("codex")
 	baseline := inventoryRow(t, f.root, "codex")
 	if !baseline.Registered || !baseline.Installed || !baseline.PrivateExecutable {
 		t.Fatalf("baseline managed codex row = %+v, want registered, installed from its private bin directory", gateShapeOf(baseline))

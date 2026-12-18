@@ -114,6 +114,18 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte(script), 0o755); err != nil {
 		f.t.Fatal(err)
 	}
+	f.installOperatorAgent("pi")
+}
+
+// installOperatorAgent stages an operator-owned agent on the fixture PATH: the
+// managed directories never carry an agent.
+func (f *acpMCPFixture) installOperatorAgent(name string) {
+	f.t.Helper()
+	dir := f.t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // serveDepsFor builds the serve deps every fixture boot shares and captures

@@ -11,12 +11,15 @@ import (
 )
 
 func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
-	for _, tc := range []struct{ id, adapter, cli, args string }{
-		{"pi", "pi-acp", "pi-acp", "--terminal-login"},
-		{"opencode", "opencode", "opencode", "auth|login"},
-		{"codex", "codex-acp", "codex", "login"},
-		{"antigravity", "agy", "agy", "acp|--login"},
-		{"claude", "claude-agent-acp", "claude", "auth|login"},
+	for _, tc := range []struct {
+		id, adapter, cli, args string
+		managed                bool
+	}{
+		{"pi", "pi-acp", "pi-acp", "--terminal-login", true},
+		{"opencode", "opencode", "opencode", "auth|login", false},
+		{"codex", "codex-acp", "codex", "login", true},
+		{"antigravity", "agy", "agy", "acp|--login", false},
+		{"claude", "claude-agent-acp", "claude", "auth|login", true},
 	} {
 		for _, source := range []string{"private", "external", "missing-cli", "override"} {
 			if source == "missing-cli" && tc.cli == tc.adapter {
@@ -49,11 +52,14 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 					}
 				}
 				write(filepath.Join(bin, tc.adapter), "#!/bin/sh\nexit 21\n")
-				write(filepath.Join(terminal, tc.cli), "#!/bin/sh\nexit 23\n")
+				write(filepath.Join(terminal, tc.cli), "#!/bin/sh\nexec fixture-companion \"$@\"\n")
 				if source != "missing-cli" {
 					write(filepath.Join(bin, tc.cli), "#!/bin/sh\nexec fixture-companion \"$@\"\n")
 				}
 				write(filepath.Join(companions, "fixture-companion"), "#!/bin/sh\nIFS='|'\nprintf '%s' \"$*\"\n")
+				// A login command that resolves the agent on PATH finds its
+				// companion on that same PATH.
+				write(filepath.Join(terminal, "fixture-companion"), "#!/bin/sh\nIFS='|'\nprintf '%s' \"$*\"\n")
 				if source == "override" {
 					write(filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='"+tc.id+"'\ncommand='/bin/sh'\n")
 				}
@@ -79,7 +85,7 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if source == "override" || source == "missing-cli" {
+					if source == "override" || source == "missing-cli" || source == "external" && tc.managed {
 						if loginCommand != "" {
 							t.Fatalf("unexpected vendor command: %q", loginCommand)
 						}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,29 +21,160 @@ func installAdapter(t *testing.T, dir, name string) string {
 	return path
 }
 
-func TestManagedSelectionResolvesPrivateAdapter(t *testing.T) {
-	root := t.TempDir()
-	serviceBin := t.TempDir()
-	t.Setenv("PATH", serviceBin)
-	dir := filepath.Join(root, "harnesses", "pi", "bin")
-	path := installAdapter(t, dir, "pi-acp")
-	installAdapter(t, serviceBin, "pi-acp")
-	if err := os.WriteFile(filepath.Join(root, "acp-harnesses-managed.toml"), []byte("enabled=['pi']\n"), 0600); err != nil {
+func enableManaged(t *testing.T, root, id string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, managedFile), []byte("enabled=['"+id+"']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestManagedConnectorResolvesPrivatelyWhileAgentUsesPath(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	managed := filepath.Join(root, "harnesses", "pi", "bin")
+	connector := installAdapter(t, managed, "pi-acp")
+	agent := installAdapter(t, pathDir, "pi")
+	installAdapter(t, pathDir, "node")
+	// Neither an operator copy of the connector nor an agent inside the
+	// managed directory may win over the split authority.
+	installAdapter(t, pathDir, "pi-acp")
+	installAdapter(t, managed, "pi")
+	enableManaged(t, root, "pi")
+
 	p, err := Lookup(root, "pi")
-	if err != nil || p.Command != path {
-		t.Fatalf("lookup: %v, %v", p, err)
+	if err != nil || p.Command != connector || p.Agent != "pi" || p.agentPath != agent {
+		t.Fatalf("lookup: %+v, %v", p, err)
 	}
-	if env := p.Environment([]string{"PATH=" + serviceBin}); !slices.Contains(env, "PATH="+dir+":"+serviceBin) {
-		t.Fatal(env)
+	if env := p.Environment([]string{"PATH=" + pathDir}); !slices.Contains(env, "PATH="+pathDir) || slices.Contains(env, "PATH="+managed+":"+pathDir) {
+		t.Fatalf("managed directory leaked into the child PATH: %v", env)
 	}
-	if env := p.Environment(nil); !slices.Contains(env, "PATH="+dir+":/usr/bin:/bin") {
-		t.Fatal(env)
+	if env := p.Environment(nil); !slices.Contains(env, "PATH=/usr/bin:/bin") {
+		t.Fatalf("missing operator PATH fallback: %v", env)
 	}
+
+	row := inventoryByID(t, root, "pi")
+	if !row.BuiltIn || !row.Registered || !row.Installed || !row.PrivateExecutable || row.LaunchBlocked || row.Leftover {
+		t.Fatalf("managed pi row = %+v", row)
+	}
+	if row.Connector != connector || row.ConnectorVersion != "0.0.35" || row.Agent != "pi" || row.AgentPath != agent || row.AgentSource != "path" || row.Missing != nil {
+		t.Fatalf("managed pi facts = %+v", row)
+	}
+
 	writeRegistry(t, root, "[[harness]]\nid='pi'\ncommand='/absent/executable'\n")
 	if _, err := Lookup(root, "pi"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
+		t.Fatalf("a missing manual entry did not win over the managed row: %v", err)
+	}
+	row = inventoryByID(t, root, "pi")
+	if !row.Manual || row.Installed || row.AgentSource != "manual" {
+		t.Fatalf("manual precedence row = %+v", row)
+	}
+}
+
+func TestAdapterWithoutOperatorAgentIsNotInstalled(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	installAdapter(t, filepath.Join(root, "harnesses", "codex", "bin"), "codex-acp")
+
+	if err := Enable(root, "codex"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "codex") {
+		t.Fatalf("enable without the operator agent = %v", err)
+	}
+	row := inventoryByID(t, root, "codex")
+	if row.Installed || row.Missing == nil || row.Missing.Program != "codex" || !strings.Contains(row.Missing.Install, "@openai/codex") {
+		t.Fatalf("missing agent facts = %+v", row)
+	}
+	if _, err := Lookup(root, "codex"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lookup admitted a connector without its agent: %v", err)
+	}
+}
+
+func TestAdapterWithoutConnectorNamesTheConnector(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	installAdapter(t, pathDir, "codex")
+
+	if err := Enable(root, "codex"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "codex-acp") {
+		t.Fatalf("enable without the connector = %v", err)
+	}
+	row := inventoryByID(t, root, "codex")
+	if row.Installed || row.PrivateExecutable || row.Missing == nil || row.Missing.Program != "codex-acp" {
+		t.Fatalf("missing connector facts = %+v", row)
+	}
+}
+
+func TestBuiltInNativeResolvesOnlyOperatorPath(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	managed := filepath.Join(root, "harnesses", "opencode", "bin")
+	installAdapter(t, managed, "opencode")
+	operator := installAdapter(t, pathDir, "opencode")
+	enableManaged(t, root, "opencode")
+
+	p, err := Lookup(root, "opencode")
+	if err != nil || p.Command != operator || p.binDir != "" {
+		t.Fatalf("native lookup consulted the managed directory: %+v, %v", p, err)
+	}
+	row := inventoryByID(t, root, "opencode")
+	if !row.Installed || row.PrivateExecutable || row.LaunchBlocked || row.Connector != "" || row.ConnectorVersion != "" {
+		t.Fatalf("native facts = %+v", row)
+	}
+	if row.Agent != "opencode" || row.AgentPath != operator || row.AgentSource != "path" || !row.Leftover || row.Missing != nil {
+		t.Fatalf("native agent facts = %+v", row)
+	}
+}
+
+func TestNativeWithoutOperatorAgentIsNotInstalled(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	if err := Enable(root, "antigravity"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "agy") {
+		t.Fatalf("enable without the native agent = %v", err)
+	}
+	row := inventoryByID(t, root, "antigravity")
+	if row.Installed || row.Missing == nil || row.Missing.Program != "agy" || !strings.Contains(row.Missing.Install, "antigravity.google/docs/cli/acp") {
+		t.Fatalf("missing native agent facts = %+v", row)
+	}
+}
+
+func TestNodeConnectorReportsMissingNode(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	installAdapter(t, filepath.Join(root, "harnesses", "pi", "bin"), "pi-acp")
+	installAdapter(t, pathDir, "pi")
+
+	row := inventoryByID(t, root, "pi")
+	if !row.Installed || row.Missing == nil || row.Missing.Program != "node" || !strings.Contains(row.Missing.Install, "nodejs.org") {
+		t.Fatalf("missing node facts = %+v", row)
+	}
+	installAdapter(t, pathDir, "node")
+	if row := inventoryByID(t, root, "pi"); row.Missing != nil {
+		t.Fatalf("node present still reported missing: %+v", row)
+	}
+}
+
+func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	managedRoot := filepath.Join(root, "harnesses", "pi", "bin")
+	piConnector := installAdapter(t, managedRoot, "pi-acp")
+	installAdapter(t, pathDir, "pi")
+	codexConnector := installAdapter(t, filepath.Join(root, "harnesses", "codex", "bin"), "codex-acp")
+	codex := installAdapter(t, pathDir, "codex")
+	opencode := installAdapter(t, pathDir, "opencode")
+
+	if got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand(); !strings.Contains(got, piConnector) || !strings.Contains(got, "--terminal-login") || !strings.HasPrefix(got, "PATH=") {
+		t.Fatalf("pi login = %q", got)
+	}
+	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); !strings.Contains(got, codex) || strings.Contains(got, filepath.Dir(codexConnector)) {
+		t.Fatalf("codex login resolved outside PATH: %q", got)
+	}
+	if got := (Profile{ID: "opencode", Command: opencode}).loginCommand(); !strings.Contains(got, opencode) {
+		t.Fatalf("opencode login = %q", got)
+	}
+	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); got == "" {
+		t.Fatal("installed codex has no login command")
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); got != "" {
+		t.Fatalf("login resolved an agent absent from PATH: %q", got)
 	}
 }
 
@@ -78,10 +210,12 @@ func TestInventoryReportsManualAndBuiltInState(t *testing.T) {
 func TestRegistryEditsAffectOnlyManagedSelections(t *testing.T) {
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)
+	managed := filepath.Join(root, "harnesses", "pi", "bin")
 	if err := Enable(root, "pi"); err == nil {
-		t.Fatal("enabled missing adapter")
+		t.Fatal("enabled missing connector")
 	}
-	installAdapter(t, bin, "pi-acp")
+	installAdapter(t, managed, "pi-acp")
+	installAdapter(t, bin, "pi")
 	if err := Enable(root, "pi"); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +250,7 @@ func TestRegistryEditsAffectOnlyManagedSelections(t *testing.T) {
 	if _, err := Lookup(root, "pi"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(bin, "pi-acp")); err != nil {
+	if err := os.Remove(filepath.Join(managed, "pi-acp")); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := Inventory(root)
@@ -131,7 +265,7 @@ func TestRegistryEditsAffectOnlyManagedSelections(t *testing.T) {
 	if err := Disable(root, "pi"); err != nil {
 		t.Fatal(err)
 	}
-	installAdapter(t, bin, "pi-acp")
+	installAdapter(t, managed, "pi-acp")
 	if _, err := Lookup(root, "pi"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
@@ -146,7 +280,10 @@ func TestConcurrentEnableRetainsEverySelection(t *testing.T) {
 	start := make(chan struct{})
 	errs := make(chan error, len(recipes))
 	for id, recipe := range recipes {
-		installAdapter(t, bin, recipe.Command)
+		if connectorRecipe(id) {
+			installAdapter(t, filepath.Join(root, "harnesses", id, "bin"), recipe.Command)
+		}
+		installAdapter(t, bin, recipe.Agent)
 		go func() { <-start; errs <- Enable(root, id) }()
 	}
 	close(start)
@@ -161,11 +298,12 @@ func TestConcurrentEnableRetainsEverySelection(t *testing.T) {
 	}
 }
 
-func TestManagedCodexEnvironmentPinsItsRuntime(t *testing.T) {
+func TestCodexEnvironmentTargetsTheOperatorRuntime(t *testing.T) {
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)
 	dir := filepath.Join(root, "harnesses", "codex", "bin")
 	installAdapter(t, dir, "codex-acp")
+	codex := installAdapter(t, bin, "codex")
 	if err := Enable(root, "codex"); err != nil {
 		t.Fatal(err)
 	}
@@ -174,16 +312,16 @@ func TestManagedCodexEnvironmentPinsItsRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env := p.Environment(parent); !slices.Contains(env, "CODEX_PATH="+filepath.Join(dir, "codex")) || slices.Contains(env, parent[1]) {
-		t.Fatal(env)
+	env := p.Environment(parent)
+	if !slices.Contains(env, "CODEX_PATH="+codex) || slices.Contains(env, parent[1]) || slices.Contains(env, "PATH="+dir+":"+bin) {
+		t.Fatalf("codex environment = %v", env)
 	}
-	installAdapter(t, bin, "codex-acp")
-	writeRegistry(t, root, "[[harness]]\nid='codex'\nenv=['CODEX_PATH']\n")
+	writeRegistry(t, root, "[[harness]]\nid='codex'\ncommand='/bin/sh'\nenv=['CODEX_PATH']\n")
 	p, err = Lookup(root, "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if env := p.Environment(parent); !slices.Equal(env, parent) {
-		t.Fatal(env)
+		t.Fatalf("manual override environment = %v", env)
 	}
 }
