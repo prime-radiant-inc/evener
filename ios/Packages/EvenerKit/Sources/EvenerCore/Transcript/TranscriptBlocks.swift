@@ -81,6 +81,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Whether the block is the last one its open action group lists, where
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
+    /// What an action group's count line reports, on its `.actionGroup`
+    /// block; nil on every other block.
+    public internal(set) var actionTally: ActionTally? = nil
 
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
@@ -306,13 +309,14 @@ extension TranscriptBlock {
                 appendRow(row)
             case .step(let step):
                 appendStep(step)
-            case .group(let id, let members, let calls):
+            case .group(let id, let members, let tally):
                 let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
                 // The header stands for its first call, as it does at levels
                 // and in Find states that show no thought before that call.
                 let call = members.first { !$0.isThought } ?? head
-                append(id, .actionGroup(count: calls, isOpen: open), row: call, joins: .machinery(head.turnId))
+                append(id, .actionGroup(count: tally.count, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
+                blocks[header].actionTally = tally
                 for member in members {
                     guard open else {
                         // A closed group stands for everything it hides.
@@ -426,8 +430,8 @@ enum ArrangedRow {
     /// A call of a run, on a line of its own.
     case step(TranscriptRow)
     /// An action group: a stretch of a turn's ordinary calls and the
-    /// thoughts among them, in order. `calls` counts only the calls.
-    case group(id: String, members: [TranscriptRow], calls: Int)
+    /// thoughts among them, in order, with what its count line reports.
+    case group(id: String, members: [TranscriptRow], tally: ActionTally)
 
     var firstRow: TranscriptRow {
         switch self {
@@ -453,19 +457,16 @@ func actionGroupID(_ key: String) -> String {
 /// a group too, so a second call changes only its count.
 func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
-    // The stretch so far, how many calls it holds, and its id once a call
-    // has joined it.
+    // The stretch so far, and its id once a call has joined it.
     var stretch: [TranscriptRow] = []
-    var calls = 0
     var id: String?
     func close() {
         if let id {
-            arranged.append(.group(id: id, members: stretch, calls: calls))
+            arranged.append(.group(id: id, members: stretch, tally: ActionTally(members: stretch)))
         } else {
             arranged += stretch.map(ArrangedRow.row)
         }
         stretch = []
-        calls = 0
         id = nil
     }
     for row in rows {
@@ -489,15 +490,49 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
             }
             if id == nil { id = actionGroupID(index == 0 ? run.key : step.key) }
             stretch.append(step)
-            calls += 1
         }
     }
     close()
     return arranged
 }
 
+/// What an action group's count line reports about its stretch.
+public struct ActionTally: Hashable, Sendable {
+    /// The members counted as actions.
+    public var count: Int
+    /// The counted members that failed.
+    public var failed: Int
+    /// Whether any member's work is still running.
+    public var isRunning: Bool
+
+    public init(count: Int, failed: Int, isRunning: Bool) {
+        self.count = count
+        self.failed = failed
+        self.isRunning = isRunning
+    }
+
+    init(members: [TranscriptRow]) {
+        let counted = members.filter(\.countsAsAction)
+        self.init(
+            count: counted.count, failed: counted.filter(\.isFailedAction).count,
+            isRunning: members.contains(where: \.isRunningWork))
+    }
+}
+
 extension TranscriptRow {
     var joinsActionStretch: Bool { isThought || isOrdinaryAction }
+
+    /// Whether the row is one of the actions its stretch's count line counts.
+    var countsAsAction: Bool { isOrdinaryAction }
+
+    /// A counted action that failed.
+    fileprivate var isFailedAction: Bool { countsAsAction && isFailedStep }
+
+    /// A call or thought still at work.
+    fileprivate var isRunningWork: Bool {
+        if case .activity(let activity) = content { return activity.state == .running }
+        return false
+    }
 
     /// A tool call an action group holds, including one that failed.
     fileprivate var isOrdinaryAction: Bool {

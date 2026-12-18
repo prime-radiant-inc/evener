@@ -781,6 +781,24 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.first { $0.rowKey == "r" }?.timestamp == replied)
     }
 
+    @Test func theCountLineSaysHowManyFailedAndWhetherWorkStillRuns() async throws {
+        var running = tool("c")
+        running.status = "inProgress"
+        let working = makeTurn([user("u"), tool("a"), tool("b", failed: true), running], status: "inProgress")
+        let done = makeTurn([user("u"), tool("a"), tool("b", failed: true), tool("c"), tool("d", exitCode: 1)])
+
+        for level in TranscriptVerbosity.allCases {
+            let live = try #require(actionGroup(await arrange([working], verbosity: level))?.block.actionTally)
+            #expect(live == ActionTally(count: 3, failed: 1, isRunning: true))
+            // A nonzero exit alone is not a failure.
+            let settled = try #require(actionGroup(await arrange([done], verbosity: level))?.block.actionTally)
+            #expect(settled == ActionTally(count: 4, failed: 1, isRunning: false))
+        }
+        // Only a group's count line has a tally.
+        let blocks = await arrange([done], verbosity: .intent)
+        #expect(blocks.filter { $0.actionTally != nil }.count == 1)
+    }
+
     @Test func failedCallsStayInsideActionGroups() async throws {
         let calls = [tool("a"), tool("b", failed: true), tool("c")]
 
