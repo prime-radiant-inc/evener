@@ -655,7 +655,8 @@ type SessionMetaLoadError struct {
 
 // ListSessionMetasWithErrors returns every valid session meta, sorted by
 // UpdatedAt descending, together with the load failures for metadata files
-// whose filename names a valid session id but whose bytes could not be loaded.
+// whose filename names a valid session id but whose path is not a regular file
+// or whose bytes could not be loaded.
 //
 // ListSessionMetas tolerates corrupt metadata by dropping it, which is the
 // right call for a UI listing that must survive one bad record. A forensic
@@ -689,7 +690,7 @@ type SessionMetaFile struct {
 // same filter ListSessionMetas applies, so decoding exactly the eligible
 // entries yields the sessions that listing returns; the refused entries stay
 // listed so a caller can name the paths the listing dropped. A directory
-// named like a meta is not a meta entry: both listings leave it out.
+// named like a meta is not a discovery entry: the file listing leaves it out.
 func ListSessionMetaFiles(dir string) ([]SessionMetaFile, error) {
 	return listSessionMetaFilesFS(sessionMetaFS, dir)
 }
@@ -705,7 +706,7 @@ func listSessionMetaFilesFS(fs afero.Fs, dir string) ([]SessionMetaFile, error) 
 	files := make([]SessionMetaFile, 0, len(entries))
 	for _, e := range entries {
 		id, isMeta, eligible, _ := classifySessionMetaEntry(e)
-		if !isMeta {
+		if !isMeta || e.IsDir() {
 			continue
 		}
 		files = append(files, SessionMetaFile{ID: id, Info: e, Eligible: eligible})
@@ -715,16 +716,12 @@ func listSessionMetaFilesFS(fs afero.Fs, dir string) ([]SessionMetaFile, error) 
 
 // classifySessionMetaEntry is the one definition of a session meta entry both
 // listings share: the meta suffix, a valid session id, and a regular file
-// (a symlinked meta would be read through its link). A directory named like a
-// meta is not an entry at all, so neither listing refuses or reports one.
-// nonRegular reports a valid-id entry refused only for its file type, the
+// (a symlinked meta would be read through its link). nonRegular reports a
+// valid-id entry refused only for its file type, including a directory, the
 // refusal the forensic listing names instead of dropping the session silently.
 func classifySessionMetaEntry(info os.FileInfo) (id string, isMeta, eligible, nonRegular bool) {
 	name := info.Name()
 	if !strings.HasSuffix(name, SessionMetaSuffix) {
-		return "", false, false, false
-	}
-	if info.IsDir() {
 		return "", false, false, false
 	}
 	id = strings.TrimSuffix(name, SessionMetaSuffix)
@@ -1050,7 +1047,7 @@ func listSessionMetasFSWithErrors(ctx context.Context, fs afero.Fs, dir string) 
 		// leaf here; record the refusal so the forensic sweep names the session
 		// instead of silently dropping it.
 		if nonRegular {
-			failures = append(failures, SessionMetaLoadError{ID: id, Error: fmt.Errorf("session meta %s is not a regular file", id)})
+			failures = append(failures, SessionMetaLoadError{ID: id, Error: fmt.Errorf("session meta path %s is not a regular file", filepath.Join(sessDir, e.Name()))})
 			continue
 		}
 		// A filename that is not a valid session identity is not a session this

@@ -13,7 +13,8 @@ import (
 // eligibility definition both listings share: the file listing returns the
 // id and the directory listing's FileInfo for exactly the entries
 // ListSessionMetas would decode, names the refused meta entries without
-// decoding them, and leaves a directory named like a meta out of both.
+// decoding them, and leaves a directory named like a meta out of the file
+// listing while the forensic listing reports it as a non-regular failure.
 func TestListSessionMetaFilesAppliesTheListingsEligibility(t *testing.T) {
 	dir := t.TempDir()
 	sessionsDir := SessionsDir(dir)
@@ -96,9 +97,18 @@ func TestListSessionMetaFilesAppliesTheListingsEligibility(t *testing.T) {
 	}
 	for _, failure := range failures {
 		attempted[failure.ID] = true
+		if failure.ID == dirID {
+			if failure.Error == nil {
+				t.Fatalf("directory meta failure %s carries no error", dirID)
+			}
+			continue
+		}
 		if _, ok := byID[failure.ID]; !ok {
 			t.Fatalf("decoder listing refused %s, which the file listing does not carry", failure.ID)
 		}
+	}
+	if !attempted[dirID] {
+		t.Fatalf("decoder listing silently omitted directory meta %s, got %v", dirID, attempted)
 	}
 	for _, id := range gotEligible {
 		if !attempted[id] {
