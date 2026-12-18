@@ -28,7 +28,7 @@ func TestVersionDegradesToNoVersion(t *testing.T) {
 	for name, body := range map[string]string{
 		"fails":  "#!/bin/sh\nexit 7\n",
 		"silent": "#!/bin/sh\nexit 0\n",
-		"slow":   "#!/bin/sh\nsleep 5\necho 1.0.0\n",
+		"slow":   blockingProbeBody(t),
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
