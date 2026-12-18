@@ -653,11 +653,11 @@ func resolveClientAt(ctx context.Context, client *http.Client, store *Store, met
 }
 
 func warnClientDurability(issuer string) {
-	slog.Warn("MCP OAuth client registration published without confirmed durability", "issuer", issuer)
+	slog.Warn("MCP OAuth client registration published without confirmed durability", "issuer", SanitizeURLForDisplay(issuer))
 }
 
 func warnChallengeDurability(endpoint string) {
-	slog.Warn("MCP OAuth challenge record published without confirmed durability", "endpoint", endpoint)
+	slog.Warn("MCP OAuth challenge record published without confirmed durability", "endpoint", SanitizeURLForDisplay(endpoint))
 }
 
 func clientSecretExpired(record ClientRecord, now time.Time) bool {

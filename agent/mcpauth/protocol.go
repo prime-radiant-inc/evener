@@ -58,13 +58,13 @@ func (e *AuthError) Error() string {
 		b.WriteString(" ")
 		b.WriteString(string(e.Kind))
 	}
-	if e.Issuer != "" {
+	if issuer := SanitizeURLForDisplay(e.Issuer); issuer != "" {
 		b.WriteString(" issuer=")
-		b.WriteString(e.Issuer)
+		b.WriteString(issuer)
 	}
-	if e.Resource != "" {
+	if resource := SanitizeURLForDisplay(e.Resource); resource != "" {
 		b.WriteString(" resource=")
-		b.WriteString(e.Resource)
+		b.WriteString(resource)
 	}
 	if scopes := sanitizedErrorScopes(e.Scopes); len(scopes) > 0 {
 		b.WriteString(" scopes=")
@@ -75,6 +75,39 @@ func (e *AuthError) Error() string {
 		b.WriteString(e.Message)
 	}
 	return b.String()
+}
+
+// SanitizeURLForDisplay strips userinfo, query parameters, and fragments from
+// raw so URL-borne credentials never reach rendered errors, structured logs, or
+// CLI prompts. Exact URLs stay intact for protocol requests and store lookups.
+func SanitizeURLForDisplay(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return sanitizeURLFallback(raw)
+	}
+	u.User, u.RawQuery, u.Fragment, u.RawFragment = nil, "", "", ""
+	u.ForceQuery = false
+	return u.String()
+}
+
+func sanitizeURLFallback(raw string) string {
+	if prefix, rest, ok := strings.Cut(raw, "://"); ok {
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+			authority := rest[:end]
+			if _, host, hasUser := strings.CutLast(authority, "@"); hasUser {
+				raw = prefix + "://" + host + rest[end:]
+			}
+		} else if _, host, hasUser := strings.CutLast(rest, "@"); hasUser {
+			raw = prefix + "://" + host
+		}
+	}
+	if cut := strings.IndexAny(raw, "?#"); cut >= 0 {
+		raw = raw[:cut]
+	}
+	return raw
 }
 
 const (

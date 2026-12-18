@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -542,6 +543,7 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	masked, configMasks := withEvenerConfigMask(policy.EffectiveDenylist(host.Home), host, policy)
 	masked = withEvenerStateMask(masked, host.EvenerHubStateRoot)
 	masked = withEvenerStateMask(masked, host.EvenerStateRoot)
+	masked = withMCPOAuthStoreMask(masked, host.EvenerMCPOAuthStoreRoot)
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 
@@ -1204,13 +1206,24 @@ func withEvenerStateMask(masked []string, raw string) []string {
 		return masked
 	}
 	out := slices.Clone(masked)
-	for _, name := range []string{"auth-token", "auth", "run"} {
+	for _, name := range []string{"auth-token", "auth", "run", "mcp-oauth"} {
 		p := filepath.Join(root, name)
 		if !slices.Contains(out, p) {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// withMCPOAuthStoreMask adds the absolute carried MCP OAuth credential store
+// root itself. The hub resolves it before launch-env overlays, so it can sit
+// outside any state root the session's post-overlay environment names.
+func withMCPOAuthStoreMask(masked []string, raw string) []string {
+	root := mcpauth.CleanStoreRoot(raw)
+	if root == "" || slices.Contains(masked, root) {
+		return masked
+	}
+	return append(slices.Clone(masked), root)
 }
 
 // withEvenerConfigMask returns the masked set with Evener's own config root in

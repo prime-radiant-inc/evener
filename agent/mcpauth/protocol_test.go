@@ -1,8 +1,11 @@
 package mcpauth
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"slices"
@@ -695,8 +698,125 @@ func TestAuthError(t *testing.T) {
 		}
 	}
 
+	urlSecrets := &AuthError{
+		Kind:     ErrKindNeedsAuth,
+		Issuer:   "https://iss-user:iss-pass@as.example.test/auth?iss_key=iss-secret#iss-frag",
+		Resource: "https://res-user:res-pass@mcp.example.test/mcp?api_key=res-secret#res-frag",
+		Message:  "authentication required",
+	}
+	if urlSecrets.Issuer != "https://iss-user:iss-pass@as.example.test/auth?iss_key=iss-secret#iss-frag" ||
+		urlSecrets.Resource != "https://res-user:res-pass@mcp.example.test/mcp?api_key=res-secret#res-frag" {
+		t.Fatalf("AuthError mutated exact URL fields: %+v", urlSecrets)
+	}
+	rendered := urlSecrets.Error()
+	for _, want := range []string{"https://as.example.test/auth", "https://mcp.example.test/mcp"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("Error() = %q, want sanitized URL %q", rendered, want)
+		}
+	}
+	for _, forbidden := range []string{
+		"iss-user", "iss-pass", "iss_key", "iss-secret", "iss-frag",
+		"res-user", "res-pass", "api_key", "res-secret", "res-frag",
+	} {
+		if strings.Contains(rendered, forbidden) {
+			t.Fatalf("Error() = %q leaked URL credential part %q", rendered, forbidden)
+		}
+	}
+
+	unparseable := &AuthError{
+		Kind:     ErrKindNeedsAuth,
+		Resource: "https://u:p@ss@mcp.example.test:badport/mcp?token=fallback-secret#frag",
+		Message:  "authentication required",
+	}
+	renderedFallback := unparseable.Error()
+	for _, forbidden := range []string{"u:", "p@ss", "token", "fallback-secret", "#frag"} {
+		if strings.Contains(renderedFallback, forbidden) {
+			t.Fatalf("fallback Error() = %q leaked URL part %q", renderedFallback, forbidden)
+		}
+	}
+	if !strings.Contains(renderedFallback, "https://mcp.example.test:badport/mcp") {
+		t.Fatalf("fallback Error() = %q, want scrubbed host/path", renderedFallback)
+	}
+
 	plain := &AuthError{Kind: ErrKindNeedsAuth}
 	if plain.Unwrap() != nil {
 		t.Fatalf("Unwrap = %v, want nil", plain.Unwrap())
+	}
+}
+
+func TestOAuthWarningsSanitizeURLCredentials(t *testing.T) {
+	// Not parallel: swaps slog.Default() for structured warning capture.
+	var logBuf bytes.Buffer
+	previousLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLog) })
+
+	secretEndpoint := "https://ep-user:ep-pass@mcp.example.test/mcp?api_key=ep-query-secret#ep-frag"
+	secretIssuer := "https://iss-user:iss-pass@as.example.test/issuer?client_key=iss-query-secret#iss-frag"
+
+	warnChallengeCleanup(secretEndpoint, &AuthError{Kind: ErrKindTransient, Message: "lock busy"})
+	warnChallengeCleanup(secretEndpoint, errors.New("raw error"))
+	warnRecordDurability(TokenRecord{Issuer: secretIssuer, Endpoint: secretEndpoint})
+	warnClientDurability(secretIssuer)
+	warnChallengeDurability(secretEndpoint)
+
+	canonicalSecretEndpoint := "https://mcp.example.test/mcp?api_key=ep-query-secret"
+	store, _ := newStoreTestRoot(t)
+	record := TokenRecord{
+		Version:          recordVersion,
+		Issuer:           "https://as.example.test/issuer",
+		Endpoint:         canonicalSecretEndpoint,
+		Resource:         canonicalSecretEndpoint,
+		TokenEndpoint:    "https://as.example.test/token",
+		ClientID:         "client-1",
+		AccessToken:      "tok-1",
+		SignInGeneration: 1,
+		State:            TokenStateOK,
+	}
+	saveStoreTestToken(t, store, record)
+	snap, err := store.endpointSnapshotWithOptions(canonicalSecretEndpoint, EndpointKey(canonicalSecretEndpoint), false)
+	if err != nil {
+		t.Fatalf("endpointSnapshotWithOptions: %v", err)
+	}
+	auth := NewAuthenticator(store, nil)
+	transport := &authenticatingTransport{
+		auth:     auth,
+		endpoint: canonicalSecretEndpoint,
+	}
+	cred := credentialFromRecord(record)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := transport.recordBoundChallengeBestEffort(
+		canceledCtx,
+		cred,
+		snap.otherTokensFP(record.Issuer),
+		false,
+		Challenge{Scheme: "bearer", Params: map[string]string{"scope": "files:read"}},
+		true,
+		403,
+		challengeClearGen{},
+		true,
+		false,
+	); err != nil {
+		t.Fatalf("recordBoundChallengeBestEffort returned unexpected error: %v", err)
+	}
+
+	logText := logBuf.String()
+	lines := strings.Split(strings.TrimSpace(logText), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("got %d warning log lines, want 6 (all URL-bearing warning sites):\n%s", len(lines), logText)
+	}
+	for _, want := range []string{"https://mcp.example.test/mcp", "https://as.example.test/issuer"} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("warning logs missing sanitized URL %q:\n%s", want, logText)
+		}
+	}
+	for _, forbidden := range []string{
+		"ep-user", "ep-pass", "api_key", "ep-query-secret", "ep-frag",
+		"iss-user", "iss-pass", "client_key", "iss-query-secret", "iss-frag",
+	} {
+		if strings.Contains(logText, forbidden) {
+			t.Fatalf("warning logs leaked URL credential part %q:\n%s", forbidden, logText)
+		}
 	}
 }

@@ -298,8 +298,8 @@ func printMCPClientPrompt(w io.Writer, prompt mcpClientPrompt) error {
 		}
 	}
 	add("continuation", prompt.Continuation)
-	add("issuer", prompt.Issuer)
-	add("resource", prompt.Resource)
+	add("issuer", mcpauth.SanitizeURLForDisplay(prompt.Issuer))
+	add("resource", mcpauth.SanitizeURLForDisplay(prompt.Resource))
 	add("redirect_uri", prompt.RedirectURI)
 	if len(prompt.Scopes) > 0 {
 		add("scopes", strings.Join(prompt.Scopes, ","))

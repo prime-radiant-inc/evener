@@ -1828,7 +1828,7 @@ func (t *authenticatingTransport) recordBoundChallengeBestEffort(ctx context.Con
 	}
 	if saveErr := t.recordChallenge(ctx, challenge, hasChallenge, status, nil, preChallengeGen, allowChallenge); saveErr != nil {
 		if authErrorKind(saveErr) == ErrKindTransient {
-			slog.Warn("MCP OAuth challenge metadata could not be persisted", "endpoint", t.endpoint)
+			slog.Warn("MCP OAuth challenge metadata could not be persisted", "endpoint", SanitizeURLForDisplay(t.endpoint))
 			return nil
 		}
 		return saveErr

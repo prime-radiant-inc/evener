@@ -504,6 +504,61 @@ func TestTokenManager_Logout(t *testing.T) {
 		}
 	})
 
+	t.Run("LogoutAllWithConfigLookup supplies configured client secret for matching records", func(t *testing.T) {
+		t.Parallel()
+		const (
+			matchedSecret   = "lookup-matched-secret-marker"
+			matchedRefresh  = "lookup-matched-refresh-marker"
+			unmatchedSecret = "lookup-unmatched-refresh-marker"
+		)
+		script := newOAuthScript().handle("/revoke", oauthScriptResponse{Status: http.StatusOK})
+		server := startTLSOAuthTestServer(t, script)
+		store, _ := newStoreTestRoot(t)
+
+		matched := logoutTestTokenRecord(server.URL+"/token", server.URL+"/revoke", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+		matched.ClientID = "conf-matched"
+		matched.ClientSource = ClientSourceConfig
+		matched.RevocationAuthMethod = authMethodClientSecretBasic
+		matched.RefreshToken = matchedRefresh
+		saveStoreTestToken(t, store, matched)
+
+		unmatched := logoutTestTokenRecord(server.URL+"/token", server.URL+"/revoke", tokenManagerTestIssuer, "https://other.example.test/mcp")
+		unmatched.ClientID = "conf-unmatched"
+		unmatched.ClientSource = ClientSourceConfig
+		unmatched.RevocationAuthMethod = authMethodClientSecretBasic
+		unmatched.RefreshToken = unmatchedSecret
+		saveStoreTestToken(t, store, unmatched)
+
+		manager := NewTokenManager(store, ManagerOptions{HTTPClient: server.Client})
+		result, err := manager.LogoutAllWithConfigLookup(context.Background(), func(canonicalEndpoint, issuer, clientID string) Config {
+			if canonicalEndpoint == matched.Endpoint && issuer == matched.Issuer && clientID == matched.ClientID {
+				return Config{ClientID: clientID, ClientSecret: matchedSecret}
+			}
+			return Config{}
+		})
+		if err != nil {
+			t.Fatalf("LogoutAllWithConfigLookup: %v", err)
+		}
+		if !result.Removed {
+			t.Fatal("LogoutAllWithConfigLookup reported Removed=false")
+		}
+		if result.Warning == "" {
+			t.Fatal("expected sanitized revocation warning for unmatched confidential record")
+		}
+		assertNoSecretMarkers(t, result.Warning, matchedSecret, matchedRefresh, unmatchedSecret)
+		requests := server.Requests()
+		if len(requests) != 1 || requests[0].Path != "/revoke" {
+			t.Fatalf("revocation requests = %+v, want one POST to /revoke for matched record", requests)
+		}
+		req := &http.Request{Header: requests[0].Header}
+		if gotID, gotSecret, ok := req.BasicAuth(); !ok || gotID != matched.ClientID || gotSecret != matchedSecret {
+			t.Fatalf("revocation BasicAuth = (%q, %q, ok=%v), want (%q, %q, true)", gotID, gotSecret, ok, matched.ClientID, matchedSecret)
+		}
+		if tokens, err := store.ListAllTokens(); err != nil || len(tokens) != 0 {
+			t.Fatalf("tokens after LogoutAllWithConfigLookup = %+v, err=%v; want none", tokens, err)
+		}
+	})
+
 	t.Run("LogoutWithConfig removes valid records and deletes corrupt or loose-mode files", func(t *testing.T) {
 		t.Parallel()
 		script := newOAuthScript().handle("/revoke", oauthScriptResponse{Status: http.StatusOK})

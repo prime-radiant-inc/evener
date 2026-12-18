@@ -132,15 +132,14 @@ func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpr
 		enabledPlugins = selected
 	}
 	return mcpresolve.Resolve(ctx, mcpresolve.Inputs{
-		CWD:               dir,
-		Env:               execenv.NewLocalExecutionEnvironment(dir),
-		LaunchEnv:         launchEnv,
-		IncludeProcessEnv: true,
-		MCPConfigFiles:    configFiles,
-		MCPInline:         inlineSpecs,
-		PluginManager:     plugins.NewManager(o.pluginRoot),
-		PluginDirs:        pluginDirs,
-		EnabledPlugins:    enabledPlugins,
+		CWD:            dir,
+		Env:            execenv.NewLocalExecutionEnvironment(dir),
+		LaunchEnv:      launchEnv,
+		MCPConfigFiles: configFiles,
+		MCPInline:      inlineSpecs,
+		PluginManager:  plugins.NewManager(o.pluginRoot),
+		PluginDirs:     pluginDirs,
+		EnabledPlugins: enabledPlugins,
 	})
 }
 

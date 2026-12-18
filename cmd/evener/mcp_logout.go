@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/agent/mcpconfig"
 )
 
 const mcpLogoutUsage = "evener mcp logout [flags] <server> | evener mcp logout --all [flags]"
@@ -52,7 +53,13 @@ func runMCPLogout(args []string, stdout, stderr io.Writer) error {
 	}
 	var result mcpauth.LogoutResult
 	if *all {
-		result, err = runtime.tokens.LogoutAll(ctx)
+		var lookup func(canonicalEndpoint, issuer, clientID string) mcpauth.Config
+		if dir, dirErr := opts.workingDir(); dirErr == nil {
+			if resolved, resolveErr := opts.resolveConfigs(ctx, dir); resolveErr == nil {
+				lookup = buildMCPLogoutConfigLookup(resolved.Configs)
+			}
+		}
+		result, err = runtime.tokens.LogoutAllWithConfigLookup(ctx, lookup)
 	} else {
 		dir, dirErr := opts.workingDir()
 		if dirErr != nil {
@@ -74,4 +81,31 @@ func runMCPLogout(args []string, stdout, stderr io.Writer) error {
 		flushMCPWriter(stderr)
 	}
 	return nil
+}
+
+// buildMCPLogoutConfigLookup indexes OAuth-eligible server configs by canonical
+// endpoint and configured client ID so bulk logout can supply configured
+// confidential client secrets to revocation endpoints.
+func buildMCPLogoutConfigLookup(configs []mcpconfig.ServerConfig) func(canonicalEndpoint, issuer, clientID string) mcpauth.Config {
+	type key struct {
+		endpoint string
+		clientID string
+	}
+	byKey := make(map[key]mcpauth.Config)
+	for _, cfg := range configs {
+		if !cfg.OAuthEligible() || cfg.OAuth == nil || cfg.OAuth.ClientID == "" {
+			continue
+		}
+		endpoint, err := mcpauth.CanonicalEndpoint(cfg.URL)
+		if err != nil {
+			continue
+		}
+		k := key{endpoint: endpoint, clientID: cfg.OAuth.ClientID}
+		if existing, exists := byKey[k]; !exists || (existing.ClientSecret == "" && cfg.OAuth.ClientSecret != "") {
+			byKey[k] = *cfg.OAuth
+		}
+	}
+	return func(canonicalEndpoint, _, clientID string) mcpauth.Config {
+		return byKey[key{endpoint: canonicalEndpoint, clientID: clientID}]
+	}
 }

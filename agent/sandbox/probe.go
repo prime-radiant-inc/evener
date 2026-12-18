@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -176,6 +177,12 @@ type HostFacts struct {
 	// wherever it lives, since that is where the hub auth token, provider OAuth
 	// records and run/ tokens are kept.
 	EvenerStateRoot string
+
+	// EvenerMCPOAuthStoreRoot is the host-local MCP OAuth credential store root
+	// carried by the hub as EVENER_MCP_OAUTH_STORE_ROOT. Resolve masks this
+	// absolute path even when the session's post-overlay state root names
+	// somewhere else.
+	EvenerMCPOAuthStoreRoot string
 
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
@@ -488,6 +495,9 @@ func probeHost(system probeSystem) HostFacts {
 	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
 	facts.EvenerHubStateRoot = system.getenv(envvars.EVENERHubStateRoot.Name)
 	facts.EvenerStateRoot = probeEvenerStateRoot(system)
+	if root := mcpauth.CleanStoreRoot(system.getenv(envvars.EVENERMCPOAuthStoreRoot.Name)); root != "" {
+		facts.EvenerMCPOAuthStoreRoot = root
+	}
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
 	facts.EvenerManagedContentRoots = userdirs.PluginContentDirs(storeRoot)

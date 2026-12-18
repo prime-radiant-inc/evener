@@ -722,6 +722,7 @@ func TestAuthenticator_RefreshRequestScopes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
+		grantedScopes  []string
 		cfgScopes      []string
 		prmScopes      []string
 		warmChallenge  string
@@ -730,37 +731,67 @@ func TestAuthenticator_RefreshRequestScopes(t *testing.T) {
 		wantScopeField bool
 	}{
 		{
-			name:           "runtime 401 challenge scope overrides granted, config, and PRM",
-			cfgScopes:      []string{"cfg:scope"},
-			prmScopes:      []string{"prm:scope"},
+			name:           "covered 401 challenge scope overrides config and PRM",
+			grantedScopes:  []string{"files:read", "files:write"},
+			cfgScopes:      []string{"files:read"},
+			prmScopes:      []string{"files:read", "files:write"},
 			warmChallenge:  "files:write",
 			wantScope:      "files:write",
 			wantScopeField: true,
 		},
 		{
-			name:           "no challenge scope uses configured scopes over PRM and granted",
-			cfgScopes:      []string{"cfg:scope"},
-			prmScopes:      []string{"prm:scope"},
-			wantScope:      "cfg:scope",
+			name:           "covered config scope overrides PRM when no challenge scope",
+			grantedScopes:  []string{"files:read", "files:write"},
+			cfgScopes:      []string{"files:read"},
+			prmScopes:      []string{"files:read", "files:write"},
+			wantScope:      "files:read",
 			wantScopeField: true,
 		},
 		{
-			name:           "no challenge or config scopes uses PRM scopes_supported",
+			name:           "covered PRM scopes used when no challenge or config scopes",
+			grantedScopes:  []string{"prm:read", "prm:write"},
 			prmScopes:      []string{"prm:read", "prm:write"},
 			wantScope:      "prm:read prm:write",
 			wantScopeField: true,
 		},
 		{
 			name:           "no challenge, config, or PRM scopes omits scope parameter",
+			grantedScopes:  []string{"files:read"},
 			wantScopeField: false,
 		},
 		{
-			name:           "proactive refresh without challenge uses config scopes",
+			name:           "proactive refresh without challenge uses covered config scopes",
+			grantedScopes:  []string{"files:read", "cfg:proactive"},
 			cfgScopes:      []string{"cfg:proactive"},
-			prmScopes:      []string{"prm:scope"},
+			prmScopes:      []string{"files:read", "cfg:proactive"},
 			proactive:      true,
 			wantScope:      "cfg:proactive",
 			wantScopeField: true,
+		},
+		{
+			name:           "narrow-grant expired token against broader PRM stays within granted scopes",
+			grantedScopes:  []string{"files:read"},
+			prmScopes:      []string{"files:read", "files:write", "admin:all"},
+			proactive:      true,
+			wantScope:      "files:read",
+			wantScopeField: true,
+		},
+		{
+			name:           "uncovered 401 challenge scope does not expand past granted scopes",
+			grantedScopes:  []string{"files:read"},
+			cfgScopes:      []string{"files:read", "files:write"},
+			prmScopes:      []string{"files:read", "files:write"},
+			warmChallenge:  "files:write",
+			wantScope:      "files:read",
+			wantScopeField: true,
+		},
+		{
+			name:           "unknown grant omits scope parameter even when config and PRM advertise scopes",
+			grantedScopes:  nil,
+			cfgScopes:      []string{"cfg:scope"},
+			prmScopes:      []string{"prm:read", "prm:write"},
+			proactive:      true,
+			wantScopeField: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -789,7 +820,7 @@ func TestAuthenticator_RefreshRequestScopes(t *testing.T) {
 			script.handleJSON("/token", flowTestTokenSuccess("refreshed-tok", "rotated-ref", tc.wantScope))
 
 			rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "initial-tok", "initial-ref")
-			rec.GrantedScopes = []string{"files:read"}
+			rec.GrantedScopes = tc.grantedScopes
 			rec.SignInID = "signin-refresh-scope"
 			saveStoreTestToken(t, store, rec)
 

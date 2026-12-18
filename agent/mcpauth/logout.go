@@ -32,7 +32,9 @@ func (m *TokenManager) LogoutWithConfig(ctx context.Context, canonicalEndpoint s
 		warnings []string
 		errs     []error
 	)
-	m.logoutTokenDir(ctx, store.tokenDir(canonicalEndpoint), canonicalEndpoint, cfg, &result, &warnings, &errs)
+	m.logoutTokenDir(ctx, store.tokenDir(canonicalEndpoint), canonicalEndpoint, func(string, string, string) Config {
+		return cfg
+	}, &result, &warnings, &errs)
 
 	m.deleteEndpointChallengeAndTemps(ctx, store, canonicalEndpoint, &result, &errs)
 	result.Warning = strings.Join(warnings, "; ")
@@ -46,6 +48,15 @@ func (m *TokenManager) LogoutWithConfig(ctx context.Context, canonicalEndpoint s
 // registration (including stored client secrets and registration tokens) with
 // the same local-failure and best-effort revocation contract as Logout.
 func (m *TokenManager) LogoutAll(ctx context.Context) (LogoutResult, error) {
+	return m.LogoutAllWithConfigLookup(ctx, nil)
+}
+
+// LogoutAllWithConfigLookup is LogoutAll using lookup to resolve an OAuth
+// Config (such as a configured confidential client secret) for each stored
+// token record before revoking it. A nil lookup behaves like LogoutAll.
+func (m *TokenManager) LogoutAllWithConfigLookup(
+	ctx context.Context, lookup func(canonicalEndpoint, issuer, clientID string) Config,
+) (LogoutResult, error) {
 	store, err := m.requireStore()
 	if err != nil {
 		return LogoutResult{}, err
@@ -66,7 +77,7 @@ func (m *TokenManager) LogoutAll(ctx context.Context) (LogoutResult, error) {
 			if !entry.IsDir() {
 				continue
 			}
-			m.logoutTokenDir(ctx, filepath.Join(tokensDir, entry.Name()), "", Config{}, &result, &warnings, &errs)
+			m.logoutTokenDir(ctx, filepath.Join(tokensDir, entry.Name()), "", lookup, &result, &warnings, &errs)
 		}
 	}
 	m.deleteAllChallengeFiles(ctx, store, &result, &errs)
@@ -139,7 +150,7 @@ func (m *TokenManager) deleteEndpointChallengeAndTemps(ctx context.Context, stor
 	deleteMatchingTempFiles(challengesDir, prefix, canonicalEndpoint, "challenge records could not be read", "challenge record could not be deleted", result, errs)
 }
 
-func (m *TokenManager) logoutTokenDir(ctx context.Context, dir, canonicalEndpoint string, cfg Config, result *LogoutResult, warnings *[]string, errs *[]error) {
+func (m *TokenManager) logoutTokenDir(ctx context.Context, dir, canonicalEndpoint string, lookup func(canonicalEndpoint, issuer, clientID string) Config, result *LogoutResult, warnings *[]string, errs *[]error) {
 	store, err := m.requireStore()
 	if err != nil {
 		*errs = append(*errs, err)
@@ -161,7 +172,7 @@ func (m *TokenManager) logoutTokenDir(ctx context.Context, dir, canonicalEndpoin
 			if !found {
 				continue
 			}
-			deleted, warning, deleteErr := m.deleteTokenRecord(ctx, record, cfg)
+			deleted, warning, deleteErr := m.deleteTokenRecord(ctx, record, lookup)
 			if warning != "" {
 				*warnings = appendUniqueString(*warnings, warning)
 			}
@@ -287,7 +298,7 @@ func joinLogoutErrors(errs []error) error {
 	}
 }
 
-func (m *TokenManager) deleteTokenRecord(ctx context.Context, record TokenRecord, cfg Config) (bool, string, error) {
+func (m *TokenManager) deleteTokenRecord(ctx context.Context, record TokenRecord, lookup func(canonicalEndpoint, issuer, clientID string) Config) (bool, string, error) {
 	store, err := m.requireStore()
 	if err != nil {
 		return false, "", err
@@ -306,6 +317,10 @@ func (m *TokenManager) deleteTokenRecord(ctx context.Context, record TokenRecord
 	}
 	if !found {
 		return false, "", nil
+	}
+	var cfg Config
+	if lookup != nil {
+		cfg = lookup(current.Endpoint, current.Issuer, current.ClientID)
 	}
 	warning := m.revokeStoredToken(ctx, current, cfg)
 	if err := lock.Delete(); err != nil {

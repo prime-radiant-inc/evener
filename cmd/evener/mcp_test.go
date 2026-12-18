@@ -2631,6 +2631,89 @@ func TestMCPLogoutAndAll(t *testing.T) {
 		}
 	})
 
+	t.Run("--all revokes confidential configured client using resolved secret and tolerates broken config", func(t *testing.T) {
+		const (
+			clientID      = "bulk-conf-client"
+			clientSecret  = "bulk-conf-secret-marker"
+			refreshSecret = "bulk-conf-refresh-marker"
+		)
+		oauth := startMCPOAuthTestServer(t, mcpOAuthTestOptions{})
+		trustMCPTestServers(t, oauth)
+		endpoint := mcpCanonicalEndpoint(t, oauth.Endpoint)
+		configPath := filepath.Join(t.TempDir(), "mcp.json")
+		writeMCPConfigFile(t, configPath, map[string]map[string]any{
+			"alpha": {
+				"type": "http",
+				"url":  oauth.Endpoint,
+				"oauth": map[string]any{
+					"clientId":     clientID,
+					"clientSecret": clientSecret,
+				},
+			},
+		})
+		stateDir := filepath.Join(t.TempDir(), "state")
+		storeRoot := filepath.Join(stateDir, "mcp-oauth")
+		record := mcpTestTokenRecord(oauth.URL, endpoint)
+		record.ClientID = clientID
+		record.ClientSource = mcpauth.ClientSourceConfig
+		record.RefreshToken = refreshSecret
+		record.RevocationEndpoint = oauth.URL + "/revoke"
+		record.RevocationAuthMethod = "client_secret_basic"
+		seedMCPTokenRecord(t, storeRoot, record)
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--all", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--mcp-config", configPath,
+		}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("logout --all error = %v (stderr=%s)", err, stderr.String())
+		}
+		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+			t.Fatalf("logout --all stdout = %q, want deleted=true", stdout.String())
+		}
+		if strings.TrimSpace(stderr.String()) != "" {
+			t.Fatalf("logout --all stderr = %q, want no revocation warning", stderr.String())
+		}
+		requests := oauth.RequestsFor("/revoke")
+		if len(requests) != 1 {
+			t.Fatalf("revocation requests = %d, want 1", len(requests))
+		}
+		req := &http.Request{Header: requests[0].Header}
+		gotID, gotSecret, ok := req.BasicAuth()
+		if !ok || gotID != clientID || gotSecret != clientSecret {
+			t.Fatalf("revocation BasicAuth = (%q, %q, ok=%v), want (%q, %q, true)", gotID, gotSecret, ok, clientID, clientSecret)
+		}
+		for _, secret := range []string{clientSecret, refreshSecret} {
+			if strings.Contains(stdout.String()+stderr.String(), secret) {
+				t.Fatalf("logout --all output leaked secret %q", secret)
+			}
+		}
+
+		// If config resolution fails, logout --all still removes local records
+		// and surfaces a sanitized revocation warning instead of failing.
+		seedMCPTokenRecord(t, storeRoot, record)
+		var brokenOut, brokenErr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--all", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--mcp-config", filepath.Join(t.TempDir(), "missing.mcp.json"),
+		}, strings.NewReader(""), &brokenOut, &brokenErr); err != nil {
+			t.Fatalf("logout --all with missing config error = %v (stderr=%s)", err, brokenErr.String())
+		}
+		if got := parseMCPFields(t, brokenOut.String())["deleted"]; got != "true" {
+			t.Fatalf("logout --all (broken config) stdout = %q, want deleted=true", brokenOut.String())
+		}
+		if warning, ok := parseMCPWarning(t, brokenErr.String()); !ok || strings.TrimSpace(warning) == "" {
+			t.Fatalf("logout --all (broken config) stderr = %q, want sanitized revocation warning", brokenErr.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListAllTokens(); err != nil || len(tokens) != 0 {
+			t.Fatalf("tokens after broken-config logout --all = %+v, err=%v; want none", tokens, err)
+		}
+	})
+
 	t.Run("validates the target argument", func(t *testing.T) {
 		stateDir := t.TempDir()
 		for _, args := range [][]string{

@@ -421,75 +421,114 @@ func TestMCPResolve_DoesNotReadHubAmbient(t *testing.T) {
 	}
 }
 
-func TestMCPResolve_IncludeProcessEnvForCLIWhileDefaultExcludesAmbient(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOverlayOnly(t *testing.T) {
+	xdgConfigHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
 	t.Setenv(envvars.EVENERNoUserSkills.Name, "")
 	const (
-		procVar  = "MCP_RESOLVE_CLI_PROC_ONLY"
-		overVar  = "MCP_RESOLVE_CLI_OVERRIDDEN"
-		procVal  = "/opt/from-process"
+		procVar  = "MCP_RESOLVE_PROC_ONLY"
+		overVar  = "MCP_RESOLVE_OVERRIDDEN"
+		procVal  = "/opt/from-process-secret"
 		overProc = "/opt/stale-process"
 		overLnch = "/opt/from-launch"
 	)
 	t.Setenv(procVar, procVal)
 	t.Setenv(overVar, overProc)
 
+	globalDir := filepath.Join(xdgConfigHome, "evener")
+	if err := os.MkdirAll(globalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	globalBody := `{"mcpServers":{
+		"global-proc":{"command":"${` + procVar + `}"},
+		"global-over":{"command":"${` + overVar + `}"}
+	}}`
+	if err := os.WriteFile(filepath.Join(globalDir, "mcp.json"), []byte(globalBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	explicitPath := filepath.Join(t.TempDir(), "explicit.json")
+	explicitBody := `{"mcpServers":{
+		"explicit-proc":{"command":"${` + procVar + `}"},
+		"explicit-over":{"command":"${` + overVar + `}"}
+	}}`
+	if err := os.WriteFile(explicitPath, []byte(explicitBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	projectDir := t.TempDir()
 	gittest.Run(t, projectDir, "init", "-q")
 	if err := os.MkdirAll(filepath.Join(projectDir, ".evener"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	projBody := `{"mcpServers":{
-		"proj-proc":{"command":"${` + procVar + `}"},
-		"proj-over":{"command":"${` + overVar + `}"}
-	}}`
-	if err := os.WriteFile(filepath.Join(projectDir, ".evener", "mcp.json"), []byte(projBody), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(projectDir, ".evener", "mcp.json"), []byte(`{"mcpServers":{"proj-over":{"command":"${`+overVar+`}"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	ctx := context.Background()
 	mgr := plugins.NewManager(t.TempDir())
-	fixtureDir := writePluginFixture(t, `{"name":"clienv"}`, map[string]string{
-		".mcp.json": `{"mcpServers":{
-			"plug-proc":{"command":"${` + procVar + `}"},
-			"plug-over":{"command":"${` + overVar + `}"}
-		}}`,
-	})
+	fixtureDir := writePluginFixture(t,
+		`{"name":"clienv","mcpServers":{"plug-proc":{"command":"${`+procVar+`}"}}}`,
+		map[string]string{
+			".mcp.json": `{"mcpServers":{"plug-over":{"command":"${` + overVar + `}"}}}`,
+		})
 	registerInstalledPlugin(t, mgr, "clienv@local", fixtureDir)
 
-	// Default (hub) excludes ambient process env for both project and plugin layers.
-	hubRes, err := Resolve(ctx, Inputs{
-		CWD:           projectDir,
-		Env:           execenv.NewLocalExecutionEnvironment(projectDir),
-		LaunchEnv:     map[string]string{overVar: overLnch},
-		PluginManager: mgr,
+	res, err := Resolve(ctx, Inputs{
+		CWD:            projectDir,
+		Env:            execenv.NewLocalExecutionEnvironment(projectDir),
+		LaunchEnv:      map[string]string{overVar: overLnch},
+		MCPConfigFiles: []string{explicitPath},
+		PluginManager:  mgr,
 	})
 	if err != nil {
-		t.Fatalf("Resolve(hub default): %v", err)
-	}
-	if len(hubRes.Configs) != 0 {
-		t.Fatalf("hub default resolved ambient process env: %+v", hubRes.Configs)
-	}
-
-	// CLI mode resolves process env for project and plugin layers while LaunchEnv wins.
-	cliRes, err := Resolve(ctx, Inputs{
-		CWD:               projectDir,
-		Env:               execenv.NewLocalExecutionEnvironment(projectDir),
-		LaunchEnv:         map[string]string{overVar: overLnch},
-		IncludeProcessEnv: true,
-		PluginManager:     mgr,
-	})
-	if err != nil {
-		t.Fatalf("Resolve(CLI IncludeProcessEnv): %v", err)
+		t.Fatalf("Resolve: %v", err)
 	}
 	for name, wantCmd := range map[string]string{
-		"proj-proc":               procVal,
+		"global-proc":             procVal,
+		"global-over":             overLnch,
+		"explicit-proc":           procVal,
+		"explicit-over":           overLnch,
 		"proj-over":               overLnch,
-		"plugin_clienv_plug-proc": procVal,
 		"plugin_clienv_plug-over": overLnch,
 	} {
-		if got, ok := Find(cliRes.Configs, name); !ok || got.Command != wantCmd {
-			t.Fatalf("CLI Find(%q) = (%+v, %v), want command %q", name, got, ok, wantCmd)
+		if got, ok := Find(res.Configs, name); !ok || got.Command != wantCmd {
+			t.Fatalf("Find(%q) = (%+v, %v), want command %q", name, got, ok, wantCmd)
+		}
+	}
+	if got, ok := Find(res.Configs, "plugin_clienv_plug-proc"); ok {
+		t.Fatalf("untrusted plugin server resolved ambient process env: %+v", got)
+	}
+	for _, warning := range res.Warnings {
+		if strings.Contains(warning, procVal) {
+			t.Fatalf("warning leaked ambient process secret: %q", warning)
+		}
+	}
+
+	// A project .evener/mcp.json referencing an ambient-only process variable
+	// must not resolve it.
+	ambientProjectDir := t.TempDir()
+	gittest.Run(t, ambientProjectDir, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(ambientProjectDir, ".evener"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ambientProjectDir, ".evener", "mcp.json"), []byte(`{"mcpServers":{"proj-proc":{"command":"${`+procVar+`}"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ambientRes, err := Resolve(ctx, Inputs{
+		CWD:       ambientProjectDir,
+		Env:       execenv.NewLocalExecutionEnvironment(ambientProjectDir),
+		LaunchEnv: map[string]string{overVar: overLnch},
+	})
+	if err != nil {
+		t.Fatalf("Resolve(ambient project): %v", err)
+	}
+	if got, ok := Find(ambientRes.Configs, "proj-proc"); ok {
+		t.Fatalf("project .evener/mcp.json resolved ambient process env: %+v", got)
+	}
+	for _, warning := range ambientRes.Warnings {
+		if strings.Contains(warning, procVal) {
+			t.Fatalf("project warning leaked ambient process secret: %q", warning)
 		}
 	}
 }

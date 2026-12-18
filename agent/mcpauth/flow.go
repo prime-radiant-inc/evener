@@ -1412,15 +1412,16 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 }
 
 func warnChallengeCleanup(endpoint string, err error) {
+	displayEndpoint := SanitizeURLForDisplay(endpoint)
 	if authErr, ok := errors.AsType[*AuthError](err); ok {
 		slog.Warn("MCP OAuth post-login challenge cleanup failed",
-			"endpoint", endpoint,
+			"endpoint", displayEndpoint,
 			"kind", authErr.Kind,
 			"reason", authErr.Message,
 		)
 		return
 	}
-	slog.Warn("MCP OAuth post-login challenge cleanup failed", "endpoint", endpoint)
+	slog.Warn("MCP OAuth post-login challenge cleanup failed", "endpoint", displayEndpoint)
 }
 
 func (s *Service) clearLoginChallenge(ctx context.Context, store *Store, endpoint, fingerprint string, now time.Time) error {

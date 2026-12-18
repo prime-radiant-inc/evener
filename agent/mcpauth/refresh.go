@@ -410,7 +410,7 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 		}
 		return TokenRecord{}, false, reauthRefreshError(current, cause)
 	}
-	scopes, err := refreshRequestScopes(opts.challengeScopes, opts.prmScopes, cfg)
+	scopes, err := refreshRequestScopes(current.GrantedScopes, opts.challengeScopes, opts.prmScopes, cfg)
 	if err != nil {
 		return TokenRecord{}, false, &AuthError{
 			Kind:     ErrKindConfiguration,
@@ -474,17 +474,51 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 	return updated, true, nil
 }
 
-func refreshRequestScopes(challengeScopes, prmScopes []string, cfg Config) ([]string, error) {
+// refreshRequestScopes chooses the optional RFC 6749 §6 refresh scope list.
+// A refresh request must never ask for scopes outside the token's original
+// grant: a candidate wholly covered by grantedScopes is sent as requested,
+// otherwise the refresh stays at grantedScopes (or omits scope when no grant
+// is recorded).
+func refreshRequestScopes(grantedScopes, challengeScopes, prmScopes []string, cfg Config) ([]string, error) {
+	if len(cfg.Scopes) > 0 {
+		if _, err := normalizeRequestedScopes(cfg.Scopes); err != nil {
+			return nil, err
+		}
+	}
+	var (
+		candidate []string
+		err       error
+	)
 	switch {
 	case len(challengeScopes) > 0:
-		return normalizeRequestedScopes(challengeScopes)
+		candidate, err = normalizeRequestedScopes(challengeScopes)
 	case len(cfg.Scopes) > 0:
-		return normalizeRequestedScopes(cfg.Scopes)
+		candidate, err = normalizeRequestedScopes(cfg.Scopes)
 	case len(prmScopes) > 0:
-		return normalizeRequestedScopes(sanitizeChallengeScopes(prmScopes))
+		candidate, err = normalizeRequestedScopes(sanitizeChallengeScopes(prmScopes))
 	default:
 		return nil, nil
 	}
+	if err != nil || len(candidate) == 0 {
+		return nil, err
+	}
+	granted := sanitizeChallengeScopes(grantedScopes)
+	if len(granted) == 0 {
+		return nil, nil
+	}
+	if scopesSubset(candidate, granted) {
+		return candidate, nil
+	}
+	return granted, nil
+}
+
+func scopesSubset(candidate, granted []string) bool {
+	for _, scope := range candidate {
+		if !slices.Contains(granted, scope) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *TokenManager) handleRefreshFailure(ctx context.Context, lock *TokenLock, current TokenRecord, cachedClient *ClientRecord, tracker *refreshRoundTripper, cause error) (TokenRecord, error) {
@@ -609,8 +643,8 @@ func reauthRefreshError(record TokenRecord, cause error) *AuthError {
 
 func warnRecordDurability(record TokenRecord) {
 	slog.Warn("MCP OAuth credential record published without confirmed durability",
-		"issuer", record.Issuer,
-		"endpoint", record.Endpoint,
+		"issuer", SanitizeURLForDisplay(record.Issuer),
+		"endpoint", SanitizeURLForDisplay(record.Endpoint),
 	)
 }
 
