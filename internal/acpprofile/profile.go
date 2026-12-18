@@ -180,10 +180,14 @@ func Lookup(stateDir, id string) (Profile, error) {
 		if row.ID != id {
 			continue
 		}
-		if row.registered && !row.launchBlocked {
-			if row.installed() {
+		if row.registered {
+			if row.installed() && !row.launchBlocked {
 				return row.Profile, nil
 			}
+			// A blocked launch still names the operator program the harness
+			// needs: installing it is the one action the operator can take,
+			// while the stale publication keeps the launch blocked until the
+			// connector is repaired or replaced.
 			if missing := row.missing(); missing != nil {
 				return Profile{}, &MissingError{ID: id, Missing: *missing}
 			}

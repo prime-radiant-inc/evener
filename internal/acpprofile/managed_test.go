@@ -1,7 +1,10 @@
 package acpprofile
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,6 +148,58 @@ func TestLookupReportsTheMissingProgramForARegisteredHarness(t *testing.T) {
 	installAdapter(t, pathDir, "node")
 	if _, err := Lookup(root, "pi"); err != nil {
 		t.Fatalf("launchable lookup: %v", err)
+	}
+}
+
+// TestLookupNamesTheMissingProgramBehindABlockedLaunch pins the resume
+// ordering on a stale managed publication: the typed missing-program fact
+// still reaches the caller because installing the program is the one action
+// the operator can take, while the stale launcher keeps the launch blocked
+// until the connector is repaired or removed.
+func TestLookupNamesTheMissingProgramBehindABlockedLaunch(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	installAdapter(t, bin, "pi-acp")
+	if err := os.MkdirAll(filepath.Join(bin, "node_modules", "pi-acp", "dist"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	installAdapter(t, bin, "node_modules/pi-acp/dist/index.js")
+	// A receipt whose launcher bytes are not the shape the installer writes
+	// keeps the publication blocked on the launch path.
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	receipt, err := json.Marshal(map[string]string{
+		"@pi-acp":                           "pin",
+		"pi-acp":                            sum("not run during discovery"),
+		"node_modules/pi-acp/dist/index.js": sum("not run during discovery"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), receipt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enableManaged(t, root, "pi")
+	if row := inventoryByID(t, root, "pi"); !row.LaunchBlocked {
+		t.Fatalf("fixture row is not launch blocked: %+v", row)
+	}
+	missing := func(program string) {
+		t.Helper()
+		_, err := Lookup(root, "pi")
+		fact, ok := errors.AsType[*MissingError](err)
+		if !ok || fact.Missing.Program != program || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("blocked row missing %s lookup = %v", program, err)
+		}
+	}
+	missing("pi")
+	installAdapter(t, pathDir, "pi")
+	missing("node")
+	installAdapter(t, pathDir, "node")
+	// Every program is present, so nothing is missing to report: the stale
+	// launcher keeps the row unavailable until the connector is repaired.
+	_, err = Lookup(root, "pi")
+	if _, ok := errors.AsType[*MissingError](err); ok || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("installed programs unblocked a stale launcher: %v", err)
 	}
 }
 
