@@ -652,6 +652,42 @@ exit %d
 	}
 }
 
+// A worker still negotiating when the rendezvous deadline passes is stopped,
+// and its own exit code is the account of whether the start created a session:
+// a refusal code means none was, any other code leaves the outcome uncertain.
+func TestSpawnClassifiesAStoppedACPWorkerByItsOwnExitCode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		code int
+		want bool
+	}{
+		{"refusal code", cmdutil.ExitACPStartRefused, true},
+		{"auth refusal code", cmdutil.ExitACPStartAuthRequired, true},
+		{"any other code", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "fake-evener")
+			script := fmt.Sprintf("#!/bin/sh\ntrap 'exit %d' TERM\nwhile :; do sleep 0.05; done\n", tc.code)
+			writeFakeEvener(t, bin, script)
+			_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{
+				Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{Model: "openai/gpt-5.2"}},
+			}, 500*time.Millisecond, io.Discard, nil)
+			if !errors.Is(err, errRendezvousTimeout) {
+				t.Fatalf("error=%v, want the rendezvous timeout", err)
+			}
+			if got := spawnRefusedBeforeCreation(err, "fixture"); got != tc.want {
+				t.Fatalf("refused = %v, want %v: %v", got, tc.want, err)
+			}
+			if spawnRefusedBeforeCreation(err, "") {
+				t.Fatalf("native owner stop classified as a refused ACP start: %v", err)
+			}
+		})
+	}
+}
+
 // A hub launch fails for three different reasons and the message must name
 // which: the child died first, the caller walked away, or the wait genuinely
 // ran out of time. A daemon that fails validation and exits in milliseconds is

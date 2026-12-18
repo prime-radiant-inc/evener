@@ -65,9 +65,12 @@ func spawnRefusedBeforeCreation(err error, acpHarness string) bool {
 	if _, pre := errors.AsType[preExecSpawnError](err); pre {
 		return true
 	}
-	if acpHarness == "" || !errors.Is(err, errExitedBeforeRendezvous) {
+	if acpHarness == "" {
 		return false
 	}
+	// The worker's own exit code is the authority, whether it exited by itself
+	// or answered the stop sent when its rendezvous deadline passed. A worker
+	// that never exited by itself carries no exit error, so it stays uncertain.
 	exit, ok := errors.AsType[*exec.ExitError](err)
 	return ok && acpStartRefusalExitCode(exit.ExitCode())
 }
