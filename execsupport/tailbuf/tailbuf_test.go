@@ -72,3 +72,17 @@ func TestBufferConcurrentWrites(t *testing.T) {
 		t.Fatalf("len(String()) = %d, want 64", got)
 	}
 }
+
+func TestBufferOversizedSingleWriteKeepsTail(t *testing.T) {
+	b := New(5)
+	n, err := b.Write([]byte("hello world"))
+	if n != 11 || err != nil {
+		t.Fatalf("Write = %d, %v; want 11, nil", n, err)
+	}
+	if got := b.String(); got != "world" {
+		t.Fatalf("String() = %q, want %q", got, "world")
+	}
+	if !b.Wrapped() {
+		t.Fatal("Wrapped() = false after an oversized write")
+	}
+}
