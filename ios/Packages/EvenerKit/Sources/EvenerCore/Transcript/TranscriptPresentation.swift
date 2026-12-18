@@ -100,8 +100,10 @@ public final class TranscriptPresentation {
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private var replies: [String: Reply] = [:]
-    /// Disclosures the person toggled away from the preset's default.
+    /// Disclosures the person toggled away from `foldsLevel`'s defaults.
     @ObservationIgnored private var opened: Set<String> = []
+    /// The level whose defaults `opened` departs from.
+    @ObservationIgnored private var foldsLevel: TranscriptVerbosity?
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
     /// The block the person settled on, while this session stays open: finer
     /// than the row the transcript saves.
@@ -128,6 +130,10 @@ public final class TranscriptPresentation {
         self.thread = thread
         // A place saved up the transcript is where the person still is.
         isFollowing = transcript.readingAnchor == nil
+        if let folds = transcript.folds {
+            opened = folds.toggled
+            foldsLevel = folds.level
+        }
         arrange()
         follow()
     }
@@ -163,6 +169,7 @@ public final class TranscriptPresentation {
         } else if opened.remove(blockID) == nil {
             opened.insert(blockID)
         }
+        saveFolds()
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
@@ -883,7 +890,12 @@ public final class TranscriptPresentation {
         }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
-        if changesDetail { opened.removeAll() }
+        if foldsLevel != transcript.verbosity {
+            // A new level sets every fold to its own default.
+            opened.removeAll()
+            foldsLevel = transcript.verbosity
+            saveFolds()
+        }
         parseReplies(of: rows)
         // A settled reply still being parsed has no rows to show yet. The
         // arrangement on screen stands until it has; its parse arranges again.
@@ -926,6 +938,11 @@ public final class TranscriptPresentation {
         refreshFind()
         continueSearchingEarlier()
         continueBoardHit()
+    }
+
+    private func saveFolds() {
+        guard let foldsLevel else { return }
+        transcript.folds = opened.isEmpty ? nil : SessionTranscript.Folds(level: foldsLevel, toggled: opened)
     }
 
     /// The turn whose failure Retry can act on: the latest turn, while it is

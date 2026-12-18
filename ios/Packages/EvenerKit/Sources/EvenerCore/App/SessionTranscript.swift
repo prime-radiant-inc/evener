@@ -90,6 +90,16 @@ public final class SessionTranscript {
         /// The block of the anchor's row the person settled on, finer than
         /// the row for a long reply.
         var anchorBlock: String?
+        var folds: Folds?
+    }
+
+    /// What the person opened or closed away from a level's defaults, with
+    /// the level whose defaults they are.
+    struct Folds: Codable, Equatable {
+        var level: TranscriptVerbosity
+        /// The disclosures toggled away from the level's default, by
+        /// `TranscriptBlock.id`.
+        var toggled: Set<String> = []
     }
 
     init(
@@ -147,6 +157,18 @@ public final class SessionTranscript {
         reading.anchor = row
         reading.anchorBlock = row == nil ? nil : block
         saveReading()
+    }
+
+    /// What the person opened or closed in this conversation, saved as it
+    /// is set with the place they read, so leaving, a relaunch or another
+    /// session in between loses nothing.
+    var folds: Folds? {
+        get { reading.folds }
+        set {
+            guard newValue != reading.folds else { return }
+            reading.folds = newValue
+            saveReading()
+        }
     }
 
     /// The row for a tool call's evidence, by its `TranscriptRow.key`:
