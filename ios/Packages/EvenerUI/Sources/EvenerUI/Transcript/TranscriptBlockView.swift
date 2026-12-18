@@ -256,7 +256,8 @@ struct TranscriptBlockView: View, Equatable {
     /// that reads as a paragraph's gap. Small things that are not rows sit a
     /// small gap apart. A different kind of thing stands a turn's gap from
     /// its neighbours, measured from the words of a row above it, whose slot
-    /// is already part of that gap.
+    /// is already part of that gap. So does a turn's first block from the
+    /// turn before, even beside a reply, measured from words to words.
     private var topSpace: CGFloat {
         let scale = unit * (comfortableSpacing ? 1 : 0.65)
         switch block.lead {
@@ -273,10 +274,11 @@ struct TranscriptBlockView: View, Equatable {
         case .followsAside:
             return Space.s * scale
         case .followsRow:
-            if case .prose = block.content { return Space.xs * scale }
+            if case .prose = block.content, !block.startsTurn { return Space.xs * scale }
             return max(0, apart * scale - Metrics.rowLineInset)
         case .follows:
-            return (block.content.takesSlot ? Space.xs : apart) * scale
+            guard block.content.takesSlot else { return apart * scale }
+            return block.startsTurn ? max(0, apart * scale - Metrics.rowLineInset) : Space.xs * scale
         }
     }
 
