@@ -217,7 +217,7 @@ func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T)
 	// The login tool runs by its absolute managed path, but PATH is the
 	// operator's alone: a leftover bundled runtime in the managed directory
 	// must not shadow the one the operator installed.
-	printedPath := strings.SplitN(strings.TrimPrefix(got, "PATH="), " ", 2)[0]
+	printedPath, _, _ := strings.Cut(strings.TrimPrefix(got, "PATH="), " ")
 	if strings.Contains(printedPath, managedRoot) {
 		t.Fatalf("managed directory on the login PATH: %q", got)
 	}

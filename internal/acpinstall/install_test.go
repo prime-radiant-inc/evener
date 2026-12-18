@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -472,9 +473,7 @@ func seedPiBundle(t *testing.T, launcher string, extra map[string]string) (root 
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 	receipt := map[string]string{"@pi-acp": arts[0].sha256, "@pi": "pin", "@node": "pin"}
 	files := map[string]string{"pi-acp": launcher, piEntryPoint: "entrypoint"}
-	for name, data := range extra {
-		files[name] = data
-	}
+	maps.Copy(files, extra)
 	for name, data := range files {
 		path := filepath.Join(bin, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -591,7 +590,7 @@ func TestPreUpgradeCodexAgentFileIsALeftover(t *testing.T) {
 	if before == "" {
 		t.Fatal("old codex package has no readable recorded shape")
 	}
-	if err := os.Remove(filepath.Join(bin, "node_modules/@openai/codex/package.json")); err != nil {
+	if err := os.Remove(filepath.Join(bin, "node_modules", "@openai", "codex", "package.json")); err != nil {
 		t.Fatal(err)
 	}
 	if got := RecordedFilesFingerprint(root, "codex"); got != before {

@@ -459,8 +459,7 @@ func TestHarnessRemoveIgnoresACrashedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{
-		Entry:     rendezvous.Entry{PID: os.Getpid(), StateDir: stateDir},
-		SessionID: sessionID, Crashed: true,
+		PID: os.Getpid(), StateDir: stateDir, SessionID: sessionID, Crashed: true,
 	})
 	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
 	if err != nil {

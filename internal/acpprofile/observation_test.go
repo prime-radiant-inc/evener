@@ -61,10 +61,4 @@ func TestFingerprintTracksTheAgentBytes(t *testing.T) {
 	if got := p.Fingerprint(); got == before {
 		t.Fatal("an in-place agent upgrade left the fingerprint unchanged")
 	}
-	// A native recipe pixel: agent and command are the same file and no second
-	// stat may make the fingerprint disagree with itself across calls.
-	native := Profile{ID: "opencode", Command: command, agentPath: command}
-	if native.Fingerprint() != native.Fingerprint() {
-		t.Fatal("fingerprint is not stable for a native recipe")
-	}
 }

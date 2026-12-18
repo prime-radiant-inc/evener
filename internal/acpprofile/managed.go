@@ -259,8 +259,8 @@ func inventoryEntry(root string, row registryRow) InventoryEntry {
 	// These two facts describe the profile Lookup would return, so they share
 	// its exact admission guard.
 	if row.registered && !row.launchBlocked && entry.Installed {
-		entry.Fingerprint = row.Profile.Fingerprint()
-		entry.TurnLoginRequired = row.Profile.TurnObservation(root).LoginRequired()
+		entry.Fingerprint = row.Fingerprint()
+		entry.TurnLoginRequired = row.TurnObservation(root).LoginRequired()
 	}
 	if builtIn {
 		entry.Leftover = acpinstall.Leftover(root, row.ID)
