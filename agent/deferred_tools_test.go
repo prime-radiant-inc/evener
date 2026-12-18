@@ -2539,7 +2539,8 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	}
 
 	// Push the disclosure turns out of the retained tail so the fold drops
-	// them and the next trigger must supply them again.
+	// them. The fold supplies both the called manage_worktree schema and the
+	// keyed job_watch disclosure proactively.
 	seedNumberedSessionHistory(t, sess, 12)
 	if err := sess.Compact(ctx); err != nil {
 		t.Fatalf("Compact: %v", err)
@@ -2552,6 +2553,9 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 	// resident history, so the model's next call is saved before it fails.
 	if notices := redisclosureTurns(sess, "manage_worktree"); len(notices) != 1 {
 		t.Fatalf("post-compaction history carries %d manage_worktree redisclosure turns, want 1", len(notices))
+	}
+	if notices := redisclosureTurns(sess, "job_watch"); len(notices) != 1 {
+		t.Fatalf("post-compaction history carries %d job_watch redisclosure turns, want 1", len(notices))
 	}
 	// The proactive turn already carries the schema, so the reactive refusal
 	// must not attach it again.
@@ -2566,8 +2570,8 @@ func TestDeferredToolSchemasRediscloseAfterCompaction(t *testing.T) {
 		t.Fatalf("post-compaction repeat invalid manage_worktree unexpectedly re-disclosed schema: %q", repeat.Output)
 	}
 	startBG("sh-post-1")
-	if msgs := recordSteering(); len(msgs) != 1 || !strings.Contains(msgs[0].Text, `"name":"job_watch"`) {
-		t.Fatalf("post-compaction background shell steering = %+v, want re-disclosed job_watch schema", msgs)
+	if msgs := recordSteering(); len(msgs) != 0 {
+		t.Fatalf("post-compaction background shell steering = %+v, want none because job_watch schema is already visible", msgs)
 	}
 	startBG("sh-post-2")
 	if msgs := recordSteering(); len(msgs) != 0 {

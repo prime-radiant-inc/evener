@@ -234,12 +234,12 @@ func TestDelegateSendDeferredUntilDelegateStarts(t *testing.T) {
 	if len(after) != 1 || !bytes.Equal(after[0], before[0]) {
 		t.Errorf("second launch with the first definition still visible: got %d copies, want 1", len(after))
 	}
-	if got := len(requestNoticeSchemas(reqs[5], "delegate_send")); got != 0 {
-		t.Fatalf("second fold kept %d definitions, want none", got)
+	if got := requestNoticeSchemas(reqs[5], "delegate_send"); len(got) != 1 || !bytes.Equal(got[0], before[0]) {
+		t.Fatalf("second fold lost the recorded delegate_send definition: got %d copies, want 1", len(got))
 	}
 	restored := requestNoticeSchemas(reqs[6], "delegate_send")
 	if len(restored) != 1 || !bytes.Equal(restored[0], before[0]) {
-		t.Errorf("third launch without any retained definition: got %d copies, want 1", len(restored))
+		t.Errorf("third launch duplicated the retained definition: got %d copies, want 1", len(restored))
 	}
 }
 

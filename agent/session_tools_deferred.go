@@ -566,11 +566,13 @@ func (s *Session) deferredToolNamesMentionedIn(text string) []string {
 	return mentioned
 }
 
-// deferredToolsCalledInLocked returns the canonical names of deferred tools
-// whose calls appear in history, deduplicated in first-seen order. Caller holds
-// s.mu. A fold can remove the turns that carried these tools' recorded schema
-// disclosures, so the fold captures this set before it runs.
-func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
+// deferredToolsCalledOrDisclosedInLocked returns the canonical names of
+// deferred tools whose calls or keyed schema disclosures appear in history,
+// deduplicated in first-seen order. Caller holds s.mu. A fold can remove the
+// turns that carried these tools' schema disclosures, so the fold captures
+// this set before it runs. Counting keyed disclosures keeps a tool
+// redisclosed across repeated folds after its original call is gone.
+func (s *Session) deferredToolsCalledOrDisclosedInLocked(history *[]schema.Turn) []string {
 	if s == nil || history == nil {
 		return nil
 	}
@@ -582,24 +584,31 @@ func (s *Session) deferredToolsCalledInLocked(history *[]schema.Turn) []string {
 	nameMap := s.toolNameMap()
 	seen := make(map[string]bool)
 	var names []string
+	record := func(canonical string) {
+		if canonical == "" || seen[canonical] {
+			return
+		}
+		if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
+			return
+		}
+		seen[canonical] = true
+		names = append(names, canonical)
+	}
 	for _, turn := range *history {
 		for _, part := range turn.Message.Content {
 			// A live round records the assistant's call before dispatch, and the
 			// fold cutoff preserves the call with its result (summarize_fold.go
 			// pairs them), so the call part is the durable record of use.
-			if part.Kind != llm.ContentToolCall || part.ToolCall == nil {
-				continue
+			if part.Kind == llm.ContentToolCall && part.ToolCall != nil {
+				record(canonicalToolName(part.ToolCall.Name, nameMap))
 			}
-			name := part.ToolCall.Name
-			canonical := canonicalToolName(name, nameMap)
-			if canonical == "" || seen[canonical] {
-				continue
+			// Keyed disclosures cover tools disclosed without a call (starter
+			// kit, tool_search) and the re-disclosures repeated folds emit.
+			if part.SchemaDisclosureKeys != nil {
+				for _, key := range *part.SchemaDisclosureKeys {
+					record(schemaKeyName(key))
+				}
 			}
-			if _, ok := s.deferredToolDefinitionLocked(canonical); !ok {
-				continue
-			}
-			seen[canonical] = true
-			names = append(names, canonical)
 		}
 	}
 	return names
