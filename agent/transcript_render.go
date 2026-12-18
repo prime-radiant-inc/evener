@@ -2326,7 +2326,7 @@ func toolInputSummary(name string, args json.RawMessage) string {
 	case "write_file":
 		path := get("file_path")
 		content := get("content")
-		if content == "" {
+		if _, hasContent := m["content"]; !hasContent {
 			content = get("contents")
 		}
 		summary = fmt.Sprintf("%s (%d bytes)", path, len(content))

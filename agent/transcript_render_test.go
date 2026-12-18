@@ -1116,6 +1116,8 @@ func TestToolInputSummary(t *testing.T) {
 		{"delegate_send shows legacy message", "delegate_send", `{"to":"dlg_01J","message":"continue"}`, "continue", ""},
 		{"write_file counts contents alias", "write_file", `{"file_path":"out.txt","contents":"hello world"}`, "11 bytes", "hello world"},
 		{"write_file content beats contents", "write_file", `{"file_path":"out.txt","content":"explicit","contents":"a much longer alias"}`, "8 bytes", "alias"},
+		{"write_file counts newline content", "write_file", `{"file_path":"out.txt","content":"\n"}`, "1 bytes", "0 bytes"},
+		{"write_file explicit empty content beats contents", "write_file", `{"file_path":"out.txt","content":"","contents":"hello world"}`, "0 bytes", "11 bytes"},
 		{"use_skill shows skill", "use_skill", `{"skill_name":"brainstorming"}`, "brainstorming", ""},
 	}
 	for _, tc := range tests {

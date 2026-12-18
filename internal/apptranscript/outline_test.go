@@ -1262,9 +1262,19 @@ func TestExtractOutlineMetaContentAlias(t *testing.T) {
 			t.Fatalf("%s: delegate outline = %+v, want prompt %q", tc.name, meta, tc.want)
 		}
 	}
-	write := appwire.ThreadItem{Type: "commandExecution", ToolName: "write_file", ArgumentsJSON: `{"file_path":"a.txt","contents":"hello"}`}
-	if meta := ExtractOutlineMeta(write); meta == nil || meta.SummaryDetail != formatByteCount(5) {
-		t.Fatalf("write_file outline = %+v, want 5-byte contents", meta)
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{"contents alias", `{"file_path":"a.txt","contents":"hello"}`, formatByteCount(5)},
+		{"newline content", `{"file_path":"a.txt","content":"\n"}`, formatByteCount(1)},
+		{"explicit empty content beats contents", `{"file_path":"a.txt","content":"","contents":"hello"}`, formatByteCount(0)},
+	} {
+		write := appwire.ThreadItem{Type: "commandExecution", ToolName: "write_file", ArgumentsJSON: tc.args}
+		if meta := ExtractOutlineMeta(write); meta == nil || meta.SummaryDetail != tc.want {
+			t.Fatalf("%s: write_file outline = %+v, want %s", tc.name, meta, tc.want)
+		}
 	}
 }
 

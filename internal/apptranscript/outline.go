@@ -126,7 +126,11 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 				meta.SummaryDetail = readLineRange(args, item.Output)
 			}
 		case "write_file":
-			meta.SummaryDetail = formatByteCount(len(envvars.FirstNonEmpty(stringArg(args, "content"), stringArg(args, "contents"))))
+			content := stringArg(args, "content")
+			if _, hasContent := args["content"]; !hasContent {
+				content = stringArg(args, "contents")
+			}
+			meta.SummaryDetail = formatByteCount(len(content))
 		case "edit_file":
 			// The edits[] replacement form carries no patch prefixes, so its
 			// counts come from the replacement fields; a legacy patch-form
