@@ -549,7 +549,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if resuming {
 			wd = resumedMeta.EnvInfo.WorkingDir
 		}
-		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions)
+		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, envvars.EVENERACPDiagnosticFile.Getenv())
 	}
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
 	bindAddr, err := checkServeTokenAddress(*addr, configuredHubToken, deps.resolveTCPAddr)

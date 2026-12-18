@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
@@ -813,6 +814,68 @@ func TestServeACPDelegationSpawnFailureClosesChild(t *testing.T) {
 	}
 }
 
+// A child that fails to launch leaves its own profile's diagnostic record, and
+// nothing the harness wrote reaches the settled run or the delegate journal.
+func TestDelegateChildFailureRecordsHistory(t *testing.T) {
+	const harnessID = "child-doomed"
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, t.TempDir(), "session-new-stderr-exit") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	_, entry, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	start := startDelegation(t, session, 10, map[string]any{
+		"harness":    harnessID,
+		"name":       "doomed",
+		"brief":      "fail before the vendor session opens",
+		"request_id": "req-doomed-1",
+	})
+	settled := waitDelegationSettled(t, session, 20, start.Run)
+	if settled.Outcome != string(appwire.DelegateOutcomeFailed) {
+		t.Fatalf("spawn failure outcome = %q, want %q", settled.Outcome, appwire.DelegateOutcomeFailed)
+	}
+	got, found, err := acpdiag.Load(f.root, harnessID)
+	if err != nil || !found {
+		t.Fatalf("history for %q: found=%t err=%v, want a record", harnessID, found, err)
+	}
+	if got.Class != acpdiag.ClassExited || got.Launcher != acpdiag.LauncherDelegate {
+		t.Fatalf("recorded class %q launcher %q, want %q %q", got.Class, got.Launcher, acpdiag.ClassExited, acpdiag.LauncherDelegate)
+	}
+	if got.Stderr == "" {
+		t.Fatal("the record does not carry the harness text, so the check below proves nothing")
+	}
+	journal, err := os.ReadFile(schema.SessionDelegateJournalPath(f.state, entry.SessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"reason": settled.Reason, "text": settled.Text, "journal": string(journal)} {
+		if strings.Contains(text, harnessTextMarker) {
+			t.Fatalf("settled run %s carries harness text: %q", name, text)
+		}
+	}
+}
+
+// A child that launches clears its profile's earlier failure record.
+func TestDelegateChildSuccessClearsHistory(t *testing.T) {
+	const harnessID = "child-healthy"
+	f := newACPMCPFixture(t)
+	f.writeHarnesses(f.wireHarness("acp-wire-peer") +
+		f.delegationChildHarness(harnessID, t.TempDir(), "echo-brief") +
+		fmt.Sprintf("\n[mcp.fixture]\nchildren = [%q]\n", harnessID))
+	if err := acpdiag.Record(f.root, acpdiag.Diagnostic{ID: harnessID, Class: acpdiag.ClassExited, Launcher: acpdiag.LauncherDelegate}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, session, closeDelegationRoot := bootDelegationRoot(t, f)
+	defer closeDelegationRoot()
+
+	start := startDelegation(t, session, 10, map[string]any{
+		"harness": harnessID, "name": "healthy", "brief": "launch fine", "request_id": "req-healthy-1",
+	})
+	waitDelegationSettled(t, session, 20, start.Run)
+	requireNoHistory(t, f.root, harnessID)
+}
+
 // delegationOutcomeRow is one row of the terminal outcome table: how the child
 // peer ends, and the status, reason, disposition and packet kind the parent's
 // delegate journal must record for that ending.
@@ -1043,7 +1106,7 @@ func TestServeACPDelegationInstalledAdapterOpensSession(t *testing.T) {
 			}
 			cwd := testfs.CanonicalTempDir(t)
 			cmd := profile.NewCommand(f.ctx, cwd)
-			session, err := acpclient.Open(f.ctx, cmd, cwd, "", nil, nil)
+			session, err := acpclient.Open(f.ctx, cmd, cwd, "", nil, nil, nil)
 			if err != nil {
 				t.Fatalf("%s adapter did not open an ACP session without a prompt: %v", row.id, err)
 			}

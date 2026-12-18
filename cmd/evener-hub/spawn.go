@@ -23,8 +23,10 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
@@ -63,19 +65,22 @@ func spawnRefusedBeforeCreation(err error, acpHarness string) bool {
 	if _, pre := errors.AsType[preExecSpawnError](err); pre {
 		return true
 	}
-	if acpHarness == "" || !errors.Is(err, errExitedBeforeRendezvous) {
+	if acpHarness == "" {
 		return false
 	}
+	// The worker's own exit code is the authority, whether it exited by itself
+	// or answered the stop sent when its rendezvous deadline passed. A worker
+	// that never exited by itself carries no exit error, so it stays uncertain.
 	exit, ok := errors.AsType[*exec.ExitError](err)
 	return ok && acpStartRefusalExitCode(exit.ExitCode())
 }
 
-// The worker reserves these exit codes for starts the harness provably never
-// reached session/new with: its fresh binding was refused, or its process
-// never started at all. Either way the launch is refused rather than uncertain,
-// so the person's draft stays retryable after repair.
+// The worker reserves these exit codes for fresh starts that provably created
+// no session: the binding was refused for sign-in, or the start failed with its
+// harness confirmed exited. Either way the launch is refused rather than
+// uncertain, so the person's draft stays retryable after repair.
 func acpStartRefusalExitCode(code int) bool {
-	return code == cmdutil.ExitACPStartAuthRequired || code == cmdutil.ExitACPStartFailed
+	return code == cmdutil.ExitACPStartAuthRequired || code == cmdutil.ExitACPStartRefused
 }
 
 var (
@@ -720,19 +725,33 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	if evenerBinary == "" {
 		evenerBinary = "evener"
 	}
-	args := append([]string{"serve"}, buildSpawnArgs(req)...)
-
-	// NOT CommandContext: the spawned daemon must outlive this call's ctx (it
-	// runs independently until killed or sent /shutdown). ctx scopes only the
-	// rendezvous wait below; on timeout we kill the process explicitly.
-	cmd := daemonProcessCommand(evenerBinary, args, req.Env)
-	cmd.SysProcAttr = daemonSysProcAttr()
 	// A fresh spawn cannot name the log after its session yet: the daemon mints
 	// the id and reports it through rendezvous, so the file is adopted below.
 	dlog, err := openDaemonLog(runDir, "")
 	if err != nil {
 		return rendezvous.Entry{}, err
 	}
+	args := append([]string{"serve"}, buildSpawnArgs(req)...)
+	// An ACP worker hands its failure diagnostic back through a file named
+	// beside the daemon log. The name is fixed here, before adopt renames the
+	// log, so every failure path before rendezvous reads the same file. The
+	// path travels in the environment, which a worker from an earlier release
+	// ignores; a flag it does not know would stop it before it starts.
+	env := req.Env
+	diagnosticFile := ""
+	if req.ACPHarness != "" {
+		diagnosticFile = dlog.path + ".diagnostic.json"
+		if env == nil {
+			env = os.Environ()
+		}
+		env = append(slices.Clone(env), envvars.EVENERACPDiagnosticFile.Assignment(diagnosticFile))
+	}
+
+	// NOT CommandContext: the spawned daemon must outlive this call's ctx (it
+	// runs independently until killed or sent /shutdown). ctx scopes only the
+	// rendezvous wait below; on timeout we kill the process explicitly.
+	cmd := daemonProcessCommand(evenerBinary, args, env)
+	cmd.SysProcAttr = daemonSysProcAttr()
 	dlog.attach(cmd)
 
 	startedAt := time.Now()
@@ -770,6 +789,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			// failure must not sit through the teardown wait.
 			tail := dlog.tail(daemonLaunchOutputLimit)
 			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
+			consumeLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.ConsumeLaunchFile)
 			dlog.removeIfPending()
 			return rendezvous.Entry{}, failure
 		}
@@ -795,12 +815,54 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		// not get, so nothing will ever read it again (kata dd8d).
 		tail := dlog.tail(daemonLaunchOutputLimit)
 		failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
+		if ctx.Err() != nil {
+			// The caller gave up on the launch: the worker's stop is not a
+			// harness failure.
+			if diagnosticFile != "" {
+				_ = os.Remove(diagnosticFile)
+			}
+		} else {
+			// The rendezvous deadline stopped a worker still negotiating.
+			consumeLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.ConsumeTimedOutLaunchFile)
+		}
 		dlog.removeIfPending()
 		return rendezvous.Entry{}, failure
+	}
+	if diagnosticFile != "" {
+		_ = os.Remove(diagnosticFile)
 	}
 	dlog.adopt(entry.SessionID)
 	_, _ = io.WriteString(hubLog, daemonSpawnBanner(entry.SessionID, entry.PID, dlog.path))
 	return entry, nil
+}
+
+// consumeLaunchDiagnostic moves the diagnostic a failed ACP worker left at path
+// into the profile's history and notes it in the hub log. It runs on every
+// failure before rendezvous that the caller did not cancel, through consume,
+// and never changes the launch's outcome: a path of
+// "" (not an ACP launch) or a worker that wrote nothing is a no-op. The log
+// lines carry the profile id, class, step and exit code only, never harness
+// output.
+func consumeLaunchDiagnostic(hubLog io.Writer, path string, consume func(root, path string) (acpdiag.Diagnostic, bool, error)) {
+	if path == "" {
+		return
+	}
+	// The hub owns the launch file's lifetime: nothing reads it after this
+	// attempt, whether or not it parsed or could be recorded.
+	defer func() { _ = os.Remove(path) }()
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic not recorded: %v", err))
+		return
+	}
+	d, ok, err := consume(root, path)
+	if err != nil {
+		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s not recorded: %v", d.ID, err))
+		return
+	}
+	if ok {
+		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s class=%s step=%s exit=%d", d.ID, d.Class, d.Step, d.Exit.Code))
+	}
 }
 
 // WaitOption configures waitForRendezvousOrExit.
@@ -1059,31 +1121,6 @@ func superviseDetachedResume(claim *hubcore.PendingLaunch, runDir string, child 
 		return
 	}
 	claim.Settle(entry, nil)
-}
-
-type tailBuffer struct {
-	buf   []byte
-	limit int
-}
-
-func (b *tailBuffer) Write(p []byte) (int, error) {
-	if b.limit <= 0 {
-		return len(p), nil
-	}
-	if len(p) >= b.limit {
-		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
-		return len(p), nil
-	}
-	if extra := len(b.buf) + len(p) - b.limit; extra > 0 {
-		copy(b.buf, b.buf[extra:])
-		b.buf = b.buf[:len(b.buf)-extra]
-	}
-	b.buf = append(b.buf, p...)
-	return len(p), nil
-}
-
-func (b *tailBuffer) String() string {
-	return string(b.buf)
 }
 
 // errRendezvousTimeout is the rendezvous wait running out of time, as opposed

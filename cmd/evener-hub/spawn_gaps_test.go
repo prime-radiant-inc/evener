@@ -88,52 +88,6 @@ func TestBuildResumeArgsWithFields(t *testing.T) {
 	}
 }
 
-// TestTailBufferWriteWithinLimit covers the normal write path.
-func TestTailBufferWriteWithinLimit(t *testing.T) {
-	b := &tailBuffer{limit: 100}
-	n, err := b.Write([]byte("hello"))
-	if err != nil || n != 5 {
-		t.Fatalf("Write returned %d, %v", n, err)
-	}
-	if b.String() != "hello" {
-		t.Fatalf("expected 'hello', got %q", b.String())
-	}
-}
-
-// TestTailBufferWriteExceedsLimit covers the path where write exceeds limit
-// and only the tail is kept.
-func TestTailBufferWriteExceedsLimit(t *testing.T) {
-	b := &tailBuffer{limit: 5}
-	b.Write([]byte("hello world"))
-	if b.String() != "world" {
-		t.Fatalf("expected 'world' (last 5 chars), got %q", b.String())
-	}
-}
-
-// TestTailBufferWriteZeroLimit covers the limit<=0 path.
-func TestTailBufferWriteZeroLimit(t *testing.T) {
-	b := &tailBuffer{limit: 0}
-	n, err := b.Write([]byte("hello"))
-	if err != nil || n != 5 {
-		t.Fatalf("Write with limit=0 should accept all, got %d, %v", n, err)
-	}
-	if b.String() != "" {
-		t.Fatalf("buffer should stay empty with limit=0, got %q", b.String())
-	}
-}
-
-// TestTailBufferWritePartialExceeds covers the path where buffer + new data
-// exceeds limit but new data alone doesn't.
-func TestTailBufferWritePartialExceeds(t *testing.T) {
-	b := &tailBuffer{limit: 5}
-	b.Write([]byte("abc"))    // buf = "abc"
-	b.Write([]byte("defghi")) // buf + "defghi" exceeds limit
-	// Should keep last 5 chars
-	if got := b.String(); len(got) != 5 {
-		t.Fatalf("expected 5 chars, got %d: %q", len(got), got)
-	}
-}
-
 // TestRendezvousWaitErrorCanceled covers the context.Canceled path.
 func TestRendezvousWaitErrorCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

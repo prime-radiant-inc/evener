@@ -1,0 +1,162 @@
+package acpclient
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"sync/atomic"
+	"time"
+)
+
+// Step is how far a launch got.
+type Step string
+
+const (
+	StepSpawn         Step = "spawn"
+	StepInitialize    Step = "initialize"
+	StepSessionNew    Step = "session_new"
+	StepSessionResume Step = "session_resume"
+)
+
+// SessionNewState says whether the harness may have created a session.
+type SessionNewState int
+
+const (
+	// SessionNewNotSent means no session/new request reached the harness.
+	SessionNewNotSent SessionNewState = iota
+	// SessionNewPending means the request was sent and no reply arrived, so the
+	// harness may have created a session.
+	SessionNewPending
+	// SessionNewAnswered means the harness replied with an error, or with a
+	// result that carries no session id. A result followed by a local failure
+	// stays Pending: the harness may have created the session.
+	SessionNewAnswered
+)
+
+// Exit describes how the harness process ended. Code and Signal are valid only
+// when Confirmed.
+type Exit struct {
+	Code   int    `json:"code"`
+	Signal string `json:"signal"`
+	// ByEvener means Evener killed the process: its teardown, its context, or
+	// its command's own cancellation.
+	ByEvener bool `json:"by_evener"`
+	// Confirmed means the process was reaped.
+	Confirmed bool `json:"confirmed"`
+}
+
+// maxPeerErrorData bounds the peer's error message and data kept for diagnosis.
+const maxPeerErrorData = 4 << 10
+
+// PeerError is the JSON-RPC error the harness itself replied with.
+type PeerError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	// Data is the peer's error data, omitted when larger than 4 KiB.
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+// LaunchError reports a failed launch of an ACP harness. Its Error text carries
+// no peer or stderr text: those reach logs, wire messages and a delegating
+// parent's transcript, and are for callers that scrub them first.
+type LaunchError struct {
+	Step    Step
+	Fresh   bool
+	Elapsed time.Duration
+	Exit    Exit
+	// SessionNew is NotSent for a resume binding.
+	SessionNew       SessionNewState
+	DeadlineExceeded bool
+	ProtocolMismatch bool
+	Peer             *PeerError
+	Stderr           string
+	// InitializeName and InitializeVersion are the agentInfo of a successful
+	// initialize: whatever speaks ACP, a connector or a native harness.
+	InitializeName    string
+	InitializeVersion string
+
+	// cause is the Evener-side error: a sentinel, the exec error, the context
+	// error and the close error.
+	cause error
+}
+
+func (e *LaunchError) Error() string {
+	text := "ACP harness failed at " + string(e.Step)
+	if e.cause != nil {
+		text += ": " + e.cause.Error()
+	}
+	return text
+}
+
+func (e *LaunchError) Unwrap() error { return e.cause }
+
+// Refused reports that no session can have been created: a fresh binding whose
+// harness is confirmed gone and whose session/new, if sent, was answered.
+func (e *LaunchError) Refused() bool {
+	return e.Fresh && e.Exit.Confirmed && e.SessionNew != SessionNewPending
+}
+
+// replyWatcher counts the error responses the harness sends while a binding is
+// in flight. The SDK reports its own local failures (a disconnect, a context
+// end, a result it cannot decode) as the same error type as a peer's reply, so
+// only the wire tells a harness that answered with an error from one that did
+// not.
+type replyWatcher struct {
+	r            io.Reader
+	partial      []byte
+	active       atomic.Bool
+	errorReplies atomic.Int64
+}
+
+// maxWatchedLine bounds the bytes kept while waiting for a newline.
+const maxWatchedLine = 1 << 20
+
+func newReplyWatcher(r io.Reader) *replyWatcher {
+	w := &replyWatcher{r: r}
+	w.active.Store(true)
+	return w
+}
+
+func (w *replyWatcher) Read(p []byte) (int, error) {
+	n, err := w.r.Read(p)
+	if n > 0 && w.active.Load() {
+		w.scan(p[:n])
+	}
+	return n, err
+}
+
+// scan runs on the connection's single reader goroutine.
+func (w *replyWatcher) scan(chunk []byte) {
+	w.partial = append(w.partial, chunk...)
+	for {
+		end := bytes.IndexByte(w.partial, '\n')
+		if end < 0 {
+			if len(w.partial) > maxWatchedLine {
+				w.partial = nil
+			}
+			return
+		}
+		var f struct {
+			Method string
+			ID     json.RawMessage `json:"id"`
+			Error  json.RawMessage
+		}
+		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) && isJSONValue(f.Error) {
+			w.errorReplies.Add(1)
+		}
+		w.partial = w.partial[end+1:]
+	}
+}
+
+// isJSONValue reports whether a field is present and not JSON null. The SDK
+// reads a null "error" as absent and a null "id" as no reply to any request,
+// so neither makes a frame an error reply.
+func isJSONValue(raw json.RawMessage) bool {
+	v := bytes.TrimSpace(raw)
+	return len(v) > 0 && !bytes.Equal(v, []byte("null"))
+}
+
+// stop ends watching; frames after a binding are not parsed.
+func (w *replyWatcher) stop() {
+	w.active.Store(false)
+}

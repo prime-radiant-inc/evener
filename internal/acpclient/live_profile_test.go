@@ -48,7 +48,7 @@ func TestLiveProfile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	var observed liveText
-	s, err := Open(ctx, cmd, cmd.Dir, "", nil, &observed)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, &observed, nil)
 	if *expectAuth && errors.Is(err, ErrAuthenticationRequired) {
 		t.Logf("%s: harness required authentication; no session created", p.ID)
 		return

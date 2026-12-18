@@ -20,8 +20,11 @@ type Profile struct {
 	env                       []string
 	binDir                    string
 	agentPath                 string
-	mcpTools                  bool
-	mcpChildren               []string
+	// configured is the command a manual entry names, kept when it does not
+	// resolve so a diagnostic can say which path is missing.
+	configured  string
+	mcpTools    bool
+	mcpChildren []string
 }
 
 // MCPToolsEnabled reports whether this profile opted in to session-supplied
@@ -42,6 +45,9 @@ var recipes = map[string]Profile{
 }
 
 var profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+// ValidID reports whether id has the shape of a harness profile id.
+func ValidID(id string) bool { return profileID.MatchString(id) }
 
 // Load lists installed profiles without starting any process. An uninstalled
 // executable removes only its own profile from the host's catalog.
@@ -70,12 +76,13 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 			Args, Env          []string
 		}
 	}
-	md, err := toml.DecodeFile(filepath.Join(stateDir, "acp-harnesses.toml"), &config)
+	path := filepath.Join(stateDir, "acp-harnesses.toml")
+	md, err := toml.DecodeFile(path, &config)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// The MCP overlay is decoded per block; its keys stay hidden behind the
 	// top-level Primitive and must not fail the registry as unknown keys.
@@ -100,7 +107,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 	var out []Profile
 	dirs := absolutePathEntries(os.Getenv("PATH"))
 	for _, h := range config.Harness {
-		if !profileID.MatchString(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
+		if !ValidID(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
 			return nil, nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
 		}
 		seen[h.ID] = true
@@ -111,6 +118,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 				return nil, nil, fmt.Errorf("ACP profile %q needs an absolute executable", h.ID)
 			}
 			p.Command, _ = exec.LookPath(h.Command)
+			p.configured = h.Command
 		} else {
 			recipe, ok := recipes[h.ID]
 			if !ok || h.Args != nil {
@@ -122,6 +130,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 				p.Label = recipe.Label
 			}
 			p.Command = resolveCommand(recipe.Command, dirs)
+			p.configured = recipe.Command
 		}
 		if p.Label == "" {
 			p.Label = h.ID

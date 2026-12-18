@@ -55,6 +55,7 @@ var libraryPackages = []string{
 	"primeradiant.com/evener/execsupport/proclive",
 	"primeradiant.com/evener/execsupport/shellquote",
 	"primeradiant.com/evener/execsupport/syncio",
+	"primeradiant.com/evener/execsupport/tailbuf",
 	"primeradiant.com/evener/execsupport/valueexpr",
 }
 

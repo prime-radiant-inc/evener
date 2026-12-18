@@ -26,8 +26,10 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
@@ -122,6 +124,20 @@ func TestServeACPWirePeer(t *testing.T) {
 				if os.WriteFile("options-received", []byte("1"), 0600) != nil {
 					os.Exit(15)
 				}
+			}
+			if note, err := os.ReadFile("session-new-stderr"); err == nil {
+				_, _ = os.Stderr.Write(note)
+			}
+			if _, err := os.Stat("session-new-hang"); err == nil {
+				// session/new is sent and never answered: the start's outcome stays unknown.
+				if os.WriteFile("session-new-received", []byte("1"), 0600) != nil {
+					os.Exit(16)
+				}
+				select {}
+			}
+			if _, err := os.Stat("session-new-exit"); err == nil {
+				// The harness dies with session/new unanswered: a session may exist.
+				os.Exit(17)
 			}
 			if refusal, err := os.ReadFile("session-new-error.json"); err == nil {
 				send(map[string]any{"id": msg.ID, "error": json.RawMessage(refusal)})
@@ -878,14 +894,366 @@ func TestServeACPStartFailedExitsWithItsOwnCode(t *testing.T) {
 	go func() { done <- runServeWithDeps(args, deps) }()
 	select {
 	case err := <-done:
-		if code, ok := errors.AsType[subcommandExitError](err); !ok || code != subcommandExitError(cmdutil.ExitACPStartFailed) {
-			t.Fatalf("worker exit = %v, want exit code %d", err, cmdutil.ExitACPStartFailed)
+		if code, ok := errors.AsType[subcommandExitError](err); !ok || code != subcommandExitError(cmdutil.ExitACPStartRefused) {
+			t.Fatalf("worker exit = %v, want exit code %d", err, cmdutil.ExitACPStartRefused)
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
 	if !strings.Contains(diagnostic.String(), "ACP harness did not start") {
 		t.Fatalf("missing start diagnostic: %q", diagnostic.String())
+	}
+}
+
+// acpStartRun is one isolated host for fresh-start workers that run in process.
+type acpStartRun struct {
+	root, wd, state, run string
+}
+
+func newACPStartRun(t *testing.T) acpStartRun {
+	t.Helper()
+	return acpStartRun{root: isolateServeEnv(t), wd: testfs.CanonicalTempDir(t), state: t.TempDir(), run: t.TempDir()}
+}
+
+// registerWirePeer registers the fixture profile as the scripted wire peer.
+func (r acpStartRun) registerWirePeer(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-peer"})
+}
+
+// writePeerFile leaves a file in the worker's directory that steers the wire peer.
+func (r acpStartRun) writePeerFile(t *testing.T, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(r.wd, name), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// start launches a worker and returns its exit channel, the stop that ends it,
+// and its captured diagnostic output.
+func (r acpStartRun) start(t *testing.T, deps func(*serveDeps), extra ...string) (<-chan error, context.CancelFunc, *bytes.Buffer) {
+	t.Helper()
+	life, stop := context.WithCancel(t.Context())
+	t.Cleanup(stop)
+	workerDeps, diagnostic := serveTestDeps(life, stop)
+	if deps != nil {
+		deps(&workerDeps)
+	}
+	done := make(chan error, 1)
+	args := append([]string{"--addr", "127.0.0.1:0", "--dir", r.wd, "--state-dir", r.state, "--run-dir", r.run}, extra...)
+	go func() { done <- runServeWithDeps(args, workerDeps) }()
+	return done, stop, diagnostic
+}
+
+// serve runs a worker until it exits by itself.
+func (r acpStartRun) serve(t *testing.T, extra ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	done, _, diagnostic := r.start(t, nil, extra...)
+	select {
+	case err := <-done:
+		return diagnostic.String(), err
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+		return "", nil
+	}
+}
+
+func requireStartExitCode(t *testing.T, err error, want int) {
+	t.Helper()
+	if code, ok := errors.AsType[subcommandExitError](err); !ok || code != subcommandExitError(want) {
+		t.Fatalf("worker exit = %v, want exit code %d", err, want)
+	}
+}
+
+// hubLaunchFile makes the worker a hub-spawned one: the hub names the file the
+// worker saves a failed launch's diagnostic in.
+func hubLaunchFile(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "diagnostic.json")
+	t.Setenv(envvars.EVENERACPDiagnosticFile.Name, file)
+	return file
+}
+
+func readLaunchFile(t *testing.T, path string) acpdiag.Diagnostic {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the worker left no diagnostic file: %v", err)
+	}
+	var d acpdiag.Diagnostic
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatalf("diagnostic file does not parse: %v", err)
+	}
+	return d
+}
+
+func requireNoHistory(t *testing.T, root, id string) {
+	t.Helper()
+	if _, found, err := acpdiag.Load(root, id); err != nil || found {
+		t.Fatalf("history for %q: found=%t err=%v, want none", id, found, err)
+	}
+}
+
+const harnessTextMarker = "marker-7f3a-harness-text"
+
+func TestACPStartErrorReplyExitsRefused(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"fixture"}`)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "fixture")
+	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
+	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassHarnessError {
+		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassHarnessError)
+	}
+	requireNoHistory(t, r.root, "fixture")
+}
+
+func TestACPStartExitBeforeInitializeExitsRefused(t *testing.T) {
+	r := newACPStartRun(t)
+	launcher := filepath.Join(t.TempDir(), "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, launcher, nil)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "fixture")
+	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
+	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassExited {
+		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassExited)
+	}
+}
+
+// A session/new that was sent and never answered may have created a session, so
+// the worker's exit stays the plain error the hub treats as uncertain.
+func TestACPStartHangAtSessionNewStaysUncertain(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "session-new-hang", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	done, stop, _ := r.start(t, nil, "--acp-harness", "fixture")
+	testwait.Until(t, "the peer to receive session/new", func() bool {
+		_, err := os.Stat(filepath.Join(r.wd, "session-new-received"))
+		return err == nil
+	})
+	stop()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("worker exit = nil, want a failed start")
+		}
+		if code, ok := errors.AsType[subcommandExitError](err); ok {
+			if int(code) == cmdutil.ExitACPStartAuthRequired || int(code) == cmdutil.ExitACPStartRefused {
+				t.Fatalf("worker exit code = %d, want an uncertain exit", code)
+			}
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+// A start cancelled from outside is not a harness failure for the profile's
+// history. Only a hub-named launch file gets its diagnostic, because the hub
+// that stopped the worker decides whether the stop was a startup timeout.
+func TestACPStartCancelledSavesDiagnosticOnlyForHubLaunchFile(t *testing.T) {
+	for _, hubNamed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hub_named=%t", hubNamed), func(t *testing.T) {
+			r := newACPStartRun(t)
+			r.registerWirePeer(t)
+			r.writePeerFile(t, "session-new-hang", "1")
+			file := filepath.Join(t.TempDir(), "diagnostic.json")
+			if hubNamed {
+				file = hubLaunchFile(t)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+			defer cancel()
+			done, stop, _ := r.start(t, nil, "--acp-harness", "fixture")
+			testwait.Until(t, "the peer to receive session/new", func() bool {
+				_, err := os.Stat(filepath.Join(r.wd, "session-new-received"))
+				return err == nil
+			})
+			stop()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			requireNoHistory(t, r.root, "fixture")
+			_, err := os.Stat(file)
+			if hubNamed {
+				if got := readLaunchFile(t, file); got.Launcher != acpdiag.LauncherSession || got.Error == "" {
+					t.Fatalf("launch file diagnostic = %+v", got)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("a cancelled start wrote a diagnostic file: %v", err)
+			}
+		})
+	}
+}
+
+// A failed resume goes to the profile's history under the resume launcher,
+// even when the caller names a diagnostic file; only a fresh start hands its
+// diagnostic to the hub through that file.
+func TestACPResumeFailureRecordsHistoryNotLaunchFile(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	sessions := make(chan string, 1)
+	done, stop, _ := r.start(t, func(deps *serveDeps) {
+		realRegister := deps.register
+		deps.register = func(reg *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+			if err := realRegister(reg, dir, entry); err != nil {
+				return err
+			}
+			sessions <- entry.SessionID
+			return nil
+		}
+	}, "--acp-harness", "fixture")
+	var sessionID string
+	select {
+	case sessionID = <-sessions:
+	case err := <-done:
+		t.Fatalf("worker exited before registering: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("worker shutdown: %v", err)
+	}
+
+	// The harness now dies at launch, so the resume cannot bind.
+	launcher := filepath.Join(t.TempDir(), "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, launcher, nil)
+	file := hubLaunchFile(t)
+	// A worker whose resume failed keeps serving the archived thread, so the
+	// test waits for the record and then stops it.
+	resumed, stopResumed, _ := r.start(t, nil, "--resume", sessionID, "--acp-harness", "fixture")
+	testwait.Until(t, "the failed resume to be recorded", func() bool {
+		_, found, err := acpdiag.Load(r.root, "fixture")
+		return err == nil && found
+	})
+	stopResumed()
+	<-resumed
+	got, _, loadErr := acpdiag.Load(r.root, "fixture")
+	if loadErr != nil || got.Launcher != acpdiag.LauncherResume {
+		t.Fatalf("history err=%v launcher=%q, want a %q record", loadErr, got.Launcher, acpdiag.LauncherResume)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("a failed resume wrote the launch file: %v", err)
+	}
+}
+
+func TestACPStartUnknownProfileExitsRefused(t *testing.T) {
+	r := newACPStartRun(t)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "nosuch")
+	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
+	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassNotEnabled {
+		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassNotEnabled)
+	}
+}
+
+func TestACPStartMissingAgentExitsRefused(t *testing.T) {
+	r := newACPStartRun(t)
+	bin := filepath.Join(r.root, "harnesses", "pi", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.root, "acp-harnesses-managed.toml"), []byte("enabled = [\"pi\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No PATH entry resolves the pi agent the connector needs.
+	t.Setenv("PATH", t.TempDir())
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "pi")
+	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
+	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassProgramMissing {
+		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassProgramMissing)
+	}
+}
+
+func TestACPStartWithoutDiagnosticFileRecordsHistory(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"fixture"}`)
+	_, err := r.serve(t, "--acp-harness", "fixture")
+	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
+	got, found, loadErr := acpdiag.Load(r.root, "fixture")
+	if loadErr != nil || !found {
+		t.Fatalf("history for fixture: found=%t err=%v, want a record", found, loadErr)
+	}
+	if got.Class != acpdiag.ClassHarnessError || got.Launcher != acpdiag.LauncherSession {
+		t.Fatalf("recorded class %q launcher %q, want %q %q", got.Class, got.Launcher, acpdiag.ClassHarnessError, acpdiag.LauncherSession)
+	}
+}
+
+func TestACPStartSuccessClearsHistory(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	if err := acpdiag.Record(r.root, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	registered := make(chan struct{}, 1)
+	done, stop, _ := r.start(t, func(deps *serveDeps) {
+		realRegister := deps.register
+		deps.register = func(reg *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+			if err := realRegister(reg, dir, entry); err != nil {
+				return err
+			}
+			registered <- struct{}{}
+			return nil
+		}
+	}, "--acp-harness", "fixture")
+	select {
+	case <-registered:
+	case err := <-done:
+		t.Fatalf("worker exited before registering: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatalf("worker shutdown: %v", err)
+	}
+	requireNoHistory(t, r.root, "fixture")
+}
+
+func TestACPWorkerStderrNeverReachesDiagnosticOutput(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "session-new-stderr", harnessTextMarker)
+	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"`+harnessTextMarker+`"}`)
+	output, err := r.serve(t, "--acp-harness", "fixture")
+	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
+	if strings.Contains(output, harnessTextMarker) {
+		t.Fatalf("worker diagnostic output carries harness text: %q", output)
+	}
+	if strings.Contains(err.Error(), harnessTextMarker) {
+		t.Fatalf("worker exit error carries harness text: %v", err)
+	}
+	got, found, loadErr := acpdiag.Load(r.root, "fixture")
+	if loadErr != nil || !found {
+		t.Fatalf("history for fixture: found=%t err=%v, want a record", found, loadErr)
+	}
+	if encoded, _ := json.Marshal(got); !strings.Contains(string(encoded), harnessTextMarker) {
+		t.Fatal("the record does not carry the harness text, so the check above proves nothing")
 	}
 }
 

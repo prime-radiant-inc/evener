@@ -28,6 +28,7 @@ packages and test files do not count.
 
 | Variable | Visibility | Doc row | Consumer |
 |---|---|---|---|
+| `EVENER_ACP_DIAGNOSTIC_FILE` | internal | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
 | `EVENER_ALLOWED_DECISIONS` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `tools/tool-fluency/cmd/evener-fluency` |
 | `EVENER_FLUENCY_MODEL` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `tools/tool-fluency/cmd/evener-fluency` |
 | `EVENER_HOST_TEMP_BASES` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `agent/sandbox` |

@@ -1,0 +1,236 @@
+package doctor
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpprofile"
+)
+
+// manualHarness registers a launchable manual profile named id.
+func manualHarness(t *testing.T, root, id string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='"+id+"'\ncommand='/bin/sh'\n")
+}
+
+func recordFailure(t *testing.T, root string, d acpdiag.Diagnostic) {
+	t.Helper()
+	if err := acpdiag.Record(root, d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func harnessByID(t *testing.T, r HarnessReport, id string) HarnessProfileReport {
+	t.Helper()
+	for _, p := range r.Profiles {
+		if p.ID == id {
+			return p
+		}
+	}
+	t.Fatalf("report has no profile %q", id)
+	return HarnessProfileReport{}
+}
+
+func TestHarnessesReportsRecordedFailure(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	manualHarness(t, root, "mine")
+	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, Step: "initialize"})
+
+	report, err := Harnesses(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Root != root {
+		t.Errorf("Root = %q, want %q", report.Root, root)
+	}
+	p := harnessByID(t, report, "mine")
+	if !p.Registered || !p.Launchable {
+		t.Errorf("mine registered=%v launchable=%v, want both true", p.Registered, p.Launchable)
+	}
+	if p.LastFailure == nil || p.LastFailure.Class != acpdiag.ClassHarnessError || p.LastFailure.Step != "initialize" {
+		t.Errorf("LastFailure = %+v, want the recorded diagnostic", p.LastFailure)
+	}
+	if p.RecordError != "" {
+		t.Errorf("RecordError = %q, want empty", p.RecordError)
+	}
+}
+
+func TestHarnessesFilter(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	manualHarness(t, root, "mine")
+
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Profiles) != 1 || report.Profiles[0].ID != "mine" {
+		t.Fatalf("profiles = %+v, want only mine", report.Profiles)
+	}
+	if _, err := Harnesses(root, "nonesuch"); err == nil {
+		t.Error("an unknown filter id returned no error")
+	}
+}
+
+func TestHarnessesShellDiffers(t *testing.T) {
+	root := t.TempDir()
+	path := t.TempDir()
+	t.Setenv("PATH", path)
+	manualHarness(t, root, "mine")
+
+	// No record: nothing to differ from.
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers true with no recorded failure")
+	}
+
+	same := acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
+		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh"}}
+	recordFailure(t, root, same)
+	report, _ = Harnesses(root, "mine")
+	if harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers true although connector, agent path and PATH match")
+	}
+
+	other := same
+	other.PATH = "/somewhere/else"
+	recordFailure(t, root, other)
+	report, _ = Harnesses(root, "mine")
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although PATH differs")
+	}
+
+	other = same
+	other.Resolution.AgentPath = "/usr/bin/other"
+	recordFailure(t, root, other)
+	report, _ = Harnesses(root, "mine")
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although the agent path differs")
+	}
+}
+
+// The recorded PATH is the one the harness received, which drops relative and
+// empty entries; the shell's raw PATH must be compared after the same
+// normalization.
+func TestHarnessesShellDiffersComparesNormalizedPath(t *testing.T) {
+	root := t.TempDir()
+	path := t.TempDir()
+	t.Setenv("PATH", path+string(os.PathListSeparator))
+	manualHarness(t, root, "mine")
+	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
+		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh"}})
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers true although only a trailing empty PATH entry differs")
+	}
+}
+
+func TestHarnessesShellDiffersWhenConnectorDiffers(t *testing.T) {
+	root := t.TempDir()
+	path := t.TempDir()
+	t.Setenv("PATH", path)
+	manualHarness(t, root, "mine")
+	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
+		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh", Connector: "/old/connector"}})
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although the connector differs")
+	}
+}
+
+func TestHarnessesUnreadableRecordKeepsOtherProfiles(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	manualHarness(t, root, "mine")
+	dir := filepath.Join(root, "harness-diagnostics")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "mine.json"), `{"id":"mine","cla`)
+
+	report, err := Harnesses(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := harnessByID(t, report, "mine")
+	if p.RecordError == "" || p.LastFailure != nil {
+		t.Errorf("RecordError=%q LastFailure=%v, want an error and no failure", p.RecordError, p.LastFailure)
+	}
+	if len(report.Profiles) < 2 {
+		t.Errorf("profiles = %d, want the other profiles still reported", len(report.Profiles))
+	}
+}
+
+func TestHarnessReportSummaryDropsDetail(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	manualHarness(t, root, "mine")
+	recordFailure(t, root, acpdiag.Diagnostic{
+		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker", Account: "account-marker",
+		DeclaredEnv: []acpdiag.EnvName{{Name: "env-marker", Set: true}},
+		Peer:        &acpclient.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker",
+	})
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	summary := report.Summary()
+	got := harnessByID(t, summary, "mine").LastFailure
+	if got == nil || got.Class != acpdiag.ClassHarnessError {
+		t.Fatalf("summary LastFailure = %+v, want the class kept", got)
+	}
+	if got.PATH != "" || got.Account != "" || got.DeclaredEnv != nil || got.Peer != nil || got.Stderr != "" {
+		t.Errorf("summary kept Detail fields: %+v", got)
+	}
+	if harnessByID(t, report, "mine").LastFailure.Stderr == "" {
+		t.Error("Summary mutated the original report")
+	}
+}
+
+func TestRenderHarnessesShowsResolutionFacts(t *testing.T) {
+	report := HarnessReport{Root: "/root-marker", Profiles: []HarnessProfileReport{{
+		ID: "mine", Registered: true,
+		Resolution: acpdiag.Resolution{
+			Connector: "/connector-marker", AgentPath: "/agent-marker", Command: "/command-marker",
+			Missing:       &acpprofile.MissingFact{Program: "program-marker", Install: "install-marker"},
+			Shadowed:      []acpprofile.Candidate{{Program: "agent", Path: "/shadowed-marker", State: acpprofile.CandidateShadowed}},
+			RegistryError: "registry-error-marker",
+		},
+	}}}
+	text := RenderHarnesses(report)
+	for _, marker := range []string{"/connector-marker", "/agent-marker", "/command-marker", "program-marker", "install-marker", "/shadowed-marker", "registry-error-marker"} {
+		if !strings.Contains(text, marker) {
+			t.Errorf("render omits %q:\n%s", marker, text)
+		}
+	}
+}
+
+// With no recorded failure the output names the records root a second time, so
+// an empty history is distinguishable from a root that was never read.
+func TestRenderHarnessesNamesRecordsRootWhenNoFailureIsRecorded(t *testing.T) {
+	empty := HarnessReport{Root: "/root-marker", Profiles: []HarnessProfileReport{{ID: "mine", Registered: true, Launchable: true}}}
+	if got := strings.Count(RenderHarnesses(empty), "/root-marker"); got < 2 {
+		t.Errorf("root named %d times with no records, want at least 2", got)
+	}
+	failed := empty
+	failed.Profiles = []HarnessProfileReport{{ID: "mine", Registered: true, Launchable: true,
+		LastFailure: &acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError}}}
+	if got := strings.Count(RenderHarnesses(failed), "/root-marker"); got != 1 {
+		t.Errorf("root named %d times with a record, want 1", got)
+	}
+}

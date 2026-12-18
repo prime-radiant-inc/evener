@@ -1026,7 +1026,7 @@ func openRetiredPeerSession(t *testing.T, cwd string) *acpclient.Session {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACPDelegateRetirePeer$", "--", "retire-peer")
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir())
-	session, err := acpclient.Open(ctx, cmd, cwd, "", nil, nil)
+	session, err := acpclient.Open(ctx, cmd, cwd, "", nil, nil, nil)
 	if err != nil {
 		t.Fatalf("open the fixture ACP session: %v", err)
 	}

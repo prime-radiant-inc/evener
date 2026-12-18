@@ -59,7 +59,15 @@ func TestHarnessProbePeer(t *testing.T) {
 			if r.Params.Cwd != cwd || len(r.Params.McpServers) != 0 {
 				os.Exit(4)
 			}
-			switch os.Getenv("PROBE_MODE") {
+			mode := os.Getenv("PROBE_MODE")
+			if mode == "" {
+				// A managed connector's environment is filtered, so a test steers
+				// the peer through a file beside its trace.
+				if steered, err := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("PROBE_TRACE")), "probe-mode")); err == nil {
+					mode = string(steered)
+				}
+			}
+			switch mode {
 			case "login":
 				result = `"error":{"code":-32000,"message":"private vendor data"}`
 			case "broken":
@@ -144,7 +152,7 @@ func TestHarnessProbe(t *testing.T) {
 				defer cancel()
 			}
 			start := time.Now()
-			if got := probeResolvedHarness(ctx, cfg, profile); got != tc.want {
+			if got, _, _ := probeResolvedHarness(ctx, cfg, profile); got != tc.want {
 				t.Fatalf("got %q want %q", got, tc.want)
 			}
 			if !observation.LoginRequired() {
@@ -211,7 +219,7 @@ func TestHarnessProbeRefreshesAdvertisedOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := probeResolvedHarness(t.Context(), cfg, profile); got != "opened" {
+	if got, _, _ := probeResolvedHarness(t.Context(), cfg, profile); got != "opened" {
 		t.Fatal(got)
 	}
 	cached := acpprofile.AdvertisedOptionsFor(root, "probe", profile.Fingerprint())

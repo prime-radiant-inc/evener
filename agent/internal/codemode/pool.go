@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/execsupport/tailbuf"
 )
 
 const (
@@ -160,7 +161,7 @@ type workerEntry struct {
 	reader    *codemodewire.FrameReader
 	writeMu   sync.Mutex
 
-	stderrTail *boundedTailBuffer
+	stderrTail *tailbuf.Buffer
 	stderrDone chan struct{}
 	exitedCh   chan struct{}
 
@@ -735,7 +736,7 @@ func (p *WorkerPool) spawnAndHandshake(ctx context.Context, sessionID string, in
 		handle:     handle,
 		cancel:     workerCancel,
 		reader:     codemodewire.NewFrameReader(handle.Stdout, codemodewire.MaxFrameBytes),
-		stderrTail: newBoundedTailBuffer(stderrTailLimitBytes),
+		stderrTail: tailbuf.New(stderrTailLimitBytes),
 		stderrDone: make(chan struct{}),
 		exitedCh:   make(chan struct{}),
 		termDone:   make(chan struct{}),
@@ -1190,38 +1191,4 @@ func (l *WorkerLease) runWatchdog() {
 			return
 		}
 	}
-}
-
-type boundedTailBuffer struct {
-	mu  sync.Mutex
-	max int
-	buf []byte
-}
-
-func newBoundedTailBuffer(maxBytes int) *boundedTailBuffer {
-	return &boundedTailBuffer{max: maxBytes}
-}
-
-func (b *boundedTailBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.max <= 0 {
-		return len(p), nil
-	}
-	if len(p) >= b.max {
-		b.buf = append(b.buf[:0], p[len(p)-b.max:]...)
-		return len(p), nil
-	}
-	if over := len(b.buf) + len(p) - b.max; over > 0 {
-		copy(b.buf, b.buf[over:])
-		b.buf = b.buf[:len(b.buf)-over]
-	}
-	b.buf = append(b.buf, p...)
-	return len(p), nil
-}
-
-func (b *boundedTailBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return string(b.buf)
 }

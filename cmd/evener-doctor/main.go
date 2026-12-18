@@ -20,6 +20,7 @@
 //	evener doctor sessions   [--since DUR] [--bucket B | --all] [--json]  (no selector — enumerates every session, or one --bucket's, under the state root)
 //	evener doctor audit      --runbook NAME (--sessions <sel,...> | --since DUR) [--json]  (no selector — batch runbook driver over a session set)
 //	evener doctor schedules  [--hub-config PATH | --schedules-dir PATH] [--state-dir PATH] [--json]  (no selector — read-only scheduled-jobs health check)
+//	evener doctor harnesses  [--harness ID] [--json]  (no selector, no --state-dir — ACP harness launch readiness and latest launch failure for the host state root)
 //
 // A selector is "", local:<id>, proj:<project-id>:<id>, or a bare <id> (searched across buckets). Common flags:
 // --state-dir <path> (overrides EVENER_STATE_DIR / XDG default) and --json.
@@ -88,6 +89,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdSchedules(rest, stdout, stderr)
 	case "lifecycle":
 		return cmdLifecycle(rest, stdout, stderr)
+	case "harnesses":
+		return cmdHarnesses(rest, stdout, stderr)
 	case "-h", "--help", "help":
 		return usage(stdout)
 	default:
@@ -122,6 +125,7 @@ SUBCOMMANDS:
   plugins     plugin-store health check: registry/disk drift, marketplace health, component validity, auto-upgrade sanity (no selector — see "evener doctor plugins -h")
   schedules   scheduled-jobs health check: next fire, overdue/stuck runs, missing/drifted sessions, TOML and state errors (no selector — see "evener doctor schedules -h")
   lifecycle   the declared state machines: states, classes, terminality and legal transitions (no selector)
+  harnesses   ACP harness launch readiness and each profile's latest launch failure, for the host state root (no selector, no --state-dir)
 
 SELECTOR:
   "" | current  (rejected — name a session)   local:<id>   proj:<project-id>:<id>   <id> (searched across buckets)
@@ -750,4 +754,43 @@ func cmdLifecycle(args []string, stdout, stderr io.Writer) int {
 		return emitJSON(stdout, machines)
 	}
 	return writeText(stdout, doctor.RenderLifecycle(machines))
+}
+
+// cmdHarnesses reports ACP harness launch readiness and the latest recorded
+// launch failure per profile. It reads the host state root only, which
+// EVENER_STATE_DIR never overrides, so it takes no selector and no --state-dir.
+// It exits 1 when a registered profile cannot launch or the registry cannot be
+// read; a recorded failure alone never changes the exit code.
+func cmdHarnesses(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("harnesses", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "emit JSON instead of the human summary")
+	harness := fs.String("harness", "", "report only this profile id")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		if code := writef(stderr, "evener doctor harnesses: takes no selector (got %q)\n", fs.Arg(0)); code != 0 {
+			return code
+		}
+		return 2
+	}
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return fail(stderr, "harnesses", err)
+	}
+	report, err := doctor.Harnesses(root, *harness)
+	if err != nil {
+		return fail(stderr, "harnesses", err)
+	}
+	var code int
+	if *asJSON {
+		code = emitJSON(stdout, report)
+	} else {
+		code = writeText(stdout, doctor.RenderHarnesses(report))
+	}
+	if code == 0 && !report.AllLaunchable() {
+		return 1
+	}
+	return code
 }
