@@ -219,7 +219,7 @@ function harnessMissing(error: unknown): HarnessMissing | undefined {
   return isWebHref(install) ? { program: data.program, install } : { program: data.program };
 }
 
-function withMissingDetail(message: string, error: unknown): string {
+export function withMissingDetail(message: string, error: unknown): string {
   const missing = harnessMissing(error);
   if (!missing) return message;
   const detail = missing.install

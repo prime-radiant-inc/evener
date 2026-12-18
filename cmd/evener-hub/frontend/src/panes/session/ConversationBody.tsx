@@ -52,6 +52,7 @@ import {
   VisuallyHidden,
 } from "../../widgets";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
+import { withMissingDetail } from "../spawn/startThread";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
 import { ACPPermissionCard } from "./ACPPermissionCard";
 import { SessionChrome } from "./chrome/SessionChrome";
@@ -974,7 +975,10 @@ function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
     try {
       await threadsStore.getState().reconnectHarness(sessionRef);
     } catch (error) {
-      toasts.push("error", sessionActionError("Could not resume harness", error));
+      // A resume the hub refused for a missing program carries the same typed
+      // fact a launch refusal does, so the operator gets the install pointer
+      // here too: same URL guard, same message for every other refusal.
+      toasts.push("error", withMissingDetail(sessionActionError("Could not resume harness", error), error));
     } finally {
       setPending(false);
     }

@@ -1,5 +1,5 @@
 import type { ThreadReadResponse } from "@evener/appwire-client";
-import { AppwireClient } from "@evener/appwire-client";
+import { AppwireClient, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { FakeSocket } from "@evener/appwire-client/testing/fakeSocket";
 import { replyLegacyHistoryProbe } from "@evener/appwire-client/testing/legacyHistorySocket";
@@ -684,6 +684,51 @@ test("a failed notice resume surfaces as the composer toast, not an inline error
   );
   expect(screen.queryByText("resume rejected")).toBeNull();
   expect(threadsStore.getState().threads.get("ref_a")?.status.type).toBe("notLoaded");
+});
+
+// A resume the hub refused for a missing operator program carries the typed
+// fact the launch refusal does (appwire.HarnessMissingErrorData). The resume
+// toast must not drop the vendor install pointer the payload carries.
+test("a refused resume keeps the missing program's install pointer in the toast", async ({ onTestFinished }) => {
+  resetToastStoreForTests();
+  onTestFinished(stubSessionSlots);
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => {
+    const response = readResponse("ref_a", {
+      status: { type: "notLoaded" },
+      turns: [turnFixture("old-turn", "Saved codex output")],
+    });
+    response.thread.evener = {
+      ref: "ref_a",
+      harness: "codex",
+      capabilities: { ...CAPABILITIES, send: false, queue: false },
+      resumeRequired: true,
+      resumeOnlyFoldable: false,
+      queue: { revision: 0 },
+    };
+    return response;
+  });
+  fake.on("thread/resume", () => {
+    throw new WireError('ACP profile "codex" is not available on this host', -32014, {
+      evenerErrorInfo: "actionUnavailable",
+      program: "codex",
+      install: "https://vendor.example/install",
+    });
+  });
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
+      <Toast />
+    </ClientProvider>,
+  );
+  await screen.findByText("Saved codex output");
+  await userEvent.click(screen.getByTestId("reconnect-harness"));
+  await waitFor(() =>
+    expect(
+      getToasts().filter((toast) => toast.kind === "error" && toast.text.includes("https://vendor.example/install")),
+    ).toHaveLength(1),
+  );
 });
 
 test.each([false, true])("restart-required empty transcript suppresses first-send UI (pending=%s)", async (pending) => {
