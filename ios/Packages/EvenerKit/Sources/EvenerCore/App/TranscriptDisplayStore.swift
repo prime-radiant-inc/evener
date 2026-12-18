@@ -29,6 +29,10 @@ public final class TranscriptDisplayStore {
     public private(set) var storageFailed = false
     public private(set) var unreadable = false
     public private(set) var failed: Set<TranscriptViewportClass> = []
+    /// Rises with every change this phone's own Settings make to what it
+    /// shows. A conversation being read takes a new `effective` level only
+    /// when this has moved; a default that arrives from the hub alone waits.
+    public private(set) var phoneChanges = 0
     public private(set) var saving: Set<TranscriptViewportClass> = []
     @ObservationIgnored private var read: Task<Void, Never>?
     @ObservationIgnored private var writes: [TranscriptViewportClass: Task<Void, Never>] = [:]
@@ -45,7 +49,15 @@ public final class TranscriptDisplayStore {
     }
 
     public var local: TranscriptDisplayConfig? { saved.choseLocal ? saved.local : settings.transcriptOverride }
-    public var effective: TranscriptDisplayConfig { local ?? confirmed(.mobile).config }
+    /// This phone's own level, else the mobile default it saved and the hub
+    /// has not confirmed yet, else the hub's confirmed mobile default.
+    public var effective: TranscriptDisplayConfig {
+        local ?? submittedDraft(.mobile) ?? confirmed(.mobile).config
+    }
+    private func submittedDraft(_ layout: TranscriptViewportClass) -> TranscriptDisplayConfig? {
+        guard let draft = saved.drafts[layout], draft.submitted else { return nil }
+        return draft.config
+    }
     public var unsupported: Bool { session.isConnectionReady && !session.features.transcriptDisplaySettings }
     public var online: Bool { session.isConnectionReady && session.features.transcriptDisplaySettings && confirmedThisConnection }
 
@@ -63,6 +75,7 @@ public final class TranscriptDisplayStore {
     public func setLocal(_ value: TranscriptDisplayConfig?) {
         saved.choseLocal = true
         saved.local = value
+        phoneChanges += 1
         persist()
     }
     public func edit(_ layout: TranscriptViewportClass, _ value: TranscriptDisplayConfig) {
@@ -76,6 +89,7 @@ public final class TranscriptDisplayStore {
         guard !saving.contains(layout) else { return }
         saved.drafts[layout] = nil
         failed.remove(layout)
+        if layout == .mobile { phoneChanges += 1 }
         persist()
     }
 
@@ -93,6 +107,7 @@ public final class TranscriptDisplayStore {
         draft.submitted = true
         saved.drafts[layout] = draft
         failed.remove(layout)
+        if layout == .mobile { phoneChanges += 1 }
         if persist() { sendIfReady(layout) }
     }
 

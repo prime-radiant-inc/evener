@@ -91,7 +91,8 @@ import Testing
         store.save(.mobile)
         let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
         #expect(try request.params(as: TranscriptDisplayDefaultsPatchParams.self).expectedRevision == 0)
-        #expect(store.effective == .intent && store.draft(.mobile) == .chat)
+        // What this phone saved is what it shows, before the hub confirms it.
+        #expect(store.effective == .chat && store.confirmed(.mobile).config == .intent && store.draft(.mobile) == .chat)
 
         harness.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .chat))
         try await settled("the writer observed its commit before its reply") { store.draft(.mobile) == nil }

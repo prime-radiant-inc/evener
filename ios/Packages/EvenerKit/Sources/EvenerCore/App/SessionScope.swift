@@ -91,11 +91,11 @@ public final class SessionScope {
     @ObservationIgnored private let threadHandle: ThreadStoreHandle
     @ObservationIgnored private var jobOutputs: [String: JobOutputStore] = [:]
     @ObservationIgnored private var visit: SessionSeenVisit?
-    /// The level the transcript shows, and the phone's own choice it was
-    /// taken under. While the conversation is in front, only a level the
-    /// phone picks replaces it; a new default from the hub waits until the
-    /// conversation next comes to the front.
-    @ObservationIgnored private var level: (shown: TranscriptVerbosity, phoneChoice: TranscriptVerbosity?)?
+    /// The level the transcript shows, and the display store's count of
+    /// this phone's own changes when it was taken. While the conversation is
+    /// in front, only a change made on this phone replaces it; a new default
+    /// from the hub waits until the conversation next comes to the front.
+    @ObservationIgnored private var level: (shown: TranscriptVerbosity, phoneChanges: Int)?
     @ObservationIgnored private var madeActivity = false
     @ObservationIgnored private var madeDelegates = false
     @ObservationIgnored private var madeNotes = false
@@ -366,6 +366,7 @@ public final class SessionScope {
             if unavailableModelHost != nil { modelCatalogNeedsRefresh = true }
             _ = thread.model
             _ = context.display.effective
+            _ = context.display.phoneChanges
             _ = thread.readFailure
             _ = questions.batches
             _ = approvals.inFlight
@@ -402,8 +403,8 @@ public final class SessionScope {
 
     private func shownLevel() -> TranscriptVerbosity {
         let display = context.display
-        if let level, visit != nil, level.phoneChoice == display.local { return level.shown }
-        level = (display.effective, display.local)
+        if let level, visit != nil, level.phoneChanges == display.phoneChanges { return level.shown }
+        level = (display.effective, display.phoneChanges)
         return display.effective
     }
 

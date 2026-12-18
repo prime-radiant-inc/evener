@@ -323,4 +323,75 @@ struct FoldStateTests {
         #expect(reopened.presentation.previewGrowth.isEmpty)
         await again.close()
     }
+
+    /// A conversation open at the hub's mobile default, Tools, with its first
+    /// call opened, and a new default from another device held back.
+    private func followingWithAHeldDefault() async throws
+        -> (BoardHarness, HubScope, SessionScope, String)
+    {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(
+            on: storage, level: nil, hubDefaults: true, mobileDefault: .tools)
+        let presentation = scope.presentation
+        let groups = presentation.blocks.filter(isActionGroup)
+        let first = try #require(presentation.blocks.first { $0.memberOf == groups[0].id })
+        presentation.toggle(first.id)
+        wire.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .chat))
+        try await settled("the phone learns the new default") { hub.transcriptDisplay.effective == .chat }
+        try await arrangeAnotherTurn(scope)
+        try #require(presentation.arrangedVerbosity == .tools)
+        try #require(folds(presentation)[first.id] == true)
+        // Intent folds calls by default, so a reset there shows as a fold.
+        try #require(!TranscriptVerbosity.intent.stepDetailsOpenByDefault)
+        return (wire, hub, scope, first.id)
+    }
+
+    @Test func pickingALevelForThisPhoneAppliesAtOnce() async throws {
+        let (wire, hub, scope, opened) = try await followingWithAHeldDefault()
+        defer { hub.shutDown() }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the phone's level applies") { scope.presentation.arrangedVerbosity == .intent }
+        #expect(folds(scope.presentation)[opened] == TranscriptVerbosity.intent.stepDetailsOpenByDefault)
+        await wire.close()
+    }
+
+    @Test func followingTheMobileDefaultAgainAppliesItAtOnce() async throws {
+        let (wire, hub, scope, opened) = try await followingWithAHeldDefault()
+        defer { hub.shutDown() }
+        // The phone already follows the default: the person's choice, not a
+        // new value, is what applies the default that was held.
+        hub.transcriptDisplay.setLocal(nil)
+        try await settled("the mobile default applies") { scope.presentation.arrangedVerbosity == .chat }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the phone's own level applies") { scope.presentation.arrangedVerbosity == .intent }
+        // Following the default reset what was open; the call is back at its default.
+        #expect(folds(scope.presentation)[opened] == TranscriptVerbosity.intent.stepDetailsOpenByDefault)
+        await wire.close()
+    }
+
+    @Test func savingTheMobileDefaultFromThisPhoneAppliesAtOnceAndItsEchoChangesNothing() async throws {
+        let (wire, hub, scope, opened) = try await followingWithAHeldDefault()
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let display = hub.transcriptDisplay
+        display.edit(.mobile, .intent)
+        #expect(presentation.arrangedVerbosity == .tools)
+        display.save(.mobile)
+        let patch = try #require(await wire.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        try await settled("the saved default applies before the hub answers") {
+            presentation.arrangedVerbosity == .intent
+        }
+        #expect(folds(presentation)[opened] == TranscriptVerbosity.intent.stepDetailsOpenByDefault)
+        presentation.toggle(opened)
+        let toggled = folds(presentation)
+
+        // The hub's echo and its answer bring the same default back.
+        wire.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 2, config: .intent))
+        wire.reply(patch, TranscriptDisplayPatchResponse(layout: .mobile, revision: 2, config: .intent))
+        try await settled("the hub confirms the default") { display.draft(.mobile) == nil && display.saving.isEmpty }
+        try await arrangeAnotherTurn(scope)
+        #expect(presentation.arrangedVerbosity == .intent)
+        #expect(folds(presentation).filter { toggled[$0.key] != nil } == toggled)
+        await wire.close()
+    }
 }

@@ -40,7 +40,8 @@ each conversation through leaving it, new work arriving, older history
 loading, reconnecting and a relaunch. Closing a group keeps what you opened
 inside it, each notification a steer delivers folds on its own, and a
 preview you grew with Show more stays grown. A level you pick on the phone
-sets every row to that level's defaults; nothing else does. A new mobile
+sets every row to that level's defaults at once, and so does following the
+mobile default again or saving a new one from this phone; nothing else does. A new mobile
 default from the hub, saved on another device or read as the phone
 connects, applies the next time you open a conversation, never while you
 read one. Find opens what matches, shows rows the level hides without
