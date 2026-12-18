@@ -151,6 +151,7 @@ api_key = "sk-sandbox"
 		Registry:            providerRegistry,
 		ProvidersConfigPath: providersPath,
 		PluginRoot:          filepath.Join(root, "plugins"), // contain the marketplace/plugin store; "" would resolve to the real ~/.config/evener/plugins
+		MCPOAuthStoreRoot:   filepath.Join(root, "mcp-oauth"),
 		Spawner:             spawner,
 		ResolveGitHead: func(context.Context, string) (string, error) {
 			return sandboxGitHead, nil

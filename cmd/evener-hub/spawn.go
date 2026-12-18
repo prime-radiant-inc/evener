@@ -119,6 +119,10 @@ type HubSpawner struct {
 	// tri-state forwarded to every child as EVENER_LAUNCH_CONFIG_ROOT.
 	LaunchConfigRoot        string
 	NoLaunchConfigUserLayer bool
+	// MCPOAuthStoreRoot is the hub's resolved host-local MCP OAuth credential
+	// store root, pinned into every spawned child as
+	// EVENER_MCP_OAUTH_STORE_ROOT.
+	MCPOAuthStoreRoot string
 }
 
 // ProviderAvailabilitySupported reads the selected runtime's capability without
@@ -173,6 +177,7 @@ func (h *HubSpawner) ListLaunchModelContract(ctx context.Context) (appwire.Model
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
+		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		HubToken:                h.HubToken,
 		ParentEnv:               parentEnv,
 		ProvidersConfigPath:     childConfig.path,
@@ -215,6 +220,7 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
+		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		HubToken:                h.HubToken,
 		ParentEnv:               parentEnv,
 		ProvidersConfigPath:     childConfig.path,
@@ -353,6 +359,7 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
+		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		HubToken:                h.HubToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,
@@ -386,6 +393,7 @@ func (h *HubSpawner) acpOwnerEnvironment(profile acpprofile.Profile, children []
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
+		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		HubToken:                h.HubToken,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
@@ -499,6 +507,7 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
+		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		HubToken:                h.HubToken,
 		ProvidersConfigPath:     childConfig.path,
 		NoUserLayer:             childConfig.noUserLayer,

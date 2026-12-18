@@ -19,7 +19,11 @@ type EnvInputs struct {
 	// EVENER_HUB_STATE_ROOT so the child's sandbox can mask it. It is
 	// independent of StateDir, the child's own project state directory.
 	HubStateRoot string
-	HubToken     string
+	// MCPOAuthStoreRoot is the hub's resolved host-local MCP OAuth credential
+	// store root, passed as EVENER_MCP_OAUTH_STORE_ROOT. It is hub-owned:
+	// launch and parent entries cannot redirect it.
+	MCPOAuthStoreRoot string
+	HubToken          string
 	// ProvidersConfigPath is passed as EVENER_PROVIDERS_CONFIG so the child
 	// reads the same user layer the hub does. NoUserLayer overrides it.
 	ProvidersConfigPath string
@@ -104,12 +108,15 @@ func ToEnv(in EnvInputs) []string {
 	if in.HubStateRoot != "" {
 		out = setEnvEverywhere(out, envvars.EVENERHubStateRoot.Name, in.HubStateRoot)
 	}
+	if in.MCPOAuthStoreRoot != "" && filepath.IsAbs(in.MCPOAuthStoreRoot) {
+		out = setEnvEverywhere(out, envvars.EVENERMCPOAuthStoreRoot.Name, in.MCPOAuthStoreRoot)
+	} else {
+		out = removeEnvEverywhere(out, envvars.EVENERMCPOAuthStoreRoot.Name)
+	}
 	return out
 }
 
-// setEnvEverywhere removes every entry for key and appends the one
-// selected value, so a duplicate cannot survive to the child.
-func setEnvEverywhere(env []string, key, value string) []string {
+func removeEnvEverywhere(env []string, key string) []string {
 	prefix := key + "="
 	out := env[:0]
 	for _, kv := range env {
@@ -117,7 +124,13 @@ func setEnvEverywhere(env []string, key, value string) []string {
 			out = append(out, kv)
 		}
 	}
-	return append(out, prefix+value)
+	return out
+}
+
+// setEnvEverywhere removes every entry for key and appends the one
+// selected value, so a duplicate cannot survive to the child.
+func setEnvEverywhere(env []string, key, value string) []string {
+	return append(removeEnvEverywhere(env, key), key+"="+value)
 }
 
 // endpointEnvWithoutProjectChoices returns the effective env with the project

@@ -551,22 +551,9 @@ func CanonicalEndpoint(raw string) (string, error) {
 	parsed.User = nil
 	parsed.Fragment = ""
 	parsed.RawFragment = ""
-	if escaped := parsed.EscapedPath(); strings.HasSuffix(escaped, "/") {
-		trimmed := strings.TrimRight(escaped, "/")
-		if trimmed == "" {
-			parsed.Path = ""
-			parsed.RawPath = ""
-		} else {
-			unescaped, err := url.PathUnescape(trimmed)
-			if err != nil {
-				return "", newConfigValidationError("oauth: endpoint is not a valid URL")
-			}
-			parsed.Path = unescaped
-			parsed.RawPath = ""
-			if trimmed != unescaped {
-				parsed.RawPath = trimmed
-			}
-		}
+	if escaped := parsed.EscapedPath(); strings.TrimRight(escaped, "/") == "" {
+		parsed.Path = ""
+		parsed.RawPath = ""
 	}
 	return parsed.String(), nil
 }

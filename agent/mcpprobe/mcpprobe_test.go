@@ -1906,6 +1906,28 @@ func TestProbe_OAuthRefreshPending(t *testing.T) {
 	})
 }
 
+func TestProbe_UntypedErrorSanitizesURLSecrets(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	target := srv.URL + "/mcp?api_key=probe-secret-marker"
+	srv.Close()
+
+	results := mcpprobe.Probe(context.Background(), []mcpconfig.ServerConfig{{
+		Name: "untyped-error",
+		Type: "http",
+		URL:  target,
+	}}, mcpprobe.ProbeOptions{HTTPClient: &http.Client{Timeout: 2 * time.Second}, Timeout: 2 * time.Second})
+	if len(results) != 1 || results[0].Status != "unreachable" {
+		t.Fatalf("results = %+v, want one unreachable result", results)
+	}
+	if results[0].Error == "" {
+		t.Fatalf("probe error is empty; want a diagnostic without URL credentials")
+	}
+	if strings.Contains(results[0].Error, "probe-secret-marker") {
+		t.Fatalf("probe error leaked URL query credential: %q", results[0].Error)
+	}
+}
+
 func TestProbe_ReportsTypedAuthErrorKind(t *testing.T) {
 	t.Parallel()
 	oauth := newProbeOAuthServer(t)

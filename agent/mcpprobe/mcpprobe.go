@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"sync"
 	"time"
 
@@ -317,7 +318,15 @@ func classifyProbeError(err error) (status, message string, authKind mcpauth.Aut
 		}
 		return "unreachable", authErr.Error(), authErr.Kind, authErr.Issuer
 	}
-	return "unreachable", err.Error(), "", ""
+	return "unreachable", sanitizeProbeMessage(err.Error()), "", ""
+}
+
+var probeURLPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+// sanitizeProbeMessage keeps the diagnostic category but strips credential
+// components from URLs embedded in untyped transport errors.
+func sanitizeProbeMessage(message string) string {
+	return probeURLPattern.ReplaceAllStringFunc(message, mcpauth.SanitizeURLForDisplay)
 }
 
 func primaryProbeAuthError(err error) *mcpauth.AuthError {
