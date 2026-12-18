@@ -43,9 +43,11 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// failure, images, a time marker. `isOpen` is whether the person
         /// opened what it folds.
         case row(TranscriptRow, isOpen: Bool)
-        /// A stretch of a turn's ordinary tool calls and the thoughts among
-        /// them; `count` is the calls. While it is open, its members follow
-        /// in order: each call as a `.step` block, each thought as a `.row`.
+        /// The count line of a stretch of one turn's work; `count` is its
+        /// actions (`actionTally` says more). While it is open, its members
+        /// follow in order: each call as a `.step` block, or a `.row` once
+        /// it failed; each hook result, handed-over notes, nudge, reminder
+        /// and thought as a `.row`.
         case actionGroup(count: Int, isOpen: Bool)
         /// One call of a run.
         case step(TranscriptRow, isOpen: Bool)
@@ -465,8 +467,8 @@ enum ArrangedRow {
     case row(TranscriptRow)
     /// A call of a run, on a line of its own.
     case step(TranscriptRow)
-    /// An action group: a stretch of a turn's ordinary calls and the
-    /// thoughts among them, in order, with what its count line reports.
+    /// An action group: a stretch of one turn's work, in order, with what
+    /// its count line reports.
     case group(id: String, members: [TranscriptRow], tally: ActionTally)
 
     var firstRow: TranscriptRow {
@@ -477,10 +479,10 @@ enum ArrangedRow {
     }
 }
 
-/// The id an action group stands under: the key of its first call's run
-/// while that call leads the run, and that call's own key otherwise. Both
-/// stay put as calls and thoughts arrive, and a thought before the first
-/// call does not change it.
+/// The id an action group stands under, from its first action: a call's run
+/// key while that call leads the run, else the call's own key, or a hook
+/// result's or handed-over notes' key. Each stays put as more work arrives,
+/// and nothing uncounted before the first action changes it.
 func actionGroupID(_ key: String) -> String {
     "action-group:\(key)"
 }

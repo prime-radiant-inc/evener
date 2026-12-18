@@ -17,8 +17,13 @@ when you sent a message, when the agent replied, or when an action started. In F
 of the reply to the selected passage, including an excerpt below a code
 block. Let go to hide the times. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
-still. Adjacent action groups share one count, even across turns. The unread
-divider keeps the actions you've seen separate from the ones you haven't.
+still. The agent's work between two things it says is one action group,
+headed by its count at every level: closed at Chat and open at every other
+level. A group belongs to one turn and lists a call from its start. Hook
+results and notes handed over count as actions; thoughts, nudges and
+reminders sit among them uncounted. The count line knows how many of its
+actions failed and whether any are still running. The unread divider sits
+between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the
 action that replaced it.
 
