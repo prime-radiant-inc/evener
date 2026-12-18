@@ -44,6 +44,9 @@ public final class PairingFlow {
         /// Something answered that is not an Evener hub. The address keeps
         /// being asked.
         case notAHub
+        /// The address is a public hub's plain-HTTP origin, which the app
+        /// will not use. The address and token stay in the form.
+        case insecure(HubOrigin)
         /// The address is a hub, but the token spans more than one line.
         case tokenRefused
     }
@@ -77,7 +80,14 @@ public final class PairingFlow {
         case envelope(HubOrigin, PairingEnvelopeError)
         /// The credential store refused to save the hub.
         case notSaved(HubOrigin, HubCredentialStoreError)
+        /// The hub's address would send its credential over a public network
+        /// without encryption.
+        case insecure(HubOrigin)
     }
+
+    /// The blocked hub an explicit re-pair replaces when the new credential
+    /// names the same authority over HTTPS.
+    public private(set) var repairTarget: SavedHub?
 
     public private(set) var step: Step = .start {
         // What was typed lives only while address entry is open, so a token
@@ -188,10 +198,20 @@ public final class PairingFlow {
         }
     }
 
+    /// Pairs a replacement credential for a blocked hub, keeping its
+    /// identity and local work when the address is the same authority over
+    /// HTTPS. The target applies to the next credential only.
+    public func repair(_ hub: SavedHub) {
+        stop()
+        repairTarget = hub
+        step = .start
+    }
+
     /// Stops whatever is underway and returns to the start. A hub that was
     /// already being saved stays saved.
     public func cancel() {
         stop()
+        repairTarget = nil
         step = .start
     }
 
@@ -240,8 +260,19 @@ public final class PairingFlow {
         let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         do throws(HubOriginError) {
             if text.isEmpty { throw .empty }
-            if text.contains("://") { return [try HubOrigin(text)] }
-            return [try HubOrigin("https://\(text)"), try HubOrigin("http://\(text)")]
+            if text.contains("://") {
+                let origin = try HubOrigin(text)
+                guard origin.permitsCleartext else {
+                    step = .address(.insecure(origin))
+                    return nil
+                }
+                return [origin]
+            }
+            let https = try HubOrigin("https://\(text)")
+            let http = try HubOrigin("http://\(text)")
+            // A public address is never tried over plain HTTP, so an
+            // unanswered HTTPS probe cannot silently downgrade the credential.
+            return http.permitsCleartext ? [https, http] : [https]
         } catch {
             step = .address(.notAnAddress(error))
             return nil
@@ -287,8 +318,12 @@ public final class PairingFlow {
     // MARK: Invitations
 
     private func wait(for invitation: PairingInvitation) {
-        let claim = claim(invitation)
         let origin = invitation.origin
+        guard origin.permitsCleartext else {
+            step = .failed(.insecure(origin))
+            return
+        }
+        let claim = claim(invitation)
         let waiting = InvitationWait(
             origin: origin, tailnet: invitation.tailnet, code: claim.comparison, registered: false, trouble: nil)
         step = .invitation(waiting)
@@ -326,9 +361,15 @@ public final class PairingFlow {
     // MARK: Saving
 
     private func save(_ credential: HubCredential) async {
+        guard credential.origin.permitsCleartext else {
+            step = .failed(.insecure(credential.origin))
+            return
+        }
         step = .saving(credential.origin)
         do {
-            let added = try await hubs.add(credential)
+            let target = repairTarget
+            repairTarget = nil
+            let added = try await hubs.add(credential, repairing: target?.id)
             if Task.isCancelled { return }
             step = .paired(added.hub, alreadySaved: added.alreadySaved)
         } catch {

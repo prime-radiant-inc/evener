@@ -54,6 +54,15 @@
     "scheme": "http"
   },
   {
+    "name": "canonical IPv4 with one DNS root dot",
+    "raw": "http://192.168.1.20.:9180",
+    "origin": "http://192.168.1.20:9180",
+    "rpc_url": "ws://192.168.1.20:9180/rpc",
+    "hostname": "192.168.1.20",
+    "port": 9180,
+    "scheme": "http"
+  },
+  {
     "name": "IPv6 loopback",
     "raw": "http://[::1]:9180/",
     "origin": "http://[::1]:9180",

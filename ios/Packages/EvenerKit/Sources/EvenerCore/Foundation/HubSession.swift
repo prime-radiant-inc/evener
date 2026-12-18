@@ -91,6 +91,12 @@ public final class HubSession {
         clock: any SessionClock = SystemSessionClock(),
         connectionClock: (any ConnectionClock)? = nil
     ) throws {
+        // Every real session passes this initializer, including AppModel's
+        // explicit dialer and hubs saved by an earlier version, so the
+        // credential's transport is checked before any socket exists.
+        guard hub.origin.permitsCleartext else {
+            throw InsecureHubTransportError(origin: hub.origin)
+        }
         self.hub = hub
         self.client = client
         self.clock = clock

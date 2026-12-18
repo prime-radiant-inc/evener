@@ -31,6 +31,9 @@ const config = {
 				"expo-build-properties",
 				{
 					android: {
+						// Android permits cleartext app-wide. src/connection.ts limits
+						// Evener's own hub sockets to HTTPS or local origins; this flag
+						// cannot scope other app traffic.
 						usesCleartextTraffic: true,
 					},
 				},

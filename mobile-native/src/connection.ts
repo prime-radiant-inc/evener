@@ -1,6 +1,11 @@
 import { AppwireClient } from "@evener/appwire-client";
 import type { WebSocketLike } from "@evener/appwire-client";
-import { hubRPCURL, parseHubOrigin } from "@evener/appwire-client/hubOrigin";
+import {
+	hubRPCURL,
+	isLocalHubHostname,
+	parseHubOrigin,
+	requireSecureHubOrigin,
+} from "@evener/appwire-client/hubOrigin";
 
 export interface HubProfile {
 	id: string;
@@ -19,6 +24,7 @@ export interface HubInput {
 }
 export interface HubUpdate {
 	name: string;
+	origin?: string;
 	token?: string;
 }
 
@@ -69,7 +75,7 @@ export interface SecureStorage {
 }
 
 export function connectionTarget(input: string): string {
-	return hubRPCURL(input);
+	return hubRPCURL(requireSecureHubOrigin(input));
 }
 
 const INDEX = "evener.hubs";
@@ -114,7 +120,7 @@ export class HubProfiles {
 	async savedIds(): Promise<string[] | null> {
 		return parseSavedIds(await this.storage.getItemAsync(INDEX));
 	}
-	private async read(id: string): Promise<(HubProfile & { token: string }) | null> {
+	private async read(id: string, metadataOnly = false): Promise<(HubProfile & { token: string }) | null> {
 		const raw = await this.storage.getItemAsync(key(id));
 		if (!raw) return null;
 		// A record is a single hub the caller asked for by id, so an unreadable
@@ -138,7 +144,8 @@ export class HubProfiles {
 			typeof value.token !== "string"
 		)
 			throw new Error("Saved hub could not be read.");
-		connectionTarget(value.origin);
+		if (metadataOnly) parseHubOrigin(value.origin);
+		else connectionTarget(value.origin);
 		return {
 			id: value.id,
 			name: value.name,
@@ -150,7 +157,7 @@ export class HubProfiles {
 		const values = await Promise.all(
 			(await this.ids()).map(async (id) => {
 				try {
-					return await this.read(id);
+					return await this.read(id, true);
 				} catch {
 					return null;
 				}
@@ -164,21 +171,28 @@ export class HubProfiles {
 	update(id: string, input: HubUpdate): Promise<HubProfile> {
 		return this.write(async () => {
 			if (!(await this.ids()).includes(id)) throw new Error("This hub is no longer saved.");
-			const current = await this.read(id);
+			const current = await this.read(id, true);
 			if (!current) throw new Error("This hub is no longer saved.");
-			return this.saveProfile({
-				id,
-				origin: current.origin,
-				name: input.name,
-				token: input.token ?? current.token,
-			});
+			if (input.origin !== undefined && input.origin !== current.origin) {
+				const from = new URL(current.origin);
+				if (from.protocol === "https:" || isLocalHubHostname(from.hostname)) throw new Error("Address cannot change.");
+				if (!input.token?.trim()) throw new Error("Enter the hub's token to use a new address.");
+				const to = new URL(requireSecureHubOrigin(input.origin));
+				if (to.hostname !== from.hostname || (to.host !== from.host && to.host !== from.hostname))
+					throw new Error("The replacement must be this hub's HTTPS address.");
+				return this.saveProfile({ id, origin: to.origin, name: input.name, token: input.token });
+			}
+			if (input.token === undefined) {
+				return this.saveProfile({ id, origin: current.origin, name: input.name, token: current.token }, true);
+			}
+			return this.saveProfile({ id, origin: current.origin, name: input.name, token: input.token });
 		});
 	}
 	save(input: HubInput & { id: string }): Promise<HubProfile> {
 		return this.write(() => this.saveProfile(input));
 	}
-	private async saveProfile(input: HubInput & { id: string }): Promise<HubProfile> {
-		const origin = parseHubOrigin(input.origin);
+	private async saveProfile(input: HubInput & { id: string }, allowBlockedOrigin = false): Promise<HubProfile> {
+		const origin = allowBlockedOrigin ? parseHubOrigin(input.origin) : requireSecureHubOrigin(input.origin);
 		if (!input.name.trim()) throw new Error("Give this hub a name.");
 		if (/[\r\n]/.test(input.token)) throw new Error("The token must be a single line.");
 		const profile = {

@@ -347,6 +347,62 @@ struct HubsStoreTests {
         #expect(try persistence.load(Data.self, forKey: key) == original)
     }
 
+    @Test func repairingABlockedHubOverHTTPSKeepsItsWorkAndUUID() async throws {
+        let blocked = saved("Studio", "http://studio.example:9180")
+        let device = try await Device.used(saving: [blocked])
+        let persistence = InMemoryPersistence()
+        let store = HubsStore(credentials: device.credentials, settings: device.settings, persistence: persistence)
+        await store.load()
+        let key = MutationOutboxStore.key(for: blocked.id)
+        let original = Data([1, 2, 3])
+        try persistence.save(original, forKey: key)
+
+        let added = try await store.add(
+            credential("https://studio.example:9180", token: "new"), repairing: blocked.id)
+        let hub = added.hub
+        #expect(hub.id == blocked.id)
+        #expect(added.alreadySaved)
+        #expect(hub.origin == (try HubOrigin("https://studio.example:9180")))
+        #expect(hub.token == "new")
+        #expect(store.activeHub?.id == blocked.id)
+        #expect(try persistence.load(Data.self, forKey: key) == original)
+        #expect(try await device.credentials.hubs() == [hub])
+    }
+
+    @Test func repairingAllowsTheHTTPSDefaultPortFromAnyHTTPPort() async throws {
+        for origin in ["http://studio.example", "http://studio.example:9180"] {
+            let blocked = saved("Studio", origin)
+            let device = try await Device.used(saving: [blocked])
+            let store = device.launch()
+            await store.load()
+
+        let added = try await store.add(credential("https://studio.example"), repairing: blocked.id)
+        #expect(added.hub.id == blocked.id)
+        #expect(added.alreadySaved)
+        }
+    }
+
+    @Test func repairingADifferentAuthorityLeavesTheBlockedHubUntouched() async throws {
+        let blocked = saved("Studio", "http://studio.example:9180")
+        let device = try await Device.used(saving: [blocked])
+        let persistence = InMemoryPersistence()
+        let store = HubsStore(credentials: device.credentials, settings: device.settings, persistence: persistence)
+        await store.load()
+        let key = MutationOutboxStore.key(for: blocked.id)
+        let original = Data([4, 5, 6])
+        try persistence.save(original, forKey: key)
+
+        for origin in ["https://elsewhere.example:9180", "https://studio.example:9443"] {
+            let added = try await store.add(credential(origin), repairing: blocked.id)
+            #expect(added.hub.id != blocked.id)
+            #expect(!added.alreadySaved)
+        }
+        #expect(try await device.credentials.hubs().contains(blocked))
+        #expect(store.hubs.contains(blocked))
+        #expect(store.hubs.count == 3)
+        #expect(try persistence.load(Data.self, forKey: key) == original)
+    }
+
     @Test func aFailedLocalDiscardKeepsThePairingAndItsRecoverableSubmission() async throws {
         let hub = saved("Studio", "https://studio.example")
         let active = saved("Laptop", "https://laptop.example")

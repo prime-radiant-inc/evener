@@ -1,3 +1,4 @@
+import { requireSecureHubOrigin } from "@evener/appwire-client/hubOrigin";
 import {
 	createPairingClaim,
 	openPairingEnvelope,
@@ -25,10 +26,20 @@ export function PairingApproval({
 	const navigation = useNavigation();
 	const [comparison, setComparison] = useState("");
 	const [status, setStatus] = useState("Connecting to the Hub…");
+	const [transportBlocked, setTransportBlocked] = useState(false);
 	const approved = useRef(onApproved);
 	const cancelPairing = useRef<(() => void) | null>(null);
 	approved.current = onApproved;
 	useEffect(() => {
+		try {
+			requireSecureHubOrigin(invitation.origin);
+		} catch {
+			setTransportBlocked(true);
+			setStatus("This hub needs an HTTPS address. Use an HTTPS invitation.");
+			return;
+		}
+		setTransportBlocked(false);
+		setStatus("Connecting to the Hub…");
 		const random = getRandomBytes(32),
 			claim = createPairingClaim(invitation, random);
 		random.fill(0);
@@ -117,7 +128,7 @@ export function PairingApproval({
 			<Group label="Compare code">
 				<Row label={comparison || "Connecting…"} machineLabel />
 			</Group>
-			<GroupFooter>{status}</GroupFooter>
+			<GroupFooter testID={transportBlocked ? "pairing-status:https" : undefined}>{status}</GroupFooter>
 			<Group>
 				<Row
 					label="Cancel pairing"

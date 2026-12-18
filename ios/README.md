@@ -316,8 +316,10 @@ token usage, estimated cost and the access settings the hub reports. Under **Set
 Plugins**, browse the selected host's marketplaces and manage its installed
 plugins.
 
-**Settings → Hubs** lists the hubs paired with this iPhone. Select one to
-switch hubs, or use Add to pair another. Conversation drafts, new session
+**Settings → Hubs** lists the hubs paired with this iPhone. Select one
+to switch hubs, or use Add to pair another. A hub uses HTTPS unless its address
+is local (a LAN, loopback or tailnet address or name); pairing refuses a public
+`http://` address before saving its credential. Conversation drafts, new session
 drafts and their staged attachments belong to this pairing. Choose **Keep hub**
 to return and finish or copy them before removal. When removing a hub with
 pending or recoverable submissions, choose whether to keep the pairing or discard the

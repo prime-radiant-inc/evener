@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { TextInputInstance } from "react-native";
-import type { HubProfile, HubUpdate } from "./connection";
+import { isLocalHubHostname } from "@evener/appwire-client/hubOrigin";
+import { type HubProfile, type HubUpdate } from "./connection";
 import {
 	FormError,
 	Group,
@@ -29,6 +30,8 @@ export function HubEditor({
 	close: () => void;
 }) {
 	const [name, setName] = useState(profile.name);
+	const [origin, setOrigin] = useState(profile.origin);
+	const repair = profile.origin.startsWith("http://") && !isLocalHubHostname(new URL(profile.origin).hostname);
 	const [replaceToken, setReplaceToken] = useState(false);
 	const [token, setToken] = useState("");
 	const [saving, setSaving] = useState(false);
@@ -43,7 +46,7 @@ export function HubEditor({
 		setSaving(true);
 		setError(null);
 		try {
-			await save(profile.id, { name, ...(replaceToken ? { token } : {}) });
+			await save(profile.id, { name, ...(repair ? { origin } : {}), ...(replaceToken ? { token } : {}) });
 			close();
 		} catch {
 			setError("Could not save this hub. Check the name and token, then retry.");
@@ -83,9 +86,13 @@ export function HubEditor({
 					/>
 				</Group>
 				<Group label="Address">
-					<Row label={profile.origin} machineLabel accessibilityLabel={`Address, ${profile.origin}`} />
+					{repair ? (
+						<TextFieldRow label="Hub address" value={origin} onChangeText={setOrigin} machine disabled={saving} />
+					) : (
+						<Row label={profile.origin} machineLabel accessibilityLabel={`Address, ${profile.origin}`} />
+					)}
 				</Group>
-				<GroupFooter>To connect to another address, add a separate hub.</GroupFooter>
+				<GroupFooter>{repair ? "Use HTTPS and its token." : "Add a separate hub for another address."}</GroupFooter>
 				<Group label="Token">
 					<SwitchRow label="Replace saved token" value={replaceToken} disabled={saving} onChange={setReplaceToken} />
 					{replaceToken ? (

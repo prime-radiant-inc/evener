@@ -103,7 +103,7 @@ struct AddressEntry: View {
 
     private var addressNeedsFixing: Bool {
         switch status {
-        case .notAnAddress, .unreachable, .notAHub: true
+        case .notAnAddress, .unreachable, .notAHub, .insecure: true
         case .untested, .testing, .hub, .tokenRefused: false
         }
     }
@@ -141,6 +141,11 @@ private struct AddressStatusLine: View {
         case .notAnAddress:
             Text("That does not read as an address. One looks like hub.example.com:9180 or 192.168.1.20:9180.",
                  comment: "Shown when the typed text cannot be a hub's address.")
+        case .insecure:
+            PairingProblem(
+                Text("This hub needs HTTPS", comment: "State shown when a typed public address is plain HTTP."),
+                detail: Text("A public hub needs an HTTPS address. Plain HTTP is only for a local network.",
+                             comment: "Explains the HTTPS requirement for a typed public address."))
         case .tokenRefused:
             Text("A token is a single line of text.", comment: "Shown when the typed token spans several lines.")
         }

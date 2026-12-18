@@ -202,6 +202,55 @@ let repositoryRoot = URL(fileURLWithPath: #filePath)
         #expect(origin.url(path: "//evil.test/x").host() == "hub.test")
     }
 
+    @Test func recognizesLocalNetworkOrigins() throws {
+        let local = [
+            "http://localhost:9180",
+            "http://127.0.0.1:9180",
+            "http://10.0.2.2:9180",
+            "http://172.16.0.1",
+            "http://192.168.1.20:9180",
+            "http://169.254.10.1",
+            "http://100.64.1.2:9180",
+            "http://100.127.255.254",
+            "http://magic-kingdom:9180",
+            "http://printer.local",
+            "http://hub.tailnet.ts.net",
+            "http://hub.tailnet.ts.net.:9180",
+            "http://printer.local.:9180",
+            "http://localhost.:9180",
+            "http://home.arpa:9180",
+            "http://studio.home.arpa:9180",
+            "http://studio.home.arpa.:9180",
+            "http://192.168.1.20.:9180",
+            "http://[::1]:9180",
+            "http://[fd7a:115c:a1e0::1]:9180",
+            "http://[fe80::1]:9180",
+            "http://[::ffff:127.0.0.1]:9180",
+        ]
+        for raw in local {
+            #expect(try HubOrigin(raw).isLocal, "expected local: \(raw)")
+        }
+        let remote = [
+            "http://hub.example",
+            "https://hub.example",
+            "http://8.8.8.8",
+            "http://100.128.0.1",
+            "http://172.32.0.1",
+            "http://[2606:4700:4700::1111]",
+            "http://[::ffff:8.8.8.8]",
+            "http://myhost.:9180",
+        ]
+        for raw in remote {
+            #expect(try !HubOrigin(raw).isLocal, "expected remote: \(raw)")
+        }
+    }
+
+    @Test func permitsACredentialOnlyOnHTTPSOrALocalOrigin() throws {
+        #expect(try HubOrigin("https://hub.example").permitsCleartext)
+        #expect(try HubOrigin("http://192.168.1.20:9180").permitsCleartext)
+        #expect(try !HubOrigin("http://hub.example").permitsCleartext)
+    }
+
     @Test func errorsNeverEchoTheInput() {
         for raw in ["https://agent:secret-value@example.test", "http://hub.test?token=secret-value"] {
             do {

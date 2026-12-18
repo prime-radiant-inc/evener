@@ -33,6 +33,36 @@ struct AppModelTests {
         #expect(try await credentials.hubs().isEmpty)
     }
 
+    @Test func aSavedPublicHTTPHubStaysVisibleAndManageableWithoutConnecting() async throws {
+        let saved = try SavedHub(
+            name: "Public",
+            credential: HubCredential(address: "http://hub.example", token: "secret"))
+        var dependencies = AppDependencies(
+            credentials: InMemoryHubCredentialStore(hubs: [saved]),
+            keyValues: InMemoryKeyValueStore(["hubs.installed": "yes"]),
+            persistence: InMemoryPersistence(),
+            http: RecordingHTTPClient(),
+            client: ClientInfo(name: "evener-ios-tests", version: "1"))
+        dependencies.connect = { hub, client in
+            try HubSession(
+                hub: hub, client: client,
+                dial: URLSessionWireTransport.dialer(origin: hub.origin.root, token: hub.token),
+                http: URLSessionHubHTTPClient())
+        }
+        let app = AppModel(dependencies: dependencies)
+        await app.start()
+
+        try await settled("the blocked hub stays active") {
+            app.hubs.activeHub?.id == saved.id && app.hub == nil
+        }
+        #expect(app.hubs.activeHub?.origin.permitsCleartext == false)
+        #expect(app.hubs.hubs.map(\.id) == [saved.id])
+
+        try await app.hubs.remove(saved.id)
+        #expect(app.hubs.activeHub == nil)
+        #expect(app.hubs.hubs.isEmpty)
+    }
+
     @Test func removingAPairingPreservesAnOfflineSubmissionUntilItsDiscardIsConfirmed() async throws {
         let harness = try AppHarness(saved: [.standard])
         let app = harness.app

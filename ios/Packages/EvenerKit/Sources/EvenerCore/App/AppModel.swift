@@ -410,7 +410,10 @@ public final class AppModel {
 
     private func connect(to saved: SavedHub, transition: HubTransition = .switchHub) {
         visiting.removeValue(forKey: saved.id)?.shutDown()
-        guard let session = try? dependencies.connect(saved, dependencies.client) else {
+        let session: HubSession
+        do {
+            session = try dependencies.connect(saved, dependencies.client)
+        } catch {
             // A notification that led here has nowhere to open.
             if pendingTarget?.hub == saved.id { pendingTarget = nil }
             replaceHub(with: nil)

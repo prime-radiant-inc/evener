@@ -66,6 +66,19 @@ public struct HubsList: View {
                             }
                         }
                         .tint(Theme.secondaryAction)
+                        if !hub.origin.permitsCleartext {
+                            Button {
+                                flow.repair(hub)
+                                isAdding = true
+                            } label: {
+                                Label {
+                                    Text("Pair again", comment: "Swipe action that pairs a blocked hub over HTTPS.")
+                                } icon: {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                }
+                            }
+                            .tint(Theme.secondaryAction)
+                        }
                     }
                     .contextMenu {
                         Button {

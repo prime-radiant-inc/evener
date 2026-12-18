@@ -10,6 +10,7 @@ import UIKit
 struct AppShell: View {
     let app: AppModel
     @State private var sharedItems = SharedItems()
+    @State private var showsBlockedHubs = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -49,7 +50,30 @@ struct AppShell: View {
         } else {
             switch app.hubs.phase {
             case .ready:
-                PairingView(flow: app.pairing, exploreWithoutHub: { app.exploreDemo() })
+                PairingView(
+                    flow: app.pairing,
+                    exploreWithoutHub: { app.exploreDemo() },
+                    blockedHub: app.hubs.activeHub.flatMap { $0.origin.permitsCleartext ? nil : $0 },
+                    manageBlockedHub: { showsBlockedHubs = true }
+                )
+                .sheet(isPresented: $showsBlockedHubs) {
+                    NavigationStack {
+                        HubsList(hubs: app.hubs, flow: app.pairing)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button {
+                                        showsBlockedHubs = false
+                                    } label: {
+                                        Label {
+                                            Text("Done", comment: "Button that closes the saved hub list.")
+                                        } icon: {
+                                            Image(systemName: "xmark")
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
             case .loading:
                 // The root's paper, for the moment the saved hubs take to
                 // read.

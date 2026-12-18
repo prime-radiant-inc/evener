@@ -1,6 +1,7 @@
 import { APPWIRE_PROTOCOL_VERSION } from "@evener/appwire-client";
 import { describe, expect, it } from "vitest";
 import type { WebSocketLike } from "@evener/appwire-client";
+import { HubTransportError } from "@evener/appwire-client/hubOrigin";
 import { connectionTarget, createHubClient, HubProfiles, parsePairingURL } from "./connection";
 import { connectionFailure } from "./connectionRecovery";
 
@@ -45,6 +46,100 @@ describe("hub connections", () => {
 			"http://127.1",
 		])
 			expect(() => connectionTarget(url)).toThrow();
+	});
+	it("requires HTTPS for a public hub and permits plain HTTP on a local network", () => {
+		expect(connectionTarget("https://hub.example")).toBe("wss://hub.example/rpc");
+		expect(connectionTarget("http://192.168.1.20:9180")).toBe("ws://192.168.1.20:9180/rpc");
+		expect(connectionTarget("http://100.64.1.2:9180")).toBe("ws://100.64.1.2:9180/rpc");
+		for (const origin of ["http://hub.example", "http://8.8.8.8:9180"]) {
+			expect(() => connectionTarget(origin)).toThrow(HubTransportError);
+		}
+	});
+	it("refuses to save a credential for a public plain-HTTP hub", async () => {
+		const data = new Map<string, string>();
+		const profiles = profilesBackedBy(data);
+		await expect(
+			profiles.save({ id: "a", name: "Public", origin: "http://hub.example", token: "secret" }),
+		).rejects.toThrow(HubTransportError);
+		expect(data.size).toBe(0);
+	});
+	it("does not expose a token saved for a public plain-HTTP hub", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example" }]);
+		await expect(profiles.update("a", { name: "Renamed" })).resolves.toEqual({
+			id: "a",
+			name: "Renamed",
+			origin: "http://hub.example",
+		});
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Renamed", origin: "http://hub.example" }]);
+		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
+		await expect(profiles.token("a")).rejects.toThrow(HubTransportError);
+		await expect(profiles.update("a", { name: "New", token: "replacement" })).rejects.toThrow(HubTransportError);
+		await profiles.remove("a");
+		expect(await profiles.list()).toEqual([]);
+		expect(data.has("evener.hub.a")).toBe(false);
+	});
+	it("repairs a blocked profile to HTTPS under the same id and credential", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example:9180", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		await expect(
+			profiles.update("a", { name: "Repaired", origin: "https://hub.example", token: "new" }),
+		).resolves.toEqual({ id: "a", name: "Repaired", origin: "https://hub.example" });
+		expect(await profiles.token("a")).toBe("new");
+		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").id).toBe("a");
+	});
+	it("requires a replacement credential and the same authority for a repair", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example:9180", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		await expect(profiles.update("a", { name: "Repaired", origin: "https://hub.example" })).rejects.toThrow();
+		for (const origin of ["https://elsewhere.example", "https://hub.example:9443"]) {
+			await expect(profiles.update("a", { name: "Repaired", origin, token: "new" })).rejects.toThrow();
+		}
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example:9180" }]);
+		expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
+	});
+	it("keeps the saved record when a replacement token is blank or multiline", async () => {
+		for (const token of ["", "   ", "first\nsecond"]) {
+			const data = new Map<string, string>([
+				["evener.hubs", JSON.stringify(["a"])],
+				[
+					"evener.hub.a",
+					JSON.stringify({ id: "a", name: "Public", origin: "http://hub.example:9180", token: "secret" }),
+				],
+			]);
+			const profiles = profilesBackedBy(data);
+			await expect(profiles.update("a", { name: "Repaired", origin: "https://hub.example", token })).rejects.toThrow();
+			expect(await profiles.list()).toEqual([{ id: "a", name: "Public", origin: "http://hub.example:9180" }]);
+			expect(JSON.parse(data.get("evener.hub.a") ?? "{}").token).toBe("secret");
+		}
+	});
+	it("does not change the address of a healthy profile", async () => {
+		const data = new Map<string, string>([
+			["evener.hubs", JSON.stringify(["a"])],
+			["evener.hub.a", JSON.stringify({ id: "a", name: "Secure", origin: "https://hub.example", token: "secret" })],
+		]);
+		const profiles = profilesBackedBy(data);
+		await expect(
+			profiles.update("a", { name: "Secure", origin: "https://elsewhere.example", token: "new" }),
+		).rejects.toThrow();
+		expect(await profiles.list()).toEqual([{ id: "a", name: "Secure", origin: "https://hub.example" }]);
+	});
+	it("never attaches a token to a public plain-HTTP socket", () => {
+		expect(() =>
+			createHubClient("http://hub.example", "secret", () => {
+				throw new Error("must not dial");
+			}),
+		).toThrow(HubTransportError);
 	});
 	it("refuses invalid input before writing a profile or replacing a saved one", async () => {
 		const data = new Map<string, string>();

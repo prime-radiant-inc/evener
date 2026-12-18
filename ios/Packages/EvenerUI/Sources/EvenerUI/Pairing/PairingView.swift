@@ -13,6 +13,10 @@ import SwiftUI
 public struct PairingView: View {
     @Bindable private var flow: PairingFlow
     private let exploreWithoutHub: (() -> Void)?
+    /// A saved hub the app refuses to connect to because its address is
+    /// plain HTTP, with the route to manage or remove it.
+    private let blockedHub: SavedHub?
+    private let manageBlockedHub: (() -> Void)?
 
     @State private var isScanning = false
     /// Address entry was asked for from the scanner. It opens once the
@@ -23,25 +27,58 @@ public struct PairingView: View {
     ///   - flow: The pairing flow this screen shows and drives.
     ///   - exploreWithoutHub: Opens the app without a hub. The screen offers
     ///     it, quietly, only when it is supplied.
-    public init(flow: PairingFlow, exploreWithoutHub: (() -> Void)? = nil) {
+    ///   - blockedHub: A saved hub whose plain-HTTP address the app will not
+    ///     use; its address and the HTTPS requirement stay on screen.
+    ///   - manageBlockedHub: Opens the saved hub list, where it can be removed.
+    public init(
+        flow: PairingFlow,
+        exploreWithoutHub: (() -> Void)? = nil,
+        blockedHub: SavedHub? = nil,
+        manageBlockedHub: (() -> Void)? = nil
+    ) {
         self.flow = flow
         self.exploreWithoutHub = exploreWithoutHub
+        self.blockedHub = blockedHub
+        self.manageBlockedHub = manageBlockedHub
     }
 
     public var body: some View {
         PairingPage {
-            PairingStepReading(step: flow.step)
+            VStack(alignment: .leading, spacing: 16) {
+                if let blockedHub {
+                    VStack(alignment: .leading, spacing: 8) {
+                        PairingProblem(
+                            Text("This saved hub needs HTTPS",
+                                 comment: "Title shown when a saved hub's address is plain HTTP."),
+                            detail: Text("Evener saved this hub at an HTTP address and will not send its token without encryption. Remove it, or pair it again with an HTTPS address.",
+                                        comment: "Explains why a saved plain-HTTP hub cannot connect."))
+                        HubAddressLine(address: blockedHub.origin.serialized)
+                    }
+                }
+                PairingStepReading(step: flow.step)
+            }
         } primary: {
             if offersWaysIn {
                 ScanCodeButton(title: scanTitle) { isScanning = true }
             }
         } secondary: {
             if offersWaysIn {
-                OtherWaysIn(
-                    pasteWasRefused: flow.step == .failed(.unrecognized) && !isScanning,
-                    paste: { [flow] text in flow.submit(text) },
-                    typeAddress: { flow.enterAddress() },
-                    exploreWithoutHub: exploreWithoutHub)
+                VStack(spacing: 12) {
+                    if let manageBlockedHub, blockedHub != nil {
+                        Button(action: manageBlockedHub) {
+                            Text("Manage saved hubs",
+                                 comment: "Button that opens the saved hub list to remove a hub that cannot connect.")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.quiet)
+                        .accessibilityIdentifier("pairing.manageSavedHubs")
+                    }
+                    OtherWaysIn(
+                        pasteWasRefused: flow.step == .failed(.unrecognized) && !isScanning,
+                        paste: { [flow] text in flow.submit(text) },
+                        typeAddress: { flow.enterAddress() },
+                        exploreWithoutHub: exploreWithoutHub)
+                }
             } else if case .invitation = flow.step {
                 Button {
                     flow.cancel()
