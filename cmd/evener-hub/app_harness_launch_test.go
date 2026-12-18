@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -66,4 +67,85 @@ func TestHarnessLaunchMissingProgramReachesTheWire(t *testing.T) {
 	if data.Program != "node" || !strings.Contains(data.Install, "nodejs.org") {
 		t.Fatalf("missing fact = %+v from %s", data, raw)
 	}
+}
+
+// missingProgramError is the typed refusal a harness launcher produces when the
+// operator's host lacks a program the installation needs.
+func missingProgramError(program, install string) error {
+	return &acpprofile.MissingError{ID: "pi", Missing: acpprofile.MissingFact{Program: program, Install: install}}
+}
+
+// assertMissingProgramData reads the refusal's typed missing fact.
+func assertMissingProgramData(t *testing.T, wire appwire.WireError) {
+	t.Helper()
+	raw, err := json.Marshal(wire.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data struct{ Program, Install string }
+	if err := json.Unmarshal(raw, &data); err != nil {
+		t.Fatalf("refusal data %s: %v", raw, err)
+	}
+	if data.Program != "node" || data.Install == "" {
+		t.Fatalf("missing fact = %+v from %s", data, raw)
+	}
+}
+
+// A spawn that refuses before starting its child carries the typed missing fact
+// through the launch refusal, not just a sentence naming the program.
+func TestHarnessSpawnMissingProgramReachesTheWire(t *testing.T) {
+	dir := t.TempDir()
+	root, _ := managedPi(t)
+	if err := acpprofile.Enable(root, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		return rendezvous.Entry{}, missingProgramError("node", "https://nodejs.org/")
+	}}
+	host := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{Spawner: spawner, LaunchConfigRoot: t.TempDir()}))
+	defer host.Close()
+	client := dialHubRPCInitialized(t, host)
+	defer client.Close()
+	_, err := appwiretest.ThreadStart(t.Context(), client, appwire.ThreadStartParams{
+		Harness: "pi", CWD: dir, Input: []appwire.InputItem{{Type: "text", Text: "hello"}},
+	})
+	wire, _ := wireErrorData(t, err)
+	if wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("refusal code = %d: %v", wire.Code, err)
+	}
+	assertMissingProgramData(t, wire)
+}
+
+// A resume that refuses carries the same typed fact.
+func TestResumeMissingProgramReachesTheWire(t *testing.T) {
+	acpTestHost(t)
+	cfg, sessionID, _ := savedACPThread(t)
+	cfg.Roster = hubcore.NewRoster(cfg.RunDir, failedRPCProber{})
+	cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		return rendezvous.Entry{}, missingProgramError("node", "https://nodejs.org/")
+	}}
+	_, err := hubThreadResume(t.Context(), cfg, newHubSourceRegistry(cfg), appwire.ThreadResumeParams{Session: sessionID})
+	wire, _ := wireErrorData(t, err)
+	if wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("refusal code = %d: %v", wire.Code, err)
+	}
+	assertMissingProgramData(t, wire)
+}
+
+// Asking a harness for its config options reports the typed missing fact too, so
+// the browser can point at the program instead of a generic failure.
+func TestHarnessOptionsMissingProgramReachesTheWire(t *testing.T) {
+	root, _ := managedPi(t)
+	if err := acpprofile.Enable(root, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(os.Getenv("PATH"), "node")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := hubHarnessOptions(t.Context(), hubcore.WebConfig{}, appwire.HarnessOptionsParams{Harness: "pi"})
+	wire, _ := wireErrorData(t, err)
+	if wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("refusal code = %d: %v", wire.Code, err)
+	}
+	assertMissingProgramData(t, wire)
 }

@@ -213,12 +213,17 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 	}
 	entry, err := cfg.Spawner.Spawn(ctx, spawnRequestForPlan(cfg, params, plan))
 	if err != nil {
+		// A refusal that names an absent program keeps that fact as data.
+		wire := appwire.HubLaunchError(err.Error())
+		if typed, ok := missingHarnessWire(err); ok {
+			wire = typed
+		}
 		if id == "" {
-			return appwire.ThreadStartResponse{}, appwire.HubLaunchError(err.Error())
+			return appwire.ThreadStartResponse{}, wire
 		}
 		if spawnRefusedBeforeCreation(err, plan.acpHarness) {
 			_ = cfg.CreationStore.RollbackSpawning(id)
-			return appwire.ThreadStartResponse{}, causedWireError{wire: appwire.HubLaunchError(err.Error()).NotAccepted(id), cause: err}
+			return appwire.ThreadStartResponse{}, causedWireError{wire: wire.NotAccepted(id), cause: err}
 		}
 		_ = cfg.CreationStore.MarkUncertain(id)
 		return appwire.ThreadStartResponse{}, appwire.MutationUnknown(id, err.Error())
@@ -1350,6 +1355,9 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		}
 		if supersededReadErr != nil {
 			launchErr = errors.Join(fmt.Errorf("registered owner could not serve the session: %w", supersededReadErr), launchErr)
+		}
+		if wire, ok := missingHarnessWire(launchErr); ok {
+			return appwire.ThreadResumeResponse{}, wire
 		}
 		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(launchErr.Error())
 	}
