@@ -74,6 +74,10 @@ type launchTrace struct {
 // stderrTailLimit bounds the harness stderr kept for a failure report.
 const stderrTailLimit = 16 << 10
 
+// stderrDrainChunk is the read size of the stderr drain, small because every
+// live session holds one.
+const stderrDrainChunk = 4 << 10
+
 // stderrWait bounds how long a failed launch waits for the harness's stderr to
 // end after the harness was reaped; a descendant holding it open must not
 // delay teardown.
@@ -151,19 +155,8 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 	if !stopTimeout() || err != nil {
 		closeErr := closeSessionForOpen(s)
 		ctxErr := ctx.Err()
-		le := s.launchError(resumeID == "", closeErr == nil, errors.Is(ctxErr, context.DeadlineExceeded))
+		le := s.launchError(begin, err, ctxErr, closeErr, resumeID == "")
 		le.scrub(mcpEnvSecrets(secrets, mcpServers), s.stderrTail.Wrapped())
-		le.Elapsed = time.Since(begin)
-		if err == nil {
-			// The binding succeeded and only the deadline came late: the harness
-			// returned a session, so the launch is never a refusal.
-			le.SessionNew = SessionNewPending
-		}
-		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
-			le.cause = ErrStartAuthRequired
-		} else {
-			le.cause = errors.Join(err, ctxErr, closeErr)
-		}
 		if closeErr != nil {
 			// The close could not confirm exit, so the caller takes the handle
 			// only to finish the teardown it owns.
@@ -176,8 +169,10 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 }
 
 // launchError snapshots what a failed binding learned. It first waits, bounded,
-// for the harness's stderr to end so the tail holds its last output.
-func (s *Session) launchError(fresh, reaped, deadlineExceeded bool) *LaunchError {
+// for the harness's stderr to end so the tail holds its last output. err is the
+// binding's error, ctxErr the binding context's, and closeErr the close's; a
+// nil closeErr means the harness was reaped.
+func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fresh bool) *LaunchError {
 	select {
 	case <-s.stderrDone:
 	case <-time.After(stderrWait):
@@ -188,16 +183,27 @@ func (s *Session) launchError(fresh, reaped, deadlineExceeded bool) *LaunchError
 		Step:              s.trace.step,
 		Fresh:             fresh,
 		SessionNew:        s.trace.sessionNew,
-		DeadlineExceeded:  deadlineExceeded,
+		DeadlineExceeded:  errors.Is(ctxErr, context.DeadlineExceeded),
 		ProtocolMismatch:  s.trace.protocolMismatch,
 		Peer:              s.trace.peer,
 		Stderr:            s.stderrTail.String(),
 		InitializeName:    s.trace.agentName,
 		InitializeVersion: s.trace.agentVersion,
+		Elapsed:           time.Since(begin),
 	}
-	if reaped {
+	if err == nil {
+		// The binding succeeded and only the deadline came late: the harness
+		// returned a session, so the launch is never a refusal.
+		le.SessionNew = SessionNewPending
+	}
+	if closeErr == nil {
 		le.Exit = s.exit
 		le.Exit.Confirmed = true
+	}
+	if fresh && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
+		le.cause = ErrStartAuthRequired
+	} else {
+		le.cause = errors.Join(err, ctxErr, closeErr)
 	}
 	return le
 }
@@ -260,7 +266,7 @@ func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, obse
 
 // drainStderr keeps reading so a chatty harness never blocks on a full pipe.
 func (s *Session) drainStderr() {
-	_, _ = io.Copy(s.stderrTail, s.stderrRead)
+	_, _ = io.CopyBuffer(s.stderrTail, s.stderrRead, make([]byte, stderrDrainChunk))
 	close(s.stderrDone)
 	s.releaseStderr()
 }
@@ -290,12 +296,18 @@ func (s *Session) initialize(ctx context.Context) (acp.InitializeResponse, error
 	return init, nil
 }
 
+// replied reports whether a response frame arrived after before replies were
+// counted.
+func (s *Session) replied(before int64) bool {
+	return s.replies.replies.Load() != before
+}
+
 // notePeerError records err as the harness's own reply when a response frame
 // arrived after before replies were counted. Without one, err is the SDK's
 // report of a local failure such as a disconnect or an ended context.
 func (s *Session) notePeerError(err error, before int64) {
 	var rpc *acp.RequestError
-	if s.replies.replies.Load() == before || !errors.As(err, &rpc) {
+	if !s.replied(before) || !errors.As(err, &rpc) {
 		return
 	}
 	peer := &PeerError{Code: rpc.Code, Message: rpc.Message}
@@ -364,7 +376,7 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	s.setTrace(StepSessionNew, SessionNewPending)
 	before := s.replies.replies.Load()
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
-	if err == nil || s.replies.replies.Load() > before {
+	if err == nil || s.replied(before) {
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {

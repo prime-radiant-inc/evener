@@ -186,13 +186,17 @@ func Build(ctx context.Context, in Input) (Diagnostic, bool) {
 	return d, true
 }
 
-// lookupEnv returns the last value env assigns to name, as exec resolves
+// LookupEnv returns the last value env assigns to name, as exec resolves
 // duplicates.
-func lookupEnv(env []string, name string) (value string, set bool) {
+func LookupEnv(env []string, name string) (value string, set bool) {
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, name+"="); ok {
 			value, set = v, true
 		}
 	}
 	return value, set
+}
+
+func lookupEnv(env []string, name string) (value string, set bool) {
+	return LookupEnv(env, name)
 }

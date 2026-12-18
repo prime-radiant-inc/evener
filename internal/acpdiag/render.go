@@ -18,9 +18,7 @@ func Render(d Diagnostic, tier Tier) string {
 			fmt.Fprintf(&b, "  %-10s %s\n", label, value)
 		}
 	}
-	if r.RegistryError != "" {
-		line("Reg. error", r.RegistryError)
-	}
+	line("Reg. error", r.RegistryError)
 	line("Source", r.Source)
 	line("Registry", r.RegistryPath)
 	connector := r.Connector

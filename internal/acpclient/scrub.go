@@ -1,10 +1,11 @@
 package acpclient
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -48,11 +49,8 @@ func secretReplacer(secrets map[string]string) *strings.Replacer {
 			values = append(values, value)
 		}
 	}
-	sort.Slice(values, func(i, j int) bool {
-		if len(values[i]) != len(values[j]) {
-			return len(values[i]) > len(values[j])
-		}
-		return values[i] < values[j]
+	slices.SortFunc(values, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(b), len(a)), cmp.Compare(a, b))
 	})
 	pairs := make([]string, 0, 2*len(values))
 	for _, value := range values {

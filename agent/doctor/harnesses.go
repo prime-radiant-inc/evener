@@ -76,12 +76,8 @@ func harnessProfile(root string, entry acpprofile.InventoryEntry) HarnessProfile
 // launchPath is the PATH this process's environment gives a harness: the
 // recorded PATH went through the same normalization.
 func launchPath() string {
-	for _, kv := range (acpprofile.Profile{}).Environment(os.Environ()) {
-		if path, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return path
-		}
-	}
-	return ""
+	path, _ := acpdiag.LookupEnv((acpprofile.Profile{}).Environment(os.Environ()), "PATH")
+	return path
 }
 
 // Summary returns the report without any profile's Detail tier, for surfaces

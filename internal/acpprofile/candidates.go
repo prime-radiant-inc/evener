@@ -49,11 +49,10 @@ func walkCandidates(name string, dirs []string) (chosen string, others []Candida
 		}
 		// A copy reached through an aliased directory (a symlinked or
 		// merged /bin) is the same file, not another copy.
-		info, err := os.Stat(path)
-		if err == nil && slices.ContainsFunc(executables, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
-			continue
-		}
-		if err == nil {
+		if info, err := os.Stat(path); err == nil {
+			if slices.ContainsFunc(executables, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+				continue
+			}
 			executables = append(executables, info)
 		}
 		if chosen == "" {
