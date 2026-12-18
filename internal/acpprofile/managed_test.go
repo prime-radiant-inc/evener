@@ -91,16 +91,37 @@ func TestAdapterWithoutConnectorIsNotAMissingOperatorProgram(t *testing.T) {
 	root, pathDir := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", pathDir)
 	installAdapter(t, pathDir, "codex")
+	installAdapter(t, pathDir, "node")
 
 	// The connector is Evener's to install, so an absent connector is the row's
 	// installable state and never a missing operator program. Enable still
-	// refuses because the row cannot launch.
-	if err := Enable(root, "codex"); !errors.Is(err, os.ErrNotExist) {
+	// refuses because the row cannot launch, and the refusal names the
+	// connector rather than an installed agent.
+	if err := Enable(root, "codex"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "codex-acp") {
 		t.Fatalf("enable without the connector = %v", err)
 	}
 	row := inventoryByID(t, root, "codex")
 	if row.Installed || row.PrivateExecutable || row.Missing != nil {
 		t.Fatalf("missing connector facts = %+v", row)
+	}
+}
+
+// TestAdapterWithoutConnectorStillReportsTheMissingAgent pins that the absent
+// connector never ends the missing-program search: a fresh host reports the
+// agent, and a registered row keeps the typed fact through Lookup.
+func TestAdapterWithoutConnectorStillReportsTheMissingAgent(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+
+	row := inventoryByID(t, root, "codex")
+	if row.Installed || row.Missing == nil || row.Missing.Program != "codex" || !strings.Contains(row.Missing.Install, "@openai/codex") {
+		t.Fatalf("fresh host missing facts = %+v", row)
+	}
+	enableManaged(t, root, "codex")
+	_, err := Lookup(root, "codex")
+	missing, ok := errors.AsType[*MissingError](err)
+	if !ok || missing.Missing.Program != "codex" || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("registered row without a connector lost its typed fact: %v", err)
 	}
 }
 
@@ -189,8 +210,19 @@ func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T)
 	codex := installAdapter(t, pathDir, "codex")
 	opencode := installAdapter(t, pathDir, "opencode")
 
-	if got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand(); !strings.Contains(got, piConnector) || !strings.Contains(got, "--terminal-login") || !strings.HasPrefix(got, "PATH=") {
+	got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand()
+	if !strings.Contains(got, piConnector) || !strings.Contains(got, "--terminal-login") || !strings.HasPrefix(got, "PATH=") {
 		t.Fatalf("pi login = %q", got)
+	}
+	// The login tool runs by its absolute managed path, but PATH is the
+	// operator's alone: a leftover bundled runtime in the managed directory
+	// must not shadow the one the operator installed.
+	printedPath := strings.SplitN(strings.TrimPrefix(got, "PATH="), " ", 2)[0]
+	if strings.Contains(printedPath, managedRoot) {
+		t.Fatalf("managed directory on the login PATH: %q", got)
+	}
+	if !strings.Contains(printedPath, pathDir) {
+		t.Fatalf("operator PATH missing from the login command: %q", got)
 	}
 	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(); !strings.Contains(got, codex) || strings.Contains(got, filepath.Dir(codexConnector)) {
 		t.Fatalf("codex login resolved outside PATH: %q", got)

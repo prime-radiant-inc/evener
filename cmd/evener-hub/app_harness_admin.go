@@ -273,7 +273,7 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		outcome := probeResolvedHarness(ctx, h.cfg, p)
 		agentVersion := ""
 		if outcome == "opened" || outcome == "loginRequired" {
-			agentVersion = acpprofile.Version(ctx, p.AgentPath())
+			agentVersion = p.Version(ctx)
 		}
 		h.mu.Lock()
 		if h.checks == nil {

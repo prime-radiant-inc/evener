@@ -74,28 +74,31 @@ func (r registryRow) installed() bool {
 	return r.agentPath != "" && (!nodeConnectors[r.ID] || resolveCommand("node", absolutePathEntries(os.Getenv("PATH"))) != "")
 }
 
-// missing names the first program that keeps this row from launching.
+// missing names the first operator program that keeps this row from
+// launching. A connector is Evener's own publication, so its absence is the
+// row's installable state and never ends the search: a row with no connector
+// still reports the agent or Node it lacks.
 func (r registryRow) missing() *MissingFact {
 	if r.manual {
 		return nil
 	}
-	program := ""
-	switch {
-	case r.Command == "":
-		// The connector is Evener's to install, so its absence is the row's
-		// installable state, never a missing operator program.
-		if connectorRecipe(r.ID) {
-			return nil
+	if !connectorRecipe(r.ID) {
+		// A native harness's command is the agent.
+		if r.Command == "" {
+			return missingFact(recipes[r.ID].Command)
 		}
-		program = recipes[r.ID].Command
-	case connectorRecipe(r.ID) && r.agentPath == "":
-		program = r.Agent
-	case nodeConnectors[r.ID] && resolveCommand("node", absolutePathEntries(os.Getenv("PATH"))) == "":
-		program = "node"
-	}
-	if program == "" {
 		return nil
 	}
+	if r.agentPath == "" {
+		return missingFact(r.Agent)
+	}
+	if nodeConnectors[r.ID] && resolveCommand("node", absolutePathEntries(os.Getenv("PATH"))) == "" {
+		return missingFact("node")
+	}
+	return nil
+}
+
+func missingFact(program string) *MissingFact {
 	return &MissingFact{Program: program, Install: installPointers[program]}
 }
 
@@ -200,26 +203,21 @@ func (p Profile) loginCommand() string {
 	if p.Command == "" || len(args) == 0 {
 		return ""
 	}
-	var dirs []string
-	pathSuffix := ""
-	if p.binDir != "" && filepath.Base(p.Command) == args[0] {
-		// The login tool is the connector itself, so it resolves from the
-		// managed directory; its companions still come from PATH.
-		// A directory containing the path separator cannot be one PATH entry.
-		if strings.ContainsRune(p.binDir, os.PathListSeparator) {
-			return ""
-		}
-		dirs = []string{p.binDir}
-		pathSuffix = `"${PATH:+:$PATH}"`
-	} else {
-		dirs = absolutePathEntries(os.Getenv("PATH"))
-	}
+	dirs := absolutePathEntries(os.Getenv("PATH"))
 	args = slices.Clone(args)
-	args[0] = resolveCommand(args[0], dirs)
+	if p.binDir != "" && filepath.Base(p.Command) == args[0] {
+		// The login tool is the connector itself, so the managed copy runs by
+		// its absolute path. Its companions still come from the operator's
+		// PATH alone: a runtime or agent left in the managed directory must
+		// never shadow an operator-installed one.
+		args[0] = resolveCommand(args[0], []string{p.binDir})
+	} else {
+		args[0] = resolveCommand(args[0], dirs)
+	}
 	if args[0] == "" {
 		return ""
 	}
-	return "PATH=" + shellquote.Literal(strings.Join(dirs, string(os.PathListSeparator))) + pathSuffix + " " + shellquote.Args(args...)
+	return "PATH=" + shellquote.Literal(strings.Join(dirs, string(os.PathListSeparator))) + " " + shellquote.Args(args...)
 }
 
 func Inventory(root string) ([]InventoryEntry, error) {
@@ -314,6 +312,10 @@ func setEnabled(root, id string, enable bool) error {
 				program := id
 				if missing := row.missing(); missing != nil {
 					program = missing.Program
+				} else if connectorRecipe(id) {
+					// The connector is the only thing the row lacks; never name
+					// an installed agent as the program Evener must provide.
+					program = recipes[id].Command
 				}
 				return fmt.Errorf("ACP profile %q needs %s: %w", id, program, os.ErrNotExist)
 			}
