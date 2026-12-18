@@ -72,6 +72,7 @@ Results are the CLI's `--json` struct shapes. The same commands also run as
 | `turnids` | sweep every session under the state root for reserved turn ids minted inside the transcript's entry-index namespace — duplicate/overflow collisions | — |
 | `audit` | run a runbook's mechanical `audit:` checks across a whole session set, deduped into contract-valid Findings, plus a pattern × session-count summary and every non-mechanical CLASSIFY step surfaced as `manual` (never silently skipped) | `runbook NAME`, `sessions <sel,...>` \| `since DUR` |
 | `plugins` | plugin-store health — registry/disk drift, marketplace health, component validity, auto-upgrade sanity. Note: its store-writability probe creates and removes one temp file in the plugin store (not session state), and it reads the default plugin store root, not the session's state root. | — |
+| `harnesses` | **why will an ACP harness not start?** — each registered profile's connector, agent path, missing program, shadowed copies, Node, and its latest recorded launch failure (summary tier). Takes no selector and no `state_dir`; it reads the host state root. | `harness` |
 | `lifecycle` | the declared state machines — every state with its class, terminality and resting polarity, plus the legal transitions. Use it when a row's status or a tool result needs to be read against the machine that owns it; it takes no selector and reads no state root. | — |
 
 Flag-level detail lives in the CLI's per-subcommand `--help` and in the
@@ -100,6 +101,18 @@ with a three-part question (recite the schema, quote the affordance, explain
 the choice). The verbatim recitation proves delivery; the account is belief
 evidence; the new api.jsonl is wire truth. Full procedure and the proven
 Action-Fusion example: `use_skill(skill_name="doctoring-evener", doc="references/session-interrogation.md")`.
+
+## A harness will not start
+
+When an ACP harness fails to launch, call `doctor_evener` with command
+`harnesses` first. It names the failure class and next step, and says when a
+shell resolves a different connector, agent or `PATH` than the recorded failure.
+It omits the Detail tier (stderr tail, the `PATH` the harness received, peer
+error), which the human sees with `evener doctor harnesses [--harness <id>]`.
+To reproduce the launch from a shell, the human runs `evener harness check <id>`:
+it opens and closes one session with that shell's environment and without the
+hub's sandbox admission, and writes nothing. Guide: `docs/product/acp-harnesses.md`,
+section "Diagnose a harness that will not start".
 
 ## The Finding contract (in brief)
 
