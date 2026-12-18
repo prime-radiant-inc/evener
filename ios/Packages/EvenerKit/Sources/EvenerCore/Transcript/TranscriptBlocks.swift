@@ -92,6 +92,21 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         return failure.isRetryable
     }
 
+    /// On a steer that delivers notifications, the indexes into its
+    /// `Notice.notifications` of the ones the person opened. Each folds on
+    /// its own; the block's own `isOpen` does not apply to them.
+    public internal(set) var openNotifications: Set<Int> = []
+
+    /// What `TranscriptPresentation.toggle(_:)` takes to open or fold the
+    /// notification at `index` of this block's steer.
+    public func notificationFoldID(_ index: Int) -> String {
+        Self.notificationFoldID(steer: id, index)
+    }
+
+    static func notificationFoldID(steer: String, _ index: Int) -> String {
+        "\(steer)#notification\(index)"
+    }
+
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
 
@@ -323,6 +338,12 @@ extension TranscriptBlock {
                 append(
                     row.key, .row(row, isOpen: isOpen(row.key)), row: row,
                     joins: .message(row.transcriptKey ?? row.id))
+                if case .notice(let notice) = row.content, let fragments = notice.notifications {
+                    let steer = blocks.count - 1
+                    blocks[steer].openNotifications = Set(fragments.indices.filter { index in
+                        isOpen(blocks[steer].notificationFoldID(index))
+                    })
+                }
             }
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }

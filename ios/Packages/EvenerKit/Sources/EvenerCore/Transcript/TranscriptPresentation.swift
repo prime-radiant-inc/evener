@@ -989,7 +989,15 @@ public final class TranscriptPresentation {
             guard TranscriptMatch.exists(for: query, in: row) else { return }
             if let group { result[group] = true }
             guard !find.manuallyToggledCalls.contains(row.key) else { return }
-            if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
+            if case .notice(let notice) = row.content, let fragments = notice.notifications {
+                // Each notification a steer delivers folds on its own.
+                for (index, fragment) in fragments.enumerated() {
+                    guard case .notification(let notification) = fragment,
+                          TranscriptMatch.exists(for: query, in: NotificationRowFacts(notification).searchText)
+                    else { continue }
+                    result[TranscriptBlock.notificationFoldID(steer: row.key, index)] = true
+                }
+            } else if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
                 // An untouched outline stays folded even at a preset that opens calls by default.
                 if !opened.contains(row.key) { result[row.key] = false }
             } else {

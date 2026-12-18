@@ -13,6 +13,26 @@ private let twoStretches = Kit.turn("turn-1", 15, [
     Kit.item("turn-1", 14) { $0.text = "Both notes are read." },
 ])
 
+/// Two background jobs' endings delivered to the agent together, in one steer.
+private let twoJobEndings = Kit.turn("turn-1", 2, [
+    Kit.item("turn-1", 1) {
+        $0.type = "steering"
+        $0.steeringKind = SteeringKind.notification.rawValue
+        $0.text = """
+            <job-notification job_id="job_1" event="completed" job_type="shell" description="Build the app" status="completed" reason="" intent="" output_bytes="6" exit_code="0">
+            Job job_1 completed. Complete output below.
+            excerpt:
+            linked
+            </job-notification>
+            <job-notification job_id="job_2" event="completed" job_type="shell" description="Run the tests" status="completed" reason="" intent="" output_bytes="12" exit_code="0">
+            Job job_2 completed. Complete output below.
+            excerpt:
+            green across
+            </job-notification>
+            """
+    },
+])
+
 /// A conversation read over a scripted hub whose app keeps what it saves in
 /// `storage`, at `level`, the phone's own choice. A second call on the same
 /// storage and hub is the app after a relaunch.
@@ -22,7 +42,7 @@ private let twoStretches = Kit.turn("turn-1", 15, [
 /// conversation opens.
 @MainActor
 private func readConversation(
-    on storage: InMemoryPersistence, hub saved: SavedHub? = nil, olderCursor: String = "",
+    on storage: InMemoryPersistence, hub saved: SavedHub? = nil, turn: Turn = twoStretches, olderCursor: String = "",
     level: TranscriptVerbosity? = .tools, hubDefaults: Bool = false, mobileDefault: TranscriptVerbosity? = nil
 ) async throws -> (BoardHarness, HubScope, SessionScope) {
     let wire = try BoardHarness(saved: saved, features: hubDefaults ? #"{"transcriptDisplaySettings":true}"# : "{}")
@@ -38,20 +58,20 @@ private func readConversation(
         try await settled("the phone reads the hub's defaults") { hub.transcriptDisplay.online }
     }
     hub.show(Kit.ref)
-    let scope = try await answerRead(wire, hub, olderCursor: olderCursor)
+    let scope = try await answerRead(wire, hub, turn: turn, olderCursor: olderCursor)
     return (wire, hub, scope)
 }
 
-/// Answers the open conversation's read with `twoStretches`.
+/// Answers the open conversation's read with `turn`.
 @MainActor
-private func answerRead(_ wire: BoardHarness, _ hub: HubScope, olderCursor: String = "") async throws -> SessionScope {
+private func answerRead(
+    _ wire: BoardHarness, _ hub: HubScope, turn: Turn = twoStretches, olderCursor: String = ""
+) async throws -> SessionScope {
     let scope = try #require(hub.conversation)
     let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
     let params = try frame.params(as: ThreadReadParams.self)
-    wire.reply(frame, Kit.read([twoStretches], requestGeneration: params.requestGeneration, olderCursor: olderCursor))
-    try await settled("the conversation is arranged") {
-        scope.presentation.isReady && scope.presentation.blocks.filter(isActionGroup).count == 2
-    }
+    wire.reply(frame, Kit.read([turn], requestGeneration: params.requestGeneration, olderCursor: olderCursor))
+    try await settled("the conversation is arranged") { scope.presentation.isReady && !scope.presentation.blocks.isEmpty }
     return scope
 }
 
@@ -242,6 +262,42 @@ struct FoldStateTests {
         try await settled("the hub's default applies on the next open") {
             reopened.presentation.arrangedVerbosity == .full
         }
+        await wire.close()
+    }
+
+    @Test func notificationsDeliveredTogetherFoldOneByOne() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage, turn: twoJobEndings)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        func steer() -> TranscriptBlock? {
+            presentation.blocks.first { block in
+                guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+                return notice.notifications != nil
+            }
+        }
+        let block = try #require(steer())
+        guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+              let fragments = notice.notifications else { return }
+        let notifications = fragments.indices.filter { index in
+            if case .notification = fragments[index] { return true }
+            return false
+        }
+        try #require(notifications.count == 2)
+        #expect(block.openNotifications.isEmpty)
+
+        presentation.toggle(block.notificationFoldID(notifications[0]))
+        #expect(steer()?.openNotifications == [notifications[0]])
+
+        // Find opens the one that holds the words, and closing it puts that back.
+        presentation.beginFind()
+        presentation.setFindQuery("green across", near: nil)
+        #expect(steer()?.openNotifications == Set(notifications))
+        presentation.endFind()
+        #expect(steer()?.openNotifications == [notifications[0]])
+
+        presentation.toggle(block.notificationFoldID(notifications[0]))
+        #expect(steer()?.openNotifications.isEmpty == true)
         await wire.close()
     }
 }
