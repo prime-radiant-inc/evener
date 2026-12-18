@@ -126,22 +126,24 @@ extension TranscriptBlock.Content {
     /// Whether the block is a row: one line of the conversation's work in a
     /// slot a tap target tall, which brings the space above and below its
     /// words. A machinery line is one, and so is a notice, whether or not
-    /// it folds. A notice that needs attention is an amber chip.
+    /// it folds. A notice that needs attention is an amber chip, and a quiet
+    /// note is the agent speaking, set as a reply is.
     public var takesSlot: Bool {
         if isMachinery { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
-        return !notice.needsAttention
+        return !notice.needsAttention && !notice.isQuietNote
     }
 
     /// Whether the block is a small thing beside the conversation: a
     /// thought, a call or an action group, a notice or notification, the
     /// person's note, a turn's metrics, a time marker. A notice that needs
-    /// attention is an amber chip, which stands apart as a warning does.
+    /// attention is an amber chip, which stands apart as a warning does; a
+    /// quiet note stands apart as a reply does.
     var isAside: Bool {
         if isMachinery { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
-        case .notice(let notice): return !notice.needsAttention
+        case .notice(let notice): return !notice.needsAttention && !notice.isQuietNote
         case .note, .metrics, .time: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
         }

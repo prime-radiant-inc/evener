@@ -316,6 +316,14 @@ extension Notice {
     /// A hook that exited nonzero.
     public var failedHook: Bool { eventKind == .hookCompleted && (exitCode ?? 0) != 0 }
 
+    /// The agent speaking quietly: a quiet yield with words of its own (its
+    /// label, and its commentary when it wrote any). It is the agent's voice,
+    /// set as a reply is. A quiet yield with no words is a plain row.
+    public var isQuietNote: Bool {
+        if case .quietYield(let label, _) = event { return label != nil }
+        return false
+    }
+
     /// Whether the folded text is a command's own output, to be set as code.
     public var foldedIsLiteral: Bool { failedHook }
 }

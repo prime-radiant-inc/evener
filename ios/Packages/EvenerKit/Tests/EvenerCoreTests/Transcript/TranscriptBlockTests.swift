@@ -501,6 +501,33 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(lead(ofWarningIn: amongMembers) == .followsRow)
     }
 
+    @Test func aQuietNoteShowsAtEveryLevelAndStandsAsAReplyDoes() async throws {
+        let quiet = makeItem("quiet", "systemMessage", text: "Nothing to do yet.") {
+            $0.eventKind = .quietYield
+            $0.raw = ["commentary": "The race run is at 40 of 100."]
+        }
+        let silent = makeItem("silent", "systemMessage") { $0.eventKind = .quietYield }
+        var custom = TranscriptVerbosity.tools
+        custom.content = .init(kind: .custom, custom: .init())
+        for level in TranscriptVerbosity.allCases + [custom] {
+            let blocks = await arrange([makeTurn([user("u"), tool("a"), quiet, user("u2"), silent])], verbosity: level)
+            let notes = blocks.compactMap { block -> (TranscriptBlock, Notice)? in
+                guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return nil }
+                return (block, notice)
+            }
+            #expect(notes.map(\.0.id) == ["quiet", "silent"])
+            // The note with words is the agent speaking; the quiet end is a row.
+            #expect(notes.map(\.1.isQuietNote) == [true, false])
+            let note = try #require(notes.first?.0)
+            // It stands as a reply does: apart from the row above it, and
+            // what follows stands apart from it as from prose.
+            #expect(note.lead == .followsRow)
+            #expect(!note.content.takesSlot)
+            let next = try #require(blocks.first { $0.rowKey == "u2" })
+            #expect(next.lead == .follows)
+        }
+    }
+
     @Test func aCallIsAStepWhetherOrNotItFailedAndAThoughtIsNot() async throws {
         let blocks = await arrange(
             [makeTurn([user("u"), tool("a"), thought("t"), tool("b", failed: true), reply("r", "Done.")])],
