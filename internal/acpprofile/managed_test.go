@@ -444,3 +444,13 @@ func TestCodexEnvironmentTargetsTheOperatorRuntime(t *testing.T) {
 		t.Fatalf("manual override environment = %v", env)
 	}
 }
+
+func TestInventoryNamesTheCommandOfAManualEntryThatDoesNotResolve(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	writeRegistry(t, root, "[[harness]]\nid='mine'\ncommand='/absent/executable'\n")
+	row := inventoryByID(t, root, "mine")
+	if row.Installed || row.AgentPath != "" || row.ConfiguredCommand != "/absent/executable" {
+		t.Fatalf("row = %+v", row)
+	}
+}

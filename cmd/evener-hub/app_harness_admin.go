@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpinstall"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/appserver"
@@ -302,9 +303,25 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 			break
 		}
 		key := p.Fingerprint()
-		outcome := probeResolvedHarness(ctx, h.cfg, p)
+		outcome, diagnostic, record := probeResolvedHarness(ctx, h.cfg, p)
+		log := hubLogFor(h.cfg)
+		if outcome == "opened" {
+			if clearErr := acpdiag.Clear(root, id); clearErr != nil {
+				log.Warn("Could not clear the harness diagnostic", "id", id, "error", clearErr)
+			}
+		} else if record {
+			if recordErr := acpdiag.Record(root, diagnostic); recordErr != nil {
+				log.Warn("Could not record the harness diagnostic", "id", id, "error", recordErr)
+			} else {
+				log.Info("Harness check failed", "id", id, "class", diagnostic.Class, "step", diagnostic.Step, "exit", diagnostic.Exit.Code)
+			}
+		}
 		agentVersion := ""
-		if outcome == "opened" || outcome == "loginRequired" {
+		switch {
+		case record:
+			// The diagnostic already probed the version.
+			agentVersion = diagnostic.AgentVersion
+		case outcome == "opened" || outcome == "loginRequired":
 			agentVersion = p.Version(ctx)
 		}
 		h.mu.Lock()

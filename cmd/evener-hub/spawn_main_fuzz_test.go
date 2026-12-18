@@ -168,17 +168,6 @@ func FuzzSpawnMainHelpers(f *testing.F) {
 				}
 				return
 			}
-			var b tailBuffer
-			_, _ = b.Write([]byte("discarded"))
-			b.limit = 4
-			_, _ = b.Write([]byte("abcdef"))
-			if b.String() != "cdef" {
-				t.Fatalf("tail=%q", b.String())
-			}
-			_, _ = b.Write([]byte("gh"))
-			if b.String() != "efgh" {
-				t.Fatalf("tail=%q", b.String())
-			}
 			if launchFailureError("launch", nil, "") == nil || launchFailureError("launch", errors.New("exit"), "stderr") == nil {
 				t.Fatal("missing launch error")
 			}

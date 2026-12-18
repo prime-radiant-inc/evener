@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -53,6 +55,27 @@ func peer(mode string) int {
 		time.Sleep(30 * time.Second)
 		return 0
 	}
+	switch mode {
+	case "stderr-then-exit":
+		fmt.Fprint(os.Stderr, "stderr-canary\n")
+		return 7
+	case "stderr-env":
+		fmt.Fprint(os.Stderr, os.Getenv("EVENER_ACP_TEST_STDERR"))
+		return 1
+	case "chatty-stderr":
+		if _, err := os.Stderr.Write(make([]byte, 1<<20)); err != nil {
+			return 18
+		}
+	case "grandchild-stderr":
+		if code := holdStderrOpen(); code != 0 {
+			return code
+		}
+		return 1
+	case "stderr-holder":
+		if code := holdStderrOpen(); code != 0 {
+			return code
+		}
+	}
 	cwd, _ := os.Getwd()
 	sid := "vendor-7"
 	in := bufio.NewScanner(os.Stdin)
@@ -72,7 +95,11 @@ func peer(mode string) int {
 			peerTrace(f.Method)
 		}
 		if mode == "reject:"+f.Method {
-			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"peer-message-canary","data":{"token":"peer-data-canary"}}}`+"\n", f.ID, os.Getenv("EVENER_ACP_TEST_CODE"))
+			peerMessage := "peer-message-canary"
+			if echoed := os.Getenv("EVENER_ACP_TEST_MESSAGE"); echoed != "" {
+				peerMessage = echoed
+			}
+			fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":%q,"data":{"token":"peer-data-canary"}}}`+"\n", f.ID, os.Getenv("EVENER_ACP_TEST_CODE"), peerMessage)
 			continue
 		}
 		switch f.Method {
@@ -82,6 +109,7 @@ func peer(mode string) int {
 				return 2
 			}
 			if mode == "stall" {
+				peerReached("initialize-received")
 				time.Sleep(30 * time.Second)
 				return 3
 			}
@@ -96,7 +124,16 @@ func peer(mode string) int {
 			if mode == "options-gate" {
 				caps = `{"loadSession":true,"sessionCapabilities":{"options":{}}}`
 			}
-			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"authMethods":[]}`, version, caps))
+			agentName := "peer-agent"
+			if named := os.Getenv("EVENER_ACP_TEST_AGENT_NAME"); named != "" {
+				agentName = named
+			}
+			name, _ := json.Marshal(agentName)
+			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"agentInfo":{"name":%s,"version":"1.2"},"authMethods":[]}`, version, caps, name))
+			if mode == "last-line" {
+				fmt.Fprint(os.Stderr, "final-canary\n")
+				return 3
+			}
 		case "session/options":
 			if mode != "options-gate" {
 				return 16
@@ -106,6 +143,10 @@ func peer(mode string) int {
 				`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 				`]}`)
 		case "session/new", "session/resume", "session/load":
+			if mode == "stall-new" {
+				peerReached("session-new-received")
+				continue
+			}
 			if err := os.WriteFile("binding", []byte(f.Method), 0600); err != nil {
 				return 4
 			}
@@ -117,6 +158,19 @@ func peer(mode string) int {
 			}
 			if json.Unmarshal(f.Params, &req) != nil || req.Cwd != cwd {
 				return 5
+			}
+			if mode == "echo-secrets" {
+				fmt.Fprintln(os.Stderr, os.Getenv("EVENER_TEST_SECRET"), strings.Join(os.Args[1:], " "))
+				for _, raw := range req.McpServers {
+					var server struct{ Env []struct{ Value string } }
+					if json.Unmarshal(raw, &server) != nil {
+						return 20
+					}
+					for _, env := range server.Env {
+						fmt.Fprintln(os.Stderr, env.Value)
+					}
+				}
+				return 1
 			}
 			if mode == "resume" {
 				if f.Method != "session/resume" || req.SessionId != "saved-8" {
@@ -135,12 +189,19 @@ func peer(mode string) int {
 						return 17
 					}
 				}
-				if mode == "advertise" {
+				switch mode {
+				case "no-session-id":
+					response(f.ID, `{}`)
+				case "undecodable-session-id":
+					response(f.ID, `{"sessionId":5}`)
+				case "undecodable-session-id-null-error":
+					fmt.Fprintf(os.Stdout, `{"id":%s,"result":{"sessionId":5},"error":null}`+"\n", f.ID)
+				case "advertise":
 					response(f.ID, `{"sessionId":"vendor-7","configOptions":[`+
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
 						`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 						`]}`)
-				} else {
+				default:
 					response(f.ID, `{"sessionId":"vendor-7"}`)
 				}
 			}
@@ -232,6 +293,28 @@ func peer(mode string) int {
 	return 0
 }
 
+// holdStderrOpen starts a descendant that keeps the peer's stderr open. Its own
+// process group survives the harness group's kill. It returns a nonzero exit
+// code for the peer when it cannot.
+func holdStderrOpen() int {
+	child := exec.Command(os.Args[0])
+	child.Env = []string{"EVENER_ACP_TEST_PEER=descendant"}
+	child.Stderr = os.Stderr
+	child.SysProcAttr = procgroup.SysProcAttr()
+	if child.Start() != nil {
+		return 9
+	}
+	if os.WriteFile("grandchild.pid", []byte(strconv.Itoa(child.Process.Pid)), 0600) != nil {
+		return 19
+	}
+	return 0
+}
+
+// peerReached tells the test that the peer is in the state it stalls in.
+func peerReached(marker string) {
+	_ = os.WriteFile(marker, nil, 0600)
+}
+
 func peerTrace(method string) {
 	path := os.Getenv("ACP_PEER_TRACE")
 	if path == "" {
@@ -308,7 +391,7 @@ func TestOpenForwardsInitialConfigOptions(t *testing.T) {
 		{ValueId: &acp.InitialSessionConfigOptionValueId{ConfigId: "model", Value: "opus"}},
 		{ValueId: &acp.InitialSessionConfigOptionValueId{ConfigId: "effort", Value: "high"}},
 	}
-	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, initial...)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil, initial...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +404,7 @@ func TestOpenForwardsInitialConfigOptions(t *testing.T) {
 func TestSessionReportsAdvertisedConfigOptions(t *testing.T) {
 	ctx := deadline(t)
 	cmd := command(t, "advertise")
-	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +454,7 @@ func TestPromptStreamsAndAsksBeforeCompletion(t *testing.T) {
 			if mode == "resume" {
 				resume, want = "saved-8", "saved-8"
 			}
-			s, err := Open(ctx, cmd, cmd.Dir, resume, nil, o)
+			s, err := Open(ctx, cmd, cmd.Dir, resume, nil, o, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -421,7 +504,7 @@ func TestBadInitializeAndUnsupportedResumeDoNotBind(t *testing.T) {
 	for _, tc := range []struct{ mode, resume string }{{"bad-version", ""}, {"load-only", "saved-8"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			cmd := command(t, tc.mode)
-			s, err := Open(deadline(t), cmd, cmd.Dir, tc.resume, nil, nil)
+			s, err := Open(deadline(t), cmd, cmd.Dir, tc.resume, nil, nil, nil)
 			if err == nil {
 				_ = s.Close()
 				t.Fatal("opened incompatible peer")
@@ -446,7 +529,7 @@ func TestBindReportsAuthenticationWithoutVendorDiagnostics(t *testing.T) {
 				if method == "session/resume" {
 					resume = "saved-8"
 				}
-				s, err := Open(deadline(t), cmd, cmd.Dir, resume, nil, nil)
+				s, err := Open(deadline(t), cmd, cmd.Dir, resume, nil, nil, nil)
 				if err == nil {
 					_ = s.Close()
 					t.Fatal("bound rejected session")
@@ -474,7 +557,7 @@ func TestOpenClassifiesAHarnessThatNeverStarted(t *testing.T) {
 	cmd := exec.Command(launcher)
 	cmd.Dir = dir
 	cmd.Env = []string{}
-	s, err := Open(deadline(t), cmd, dir, "", nil, nil)
+	s, err := Open(deadline(t), cmd, dir, "", nil, nil, nil)
 	if err == nil {
 		_ = s.Close()
 		t.Fatal("opened a session for a harness that never started")
@@ -499,7 +582,7 @@ func TestCrashAndOrphanReleaseWaiters(t *testing.T) {
 			defer w.Close()
 			cmd.ExtraFiles = []*os.File{w}
 			ctx := deadline(t)
-			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -522,7 +605,7 @@ func TestHandshakeHonorsDeadlineAndReaps(t *testing.T) {
 	cmd := command(t, "stall")
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := Open(ctx, cmd, cmd.Dir, "", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	if cmd.ProcessState == nil {
@@ -543,7 +626,7 @@ func TestOpenReturnsTheHandleWhenCleanupCannotConfirmExit(t *testing.T) {
 	closeErrProbe := errors.New("probe harness has not exited")
 	closeSessionForOpen = func(*Session) error { return closeErrProbe }
 
-	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
 	if s == nil {
 		t.Fatalf("Open dropped the handle after a cleanup close that could not confirm exit: %v", err)
 	}
@@ -558,7 +641,7 @@ func TestOpenReturnsTheHandleWhenCleanupCannotConfirmExit(t *testing.T) {
 func TestRejectInheritedEnvironment(t *testing.T) {
 	cmd := command(t, "stream")
 	cmd.Env = nil
-	if _, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil); err == nil || cmd.Process != nil {
+	if _, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil); err == nil || cmd.Process != nil {
 		t.Fatalf("spawned with implicit environment: %v", err)
 	}
 }
@@ -567,7 +650,7 @@ func TestPeerErrorsArePrivate(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			cmd := command(t, mode)
 			ctx := deadline(t)
-			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+			s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -583,7 +666,7 @@ func TestPeerErrorsArePrivate(t *testing.T) {
 func TestMissingObserverNeverGrants(t *testing.T) {
 	cmd := command(t, "deny")
 	ctx := deadline(t)
-	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil)
+	s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +696,7 @@ func (p *pausedContext) AfterFunc(f func()) func() bool {
 func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 	ctx := deadline(t)
 	c := command(t, "dispatch")
-	s, err := Open(ctx, c, c.Dir, "", nil, nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +725,7 @@ func TestCancelCannotOvertakePromptDispatch(t *testing.T) {
 func TestStartPromptAdmitsBeforeReturning(t *testing.T) {
 	c := command(t, "dispatch")
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil, nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -695,7 +778,7 @@ func TestPromptPreservesFinalReplyAfterExit(t *testing.T) {
 	defer wr.Close()
 	c.ExtraFiles = []*os.File{rd}
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil, nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +801,7 @@ func (failedAdmission) Update(context.Context, acp.SessionNotification) error {
 func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
 	c := command(t, "lost-update")
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil, failedAdmission{captureObserver()})
+	s, err := Open(ctx, c, c.Dir, "", nil, failedAdmission{captureObserver()}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +815,7 @@ func TestUpdateFailureCannotCompletePrompt(t *testing.T) {
 func TestDirectUnadvertisedReadFails(t *testing.T) {
 	c := command(t, "unsupported")
 	ctx := deadline(t)
-	s, err := Open(ctx, c, c.Dir, "", nil, nil)
+	s, err := Open(ctx, c, c.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +831,7 @@ func TestAbortedPromptReleasesWaiters(t *testing.T) {
 			c := command(t, "cancel")
 			ctx := deadline(t)
 			o := captureObserver()
-			s, err := Open(ctx, c, c.Dir, "", nil, o)
+			s, err := Open(ctx, c, c.Dir, "", nil, o, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

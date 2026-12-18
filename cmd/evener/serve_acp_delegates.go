@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/server"
@@ -52,6 +55,8 @@ type acpDelegateDriver struct {
 	// worker is the root that hosts these children; child rows and their live
 	// history are projected onto it, never onto a daemon of their own.
 	worker *acpWorker
+	// diagnosticOut is where a launch diagnostic that could not be saved is noted.
+	diagnosticOut io.Writer
 
 	mu       sync.Mutex
 	children map[string]*acpDelegateChild
@@ -94,7 +99,7 @@ type acpDelegateChild struct {
 }
 
 func newACPDelegateDriver(stateDir, workingDir string) *acpDelegateDriver {
-	return &acpDelegateDriver{stateDir: stateDir, workingDir: workingDir, children: map[string]*acpDelegateChild{}, spawning: map[string]*acpDelegateSpawn{}, reasons: map[string]string{}}
+	return &acpDelegateDriver{stateDir: stateDir, workingDir: workingDir, diagnosticOut: os.Stderr, children: map[string]*acpDelegateChild{}, spawning: map[string]*acpDelegateSpawn{}, reasons: map[string]string{}}
 }
 
 // errSpawnCancelled is the pre-bind stop's refusal: no prompt was sent.
@@ -471,12 +476,13 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	}
 	profile, err := acpprofile.Lookup(root, child.Harness)
 	if err != nil {
+		d.recordLaunchFailure(ctx, acpdiag.Input{Root: root, ID: child.Harness, Env: profile.Environment(os.Environ()), WorkingDir: child.WorkingDir, Err: err})
 		return fail(err)
 	}
 	// The command runs under Background: a child is resident across requests.
 	cmd := profile.NewCommand(context.Background(), child.WorkingDir)
 	observer := &acpDelegateObserver{store: store}
-	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer)
+	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer, profile.Secrets(cmd))
 	if err != nil {
 		if session != nil {
 			// Open kept the handle because its close could not confirm exit, so
@@ -488,8 +494,10 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		if errors.Is(context.Cause(startup), context.Canceled) {
 			return nil, errSpawnCancelled
 		}
+		d.recordLaunchFailure(ctx, acpdiag.Input{Root: root, ID: child.Harness, Profile: profile, Resolved: true, Env: cmd.Env, WorkingDir: child.WorkingDir, Err: err})
 		return nil, err
 	}
+	reportDiagnosticFailure(d.diagnosticOut, child.Harness, acpdiag.Clear(root, child.Harness))
 	if pgid, started, ok := session.ProcessIdentity(); ok {
 		if err := acpbridge.SaveVendorGroup(d.stateDir, child.ChildSessionID, pgid, started); err != nil {
 			_ = session.Close()
@@ -954,4 +962,11 @@ func spawnReason(err error) string {
 		return "auth"
 	}
 	return "unavailable"
+}
+
+// recordLaunchFailure files why a child's harness failed to launch in its
+// profile's history. A failure to file it never changes the spawn's outcome.
+func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acpdiag.Input) {
+	in.Launcher = acpdiag.LauncherDelegate
+	recordLaunchDiagnostic(ctx, d.diagnosticOut, in)
 }

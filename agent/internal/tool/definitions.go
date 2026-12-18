@@ -1084,7 +1084,7 @@ func DefFindSessionTranscripts() llm.ToolDefinition {
 // and the agent-layer dispatcher both derive from DoctorEvenerCommands, so
 // the tool surface and dispatch cannot drift.
 func DoctorEvenerCommands() []string {
-	return []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "turnids", "sessions", "audit", "plugins", "lifecycle"}
+	return []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "turnids", "sessions", "audit", "plugins", "lifecycle", "harnesses"}
 }
 
 // DoctorEvenerSelectorDialect is the selector grammar phrase shared by the
@@ -1116,8 +1116,8 @@ func DefDoctorEvener() llm.ToolDefinition {
 					"enum":        DoctorEvenerCommands(),
 					"description": "Subcommand.",
 				},
-				"selector":  map[string]any{"type": "string", "description": DoctorEvenerSelectorDialect + " (required by locate/transcript/apilog/jobs/mutations/watches/tree; rejected by sessions/audit/turnids/plugins/lifecycle)."},
-				"state_dir": map[string]any{"type": "string", "description": "State root override (rejected by plugins/lifecycle)."},
+				"selector":  map[string]any{"type": "string", "description": DoctorEvenerSelectorDialect + " (required by locate/transcript/apilog/jobs/mutations/watches/tree; rejected by sessions/audit/turnids/plugins/lifecycle/harnesses)."},
+				"state_dir": map[string]any{"type": "string", "description": "State root override (rejected by plugins/lifecycle/harnesses)."},
 				"count":     map[string]any{"type": "string", "description": "transcript: count tool calls."},
 				"health":    map[string]any{"type": "boolean", "description": "transcript/apilog: health."},
 				"range":     map[string]any{"type": "string", "description": "transcript: turn window."},
@@ -1148,6 +1148,7 @@ func DefDoctorEvener() llm.ToolDefinition {
 				"bucket":    map[string]any{"type": "string", "description": "sessions/turnids: bucket ID."},
 				"runbook":   map[string]any{"type": "string", "description": "audit: runbook name (required for audit)."},
 				"sessions":  map[string]any{"type": "string", "description": "audit: CSV selectors (audit requires sessions XOR since)."},
+				"harness":   map[string]any{"type": "string", "description": "harnesses: report one ACP profile id."},
 			},
 			"required": []string{"command"},
 		},

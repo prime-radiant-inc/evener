@@ -14,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/llm"
@@ -201,7 +203,7 @@ func TestRun_Help(t *testing.T) {
 	got := out.String()
 	// Match the SUBCOMMANDS block's own line shape ("  <name>  <description>"),
 	// not a bare substring: "jobs" and "watches" also appear in the prose above it.
-	for _, sub := range []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "plugins", "schedules", "lifecycle"} {
+	for _, sub := range []string{"locate", "transcript", "apilog", "jobs", "mutations", "watches", "tree", "plugins", "schedules", "lifecycle", "harnesses"} {
 		if !strings.Contains(got, "\n  "+sub+" ") {
 			t.Errorf("help should list subcommand %q; got:\n%s", sub, got)
 		}
@@ -1739,5 +1741,220 @@ func TestRun_TranscriptCountAndHealthIgnoreTextMax(t *testing.T) {
 		if code := run(args, &out, &errb); code != 0 {
 			t.Errorf("%v with --text-max 0: exit %d, want 0; stderr=%s", extra, code, errb.String())
 		}
+	}
+}
+
+// harnessesRoot points the host state root at a temp XDG_STATE_HOME and returns
+// <state home>/evener, creating it.
+func harnessesRoot(t *testing.T) string {
+	t.Helper()
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	root := filepath.Join(stateHome, "evener")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func writeHarnessFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runHarnessesJSON(t *testing.T, args ...string) (code int, report doctor.HarnessReport, combined string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code = run(append([]string{"harnesses", "--json"}, args...), &out, &errb)
+	combined = out.String() + errb.String()
+	if code == 0 || out.Len() > 0 && out.Bytes()[0] == '{' {
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("harnesses --json is not a report: %v\n%s", err, combined)
+		}
+	}
+	return code, report, combined
+}
+
+func TestRun_HarnessesExitStatus(t *testing.T) {
+	root := harnessesRoot(t)
+	t.Setenv("PATH", t.TempDir())
+	writeHarnessFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='mine'\ncommand='/bin/sh'\n")
+	failure, err := json.Marshal(map[string]any{"id": "mine", "class": "harness_error"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessFile(t, filepath.Join(root, "harness-diagnostics", "mine.json"), string(failure))
+
+	// A launchable profile with a recorded failure still exits 0.
+	if code, _, out := runHarnessesJSON(t); code != 0 {
+		t.Fatalf("launchable profile with a recorded failure: exit = %d\n%s", code, out)
+	}
+
+	// A registered built-in whose agent is missing exits 1.
+	writeHarnessFile(t, filepath.Join(root, "acp-harnesses-managed.toml"), "enabled = [\"pi\"]\n")
+	code, report, out := runHarnessesJSON(t)
+	if code != 1 {
+		t.Fatalf("registered profile with a missing agent: exit = %d\n%s", code, out)
+	}
+	for _, p := range report.Profiles {
+		if p.ID == "pi" && (!p.Registered || p.Launchable) {
+			t.Errorf("pi registered=%v launchable=%v, want registered and not launchable", p.Registered, p.Launchable)
+		}
+	}
+}
+
+func TestRun_HarnessesPrintsRoot(t *testing.T) {
+	root := harnessesRoot(t)
+	t.Setenv("PATH", t.TempDir())
+	code, report, out := runHarnessesJSON(t)
+	if code != 0 {
+		t.Fatalf("exit = %d\n%s", code, out)
+	}
+	if report.Root != root {
+		t.Errorf("Root = %q, want %q", report.Root, root)
+	}
+}
+
+func TestRun_HarnessesRejectsStateDir(t *testing.T) {
+	harnessesRoot(t)
+	var out, errb bytes.Buffer
+	if code := run([]string{"harnesses", "--state-dir", "x"}, &out, &errb); code != 2 {
+		t.Errorf("--state-dir exit = %d, want 2", code)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"harnesses", "local:abc"}, &out, &errb); code != 2 {
+		t.Errorf("stray selector exit = %d, want 2", code)
+	}
+}
+
+func TestRun_HarnessesUnknownFilter(t *testing.T) {
+	harnessesRoot(t)
+	t.Setenv("PATH", t.TempDir())
+	if code, _, out := runHarnessesJSON(t, "--harness", "nonesuch"); code != 1 {
+		t.Errorf("unknown --harness exit = %d, want 1\n%s", code, out)
+	}
+}
+
+func TestRun_HarnessesUnreadableRecord(t *testing.T) {
+	root := harnessesRoot(t)
+	t.Setenv("PATH", t.TempDir())
+	writeHarnessFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='mine'\ncommand='/bin/sh'\n[[harness]]\nid='other'\ncommand='/bin/sh'\n")
+	writeHarnessFile(t, filepath.Join(root, "harness-diagnostics", "mine.json"), `{"id":"mi`)
+
+	code, report, out := runHarnessesJSON(t)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (a damaged record never changes the exit code)\n%s", code, out)
+	}
+	seen := map[string]doctor.HarnessProfileReport{}
+	for _, p := range report.Profiles {
+		seen[p.ID] = p
+	}
+	if seen["mine"].RecordError == "" {
+		t.Error("mine has no RecordError")
+	}
+	if _, ok := seen["other"]; !ok || seen["other"].RecordError != "" {
+		t.Errorf("other = %+v, want reported without an error", seen["other"])
+	}
+}
+
+func TestRun_HarnessesMalformedRegistry(t *testing.T) {
+	root := harnessesRoot(t)
+	t.Setenv("PATH", t.TempDir())
+	registry := filepath.Join(root, "acp-harnesses.toml")
+	writeHarnessFile(t, registry, "[[harness]\nid=")
+
+	code, _, out := runHarnessesJSON(t)
+	if code != 1 {
+		t.Errorf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(out, registry) {
+		t.Errorf("output does not name the registry file %s:\n%s", registry, out)
+	}
+}
+
+func TestRun_HarnessesJSONKeysAreSnakeCase(t *testing.T) {
+	root := harnessesRoot(t)
+	// A registered pi whose agent is missing and whose PATH holds a copy the
+	// launcher would reject fills the nested missing and shadowed objects.
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	writeHarnessFile(t, filepath.Join(bin, "pi"), "not executable")
+	writeHarnessFile(t, filepath.Join(root, "acp-harnesses-managed.toml"), "enabled = [\"pi\"]\n")
+	if err := os.MkdirAll(filepath.Join(root, "harnesses", "pi", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "bin", "pi-acp"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	failure := acpdiag.Diagnostic{
+		ID: "pi", Class: acpdiag.ClassHarnessError, ElapsedMS: 1500,
+		Resolution: acpdiag.Resolution{
+			Missing:  &acpprofile.MissingFact{Program: "pi", Install: "x"},
+			Shadowed: []acpprofile.Candidate{{Program: "pi", Path: "/p/pi", State: acpprofile.CandidateShadowed}},
+		},
+	}
+	if err := acpdiag.Record(root, failure); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"harnesses", "--json", "--harness", "pi"}, &out, &errb); code != 1 {
+		t.Fatalf("exit = %d\n%s%s", code, out.String(), errb.String())
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &top); err != nil {
+		t.Fatal(err)
+	}
+	var profiles []map[string]json.RawMessage
+	if err := json.Unmarshal(top["profiles"], &profiles); err != nil || len(profiles) != 1 {
+		t.Fatalf("profiles = %s (%v), want one profile under the key profiles", top["profiles"], err)
+	}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for key, item := range v {
+				if strings.ToLower(key) != key {
+					t.Errorf("JSON key %s.%q is not snake_case", path, key)
+				}
+				walk(path+"."+key, item)
+			}
+		case []any:
+			for _, item := range v {
+				walk(path+"[]", item)
+			}
+		}
+	}
+	var whole any
+	if err := json.Unmarshal(out.Bytes(), &whole); err != nil {
+		t.Fatal(err)
+	}
+	walk("", whole)
+	var last struct {
+		ElapsedMS  *int64 `json:"elapsed_ms"`
+		Resolution struct {
+			Missing  map[string]any   `json:"missing"`
+			Shadowed []map[string]any `json:"shadowed"`
+		}
+	}
+	if err := json.Unmarshal(profiles[0]["last_failure"], &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.ElapsedMS == nil || *last.ElapsedMS != 1500 || last.Resolution.Missing == nil || len(last.Resolution.Shadowed) != 1 {
+		t.Fatalf("last_failure %s lacks elapsed_ms, missing or shadowed", profiles[0]["last_failure"])
+	}
+	for _, key := range []string{"id", "registered", "launchable", "resolution", "last_failure", "shell_differs"} {
+		if _, ok := profiles[0][key]; !ok {
+			t.Errorf("profile lacks key %q: %v", key, profiles[0])
+		}
+	}
+	if _, ok := top["root"]; !ok {
+		t.Error("report lacks key root")
 	}
 }

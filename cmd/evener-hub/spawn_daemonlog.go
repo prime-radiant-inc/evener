@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/execsupport/componentlog"
+	"primeradiant.com/evener/execsupport/tailbuf"
 )
 
 // daemonLogDirName is the directory under the hub's run dir that holds one log
@@ -300,9 +301,8 @@ func (l *daemonLog) tail(limit int) string {
 	if _, err := f.Seek(l.launchOffset, io.SeekStart); err != nil {
 		return ""
 	}
-	var b tailBuffer
-	b.limit = limit
-	if _, err := io.Copy(&b, f); err != nil {
+	b := tailbuf.New(limit)
+	if _, err := io.Copy(b, f); err != nil {
 		return ""
 	}
 	return b.String()

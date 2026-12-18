@@ -14,10 +14,12 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/execsupport/tailbuf"
 )
 
 // Observer receives typed callbacks. Permission must respect ctx cancellation;
@@ -42,7 +44,46 @@ type Session struct {
 	cancelAsks context.CancelFunc
 	pgid       int
 	started    time.Time
+
+	// replies sees the harness's response frames during binding.
+	replies *replyWatcher
+	// trace is how far binding got; guarded by mu.
+	trace launchTrace
+	// stderrRead is drained into stderrTail until EOF or release; stderrDone
+	// closes when the drain ends.
+	stderrRead    *os.File
+	stderrTail    *tailbuf.Buffer
+	stderrDone    chan struct{}
+	stderrRelease sync.Once
+	// evenerCanceled is set when the command's own cancellation runs, and
+	// evenerKilled before teardown kills the harness; exit is written by
+	// supervise before done closes.
+	evenerCanceled atomic.Bool
+	evenerKilled   atomic.Bool
+	exit           Exit
 }
+
+// launchTrace is what binding learned, for a LaunchError.
+type launchTrace struct {
+	step             Step
+	sessionNew       SessionNewState
+	peer             *PeerError
+	protocolMismatch bool
+	agentName        string
+	agentVersion     string
+}
+
+// stderrTailLimit bounds the harness stderr kept for a failure report.
+const stderrTailLimit = 16 << 10
+
+// stderrDrainChunk is the read size of the stderr drain, small because every
+// live session holds one.
+const stderrDrainChunk = 4 << 10
+
+// stderrWait bounds how long a failed launch waits for the harness's stderr to
+// end after the harness was reaped; a descendant holding it open must not
+// delay teardown.
+const stderrWait = 500 * time.Millisecond
 
 // The SDK serializes writes, but marshals each request before taking its
 // write lock. Cancel must not overtake a prompt that is still being marshaled.
@@ -67,7 +108,8 @@ const closeLimit = 2 * time.Second
 
 // closeSessionForOpen closes a session whose binding failed. A test can make
 // the close fail to prove Open still hands back the handle that owns teardown.
-var closeSessionForOpen = func(s *Session) error { return s.Close() }
+// It ends the process but keeps the stderr capture open for the failure report.
+var closeSessionForOpen = func(s *Session) error { return s.closeProcess() }
 
 var ErrAuthenticationRequired = errors.New("ACP authentication required: sign in to the harness on its owning host")
 
@@ -91,42 +133,87 @@ func rpcError(err error, fallback string) error {
 
 // Open takes ownership of an unstarted command. A supplied SysProcAttr must
 // place it in its own process group. The context bounds negotiation only.
+// secrets maps a secret value to its placeholder; with the values of the MCP
+// servers' env, they are replaced in the diagnostics a *LaunchError carries.
 // initialConfig carries the config option values a new session should start
-// with; the harness ignores values it does not know. A failed binding returns
-// the session alongside the error only when its close could not confirm the
-// harness exited, so the caller can finish that teardown.
-func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+// with; the harness ignores values it does not know. A failed launch returns a
+// *LaunchError, and the session alongside it only when its close could not
+// confirm the harness exited, so the caller can finish that teardown.
+func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers []acp.McpServer, observer Observer, secrets map[string]string, initialConfig ...acp.InitialSessionConfigOption) (*Session, error) {
+	begin := time.Now()
 	if mcpServers == nil {
 		mcpServers = []acp.McpServer{}
 	}
 	s, err := startHarness(ctx, cmd, cwd, resumeID, observer, true)
 	if err != nil {
-		return nil, err
+		// No process exists, so nothing is left to confirm.
+		return nil, &LaunchError{Step: StepSpawn, Fresh: resumeID == "", Elapsed: time.Since(begin), Exit: Exit{Confirmed: true}, cause: err}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
 	err = s.bind(ctx, cwd, resumeID, mcpServers, initialConfig)
+	s.replies.stop()
 	if !stopTimeout() || err != nil {
 		closeErr := closeSessionForOpen(s)
 		ctxErr := ctx.Err()
-		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
-			return nil, ErrStartAuthRequired
-		}
+		le := s.launchError(begin, err, ctxErr, closeErr, resumeID == "")
+		le.scrub(mcpEnvSecrets(secrets, mcpServers), s.stderrTail.Wrapped())
 		if closeErr != nil {
 			// The close could not confirm exit, so the caller takes the handle
 			// only to finish the teardown it owns.
-			return s, errors.Join(err, ctxErr, closeErr)
+			return s, le
 		}
-		return nil, errors.Join(err, ctxErr, closeErr)
+		s.releaseStderr()
+		return nil, le
 	}
 	return s, nil
+}
+
+// launchError snapshots what a failed binding learned. It first waits, bounded,
+// for the harness's stderr to end so the tail holds its last output. err is the
+// binding's error, ctxErr the binding context's, and closeErr the close's; a
+// nil closeErr means the harness was reaped.
+func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fresh bool) *LaunchError {
+	select {
+	case <-s.stderrDone:
+	case <-time.After(stderrWait):
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	le := &LaunchError{
+		Step:              s.trace.step,
+		Fresh:             fresh,
+		SessionNew:        s.trace.sessionNew,
+		DeadlineExceeded:  errors.Is(ctxErr, context.DeadlineExceeded),
+		ProtocolMismatch:  s.trace.protocolMismatch,
+		Peer:              s.trace.peer,
+		Stderr:            s.stderrTail.String(),
+		InitializeName:    s.trace.agentName,
+		InitializeVersion: s.trace.agentVersion,
+		Elapsed:           time.Since(begin),
+	}
+	if err == nil {
+		// The binding succeeded and only the deadline came late: the harness
+		// returned a session, so the launch is never a refusal.
+		le.SessionNew = SessionNewPending
+	}
+	if closeErr == nil {
+		le.Exit = s.exit
+		le.Exit.Confirmed = true
+	}
+	if fresh && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
+		le.cause = ErrStartAuthRequired
+	} else {
+		le.cause = errors.Join(err, ctxErr, closeErr)
+	}
+	return le
 }
 
 // startHarness validates and starts an unstarted ACP harness process, connects
 // the SDK client over freshly claimed stdio pipes, optionally captures the
 // unreaped process-group identity for durable session claims, and starts the
-// supervisor goroutine.
+// supervisor and stderr drain goroutines.
 func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, observer Observer, claimProcessGroup bool) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -138,20 +225,31 @@ func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, obse
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{observer: observer, done: make(chan struct{}), id: acp.SessionId(resumeID)}
+	s := &Session{observer: observer, done: make(chan struct{}), id: acp.SessionId(resumeID), stderrTail: tailbuf.New(stderrTailLimit), stderrDone: make(chan struct{})}
+	s.trace.step = StepInitialize
 	s.life, s.shutdown = context.WithCancel(context.Background())
 	s.input.Writer = input
-	var output, childOut *os.File
-	s.conn, output, childOut, err = connectHarness(cmd, (*callbacks)(s), &s.input)
+	output, childEnds, err := s.connectHarness(cmd, &s.input)
 	if err != nil {
 		_ = input.Close()
 		return nil, err
 	}
+	if cancel := cmd.Cancel; cancel != nil {
+		// A command built with a context kills its own process; that is still
+		// Evener's doing.
+		cmd.Cancel = func() error {
+			s.evenerCanceled.Store(true)
+			return cancel()
+		}
+	}
 	err = cmd.Start()
-	_ = childOut.Close()
+	for _, end := range childEnds {
+		_ = end.Close()
+	}
 	if err != nil {
 		_ = input.Close()
 		_ = output.Close()
+		_ = s.stderrRead.Close()
 		return nil, fmt.Errorf("%w: %w", ErrStartFailed, err)
 	}
 	// Capture the group's identity while the child is still unreaped: os/exec
@@ -163,40 +261,96 @@ func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, obse
 			s.started = started
 		}
 	}
+	go s.drainStderr()
 	go s.supervise(cmd, output)
 	return s, nil
 }
 
+// drainStderr keeps reading so a chatty harness never blocks on a full pipe.
+func (s *Session) drainStderr() {
+	// Only io.Reader is visible: *os.File's WriterTo would ignore the buffer and
+	// allocate a 32 KiB one per session.
+	_, _ = io.CopyBuffer(s.stderrTail, struct{ io.Reader }{s.stderrRead}, make([]byte, stderrDrainChunk))
+	close(s.stderrDone)
+	s.releaseStderr()
+}
+
+// releaseStderr stops the drain without waiting for it.
+func (s *Session) releaseStderr() {
+	s.stderrRelease.Do(func() { _ = s.stderrRead.Close() })
+}
+
 // initialize negotiates the ACP protocol version with a started harness.
 func (s *Session) initialize(ctx context.Context) (acp.InitializeResponse, error) {
+	before := s.replies.errorReplies.Load()
 	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
+		s.notePeerError(err, before)
 		return acp.InitializeResponse{}, rpcError(err, "ACP initialization failed")
 	}
+	s.mu.Lock()
+	if init.AgentInfo != nil {
+		s.trace.agentName, s.trace.agentVersion = init.AgentInfo.Name, init.AgentInfo.Version
+	}
+	s.trace.protocolMismatch = init.ProtocolVersion != acp.ProtocolVersionNumber
+	s.mu.Unlock()
 	if init.ProtocolVersion != acp.ProtocolVersionNumber {
 		return acp.InitializeResponse{}, errors.New("incompatible ACP protocol version")
 	}
 	return init, nil
 }
 
+// errorReplied reports whether an error response arrived after before error
+// replies were counted.
+func (s *Session) errorReplied(before int64) bool {
+	return s.replies.errorReplies.Load() != before
+}
+
+// notePeerError records err as the harness's own reply when an error response
+// arrived after before error replies were counted. Without one, err is the
+// SDK's report of a local failure such as a disconnect, an ended context or a
+// result it could not decode.
+func (s *Session) notePeerError(err error, before int64) {
+	var rpc *acp.RequestError
+	if !s.errorReplied(before) || !errors.As(err, &rpc) {
+		return
+	}
+	peer := &PeerError{Code: rpc.Code, Message: rpc.Message}
+	if len(rpc.Data) <= maxPeerErrorData {
+		peer.Data = slices.Clone(rpc.Data)
+	}
+	s.mu.Lock()
+	s.trace.peer = peer
+	s.mu.Unlock()
+}
+
 // connectHarness prepares an unstarted harness command for the SDK: its own
-// process group, discarded stderr, and a connection over freshly claimed
-// stdio pipes. The caller starts the command and closes the child's pipe end.
-func connectHarness(cmd *exec.Cmd, client acp.Client, input io.Writer) (conn *acp.ClientSideConnection, output, childOut *os.File, err error) {
+// process group, captured stderr, and a connection over freshly claimed stdio
+// pipes. The caller starts the command and closes childEnds, the child's pipe
+// ends.
+func (s *Session) connectHarness(cmd *exec.Cmd, input io.Writer) (output *os.File, childEnds []*os.File, err error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = procgroup.SysProcAttr()
 	}
-	// nil connects stderr to the null device, including when a descendant inherits it.
-	cmd.Stderr = nil
-	output, childOut, err = os.Pipe()
+	output, childOut, err := os.Pipe()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	cmd.Stdout = childOut
-	conn = acp.NewClientSideConnection(client, input, output)
+	stderrRead, childErr, err := os.Pipe()
+	if err != nil {
+		_ = output.Close()
+		_ = childOut.Close()
+		return nil, nil, err
+	}
+	s.stderrRead = stderrRead
+	// A file, not a writer: os/exec starts no copy goroutine that a descendant
+	// holding the pipe could keep alive.
+	cmd.Stdout, cmd.Stderr = childOut, childErr
+	s.replies = newReplyWatcher(output)
+	s.conn = acp.NewClientSideConnection((*callbacks)(s), input, s.replies)
 	// Install before Start: the SDK's default parse diagnostics include raw frames.
-	conn.SetLogger(slog.New(slog.DiscardHandler))
-	return conn, output, childOut, nil
+	s.conn.SetLogger(slog.New(slog.DiscardHandler))
+	return output, []*os.File{childOut, childErr}, nil
 }
 
 func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []acp.McpServer, initialConfig []acp.InitialSessionConfigOption) error {
@@ -210,16 +364,29 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	s.resume = init.AgentCapabilities.SessionCapabilities.Resume != nil
 	s.mu.Unlock()
 	if resumeID != "" {
+		s.setTrace(StepSessionResume, SessionNewNotSent)
 		if !s.SupportsResume() {
 			return errors.New("harness cannot resume ACP sessions")
 		}
+		before := s.replies.errorReplies.Load()
 		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd, McpServers: mcpServers})
 		if err != nil {
+			s.notePeerError(err, before)
 			return rpcError(err, "ACP resume failed")
 		}
 		return nil
 	}
+	// Pending unless the harness answers with an error or with no session id: a
+	// request that may have created a session is never reported as refused.
+	s.setTrace(StepSessionNew, SessionNewPending)
+	before := s.replies.errorReplies.Load()
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
+	if (err == nil && r.SessionId == "") || (err != nil && s.errorReplied(before)) {
+		s.setTrace(StepSessionNew, SessionNewAnswered)
+	}
+	if err != nil {
+		s.notePeerError(err, before)
+	}
 	if err != nil || r.SessionId == "" {
 		return rpcError(err, "ACP new session failed")
 	}
@@ -230,15 +397,29 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 	return nil
 }
 
+func (s *Session) setTrace(step Step, sessionNew SessionNewState) {
+	s.mu.Lock()
+	s.trace.step, s.trace.sessionNew = step, sessionNew
+	s.mu.Unlock()
+}
+
 func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	go func() {
 		select {
 		case <-s.conn.Done():
 		case <-s.life.Done():
+			// A harness that already hung up was not killed by Evener, even
+			// when both are ready.
+			select {
+			case <-s.conn.Done():
+			default:
+				s.evenerKilled.Store(true)
+			}
 		}
 		_ = cmd.Process.Kill()
 	}()
 	_ = cmd.Wait() // No exec copy goroutines; descendants cannot delay the reap.
+	s.exit = exitOf(cmd.ProcessState, s.evenerCanceled.Load(), s.evenerKilled.Load())
 	procgroup.KillGroupAfterReap(cmd.Process.Pid)
 	// Drain the child's last frames without depending on escaped descendants.
 	select {
@@ -249,6 +430,23 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	_ = output.Close()
 	// A peer exit ends admission, but does not invalidate a received reply.
 	close(s.done)
+}
+
+// exitOf describes a reaped process. An exit after the command's own
+// cancellation ran is Evener's doing whatever status followed. Teardown's
+// SIGKILL is Evener's doing only when the process died to it: a harness that
+// had already exited on its own is reaped with its own status, however the
+// race between its exit and the kill fell.
+func exitOf(state *os.ProcessState, canceled, killed bool) Exit {
+	if state == nil {
+		return Exit{ByEvener: canceled || killed}
+	}
+	exit := Exit{Code: state.ExitCode(), ByEvener: canceled}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		exit.Signal = status.Signal().String()
+		exit.ByEvener = exit.ByEvener || killed && status.Signal() == syscall.SIGKILL
+	}
+	return exit
 }
 func (s *Session) Done() <-chan struct{} { return s.done }
 
@@ -265,7 +463,15 @@ func (s *Session) ProcessIdentity() (pgid int, startedAt time.Time, ok bool) {
 	}
 	return s.pgid, s.started, true
 }
+
+// Close ends the harness and stops reading its stderr without waiting for it.
 func (s *Session) Close() error {
+	err := s.closeProcess()
+	s.releaseStderr()
+	return err
+}
+
+func (s *Session) closeProcess() error {
 	s.shutdown()
 	select {
 	case <-s.done:

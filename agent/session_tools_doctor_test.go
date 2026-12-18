@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +24,8 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/llm"
 )
 
@@ -405,7 +409,7 @@ func TestDoctorEvener_RejectsStraySelectorOnSelectorlessCommands(t *testing.T) {
 	writeDoctorFixtureSession(t, bucket)
 
 	rt := doctorToolForTest(t, stateHome)
-	for _, command := range []string{"turnids", "sessions", "audit", "plugins", "lifecycle"} {
+	for _, command := range []string{"turnids", "sessions", "audit", "plugins", "lifecycle", "harnesses"} {
 		args := map[string]any{"command": command, "selector": "034DOESNOTMATTER0000000"}
 		if command == "audit" {
 			args["runbook"] = "error-loop"
@@ -569,7 +573,7 @@ func TestDoctorEvener_EveryCommandDispatches(t *testing.T) {
 		// fixtures won't trip every code path — this only needs each command
 		// to reach its handler, not to return data.
 		switch command {
-		case "turnids", "sessions", "audit", "plugins", "lifecycle":
+		case "turnids", "sessions", "audit", "plugins", "lifecycle", "harnesses":
 		default:
 			args["selector"] = sid
 		}
@@ -805,5 +809,62 @@ func TestDoctorSessionsToolAppliesDefaultSince(t *testing.T) {
 	wide := (3 * tool.DoctorSessionsDefaultSince).String()
 	if ids := census(map[string]any{"since": wide}); !ids[recent] || !ids[old] {
 		t.Errorf("explicit wide since census = %v, want both", ids)
+	}
+}
+
+// TestDoctorEvenerHarnessesReturnsSummaryOnly proves the tool serves the
+// Summary tier: the recorded stderr and peer error never reach a model, and
+// the host-root command rejects the arguments that would redirect it.
+func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
+	xdgStateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", xdgStateHome)
+	t.Setenv("PATH", t.TempDir())
+	root := filepath.Join(xdgStateHome, "evener")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='mine'\ncommand='/bin/sh'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failure := acpdiag.Diagnostic{
+		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker", NextStep: "next-step-marker",
+		Peer: &acpclient.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker", Error: "error-marker",
+	}
+	if err := acpdiag.Record(root, failure); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := doctorToolForTest(t, newStateHome(t))
+	res, err := rt.Exec(context.Background(), nil, map[string]any{"command": "harnesses", "harness": "mine"})
+	if err != nil {
+		t.Fatalf("harnesses: %v", err)
+	}
+	report, ok := res.(doctor.HarnessReport)
+	if !ok || len(report.Profiles) != 1 || report.Profiles[0].LastFailure == nil {
+		t.Fatalf("result = %#v, want a one-profile HarnessReport carrying the failure", res)
+	}
+	encoded, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{"stderr-marker", "peer-marker", "path-marker", "error-marker"} {
+		if strings.Contains(string(encoded), marker) {
+			t.Errorf("result leaks Detail marker %q: %s", marker, encoded)
+		}
+	}
+	// The Summary tier keeps the next step.
+	if report.Profiles[0].LastFailure.NextStep == "" {
+		t.Errorf("result lost the next step: %s", encoded)
+	}
+
+	for _, extra := range []map[string]any{
+		{"selector": "local:abc"},
+		{"state_dir": t.TempDir()},
+	} {
+		args := map[string]any{"command": "harnesses"}
+		maps.Copy(args, extra)
+		if _, err := rt.Exec(context.Background(), nil, args); err == nil {
+			t.Errorf("harnesses accepted %v", extra)
+		}
 	}
 }
