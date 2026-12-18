@@ -70,7 +70,7 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public let content: Content
     /// When the item behind this block was recorded.
     public var timestamp: Date? = nil
-    public let lead: Lead
+    public internal(set) var lead: Lead
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
     public internal(set) var memberOf: String? = nil
@@ -120,7 +120,7 @@ extension TranscriptBlock.Content {
     public var takesSlot: Bool {
         if isMachinery { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
-        return notice.tone != .attention && notice.tone != .warning
+        return !notice.needsAttention
     }
 
     /// Whether the block is a small thing beside the conversation: a
@@ -131,7 +131,7 @@ extension TranscriptBlock.Content {
         if isMachinery { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
-        case .notice(let notice): return notice.tone != .attention && notice.tone != .warning
+        case .notice(let notice): return !notice.needsAttention
         case .note, .metrics, .time: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
         }
@@ -349,7 +349,7 @@ extension TranscriptBlock {
             }
             // What stood under the item now stands under a warning.
             if index < blocks.count {
-                blocks[index] = blocks[index].leading(.follows)
+                blocks[index].lead = .follows
             }
             blocks.insert(placedWarning, at: index)
         }
@@ -379,12 +379,6 @@ extension TranscriptBlock {
     /// brought part of the space between them.
     private static func apart(under above: Content) -> Lead {
         above.takesSlot ? .followsRow : .follows
-    }
-
-    private func leading(_ lead: Lead) -> TranscriptBlock {
-        TranscriptBlock(
-            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, timestamp: timestamp,
-            lead: lead, memberOf: memberOf, isLastMember: isLastMember)
     }
 
     /// What a block belongs to, for deciding whether the next one continues

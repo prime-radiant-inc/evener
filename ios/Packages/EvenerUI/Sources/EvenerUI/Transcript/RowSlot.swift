@@ -8,6 +8,9 @@ import SwiftUI
 /// The slot is the row's own space: `Metrics.rowLineInset` above and below
 /// its line, so rows in a run touch and still read apart. Words that wrap
 /// grow the slot downward, and the mark stays level with their first line.
+///
+/// A list's row is a `MarkedRow`, which brings its own margins and a column
+/// that does not grow with the text.
 struct RowSlot<Mark: View, Words: View>: View {
     private let column = MarkColumn()
     private let mark: Mark
@@ -67,8 +70,9 @@ struct GroupRail: View {
     /// The space above the member, which the line crosses to reach the
     /// member before it.
     let above: CGFloat
-    /// Whether the member has a mark on its first line.
-    let passesMark: Bool
+    /// Whether the member has a mark on its first line, which the line
+    /// leaves clear.
+    let hasMark: Bool
     /// Whether another member follows.
     let continues: Bool
     private let column = MarkColumn()
@@ -77,7 +81,7 @@ struct GroupRail: View {
     var body: some View {
         VStack(spacing: 0) {
             line.frame(height: above + Metrics.rowLineInset)
-            RowFirstLine().overlay { if !passesMark { line } }
+            RowFirstLine().overlay { if !hasMark { line } }
             if continues { line.frame(maxHeight: .infinity) }
         }
         .frame(width: column.markSide)

@@ -56,9 +56,13 @@ public struct MarkColumn: DynamicProperty {
     /// The side of the box a mark stands in.
     public var markSide: CGFloat { min(scaledMarkSide * readingScale, Self.largestMarkSide) }
 
-    /// The font of a glyph in the column: `TextStyle.mark` at the default
-    /// text size, and never larger than its box.
-    public var glyphFont: Font { .system(size: markSide * 13 / 14, weight: .semibold) }
+    /// How much of its box a glyph fills: what `TextStyle.mark`'s footnote
+    /// fills of the box at the default text size, so a glyph and a chevron
+    /// beside the same words are one size there.
+    private static let glyphShare: CGFloat = 13.0 / 14
+
+    /// The font of a glyph in the column, never larger than its box.
+    public var glyphFont: Font { .system(size: markSide * Self.glyphShare, weight: .semibold) }
 }
 
 /// A one-pixel line in the hairline color.

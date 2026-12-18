@@ -117,8 +117,8 @@ public struct TextStyle: Sendable {
 
     private static let rowLine: CGFloat = 4.0 / 3
 
-    /// A chevron or the glyph of a kind of work beside a row's words. Set
-    /// SF Symbols in it.
+    /// A chevron beside a row's words. Set SF Symbols in it. The glyph of a
+    /// kind of work is sized to match it by `MarkColumn.glyphFont`.
     public static let mark = TextStyle(
         font: .system(.footnote, design: .default, weight: .semibold),
         lineHeight: nil

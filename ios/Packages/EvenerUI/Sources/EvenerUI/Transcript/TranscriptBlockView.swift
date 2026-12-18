@@ -68,13 +68,13 @@ struct TranscriptBlockView: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // An open group's members keep its header's edge. A line down
-        // their marks joins them, so the eye sees where the group ends. A
-        // warning placed among them stands clear of that line, on their
-        // words' edge.
+        // their marks joins them, so the eye sees where the group ends.
+        // What stands among them and is not a row, as a warning is, stands
+        // clear of that line, on their words' edge.
         .padding(.leading, block.memberOf != nil && !block.content.takesSlot ? column.width : 0)
         .background(alignment: .topLeading) {
             if block.memberOf != nil {
-                GroupRail(above: topSpace, passesMark: block.isCall, continues: !block.isLastMember)
+                GroupRail(above: topSpace, hasMark: block.isCall, continues: !block.isLastMember)
             }
         }
         .background {

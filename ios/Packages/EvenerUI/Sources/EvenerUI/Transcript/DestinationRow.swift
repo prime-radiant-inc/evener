@@ -97,7 +97,7 @@ struct DestinationRow<Evidence: View>: View {
                 Image(systemName: "chevron.forward")
                     // Beside a conversation's row it follows the reading
                     // text size, as the row's words do.
-                    .font(standsAlone ? TextStyle.mark.font.scaled(by: readingScale) : TextStyle.mark.font)
+                    .font(TextStyle.mark.font.scaled(by: standsAlone ? readingScale : 1))
                     .foregroundStyle(Theme.inkTertiary)
                     .accessibilityHidden(true)
             }

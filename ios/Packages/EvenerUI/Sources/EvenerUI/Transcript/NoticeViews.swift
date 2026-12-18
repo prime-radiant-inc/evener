@@ -36,7 +36,7 @@ struct NoticeView: View {
                     }
                 }
             }
-        } else if notice.tone == .attention || notice.tone == .warning {
+        } else if notice.needsAttention {
             WarningChip(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
         } else {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)

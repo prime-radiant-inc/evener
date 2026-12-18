@@ -91,6 +91,22 @@ Each slice is one pull request against `main`, built on the one before it.
    first line, a folded thought leaves its token count for the opened line,
    and a card's buttons stack.
 
+## Cleanups carried into later slices
+
+Slice 1's cleanup review found three places where the code works and a
+later slice is the right place to reshape it:
+
+- **Slice 2:** one container owns a row and what it opens: the stack with no
+  space of its own, the pull under the row's line, the row staying in front,
+  and whether the opened content starts with controls. It replaces
+  `underRow(clearOfRow:)` and each row's own stack.
+- **Slice 3:** `DestinationRow` takes its frame (the transcript's slot, or
+  the target of a row inside another row) from its caller, in place of
+  `standsAlone`.
+- **Slice 6:** a folded thought cuts its words through `FoldLine`'s `kept`,
+  in place of its own ladder of cuts. That moves the cut from a word's end to
+  the last character that fits, so it is Jesse's call.
+
 ## How each slice is checked
 
 - Logic in `EvenerKit` is test-first with Swift Testing, through the demo hub
