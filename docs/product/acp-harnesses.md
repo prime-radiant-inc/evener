@@ -13,17 +13,38 @@ flowchart LR
 
 ## Install from Settings
 
-Open **Settings → Agent setup → External harnesses** and pick the host that owns the workspace. **Install and enable** installs a pinned adapter and its required runtimes under that host account, then offers it in New Session. If the executable is already installed, use **Enable** instead. The built-ins are OpenCode, Pi, Antigravity, Claude, and Codex. Settings keeps its selections separate from the manual registry. A manual entry takes precedence even if its executable is missing.
+Open **Settings → Agent setup → External harnesses** and pick the host that owns the workspace. Each built-in harness has two layers:
 
-On Linux, Settings checks the host’s glibc loader and version before offering or downloading a recipe that needs it. OpenCode requires glibc 2.17 or newer, Claude requires 2.26, and the Node runtime bundled with Pi and Codex requires 2.28. Antigravity’s static Linux build does not require glibc. Settings picks up a changed runtime within a minute of polling; an install checks the runtime again before downloading.
+- **The agent is yours.** Install `claude`, `codex`, `pi`, `opencode`, or `agy` with the vendor’s own tools, plus [Node](https://nodejs.org/en/download) for the connectors that run on it. The agent upgrades with your tooling, and the next session uses the new version.
+- **The connector is Evener’s.** Settings installs and manages the pinned, hash-verified ACP adapter under the host account. OpenCode and Antigravity speak ACP natively, so they have no connector.
 
-**Check connection** opens an ACP session without sending a model prompt. A successful check proves the adapter can open a session; it does not prove the account can run a model. If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. For a Settings installation, the displayed shell command runs its private login tool with its companion programs on `PATH`. For an external installation, Settings resolves the login tool and its companions on the host service’s `PATH`. If the login tool is missing or the operator configured a manual override, Settings leaves the command to the operator. Evener does not collect the vendor’s credentials.
+| ID | Agent and vendor install | Connector |
+| --- | --- | --- |
+| `claude` | `curl -fsSL https://claude.ai/install.sh \| bash`, or `npm install -g @anthropic-ai/claude-code@latest` ([Anthropic setup](https://docs.claude.com/en/docs/claude-code/setup)) | `claude-agent-acp` 0.113.0, a native binary |
+| `codex` | `npm install -g @openai/codex` or `brew install --cask codex` ([Codex README](https://github.com/openai/codex)), plus Node | `codex-acp` 2.12.1 |
+| `pi` | `curl -fsSL https://pi.dev/install.sh \| sh` ([Pi README](https://github.com/earendil-works/pi)); the vendor requires Node 22.19 or newer | `pi-acp` 0.0.35 with its pinned npm dependencies |
+| `opencode` | `curl -fsSL https://opencode.ai/v2/install \| bash` or `npm i -g @opencode/cli@latest` ([OpenCode README](https://github.com/anomalyco/opencode)) | none; native ACP |
+| `antigravity` | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` ([Antigravity CLI setup](https://antigravity.google/docs/getting-started?tab=cli)) | none; native ACP |
 
-If an installation fails, Settings distinguishes a full disk or quota, a download failure, and a verification failure. It shows a general failure for other causes. Raw installer errors stay out of the response.
+**Install connector** installs only Evener’s connector. A row reports the resolved connector with its name and pinned version, the resolved agent with its name and path, the agent version once **Check** has probed it, a missing fact naming an absent operator program with the vendor source that installs it, and a leftover note for files a pre-upgrade Evener release installed. **Enable** requires the connector, the agent, and Node where the connector needs it; it offers the harness in New Session once all of them resolve. Settings keeps its selections separate from the manual registry, and a manual entry takes precedence even if its executable is missing.
 
-While Settings is open, the host checks the files recorded for a private installation. If a required executable is missing, or inspection finds damage, the host keeps the registration but stops offering that private installation in New Session. Settings identifies the component when possible and clears the previous connection check. Restore the missing or damaged file on that host. Once the installation passes its checks, it is available again without re-enabling it. Saved threads remain readable throughout.
+**Check connection** opens a disposable ACP session without sending a model prompt and probes the agent’s version. A successful check proves the connector can open a session; it does not prove the account can run a model.
+
+**Remove** appears when the host holds managed files for the row and deletes that managed directory. It keeps the enabled selection, saved threads, and your own installations; it asks for confirmation and is refused while a live session runs the harness. A leftover note carries the same action, and Settings never removes leftover files automatically.
+
+On Linux, only the native `claude-agent-acp` connector carries Evener’s glibc floor of 2.26. The node-based connectors run on your Node, so your agents and Node run with your installation’s own compatibility. Settings checks the loader before offering or downloading a connector that needs it, re-probes the loader within a minute of polling, and checks again before downloading.
+
+If the vendor requires sign-in, follow its instructions on the selected host under the account that runs the harness. Settings resolves the login command when it can: the connector from Evener’s managed directory when the connector is the login tool (Pi), otherwise the agent and its companions on the host service’s `PATH`. If the login tool is missing or you configured a manual override, Settings leaves the command to you. Evener does not collect the vendor’s credentials.
+
+If a connector installation fails, Settings distinguishes a full disk or quota, a download failure, and a verification failure. It shows a general failure for other causes. Raw installer errors stay out of the response.
+
+While Settings is open, the host checks the files recorded for an Evener-managed connector. If a required file is missing, or inspection finds damage, the host keeps the registration but stops offering that harness in New Session. Settings identifies the component when possible and clears the previous connection check. Reinstall the connector on that host. Once it passes its checks, the harness is available again without re-enabling it. Saved threads remain readable throughout.
 
 **Stop offering** removes a Settings-managed selection from New Session. It leaves installed files, running sessions and saved history alone. A stopped session may need the selection enabled again before it can resume.
+
+### Migrating from bundled installations
+
+Earlier Evener releases installed the agent and a private Node beside the connector. Those managed directories no longer supply an agent or Node: agents come from your `PATH`, and only the connector’s recorded files matter. Files beyond the current connector receipt show as leftover; they are inert and never damage a thread. **Remove** clears them and reclaims roughly 1 GB on hosts that had the full bundles. A host without Node loses the Pi and Codex connectors until you install Node. Enabled selections and saved threads survive the migration.
 
 ## Register a harness manually
 
@@ -37,7 +58,7 @@ id = "opencode"
 id = "pi"
 ```
 
-A built-in recipe resolves its executable on the host process's absolute `PATH` entries. A missing executable omits that profile from discovery; listing profiles starts no harness and proves neither login nor model access. For an installation outside that path, specify the absolute executable and its **complete** argument list. `env` names host environment variables to pass, not values to store in the file:
+A built-in recipe resolves its connector from Evener's managed directory and its agent on the host process's absolute `PATH` entries. A manual entry wins even when its executable is missing. The hub inherits the `PATH` of the service that starts it, so an agent installed for an interactive shell only is invisible to a hub started by launchd or systemd; install the agent where that service's `PATH` reaches. A missing agent omits that profile from discovery; listing profiles starts no harness and proves neither login nor model access. For an installation outside that path, specify the absolute executable and its **complete** argument list. `env` names host environment variables to pass, not values to store in the file:
 
 ```toml
 [[harness]]
@@ -66,15 +87,15 @@ Each ID below works with a single `[[harness]]` table and no `command` override.
 
 | ID | Program and fixed arguments | Setup for model work | Empty-home Evener `session/new` |
 | --- | --- | --- | --- |
-| `opencode` | `opencode acp` (native, 1.19.6) | Use `opencode auth login` to configure a provider that needs a login. | Created a session. |
-| `pi` | `pi-acp` ([community adapter](https://github.com/svkozak/pi-acp/tree/41fb17a54f4599a0ca4723887cce0f40aaea325a), 0.0.35), with `pi` 0.85.1 on the child's `PATH` | `pi-acp --terminal-login` opens interactive Pi setup. The adapter drives Pi's RPC interface. | Failed at new; Pi requested a provider key or OAuth login. |
-| `antigravity` | `agy acp` ([native Google Antigravity CLI](https://antigravity.google/docs/cli/acp), 1.5.20) | Run `agy acp --login` separately for interactive authentication. | Failed at new; Antigravity requested authentication. |
-| `claude` | `claude-agent-acp` ([`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp/tree/764fb84f9f668dc1b490aa726ee982c1e53ccd7e), 0.113.0) | Use `claude auth login` or allowlist `ANTHROPIC_API_KEY` for a configured account. | Created a session. A session ID does not prove an authenticated turn. |
-| `codex` | `codex-acp` ([`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354), 2.12.1 with `@openai/codex` 0.172.0) | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
+| `opencode` | `opencode acp` (native; the agent is your installation) | Use `opencode auth login` to configure a provider that needs a login. | Created a session. |
+| `pi` | `pi-acp` (Evener's pinned [connector](https://github.com/svkozak/pi-acp/tree/41fb17a54f4599a0ca4723887cce0f40aaea325a), 0.0.35), with your `pi` on the child's `PATH` | `pi-acp --terminal-login` opens interactive Pi setup. The adapter drives Pi's RPC interface. | Failed at new; Pi requested a provider key or OAuth login. |
+| `antigravity` | `agy acp` ([native Google Antigravity CLI](https://antigravity.google/docs/cli/acp); the agent is your installation) | Run `agy acp --login` separately for interactive authentication. | Failed at new; Antigravity requested authentication. |
+| `claude` | `claude-agent-acp` (Evener's pinned [`@agentclientprotocol/claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp/tree/764fb84f9f668dc1b490aa726ee982c1e53ccd7e) connector, 0.113.0), with your `claude` on `PATH` | Use `claude auth login` or allowlist `ANTHROPIC_API_KEY` for a configured account. | Created a session. A session ID does not prove an authenticated turn. |
+| `codex` | `codex-acp` (Evener's pinned [`@agentclientprotocol/codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/5fa267a01c4a6eae1b26d3852ee2bab84bd37354) connector, 2.12.1), with your `codex` on the child's `PATH` | Set up the host account with `codex login`. The adapter also supports a preconfigured gateway; see the loopback check below. | Failed at new; Codex requested authentication. |
 
-All five versions negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. OpenCode, Pi, Claude, and Codex returned assistant text and `end_turn` through Evener against scripted loopback **providers**. These checks do not demonstrate paid inference or cold restoration.
+All five profiles negotiated ACP v1. The Evener transport distinguishes a vendor's authentication requirement from other startup failures without exposing vendor diagnostics. OpenCode, Pi, Claude, and Codex returned assistant text and `end_turn` through Evener against scripted loopback **providers**. These checks do not demonstrate paid inference or cold restoration.
 
-At the versions above, Claude and Codex advertise config options a session can start with (a model selector and a reasoning-effort selector among them); OpenCode and Antigravity advertise none. An adapter that is not installed cannot be checked: Pi's adapter was absent from the probe host, so its table row keeps only the executable facts.
+At the tested versions, Claude and Codex advertise config options a session can start with (a model selector and a reasoning-effort selector among them); OpenCode and Antigravity advertise none. An adapter that is not installed cannot be checked: Pi's adapter was absent from the probe host, so its table row keeps only the executable facts.
 
 With `evener serve --acp-harness codex` and the adapter's `INITIAL_AGENT_MODE=read-only`, the loopback provider requested `touch ./marker.txt` in an empty workspace. `thread/read` exposed the vendor's permission options before the marker existed. The rejection had `optionId: "cancel"` and `kind: "reject_once"`. Passing that offer's ID to `evener/acp/permission/resolve` cleared the request; AppWire reported a failed command and an interrupted turn, and the marker remained absent. The [upstream shell-approval tests](https://github.com/agentclientprotocol/codex-acp/blob/5fa267a01c4a6eae1b26d3852ee2bab84bd37354/src/__tests__/integration/shell-approval.test.ts) also exercised **allow** using the upstream client; the Evener check exercised rejection only.
 
@@ -93,7 +114,7 @@ This requests a new session in a temporary workspace with an empty home and no a
 
 ### Repeat the Codex text check without an account
 
-Use the adapter and CLI versions above, Node 22.23.3, and the pinned upstream fixture. This substitutes only the provider's HTTP responses. In a terminal in the Evener checkout:
+Use the connector versions above, your installed `codex`, a Node that runs the connector, and the pinned upstream fixture. This substitutes only the provider's HTTP responses. In a terminal in the Evener checkout:
 
 ```sh
 lab=$(mktemp -d)
@@ -155,10 +176,10 @@ tools = true
 
 Settings-managed harnesses opt in through the same table. The overlay attaches
 MCP policy without replacing the profile’s command, private bin directory or
-installation check. A malformed block or an unknown key removes the tools for
+connector check. A malformed block or an unknown key removes the tools for
 that profile alone and leaves its text sessions working. Pi stores the flag but
-does not forward session servers on its pinned adapter, so it runs without the
-tools.
+does not forward session servers on its pinned connector, so it runs without
+the tools.
 
 An opted-in session offers ten tools: `notes_read`, `notes_agent_set`,
 `urls_add`, `urls_remove`, `task_list`, `memory_read`, `memory_write`,
@@ -227,7 +248,7 @@ ended without advertising ACP `session/resume` cannot be resumed after its
 process exits, so the follow-up is refused and the child stays closed.
 
 A root whose profile id is `pi` never gains this surface, just as it never gains
-the tools: Pi's pinned adapter does not forward session servers. A Pi
+the tools: Pi's pinned connector does not forward session servers. A Pi
 installation can still be a delegated child, because a child is handed no MCP
 servers of its own.
 
