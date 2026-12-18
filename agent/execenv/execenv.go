@@ -327,7 +327,8 @@ type StreamHandle struct {
 	SignalName func() string
 	// HeadSampleLines is the requested head line count for a recognized
 	// producer|head pipeline, or zero when the command has no such evidence.
-	HeadSampleLines int
+	HeadSampleLines    int
+	HeadSampleProducer string
 }
 
 // ExecutionEnvironment abstracts the filesystem and command runner used by tools.

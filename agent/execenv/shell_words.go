@@ -86,20 +86,21 @@ func argvFromCommandString(command string) (name string, args []string, ok bool)
 	return program, words[1:], true
 }
 
-// headSampleLines reports the requested head line count when command is a
-// simple POSIX two-stage pipeline whose producer can be cut short by SIGPIPE
-// after head has delivered its complete sample. Zero means no evidence.
-func headSampleLines(command string, env []string) int {
+// headSampleEvidence reports the requested head line count and producer when
+// command is a simple POSIX two-stage pipeline whose producer can be cut short
+// by SIGPIPE after head has delivered its complete sample. Zero lines means no
+// evidence.
+func headSampleEvidence(command string, env []string) (int, string) {
 	if runtimeGOOS == "windows" || bashEnvSet(env) {
-		return 0
+		return 0, ""
 	}
 	before, after, ok := strings.CutLast(command, "|")
 	if !ok {
-		return 0
+		return 0, ""
 	}
 	lines, ok := headSampleLimit(strings.Trim(after, " \t"))
 	if !ok || exportedFunctionShadows("head", env) {
-		return 0
+		return 0, ""
 	}
 	prefix := strings.Trim(before, " \t")
 	merged := false
@@ -107,33 +108,33 @@ func headSampleLines(command string, env []string) int {
 	if strings.HasSuffix(prefix, merge) {
 		before := prefix[:len(prefix)-len(merge)]
 		if before == "" || (before[len(before)-1] != ' ' && before[len(before)-1] != '\t') {
-			return 0
+			return 0, ""
 		}
 		prefix = strings.Trim(before, " \t")
 		merged = true
 	}
 	name, args, ok := argvFromCommandString(prefix)
 	if !ok || exportedFunctionShadows(name, env) {
-		return 0
+		return 0, ""
 	}
 	// grep, rg, and sched can write diagnostics to stderr. Only a merged stream
 	// makes the complete line count trustworthy; fail closed without it.
 	switch name {
 	case "grep", "rg", "sched":
 		if !merged {
-			return 0
+			return 0, ""
 		}
 	}
 	switch name {
 	case "grep", "rg", "yes", "seq":
 	case "sched":
 		if len(args) != 1 || args[0] != "list" {
-			return 0
+			return 0, ""
 		}
 	default:
-		return 0
+		return 0, ""
 	}
-	return lines
+	return lines, name
 }
 
 var headSampleSuffix = regexp.MustCompile(`^head(?:[ \t]+(?:-([1-9][0-9]*)|-n[ \t]*([1-9][0-9]*)))?$`)

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -112,10 +111,11 @@ type shellResult struct {
 }
 
 type shellWaitResult struct {
-	exitCode        int
-	signalName      string
-	err             error
-	headSampleLines int
+	exitCode           int
+	signalName         string
+	err                error
+	headSampleLines    int
+	headSampleProducer string
 }
 
 type delegateShellReceipt struct {
@@ -229,7 +229,7 @@ func runShell(ctx context.Context, jm *jobManager, se execenv.StreamingExecutor,
 			signalName = handle.SignalName()
 		}
 		close(processDone)
-		waitCh <- shellWaitResult{exitCode: code, signalName: signalName, err: err, headSampleLines: handle.HeadSampleLines}
+		waitCh <- shellWaitResult{exitCode: code, signalName: signalName, err: err, headSampleLines: handle.HeadSampleLines, headSampleProducer: handle.HeadSampleProducer}
 	}()
 
 	if args.MaxRuntimeMS > 0 {
@@ -813,7 +813,7 @@ func (jm *jobManager) shellTerminalWithSignal(run *runningJob, wait shellWaitRes
 	status, reason := shellTerminalDecisionWithSignal(stopStatus, stopReason, wait.exitCode, wait.signalName, timedOut, wait.err)
 	if status == jobstore.StatusCommandExitedNonzero && stopStatus == "" &&
 		wait.exitCode == 141 && wait.signalName == "" && wait.headSampleLines > 0 &&
-		completeHeadSample(run, wait.headSampleLines) {
+		completeHeadSample(run, wait.headSampleLines, wait.headSampleProducer) {
 		status, reason = jobstore.StatusCompleted, headSampleReason
 	}
 	return status, reason, &code
@@ -823,24 +823,29 @@ func (jm *jobManager) shellTerminalWithSignal(run *runningJob, wait shellWaitRes
 // head sample: unpruned within the job retention bound, newline-terminated,
 // with the requested line count and no producer missing-file diagnostic
 // standing in for a match.
-func completeHeadSample(run *runningJob, lines int) bool {
+func completeHeadSample(run *runningJob, lines int, producer string) bool {
 	b, total, truncated, err := run.output.Tail(maxJobOutputRetentionBytes)
 	if err != nil || truncated || int64(len(b)) != total || !bytes.HasSuffix(b, []byte("\n")) ||
 		bytes.Count(b, []byte("\n")) != lines {
 		return false
 	}
-	return !slices.ContainsFunc(bytes.Split(b, []byte("\n")), headSampleProducerDiagnostic)
+	for line := range bytes.SplitSeq(b, []byte("\n")) {
+		if headSampleProducerDiagnostic(line, producer) {
+			return false
+		}
+	}
+	return true
 }
 
 // headSampleProducerDiagnostic reports whether line is a missing-file
 // diagnostic from one of the recognized pipeline producers, rather than
 // ordinary matching output that happens to contain the same words.
-func headSampleProducerDiagnostic(line []byte) bool {
-	producer, rest, ok := bytes.Cut(bytes.TrimSpace(line), []byte(": "))
-	if !ok {
+func headSampleProducerDiagnostic(line []byte, producer string) bool {
+	lineProducer, rest, ok := bytes.Cut(bytes.TrimSpace(line), []byte(": "))
+	if !ok || string(lineProducer) != producer {
 		return false
 	}
-	switch string(producer) {
+	switch producer {
 	case "grep", "rg", "sched":
 	default:
 		return false

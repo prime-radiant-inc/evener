@@ -908,8 +908,8 @@ func TestHeadSampleLines(t *testing.T) {
 	for _, tc := range accepted {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := headSampleLines(tc.command, env); got != tc.want {
-				t.Fatalf("headSampleLines(%q) = %d, want %d", tc.command, got, tc.want)
+			if got, _ := headSampleEvidence(tc.command, env); got != tc.want {
+				t.Fatalf("headSampleEvidence(%q) = %d, want %d", tc.command, got, tc.want)
 			}
 		})
 	}
@@ -943,8 +943,8 @@ func TestHeadSampleLines(t *testing.T) {
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := headSampleLines(tc.command, tc.env); got != 0 {
-				t.Fatalf("headSampleLines(%q) = %d, want 0", tc.command, got)
+			if got, _ := headSampleEvidence(tc.command, tc.env); got != 0 {
+				t.Fatalf("headSampleEvidence(%q) = %d, want 0", tc.command, got)
 			}
 		})
 	}

@@ -2790,6 +2790,7 @@ func TestShellHeadSampleResultPresentationAndRetention(t *testing.T) {
 		t.Skip("head sample grammar is POSIX only")
 	}
 	jm, env := newShellTestRig(t)
+	env.EnvPolicy = execenv.EnvPolicyCoreOnly
 	defer jm.close()
 	small := runShell(context.Background(), jm, env, shellArgs{Command: "yes item | head -2", BlockTimeoutMS: 5000})
 	smallResult, err := marshalShellToolResult(small, shellToolResultDefaultMaxChars, 200, false, "")

@@ -454,7 +454,7 @@ func (e *LocalExecutionEnvironment) StreamCommand(ctx context.Context, command, 
 	if err != nil {
 		return nil, err
 	}
-	handle.HeadSampleLines = headSampleLines(command, env)
+	handle.HeadSampleLines, handle.HeadSampleProducer = headSampleEvidence(command, env)
 	return handle, nil
 }
 

@@ -21,7 +21,7 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-func newShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecutor) {
+func newShellTestRig(t *testing.T) (*jobManager, *execenv.LocalExecutionEnvironment) {
 	t.Helper()
 	jm := newTestJM(t)
 	env := &execenv.LocalExecutionEnvironment{RootDir: t.TempDir()}
@@ -803,7 +803,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T) {
 	t.Parallel()
 	jm, se := newShellTestRig(t)
-	wd := se.(*execenv.LocalExecutionEnvironment).WorkingDirectory()
+	wd := se.WorkingDirectory()
 	res := runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", Background: true, WorkingDir: wd})
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want background job", res)
@@ -1056,6 +1056,7 @@ type scriptedHeadSampleExecutor struct {
 	output     string
 	exitCode   int
 	lines      int
+	producer   string
 	signalName string
 	waitErr    error
 }
@@ -1063,10 +1064,11 @@ type scriptedHeadSampleExecutor struct {
 func (e scriptedHeadSampleExecutor) StreamCommand(_ context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
 	_, _ = out.Write([]byte(e.output))
 	return &execenv.StreamHandle{
-		Wait:            func() (int, error) { return e.exitCode, e.waitErr },
-		Signal:          func() {},
-		SignalName:      func() string { return e.signalName },
-		HeadSampleLines: e.lines,
+		Wait:               func() (int, error) { return e.exitCode, e.waitErr },
+		Signal:             func() {},
+		SignalName:         func() string { return e.signalName },
+		HeadSampleLines:    e.lines,
+		HeadSampleProducer: e.producer,
 	}, nil
 }
 
@@ -1077,6 +1079,7 @@ func TestRunShellHeadSampleExit141(t *testing.T) {
 	}
 
 	jm, env := newShellTestRig(t)
+	env.EnvPolicy = execenv.EnvPolicyCoreOnly
 	defer jm.close()
 	realCases := []struct {
 		name       string
@@ -1117,9 +1120,10 @@ func TestRunShellHeadSampleExit141(t *testing.T) {
 		{"short sample", scriptedHeadSampleExecutor{output: "one\n", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
 		{"extra line", scriptedHeadSampleExecutor{output: header + "c\n", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
 		{"partial final line", scriptedHeadSampleExecutor{output: "one\ntwo", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
-		{"not found diagnostic", scriptedHeadSampleExecutor{output: "grep: missing: No such file or directory\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
-		{"ripgrep not found diagnostic", scriptedHeadSampleExecutor{output: "rg: missing: No such file or directory (os error 2)\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
-		{"sched not found diagnostic", scriptedHeadSampleExecutor{output: "sched: missing schedule: not found\n", exitCode: 141, lines: 1}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"not found diagnostic", scriptedHeadSampleExecutor{output: "grep: missing: No such file or directory\n", exitCode: 141, lines: 1, producer: "grep"}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"ripgrep not found diagnostic", scriptedHeadSampleExecutor{output: "rg: missing: No such file or directory (os error 2)\n", exitCode: 141, lines: 1, producer: "rg"}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"sched not found diagnostic", scriptedHeadSampleExecutor{output: "sched: missing schedule: not found\n", exitCode: 141, lines: 1, producer: "sched"}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"grep accepts rg diagnostic wording", scriptedHeadSampleExecutor{output: "rg: missing: No such file or directory\n", exitCode: 141, lines: 1, producer: "grep"}, jobstore.StatusCompleted, headSampleReason},
 		{"not found phrase", scriptedHeadSampleExecutor{output: "needle not found\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
 		{"no such file phrase", scriptedHeadSampleExecutor{output: "config: no such file or directory in log\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
 		{"embedded diagnostic wording", scriptedHeadSampleExecutor{output: "log: grep: missing: No such file or directory\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
