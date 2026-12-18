@@ -27,7 +27,9 @@ const (
 	// SessionNewPending means the request was sent and no reply arrived, so the
 	// harness may have created a session.
 	SessionNewPending
-	// SessionNewAnswered means the harness replied, with or without a session id.
+	// SessionNewAnswered means the harness replied with an error, or with a
+	// result that carries no session id. A result followed by a local failure
+	// stays Pending: the harness may have created the session.
 	SessionNewAnswered
 )
 
@@ -94,15 +96,16 @@ func (e *LaunchError) Refused() bool {
 	return e.Fresh && e.Exit.Confirmed && e.SessionNew != SessionNewPending
 }
 
-// replyWatcher counts the response frames the harness sends while a binding is
+// replyWatcher counts the error responses the harness sends while a binding is
 // in flight. The SDK reports its own local failures (a disconnect, a context
-// end) as the same error type as a peer's reply, so only the wire tells a
-// harness that never answered from one that answered with an error.
+// end, a result it cannot decode) as the same error type as a peer's reply, so
+// only the wire tells a harness that answered with an error from one that did
+// not.
 type replyWatcher struct {
-	r       io.Reader
-	partial []byte
-	active  atomic.Bool
-	replies atomic.Int64
+	r            io.Reader
+	partial      []byte
+	active       atomic.Bool
+	errorReplies atomic.Int64
 }
 
 // maxWatchedLine bounds the bytes kept while waiting for a newline.
@@ -135,11 +138,10 @@ func (w *replyWatcher) scan(chunk []byte) {
 		}
 		var f struct {
 			Method string
-			Result json.RawMessage
 			Error  json.RawMessage
 		}
-		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && (f.Result != nil || f.Error != nil) {
-			w.replies.Add(1)
+		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && f.Error != nil {
+			w.errorReplies.Add(1)
 		}
 		w.partial = w.partial[end+1:]
 	}

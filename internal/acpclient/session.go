@@ -266,7 +266,9 @@ func startHarness(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, obse
 
 // drainStderr keeps reading so a chatty harness never blocks on a full pipe.
 func (s *Session) drainStderr() {
-	_, _ = io.CopyBuffer(s.stderrTail, s.stderrRead, make([]byte, stderrDrainChunk))
+	// Only io.Reader is visible: *os.File's WriterTo would ignore the buffer and
+	// allocate a 32 KiB one per session.
+	_, _ = io.CopyBuffer(s.stderrTail, struct{ io.Reader }{s.stderrRead}, make([]byte, stderrDrainChunk))
 	close(s.stderrDone)
 	s.releaseStderr()
 }
@@ -278,7 +280,7 @@ func (s *Session) releaseStderr() {
 
 // initialize negotiates the ACP protocol version with a started harness.
 func (s *Session) initialize(ctx context.Context) (acp.InitializeResponse, error) {
-	before := s.replies.replies.Load()
+	before := s.replies.errorReplies.Load()
 	init, err := s.conn.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
 	if err != nil {
 		s.notePeerError(err, before)
@@ -296,18 +298,19 @@ func (s *Session) initialize(ctx context.Context) (acp.InitializeResponse, error
 	return init, nil
 }
 
-// replied reports whether a response frame arrived after before replies were
-// counted.
-func (s *Session) replied(before int64) bool {
-	return s.replies.replies.Load() != before
+// errorReplied reports whether an error response arrived after before error
+// replies were counted.
+func (s *Session) errorReplied(before int64) bool {
+	return s.replies.errorReplies.Load() != before
 }
 
-// notePeerError records err as the harness's own reply when a response frame
-// arrived after before replies were counted. Without one, err is the SDK's
-// report of a local failure such as a disconnect or an ended context.
+// notePeerError records err as the harness's own reply when an error response
+// arrived after before error replies were counted. Without one, err is the
+// SDK's report of a local failure such as a disconnect, an ended context or a
+// result it could not decode.
 func (s *Session) notePeerError(err error, before int64) {
 	var rpc *acp.RequestError
-	if !s.replied(before) || !errors.As(err, &rpc) {
+	if !s.errorReplied(before) || !errors.As(err, &rpc) {
 		return
 	}
 	peer := &PeerError{Code: rpc.Code, Message: rpc.Message}
@@ -363,7 +366,7 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 		if !s.SupportsResume() {
 			return errors.New("harness cannot resume ACP sessions")
 		}
-		before := s.replies.replies.Load()
+		before := s.replies.errorReplies.Load()
 		_, err = s.conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: acp.SessionId(resumeID), Cwd: cwd, McpServers: mcpServers})
 		if err != nil {
 			s.notePeerError(err, before)
@@ -371,12 +374,12 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 		}
 		return nil
 	}
-	// Pending until the harness replies: a request that may have created a
-	// session is never reported as refused.
+	// Pending unless the harness answers with an error or with no session id: a
+	// request that may have created a session is never reported as refused.
 	s.setTrace(StepSessionNew, SessionNewPending)
-	before := s.replies.replies.Load()
+	before := s.replies.errorReplies.Load()
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
-	if err == nil || s.replied(before) {
+	if (err == nil && r.SessionId == "") || (err != nil && s.errorReplied(before)) {
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {

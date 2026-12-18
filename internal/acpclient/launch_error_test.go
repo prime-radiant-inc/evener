@@ -146,6 +146,16 @@ func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
 	}
 }
 
+func TestUndecodableSuccessReplyIsUncertain(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "undecodable-session-id"), "")
+	if le.SessionNew != SessionNewPending || le.Refused() {
+		t.Fatalf("session/new %v refused %v: the harness replied with a result and may have created a session", le.SessionNew, le.Refused())
+	}
+	if le.Peer != nil {
+		t.Fatalf("peer %+v recorded for a reply that was not an error", le.Peer)
+	}
+}
+
 func TestResumeFailureIsNeverRefused(t *testing.T) {
 	cmd := command(t, "reject:session/resume")
 	rejectWith(cmd, "-32603")

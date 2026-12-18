@@ -194,6 +194,8 @@ func peer(mode string) int {
 				switch mode {
 				case "no-session-id":
 					response(f.ID, `{}`)
+				case "undecodable-session-id":
+					response(f.ID, `{"sessionId":5}`)
 				case "advertise":
 					response(f.ID, `{"sessionId":"vendor-7","configOptions":[`+
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
