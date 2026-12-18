@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/internal/acpclient"
 )
 
 // Render writes a readable block for whatever d holds. A summary surface
@@ -86,7 +88,9 @@ func headline(d Diagnostic) string {
 	if d.ElapsedMS > 0 {
 		text += " after " + (time.Duration(d.ElapsedMS) * time.Millisecond).Round(10*time.Millisecond).String()
 	}
+	// A spawn failure has no process, so its confirmed teardown holds no exit.
 	switch {
+	case d.Step == string(acpclient.StepSpawn):
 	case d.Exit.ByEvener:
 		text += "; Evener stopped the harness"
 	case d.Exit.Confirmed && d.Exit.Signal != "":

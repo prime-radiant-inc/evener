@@ -58,6 +58,26 @@ func TestRenderNamesMissingProgramAndInstallPointer(t *testing.T) {
 	}
 }
 
+// A launch that failed to spawn has no process, so its confirmed teardown is
+// not an exit status. The control step shows the same exit does render for a
+// process that ran.
+func TestRenderReportsNoExitForSpawnFailure(t *testing.T) {
+	d := Diagnostic{Class: ClassSpawnFailed, Step: string(acpclient.StepSpawn), Exit: acpclient.Exit{Confirmed: true}}
+	noExit := d
+	noExit.Exit = acpclient.Exit{}
+	if Render(d) != Render(noExit) {
+		t.Fatalf("spawn-step render reports an exit:\n%s\n%s", Render(d), Render(noExit))
+	}
+
+	ran := d
+	ran.Step = string(acpclient.StepInitialize)
+	ranNoExit := ran
+	ranNoExit.Exit = acpclient.Exit{}
+	if Render(ran) == Render(ranNoExit) {
+		t.Fatal("control: an initialize-step render dropped the exit")
+	}
+}
+
 func TestRenderEveryClassHasANextStep(t *testing.T) {
 	for _, class := range []Class{
 		ClassRegistryUnreadable, ClassNotEnabled, ClassProgramMissing, ClassConnectorUnavailable, ClassSpawnFailed,
