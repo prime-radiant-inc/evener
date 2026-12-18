@@ -183,6 +183,45 @@ func TestHarnessRemoveDeletesOnlyItsManagedDirectory(t *testing.T) {
 	}
 }
 
+// A native harness has no connector, but a managed directory left by a
+// pre-upgrade bundle is still a leftover the operator can clear: Remove is
+// filesystem work and must not need a connector catalog.
+func TestHarnessRemoveClearsANativeLeftover(t *testing.T) {
+	acpTestHost(t)
+	t.Setenv("PATH", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := filepath.Join(root, "harnesses", "opencode")
+	if err := os.MkdirAll(filepath.Join(published, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(published, "bin", "opencode"), []byte("pre-upgrade"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	h.cfg.LaunchConfigRoot = t.TempDir()
+	row := harnessRow(t, h, "opencode")
+	if e := row(); !e.Leftover || e.Connector != "" {
+		t.Fatalf("native leftover inventory = %+v", e)
+	}
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "opencode", Action: "remove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "native leftover removal", func() bool {
+		e := row().Operation
+		return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+	})
+	if op := row().Operation; op == nil || op.Stage != "complete" {
+		t.Fatalf("remove operation = %+v", op)
+	}
+	if _, err := os.Stat(published); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover directory survived removal: %v", err)
+	}
+}
+
 func TestHarnessRemoveRefusesWhileTheHarnessRuns(t *testing.T) {
 	h, bin, _ := managedCodex(t)
 	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))

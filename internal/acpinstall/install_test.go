@@ -659,8 +659,10 @@ func TestRemoveDeletesOnlyThePublicationItNames(t *testing.T) {
 	if err := Remove(stateDir, "codex"); err != nil {
 		t.Fatalf("repeated removal: %v", err)
 	}
-	if err := Remove(stateDir, "not-a-recipe"); err == nil {
-		t.Fatal("removed an unknown recipe")
+	// Removal is filesystem work, not a catalog lookup: an id with no managed
+	// directory is an idempotent no-op even for a native harness.
+	if err := Remove(stateDir, "not-a-recipe"); err != nil {
+		t.Fatalf("removing an absent directory: %v", err)
 	}
 }
 
