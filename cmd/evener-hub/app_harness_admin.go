@@ -114,7 +114,9 @@ func harnessActionAllowed(entry appwire.HarnessEntry, action string) bool {
 	}
 	switch action {
 	case "install":
-		return !entry.Manual && !entry.Installed && !entry.RepairRequired && entry.Recipe != nil && entry.Recipe.Supported
+		// Evener installs only the connector, so a present agent never hides
+		// the button and a missing agent never makes the connector present.
+		return !entry.Manual && !entry.RepairRequired && entry.Recipe != nil && entry.Recipe.Supported && entry.Connector == ""
 	case "enable":
 		return entry.BuiltIn && !entry.Manual && entry.Installed && !entry.Registered && !entry.RepairRequired
 	case "disable":

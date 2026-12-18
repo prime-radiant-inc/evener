@@ -36,6 +36,40 @@ func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
 	}
 }
 
+func TestHarnessInstallGatesOnTheConnector(t *testing.T) {
+	supported := &appwire.HarnessRecipe{Supported: true}
+	entry := func(mutate func(*appwire.HarnessEntry)) appwire.HarnessEntry {
+		e := appwire.HarnessEntry{ID: "codex", BuiltIn: true, Recipe: supported}
+		mutate(&e)
+		return e
+	}
+	for _, tc := range []struct {
+		name string
+		got  appwire.HarnessEntry
+		want bool
+	}{
+		{"connector missing, agent present", entry(func(e *appwire.HarnessEntry) { e.Agent, e.AgentPath = "codex", "/usr/bin/codex" }), true},
+		{"connector missing, agent missing", entry(func(e *appwire.HarnessEntry) {
+			e.Missing = &appwire.HarnessMissing{Program: "codex"}
+		}), true},
+		{"connector present, agent missing", entry(func(e *appwire.HarnessEntry) {
+			e.Connector = "/state/harnesses/codex/bin/codex-acp"
+			e.Missing = &appwire.HarnessMissing{Program: "codex"}
+		}), false},
+		{"connector present, launchable", entry(func(e *appwire.HarnessEntry) {
+			e.Connector, e.Installed = "/state/harnesses/codex/bin/codex-acp", true
+		}), false},
+		{"manual", entry(func(e *appwire.HarnessEntry) { e.Manual = true }), false},
+		{"no connector recipe", entry(func(e *appwire.HarnessEntry) { e.Recipe = nil }), false},
+		{"unsupported recipe", entry(func(e *appwire.HarnessEntry) { e.Recipe = &appwire.HarnessRecipe{} }), false},
+		{"repair required", entry(func(e *appwire.HarnessEntry) { e.RepairRequired = true }), false},
+	} {
+		if got := harnessActionAllowed(tc.got, "install"); got != tc.want {
+			t.Errorf("%s: install allowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestHarnessFailedInstallReceipt(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
