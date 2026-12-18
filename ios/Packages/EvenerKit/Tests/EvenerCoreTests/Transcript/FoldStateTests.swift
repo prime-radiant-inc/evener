@@ -14,19 +14,37 @@ private let twoStretches = Kit.turn("turn-1", 15, [
 ])
 
 /// A conversation read over a scripted hub whose app keeps what it saves in
-/// `storage`, at Tools. A second call on the same storage and hub is the
-/// app after a relaunch.
+/// `storage`, at `level`, the phone's own choice. A second call on the same
+/// storage and hub is the app after a relaunch.
+///
+/// With `hubDefaults` the hub keeps the transcript defaults and the phone
+/// asks for them as it connects; a `mobileDefault` answers that before the
+/// conversation opens.
 @MainActor
 private func readConversation(
-    on storage: InMemoryPersistence, hub saved: SavedHub? = nil, olderCursor: String = ""
+    on storage: InMemoryPersistence, hub saved: SavedHub? = nil, olderCursor: String = "",
+    level: TranscriptVerbosity? = .tools, hubDefaults: Bool = false, mobileDefault: TranscriptVerbosity? = nil
 ) async throws -> (BoardHarness, HubScope, SessionScope) {
-    let wire = try BoardHarness(saved: saved)
+    let wire = try BoardHarness(saved: saved, features: hubDefaults ? #"{"transcriptDisplaySettings":true}"# : "{}")
     let hub = HubScope(
         hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
         settings: AppSettings(persistence: storage), conversationCache: ConversationCache(persistence: storage))
-    hub.transcriptDisplay.setLocal(.tools)
+    if let level { hub.transcriptDisplay.setLocal(level) }
+    if hubDefaults { hub.transcriptDisplay.start() }
     try await wire.connect()
+    if let mobileDefault {
+        wire.reply(await wire.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                   TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: mobileDefault)))
+        try await settled("the phone reads the hub's defaults") { hub.transcriptDisplay.online }
+    }
     hub.show(Kit.ref)
+    let scope = try await answerRead(wire, hub, olderCursor: olderCursor)
+    return (wire, hub, scope)
+}
+
+/// Answers the open conversation's read with `twoStretches`.
+@MainActor
+private func answerRead(_ wire: BoardHarness, _ hub: HubScope, olderCursor: String = "") async throws -> SessionScope {
     let scope = try #require(hub.conversation)
     let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
     let params = try frame.params(as: ThreadReadParams.self)
@@ -34,7 +52,16 @@ private func readConversation(
     try await settled("the conversation is arranged") {
         scope.presentation.isReady && scope.presentation.blocks.filter(isActionGroup).count == 2
     }
-    return (wire, hub, scope)
+    return scope
+}
+
+/// The agent starts its next turn, and the conversation arranges it: every
+/// change that came before has reached the transcript.
+@MainActor
+private func arrangeAnotherTurn(_ scope: SessionScope) async throws {
+    let reply = Kit.item("turn-2", 15) { $0.text = "Starting on the next note." }
+    scope.thread.receive(Kit.updated([reply], [Kit.turn("turn-2", 16)]))
+    try await settled("the next turn is arranged") { scope.presentation.blocks.contains { $0.turnId == "turn-2" } }
 }
 
 private func isActionGroup(_ block: TranscriptBlock) -> Bool {
@@ -165,6 +192,56 @@ struct FoldStateTests {
         try await settled("the phone's level applies again") { presentation.arrangedVerbosity == .tools }
         #expect(folds(presentation)[first.id] == false)
         #expect(folds(presentation)[groups[1].id] == true)
+        await wire.close()
+    }
+
+    @Test func aDefaultSavedOnAnotherDeviceWaitsForTheNextOpen() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(
+            on: storage, level: nil, hubDefaults: true, mobileDefault: .tools)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        #expect(presentation.arrangedVerbosity == .tools)
+        let groups = presentation.blocks.filter(isActionGroup)
+        let first = try #require(presentation.blocks.first { $0.memberOf == groups[0].id })
+        presentation.toggle(first.id)
+        let toggled = folds(presentation)
+
+        wire.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .chat))
+        try await settled("the phone learns the new default") { hub.transcriptDisplay.effective == .chat }
+        try await arrangeAnotherTurn(scope)
+        #expect(presentation.arrangedVerbosity == .tools)
+        #expect(folds(presentation).filter { toggled[$0.key] != nil } == toggled)
+
+        hub.show(nil)
+        hub.show(Kit.ref)
+        let reopened = try #require(hub.conversation)
+        try await settled("the new default applies on the next open") {
+            reopened.presentation.arrangedVerbosity == .chat
+        }
+        await wire.close()
+    }
+
+    @Test func theFirstReadAfterConnectingWaitsForTheNextOpen() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage, level: nil, hubDefaults: true)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let before = try #require(presentation.arrangedVerbosity)
+        #expect(before != .full)
+
+        wire.reply(await wire.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                   TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .full)))
+        try await settled("the phone reads the hub's defaults") { hub.transcriptDisplay.effective == .full }
+        try await arrangeAnotherTurn(scope)
+        #expect(presentation.arrangedVerbosity == before)
+
+        hub.show(nil)
+        hub.show(Kit.ref)
+        let reopened = try #require(hub.conversation)
+        try await settled("the hub's default applies on the next open") {
+            reopened.presentation.arrangedVerbosity == .full
+        }
         await wire.close()
     }
 }
