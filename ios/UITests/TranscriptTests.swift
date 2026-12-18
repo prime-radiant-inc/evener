@@ -475,8 +475,11 @@ final class TranscriptTests: EvenerUITestCase {
         shot("notice-reminder-folded")
         line.tap()
         let opened = waitFor(row.descendants(matching: .any)["transcript.opened"].firstMatch)
-        // The line's target reaches a little below its words.
-        XCTAssertGreaterThan(opened.frame.minY, line.frame.midY, "the listing is not under its line")
+        // Text that can be selected reports a frame that starts above its
+        // first line, inside the line's own slot. So the listing is held
+        // to starting under the line's top and ending under its end.
+        XCTAssertGreaterThan(opened.frame.minY, line.frame.minY, "the listing is not under its line")
+        XCTAssertGreaterThan(opened.frame.maxY, line.frame.maxY, "the listing is not under its line")
         XCTAssertGreaterThan(opened.frame.height, line.frame.height, "the listing is cut short")
         shot("notice-reminder-open")
         line.tap()
@@ -813,8 +816,10 @@ final class TranscriptTests: EvenerUITestCase {
             let small = gapUnderATimeMarker(over: "transcript.row.notice")
             shot("small-things-\(size.rawValue)")
             let full = gapUnderATimeMarker(over: "transcript.row.user")
-            // The notice's own slot is the space under the marker.
-            XCTAssertGreaterThanOrEqual(small, 0, "small things overlap at \(size.rawValue)")
+            // The notice's own slot is the space under the marker: the two
+            // touch, and at the largest sizes their frames are reported to
+            // a fraction of a pixel.
+            XCTAssertGreaterThanOrEqual(small, -0.5, "small things overlap at \(size.rawValue)")
             XCTAssertLessThan(small, full, "small things stand as far apart as a message at \(size.rawValue)")
         }
     }

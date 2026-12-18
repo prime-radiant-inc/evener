@@ -207,8 +207,14 @@ class EvenerUITestCase: XCTestCase {
         var rest: CGFloat?
         for _ in 0..<22 {
             let frame = transcript.frame
-            let bars = ["conversation.heading", "conversation.status", "find.field", "find.done"]
-                .map(element).filter(\.exists).map(\.frame.maxY)
+            // The session's heading scrolls away while reading earlier, and
+            // the navigation bar then covers the transcript's top. On a
+            // Duo's cover the system's vertical bar beside the content is a
+            // navigation bar too, and covers nothing.
+            let navigation = app.navigationBars.allElementsBoundByIndex
+                .filter { $0.exists && $0.frame.width > frame.width / 2 }
+            let bars = (["conversation.heading", "conversation.status", "find.field", "find.done"]
+                .map(element).filter(\.exists) + navigation).map(\.frame.maxY)
             let keyboard = app.keyboards.firstMatch
             let dock = element("dock.field")
             let top = max(frame.minY, bars.max() ?? frame.minY) + 12
