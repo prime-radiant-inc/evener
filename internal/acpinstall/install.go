@@ -253,6 +253,18 @@ func LaunchBlocked(stateDir, id string) bool {
 		return true
 	}
 	if !known {
+		// A first launch can arrive before Settings has ever inspected the
+		// installation, and the recorded shape above is stat-only, so a
+		// pre-upgrade bundle still carrying its private-node launcher would
+		// execute the bundled Node the connector split retired. The same
+		// single-file comparison Inspect runs refuses that launcher before it
+		// can execute and shares the recorded-damage guards, so the row routes
+		// to repair; a launcher in the current PATH-based shape stays eligible
+		// without a prior Settings visit.
+		if err := verifyLauncher(filepath.Join(dst, "bin"), components(id)); err != nil {
+			damaged.LoadOrStore(dst, observedDamage(stateDir, id, err))
+			return true
+		}
 		return false
 	}
 	d := previous.(damage)

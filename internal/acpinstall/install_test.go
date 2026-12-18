@@ -119,8 +119,8 @@ func TestKnownNestedDamageStaysCheapWhileBytesHold(t *testing.T) {
 const piEntryPoint = "node_modules/pi-acp/dist/index.js"
 
 // seedManagedPi writes the managed-Pi shape the launch-admission tests use:
-// the three recipe executables and a receipt covering them plus the recorded
-// entrypoint the vendor reads at startup.
+// the launcher the installer writes, the recorded entrypoint the vendor reads
+// at startup, and a receipt covering both.
 func seedManagedPi(t *testing.T) (root, entry string) {
 	t.Helper()
 	root = t.TempDir()
@@ -131,11 +131,11 @@ func seedManagedPi(t *testing.T) (root, entry string) {
 	}
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 	receipt := map[string]string{"@pi-acp": "pin"}
-	for _, name := range []string{"pi-acp", piEntryPoint} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(name), 0700); err != nil {
+	for name, data := range map[string]string{"pi-acp": piLauncher, piEntryPoint: piEntryPoint} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0700); err != nil {
 			t.Fatal(err)
 		}
-		receipt[name] = sum(name)
+		receipt[name] = sum(data)
 	}
 	data, err := json.Marshal(receipt)
 	if err != nil {
@@ -506,6 +506,22 @@ func TestPreUpgradePiLauncherIsDamage(t *testing.T) {
 	current := seedPiBundle(t, piLauncher, nil)
 	if ok, err := Inspect(current, "pi"); !ok || err != nil {
 		t.Fatalf("current launcher: ok=%v err=%v", ok, err)
+	}
+}
+
+// TestPreUpgradePiLauncherBlocksFirstLaunch pins the launch-admission half of
+// the launcher rule: a first launch can arrive before Settings has ever
+// inspected the installation, and the recorded shape is stat-only, so the old
+// bundle's launcher would otherwise execute the bundled Node the split was
+// meant to retire. The refusal shares the recorded-damage guards, so a later
+// attempt stays blocked until the launcher is repaired.
+func TestPreUpgradePiLauncherBlocksFirstLaunch(t *testing.T) {
+	root := seedPiBundle(t, oldPiLauncher, map[string]string{"pi": "agent", "node": "runtime"})
+	if !LaunchBlocked(root, "pi") {
+		t.Fatal("first launch admitted with the pre-upgrade launcher")
+	}
+	if !LaunchBlocked(root, "pi") {
+		t.Fatal("pre-upgrade launcher admitted on a later attempt")
 	}
 }
 
