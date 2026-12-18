@@ -336,9 +336,6 @@ func install(ctx context.Context, dst string, arts []artifact) error {
 	if err != nil {
 		return err
 	}
-	if err != nil {
-		return err
-	}
 	data, _ := json.Marshal(sums) // map[string]string is always JSON encodable.
 	if err := fsatomic.Write(filepath.Join(stage, "receipt.json"), data, 0600); err != nil {
 		return err

@@ -250,7 +250,6 @@ func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []st
 	}
 	owner := parent
 	owner.env = declared
-	owner.binDir = ""
 	owner.agentPath = ""
 	return owner.Environment(hostEnv)
 }
