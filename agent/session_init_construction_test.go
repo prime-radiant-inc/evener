@@ -133,3 +133,24 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 		}
 	})
 }
+
+func TestRestorePropagatesMCPOAuthStoreRoot(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	stateDir := t.TempDir()
+	storeRoot := t.TempDir()
+	meta := schema.SessionMeta{ID: "01RESTOREMCPOAUTHROOT001", ProfileID: "openai", Model: "gpt-5.2", Config: (SessionConfig{}).toSnapshot()}
+	restored, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+		StateDir:          stateDir,
+		MCPOAuthStoreRoot: storeRoot,
+		testOnly:          testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	t.Cleanup(restored.Close)
+	if restored.cfg.MCPOAuthStoreRoot != storeRoot {
+		t.Fatalf("restored MCPOAuthStoreRoot = %q, want %q", restored.cfg.MCPOAuthStoreRoot, storeRoot)
+	}
+}

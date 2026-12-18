@@ -445,7 +445,7 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 		record, err := m.handleRefreshFailure(ctx, lock, current, cachedClient, tracker, refreshErr)
 		return record, tracker.dispatched.Load(), err
 	}
-	updated, err := m.buildRefreshedRecord(current, response)
+	updated, err := m.buildRefreshedRecord(current, response, scopes)
 	if err != nil {
 		saveErr := m.persistReauthRequired(lock, current)
 		if saveErr != nil {
@@ -580,7 +580,7 @@ func (m *TokenManager) evictCachedClient(ctx context.Context, resource string, r
 	return nil
 }
 
-func (m *TokenManager) buildRefreshedRecord(current TokenRecord, response TokenResponse) (TokenRecord, error) {
+func (m *TokenManager) buildRefreshedRecord(current TokenRecord, response TokenResponse, requestedScopes []string) (TokenRecord, error) {
 	updated := current
 	updated.AccessToken = response.AccessToken
 	if response.RefreshToken != "" {
@@ -607,6 +607,8 @@ func (m *TokenManager) buildRefreshedRecord(current TokenRecord, response TokenR
 			}
 		}
 		updated.GrantedScopes = scopes
+	} else if len(requestedScopes) > 0 {
+		updated.GrantedScopes = slices.Clone(requestedScopes)
 	}
 	updated.State = TokenStateOK
 	return updated, nil

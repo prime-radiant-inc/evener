@@ -65,7 +65,7 @@ func runMCPLogout(args []string, stdout, stderr io.Writer) error {
 		if dirErr != nil {
 			return sanitizeMCPError(dirErr)
 		}
-		resolved, resolveErr := opts.resolveServer(ctx, dir, name)
+		resolved, resolveErr := opts.resolveServerForLogout(ctx, dir, name)
 		if resolveErr != nil {
 			return sanitizeMCPError(resolveErr)
 		}

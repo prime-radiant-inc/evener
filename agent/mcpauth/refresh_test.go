@@ -2286,3 +2286,55 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		}
 	})
 }
+
+func TestBuildRefreshedRecordPersistsRequestedScopesWhenResponseOmitsScope(t *testing.T) {
+	tests := []struct {
+		name            string
+		grantedScopes   []string
+		requestedScopes []string
+		responseScope   string
+		wantScopes      []string
+	}{
+		{
+			name:            "requested scopes replace broader stored scopes",
+			grantedScopes:   []string{"files:read", "files:write"},
+			requestedScopes: []string{"files:read"},
+			wantScopes:      []string{"files:read"},
+		},
+		{
+			name:          "omitted request scopes retain stored scopes",
+			grantedScopes: []string{"files:read", "files:write"},
+			wantScopes:    []string{"files:read", "files:write"},
+		},
+		{
+			name:            "response scope wins over requested scopes",
+			grantedScopes:   []string{"files:read"},
+			requestedScopes: []string{"files:read", "files:write"},
+			responseScope:   "files:write",
+			wantScopes:      []string{"files:write"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := &TokenManager{now: func() time.Time { return tokenManagerTestNow }}
+			current := TokenRecord{
+				Version:       1,
+				Issuer:        tokenManagerTestIssuer,
+				Endpoint:      tokenManagerTestEndpoint,
+				GrantedScopes: tc.grantedScopes,
+				AccessToken:   "old-access",
+				State:         TokenStateOK,
+			}
+			updated, err := manager.buildRefreshedRecord(current, TokenResponse{
+				AccessToken: "new-access",
+				Scope:       tc.responseScope,
+			}, tc.requestedScopes)
+			if err != nil {
+				t.Fatalf("buildRefreshedRecord: %v", err)
+			}
+			if !slices.Equal(updated.GrantedScopes, tc.wantScopes) {
+				t.Fatalf("granted scopes = %v, want %v", updated.GrantedScopes, tc.wantScopes)
+			}
+		})
+	}
+}

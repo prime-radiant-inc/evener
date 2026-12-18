@@ -2877,3 +2877,54 @@ func TestMCPStateRootResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPLogoutNamedServerWithUnsetClientSecretVar(t *testing.T) {
+	const missingSecretEnv = "EVENER_TEST_UNSET_MCP_CLIENT_SECRET"
+	const unrelatedMissingEnv = "EVENER_TEST_UNSET_MCP_UNRELATED_URL"
+	for _, name := range []string{missingSecretEnv, unrelatedMissingEnv} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatalf("Unsetenv(%s): %v", name, err)
+		}
+	}
+
+	endpointURL := "https://logout-missing-secret.example.test/mcp"
+	endpoint := mcpCanonicalEndpoint(t, endpointURL)
+	issuer := "https://issuer.example.test"
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"alpha": {
+			"type": "http",
+			"url":  endpointURL,
+			"oauth": map[string]any{
+				"clientId":     "config-client",
+				"clientSecret": "${" + missingSecretEnv + "}",
+			},
+		},
+		"unrelated": {
+			"type": "http",
+			"url":  "https://${" + unrelatedMissingEnv + "}.example.test/mcp",
+		},
+	})
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenRecord(t, storeRoot, mcpTestTokenRecord(issuer, endpoint))
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--mcp-config", configPath, "alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+	}
+	if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+		t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+		t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+	}
+}

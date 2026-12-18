@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,6 +30,10 @@ const (
 	// mcpOAuthHTTPTimeout bounds metadata, registration, token, and revocation
 	// requests made by the CLI commands.
 	mcpOAuthHTTPTimeout = 30 * time.Second
+	// unsetMCPEnvPlaceholder stands in for an unresolved variable during
+	// logout resolution. Its control bytes make an unresolved endpoint fail
+	// canonicalization while allowing unrelated config entries to parse.
+	unsetMCPEnvPlaceholder = "\x00unset-mcp-env\x00"
 )
 
 // mcpCommonOptions holds the flags shared by status, login, and logout.
@@ -82,6 +87,10 @@ func (o *mcpCommonOptions) workingDir() (string, error) {
 // resolveConfigs resolves the shared CLI server set: trusted host and
 // directory launch layers, then CLI flags as the highest-precedence layer.
 func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpresolve.Result, error) {
+	return o.resolveConfigsWithExtraEnv(ctx, dir, nil)
+}
+
+func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir string, extraEnv map[string]string) (mcpresolve.Result, error) {
 	if dir == "" {
 		workingDir, err := o.workingDir()
 		if err != nil {
@@ -131,6 +140,14 @@ func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpr
 	if selected := o.enabledPlugins.Value(); selected != nil {
 		enabledPlugins = selected
 	}
+	if len(extraEnv) > 0 {
+		merged := maps.Clone(launchEnv)
+		if merged == nil {
+			merged = make(map[string]string, len(extraEnv))
+		}
+		maps.Copy(merged, extraEnv)
+		launchEnv = merged
+	}
 	return mcpresolve.Resolve(ctx, mcpresolve.Inputs{
 		CWD:            dir,
 		Env:            execenv.NewLocalExecutionEnvironment(dir),
@@ -157,7 +174,58 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
-	server, ok := mcpresolve.Find(result.Configs, strings.TrimSpace(name))
+	return resolvedServerFromConfigs(result.Configs, name)
+}
+
+// resolveServerForLogout resolves a server for local deletion even when its
+// configured client-secret variable is absent: unresolved expansion variables
+// are substituted with a placeholder so unrelated config entries can parse and
+// local records can still be removed. A placeholder in the endpoint does not
+// canonicalize, and a placeholder in the client secret is cleared before
+// revocation reports a warning that the secret is unavailable.
+func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
+	extra := make(map[string]string)
+	for {
+		result, err := o.resolveConfigsWithExtraEnv(ctx, dir, extra)
+		if err != nil {
+			if addMissingMCPEnv(extra, err.Error()) {
+				continue
+			}
+			return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
+		}
+		server, findErr := resolvedServerFromConfigs(result.Configs, name)
+		if findErr == nil {
+			if strings.Contains(server.OAuth.ClientSecret, unsetMCPEnvPlaceholder) {
+				server.OAuth.ClientSecret = ""
+			}
+			return server, nil
+		}
+		if addMissingMCPEnv(extra, result.Warnings...) {
+			continue
+		}
+		return mcpauth.ResolvedServer{}, findErr
+	}
+}
+
+func addMissingMCPEnv(missing map[string]string, texts ...string) bool {
+	added := false
+	for _, text := range texts {
+		for _, match := range missingEnvInWarningPattern.FindAllStringSubmatch(text, -1) {
+			if len(match) == 2 && match[1] != "" {
+				if _, exists := missing[match[1]]; !exists {
+					missing[match[1]] = unsetMCPEnvPlaceholder
+					added = true
+				}
+			}
+		}
+	}
+	return added
+}
+
+var missingEnvInWarningPattern = regexp.MustCompile(`environment variable "([^"]+)" is not set`)
+
+func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string) (mcpauth.ResolvedServer, error) {
+	server, ok := mcpresolve.Find(configs, strings.TrimSpace(name))
 	if !ok {
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
@@ -199,7 +267,7 @@ type mcpCLIRuntime struct {
 }
 
 func openMCPCLIRuntime(opts *mcpCommonOptions) (*mcpCLIRuntime, error) {
-	root, err := mcpCLIStoreRoot(opts.stateDir, opts.stateDirSet)
+	root, err := resolveMCPOAuthStoreRoot(opts.stateDir, opts.stateDirSet)
 	if err != nil {
 		return nil, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
@@ -224,23 +292,6 @@ func openMCPCLIRuntime(opts *mcpCommonOptions) (*mcpCLIRuntime, error) {
 	auth := mcpauth.NewAuthenticator(store, httpClient)
 	auth.Manager = tokens
 	return &mcpCLIRuntime{store: store, tokens: tokens, auth: auth, httpClient: httpClient}, nil
-}
-
-// mcpCLIStoreRoot resolves the MCP CLI store root. Unlike evener run, an
-// explicit --state-dir is the operator's chosen credential store and wins over
-// a hub-carried EVENER_MCP_OAUTH_STORE_ROOT; without it the carried root or
-// host default applies.
-func mcpCLIStoreRoot(stateDir string, stateDirSet bool) (string, error) {
-	if stateDirSet {
-		if trimmed := strings.TrimSpace(stateDir); trimmed != "" {
-			absoluteStateDir, err := filepath.Abs(trimmed)
-			if err != nil {
-				return "", err
-			}
-			return mcpauth.StoreRootForStateDir(absoluteStateDir), nil
-		}
-	}
-	return mcpauth.StoreRootFromEnv()
 }
 
 // safeDiagnosticError carries a pre-sanitized, secret-free diagnostic for

@@ -544,6 +544,9 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 	masked = withEvenerStateMask(masked, host.EvenerHubStateRoot)
 	masked = withEvenerStateMask(masked, host.EvenerStateRoot)
 	masked = withMCPOAuthStoreMask(masked, host.EvenerMCPOAuthStoreRoot)
+	for _, extra := range host.EvenerAdditionalMCPOAuthStoreRoots {
+		masked = withMCPOAuthStoreMask(masked, extra)
+	}
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
 	worktree := layout.WorktreeRoot
 

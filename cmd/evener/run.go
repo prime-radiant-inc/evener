@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmdutil"
@@ -228,6 +229,7 @@ func run(ctx context.Context, cfg runConfig) error {
 	// Compute runtime state directory.
 	// Priority: --state-dir flag > EVENER_STATE_DIR env > XDG-computed default.
 	var project identifier.Project
+	stateDirOverride := cfg.stateDir != ""
 	stateDir := cfg.stateDir
 	if stateDir == "" {
 		stateDir = envvars.EVENERStateDir.Getenv()
@@ -275,6 +277,10 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 	}
 	reclaimScratch(cfg.workDir)
+	mcpOAuthStoreRoot, storeRootErr := resolveMCPOAuthStoreRoot(stateDir, stateDirOverride)
+	if storeRootErr != nil {
+		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
+	}
 	// An implicit --resume-last that lands on a record this process cannot
 	// own — a delegate, or a foreign harness's thread — resolves to the newest
 	// root a native resume can own, so a recently-touched delegate or ACP
@@ -441,6 +447,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		ShareTasksWithChildren:      cfg.shareTaskStore,
 		ResultToolName:              cfg.resultToolName,
 		StateDir:                    stateDir,
+		MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 		AcquireSessionOwnership:     reserveSession,
 		Project:                     project,
 		SystemPromptFile:            cfg.systemPrompt,
@@ -510,6 +517,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			DisableMemory:               cfg.disableMemory,
 			LifetimeContext:             ctx,
 			StateDir:                    stateDir,
+			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			Project:                     project,
 			ResolveProfile:              baseSessionCfg.ResolveProfile,
 			StartupModelListing:         startupListing,
@@ -617,6 +625,35 @@ func run(ctx context.Context, cfg runConfig) error {
 
 	fmt.Fprintln(cfg.stdout, result) //nolint:errcheck
 	return nil
+}
+
+// resolveMCPOAuthStoreRoot resolves the host-local MCP OAuth credential store
+// root for CLI commands and session daemons. A hub-spawned daemon always uses
+// the hub-carried root, even when the hub also passes --state-dir for the
+// session state directory. Outside hub-spawned processes, an explicit
+// --state-dir is the operator's chosen credential store and wins over an
+// inherited carrier; otherwise the carried root or host default applies.
+func resolveMCPOAuthStoreRoot(stateDir string, stateDirOverride bool) (string, error) {
+	carried := ""
+	if raw, ok := envvars.EVENERMCPOAuthStoreRoot.LookupEnv(); ok {
+		carried = mcpauth.CleanStoreRoot(raw)
+	}
+	if envvars.EVENERHubSpawned.Getenv() == "1" && carried != "" {
+		return carried, nil
+	}
+	if stateDirOverride {
+		if trimmed := strings.TrimSpace(stateDir); trimmed != "" {
+			absoluteStateDir, err := filepath.Abs(trimmed)
+			if err != nil {
+				return "", err
+			}
+			return mcpauth.StoreRootForStateDir(absoluteStateDir), nil
+		}
+	}
+	if carried != "" {
+		return carried, nil
+	}
+	return mcpauth.StoreRootFromEnv()
 }
 
 // drainEventsVerbose writes every event as a JSON line (NDJSON) to w.

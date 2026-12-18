@@ -308,6 +308,12 @@ type SessionConfig struct {
 	// Snapshots are written to <StateDir>/sessions/ and tasks to <StateDir>/tasks/.
 	StateDir string `json:"-"`
 
+	// MCPOAuthStoreRoot is the host-local MCP OAuth credential store root this
+	// session reads and writes. Runtime-only: the launching hub carries its
+	// resolved root, or the CLI resolves it from --state-dir/default, and a
+	// restored session takes the restorer's value.
+	MCPOAuthStoreRoot string `json:"-"`
+
 	// RendezvousDir is the run directory the hosting daemon registered its
 	// rendezvous entry in (serve's --run-dir, EVENER_RUN_DIR, or the platform
 	// default, resolved by the host before it built this config). The
