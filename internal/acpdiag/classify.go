@@ -58,7 +58,7 @@ func classify(r Resolution, registered, resolved bool, inspectErr, err error) Cl
 		return ClassHarnessError
 	case le.DeadlineExceeded:
 		return ClassTimedOut
-	case le.Exit.Confirmed && !le.Exit.ByEvener:
+	case le.Step != acpclient.StepSpawn && le.Exit.Confirmed && !le.Exit.ByEvener:
 		return ClassExited
 	}
 	return ClassUnknown

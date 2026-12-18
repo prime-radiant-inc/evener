@@ -74,6 +74,10 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 			err: launch(&acpclient.LaunchError{Step: acpclient.StepSessionNew, Exit: acpclient.Exit{Confirmed: true, Code: 2}}, nil), want: ClassExited,
 		},
 		{
+			name: "spawn step failed on the evener side", found: true, resolved: true,
+			err: launch(&acpclient.LaunchError{Step: acpclient.StepSpawn, Exit: acpclient.Exit{Confirmed: true}}, nil), want: ClassUnknown,
+		},
+		{
 			name: "exit never confirmed", found: true, resolved: true,
 			err: launch(&acpclient.LaunchError{Step: acpclient.StepSessionNew}, nil), want: ClassUnknown,
 		},
