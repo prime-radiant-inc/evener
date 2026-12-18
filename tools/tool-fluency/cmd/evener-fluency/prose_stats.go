@@ -96,9 +96,10 @@ func isMessageToUser(call doctor.ToolCallSummary) bool {
 // 7562e63b5, where resultMessages read raw, unnormalized arguments and
 // missed a message shownMessage found).
 type communicateArguments struct {
-	Content string `json:"content"`
-	Message string `json:"message"` // legacy transcripts
-	Output  struct {
+	Content  string `json:"content"`
+	Contents string `json:"contents"`
+	Message  string `json:"message"` // legacy transcripts
+	Output   struct {
 		Message string `json:"message"`
 	} `json:"output"`
 }
@@ -114,12 +115,16 @@ func decodeCommunicateArguments(arguments string) communicateArguments {
 }
 
 // shownMessage returns the one message the app shows the user for a call that
-// carries a message to the user: message, or output.message when message is
-// empty, matching apptranscript.CommunicateMessageFromArguments's precedence
-// on the same normalized decode.
+// carries a message to the user: content, contents, legacy message, or
+// output.message when all top-level spellings are empty, matching
+// apptranscript.CommunicateMessageFromArguments's precedence on the same
+// normalized decode.
 func shownMessage(arguments string) string {
 	args := decodeCommunicateArguments(arguments)
 	if msg := strings.TrimSpace(args.Content); msg != "" {
+		return msg
+	}
+	if msg := strings.TrimSpace(args.Contents); msg != "" {
 		return msg
 	}
 	if msg := strings.TrimSpace(args.Message); msg != "" {
@@ -135,6 +140,9 @@ func resultMessages(arguments string) []string {
 	args := decodeCommunicateArguments(arguments)
 	var out []string
 	message := strings.TrimSpace(args.Content)
+	if message == "" {
+		message = strings.TrimSpace(args.Contents)
+	}
 	if message == "" {
 		message = strings.TrimSpace(args.Message)
 	}

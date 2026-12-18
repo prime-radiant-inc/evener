@@ -735,7 +735,7 @@ Target shape:
 ```json
 {
   "to": "dlg_prior_or_running_delegate",
-  "message": "Check whether the serializer has the same issue.",
+  "content": "Check whether the serializer has the same issue.",
   "max_wait_ms": 120000
 }
 ```

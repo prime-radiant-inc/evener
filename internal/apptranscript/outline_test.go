@@ -1247,6 +1247,37 @@ func TestExtractOutlineMetaDelegateResultState(t *testing.T) {
 	}
 }
 
+func TestExtractOutlineMetaContentAlias(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{"content wins", `{"to":"dlg_1","content":"explicit","contents":"alias","message":"legacy"}`, "explicit"},
+		{"contents alias", `{"to":"dlg_1","contents":"alias","message":"legacy"}`, "alias"},
+		{"legacy message", `{"to":"dlg_1","message":"legacy"}`, "legacy"},
+	} {
+		meta := ExtractOutlineMeta(appwire.ThreadItem{Type: "commandExecution", ToolName: "delegate_send", ArgumentsJSON: tc.args})
+		if meta == nil || meta.Delegate == nil || meta.Delegate.PromptPreview != tc.want {
+			t.Fatalf("%s: delegate outline = %+v, want prompt %q", tc.name, meta, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{"contents alias", `{"file_path":"a.txt","contents":"hello"}`, formatByteCount(5)},
+		{"newline content", `{"file_path":"a.txt","content":"\n"}`, formatByteCount(1)},
+		{"explicit empty content beats contents", `{"file_path":"a.txt","content":"","contents":"hello"}`, formatByteCount(0)},
+	} {
+		write := appwire.ThreadItem{Type: "commandExecution", ToolName: "write_file", ArgumentsJSON: tc.args}
+		if meta := ExtractOutlineMeta(write); meta == nil || meta.SummaryDetail != tc.want {
+			t.Fatalf("%s: write_file outline = %+v, want %s", tc.name, meta, tc.want)
+		}
+	}
+}
+
 func TestExtractOutlineMetaDelegateLaunchOutputReceipt(t *testing.T) {
 	receipt := `{"delegate_id":"dlg_42","child_session_id":"child_1","type":"delegate","status":"running","name":"scout","transcript_ref":"local:child_1","note":"` +
 		strings.Repeat("x", 600) + `"}`

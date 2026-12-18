@@ -2325,7 +2325,11 @@ func toolInputSummary(name string, args json.RawMessage) string {
 
 	case "write_file":
 		path := get("file_path")
-		summary = fmt.Sprintf("%s (%d bytes)", path, len(get("content")))
+		content := get("content")
+		if _, hasContent := m["content"]; !hasContent {
+			content = get("contents")
+		}
+		summary = fmt.Sprintf("%s (%d bytes)", path, len(content))
 
 	case "edit_file":
 		summary = editFileSummary(get("file_path"), extractRenderedEditOps(m))
@@ -2362,9 +2366,12 @@ func toolInputSummary(name string, args json.RawMessage) string {
 		summary = joinSummary(get("target"), quoteIfSet(truncRunes(get("message"), 80)))
 
 	case "delegate_send":
-		// Older transcripts carry the payload under the retired message key;
-		// display only, invocation validation stays prompt-only.
+		// Older transcripts carry the payload under the contents alias or the
+		// retired message key; display only, invocation validation stays prompt-only.
 		payload := get("content")
+		if payload == "" {
+			payload = get("contents")
+		}
 		if payload == "" {
 			payload = get("message")
 		}

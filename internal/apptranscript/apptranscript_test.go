@@ -884,6 +884,9 @@ func TestCommunicateMessageFromArguments(t *testing.T) {
 		want string
 	}{
 		{"message", `{"message":"hello"}`, "hello"},
+		{"contents", `{"contents":"hello"}`, "hello"},
+		{"contents beats output", `{"contents":"direct","output":{"message":"nested"}}`, "direct"},
+		{"content beats contents", `{"content":"explicit","contents":"alias","output":{"message":"nested"}}`, "explicit"},
 		{"output nested", `{"output":{"message":"nested"}}`, "nested"},
 		{"message wins", `{"message":"direct","output":{"message":"nested"}}`, "direct"},
 		{"empty object", `{}`, ""},

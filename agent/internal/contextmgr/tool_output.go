@@ -31,9 +31,10 @@ func parseCommunicateArgs(args json.RawMessage) (endTurn bool, message string) {
 		return false, ""
 	}
 	var payload struct {
-		Content string `json:"content"`
-		Message string `json:"message"` // legacy transcripts
-		Output  *struct {
+		Content  string `json:"content"`
+		Contents string `json:"contents"`
+		Message  string `json:"message"` // legacy transcripts
+		Output   *struct {
 			Message string `json:"message"`
 		} `json:"output"`
 	}
@@ -41,6 +42,9 @@ func parseCommunicateArgs(args json.RawMessage) (endTurn bool, message string) {
 		return false, ""
 	}
 	message = strings.TrimSpace(payload.Content)
+	if message == "" {
+		message = strings.TrimSpace(payload.Contents)
+	}
 	if message == "" {
 		message = strings.TrimSpace(payload.Message)
 	}

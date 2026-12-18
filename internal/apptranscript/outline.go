@@ -126,7 +126,11 @@ func extractCommandOutlineMeta(meta *appwire.ThreadItemOutlineMeta, item appwire
 				meta.SummaryDetail = readLineRange(args, item.Output)
 			}
 		case "write_file":
-			meta.SummaryDetail = formatByteCount(len(stringArg(args, "content")))
+			content := stringArg(args, "content")
+			if _, hasContent := args["content"]; !hasContent {
+				content = stringArg(args, "contents")
+			}
+			meta.SummaryDetail = formatByteCount(len(content))
 		case "edit_file":
 			// The edits[] replacement form carries no patch prefixes, so its
 			// counts come from the replacement fields; a legacy patch-form
@@ -1422,7 +1426,7 @@ func recordedTaskStates(raw json.RawMessage) []recordedTaskState {
 // arguments describe a pending send; a settled result state, when present,
 // carries the child identity and outcome.
 func outlineDelegate(item appwire.ThreadItem, args map[string]any) *appwire.OutlineDelegateMeta {
-	prompt := envvars.FirstNonEmpty(stringArg(args, "prompt"), stringArg(args, "content"), stringArg(args, "message"))
+	prompt := envvars.FirstNonEmpty(stringArg(args, "prompt"), stringArg(args, "content"), stringArg(args, "contents"), stringArg(args, "message"))
 	meta := &appwire.OutlineDelegateMeta{
 		DelegateID:    envvars.FirstNonEmpty(stringArg(args, "delegate_id"), stringArg(args, "target"), stringArg(args, "to")),
 		PromptPreview: clipBytes(prompt, outlineSummaryTargetClip),

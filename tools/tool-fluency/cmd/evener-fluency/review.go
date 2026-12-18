@@ -199,11 +199,13 @@ type delegateArguments struct {
 // delegateSendArguments decodes a delegate_send call's arguments: to, the
 // delegate_id or "caller" it addressed, and content, the text delivered
 // there (DefDelegateSend, agent/internal/tool/definitions.go). Older
-// transcripts carry the text under message.
+// transcripts carry the text under message, and recorded aliases may carry it
+// under contents.
 type delegateSendArguments struct {
-	To      string `json:"to"`
-	Content string `json:"content"`
-	Message string `json:"message"`
+	To       string `json:"to"`
+	Content  string `json:"content"`
+	Contents string `json:"contents"`
+	Message  string `json:"message"`
 }
 
 // decodeDelegateSendArguments decodes a delegate_send call's arguments once,
@@ -241,6 +243,9 @@ func delegateBrief(call doctor.ToolCallSummary) string {
 		}
 		if args.Content != "" {
 			return args.Content
+		}
+		if args.Contents != "" {
+			return args.Contents
 		}
 		return args.Message
 	default:

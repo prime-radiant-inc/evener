@@ -341,7 +341,7 @@ ordinary top-level session on the Manager's local hub. It attaches the requested
 receive question and terminal-result notices even when no browser is open.
 Read a pending question with `job_status` and
 `hub:{ref:"local:WORKSPACE_ID"}`, then send an answer with `delegate_send` using
-the returned ref, `input_mode:"start"`, `message`, a fresh
+the returned ref, `input_mode:"start"`, `content`, a fresh
 `client_mutation_id`, and the returned `expected_instance_id`. A notification
 alone never answers a question. Resolve a pending approval with
 `session_control` and the approval's `escalationId` instead.
