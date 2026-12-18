@@ -54,7 +54,7 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 
 ## Agent workflow budget
 
-- **Review.** Run `par` once on the finished change before opening a PR. After that, RoboRev is the review; skip reviewer fan-out on each round.
+- **Review.** Run `par` on the finished change before opening a PR (re-running up to 2 rounds on code until clean, or using the remote-host substitute stack in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when local tools are absent). After the PR is open, RoboRev is the review; skip reviewer fan-out on each round.
 - **Spec review.** A spec judged ready stays ready unless implementation reveals a defect in it. Three spec-review rounds without convergence go to Jesse.
 - **Duplicate delegates.** Check running delegates for one already working on the same question or commit before starting another.
 - **Polling and servers.** Avoid `sleep` and polling loops, and give any server or loop you start a time bound.
@@ -67,7 +67,7 @@ Before changing `cmd/evener-hub/frontend`, `appwire-client/typescript`, or `mobi
 
 Before submitting, pushing, shepherding, or enqueuing a PR, read [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md).
 
-- Run `/simplify-code` before opening a PR and use `/shepherd-pr` while shepherding it.
-- Batch each review round into one push and one background settle wait, inspect both RoboRev's combined review comment and `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
+- Run `/simplify-code` before opening a PR (or its substitute in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#pre-pr-quality-and-skills) when absent) and use `/shepherd-pr` while shepherding it.
+- Batch each review round into one push and one background settle wait, inspect RoboRev's combined review comment and (when the local CLI is installed) `roborev list --open`, triage findings red-test-first with evidence, and drop cosmetic, speculative, and un-reproduced non-blocking findings by default; file an issue only for a verified, reachable defect or concrete operational cost after checking open issues for duplicates.
 - The issue-filing bar applies to every review source (`par`, `/simplify-code`, and RoboRev). Never open a public GitHub issue for a defect in code not yet merged to `main`; record deferred non-security branch findings in the PR body and file post-merge only if still live on `main`, and send exploitable security findings privately to the developer, including while a fix is pending.
-- Use the merge queue (`scripts/ops/merge-enqueue.sh`) for ordinary merges rather than bare `gh pr merge --squash`, follow [docs/developing-evener/pr-shepherding.md](docs/developing-evener/pr-shepherding.md) for the two documented `--admin` squash-merge exceptions (repeated ambient base-flake drops and conclusively refuted findings), and branch post-squash follow-ups from `origin/main`.
+- Use the merge queue (`scripts/ops/merge-enqueue.sh`) automatically for clean ordinary PRs rather than bare `gh pr merge --squash` (honoring the must-ask gates in [pr-shepherding.md](docs/developing-evener/pr-shepherding.md#merging-through-the-merge-queue)), spawn a parallel root-cause lane when the same ambient base flake drops a green PR repeatedly, ask Jesse before any `--admin` override or queue-jump, and branch post-squash follow-ups from `origin/main`.
