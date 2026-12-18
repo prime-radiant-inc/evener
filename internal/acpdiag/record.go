@@ -60,6 +60,11 @@ func Clear(root, id string) error {
 	if err != nil {
 		return err
 	}
+	// Every successful launch clears; a record that is not there needs no
+	// directory sync.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	return fsatomic.Remove(path)
 }
 

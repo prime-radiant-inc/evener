@@ -2,6 +2,7 @@ package acpdiag
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -105,6 +106,16 @@ func TestRecordLoadClearRoundTrip(t *testing.T) {
 	}
 	if err := Clear(root, "pi"); err != nil {
 		t.Fatalf("Clear of a missing record: %v", err)
+	}
+}
+
+func TestClearOfMissingRecordCreatesNothing(t *testing.T) {
+	root := t.TempDir()
+	if err := Clear(root, "pi"); err != nil {
+		t.Fatalf("Clear of a missing record: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "harness-diagnostics")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Clear created the record directory: %v", err)
 	}
 }
 

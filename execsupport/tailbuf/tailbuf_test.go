@@ -71,6 +71,23 @@ func TestBufferConcurrentWrites(t *testing.T) {
 	}
 }
 
+func TestBufferManySmallWritesKeepLastLimitBytes(t *testing.T) {
+	const limit = 10
+	b := New(limit)
+	var all []byte
+	for i := range 50 {
+		chunk := []byte{byte('a' + i%26), byte('A' + i%26), byte('0' + i%10)}[:1+i%3]
+		all = append(all, chunk...)
+		_, _ = b.Write(chunk)
+	}
+	if got, want := b.String(), string(all[len(all)-limit:]); got != want {
+		t.Fatalf("String() = %q, want %q", got, want)
+	}
+	if !b.Wrapped() {
+		t.Fatal("Wrapped() = false after dropping bytes")
+	}
+}
+
 func TestBufferOversizedSingleWriteKeepsTail(t *testing.T) {
 	b := New(5)
 	n, err := b.Write([]byte("hello world"))
