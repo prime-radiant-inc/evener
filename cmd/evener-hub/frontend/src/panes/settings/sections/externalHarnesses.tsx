@@ -66,8 +66,16 @@ function connectorName(entry: Entry) {
   const path = entry.connector ?? "";
   return path.slice(path.lastIndexOf("/") + 1) || entry.recipe?.packages[0] || "";
 }
+// Current built-in rows always report the resolved agent's source. A hub on
+// the previous release never sends it, and its install downloads the full
+// bundle and enables the selection, so the connector-only wording would
+// misdescribe what that host does.
+function installVerb(entry: Entry) {
+  return entry.agentSource ? verbs.install : "Install and enable";
+}
 function confirmTitle(entry: Entry, action: "install" | "disable" | "remove") {
-  return action === "install" ? `Install connector for ${entry.label}?` : `${verbs[action]} ${entry.label}?`;
+  if (action === "install") return `${installVerb(entry)} ${entry.agentSource ? "for " : ""}${entry.label}?`;
+  return `${verbs[action]} ${entry.label}?`;
 }
 function stageLabel(stage: string) {
   return Object.hasOwn(stages, stage) ? stages[stage] : "Setup";
@@ -322,7 +330,11 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                           : setConfirm({ entry, action, host: inventory.host, account: inventory.account })
                       }
                     >
-                      {action === "check" && (needsLogin || entry.repairRequired) ? "Check again" : verbs[action]}
+                      {action === "check" && (needsLogin || entry.repairRequired)
+                        ? "Check again"
+                        : action === "install"
+                          ? installVerb(entry)
+                          : verbs[action]}
                     </Button>
                   ))}
                 </div>
@@ -335,7 +347,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
         <ConfirmDialog
           open
           title={confirmTitle(confirm.entry, confirm.action)}
-          confirmLabel={verbs[confirm.action]}
+          confirmLabel={confirm.action === "install" ? installVerb(confirm.entry) : verbs[confirm.action]}
           destructive={confirm.action !== "install"}
           onCancel={() => setConfirm(null)}
           onConfirm={() => void run(confirm.entry, confirm.action)}

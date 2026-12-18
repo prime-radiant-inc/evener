@@ -16,6 +16,9 @@ const pi = {
   manual: false,
   registered: false,
   installed: false,
+  // Current built-in rows always carry the resolved agent's source; a hub on
+  // the previous release never sends it.
+  agentSource: "path",
   recipe: { packages: ["pi-acp"], versions: ["1.2.3"], sources: ["registry.example"], supported: true },
 };
 const section = "external-harnesses";
@@ -148,7 +151,10 @@ test("shows independent connection, turn refusal, manual override and operation 
             id: "legacy",
             label: "Legacy host fixture",
             installed: true,
+            agentSource: undefined,
           },
+          { ...pi, id: "current", label: "Current host fixture" },
+          { ...pi, id: "older", label: "Older host fixture", agentSource: undefined },
         ],
       }) as never,
   );
@@ -168,6 +174,9 @@ test("shows independent connection, turn refusal, manual override and operation 
   // installed row from that host must not offer Install: the button would only
   // produce the generic host-did-not-confirm notice.
   for (const name of ["manual", "busy", "repair", "unsupported", "legacy"]) expect(action("install", name)).toBeNull();
+  // An older hub's install also enables the selection, so the offered action
+  // must not carry the connector-only wording a current hub earns.
+  expect(action("install", "current")!.textContent).not.toBe(action("install", "older")!.textContent);
   expect(action("remove", "manual")).toBeNull();
   expect(screen.getByText(unsupportedReason)).toBeTruthy();
   expect(row("unsupported").querySelector("[data-installer-note]")?.textContent).toContain(unsupportedReason);
