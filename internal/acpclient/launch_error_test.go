@@ -321,7 +321,11 @@ func TestCleanCloseDoesNotWaitForStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if syscall.Kill(n, 0) != nil {
+	holder, err := os.FindProcess(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holder.Signal(syscall.Signal(0)) != nil {
 		t.Fatal("the descendant exited, so Close was not tested against a held stderr")
 	}
 }
