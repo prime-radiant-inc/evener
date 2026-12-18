@@ -1,0 +1,128 @@
+package acpdiag
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpprofile"
+)
+
+// registerMissingAgentPi enables the built-in pi row with its connector staged
+// and no agent on PATH, the state Settings reports as a missing program.
+func registerMissingAgentPi(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses-managed.toml"), []byte("enabled = [\"pi\"]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestBuildMatchesSettingsFacts(t *testing.T) {
+	root := registerMissingAgentPi(t)
+	entry, found, err := acpprofile.Inspect(root, "pi")
+	if err != nil || !found || entry.Missing == nil {
+		t.Fatalf("Inspect = %+v, %v, %v; want a registered row with a missing program", entry, found, err)
+	}
+
+	d, ok := Build(context.Background(), Input{
+		Root: root, ID: "pi", Launcher: LauncherSession, WorkingDir: "/work",
+		Err: errors.New("lookup failed"), Env: []string{"PATH=/usr/bin"}, Now: time.Unix(100, 0).UTC(),
+	})
+	if !ok {
+		t.Fatal("Build declined a failure")
+	}
+	if d.Class != ClassProgramMissing {
+		t.Fatalf("Class = %q, want %q", d.Class, ClassProgramMissing)
+	}
+	if !reflect.DeepEqual(d.Resolution.Missing, entry.Missing) {
+		t.Fatalf("Resolution.Missing = %+v, Inspect Missing = %+v", d.Resolution.Missing, entry.Missing)
+	}
+	if d.PATH != "/usr/bin" || d.Launcher != LauncherSession || d.WorkingDir != "/work" || d.ID != "pi" {
+		t.Fatalf("diagnostic context wrong: %+v", d)
+	}
+}
+
+func TestBuildUnregisteredHarnessIsNotEnabled(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	d, ok := Build(context.Background(), Input{Root: root, ID: "no-such-harness", Err: errors.New("lookup failed")})
+	if !ok || d.Class != ClassNotEnabled {
+		t.Fatalf("Build = %+v, %v; want not_enabled", d, ok)
+	}
+}
+
+func TestBuildUnreadableRegistryNamesFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "acp-harnesses.toml")
+	if err := os.WriteFile(path, []byte("this is = = not toml"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := Build(context.Background(), Input{Root: root, ID: "pi", Err: errors.New("lookup failed")})
+	if !ok || d.Class != ClassRegistryUnreadable {
+		t.Fatalf("Build = %+v, %v; want registry_unreadable", d, ok)
+	}
+	if !strings.Contains(d.Resolution.RegistryError, path) {
+		t.Fatalf("RegistryError %q does not name %s", d.Resolution.RegistryError, path)
+	}
+}
+
+func TestBuildCopiesLaunchFacts(t *testing.T) {
+	root := t.TempDir()
+	le := &acpclient.LaunchError{
+		Step: acpclient.StepSessionNew, Elapsed: time.Second, Exit: acpclient.Exit{Code: 3, Confirmed: true},
+		Peer: &acpclient.PeerError{Code: -32000, Message: "peer text"}, Stderr: "stderr text",
+		InitializeName: "pi-acp", InitializeVersion: "0.0.35",
+	}
+	d, ok := Build(context.Background(), Input{Root: root, ID: "x", Err: le})
+	if !ok {
+		t.Fatal("Build declined a failure")
+	}
+	if d.Step != string(le.Step) || d.Elapsed != le.Elapsed || d.Exit != le.Exit || d.Peer != le.Peer ||
+		d.Stderr != le.Stderr || d.InitializeName != "pi-acp" || d.InitializeVersion != "0.0.35" {
+		t.Fatalf("launch facts not copied: %+v", d)
+	}
+	if d.AgentVersion != "" {
+		t.Fatalf("AgentVersion %q set for an unresolved profile", d.AgentVersion)
+	}
+}
+
+func TestBuildSkipsCancellation(t *testing.T) {
+	for _, err := range []error{nil, context.Canceled, errors.Join(errors.New("x"), context.Canceled)} {
+		if _, ok := Build(context.Background(), Input{Root: t.TempDir(), ID: "pi", Err: err}); ok {
+			t.Fatalf("Build produced a diagnostic for %v", err)
+		}
+	}
+}
+
+func TestSummaryHasNoDetail(t *testing.T) {
+	d := Diagnostic{
+		Class: ClassHarnessError, Step: "session_new", PATH: "/bin", Account: "me",
+		DeclaredEnv: []EnvName{{Name: "KEY", Set: true}}, Peer: &acpclient.PeerError{Message: "m"}, Stderr: "e",
+	}
+	s := d.Summary()
+	if s.Stderr != "" || s.PATH != "" || s.Account != "" || s.Peer != nil || s.DeclaredEnv != nil {
+		t.Fatalf("Summary kept detail: %+v", s)
+	}
+	if s.Class != d.Class || s.Step != d.Step {
+		t.Fatalf("Summary dropped summary fields: %+v", s)
+	}
+	if d.Stderr == "" {
+		t.Fatal("Summary mutated its receiver")
+	}
+}

@@ -1,0 +1,166 @@
+// Package acpdiag turns a failed ACP harness launch and the profile's
+// inventory facts into one classified diagnostic, renders it per audience, and
+// owns the per-profile record of the latest failure. Nothing here decides
+// whether a harness may launch.
+package acpdiag
+
+import (
+	"context"
+	"errors"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpprofile"
+)
+
+// Tier selects how much of a diagnostic a surface shows. Fields added later
+// belong to TierDetail unless a surface needs them.
+type Tier int
+
+const (
+	TierSummary Tier = iota
+	TierDetail
+)
+
+// Launcher names the code path that attempted the launch.
+type Launcher string
+
+const (
+	LauncherCheck    Launcher = "check"
+	LauncherSession  Launcher = "session"
+	LauncherResume   Launcher = "resume"
+	LauncherDelegate Launcher = "delegate"
+)
+
+// Resolution is what Evener resolved for the profile, from the same facts
+// Settings shows for its row.
+type Resolution struct {
+	// Source is "manual" or "path".
+	Source           string                  `json:"source,omitempty"`
+	RegistryPath     string                  `json:"registryPath,omitempty"`
+	Connector        string                  `json:"connector,omitempty"`
+	ConnectorVersion string                  `json:"connectorVersion,omitempty"`
+	Agent            string                  `json:"agent,omitempty"`
+	AgentPath        string                  `json:"agentPath,omitempty"`
+	AgentRealPath    string                  `json:"agentRealPath,omitempty"`
+	Node             string                  `json:"node,omitempty"`
+	Missing          *acpprofile.MissingFact `json:"missing,omitempty"`
+	LaunchBlocked    bool                    `json:"launchBlocked,omitempty"`
+	Shadowed         []acpprofile.Candidate  `json:"shadowed,omitempty"`
+	RegistryError    string                  `json:"registryError,omitempty"`
+}
+
+// ResolutionFrom reads the resolution facts out of an inventory entry.
+func ResolutionFrom(root string, e acpprofile.InventoryEntry) Resolution {
+	r := Resolution{
+		Source: e.AgentSource, RegistryPath: e.ConfigPath,
+		Connector: e.Connector, ConnectorVersion: e.ConnectorVersion,
+		Agent: e.Agent, AgentPath: e.AgentPath, Node: e.Node,
+		Missing: e.Missing, LaunchBlocked: e.LaunchBlocked, Shadowed: e.Shadowed,
+	}
+	if e.AgentPath != "" {
+		if real, err := filepath.EvalSymlinks(e.AgentPath); err == nil {
+			r.AgentRealPath = real
+		}
+	}
+	return r
+}
+
+// EnvName is a declared environment variable's name and whether the harness
+// received it. Values are never recorded.
+type EnvName struct {
+	Name string `json:"name"`
+	Set  bool   `json:"set"`
+}
+
+// Diagnostic describes one failed harness launch. ID is the profile id. PATH,
+// Account, DeclaredEnv, Peer and Stderr are the Detail tier.
+type Diagnostic struct {
+	ID                string               `json:"id"`
+	Time              time.Time            `json:"time"`
+	Launcher          Launcher             `json:"launcher"`
+	WorkingDir        string               `json:"workingDir,omitempty"`
+	Class             Class                `json:"class"`
+	Step              string               `json:"step,omitempty"`
+	Elapsed           time.Duration        `json:"elapsed"`
+	Exit              acpclient.Exit       `json:"exit"`
+	Resolution        Resolution           `json:"resolution"`
+	InitializeName    string               `json:"initializeName,omitempty"`
+	InitializeVersion string               `json:"initializeVersion,omitempty"`
+	AgentVersion      string               `json:"agentVersion,omitempty"`
+	PATH              string               `json:"path,omitempty"`
+	Account           string               `json:"account,omitempty"`
+	DeclaredEnv       []EnvName            `json:"declaredEnv,omitempty"`
+	Peer              *acpclient.PeerError `json:"peer,omitempty"`
+	Stderr            string               `json:"stderr,omitempty"`
+}
+
+// Summary returns the diagnostic without its Detail tier.
+func (d Diagnostic) Summary() Diagnostic {
+	d.PATH, d.Account, d.DeclaredEnv, d.Peer, d.Stderr = "", "", nil, nil, ""
+	return d
+}
+
+// Input is everything Build needs about one failed launch. Resolved is true
+// when Lookup succeeded and Profile is the profile that was launched.
+type Input struct {
+	Root, ID   string
+	Profile    acpprofile.Profile
+	Resolved   bool
+	Env        []string
+	Launcher   Launcher
+	WorkingDir string
+	Err        error
+	Now        time.Time
+}
+
+// Build classifies a failed launch from the profile's inventory facts and the
+// launch error. It returns false when there is nothing to report: no error, or
+// a launch the caller cancelled. When the profile did not resolve there is no
+// profile to probe, so Build never runs the agent.
+func Build(ctx context.Context, in Input) (Diagnostic, bool) {
+	if in.Err == nil || errors.Is(in.Err, context.Canceled) {
+		return Diagnostic{}, false
+	}
+	d := Diagnostic{ID: in.ID, Time: in.Now, Launcher: in.Launcher, WorkingDir: in.WorkingDir}
+	d.PATH, _ = lookupEnv(in.Env, "PATH")
+
+	entry, found, inspectErr := acpprofile.Inspect(in.Root, in.ID)
+	if inspectErr != nil {
+		d.Resolution.RegistryError = inspectErr.Error()
+	} else if found {
+		d.Resolution = ResolutionFrom(in.Root, entry)
+	}
+	d.Class = classify(d.Resolution, found && entry.Registered, in.Resolved, inspectErr, in.Err)
+
+	var le *acpclient.LaunchError
+	if errors.As(in.Err, &le) {
+		d.Step, d.Elapsed, d.Exit, d.Peer, d.Stderr = string(le.Step), le.Elapsed, le.Exit, le.Peer, le.Stderr
+		d.InitializeName, d.InitializeVersion = le.InitializeName, le.InitializeVersion
+	}
+	if in.Resolved {
+		d.AgentVersion = in.Profile.Version(ctx)
+		for _, name := range in.Profile.DeclaredEnv() {
+			_, set := lookupEnv(in.Env, name)
+			d.DeclaredEnv = append(d.DeclaredEnv, EnvName{Name: name, Set: set})
+		}
+	}
+	if u, err := user.Current(); err == nil {
+		d.Account = u.Username
+	}
+	return d, true
+}
+
+// lookupEnv returns the last value env assigns to name, as exec resolves
+// duplicates.
+func lookupEnv(env []string, name string) (value string, set bool) {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			value, set = v, true
+		}
+	}
+	return value, set
+}
