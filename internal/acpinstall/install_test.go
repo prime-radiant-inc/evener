@@ -633,3 +633,55 @@ func TestPreUpgradeCodexAgentFileIsALeftover(t *testing.T) {
 		t.Fatalf("the old agent package was treated as damage: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestRemoveDeletesOnlyThePublicationItNames(t *testing.T) {
+	stateDir := t.TempDir()
+	stage := func(id string) string {
+		bin := filepath.Join(stateDir, "harnesses", id, "bin")
+		if err := os.MkdirAll(bin, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("connector"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(stateDir, "harnesses", id)
+	}
+	published, sibling := stage("codex"), stage("sibling")
+	if err := Remove(stateDir, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(published); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("publication survived removal: %v", err)
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("removal touched a sibling publication: %v", err)
+	}
+	if err := Remove(stateDir, "codex"); err != nil {
+		t.Fatalf("repeated removal: %v", err)
+	}
+	if err := Remove(stateDir, "not-a-recipe"); err == nil {
+		t.Fatal("removed an unknown recipe")
+	}
+}
+
+// A symlinked harnesses directory would let a relative publication name
+// address a tree outside the state root.
+func TestRemoveRefusesASymlinkedHarnessesDirectory(t *testing.T) {
+	stateDir, elsewhere := t.TempDir(), t.TempDir()
+	published := filepath.Join(elsewhere, "codex", "bin")
+	if err := os.MkdirAll(published, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(published, "codex-acp"), []byte("connector"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(stateDir, "harnesses")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(stateDir, "codex"); err == nil {
+		t.Fatal("removed through a symlinked harnesses directory")
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "codex")); err != nil {
+		t.Fatalf("removal reached outside the state root: %v", err)
+	}
+}

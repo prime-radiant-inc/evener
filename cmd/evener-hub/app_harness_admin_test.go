@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -139,16 +141,32 @@ func TestHarnessRemoveDeletesOnlyItsManagedDirectory(t *testing.T) {
 	if err := os.MkdirAll(sibling, 0700); err != nil {
 		t.Fatal(err)
 	}
+	// A check result describes the publication that removal deletes.
+	h.mu.Lock()
+	h.checks = map[string]harnessCheck{"codex": {opID: "stale", profile: "stale", result: "opened", agentVersion: "9.9.9"}}
+	h.mu.Unlock()
 	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "remove completion", func() bool {
-		e := row().Operation
-		return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+		h.mu.Lock()
+		op, ok := h.operations["codex"]
+		h.mu.Unlock()
+		return ok && op.ID == result.Operation.ID && (op.Stage == "complete" || op.Stage == "failed")
 	})
-	if op := row().Operation; op == nil || op.Stage != "complete" {
+	// Removal retires the cached publication state: a check result describes
+	// the directory that is now gone.
+	h.mu.Lock()
+	op := h.operations["codex"]
+	_, checked := h.checks["codex"]
+	_, inspected := h.inspections["codex"]
+	h.mu.Unlock()
+	if op.Stage != "complete" {
 		t.Fatalf("remove operation = %+v", op)
+	}
+	if checked || inspected {
+		t.Fatalf("removal kept cached publication state: check=%v inspection=%v", checked, inspected)
 	}
 	if _, err := os.Stat(filepath.Join(root, "harnesses", "codex")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("managed directory survived: %v", err)
@@ -397,4 +415,105 @@ func TestHarnessInstallPublishesWithoutEnabling(t *testing.T) {
 	if e := row(); e.Connector == "" || e.Registered {
 		t.Fatalf("row after install = %+v", e)
 	}
+}
+
+// A retained record outlives its daemon; there is no process left to close, so
+// it must not hold the managed directory for the retention window.
+func TestHarnessRemoveIgnoresACrashedRecord(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	stateDir, sessionID := t.TempDir(), "crashed-codex"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ACPHarness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Roster = hubcore.NewRosterWithEntries(hubcore.LiveEntry{
+		Entry:     rendezvous.Entry{PID: os.Getpid(), StateDir: stateDir},
+		SessionID: sessionID, Crashed: true,
+	})
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "remove completion", func() bool {
+		e := rowOperation(h, "codex")
+		return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+	})
+	if op := rowOperation(h, "codex"); op == nil || op.Stage != "complete" {
+		t.Fatalf("remove operation = %+v", op)
+	}
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a crashed record blocked removal: %v", err)
+	}
+}
+
+// A claim the hub cannot identify is still a process that may be running this
+// harness: removal must count it as live rather than delete underneath it.
+func TestHarnessRemoveTreatsAnUnconfirmedOwnerAsLive(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	stateDir, sessionID := t.TempDir(), "unconfirmed-codex"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ACPHarness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, SourceID: "local",
+		ThreadID: sessionID, SessionID: sessionID, StateDir: stateDir, WorkingDir: t.TempDir(),
+	})
+	roster := hubcore.NewRoster(runDir, fakeProber{shouldFail: true})
+	roster.SetProcessIdentity(func(rendezvous.Entry) hubcore.ProcessIdentity { return hubcore.ProcessIdentityUnknown })
+	roster.Refresh()
+	if len(roster.Snapshot().Unconfirmed) == 0 {
+		t.Fatalf("fixture is not unconfirmed: %+v", roster.Snapshot())
+	}
+	h.cfg.Roster = roster
+	_, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("remove under an unconfirmed owner = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "harnesses", "codex")); statErr != nil {
+		t.Fatalf("remove deleted a possibly running installation: %v", statErr)
+	}
+}
+
+// rowOperation reads the receipt the inventory publishes for id.
+func rowOperation(h *harnessAdmin, id string) *appwire.HarnessOperation {
+	result, err := h.list(context.Background(), appwire.EmptyParams{})
+	if err != nil {
+		return nil
+	}
+	for _, e := range result.Entries {
+		if e.ID == id {
+			return e.Operation
+		}
+	}
+	return nil
+}
+
+// An operation rewrites the tree it owns; a scan started inside that window
+// would record the intermediate state as damage.
+func TestHarnessRecoveryWaitsForAnActiveOperation(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "harnesses", "codex", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		h := new(harnessAdmin)
+		h.operations = map[string]appwire.HarnessOperation{"codex": {ID: "op", Action: "remove", Stage: "removing"}}
+		row := harnessRow(t, h, "codex")
+		time.Sleep(10 * time.Second)
+		row()
+		synctest.Wait()
+		h.mu.Lock()
+		i := h.inspections["codex"]
+		h.mu.Unlock()
+		if i == nil || !i.pending {
+			t.Fatalf("recovery verified a tree under an active operation")
+		}
+	})
 }

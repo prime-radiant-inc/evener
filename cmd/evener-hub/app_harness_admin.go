@@ -2,9 +2,10 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/user"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -149,9 +150,12 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 		e := entries[idx]
 		r := harnessEntry(e)
 		h.recovery(root, e.PrivateExecutable, &r)
+		// Session meta lives on disk: read it before taking h.mu so inventory
+		// never waits on these loads.
+		live := p.Action == "remove" && h.liveHarness(p.ID)
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if op, ok := h.operations[p.ID]; ok && op.Stage != "failed" && op.Stage != "complete" {
+		if op, ok := h.operations[p.ID]; ok && operationActive(op) {
 			if op.Action != p.Action {
 				return result, appwire.HostBusyOperation(op.ID, "A harness action is running.")
 			}
@@ -161,7 +165,7 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 		if !harnessActionAllowed(r, p.Action) {
 			return result, unavailable
 		}
-		if p.Action == "remove" && h.liveHarness(p.ID) {
+		if live {
 			return result, appwire.Conflict("Close the running harness session before removing its installation.")
 		}
 		op := appwire.HarnessOperation{ID: uuid.NewString(), Action: p.Action, Stage: "queued"}
@@ -179,37 +183,60 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 	return result, unavailable
 }
 
-// liveHarness reports whether a live session on this hub runs harness id. A
-// live roster entry carries the ACP state directory its session meta lives in,
-// and that meta names the owning harness profile.
+// liveHarness reports whether a session the hub still owns runs harness id. It
+// reads one roster publication and loads session meta without the roster lock;
+// a session whose ownership cannot be confirmed counts as live, because removal
+// must not delete a publication out from under a process it cannot identify.
 func (h *harnessAdmin) liveHarness(id string) bool {
 	if h.cfg.Roster == nil {
 		return false
 	}
-	for _, entry := range h.cfg.Roster.List() {
-		if sessionRunsHarness(entry.StateDir, entry.SessionID, id) {
+	snap := h.cfg.Roster.Snapshot()
+	for _, entry := range snap.Live {
+		if entry.Crashed {
+			// A retained record outlives its daemon: nothing is left to close.
+			continue
+		}
+		if sessionOwnedByHarness(entry.StateDir, entry.SessionID, id) {
 			return true
 		}
 		for _, child := range entry.RunningSubagentIDs {
-			if sessionRunsHarness(entry.StateDir, child, id) {
+			if sessionOwnedByHarness(entry.StateDir, child, id) {
 				return true
 			}
+		}
+	}
+	for _, claim := range snap.Unconfirmed {
+		if sessionOwnedByHarness(claim.StateDir, claim.SessionID, id) {
+			return true
 		}
 	}
 	return false
 }
 
-func sessionRunsHarness(stateDir, sessionID, id string) bool {
+// sessionOwnedByHarness reports whether a session names harness id as its ACP
+// harness. A meta the hub cannot read leaves ownership unconfirmed, and an
+// unconfirmed owner counts as live.
+func sessionOwnedByHarness(stateDir, sessionID, id string) bool {
 	if stateDir == "" || sessionID == "" {
 		return false
 	}
 	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
-	return err == nil && meta.ACPHarness == id
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return meta.ACPHarness == id
 }
 
 // installHarness publishes a connector. Tests replace it to exercise an
 // install that completes without reaching the network.
 var installHarness = acpinstall.Install
+
+// operationActive reports whether an operation still owns its harness: a
+// queued or running stage, as opposed to a finished receipt.
+func operationActive(op appwire.HarnessOperation) bool {
+	return op.ID != "" && op.Stage != "failed" && op.Stage != "complete"
+}
 
 // Re-read manual overrides and PATH after dispatch; never overwrite an installation.
 func installAvailableHarness(ctx context.Context, root, id string) error {
@@ -293,7 +320,17 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		}
 	case "remove":
 		stage("removing")
-		err = os.RemoveAll(filepath.Join(root, "harnesses", id))
+		// Inspections read the same bytes removal deletes; holding hashMu keeps
+		// a concurrent verification off the half-removed tree.
+		h.hashMu.Lock()
+		err = acpinstall.Remove(root, id)
+		h.hashMu.Unlock()
+		if err == nil {
+			h.mu.Lock()
+			delete(h.inspections, id)
+			delete(h.checks, id)
+			h.mu.Unlock()
+		}
 	}
 	if err != nil {
 		if op.Action == "install" {

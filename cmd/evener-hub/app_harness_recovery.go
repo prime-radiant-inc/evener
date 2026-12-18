@@ -46,6 +46,11 @@ func (h *harnessAdmin) recovery(root string, privateExecutable bool, r *appwire.
 		i = &harnessInspection{dir: dir, privateExecutable: privateExecutable, pending: true}
 		h.inspections[r.ID] = i
 	}
+	// An operation rewrites this tree; a scan started inside its window would
+	// record the intermediate state as damage.
+	if op, ok := h.operations[r.ID]; ok && operationActive(op) {
+		return
+	}
 	if !i.scanning && !time.Now().Before(i.nextScan) {
 		i.scanning = true
 		go func(id string) {

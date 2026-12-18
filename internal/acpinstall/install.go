@@ -108,6 +108,31 @@ func harnessDir(stateDir string) (string, error) {
 	return parent, nil
 }
 
+// Remove deletes the managed publication for id. It keeps the same directory
+// discipline as installation: a harnesses parent that is not a real directory is
+// refused, and deletion stays rooted there so a symlinked child cannot redirect
+// it. An absent publication is not an error.
+func Remove(stateDir, id string) error {
+	dst, err := location(stateDir, id)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(filepath.Dir(dst))
+	if errors.Is(err, fs.ErrNotExist) {
+		damaged.Delete(dst)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.RemoveAll(id); err != nil {
+		return err
+	}
+	damaged.Delete(dst)
+	return nil
+}
+
 // Inspect verifies installed bytes without starting a vendor process. An absent
 // installation returns false, nil; ambiguous files require manual inspection.
 func Inspect(stateDir, id string) (bool, error) {
