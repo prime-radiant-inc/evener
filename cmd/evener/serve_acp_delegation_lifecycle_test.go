@@ -956,12 +956,47 @@ func runDelegationOutcome(t *testing.T, row delegationOutcomeRow) {
 	}
 }
 
-// managedAdapterRows names the three Settings-managed connectors and the
-// recipe command each one resolves on the host's own PATH.
-var managedAdapterRows = []struct{ id, command string }{
-	{"pi", "pi-acp"},
-	{"claude", "claude-agent-acp"},
-	{"codex", "codex-acp"},
+// managedAdapterRow names one Settings-managed connector: the recipe command
+// the registry resolves from Evener's managed directory, the operator-owned
+// agent the connector drives, and whether the connector runs on Node.
+type managedAdapterRow struct {
+	id, command, agent string
+	needsNode          bool
+}
+
+// managedAdapterRows names the three Settings-managed connectors.
+var managedAdapterRows = []managedAdapterRow{
+	{"pi", "pi-acp", "pi", true},
+	{"claude", "claude-agent-acp", "claude", false},
+	{"codex", "codex-acp", "codex", true},
+}
+
+// hostConnector resolves the connector this host has for a managed recipe on
+// its PATH: the fixture stages that copy where the registry looks, so the live
+// gate never reads the developer's own state root.
+func hostConnector(row managedAdapterRow) (string, bool) {
+	path, err := exec.LookPath(row.command)
+	if err != nil {
+		return "", false
+	}
+	return path, true
+}
+
+// stageManagedConnector places the host's connector in the fixture's managed
+// directory, the way an install publishes it there: the registry resolves a
+// managed recipe's connector from that directory alone. The staged launcher
+// execs the host's real installation, so the adapter under test stays the one
+// the operator runs rather than a stand-in.
+func stageManagedConnector(t *testing.T, root, id, command, connector string) {
+	t.Helper()
+	bin := filepath.Join(root, "harnesses", id, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", connector)
+	if err := os.WriteFile(filepath.Join(bin, command), []byte(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestServeACPDelegationInstalledAdapterOpensSession qualifies every managed
@@ -985,10 +1020,20 @@ func TestServeACPDelegationInstalledAdapterOpensSession(t *testing.T) {
 
 	for _, row := range managedAdapterRows {
 		t.Run(row.id, func(t *testing.T) {
-			if _, err := exec.LookPath(row.command); err != nil {
-				t.Skipf("%s adapter %q is not installed on this host: %v", row.id, row.command, err)
+			connector, ok := hostConnector(row)
+			if !ok {
+				t.Skipf("%s connector %q is not installed on this host", row.id, row.command)
+			}
+			if _, err := exec.LookPath(row.agent); err != nil {
+				t.Skipf("%s agent %q is not installed on this host: %v", row.id, row.agent, err)
+			}
+			if row.needsNode {
+				if _, err := exec.LookPath("node"); err != nil {
+					t.Skipf("%s connector runs on Node, which is not installed on this host: %v", row.id, err)
+				}
 			}
 			f := newACPMCPFixture(t)
+			stageManagedConnector(t, f.root, row.id, row.command, connector)
 			if err := acpprofile.Enable(f.root, row.id); err != nil {
 				t.Fatalf("enable the installed %s adapter: %v", row.id, err)
 			}

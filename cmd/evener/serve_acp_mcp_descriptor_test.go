@@ -118,12 +118,17 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 }
 
 // installOperatorAgent stages an operator-owned agent on the fixture PATH: the
-// managed directories never carry an agent.
+// managed directories never carry an agent. A node-based connector (pi, codex)
+// also requires the operator's Node, so the same directory carries a node stub:
+// the launchable contract is resolved without depending on the host's Node.
 func (f *acpMCPFixture) installOperatorAgent(name string) {
 	f.t.Helper()
 	dir := f.t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
-		f.t.Fatal(err)
+	for _, program := range []string{name, "node"} {
+		path := filepath.Join(dir, program)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+			f.t.Fatal(err)
+		}
 	}
 	f.t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
