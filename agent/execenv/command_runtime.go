@@ -629,5 +629,6 @@ func wrapCommandForSandbox(cmd *exec.Cmd, wrapper *sandbox.Wrapper, dir string) 
 		return
 	}
 	cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, wrapper.Policy(), wrapper.SessionTmp(), dir)
+	cmd.Env = sandbox.ApplyLauncherEnvFloor(cmd.Env)
 	wrapper.Confine(cmd, dir)
 }
