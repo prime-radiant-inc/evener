@@ -476,7 +476,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	// The command runs under Background: a child is resident across requests.
 	cmd := profile.NewCommand(context.Background(), child.WorkingDir)
 	observer := &acpDelegateObserver{store: store}
-	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer, nil)
+	session, err := acpclient.Open(startup, cmd, child.WorkingDir, vendorID, []acp.McpServer{}, observer, profile.Secrets(cmd))
 	if err != nil {
 		if session != nil {
 			// Open kept the handle because its close could not confirm exit, so

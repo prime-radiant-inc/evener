@@ -219,7 +219,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
-		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, nil, initial...)
+		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, profile.Secrets(cmd), initial...)
 		if err != nil {
 			if child != nil {
 				// Open kept the handle because its close could not confirm exit.

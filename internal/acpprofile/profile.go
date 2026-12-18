@@ -70,12 +70,13 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 			Args, Env          []string
 		}
 	}
-	md, err := toml.DecodeFile(filepath.Join(stateDir, "acp-harnesses.toml"), &config)
+	path := filepath.Join(stateDir, "acp-harnesses.toml")
+	md, err := toml.DecodeFile(path, &config)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// The MCP overlay is decoded per block; its keys stay hidden behind the
 	// top-level Primitive and must not fail the registry as unknown keys.

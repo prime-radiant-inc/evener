@@ -1,0 +1,143 @@
+package acpprofile
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func stageConnector(t *testing.T, root, id, connector string) {
+	t.Helper()
+	installAdapter(t, filepath.Join(root, "harnesses", id, "bin"), connector)
+	enableManaged(t, root, id)
+}
+
+func TestInventoryListsShadowedAgent(t *testing.T) {
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+	stageConnector(t, root, "pi", "pi-acp")
+	chosen := installAdapter(t, first, "pi")
+	later := installAdapter(t, second, "pi")
+	installAdapter(t, first, "node")
+
+	entry := inventoryByID(t, root, "pi")
+	if entry.AgentPath != chosen {
+		t.Fatalf("AgentPath = %q, want %q", entry.AgentPath, chosen)
+	}
+	want := []Candidate{{Program: "pi", Path: later, State: CandidateShadowed}}
+	if len(entry.Shadowed) != 1 || entry.Shadowed[0] != want[0] {
+		t.Fatalf("Shadowed = %+v, want %+v", entry.Shadowed, want)
+	}
+}
+
+func TestInventoryListsShadowedNode(t *testing.T) {
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+	stageConnector(t, root, "pi", "pi-acp")
+	installAdapter(t, first, "pi")
+	chosen := installAdapter(t, first, "node")
+	later := installAdapter(t, second, "node")
+
+	entry := inventoryByID(t, root, "pi")
+	if entry.Node != chosen {
+		t.Fatalf("Node = %q, want %q", entry.Node, chosen)
+	}
+	want := Candidate{Program: "node", Path: later, State: CandidateShadowed}
+	if len(entry.Shadowed) != 1 || entry.Shadowed[0] != want {
+		t.Fatalf("Shadowed = %+v, want [%+v]", entry.Shadowed, want)
+	}
+}
+
+func TestInventoryMarksNonExecutableAgentCopy(t *testing.T) {
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+	stageConnector(t, root, "pi", "pi-acp")
+	broken := filepath.Join(first, "pi")
+	if err := os.WriteFile(broken, []byte("not executable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	chosen := installAdapter(t, second, "pi")
+	installAdapter(t, second, "node")
+
+	entry := inventoryByID(t, root, "pi")
+	if entry.AgentPath != chosen {
+		t.Fatalf("AgentPath = %q, want %q", entry.AgentPath, chosen)
+	}
+	want := Candidate{Program: "pi", Path: broken, State: CandidateNotExecutable}
+	if len(entry.Shadowed) != 1 || entry.Shadowed[0] != want {
+		t.Fatalf("Shadowed = %+v, want [%+v]", entry.Shadowed, want)
+	}
+}
+
+func TestInventoryDanglingSymlinkIsNotExecutable(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	stageConnector(t, root, "pi", "pi-acp")
+	link := filepath.Join(bin, "pi")
+	if err := os.Symlink(filepath.Join(bin, "gone"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	entry := inventoryByID(t, root, "pi")
+	if entry.Missing == nil || entry.Missing.Program != "pi" {
+		t.Fatalf("Missing = %+v, want program pi", entry.Missing)
+	}
+	want := Candidate{Program: "pi", Path: link, State: CandidateNotExecutable}
+	if len(entry.Shadowed) != 1 || entry.Shadowed[0] != want {
+		t.Fatalf("Shadowed = %+v, want [%+v]", entry.Shadowed, want)
+	}
+}
+
+func TestInventoryReportsNodePath(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	stageConnector(t, root, "pi", "pi-acp")
+	installAdapter(t, filepath.Join(root, "harnesses", "claude", "bin"), "claude-agent-acp")
+	installAdapter(t, bin, "pi")
+	installAdapter(t, bin, "claude")
+	node := installAdapter(t, bin, "node")
+
+	if got := inventoryByID(t, root, "pi").Node; got != node {
+		t.Fatalf("pi Node = %q, want %q", got, node)
+	}
+	if got := inventoryByID(t, root, "claude").Node; got != "" {
+		t.Fatalf("claude Node = %q, want empty", got)
+	}
+}
+
+func TestInventoryManualRowHasNoShadowed(t *testing.T) {
+	root, first, second := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+	command := installAdapter(t, first, "office")
+	installAdapter(t, second, "office")
+	writeRegistry(t, root, "[[harness]]\nid='office'\ncommand='"+command+"'\n")
+
+	entry := inventoryByID(t, root, "office")
+	if entry.Shadowed != nil || entry.Node != "" {
+		t.Fatalf("manual row has Shadowed %+v Node %q", entry.Shadowed, entry.Node)
+	}
+}
+
+func TestRegistryErrorNamesFile(t *testing.T) {
+	for _, name := range []string{"acp-harnesses.toml", managedFile} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, name)
+			if err := os.WriteFile(path, []byte("this is = = not toml"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Inventory(root)
+			if err == nil {
+				t.Fatal("Inventory accepted malformed registry")
+			}
+			if !strings.Contains(err.Error(), path) {
+				t.Fatalf("error %q does not name %s", err, path)
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("error %v unwraps to os.ErrNotExist", err)
+			}
+		})
+	}
+}

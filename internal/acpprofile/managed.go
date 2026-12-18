@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +21,9 @@ type registryRow struct {
 	Profile
 	manual, registered, launchBlocked bool
 	nodePath                          string
+	// shadowed holds the non-chosen copies of the agent and, for a node-based
+	// connector, of Node.
+	shadowed []Candidate
 }
 
 // installPointers names the vendor source that installs each operator-owned
@@ -96,12 +98,8 @@ func missingFact(program string) *MissingFact {
 }
 
 func resolveCommand(name string, dirs []string) string {
-	for _, dir := range dirs {
-		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
-			return path
-		}
-	}
-	return ""
+	chosen, _ := walkCandidates(name, dirs)
+	return chosen
 }
 
 func managedIDs(root string) (map[string]bool, error) {
@@ -114,7 +112,7 @@ func managedIDs(root string) (map[string]bool, error) {
 		return ids, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", filepath.Join(root, managedFile), err)
 	}
 	if keys := md.Undecoded(); len(keys) > 0 {
 		return nil, fmt.Errorf("unknown managed ACP registry key %q", keys[0])
@@ -146,7 +144,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 	dirs := absolutePathEntries(os.Getenv("PATH"))
 	// Node is resolved once per registry read; only node-based connector rows
 	// carry the result.
-	nodePath := resolveCommand("node", dirs)
+	nodePath, nodeShadowed := walkCandidates("node", dirs)
 	for _, id := range slices.Sorted(maps.Keys(recipes)) {
 		if seen[id] {
 			continue
@@ -157,6 +155,7 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 		p.mcpTools = policies[id].tools
 		p.mcpChildren = policies[id].children
 		dir := filepath.Join(root, "harnesses", id, "bin")
+		var shadowed []Candidate
 		if connectorRecipe(id) {
 			// The connector is Evener's and resolves only from its managed
 			// directory; the agent is the operator's and resolves on PATH.
@@ -164,16 +163,18 @@ func registry(root string) ([]registryRow, map[string]bool, error) {
 			if p.Command != "" {
 				p.binDir = dir
 			}
-			p.agentPath = resolveCommand(p.Agent, dirs)
+			p.agentPath, shadowed = walkCandidates(p.Agent, dirs)
 		} else {
 			// A native harness has no connector: the agent is the command.
-			p.Command = resolveCommand(p.Command, dirs)
+			p.Command, shadowed = walkCandidates(p.Command, dirs)
 			p.agentPath = p.Command
 		}
 		row := registryRow{Profile: p, registered: enabled[id], launchBlocked: p.binDir != "" && acpinstall.LaunchBlocked(root, id)}
 		if acpinstall.ConnectorNeedsNode(id) {
 			row.nodePath = nodePath
+			shadowed = append(shadowed, nodeShadowed...)
 		}
+		row.shadowed = shadowed
 		rows = append(rows, row)
 	}
 	return rows, enabled, nil
@@ -187,6 +188,8 @@ type InventoryEntry struct {
 	LaunchBlocked                          bool
 	Connector, ConnectorVersion            string
 	Agent, AgentPath, AgentSource          string
+	Node                                   string
+	Shadowed                               []Candidate
 	Missing                                *MissingFact
 	Leftover                               bool
 	Fingerprint                            string
@@ -280,6 +283,7 @@ func inventoryEntry(root string, row registryRow) InventoryEntry {
 			entry.Connector = row.Command
 		}
 	}
+	entry.Node, entry.Shadowed = row.nodePath, row.shadowed
 	entry.Missing = row.missing()
 	entry.LoginCommand = row.loginCommand(absolutePathEntries(os.Getenv("PATH")))
 	return entry
