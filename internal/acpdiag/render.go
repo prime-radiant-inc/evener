@@ -102,7 +102,7 @@ func nextStep(d Diagnostic) string {
 	r := d.Resolution
 	switch d.Class {
 	case ClassRegistryUnreadable:
-		return "fix the registry file named below, then check the harness again"
+		return "fix the harness registry file on the host (`evener doctor harnesses --harness <id>` shows the registry error), then check the harness again"
 	case ClassNotEnabled:
 		return "enable the harness in Settings, External harnesses"
 	case ClassProgramMissing:
@@ -123,16 +123,13 @@ func nextStep(d Diagnostic) string {
 	case ClassProtocolMismatch:
 		return "update the harness or its connector to a version that speaks a supported ACP protocol"
 	case ClassHarnessError:
-		return "read the harness's own error in the detail below"
+		return "run `evener harness check <id>` or `evener doctor harnesses --harness <id>` on the host for the harness's own error"
 	case ClassTimedOut:
 		return "the harness did not answer in time; check its output and the host's load, then retry"
 	case ClassExited:
-		return "the harness exited on its own; read its output in the detail below"
+		return "the harness exited on its own; run `evener harness check <id>` or `evener doctor harnesses --harness <id>` on the host for its output"
 	}
-	if d.Error != "" {
-		return "read the error in the detail below, then retry"
-	}
-	return "run evener doctor harnesses on the host for the full record"
+	return "run `evener harness check <id>` or `evener doctor harnesses --harness <id>` on the host for the full error, then retry"
 }
 
 func indent(text, prefix string) string {
