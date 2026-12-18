@@ -8,19 +8,28 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/execsupport/fsatomic"
+	"primeradiant.com/evener/internal/acpprofile"
 )
 
-// Path is the file holding profile id's latest failure. It lives under the
-// host state root, so it is independent of any project.
-func Path(root, id string) string {
-	return filepath.Join(root, "harness-diagnostics", id+".json")
+// recordPath is the file holding profile id's latest failure. It lives under
+// the host state root, so it is independent of any project. An id that is not
+// a profile id never names a file, so no record can land outside the
+// harness-diagnostics directory.
+func recordPath(root, id string) (string, error) {
+	if !acpprofile.ValidID(id) {
+		return "", fmt.Errorf("harness diagnostic id %q is not a profile id", id)
+	}
+	return filepath.Join(root, "harness-diagnostics", id+".json"), nil
 }
 
 // Record replaces the profile's latest failure. The file is written whole and
 // published atomically, so concurrent writers leave one complete record. No
 // record gates a launch.
 func Record(root string, d Diagnostic) error {
-	path := Path(root, d.ID)
+	path, err := recordPath(root, d.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -30,7 +39,11 @@ func Record(root string, d Diagnostic) error {
 // Load returns the profile's latest failure. found is false, with a nil error,
 // when no record exists.
 func Load(root, id string) (d Diagnostic, found bool, err error) {
-	d, err = read(Path(root, id))
+	path, err := recordPath(root, id)
+	if err != nil {
+		return Diagnostic{}, false, err
+	}
+	d, err = read(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Diagnostic{}, false, nil
 	}
@@ -43,7 +56,11 @@ func Load(root, id string) (d Diagnostic, found bool, err error) {
 // Clear removes the profile's latest failure after a successful launch. A
 // missing record is not an error.
 func Clear(root, id string) error {
-	return fsatomic.Remove(Path(root, id))
+	path, err := recordPath(root, id)
+	if err != nil {
+		return err
+	}
+	return fsatomic.Remove(path)
 }
 
 // WriteLaunchFile writes d whole to path with mode 0600. A worker uses it to
@@ -57,18 +74,18 @@ func WriteLaunchFile(path string, d Diagnostic) error {
 }
 
 // ConsumeLaunchFile moves a worker's diagnostic from path into the profile's
-// history and removes the file. ok is false when the file is missing or
-// unreadable; the file is kept when it could not be recorded.
-func ConsumeLaunchFile(root, path string) (Diagnostic, bool) {
-	d, err := read(path)
+// history and removes the file. ok is true when a diagnostic was read. err
+// reports that it could not be recorded, in which case the launch file is
+// kept and the history is stale.
+func ConsumeLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
+	d, err = read(path)
 	if err != nil {
-		return Diagnostic{}, false
+		return Diagnostic{}, false, nil
 	}
 	if err := Record(root, d); err != nil {
-		return d, true
+		return d, true, err
 	}
-	_ = fsatomic.Remove(path)
-	return d, true
+	return d, true, fsatomic.Remove(path)
 }
 
 func read(path string) (Diagnostic, error) {

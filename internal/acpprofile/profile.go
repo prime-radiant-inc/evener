@@ -43,6 +43,9 @@ var recipes = map[string]Profile{
 
 var profileID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
+// ValidID reports whether id has the shape of a harness profile id.
+func ValidID(id string) bool { return profileID.MatchString(id) }
+
 // Load lists installed profiles without starting any process. An uninstalled
 // executable removes only its own profile from the host's catalog.
 func Load(stateDir string) ([]Profile, error) {
@@ -101,7 +104,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 	var out []Profile
 	dirs := absolutePathEntries(os.Getenv("PATH"))
 	for _, h := range config.Harness {
-		if !profileID.MatchString(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
+		if !ValidID(h.ID) || h.ID == "evener" || h.ID == "local" || seen[h.ID] {
 			return nil, nil, fmt.Errorf("invalid or duplicate ACP profile id %q", h.ID)
 		}
 		seen[h.ID] = true

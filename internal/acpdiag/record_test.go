@@ -36,7 +36,7 @@ func TestRecordLoadClearRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip changed the diagnostic:\n got %+v\nwant %+v", got, want)
 	}
-	info, err := os.Stat(Path(root, "pi"))
+	info, err := os.Stat(filepath.Join(root, "harness-diagnostics", "pi.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestLoadReportsUnreadableRecord(t *testing.T) {
 	if err := Record(root, sampleDiagnostic()); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(Path(root, "pi"), []byte(`{"id":"on`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "harness-diagnostics", "pi.json"), []byte(`{"id":"on`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := Load(root, "pi"); found || err == nil {
@@ -99,8 +99,8 @@ func TestConsumeLaunchFileRecordsAndRemoves(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("launch file stat = %v, %v", info, err)
 	}
-	got, ok := ConsumeLaunchFile(root, path)
-	if !ok || !reflect.DeepEqual(got, want) {
+	got, ok, err := ConsumeLaunchFile(root, path)
+	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ConsumeLaunchFile = %+v, %v", got, ok)
 	}
 	if _, found, err := Load(root, "pi"); !found || err != nil {
@@ -111,10 +111,53 @@ func TestConsumeLaunchFileRecordsAndRemoves(t *testing.T) {
 	}
 
 	other := t.TempDir()
-	if _, ok := ConsumeLaunchFile(other, path); ok {
+	if _, ok, err := ConsumeLaunchFile(other, path); ok || err != nil {
 		t.Fatal("ConsumeLaunchFile reported a missing file")
 	}
-	if _, err := os.Stat(filepath.Dir(Path(other, "pi"))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(other, "harness-diagnostics")); !os.IsNotExist(err) {
 		t.Fatalf("a missing launch file touched history: %v", err)
+	}
+}
+
+func TestInvalidIDsNeverReachTheFilesystem(t *testing.T) {
+	for _, id := range []string{"../escape", "a/b", ""} {
+		t.Run(id, func(t *testing.T) {
+			root := t.TempDir()
+			d := sampleDiagnostic()
+			d.ID = id
+			if err := Record(root, d); err == nil {
+				t.Error("Record accepted the id")
+			}
+			if _, found, err := Load(root, id); found || err == nil {
+				t.Errorf("Load = found %v, err %v", found, err)
+			}
+			if err := Clear(root, id); err == nil {
+				t.Error("Clear accepted the id")
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("root holds %v, %v; want nothing created", entries, err)
+			}
+		})
+	}
+}
+
+func TestConsumeLaunchFileKeepsFileWhenRecordingFails(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(t.TempDir(), "launch.json")
+	d := sampleDiagnostic()
+	d.ID = "../escape"
+	if err := WriteLaunchFile(path, d); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := ConsumeLaunchFile(root, path)
+	if !ok || err == nil || got.ID != d.ID {
+		t.Fatalf("ConsumeLaunchFile = %+v, %v, %v; want the diagnostic read and a recording error", got, ok, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("launch file not kept: %v", err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatalf("root holds %v", entries)
 	}
 }
