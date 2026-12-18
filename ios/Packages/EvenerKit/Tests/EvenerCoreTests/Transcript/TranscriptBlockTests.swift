@@ -323,6 +323,38 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.map(\.lead) == [.first, .follows, .follows, .followsRow, .follows, .follows])
     }
 
+    @Test func aTurnsFirstBlockStartsATurnWhateverStandsAboveIt() async {
+        func notice(_ id: String, turnId: String) -> TranscriptRow {
+            TranscriptRow(
+                id: id, content: .notice(Notice(
+                    origin: .system, family: .informational, tone: .system, steeringKind: nil,
+                    labelledSteeringKind: nil, fromParent: false, eventKind: nil, exitCode: nil, text: "notice",
+                    event: nil, notifications: nil, hint: nil, decidedAt: nil)),
+                turnId: turnId)
+        }
+        // A job's ending can reach the agent as a turn of its own, whose
+        // first block is a row straight under the last turn's reply.
+        let rows = sessionRows([makeTurn([user("u"), reply("r1", "Checking on the run.")])], verbosity: .intent)
+            + [notice("watch", turnId: "turn-1")]
+            + sessionRows([makeTurn([reply("r2", "The run failed.")])], verbosity: .intent)
+            + [notice("job", turnId: "turn-2")]
+            + sessionRows([makeTurn([reply("r3", "It ended.", turnId: "turn-2")], id: "turn-2")], verbosity: .intent)
+            + [notice("late", turnId: "turn-2")]
+            + sessionRows([makeTurn([reply("r4", "Next.", turnId: "turn-3")], id: "turn-3")], verbosity: .intent)
+        let replies = await parsed(rows)
+
+        let blocks = TranscriptBlock.arrange(rows: rows, verbosity: .intent, reply: { replies[$0] })
+
+        #expect(shape(blocks) == ["user", "prose0", "row", "prose0", "row", "prose0", "row", "prose0"])
+        #expect(blocks.map(\.lead) == [
+            .first, .follows, .follows, .followsRow, .follows, .followsRow, .follows, .followsRow,
+        ])
+        // Inside a turn a row stands close under its reply, and a reply
+        // close under a row. A turn's first block stands a turn's gap from
+        // the turn before: a row under a reply, and a reply under a row.
+        #expect(blocks.map(\.startsTurn) == [false, false, false, false, true, false, false, true])
+    }
+
     @Test func noticesThatFoldSitAsCloseAsMachineryDoes() async {
         func foldingNotice(_ id: String) -> TranscriptRow {
             TranscriptRow(

@@ -71,6 +71,10 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// When the item behind this block was recorded.
     public var timestamp: Date? = nil
     public internal(set) var lead: Lead
+    /// Whether the block is its turn's first, under the last block of the
+    /// turn before, whatever kinds the two are. A turn's gap stands between
+    /// their words, and the slot of a row among them is part of it.
+    public internal(set) var startsTurn = false
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
     public internal(set) var memberOf: String? = nil
@@ -215,11 +219,12 @@ extension TranscriptBlock {
         }
 
         func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
-            blocks.append(
-                TranscriptBlock(
-                    id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
-                    timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
-                    lead: lead(joins, content, startsStretch: startsStretch)))
+            var block = TranscriptBlock(
+                id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
+                timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
+                lead: lead(joins, content, startsStretch: startsStretch))
+            if let turn = row?.turnId, let above = blocks.last?.turnId { block.startsTurn = turn != above }
+            blocks.append(block)
             group = joins
         }
 
