@@ -416,8 +416,10 @@ func TestServeHubLaunchMemoryPreloadDefault(t *testing.T) {
 						t.Fatalf("ToolDefinitions missing deferred %q", name)
 					}
 					props, _ := td.Parameters["properties"].(map[string]any)
-					if len(props) != 0 || td.Description != "" {
-						t.Fatalf("deferred %q unexpectedly had full schema: desc=%q params=%#v", name, td.Description, td.Parameters)
+					req, _ := td.Parameters["required"].([]string)
+					_, hasScope := props["scope"]
+					if len(props) == 0 || td.Description != "" || td.Parameters["additionalProperties"] != true || !hasScope || !slices.Contains(req, "scope") || !slices.Contains(req, "intent") {
+						t.Fatalf("deferred %q did not get minimal projected schema: desc=%q params=%#v", name, td.Description, td.Parameters)
 					}
 				default:
 					if ok {
@@ -444,9 +446,15 @@ func TestServeHubLaunchMemoryPreloadDefault(t *testing.T) {
 					if !ok {
 						t.Fatalf("ToolDefinitions missing deferred %q", name)
 					}
+					wantKey := "url"
+					if name == "urls_remove" {
+						wantKey = "id"
+					}
 					props, _ := td.Parameters["properties"].(map[string]any)
-					if len(props) != 0 || td.Description != "" {
-						t.Fatalf("deferred %q unexpectedly had full schema: desc=%q params=%#v", name, td.Description, td.Parameters)
+					req, _ := td.Parameters["required"].([]string)
+					_, hasKey := props[wantKey]
+					if len(props) == 0 || td.Description != "" || td.Parameters["additionalProperties"] != true || !hasKey || !slices.Contains(req, wantKey) || !slices.Contains(req, "intent") {
+						t.Fatalf("deferred %q did not get minimal projected schema: desc=%q params=%#v", name, td.Description, td.Parameters)
 					}
 				}
 			}
