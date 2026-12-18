@@ -154,6 +154,11 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 		ctxErr := ctx.Err()
 		le := s.launchError(resumeID == "", closeErr == nil, errors.Is(ctxErr, context.DeadlineExceeded))
 		le.Elapsed = time.Since(begin)
+		if err == nil {
+			// The binding succeeded and only the deadline came late: the harness
+			// returned a session, so the launch is never a refusal.
+			le.SessionNew = SessionNewPending
+		}
 		if resumeID == "" && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
 			le.cause = ErrStartAuthRequired
 		} else {
@@ -418,16 +423,15 @@ func (s *Session) supervise(cmd *exec.Cmd, output *os.File) {
 	close(s.done)
 }
 
-// exitOf describes a reaped process. A kill signal counts as Evener's only when
-// Evener asked for it.
+// exitOf describes a reaped process. Whatever signal or status followed, an
+// exit after Evener asked for the kill is Evener's doing.
 func exitOf(state *os.ProcessState, evenerKilled bool) Exit {
 	if state == nil {
-		return Exit{}
+		return Exit{ByEvener: evenerKilled}
 	}
-	exit := Exit{Code: state.ExitCode()}
+	exit := Exit{Code: state.ExitCode(), ByEvener: evenerKilled}
 	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		exit.Signal = status.Signal().String()
-		exit.ByEvener = evenerKilled && status.Signal() == syscall.SIGKILL
 	}
 	return exit
 }

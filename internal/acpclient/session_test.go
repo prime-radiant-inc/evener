@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 
+	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -65,8 +67,13 @@ func peer(mode string) int {
 		child := exec.Command(os.Args[0])
 		child.Env = []string{"EVENER_ACP_TEST_PEER=descendant"}
 		child.Stderr = os.Stderr
+		// Its own group survives the harness group's kill, so it keeps stderr open.
+		child.SysProcAttr = procgroup.SysProcAttr()
 		if child.Start() != nil {
 			return 9
+		}
+		if os.WriteFile("grandchild.pid", []byte(strconv.Itoa(child.Process.Pid)), 0600) != nil {
+			return 19
 		}
 		return 1
 	}

@@ -3,8 +3,12 @@ package acpclient
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -156,10 +160,38 @@ func TestChattyStderrDoesNotBlockOpen(t *testing.T) {
 
 func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
 	cmd := command(t, "grandchild-stderr")
+	t.Cleanup(func() {
+		pid, err := os.ReadFile(filepath.Join(cmd.Dir, "grandchild.pid"))
+		if err != nil {
+			return
+		}
+		if n, err := strconv.Atoi(string(pid)); err == nil {
+			if p, err := os.FindProcess(n); err == nil {
+				_ = p.Kill()
+			}
+		}
+	})
 	begin := time.Now()
 	openFailure(t, deadline(t), cmd, "")
-	if elapsed := time.Since(begin); elapsed > closeLimit+500*time.Millisecond {
+	elapsed := time.Since(begin)
+	// The grandchild outlives the harness's group kill and holds stderr open, so
+	// teardown waits out the grace period and no longer.
+	if elapsed < 400*time.Millisecond || elapsed > closeLimit+500*time.Millisecond {
 		t.Fatalf("teardown took %v", elapsed)
+	}
+}
+
+func TestEvenerCancelThatTerminatesIsAttributedToEvener(t *testing.T) {
+	base := command(t, "stall")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, base.Path)
+	cmd.Dir, cmd.Env = base.Dir, base.Env
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	time.AfterFunc(200*time.Millisecond, cancel)
+	le, _ := openFailure(t, deadline(t), cmd, "")
+	if !le.Exit.ByEvener {
+		t.Fatalf("exit %+v", le.Exit)
 	}
 }
 
