@@ -33,6 +33,9 @@ func managedCodex(t *testing.T) (*harnessAdmin, string, func() appwire.HarnessEn
 	if err := os.WriteFile(filepath.Join(pathDir, "codex"), []byte("operator agent"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(pathDir, "node"), []byte("operator runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +126,9 @@ func managedPi(t *testing.T) (root, bin string) {
 	pathDir := t.TempDir()
 	t.Setenv("PATH", pathDir)
 	if err := os.WriteFile(filepath.Join(pathDir, "pi"), []byte("operator agent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pathDir, "node"), []byte("operator runtime"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	root, err := userdirs.DefaultStateRoot()

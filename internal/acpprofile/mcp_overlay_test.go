@@ -19,6 +19,7 @@ func mcpIsolationRoot(t *testing.T) string {
 	t.Setenv("PATH", bin)
 	installAdapter(t, filepath.Join(root, "harnesses", "pi", "bin"), "pi-acp")
 	installAdapter(t, bin, "pi")
+	installAdapter(t, bin, "node")
 	if err := os.WriteFile(filepath.Join(root, managedFile), []byte("enabled=['pi']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -140,13 +140,16 @@ func TestNodeConnectorReportsMissingNode(t *testing.T) {
 	installAdapter(t, filepath.Join(root, "harnesses", "pi", "bin"), "pi-acp")
 	installAdapter(t, pathDir, "pi")
 
+	if err := Enable(root, "pi"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "node") {
+		t.Fatalf("enable without node = %v", err)
+	}
 	row := inventoryByID(t, root, "pi")
-	if !row.Installed || row.Missing == nil || row.Missing.Program != "node" || !strings.Contains(row.Missing.Install, "nodejs.org") {
+	if row.Installed || row.Missing == nil || row.Missing.Program != "node" || !strings.Contains(row.Missing.Install, "nodejs.org") {
 		t.Fatalf("missing node facts = %+v", row)
 	}
 	installAdapter(t, pathDir, "node")
-	if row := inventoryByID(t, root, "pi"); row.Missing != nil {
-		t.Fatalf("node present still reported missing: %+v", row)
+	if row := inventoryByID(t, root, "pi"); !row.Installed || row.Missing != nil {
+		t.Fatalf("node present still not launchable: %+v", row)
 	}
 }
 
@@ -216,6 +219,7 @@ func TestRegistryEditsAffectOnlyManagedSelections(t *testing.T) {
 	}
 	installAdapter(t, managed, "pi-acp")
 	installAdapter(t, bin, "pi")
+	installAdapter(t, bin, "node")
 	if err := Enable(root, "pi"); err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +283,7 @@ func TestConcurrentEnableRetainsEverySelection(t *testing.T) {
 	t.Setenv("PATH", bin)
 	start := make(chan struct{})
 	errs := make(chan error, len(recipes))
+	installAdapter(t, bin, "node")
 	for id, recipe := range recipes {
 		if connectorRecipe(id) {
 			installAdapter(t, filepath.Join(root, "harnesses", id, "bin"), recipe.Command)
@@ -304,6 +309,7 @@ func TestCodexEnvironmentTargetsTheOperatorRuntime(t *testing.T) {
 	dir := filepath.Join(root, "harnesses", "codex", "bin")
 	installAdapter(t, dir, "codex-acp")
 	codex := installAdapter(t, bin, "codex")
+	installAdapter(t, bin, "node")
 	if err := Enable(root, "codex"); err != nil {
 		t.Fatal(err)
 	}

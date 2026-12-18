@@ -26,6 +26,9 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("operator runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", bin)
 	receiver := newTestWebServerWithConfig(t, hubcore.WebConfig{AuthToken: token, LocalHostName: "recipe-receiver"})
 	handler := receiver.Handler()

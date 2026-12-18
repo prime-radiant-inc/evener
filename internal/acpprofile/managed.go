@@ -56,12 +56,12 @@ func (r registryRow) installed() bool {
 	if r.manual || !connectorRecipe(r.ID) {
 		return true
 	}
-	return r.agentPath != ""
+	// A node-based connector cannot launch without the operator's Node, so
+	// Node is part of the launchable contract, not only a reported fact.
+	return r.agentPath != "" && (!nodeConnectors[r.ID] || resolveCommand("node", absolutePathEntries(os.Getenv("PATH"))) != "")
 }
 
-// missing names the first program that keeps this row from launching. Node is
-// not part of installed: the brief's launchable contract is the connector plus
-// the agent, and a missing Node is reported as an operator fact.
+// missing names the first program that keeps this row from launching.
 func (r registryRow) missing() *MissingFact {
 	if r.manual {
 		return nil

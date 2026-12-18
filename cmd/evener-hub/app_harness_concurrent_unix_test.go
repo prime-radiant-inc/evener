@@ -26,6 +26,9 @@ func TestHarnessActionSharesBusyOperationAcrossConnections(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("operator runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	// Inspection runs before an enable, so wait for the first pass to settle.
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{}))
 	defer hub.Close()
