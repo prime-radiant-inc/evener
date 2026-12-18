@@ -6,7 +6,6 @@ package acpdiag
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os/user"
 	"path/filepath"
@@ -76,15 +75,14 @@ type EnvName struct {
 // Peer, Stderr and Error are the Detail tier. Error is Evener's own text for
 // the failure, which never carries harness output.
 type Diagnostic struct {
-	ID         string    `json:"id"`
-	Time       time.Time `json:"time"`
-	Launcher   Launcher  `json:"launcher"`
-	WorkingDir string    `json:"working_dir,omitempty"`
-	Class      Class     `json:"class"`
-	NextStep   string    `json:"next_step"`
-	Step       string    `json:"step,omitempty"`
-	// Elapsed is stored as whole milliseconds under elapsed_ms.
-	Elapsed           time.Duration        `json:"-"`
+	ID                string               `json:"id"`
+	Time              time.Time            `json:"time"`
+	Launcher          Launcher             `json:"launcher"`
+	WorkingDir        string               `json:"working_dir,omitempty"`
+	Class             Class                `json:"class"`
+	NextStep          string               `json:"next_step"`
+	Step              string               `json:"step,omitempty"`
+	ElapsedMS         int64                `json:"elapsed_ms"`
 	Exit              acpclient.Exit       `json:"exit"`
 	Resolution        Resolution           `json:"resolution"`
 	InitializeName    string               `json:"initialize_name,omitempty"`
@@ -98,36 +96,13 @@ type Diagnostic struct {
 	Error             string               `json:"error,omitempty"`
 }
 
-// diagnosticFields has Diagnostic's fields without its methods, so the JSON
-// methods below do not recurse.
-type diagnosticFields Diagnostic
-
-type diagnosticWire struct {
-	diagnosticFields
-	ElapsedMS int64 `json:"elapsed_ms"`
-}
-
-func (d Diagnostic) MarshalJSON() ([]byte, error) {
-	return json.Marshal(diagnosticWire{diagnosticFields(d), d.Elapsed.Milliseconds()})
-}
-
-func (d *Diagnostic) UnmarshalJSON(data []byte) error {
-	var w diagnosticWire
-	if err := json.Unmarshal(data, &w); err != nil {
-		return err
-	}
-	*d = Diagnostic(w.diagnosticFields)
-	d.Elapsed = time.Duration(w.ElapsedMS) * time.Millisecond
-	return nil
-}
-
 // Summary returns a diagnostic holding only the Summary fields. It names each
 // field it keeps, so a field added to Diagnostic stays out of summary surfaces
 // until it is added here.
 func (d Diagnostic) Summary() Diagnostic {
 	return Diagnostic{
 		ID: d.ID, Time: d.Time, Launcher: d.Launcher, WorkingDir: d.WorkingDir,
-		Class: d.Class, NextStep: d.NextStep, Step: d.Step, Elapsed: d.Elapsed,
+		Class: d.Class, NextStep: d.NextStep, Step: d.Step, ElapsedMS: d.ElapsedMS,
 		Exit: d.Exit, Resolution: d.Resolution,
 		InitializeName: d.InitializeName, InitializeVersion: d.InitializeVersion,
 		AgentVersion: d.AgentVersion,
@@ -167,7 +142,7 @@ func Build(ctx context.Context, in Input) (Diagnostic, bool) {
 	d.Class = classify(d.Resolution, found && entry.Registered, in.Resolved, inspectErr, in.Err)
 
 	if le, ok := errors.AsType[*acpclient.LaunchError](in.Err); ok {
-		d.Step, d.Elapsed, d.Exit, d.Peer, d.Stderr = string(le.Step), le.Elapsed, le.Exit, le.Peer, le.Stderr
+		d.Step, d.ElapsedMS, d.Exit, d.Peer, d.Stderr = string(le.Step), le.Elapsed.Milliseconds(), le.Exit, le.Peer, le.Stderr
 		d.InitializeName, d.InitializeVersion = le.InitializeName, le.InitializeVersion
 	}
 	if in.Resolved {

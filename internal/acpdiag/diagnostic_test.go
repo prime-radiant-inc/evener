@@ -94,7 +94,7 @@ func TestBuildCopiesLaunchFacts(t *testing.T) {
 	if !ok {
 		t.Fatal("Build declined a failure")
 	}
-	if d.Step != string(le.Step) || d.Elapsed != le.Elapsed || d.Exit != le.Exit || d.Peer != le.Peer ||
+	if d.Step != string(le.Step) || d.ElapsedMS != le.Elapsed.Milliseconds() || d.Exit != le.Exit || d.Peer != le.Peer ||
 		d.Stderr != le.Stderr || d.InitializeName != "pi-acp" || d.InitializeVersion != "0.0.35" {
 		t.Fatalf("launch facts not copied: %+v", d)
 	}
@@ -194,7 +194,7 @@ func TestSummaryHasNoDetail(t *testing.T) {
 func TestSummaryKeepsExactlyTheSummaryTier(t *testing.T) {
 	d := Diagnostic{
 		ID: "pi", Time: time.Unix(1700000000, 0).UTC(), Launcher: LauncherCheck, WorkingDir: "/work",
-		Class: ClassHarnessError, NextStep: "step", Step: "session_new", Elapsed: 1500 * time.Millisecond,
+		Class: ClassHarnessError, NextStep: "step", Step: "session_new", ElapsedMS: 1500,
 		Exit:              acpclient.Exit{Code: 3, Signal: "killed", ByEvener: true, Confirmed: true},
 		Resolution:        Resolution{Source: "path", Agent: "pi", AgentPath: "/bin/pi"},
 		InitializeName:    "peer-agent",
@@ -211,7 +211,7 @@ func TestSummaryKeepsExactlyTheSummaryTier(t *testing.T) {
 	}
 	s := d.Summary()
 	if s.ID != d.ID || !s.Time.Equal(d.Time) || s.Launcher != d.Launcher || s.WorkingDir != d.WorkingDir ||
-		s.Class != d.Class || s.NextStep != d.NextStep || s.Step != d.Step || s.Elapsed != d.Elapsed ||
+		s.Class != d.Class || s.NextStep != d.NextStep || s.Step != d.Step || s.ElapsedMS != d.ElapsedMS ||
 		s.Exit != d.Exit || !reflect.DeepEqual(s.Resolution, d.Resolution) ||
 		s.InitializeName != d.InitializeName || s.InitializeVersion != d.InitializeVersion || s.AgentVersion != d.AgentVersion {
 		t.Fatalf("Summary dropped a summary field: %+v", s)

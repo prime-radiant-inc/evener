@@ -83,8 +83,8 @@ func headline(d Diagnostic) string {
 	if d.Step != "" {
 		text += " at " + d.Step
 	}
-	if d.Elapsed > 0 {
-		text += " after " + d.Elapsed.Round(10*time.Millisecond).String()
+	if d.ElapsedMS > 0 {
+		text += " after " + (time.Duration(d.ElapsedMS) * time.Millisecond).Round(10*time.Millisecond).String()
 	}
 	switch {
 	case d.Exit.ByEvener:

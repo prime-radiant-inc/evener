@@ -18,7 +18,7 @@ import (
 func sampleDiagnostic() Diagnostic {
 	return Diagnostic{
 		ID: "pi", Time: time.Date(2026, 12, 17, 14, 2, 0, 0, time.UTC), Launcher: LauncherSession, WorkingDir: "/work",
-		Class: ClassHarnessError, Step: "session_new", Elapsed: 800 * time.Millisecond,
+		Class: ClassHarnessError, Step: "session_new", ElapsedMS: 800,
 		Exit:       acpclient.Exit{Code: 1, Confirmed: true},
 		Resolution: Resolution{Source: "path", Agent: "pi", AgentPath: "/usr/bin/pi"},
 		PATH:       "/usr/bin", Account: "me", DeclaredEnv: []EnvName{{Name: "KEY", Set: true}},

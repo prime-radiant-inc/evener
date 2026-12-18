@@ -1893,7 +1893,7 @@ func TestRun_HarnessesJSONKeysAreSnakeCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := acpdiag.Diagnostic{
-		ID: "pi", Class: acpdiag.ClassHarnessError, Elapsed: 1500 * time.Millisecond,
+		ID: "pi", Class: acpdiag.ClassHarnessError, ElapsedMS: 1500,
 		Resolution: acpdiag.Resolution{
 			Missing:  &acpprofile.MissingFact{Program: "pi", Install: "x"},
 			Shadowed: []acpprofile.Candidate{{Program: "pi", Path: "/p/pi", State: acpprofile.CandidateShadowed}},
