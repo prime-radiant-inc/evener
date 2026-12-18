@@ -21,12 +21,13 @@ import (
 // ACP binding was refused before any session was created. It is not a vendor exit code.
 const ExitACPStartAuthRequired = 80
 
-// ExitACPStartFailed is reserved for an evener serve owner whose ACP harness
-// process never started, such as a launcher whose interpreter is missing. No
-// protocol exchange and no session can have happened, so the hub reports the
-// launch as refused rather than uncertain and the same draft can retry after
-// repair. It is not a vendor exit code.
-const ExitACPStartFailed = 81
+// ExitACPStartRefused is reserved for an evener serve owner whose fresh ACP
+// start provably created no session and left its harness confirmed exited:
+// the profile did not resolve, the process never started or died during
+// initialize, or session/new was answered without a session. The hub reports
+// the launch as refused rather than uncertain, so the same draft can retry
+// after repair. It is not a vendor exit code.
+const ExitACPStartRefused = 81
 
 // GitOriginURLFromDir runs "git remote get-url origin" in dir and returns the
 // URL, or "" if not a git repo or no origin remote is configured.

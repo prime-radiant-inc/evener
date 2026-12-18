@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/reviewmcp"
@@ -40,7 +42,7 @@ func validateACPLaunch(fs *flag.FlagSet) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
+		case "acp-harness", "acp-config-option", "acp-diagnostic-file", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
 			return
 		default:
 			if f.Value.String() != f.DefValue && err == nil {
@@ -96,7 +98,7 @@ func initialConfigOptions(entries []string) ([]acp.InitialSessionConfigOption, e
 	return out, nil
 }
 
-func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string) (result error) {
+func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, profileID, resume, cwd, stateDir, runDir, addr string, replaySize int, configOptions []string, diagnosticFile string) (result error) {
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
 	bindAddr, err := checkServeTokenAddress(addr, configuredHubToken, deps.resolveTCPAddr)
 	if err != nil {
@@ -150,15 +152,28 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	var surfaceEver, delegationEver bool
 	var admittedChildren []string
 	var delegateAllowlist []string
+	// launch is what the diagnostic of a failed open needs to know: how far it
+	// got before it failed.
+	var launch struct {
+		root     string
+		profile  acpprofile.Profile
+		resolved bool
+		env      []string
+		// opened is set once acpclient.Open is about to run: a failure before
+		// that point ran no harness process.
+		opened bool
+	}
 	open := func() (*acpclient.Session, error) {
 		root, err := userdirs.DefaultStateRoot()
 		if err != nil {
 			return nil, err
 		}
+		launch.root = root
 		profile, err := acpprofile.Lookup(root, profileID)
 		if err != nil {
 			return nil, err
 		}
+		launch.profile, launch.resolved = profile, true
 		w.turnObservation = profile.TurnObservation(root)
 		var servers []acp.McpServer
 		if resume != "" {
@@ -213,12 +228,14 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 		cmd := profile.NewCommand(ctx, cwd)
+		launch.env = cmd.Env
 		initial, err := initialConfigOptions(configOptions)
 		if err != nil {
 			return nil, err
 		}
 		startup, stop := context.WithTimeout(ctx, 45*time.Second)
 		defer stop()
+		launch.opened = true
 		child, err := acpclient.Open(startup, cmd, cwd, vendorID, servers, w, profile.Secrets(cmd), initial...)
 		if err != nil {
 			if child != nil {
@@ -240,17 +257,45 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return child, nil
 	}
 	child, openErr := open()
+	if launch.root != "" {
+		if openErr == nil {
+			reportDiagnosticFailure(deps.diagnosticOut(), profileID, acpdiag.Clear(launch.root, profileID))
+		} else {
+			launcher := acpdiag.LauncherSession
+			if resume != "" {
+				launcher = acpdiag.LauncherResume
+			}
+			env := launch.env
+			if env == nil {
+				env = launch.profile.Environment(os.Environ())
+			}
+			if d, ok := acpdiag.Build(ctx, acpdiag.Input{
+				Root: launch.root, ID: profileID, Profile: launch.profile, Resolved: launch.resolved,
+				Env: env, Launcher: launcher, WorkingDir: cwd, Err: openErr, Now: time.Now(),
+			}); ok {
+				// The hub that spawned a fresh start takes the diagnostic from
+				// the file it named; every other failure goes to the history.
+				if resume == "" && diagnosticFile != "" {
+					reportDiagnosticFailure(deps.diagnosticOut(), profileID, acpdiag.WriteLaunchFile(diagnosticFile, d))
+				} else {
+					reportDiagnosticFailure(deps.diagnosticOut(), profileID, acpdiag.Record(launch.root, d))
+				}
+			}
+		}
+	}
 	if openErr != nil && resume == "" {
 		startErr := fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
 		if errors.Is(openErr, acpclient.ErrStartAuthRequired) {
 			_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve:", startErr)
 			return subcommandExitError(cmdutil.ExitACPStartAuthRequired)
 		}
-		// The harness process never ran, so no session/new can have gone out:
-		// the launch is refused, and the draft stays retryable after repair.
-		if errors.Is(openErr, acpclient.ErrStartFailed) {
+		// A start that ran no harness, or whose harness is confirmed exited
+		// with no session created, is refused: the draft stays retryable after
+		// repair. Any other failure may have created a session and stays
+		// uncertain.
+		if launchErr, ok := errors.AsType[*acpclient.LaunchError](openErr); !launch.opened || ok && launchErr.Refused() {
 			_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve:", startErr)
-			return subcommandExitError(cmdutil.ExitACPStartFailed)
+			return subcommandExitError(cmdutil.ExitACPStartRefused)
 		}
 		return startErr
 	}
@@ -307,6 +352,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// The controller is bound before the surface commits, beside the store
 		// the surface reads: a committed delegation call never finds it nil.
 		driver := deps.newDelegateDriver(stateDir, cwd).bindWorker(w)
+		driver.diagnosticOut = deps.diagnosticOut()
 		controller, controllerErr := acpdelegate.New(acpdelegate.Options{
 			StateDir:       stateDir,
 			OwnerSessionID: id,
@@ -627,4 +673,12 @@ func acpMCPChildrenIntersection(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// reportDiagnosticFailure notes that a launch diagnostic could not be saved.
+// Saving never changes a launch's outcome, and the line names no harness text.
+func reportDiagnosticFailure(out io.Writer, profileID string, err error) {
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "evener serve: could not save the launch diagnostic for ACP profile %q: %v\n", profileID, err)
+	}
 }

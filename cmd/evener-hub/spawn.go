@@ -70,12 +70,12 @@ func spawnRefusedBeforeCreation(err error, acpHarness string) bool {
 	return ok && acpStartRefusalExitCode(exit.ExitCode())
 }
 
-// The worker reserves these exit codes for starts the harness provably never
-// reached session/new with: its fresh binding was refused, or its process
-// never started at all. Either way the launch is refused rather than uncertain,
-// so the person's draft stays retryable after repair.
+// The worker reserves these exit codes for fresh starts that provably created
+// no session: the binding was refused for sign-in, or the start failed with its
+// harness confirmed exited. Either way the launch is refused rather than
+// uncertain, so the person's draft stays retryable after repair.
 func acpStartRefusalExitCode(code int) bool {
-	return code == cmdutil.ExitACPStartAuthRequired || code == cmdutil.ExitACPStartFailed
+	return code == cmdutil.ExitACPStartAuthRequired || code == cmdutil.ExitACPStartRefused
 }
 
 var (

@@ -421,6 +421,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	acpHarness := fs.String("acp-harness", "", "start an installed ACP harness by host profile ID")
 	var acpConfigOptions cmdutil.StringSliceFlag
 	fs.Var(&acpConfigOptions, "acp-config-option", "initial ACP harness config option, as <option id>=<value> (repeatable)")
+	acpDiagnosticFile := fs.String("acp-diagnostic-file", "", "write the diagnostic of a failed fresh ACP start to this file; ignored on resume")
 	addr := fs.String("addr", "127.0.0.1:9131", "listen address")
 	runDirFlag := fs.String("run-dir", "", "override rendezvous run directory")
 	appReplaySize := fs.Int("app-replay-size", 0, "AppWire notification replay ring size (default 1000)")
@@ -549,7 +550,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		if resuming {
 			wd = resumedMeta.EnvInfo.WorkingDir
 		}
-		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions)
+		return serveACP(ctx, cancel, deps, *acpHarness, resumedMeta.ID, wd, sd, runDir, *addr, *appReplaySize, acpConfigOptions, *acpDiagnosticFile)
 	}
 	configuredHubToken := envvars.EVENERHubToken.Getenv()
 	bindAddr, err := checkServeTokenAddress(*addr, configuredHubToken, deps.resolveTCPAddr)

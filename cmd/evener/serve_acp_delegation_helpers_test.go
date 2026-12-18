@@ -302,6 +302,9 @@ func TestServeACPDelegationChildPeer(t *testing.T) {
 				os.Exit(0)
 			case "session-new-exit":
 				os.Exit(1)
+			case "session-new-stderr-exit":
+				_, _ = os.Stderr.WriteString(harnessTextMarker)
+				os.Exit(1)
 			}
 			reply(msg.ID, map[string]any{"sessionId": "child-vendor-id"})
 		case "session/prompt":

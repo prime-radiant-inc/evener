@@ -625,7 +625,7 @@ exit %d
 // before rendezvous stays uncertain.
 func TestSpawnClassifiesANeverStartedACPWorkerAsRefusedBeforeCreation(t *testing.T) {
 	t.Parallel()
-	for _, code := range []int{cmdutil.ExitACPStartAuthRequired, cmdutil.ExitACPStartFailed} {
+	for _, code := range []int{cmdutil.ExitACPStartAuthRequired, cmdutil.ExitACPStartRefused} {
 		dir := t.TempDir()
 		bin := filepath.Join(dir, "fake-evener")
 		script := fmt.Sprintf(`#!/bin/sh
