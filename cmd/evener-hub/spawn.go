@@ -819,6 +819,9 @@ func consumeLaunchDiagnostic(hubLog io.Writer, path string) {
 	if path == "" {
 		return
 	}
+	// The hub owns the launch file's lifetime: nothing reads it after this
+	// attempt, whether or not it parsed or could be recorded.
+	defer func() { _ = os.Remove(path) }()
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic not recorded: %v", err))

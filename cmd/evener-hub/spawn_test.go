@@ -2270,6 +2270,37 @@ func TestSpawnACPFailureConsumesLaunchDiagnostic(t *testing.T) {
 	}
 }
 
+// A launch file the hub cannot record, because it is truncated or names no
+// valid profile, is still removed and leaves the launch outcome unchanged.
+func TestSpawnACPRemovesUnrecordableLaunchFile(t *testing.T) {
+	for name, content := range map[string]string{
+		"truncated":  `{"id":"pi","class":`,
+		"invalid id": `{"id":"../escape","class":"harness_error"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			dir := t.TempDir()
+			runDir := filepath.Join(dir, "run")
+			bin := filepath.Join(dir, "fake-evener")
+			writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
+while [ $# -gt 0 ]; do
+  if [ "$1" = --acp-diagnostic-file ]; then file="$2"; fi
+  shift
+done
+printf '%%s' '%s' > "$file"
+exit %d
+`, content, cmdutil.ExitACPStartRefused))
+			err := spawnACPFresh(bin, runDir, io.Discard)
+			if !spawnRefusedBeforeCreation(err, "pi") {
+				t.Fatalf("spawn error = %v", err)
+			}
+			if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
+				t.Fatalf("launch files left behind: %v", files)
+			}
+		})
+	}
+}
+
 func TestSpawnACPSuccessLeavesNoLaunchFile(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	dir := t.TempDir()
