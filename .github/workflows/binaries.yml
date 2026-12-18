@@ -46,9 +46,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # GitHub compares expression strings case-insensitively, so the exact
+  # refs/heads/main check for manual dispatches runs in the shell. Signing
+  # needs this job, so a rejected dispatch cannot reach the credentials.
+  validate-dispatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the exact main ref for manual dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Binaries workflow dispatches are allowed only from refs/heads/main (got $GITHUB_REF)" >&2
+            exit 1
+          fi
+
   sign-macos:
     name: Sign and notarize macOS artifacts
-    needs: build
+    needs: [build, validate-dispatch]
     runs-on: xcode-27
     env:
       # These are repository-level Apple credentials. The certificate is a
@@ -62,6 +80,28 @@ jobs:
       APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
       APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
     steps:
+      - name: Check out source for release tag verification
+        if: github.ref_type == 'tag'
+        uses: actions/checkout@v7
+      - name: Verify the release tag is on main
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # actions/checkout fetches a single commit for the tag; fetch main
+          # so the tag's ancestry can be checked.
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            # Deepen a shallow checkout before concluding the tag is off main:
+            # truncated history must not masquerade as a missing ancestor.
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --no-tags --unshallow origin main
+            fi
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+              echo "Release tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main" >&2
+              exit 1
+            fi
+          fi
       - name: Validate Apple distribution credentials
         shell: bash
         run: |
@@ -265,6 +305,25 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+
+      - name: Verify the release tag is on main
+        shell: bash
+        run: |
+          set -euo pipefail
+          # actions/checkout fetches a single commit for the tag; fetch main
+          # so the tag's ancestry can be checked.
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            # Deepen a shallow checkout before concluding the tag is off main:
+            # truncated history must not masquerade as a missing ancestor.
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --no-tags --unshallow origin main
+            fi
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+              echo "Release tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not on main" >&2
+              exit 1
+            fi
+          fi
 
       - uses: actions/download-artifact@v8
         with:
