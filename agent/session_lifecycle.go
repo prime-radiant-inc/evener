@@ -278,9 +278,9 @@ func (s *Session) discardRestoredCandidate() {
 
 // EntryKind classifies how an input enters the drain loop: a user-typed turn
 // (EntryUserInput) or a system-framed continuation injected by the goal engine
-// (EntryContinuation). It is exported because it crosses the go.work module
-// boundary into the root module (server/cmd) on the InputMessage carried by the
-// serve loop.
+// (EntryContinuation, or a scheduled idle wake, EntryGoalContinuation). It is
+// exported because it crosses the go.work module boundary into the root module
+// (server/cmd) on the InputMessage carried by the serve loop.
 type EntryKind int
 
 const (
@@ -289,6 +289,11 @@ const (
 	EntryUserInput EntryKind = iota
 	// EntryContinuation is a system-framed goal continuation turn.
 	EntryContinuation
+	// EntryGoalContinuation is a goal-engine continuation scheduled as an idle
+	// wake. Its prompt was rendered before scheduling, so admission resolves
+	// the live goal state instead of trusting that render: a cleared goal runs
+	// no worker turn and a replaced goal runs the replacement.
+	EntryGoalContinuation
 	// EntryNotification is a system-framed turn that drains pending job
 	// notifications and surfaces them to the model as a steering reminder. An empty
 	// queue makes it a no-op (no model request).
@@ -307,6 +312,10 @@ const (
 	// before the suite goes green.
 	entryKindCount
 )
+
+func (k EntryKind) isContinuation() bool {
+	return k == EntryContinuation || k == EntryGoalContinuation
+}
 
 // roundContentClass classifies a model round's assistant content. NoContent marks
 // a round with no text and no tool calls (a model glitch that triggers the
@@ -931,7 +940,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// Real mutating progress during an EntryNotification or EntryUserInput
 		// turn resets an active goal's accumulated NoProgressStreak without
 		// bumping Iterations (non-mutating turns leave the streak untouched).
-		if ranKind != EntryContinuation && progressed {
+		if !ranKind.isContinuation() && progressed {
 			s.recordExternalGoalProgress()
 		}
 		// User steering the turn that just ran left behind -- a queue
@@ -1030,7 +1039,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			// because the inline-run site below re-renders the current objective
 			// from the store (so a clear/retarget during the interleaved
 			// notification turn cannot run a stale continuation).
-			if _, ok := s.armGoalContinuation(progressed, ranKind == EntryContinuation); ok {
+			if _, ok := s.armGoalContinuation(progressed, ranKind.isContinuation()); ok {
 				haveDeferredCont = true
 			}
 		} else if canDriveGoal && s.holdGoalForQuietYield() {
@@ -1181,7 +1190,7 @@ func (s *Session) refuseTurnOnUnhealthyTranscript(ctx context.Context) error {
 
 func delegateEntryRequiresReport(kind EntryKind) bool {
 	switch kind {
-	case EntryUserInput, EntryContinuation, EntryRuntime:
+	case EntryUserInput, EntryContinuation, EntryGoalContinuation, EntryRuntime:
 		return true
 	default:
 		return false
@@ -1344,7 +1353,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	s.contGoalIdentity = goalIdentity{}
 	s.contStoodDown = false
 	s.contLoopBefore = s.loopDetectionCount
-	s.contLoopTracked = kind == EntryContinuation
+	s.contLoopTracked = kind.isContinuation()
 	if preserveUpdate {
 		s.comm.updated = updated
 	}
@@ -1499,7 +1508,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// A notification wake took its name above, before it consumed any
 	// wake state, so that a wake it cannot name stands down while standing
 	// down is still free.
-	if kind == EntryContinuation {
+	if kind.isContinuation() {
 		runningTurnID, _ = s.mintRunningTurnID()
 	}
 
@@ -1512,8 +1521,8 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	}
 	s.beginExecution(executionName)
 
-	if kind == EntryContinuation {
-		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input)
+	if kind.isContinuation() {
+		renderedInput, proceed, evalErr := s.evaluateDueGoalProgressAtContinuationStart(ctx, input, kind == EntryGoalContinuation)
 		if evalErr != nil {
 			return "", false, evalErr
 		}

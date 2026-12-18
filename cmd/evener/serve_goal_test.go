@@ -19,7 +19,7 @@ import (
 //
 //	appwire goal/set  →  Server.goalFunc  →  Session.SetGoal
 //	                  →  kick (SetKickFunc)  →  Server.SubmitContinuation
-//	                  →  inputCh (InputCh)   →  serve loop ProcessInputKind(EntryContinuation)
+//	                  →  inputCh (InputCh)   →  serve loop ProcessInputKind(EntryGoalContinuation)
 //	                  →  armGoalContinuation gate  →  next continuation … until terminal.
 //
 // None of that wiring (cmd/evener/serve.go's SetGoalFunc / SetKickFunc callbacks
@@ -186,7 +186,7 @@ func TestServeGoal_DaemonPathEndToEnd(t *testing.T) {
 	}
 	// Iterations counts continuation turns, which increment only inside
 	// armGoalContinuation after a continuation fed back through
-	// SubmitContinuation → inputCh → ProcessInputKind(EntryContinuation). A
+	// SubmitContinuation → inputCh → ProcessInputKind(EntryGoalContinuation). A
 	// completed goal with iterations>=1 is the direct proof the daemon
 	// continuation loop ran across turns.
 	if goalState.Iterations < 1 {

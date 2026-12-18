@@ -51,8 +51,8 @@ func TestSubmitContinuation(t *testing.T) {
 	srv.SubmitContinuation("session-1", "continue")
 	select {
 	case msg := <-srv.InputCh():
-		if msg.Kind != agent.EntryContinuation {
-			t.Errorf("Kind: got %v, want EntryContinuation", msg.Kind)
+		if msg.Kind != agent.EntryGoalContinuation {
+			t.Errorf("Kind: got %v, want EntryGoalContinuation", msg.Kind)
 		}
 		if msg.Text != "continue" {
 			t.Errorf("Text: got %q, want continue", msg.Text)

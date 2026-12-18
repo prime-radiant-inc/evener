@@ -1029,7 +1029,7 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 	t.Run("retarget during in-flight classifier call drops stale stalled verdict", func(t *testing.T) {
 		t.Parallel()
 		sess := armRetargetDuringAssessment(t, "old objective", "brand new objective")
-		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), goal.Render("old objective"))
+		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), goal.Render("old objective"), false)
 		if err != nil {
 			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
 		}
@@ -1051,7 +1051,7 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		t.Parallel()
 		const nudge = "checkpoint-43-notes-attached-9c31f2"
 		sess := armRetargetDuringAssessment(t, "old objective", "brand new objective")
-		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), nudge)
+		prompt, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), nudge, false)
 		if err != nil {
 			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
 		}
@@ -1865,7 +1865,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		sess.acceptTerminalCommunicate()
 		enqueueCompletedJobNotification(t, sess, "oneshot-bg-1")
 
-		if _, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue"); err != nil || !proceed {
+		if _, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue", false); err != nil || !proceed {
 			t.Fatalf("evaluateDueGoalProgressAtContinuationStart = (proceed=%v, err=%v), want proceed=true (inline drain does not consume post-reply one-shot notifications)", proceed, err)
 		}
 		// Re-arm EvalDue and drive full ProcessInputKind to prove no inline livelock
@@ -1909,7 +1909,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		// A routine watch progress tick is already queued when the continuation starts.
 		sess.enqueueJobNotification(watchNotification("bg-verbose-build", "progress: compiling 42/100"))
 
-		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue")
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue", false)
 		if err != nil {
 			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
 		}

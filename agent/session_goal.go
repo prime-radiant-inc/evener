@@ -187,7 +187,7 @@ func goalRoundCap(cfg int, kind EntryKind) int {
 }
 
 func goalControlsRoundCap(cfg int, kind EntryKind) bool {
-	return kind == EntryContinuation && (cfg < 0 || cfg >= goal.GoalTurnMaxRounds)
+	return kind.isContinuation() && (cfg < 0 || cfg >= goal.GoalTurnMaxRounds)
 }
 
 // toolResultsMadeProgress reports whether any executed tool result in a round is
@@ -458,7 +458,7 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 }
 
 // evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress
-// evaluation ONCE at the start of an admitted EntryContinuation turn, under the
+// evaluation ONCE at the start of an admitted continuation turn, under the
 // turn's own cancellation context while SessionProcessing and runningTurnID are
 // live (so Stop cancels it promptly, prior turn replies are already settled,
 // and user input / job notifications always run ahead of continuations).
@@ -468,12 +468,13 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 // dependents, or higher-priority user input / notification arrived during the
 // check), or ("", false, ctx.Err()) when canceled so the turn unwinds through
 // the standard cancellation handler without applying a verdict.
-func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string) (string, bool, error) {
+func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string, goalOrigin bool) (string, bool, error) {
 	store := s.getOrCreateGoalStore()
 	evalState, due := store.DueEvaluation()
-	// A recognized full goal drive re-renders at the admission; other input is kept verbatim.
+	// A goal-origin wake resolves the live goal at admission; other input is
+	// only recognized as a drive when it is the current full render.
 	s.mu.Lock()
-	s.goalHandoff.goalDrive = due && fallbackInput == goal.Render(evalState.Objective)
+	s.goalHandoff.goalDrive = goalOrigin || (due && fallbackInput == goal.Render(evalState.Objective))
 	s.mu.Unlock()
 	if !due {
 		return fallbackInput, true, nil

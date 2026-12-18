@@ -124,7 +124,7 @@ func TestArmGoalContinuationNoProgressBlocks(t *testing.T) {
 	// (goal stays active); after that recovery turn folds, the following
 	// continuation's start re-evaluates and blocks.
 	runGateTurn := func(progressed bool) bool {
-		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "continue")
+		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(context.Background(), "continue", false)
 		if err != nil {
 			t.Fatalf("evaluateDueGoalProgressAtContinuationStart: %v", err)
 		}

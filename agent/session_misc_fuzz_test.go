@@ -209,12 +209,12 @@ func FuzzSessionGoalCompactState(f *testing.F) {
 		if len(instructions) > 4096 {
 			instructions = instructions[:4096]
 		}
-		kind := EntryKind(kindByte % 4)
+		kind := EntryKind(int(kindByte) % int(entryKindCount))
 		cap := goalRoundCap(configured, kind)
-		if kind == EntryContinuation && (configured < 0 || configured > goal.GoalTurnMaxRounds) && cap != goal.GoalTurnMaxRounds {
+		if kind.isContinuation() && (configured < 0 || configured > goal.GoalTurnMaxRounds) && cap != goal.GoalTurnMaxRounds {
 			t.Fatalf("continuation round cap=%d, want %d for configured=%d", cap, goal.GoalTurnMaxRounds, configured)
 		}
-		if kind != EntryContinuation && cap != configured {
+		if !kind.isContinuation() && cap != configured {
 			t.Fatalf("non-continuation round cap=%d, want configured=%d", cap, configured)
 		}
 
