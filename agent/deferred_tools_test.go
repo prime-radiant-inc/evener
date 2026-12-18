@@ -41,11 +41,19 @@ func assertDeferredStubDef(t *testing.T, td llm.ToolDefinition, wantDesc string)
 		t.Errorf("stub %q parameters.additionalProperties = %#v, want true", td.Name, td.Parameters["additionalProperties"])
 	}
 	props, ok := td.Parameters["properties"].(map[string]any)
-	if !ok || len(props) != 0 {
-		t.Errorf("stub %q parameters.properties = %#v, want empty map (no intent)", td.Name, td.Parameters["properties"])
+	if !ok {
+		t.Errorf("stub %q parameters.properties = %#v, want a map", td.Name, td.Parameters["properties"])
+		return
+	}
+	for name, raw := range props {
+		assertMinimalDeferredProperty(t, td.Name, name, raw)
 	}
 	if req, hasReq := td.Parameters["required"]; hasReq && req != nil {
-		t.Errorf("stub %q parameters.required = %#v, want absent", td.Name, req)
+		for _, name := range hubListStrings(req) {
+			if _, exposed := props[name]; !exposed {
+				t.Errorf("stub %q required names %q, which is not exposed", td.Name, name)
+			}
+		}
 	}
 }
 
@@ -1459,7 +1467,7 @@ func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 			t.Errorf("isDeferredTool(%q) = true, want false after PreloadTools configuration", preloaded)
 		}
 	}
-	// Unconfigured deferred tools remain empty stubs.
+	// Unconfigured deferred tools remain minimal projected stubs.
 	assertDeferredStubDef(t, byName["job_watch"], "")
 
 	// Denied or one-shot-omitted tools MUST NEVER be revealed by PreloadTools!

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -447,6 +448,19 @@ func TestToolOutputFold_DigestWithRefPreserves500ByteFinalDiagnosticLine(t *test
 	}
 }
 
+func inputTokensWithToolOutput(req llm.Request, output string) int {
+	probe := req
+	probe.Messages = slices.Clone(req.Messages)
+	probe.Messages = append(probe.Messages, llm.Message{
+		Role: llm.RoleTool,
+		Content: []llm.ContentPart{{
+			Kind:       llm.ContentToolResult,
+			ToolResult: &llm.ToolResultData{ToolCallID: "sh_preview", Name: "shell", Content: output},
+		}},
+	})
+	return llm.EstimateInputTokens(probe).Tokens
+}
+
 func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -543,7 +557,7 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 
 		primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
 			"tiny-fallback": {
-				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(9_500)},
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(14_500)},
 			},
 		}), "glm-5.2-nvfp4")
 
@@ -586,11 +600,12 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		var btSess *Session
 		btAdapter := newFakeAdapter("anthropic",
 			func(req llm.Request) llm.Response {
-				// Preview request totals ~14,731 tokens (including tool schemas);
-				// window=15,200 leaves ~469 output tokens (1..1024), so route.admit
-				// succeeds while starving Anthropic budget thinking unless retried with digest.
+				// Size the window from the current request plus the preview so tool-schema
+				// growth cannot turn budget-thinking starvation into a fit overflow.
+				preview := strings.Join(lines, "\n") + "\n"
+				window := inputTokensWithToolOutput(req, preview) + 512
 				btSess.mu.Lock()
-				btSess.profile = withContextWindow(btSess.profile, 15_200)
+				btSess.profile = withContextWindow(btSess.profile, window)
 				btSess.mu.Unlock()
 				return agenttest.ToolCallResponse(llm.ToolCallData{
 					ID:        "sh_bt",
@@ -680,7 +695,7 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 
 		primary := resolveTestProfile("lunaroute", lunarouteInstance(map[string]registry.Model{
 			"tiny-primary": {
-				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(9_500)},
+				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(14_500)},
 			},
 			"large-fallback": {
 				Caps: registry.Caps{Reasoning: new(false), ContextWindow: new(200_000)},
@@ -735,12 +750,13 @@ func TestToolOutputFold_LocalContextBudgetAdmissionRetriesWithDigest(t *testing.
 		skc := llm.NewClient()
 		var skSess *Session
 		skAdapter := newFakeAdapter("anthropic",
-			func(llm.Request) llm.Response {
-				// Window=18,500 fits the ~14,731-token preview BEFORE skill reload
-				// (leaving ~3,769 > 1,024 thinking tokens), while appending the ~3,500-token
-				// reloaded skill pushes preview total to ~18,231 (leaving < 1,024 tokens).
+			func(req llm.Request) llm.Response {
+				// Leave 512 tokens after preview plus skill reload: the preview alone
+				// still leaves room for thinking, while the reloaded skill starves it.
+				preview := strings.Join(lines, "\n") + "\n"
+				window := inputTokensWithToolOutput(req, preview+"\n"+skillBody) + 512
 				skSess.mu.Lock()
-				skSess.profile = withContextWindow(skSess.profile, 18_500)
+				skSess.profile = withContextWindow(skSess.profile, window)
 				skSess.skillLifecycle.Obligations = append(skSess.skillLifecycle.Obligations, schema.SkillDeliveryObligation{
 					InvocationID: "inv-skill-overflow",
 					Identity:     schema.SkillContentIdentity{Name: "heavy-skill", DeclaredName: "heavy-skill", Source: skillFile},

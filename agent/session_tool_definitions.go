@@ -501,17 +501,65 @@ func (s *Session) hasDeferredToolsLocked() bool {
 	return len(s.cachedDeferredFullDefs) > 0
 }
 
-// deferredToolStub returns the minimal static open-object stub for a deferred tool.
-func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolDefinition {
+// deferredToolStub returns the minimal static open-object stub for a deferred
+// tool. It exposes every top-level property with only type, enum, and nested
+// item shape, and requires only the full schema's required keys so optional
+// arguments such as urls_add.label stay visible on first call.
+func deferredToolStub(canonicalName string, nameMap map[string]string, fullParameters map[string]any) llm.ToolDefinition {
 	return withStrictOff(llm.ToolDefinition{
 		Name:        providerToolName(canonicalName, nameMap),
 		Description: "",
-		Parameters: map[string]any{
-			"type":                 "object",
-			"properties":           map[string]any{},
-			"additionalProperties": true,
-		},
+		Parameters:  minimalDeferredParameters(fullParameters),
 	})
+}
+
+// minimalDeferredParameters projects full's top-level properties into an open
+// object schema. Every nested map and slice is freshly allocated so the stub
+// shares no mutable state with the cached full definition.
+func minimalDeferredParameters(full map[string]any) map[string]any {
+	fullProperties, _ := full["properties"].(map[string]any)
+	properties := make(map[string]any, len(fullProperties))
+	for name, raw := range fullProperties {
+		if name == "" {
+			continue
+		}
+		property, _ := raw.(map[string]any)
+		properties[name] = minimalDeferredProperty(property)
+	}
+	params := map[string]any{
+		"type":                 "object",
+		"properties":           properties,
+		"additionalProperties": true,
+	}
+	required := hubListStrings(full["required"])
+	requiredNames := make([]string, 0, len(required))
+	for _, name := range required {
+		if name == "" || slices.Contains(requiredNames, name) {
+			continue
+		}
+		requiredNames = append(requiredNames, name)
+	}
+	if len(requiredNames) > 0 {
+		params["required"] = requiredNames
+	}
+	return params
+}
+
+func minimalDeferredProperty(full map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, key := range []string{"type", "enum"} {
+		if value, ok := full[key]; ok {
+			out[key] = cloneDeferredSchemaValue(value)
+		}
+	}
+	if items, ok := full["items"].(map[string]any); ok {
+		out["items"] = minimalDeferredProperty(items)
+	}
+	return out
+}
+
+func cloneDeferredSchemaValue(value any) any {
+	return tool.CloneSchemaMap(map[string]any{"value": value})["value"]
 }
 
 // rebuildToolDefsCache builds the cached tool definition lists from the
@@ -695,8 +743,9 @@ func (s *Session) rebuildToolDefsCache() {
 		if !s.isPreloadedToolLocked(canonical, nameMap) {
 			full := defs[i]
 			full.Name = canonical
-			deferredFull[canonical] = wireDeferredToolDef(full, nameMap)
-			defs[i] = deferredToolStub(canonical, nameMap)
+			wired := wireDeferredToolDef(full, nameMap)
+			deferredFull[canonical] = wired
+			defs[i] = deferredToolStub(canonical, nameMap, wired.Parameters)
 			continue
 		}
 		if isResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
