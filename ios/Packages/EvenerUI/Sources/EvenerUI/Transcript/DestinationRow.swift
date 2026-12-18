@@ -34,11 +34,21 @@ struct DestinationRow<Evidence: View>: View {
     /// What happened, in place of the bare kind.
     var event: Text?
     let name: String?
+    /// The state of what the row goes to, marked in the column ahead of the
+    /// words of a row that stands alone.
     var signal: Signal?
+    /// Whether the row is one of the conversation's own rows, with the mark
+    /// column ahead of its words. A row inside what another row opened, or
+    /// on another screen, starts at its container's edge.
+    var standsAlone = false
     let identifier: String
     let go: (() -> Void)?
     @ViewBuilder var evidence: Evidence
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// The space above and below the words of a row inside another row,
+    /// which they fill only at the largest text sizes.
+    private static var nestedInset: CGFloat { Space.s - Space.xxs }
 
     var body: some View {
         if let go {
@@ -53,34 +63,43 @@ struct DestinationRow<Evidence: View>: View {
         }
     }
 
-    private func row(goes: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            if let signal {
-                StatusMark(signal)
-                    // Centred on the first line's lower-case letters.
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + $0.height * 0.35 }
+    @ViewBuilder private func row(goes: Bool) -> some View {
+        if standsAlone {
+            RowSlot {
+                if let signal { StatusMark(signal) }
+            } words: {
+                line(goes: goes)
             }
+        } else {
+            line(goes: goes)
+                .padding(.vertical, Self.nestedInset)
+                .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+
+    /// The row's words with its evidence under them, and the chevron of a
+    /// row that goes somewhere at the trailing edge of the first line.
+    private func line(goes: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
             VStack(alignment: .leading, spacing: 3) {
                 words
-                    .textStyle(.supporting)
+                    .textStyle(.row)
                     .foregroundStyle(signal?.ink ?? Theme.inkSecondary)
                     .multilineTextAlignment(.leading)
                     // A name can be a whole sentence; the row stays a glance.
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
                 evidence
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if goes {
                 Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
+                    .textStyle(.mark)
                     .foregroundStyle(Theme.inkTertiary)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.vertical, FoldLine.inset)
-        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
     private var words: Text {
@@ -108,9 +127,8 @@ struct DestinationRow<Evidence: View>: View {
 }
 
 extension DestinationRow where Evidence == EmptyView {
-    init(kind: DestinationKind, event: Text? = nil, name: String?, signal: Signal? = nil, identifier: String,
-         go: (() -> Void)?) {
-        self.init(kind: kind, event: event, name: name, signal: signal, identifier: identifier, go: go) {
+    init(kind: DestinationKind, event: Text? = nil, name: String?, identifier: String, go: (() -> Void)?) {
+        self.init(kind: kind, event: event, name: name, identifier: identifier, go: go) {
             EmptyView()
         }
     }

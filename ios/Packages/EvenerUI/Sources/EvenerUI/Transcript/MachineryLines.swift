@@ -6,10 +6,6 @@ import SwiftUI
 /// The title opens this call in place. Only its destinations navigate away.
 struct StepLine: View, Equatable {
     @Environment(AppModel.self) private var app
-    @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = StepColumn.mark
-    /// The column the kind glyph reserves; every line the step shows stands
-    /// in it.
-    private var column: CGFloat { StepColumn.width(mark: markSlot) }
     let step: TranscriptRow
     let scope: SessionScope
     let agents: [InlineAgent]
@@ -27,46 +23,27 @@ struct StepLine: View, Equatable {
     var body: some View {
         if case .activity(let activity) = step.content {
             let words = StepWords(activity, cwd: scope.thread.model?.cwd)
+            let failed = activity.state == .failed
             Button(action: toggle) {
-                // The agent's own words, so New York, but an aside's size:
-                // its errands read quieter than its replies. The chevron
-                // rides in the text, so it wraps with the last word.
-                let intent = Text(verbatim: words.intent).italic()
-                let mark = Text(FoldMark(isOpen: isOpen).image)
-                    .font(MachineryMark.font).foregroundStyle(MachineryMark.ink)
-                // The kind of errand leads the line, as it does on the web: a
-                // run of calls then reads as its kinds before its words. The
-                // glyph holds its own column, and everything the step shows
-                // stands in the column beside it, so a long intent keeps one
-                // left edge.
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .firstTextBaseline, spacing: StepColumn.gap) {
-                        Image(systemName: activity.symbol)
-                            .font(MachineryMark.font)
-                            .foregroundStyle(MachineryMark.ink)
-                            .frame(width: markSlot)
-                            .accessibilityHidden(true)
-                        Text("\(intent)\u{00A0}\(mark)")
-                            .textStyle(.aside)
-                            .foregroundStyle(Theme.inkSecondary)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    // A failure is part of the step: under its words, at its edge.
-                    if activity.state == .failed {
-                        Label("Failed", systemImage: "exclamationmark.circle")
-                            .textStyle(.caption).foregroundStyle(Signal.failed.ink)
-                            .padding(.top, 2)
-                            .padding(.leading, column)
-                    }
+                // The kind of errand leads the row, as it does on the web: a
+                // run of calls then reads as its kinds before its words. A
+                // call that failed shows that where its kind would be.
+                RowSlot {
+                    if failed { StatusMark(.failed) } else { RowGlyph(symbol: activity.symbol) }
+                } words: {
+                    // The agent's own words, so New York, but a row's size:
+                    // its errands read quieter than its replies.
+                    FoldLine(
+                        words: Text(verbatim: words.intent).italic(),
+                        kept: failed
+                            ? Text("· failed", comment: "After a tool call's words in the transcript, when the call failed.")
+                                .foregroundStyle(Signal.failed.ink)
+                            : nil,
+                        style: .rowAside, isOpen: isOpen)
                 }
-                // Inset as a fold line's words are, so wrapped intents
-                // in a run never read as one paragraph.
-                .modifier(FoldLineTarget())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(
-                activity.state == .failed ? Text("\(words.intent). Failed") : Text(verbatim: words.intent))
+            .accessibilityLabel(failed ? Text("\(words.intent). Failed") : Text(verbatim: words.intent))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.step")
 
@@ -105,13 +82,13 @@ struct StepLine: View, Equatable {
                     if isOpen { result(activity) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, column)
                 .padding(.bottom, 6)
                 .background {
                     if isOpen {
                         RoundedRectangle(cornerRadius: 8).fill(Theme.inset).padding(.horizontal, -6)
                     }
                 }
+                .underRow()
             }
         }
     }
@@ -223,7 +200,7 @@ struct ActionGroupLine: View {
     var body: some View {
         let countLabel = Text("^[\(count) action](inflect: true)")
         Button(action: toggle) {
-            FoldLine(words: countLabel, isOpen: isOpen)
+            RowSlot { FoldLine(words: countLabel, isOpen: isOpen) }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(countLabel)
@@ -232,71 +209,66 @@ struct ActionGroupLine: View {
     }
 }
 
-/// The line of something in the transcript that folds, in the app's own
-/// words: "Thought", "3 actions", "Goal restated". SF a size under prose, in
-/// secondary ink, from the leading margin, with the chevron that says
-/// whether it is open riding after the last word.
+/// The words of a row that folds, with the chevron that says whether it is
+/// open after them: "3 actions", "Goal restated", a call's intent. In
+/// secondary ink; `style` says whose words they are.
+///
+/// At ordinary text sizes the row is one line. Words too long for it are cut
+/// at their end, and what follows them stays: `kept`, then the chevron. At
+/// accessibility sizes a line holds only a few words, so they wrap, and the
+/// chevron rides after the last of them.
 struct FoldLine: View {
     let words: Text
+    /// Words after `words` that are never cut, in the app's own voice: that
+    /// a call failed.
+    var kept: Text?
+    var style = TextStyle.row
     let isOpen: Bool
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.readingTextScale) private var readingScale
 
-    /// How far a machinery line's words stand in from the top and bottom of
-    /// its tap target, which they fill only at the largest text sizes.
-    static let inset: CGFloat = 6
+    /// The space between a row's words and what follows them.
+    private static let spacing: CGFloat = 5
 
     var body: some View {
-        Self.text(words, isOpen: isOpen)
-            .fixedSize(horizontal: false, vertical: true)
-            .modifier(FoldLineTarget())
+        if textSize.isAccessibilitySize {
+            Self.text(run, style: style, isOpen: isOpen)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Self.spacing) {
+                words.textStyle(style).lineLimit(1)
+                kept?.textStyle(.row).fixedSize()
+                FoldMark(isOpen: isOpen).image
+                    .textStyle(.mark)
+                    .foregroundStyle(FoldMark.ink)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(Theme.inkSecondary)
+        }
     }
 
-    /// The line's words and its chevron as one text, so the chevron follows
+    /// The words and what is kept after them as one run of text.
+    private var run: Text {
+        guard let kept else { return words }
+        return Text("\(words) \(kept.font(TextStyle.row.font.scaled(by: readingScale)))")
+    }
+
+    /// The row's words and its chevron as one text, so the chevron follows
     /// the last word however the words wrap.
-    static func text(_ words: Text, isOpen: Bool, folds: Bool = true) -> some View {
-        let mark = Text(FoldMark(isOpen: isOpen).image).font(FoldMark.font).foregroundStyle(FoldMark.ink)
+    static func text(_ words: Text, style: TextStyle = .row, isOpen: Bool, folds: Bool = true) -> some View {
+        let mark = Text(FoldMark(isOpen: isOpen).image).font(TextStyle.mark.font).foregroundStyle(FoldMark.ink)
         return (folds ? Text("\(words)\u{00A0}\(mark)") : words)
-            .textStyle(.supporting)
+            .textStyle(style)
             .foregroundStyle(Theme.inkSecondary)
             .multilineTextAlignment(.leading)
     }
 }
 
-/// A fold line's tap target: the full width, and at least 44 points tall.
-struct FoldLineTarget: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(.vertical, FoldLine.inset)
-            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-            .contentShape(Rectangle())
-    }
-}
-
-/// The quiet register a machinery line's marks share: its fold chevron and
-/// the glyph of the kind of work the call did.
-struct MachineryMark {
-    static let font = Font.caption
-    static let ink = Theme.inkTertiary
-}
-
-/// The column a step's kind glyph reserves at its leading edge: the glyph's
-/// box plus the gap to the words beside it. Everything a step shows - its
-/// words, a failure, its opened evidence, the images it produced - stands in
-/// that column, so the step keeps one left edge, as the hub's web row
-/// reserves its icon rail.
-enum StepColumn {
-    /// The glyph's box at the default text size; a caller scales it.
-    static let mark: CGFloat = 16
-    /// The gap between the glyph's box and the words beside it.
-    static let gap: CGFloat = 6
-    /// The column's width for a caller's scaled mark size.
-    static func width(mark: CGFloat) -> CGFloat { mark + gap }
-}
-
-/// The chevron every machinery line folds by.
+/// The chevron every row that folds is opened by: forward while it is
+/// folded, turned down while it is open.
 struct FoldMark {
     let isOpen: Bool
-    static let font = MachineryMark.font
-    static let ink = MachineryMark.ink
+    static let ink = Theme.inkTertiary
 
     var image: Image { Image(systemName: isOpen ? "chevron.down" : "chevron.forward") }
 }
@@ -322,7 +294,7 @@ struct ThoughtLine: View, Equatable {
         let facts = ThoughtLineFacts(text: text, recordedLength: recordedLength, isOpen: isOpen)
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                line(facts).modifier(FoldLineTarget())
+                RowSlot { line(facts) }
             }
             .buttonStyle(.plain)
             .disabled(text.isEmpty)
@@ -382,8 +354,7 @@ struct ThoughtLine: View, Equatable {
     }
 }
 
-/// A thought reads from the same margin as the surrounding conversation,
-/// quieter than a reply.
+/// A thought reads under its line's words, quieter than a reply.
 private struct OpenedThought: View {
     let content: MarkdownContent
 
@@ -394,9 +365,9 @@ private struct OpenedThought: View {
             // its raw Markdown never flashes.
             .opacity(content.rows.isEmpty ? 0 : 1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 10)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("transcript.opened")
+            .underRow()
     }
 }
 

@@ -608,10 +608,12 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertGreaterThanOrEqual(action.frame.height, 44)
         shot("intent-actions")
         action.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        waitFor("transcript.step.input")
+        let input = waitFor("transcript.step.input")
         waitFor("transcript.toolOutput")
         let evidence = waitFor("transcript.step.evidence")
         XCTAssertFalse(element("evidence").exists)
+        // What the call opens stands under its words, past the mark column.
+        XCTAssertEqual(input.frame.minX - action.frame.minX, Self.markColumn, accuracy: 0.5)
         shot("intent-action-open")
         evidence.tap()
         waitFor("evidence")
@@ -621,7 +623,7 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("transcript.step.input").exists)
     }
 
-    func testTappingAFailedStepsMarkOpensTheStep() {
+    func testAFailedCallIsOneRowThatItsMarkOpens() {
         launch("-demo", "transcript-rows", "-session", "transcript-rows")
         readOnFromTheFirstMessage(until: "transcript.actionGroup")
         let identifier = waitFor(first("transcript.call.memory_write.")).identifier
@@ -629,20 +631,21 @@ final class TranscriptTests: EvenerUITestCase {
         let step = call.buttons["transcript.step"].firstMatch
         let details = first("transcript.step.evidence", in: call)
         XCTAssertFalse(details.exists)
-        // Folded, the call is its title and the failure mark under it. The
-        // title's tap target reaches the call's bottom, so it holds the mark.
+        // Folded, the call is one row like its neighbours: its failure mark
+        // stands ahead of its words, inside the row's tap target.
         XCTAssertEqual(step.frame.minY, call.frame.minY, accuracy: 1)
         XCTAssertEqual(step.frame.maxY, call.frame.maxY, accuracy: 1)
+        XCTAssertEqual(call.frame.height, Self.rowSlot, accuracy: 0.5)
         shot("failed-call-inside-group")
-        // The mark's own line, at the leading edge.
-        step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1))
-            .withOffset(CGVector(dx: 30, dy: -12)).tap()
+        // The mark, in the column at the row's leading edge.
+        step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: Self.markColumn / 3, dy: 0)).tap()
         waitFor(details)
         let errorEnd = call.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "when (string)")).firstMatch
         XCTAssertTrue(errorEnd.waitForExistence(timeout: Self.patience), "the full error is cut short")
-        // The two-line schema error wraps past three supporting lines at phone
+        // The two-line schema error wraps to four supporting lines at phone
         // width; a three-line cap clips it to about 58 points.
-        XCTAssertGreaterThan(errorEnd.frame.height, 80, "the opened error is clipped")
+        XCTAssertGreaterThan(errorEnd.frame.height, 68, "the opened error is clipped")
     }
 
     /// Opens the idle working session at `preset` with its first turn's
@@ -681,6 +684,27 @@ final class TranscriptTests: EvenerUITestCase {
     private func machinery(below header: XCUIElement) -> [XCUIElement] {
         onScreen(NSPredicate(format: "identifier == 'transcript.row.thought' OR identifier BEGINSWITH 'transcript.call.'"))
             .filter { $0.frame.minY >= header.frame.maxY - 1 }
+    }
+
+    /// How wide the column ahead of a row's words is at the default text
+    /// size, and how tall a row of one line is.
+    private static let markColumn: CGFloat = 20
+    private static let rowSlot: CGFloat = 44
+
+    func testAnOpenGroupsRowsTouchOnOneEdge() throws {
+        let group = try openThoughtfulActionGroup("intent")
+        let lines = machinery(below: group)
+        XCTAssertGreaterThanOrEqual(lines.count, 3, "the group's thoughts and calls are not on screen")
+        shot("group-rows")
+        var above = group
+        for line in lines {
+            // No member stands in from the count line: one edge for all.
+            XCTAssertEqual(line.frame.minX, group.frame.minX, accuracy: 0.5, "\(line.identifier) stands in")
+            // Each is one slot, and the slots touch.
+            XCTAssertEqual(line.frame.minY, above.frame.maxY, accuracy: 0.5, "\(line.identifier) stands apart")
+            XCTAssertEqual(line.frame.height, Self.rowSlot, accuracy: 0.5, "\(line.identifier) is not one slot")
+            above = line
+        }
     }
 
     func testAnActionGroupListsTheThoughtsAmongItsCalls() throws {
@@ -755,7 +779,8 @@ final class TranscriptTests: EvenerUITestCase {
             let small = gapUnderATimeMarker(over: "transcript.row.notice")
             shot("small-things-\(size.rawValue)")
             let full = gapUnderATimeMarker(over: "transcript.row.user")
-            XCTAssertGreaterThan(small, 0, "small things touch at \(size.rawValue)")
+            // The notice's own slot is the space under the marker.
+            XCTAssertGreaterThanOrEqual(small, 0, "small things overlap at \(size.rawValue)")
             XCTAssertLessThan(small, full, "small things stand as far apart as a message at \(size.rawValue)")
         }
     }
@@ -876,10 +901,10 @@ final class TranscriptTests: EvenerUITestCase {
         shot("transcript-thought-open")
 
         // It is set as Markdown: each paragraph and list item is a row of
-        // its own, from the line's own margin.
+        // its own, under the line's words.
         waitUntil("the opened thought holds the Markdown view's rows") { opened.staticTexts.count >= 4 }
         let line = thought.buttons.firstMatch.frame
-        XCTAssertEqual(opened.staticTexts.firstMatch.frame.minX, line.minX, accuracy: 2)
+        XCTAssertEqual(opened.staticTexts.firstMatch.frame.minX - line.minX, Self.markColumn, accuracy: 2)
 
         // Every thought line shares one identifier and Full opens them all,
         // so this one is found again by where it stands: its line stays put

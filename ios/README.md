@@ -277,16 +277,24 @@ completion list scrolls vertically. Choosing a built-in session action such as
 In **Chat**, tap the action count between messages to see what the agent did.
 **Intent** opens the group and shows each action in italic, with the agent's
 thoughts between them where it thought between calls. The group's lines
-stand in a step from its count, so you can see where it ends, and they read
+share its count's edge. A thin line joins the marks ahead of their words and
+ends at the last one, so you can see where the group ends, and they read
 a size under the agent's replies. A lone call stands
 without a count. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
-opens its recorded results. **Full** includes recorded thinking. Failed
-ordinary calls stay in the group and show their failure row when it is open.
+opens its recorded results. **Full** includes recorded thinking. A failed
+ordinary call stays in the group as one row, with a red diamond where the
+mark of its kind would be.
 Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
 only the word Thought and the count.
+
+Everything the agent did, and everything the system says about it, is a row:
+one line, a tap target tall. Rows share one edge for their words, a step in
+from the replies, and the column ahead of the words holds one mark: the kind
+of call, or a status mark. Words too long for the line are cut at its end
+until you open the row; at accessibility text sizes they wrap instead.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a

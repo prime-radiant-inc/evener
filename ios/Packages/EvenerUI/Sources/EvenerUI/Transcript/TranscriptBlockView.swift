@@ -51,9 +51,8 @@ struct TranscriptBlockView: View, Equatable {
     // Gaps are set in points at the default text size and grow with the text.
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
-    /// The kind glyph's box, scaled with the caption it is set in, so the
-    /// images an opened step produced stand in the same column as its words.
-    @ScaledMetric(relativeTo: .caption) private var markSlot: CGFloat = StepColumn.mark
+    /// The images an opened step produced stand under its words.
+    private let column = MarkColumn()
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
         lhs.block == rhs.block && lhs.isFound == rhs.isFound && lhs.findWords == rhs.findWords
@@ -67,10 +66,14 @@ struct TranscriptBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             content
         }
-        // An open group's members stand in from its header, so the eye
-        // sees where the group ends.
-        .padding(.leading, block.memberOf == nil ? 0 : Metrics.listMemberIndent)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // An open group's members keep its header's edge. A line down
+        // their marks joins them, so the eye sees where the group ends.
+        .background(alignment: .topLeading) {
+            if block.memberOf != nil, block.content.takesSlot {
+                GroupRail(passesMark: isCall, continues: !block.isLastMember)
+            }
+        }
         .background {
             if isFound {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -82,6 +85,19 @@ struct TranscriptBlockView: View, Equatable {
         }
         .modifier(TranscriptTime(timestamp: block.memberOf == nil ? block.timestamp : nil))
         .padding(.top, gap * unit * (comfortableSpacing ? 1 : 0.65))
+    }
+
+    /// Whether the block is a call, whose row has a mark ahead of its words.
+    private var isCall: Bool {
+        switch block.content {
+        case .step:
+            return true
+        case .row(let row, _):
+            if case .activity(let activity) = row.content { return activity.family != .reasoning }
+            return false
+        default:
+            return false
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -212,8 +228,8 @@ struct TranscriptBlockView: View, Equatable {
                     images: activity.images, fromSender: false, shelf: shelf,
                     read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
                 )
-                .padding(.leading, StepColumn.width(mark: markSlot))
-                .padding(.bottom, 8)
+                .padding(.leading, column.width)
+                .padding(.bottom, Space.s)
             }
         }
     }
@@ -244,39 +260,39 @@ struct TranscriptBlockView: View, Equatable {
 
     /// The space above the block at the default text size.
     ///
-    /// Small things in a row sit a small gap apart; a different kind of thing
-    /// stands a full gap from its neighbours. A machinery line is a tap
-    /// target tall and brings the small gap itself, so beside one an aside
-    /// needs no more, and `smallGap` more reads as a full gap.
+    /// Rows touch: a row's slot is a tap target tall and brings the space
+    /// above and below its words, so a reply stands close beside one and
+    /// that reads as a paragraph's gap. Small things that are not rows sit a
+    /// small gap apart. A different kind of thing stands a turn's gap from
+    /// its neighbours, less the space a row above it already brought.
     private var gap: CGFloat {
         switch block.lead {
-        case .first, .besideMachinery:
+        case .first, .besideRow:
             return 0
         case .continues:
-            if block.content.isMachinery { return 0 }
+            if block.content.takesSlot { return 0 }
             switch block.content {
             // A reply's rows bring the gaps their Markdown calls for.
             case .prose: return 0
             case .moreQueued: return 6
-            default: return 8
+            default: return Space.s
             }
-        case .followsAside, .followsMachinery:
-            return Self.smallGap
+        case .followsAside:
+            return Space.s
+        case .followsRow:
+            if case .prose = block.content { return Space.xs }
+            return apart - Metrics.rowLineInset
         case .follows:
-            if block.content.isMachinery { return Self.smallGap }
-            switch block.content {
-            case .seenDivider:
-                return 28
-            case .row(let row, _):
-                if case .time = row.content { return 28 }
-                return 22
-            default:
-                return 22
-            }
+            return block.content.takesSlot ? Space.xs : apart
         }
     }
 
-    private static let smallGap: CGFloat = 10
+    /// How far the block stands from a different kind of thing above it: a
+    /// turn's gap, and more over the line that divides what is new.
+    private var apart: CGFloat {
+        if case .seenDivider = block.content { return Space.xxl }
+        return Space.xl
+    }
 }
 
 /// One row of a reply's Markdown. It reads the row from the reply, so text

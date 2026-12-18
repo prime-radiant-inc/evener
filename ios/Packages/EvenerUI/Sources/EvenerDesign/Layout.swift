@@ -12,16 +12,55 @@ public enum Metrics {
     /// two rows starts here.
     public static let rowTextInset: CGFloat = 36
 
-    /// How far the lines a list's header opens to stand in from it: an
-    /// open action group's thoughts and calls. Fixed, so at the largest
-    /// text sizes it takes no word from a line.
-    public static let listMemberIndent: CGFloat = 14
+    /// The space above and below the line of a conversation's row. With the
+    /// line itself it makes a tap target, so rows that touch still read
+    /// apart. Fixed, so at the largest text sizes it takes nothing from the
+    /// words.
+    public static let rowLineInset: CGFloat = Space.m
 
     /// The smallest tap target.
     public static let minimumTarget: CGFloat = 44
 
     /// The corner of a raised surface: a card, a banner.
     public static let surfaceCorner: CGFloat = 22
+}
+
+/// The steps space is set in, at the default text size.
+public enum Space {
+    public static let xxs: CGFloat = 2
+    public static let xs: CGFloat = 4
+    public static let s: CGFloat = 8
+    public static let m: CGFloat = 12
+    public static let l: CGFloat = 16
+    public static let xl: CGFloat = 24
+    public static let xxl: CGFloat = 32
+}
+
+/// The column ahead of a row's words in a conversation: the space between
+/// the margin prose reads from (`Metrics.pageMargin`) and the edge every
+/// row's words share (`Metrics.rowTextInset`). It holds one mark, in a box
+/// at its leading edge: the glyph of a kind of work, or a status mark.
+///
+/// The column and its mark grow with the text beside them until the mark
+/// would crowd the words, as a status mark does.
+public struct MarkColumn: DynamicProperty {
+    @ScaledMetric(relativeTo: .subheadline) private var scaledWidth = Metrics.rowTextInset - Metrics.pageMargin
+    @ScaledMetric(relativeTo: .subheadline) private var scaledMarkSide: CGFloat = 14
+    @Environment(\.readingTextScale) private var readingScale
+
+    private static let largestWidth: CGFloat = 28
+    private static let largestMarkSide: CGFloat = 20
+
+    public init() {}
+
+    public var width: CGFloat { min(scaledWidth * readingScale, Self.largestWidth) }
+
+    /// The side of the box a mark stands in.
+    public var markSide: CGFloat { min(scaledMarkSide * readingScale, Self.largestMarkSide) }
+
+    /// The font of a glyph in the column: `TextStyle.mark` at the default
+    /// text size, and never larger than its box.
+    public var glyphFont: Font { .system(size: markSide * 13 / 14, weight: .semibold) }
 }
 
 /// A one-pixel line in the hairline color.

@@ -15,9 +15,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Small things in a row sit close: an aside under an aside
     /// `followsAside`. Anything else that begins stands a full gap apart: a
     /// reply, a person's message, and the time marker over a person's
-    /// message, which starts a new stretch of the conversation. A machinery
-    /// line's tap target brings space of its own, so beside one an aside is
-    /// `besideMachinery` and anything else `followsMachinery`.
+    /// message, which starts a new stretch of the conversation. A row's slot
+    /// brings space of its own, so beside one an aside is `besideRow` and
+    /// anything else `followsRow`.
     public enum Lead: Hashable, Sendable {
         /// The first block.
         case first
@@ -27,14 +27,13 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         case continues
         /// Something new.
         case follows
-        /// Something new under a thought or a tool call, whose line brings
-        /// space of its own.
-        case followsMachinery
+        /// Something new under a row, whose slot brings space of its own.
+        case followsRow
         /// An aside under another aside.
         case followsAside
-        /// An aside under another aside where one of the two is a machinery
-        /// line, whose tap target already brings the small gap.
-        case besideMachinery
+        /// An aside under another aside where one of the two is a row, whose
+        /// slot already brings the space between them.
+        case besideRow
     }
 
     public enum Content: Equatable, Sendable {
@@ -75,6 +74,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
     public internal(set) var memberOf: String? = nil
+    /// Whether the block is the last one its open action group lists, where
+    /// the line that joins the group's members ends.
+    public internal(set) var isLastMember = false
 
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
@@ -108,11 +110,14 @@ extension TranscriptBlock.Content {
         }
     }
 
-    /// Whether the block is a notice that folds: a line whose tap target
-    /// brings the small gap, as a machinery line's does.
-    var foldsNotice: Bool {
+    /// Whether the block is a row: one line of the conversation's work in a
+    /// slot a tap target tall, which brings the space above and below its
+    /// words. A machinery line is one, and so is a notice, whether or not
+    /// it folds. A notice that needs attention is an amber chip.
+    public var takesSlot: Bool {
+        if isMachinery { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
-        return notice.foldedText != nil
+        return notice.tone != .attention && notice.tone != .warning
     }
 
     /// Whether the block is a small thing beside the conversation: a
@@ -201,10 +206,11 @@ extension TranscriptBlock {
             if blocks.isEmpty { return .first }
             if let joins, joins.continues(group) { return .continues }
             if startsStretch { return .follows }
-            if content.isAside, let above = blocks.last?.content, above.isAside {
-                return content.isMachinery || above.isMachinery || (content.foldsNotice && above.foldsNotice) ? .besideMachinery : .followsAside
+            let above = blocks.last?.content
+            if content.isAside, let above, above.isAside {
+                return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
             }
-            if case .machinery = group { return .followsMachinery }
+            if above?.takesSlot == true { return .followsRow }
             return .follows
         }
 
@@ -317,6 +323,7 @@ extension TranscriptBlock {
                     if member.isThought { appendRow(member) } else { appendStep(member, opensDetails: false) }
                     for index in first..<blocks.count { blocks[index].memberOf = id }
                 }
+                if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
             }
         }
 
@@ -371,7 +378,7 @@ extension TranscriptBlock {
     private func leading(_ lead: Lead) -> TranscriptBlock {
         TranscriptBlock(
             id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, timestamp: timestamp,
-            lead: lead, memberOf: memberOf)
+            lead: lead, memberOf: memberOf, isLastMember: isLastMember)
     }
 
     /// What a block belongs to, for deciding whether the next one continues

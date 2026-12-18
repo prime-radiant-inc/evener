@@ -320,7 +320,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let blocks = await arrange([first, second])
 
         #expect(shape(blocks) == ["time", "user", "step:a:closed", "prose0", "user", "step:b:closed"])
-        #expect(blocks.map(\.lead) == [.first, .follows, .follows, .followsMachinery, .follows, .follows])
+        #expect(blocks.map(\.lead) == [.first, .follows, .follows, .followsRow, .follows, .follows])
     }
 
     @Test func noticesThatFoldSitAsCloseAsMachineryDoes() async {
@@ -340,7 +340,29 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
 
         // Each line's own tap target is the gap; no notice or thought adds
         // a paragraph's worth.
-        #expect(blocks.map(\.lead) == [.first, .besideMachinery, .besideMachinery])
+        #expect(blocks.map(\.lead) == [.first, .besideRow, .besideRow])
+    }
+
+    @Test func aNoticeIsARowWhetherOrNotItFolds() async {
+        func notice(_ id: String) -> TranscriptRow {
+            TranscriptRow(
+                id: id, content: .notice(Notice(
+                    origin: .system, family: .informational, tone: .system, steeringKind: nil,
+                    labelledSteeringKind: nil, fromParent: false, eventKind: nil, exitCode: nil, text: "notice",
+                    event: nil, notifications: nil, hint: nil, decidedAt: nil)),
+                turnId: "turn-1")
+        }
+        let conversation = sessionRows([makeTurn([reply("r", "Done.")])], verbosity: .intent)
+        let rows = [notice("n1"), notice("n2")] + conversation
+        let replies = await parsed(rows)
+
+        let blocks = TranscriptBlock.arrange(rows: rows, verbosity: .intent, reply: { replies[$0] })
+
+        // A notice with nothing to open takes a row's slot as a call does:
+        // two of them touch, and the reply under them stands as close as it
+        // would under a call.
+        #expect(shape(blocks) == ["row", "row", "prose0"])
+        #expect(blocks.map(\.lead) == [.first, .besideRow, .followsRow])
     }
 
     @Test func smallThingsInARowSitCloseAndADifferentKindStandsApart() async {
@@ -383,9 +405,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             .first, .follows, .follows, .continues, .continues, .continues,
             // A notice, a note, a turn's metrics, a time marker over the
             // agent's own next turn, and a group sit close under each other;
-            // beside a machinery line, whose tap target brings the small gap
-            // itself, closer still.
-            .besideMachinery, .followsAside, .followsAside, .followsAside, .followsAside, .besideMachinery,
+            // beside a row, whose slot brings the space itself, closer
+            // still.
+            .besideRow, .besideRow, .followsAside, .followsAside, .besideRow, .besideRow,
             .continues, .continues,
             // A time marker over the person's next message starts a new
             // stretch, though an aside stands above it.
@@ -406,7 +428,27 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
                    small("metrics", .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: "turn-1")],
             verbosity: .intent, warnings: [unplaced], reply: { _ in nil })
         #expect(shape(chips) == ["row", "row", "row", "warning", "row"])
-        #expect(chips.map(\.lead) == [.first, .follows, .follows, .follows, .follows])
+        // The chip stands under a notice's row, whose slot is part of the
+        // space between them.
+        #expect(chips.map(\.lead) == [.first, .followsRow, .follows, .follows, .follows])
+    }
+
+    @Test func anOpenGroupSaysWhichMemberIsItsLast() async throws {
+        let turn = makeTurn([user("u"), tool("a"), thought("t"), tool("b"), reply("r", "Done.")])
+
+        let open = await arrange([turn], verbosity: .intent)
+        #expect(shape(open) == ["user", "actions:2:open", "step:a:closed", "thought:t", "step:b:closed", "prose0"])
+        #expect(open.map(\.isLastMember) == [false, false, false, false, true, false])
+
+        // A thought can be the last thing a group lists.
+        let endsInThought = await arrange(
+            [makeTurn([tool("a"), tool("b"), thought("t"), reply("r", "Done.")])], verbosity: .intent)
+        #expect(shape(endsInThought) == ["actions:2:open", "step:a:closed", "step:b:closed", "thought:t", "prose0"])
+        #expect(endsInThought.map(\.isLastMember) == [false, false, false, true, false])
+
+        let group = try #require(actionGroup(open))
+        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+        #expect(closed.allSatisfy { !$0.isLastMember })
     }
 
     @Test func aRunShowsEveryCallOfItsOwn() async {
@@ -777,7 +819,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             "prose0",
         ])
         #expect(open.map(\.lead) == [
-            .first, .follows, .continues, .continues, .continues, .continues, .continues, .followsMachinery,
+            .first, .follows, .continues, .continues, .continues, .continues, .continues, .followsRow,
         ])
         let group = try #require(actionGroup(open))
         // The header stands for its first call, whether or not a thought is shown before it.
