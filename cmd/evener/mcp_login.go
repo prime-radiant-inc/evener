@@ -239,13 +239,13 @@ func runMCPLogin(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
 
 // ensureManualClientAllowed rejects --client-id when the resolved server
-// already configures oauth.clientId or oauth.clientMetadataUrl.
+// already configures oauth.clientId.
 func (o *mcpCommonOptions) ensureManualClientAllowed(ctx context.Context, dir, name string) error {
 	server, err := o.resolveServer(ctx, dir, name)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(server.OAuth.ClientID) != "" || strings.TrimSpace(server.OAuth.ClientMetadataURL) != "" {
+	if strings.TrimSpace(server.OAuth.ClientID) != "" {
 		return &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
 			Message: "manual client credentials cannot be used when server OAuth client is configured",

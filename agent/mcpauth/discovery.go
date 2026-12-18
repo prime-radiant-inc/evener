@@ -22,12 +22,17 @@ const (
 )
 
 var (
-	errMetadataTooLarge      = errors.New("oauth: metadata response too large")
-	errInsecureRedirect      = errors.New("oauth: insecure metadata redirect refused")
-	errTooManyRedirects      = errors.New("oauth: too many metadata redirects")
-	errIssuerMismatch        = errors.New("oauth: authorization server metadata issuer mismatch")
-	errInvalidRedirectIssuer = errors.New("oauth: authorization redirect issuer parameter is invalid")
+	errMetadataTooLarge           = errors.New("oauth: metadata response too large")
+	errInsecureRedirect           = errors.New("oauth: insecure metadata redirect refused")
+	errTooManyRedirects           = errors.New("oauth: too many metadata redirects")
+	errIssuerMismatch             = errors.New("oauth: authorization server metadata issuer mismatch")
+	errInvalidRedirectIssuer      = errors.New("oauth: authorization redirect issuer parameter is invalid")
+	errAuthServerMetadataTerminal = errors.New("oauth: authorization server metadata endpoint unavailable")
 )
+
+func isTransientHTTPStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
+}
 
 // ProtectedResource is validated protected-resource metadata (RFC 9728).
 // SourceURL is the metadata URL that produced it.
@@ -239,8 +244,10 @@ func DiscoverAuthServer(ctx context.Context, client *http.Client, issuer string)
 
 	validateTarget := validateHTTPSURL
 	var (
-		lastStatus int
-		lastErr    error
+		lastStatus          int
+		lastTransientStatus int
+		lastErr             error
+		sawTransient        bool
 	)
 	for _, metadataURL := range authServerMetadataURLs(issuerURL) {
 		body, status, fetchErr := getMetadata(ctx, client, metadataURL, validateTarget)
@@ -261,24 +268,37 @@ func DiscoverAuthServer(ctx context.Context, client *http.Client, issuer string)
 					Err:     ctx.Err(),
 				}
 			}
+			sawTransient = true
 			lastErr = fetchErr
 			continue
 		}
 		if status < 200 || status >= 300 {
+			if isTransientHTTPStatus(status) {
+				sawTransient = true
+				lastTransientStatus = status
+			}
 			lastStatus = status
 			continue
 		}
 		return parseAuthServerMetadata(body, expectedIssuer)
 	}
+	reportStatus := lastStatus
+	if lastTransientStatus != 0 {
+		reportStatus = lastTransientStatus
+	}
 	message := "authorization server metadata is unavailable"
-	if lastStatus != 0 {
-		message = fmt.Sprintf("authorization server metadata request returned HTTP %d", lastStatus)
+	if reportStatus != 0 {
+		message = fmt.Sprintf("authorization server metadata request returned HTTP %d", reportStatus)
+	}
+	cause := lastErr
+	if !sawTransient {
+		cause = errAuthServerMetadataTerminal
 	}
 	return AuthServerMeta{}, &AuthError{
 		Kind:    ErrKindTransient,
 		Issuer:  expectedIssuer,
 		Message: message,
-		Err:     lastErr,
+		Err:     cause,
 	}
 }
 

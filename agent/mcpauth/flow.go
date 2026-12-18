@@ -459,6 +459,7 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 	if req.ClientID != "" {
 		effectiveOAuth.ClientID = req.ClientID
 		effectiveOAuth.ClientSecret = req.ClientSecret
+		effectiveOAuth.ClientMetadataURL = ""
 	}
 	compatible := make([]TokenRecord, 0, len(records))
 	for _, record := range records {
@@ -472,6 +473,9 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 	for _, issuer := range candidates {
 		meta, err := DiscoverAuthServer(ctx, s.httpClient(), issuer)
 		if err != nil {
+			if isTransientIssuerFailure(err) {
+				return LoginResponse{}, err
+			}
 			failures = append(failures, err)
 			continue
 		}
@@ -508,10 +512,13 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 					ClientRequired: true,
 				}, nil
 			}
+			if isTransientIssuerFailure(err) {
+				return LoginResponse{}, err
+			}
 			failures = append(failures, err)
 			continue
 		}
-		auth, err := ClientAuthFor(meta, clientRecord, resolved.OAuth)
+		auth, err := ClientAuthFor(meta, clientRecord, effectiveOAuth)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -523,6 +530,9 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 		if req.ClientID != "" {
 			baseline, snapErr := s.snapshotCachedClient(ctx, issuer, endpoint, clientRecord.RedirectURI)
 			if snapErr != nil {
+				if isTransientIssuerFailure(snapErr) {
+					return LoginResponse{}, snapErr
+				}
 				failures = append(failures, snapErr)
 				continue
 			}
@@ -543,7 +553,7 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 			failures = append(failures, flowConfigurationError(issuer, endpoint, "authorization flow could not be created", err))
 			continue
 		}
-		authURL, err := BuildAuthorizationURL(meta, resolved.OAuth, clientRecord.ClientID, clientRecord.RedirectURI, state, pkce.Challenge, scopes, prm.Resource)
+		authURL, err := BuildAuthorizationURL(meta, effectiveOAuth, clientRecord.ClientID, clientRecord.RedirectURI, state, pkce.Challenge, scopes, prm.Resource)
 		if err != nil {
 			failures = append(failures, authErrorWithIssuer(err, issuer))
 			continue
@@ -589,6 +599,16 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 	default:
 		return LoginResponse{}, errors.Join(failures...)
 	}
+}
+
+func isTransientIssuerFailure(err error) bool {
+	if err == nil || errors.Is(err, errAuthServerMetadataTerminal) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return authErrorKind(err) == ErrKindTransient
 }
 
 func continuationScopes(continuation *loginContinuation) []string {
@@ -840,7 +860,7 @@ func validateManualClientInput(cfg Config, req BeginLoginRequest, endpoint strin
 	if req.ClientSecret != "" && strings.TrimSpace(req.ClientSecret) == "" {
 		return flowConfigurationError("", endpoint, "client secret must not be blank", nil)
 	}
-	if cfg.ClientID != "" || cfg.ClientMetadataURL != "" {
+	if cfg.ClientID != "" {
 		return flowConfigurationError("", endpoint, "manual client credentials cannot be used when server OAuth client is configured", nil)
 	}
 	return nil
@@ -855,6 +875,7 @@ func (s *Service) resolveFlowClient(ctx context.Context, client *http.Client, st
 	if req.ClientID != "" {
 		effective.ClientID = req.ClientID
 		effective.ClientSecret = req.ClientSecret
+		effective.ClientMetadataURL = ""
 		manual = true
 	}
 	record, err := resolveClientAt(ctx, client, store, meta, effective, redirectBase, s.nowTime())
@@ -913,14 +934,26 @@ func (s *Service) CompleteLogin(ctx context.Context, req CompleteLoginRequest) (
 	if response.State != flow.state {
 		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response state does not match", nil)
 	}
-	if response.Code == "" && response.Error == "" {
-		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response is missing an authorization code", nil)
-	}
 	if issErr != nil {
 		if !s.consumeLiveFlow(flowID, ttl) {
 			return CompleteResponse{}, flowExpiredError()
 		}
 		return CompleteResponse{}, authErrorWithIssuer(issErr, flow.issuer)
+	}
+	if response.Error != "" {
+		if err := ValidateAuthorizationResponseIssuer(response, flow.issuer, flow.requireISS); err != nil {
+			if !s.consumeLiveFlow(flowID, ttl) {
+				return CompleteResponse{}, flowExpiredError()
+			}
+			return CompleteResponse{}, err
+		}
+		if !s.consumeLiveFlow(flowID, ttl) {
+			return CompleteResponse{}, flowExpiredError()
+		}
+		return CompleteResponse{}, redirectError(flow, response)
+	}
+	if response.Code == "" {
+		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response is missing an authorization code", nil)
 	}
 
 	resolved, err := s.Resolve(ctx, flow.name, flow.cwd)
@@ -986,12 +1019,6 @@ func (s *Service) CompleteLogin(ctx context.Context, req CompleteLoginRequest) (
 			return CompleteResponse{}, flowExpiredError()
 		}
 		return CompleteResponse{}, err
-	}
-	if response.Error != "" {
-		if !s.consumeLiveFlow(flowID, ttl) {
-			return CompleteResponse{}, flowExpiredError()
-		}
-		return CompleteResponse{}, redirectError(flow, response)
 	}
 
 	now = s.nowTime()
@@ -1281,6 +1308,7 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 	effectiveCfg := cfg
 	if flow.manualEntered {
 		effectiveCfg.ClientID = record.ClientID
+		effectiveCfg.ClientMetadataURL = ""
 	}
 	if found && configuredClientMismatch(effectiveCfg, existing) == nil && existing.Resource == record.Resource {
 		record.PendingRequiredScopes = remainingPendingScopes(existing.PendingRequiredScopes, grantedScopes)

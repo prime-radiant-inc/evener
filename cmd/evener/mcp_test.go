@@ -1404,17 +1404,6 @@ func TestMCPLoginRejectsConflictingOrBlankClientID(t *testing.T) {
 			clientID: "manual-override",
 		},
 		{
-			name: "conflicts with configured clientMetadataUrl",
-			serverCfg: func(endpoint string) map[string]any {
-				return map[string]any{
-					"type":  "http",
-					"url":   endpoint,
-					"oauth": map[string]any{"clientMetadataUrl": "https://client.example.test/meta.json"},
-				}
-			},
-			clientID: "manual-override",
-		},
-		{
 			name: "blank --client-id rejected",
 			serverCfg: func(endpoint string) map[string]any {
 				return map[string]any{
@@ -1447,6 +1436,50 @@ func TestMCPLoginRejectsConflictingOrBlankClientID(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("--client-id allowed when only clientMetadataUrl is configured", func(t *testing.T) {
+		const (
+			manualID     = "manual-over-cimd"
+			manualSecret = "manual-over-cimd-secret"
+		)
+		oauth := startMCPOAuthTestServer(t, mcpOAuthTestOptions{
+			prmScopes:            []string{"read"},
+			expectedClientID:     manualID,
+			expectedClientSecret: manualSecret,
+		})
+		trustMCPTestServers(t, oauth)
+		configPath := filepath.Join(t.TempDir(), "mcp.json")
+		writeMCPConfigFile(t, configPath, map[string]map[string]any{
+			"alpha": {
+				"type":  "http",
+				"url":   oauth.Endpoint,
+				"oauth": map[string]any{"clientMetadataUrl": "https://client.example.test/meta.json"},
+			},
+		})
+		stdinR, stdinW := io.Pipe()
+		defer stdinW.Close()
+		stdout := &mcpSyncBuffer{}
+		stderr := &mcpSyncBuffer{}
+		errCh := make(chan error, 1)
+		go func() {
+			defer stdinR.Close()
+			errCh <- runMCP([]string{
+				"login", "--dir", t.TempDir(), "--state-dir", filepath.Join(t.TempDir(), "state"),
+				"--mcp-config", configPath, "--no-browser", "--client-id", manualID, "alpha",
+			}, stdinR, stdout, stderr)
+		}()
+		if _, err := fmt.Fprintln(stdinW, manualSecret); err != nil {
+			if runErr := waitForMCPChannel(t, "manual over cimd login", errCh); runErr != nil {
+				t.Fatalf("mcp login --client-id under clientMetadataUrl failed before secret prompt: %v (stderr=%s)", runErr, stderr.String())
+			}
+			t.Fatalf("writing client secret: %v", err)
+		}
+		fields := waitForMCPFields(t, stdout, "authorize_url", "flow_id", "redirect_uri")
+		_, _ = fmt.Fprintln(stdinW, authorizeMCPURL(t, oauth, fields["authorize_url"]))
+		if err := waitForMCPChannel(t, "manual over cimd login", errCh); err != nil {
+			t.Fatalf("mcp login --client-id under clientMetadataUrl failed: %v (stderr=%s)", err, stderr.String())
+		}
+	})
 }
 
 func TestMCPStatusHonorsLaunchConfigRoot(t *testing.T) {

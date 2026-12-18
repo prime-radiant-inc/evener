@@ -231,10 +231,22 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(releaseHandler)
 		server, client := startTokenManagerTLSServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/warmup" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 			seenOnce.Do(func() { close(seen) })
 			<-release
 			writeTokenManagerJSON(w, tokenManagerSuccessJSON("late-access-token", "late-refresh-token"))
 		})
+		// Warm the pooled TLS connection before starting the 50ms RefreshTimeout
+		// so cold TLS handshakes under -race load cannot expire before dispatch.
+		warmResp, err := client.Get(server.URL + "/warmup")
+		if err != nil {
+			t.Fatalf("warmup TLS connection: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, warmResp.Body)
+		_ = warmResp.Body.Close()
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 		saveTokenManagerRecord(t, store, record)
@@ -248,7 +260,13 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 			updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
 			results <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
-		awaitManagerSignal(t, seen, "token request")
+		select {
+		case <-seen:
+		case early := <-results:
+			t.Fatalf("Refresh returned before token endpoint saw request: record=%+v err=%v", early.record, early.err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for token request")
+		}
 		result := awaitRefreshResult(t, results)
 		releaseHandler()
 		if result.err == nil {
@@ -1081,8 +1099,8 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse refresh request form: %v", err)
 		}
-		if form.Get("scope") != "files:read" {
-			t.Fatalf("scope = %q, want files:read", form.Get("scope"))
+		if form.Has("scope") {
+			t.Fatalf("scope = %q, want omitted when no challenge, config, or PRM scopes exist", form.Get("scope"))
 		}
 		if form.Get("resource") != tokenManagerTestEndpoint {
 			t.Fatalf("resource = %q, want %q", form.Get("resource"), tokenManagerTestEndpoint)

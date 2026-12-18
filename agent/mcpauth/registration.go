@@ -261,7 +261,7 @@ func registerDynamicClient(ctx context.Context, client *http.Client, meta AuthSe
 	}
 	if status < 200 || status >= 300 {
 		kind := ErrKindConfiguration
-		if status >= 500 {
+		if isTransientHTTPStatus(status) {
 			kind = ErrKindTransient
 		}
 		return ClientRecord{}, &AuthError{

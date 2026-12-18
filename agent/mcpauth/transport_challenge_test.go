@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -886,6 +887,125 @@ func TestAuthenticator_ColdChallengeHandlesConcurrentSameSignInRotation(t *testi
 			seenAuthMu.Unlock()
 			if len(got) != 0 {
 				t.Fatalf("transport transmitted token after %s: %v", tc.name, got)
+			}
+		})
+	}
+}
+
+func TestAuthenticator_RefreshRequestScopes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		cfgScopes      []string
+		prmScopes      []string
+		warmChallenge  string
+		proactive      bool
+		wantScope      string
+		wantScopeField bool
+	}{
+		{
+			name:           "runtime 401 challenge scope overrides granted, config, and PRM",
+			cfgScopes:      []string{"cfg:scope"},
+			prmScopes:      []string{"prm:scope"},
+			warmChallenge:  "files:write",
+			wantScope:      "files:write",
+			wantScopeField: true,
+		},
+		{
+			name:           "no challenge scope uses configured scopes over PRM and granted",
+			cfgScopes:      []string{"cfg:scope"},
+			prmScopes:      []string{"prm:scope"},
+			wantScope:      "cfg:scope",
+			wantScopeField: true,
+		},
+		{
+			name:           "no challenge or config scopes uses PRM scopes_supported",
+			prmScopes:      []string{"prm:read", "prm:write"},
+			wantScope:      "prm:read prm:write",
+			wantScopeField: true,
+		},
+		{
+			name:           "no challenge, config, or PRM scopes omits scope parameter",
+			wantScopeField: false,
+		},
+		{
+			name:           "proactive refresh without challenge uses config scopes",
+			cfgScopes:      []string{"cfg:proactive"},
+			prmScopes:      []string{"prm:scope"},
+			proactive:      true,
+			wantScope:      "cfg:proactive",
+			wantScopeField: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := newTransportTestStore(t)
+			cfg := transportTestConfig()
+			cfg.Scopes = tc.cfgScopes
+			oauthServer, script := newTransportOAuthServer(t)
+			endpoint := oauthServer.URL + "/mcp"
+			script.handleJSON("/prm", flowTestProtectedResource(endpoint, tc.prmScopes, oauthServer.URL))
+			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadata(oauthServer.URL))
+			if tc.proactive {
+				script.handle("/mcp",
+					transportChallengeResponse(oauthServer.URL+"/prm", "", ""),
+					transportOKResponse(),
+					transportOKResponse(),
+				)
+			} else {
+				script.handle("/mcp",
+					transportChallengeResponse(oauthServer.URL+"/prm", "", ""),
+					transportOKResponse(),
+					transportChallengeResponse(oauthServer.URL+"/prm", "invalid_token", tc.warmChallenge),
+					transportOKResponse(),
+				)
+			}
+			script.handleJSON("/token", flowTestTokenSuccess("refreshed-tok", "rotated-ref", tc.wantScope))
+
+			rec := seedTransportToken(t, store, oauthServer.URL, endpoint, "initial-tok", "initial-ref")
+			rec.GrantedScopes = []string{"files:read"}
+			rec.SignInID = "signin-refresh-scope"
+			saveStoreTestToken(t, store, rec)
+
+			now := transportTestNow
+			var nowMu sync.Mutex
+			auth := NewAuthenticator(store, oauthServer.Client)
+			auth.Now = func() time.Time {
+				nowMu.Lock()
+				defer nowMu.Unlock()
+				return now
+			}
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
+			if err != nil {
+				t.Fatalf("NewHTTPClient: %v", err)
+			}
+			warm, err := client.Get(endpoint)
+			if err != nil || warm.StatusCode != http.StatusOK {
+				t.Fatalf("warm GET = (%v, %v), want 200", warm, err)
+			}
+			transportReadAllAndClose(t, warm)
+
+			if tc.proactive {
+				expired := transportTestNow.Add(-time.Minute)
+				rec.Expiry = &expired
+				saveStoreTestToken(t, store, rec)
+			}
+			resp, err := client.Get(endpoint)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("second GET = (%v, %v), want 200", resp, err)
+			}
+			transportReadAllAndClose(t, resp)
+
+			tokenReqs := transportRequestsForPath(oauthServer.Requests(), "/token")
+			if len(tokenReqs) != 1 {
+				t.Fatalf("/token request count = %d, want 1", len(tokenReqs))
+			}
+			form, err := url.ParseQuery(string(tokenReqs[0].Body))
+			if err != nil {
+				t.Fatalf("ParseQuery: %v", err)
+			}
+			if form.Has("scope") != tc.wantScopeField || form.Get("scope") != tc.wantScope {
+				t.Fatalf("refresh scope = (present=%v, %q), want (present=%v, %q)", form.Has("scope"), form.Get("scope"), tc.wantScopeField, tc.wantScope)
 			}
 		})
 	}

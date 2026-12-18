@@ -551,6 +551,106 @@ func TestAuthenticator_ColdConnectAttachesStoredToken(t *testing.T) {
 			t.Fatalf("received body length = %d, want %d", got, len(payload))
 		}
 	})
+
+	t.Run("replayable GetBody is preserved on outgoing requests", func(t *testing.T) {
+		t.Parallel()
+		store := newTransportTestStore(t)
+		server, script := newTransportOAuthServer(t)
+		endpoint := server.URL + "/mcp"
+		cfg := transportTestConfig()
+		transportScriptMetadata(script, server, endpoint, server.URL)
+		script.handle("/mcp",
+			transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+			transportOKResponse(),
+		)
+		seedTransportToken(t, store, server.URL, endpoint, transportTestAccessToken, transportTestRefreshToken)
+
+		payload := `{"jsonrpc":"2.0","id":2,"method":"ping"}`
+		baseTransport := server.Client.Transport
+		var observedAttempts int
+		wrappedBase := *server.Client
+		wrappedBase.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/mcp" {
+				observedAttempts++
+				if req.GetBody == nil {
+					return nil, fmt.Errorf("attempt %d: outgoing request lost GetBody", observedAttempts)
+				}
+				cloneBody, err := req.GetBody()
+				if err != nil {
+					return nil, fmt.Errorf("attempt %d: GetBody: %w", observedAttempts, err)
+				}
+				got, err := io.ReadAll(cloneBody)
+				_ = cloneBody.Close()
+				if err != nil {
+					return nil, fmt.Errorf("attempt %d: read GetBody: %w", observedAttempts, err)
+				}
+				if string(got) != payload {
+					return nil, fmt.Errorf("attempt %d: GetBody payload = %q, want %q", observedAttempts, string(got), payload)
+				}
+			}
+			return baseTransport.RoundTrip(req)
+		})
+
+		auth := NewAuthenticator(store, server.Client)
+		auth.Now = func() time.Time { return transportTestNow }
+		client, err := auth.NewHTTPClient(&wrappedBase, endpoint, cfg, ClientOptions{})
+		if err != nil {
+			t.Fatalf("NewHTTPClient: %v", err)
+		}
+		request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		response, err := client.Do(request)
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("POST = (%v, %v), want 200 OK", response, err)
+		}
+		transportReadAllAndClose(t, response)
+		if observedAttempts != 2 {
+			t.Fatalf("observed /mcp attempts = %d, want 2", observedAttempts)
+		}
+	})
+}
+
+type closeTrackingRoundTripper struct {
+	closed int
+}
+
+func (c *closeTrackingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func (c *closeTrackingRoundTripper) CloseIdleConnections() {
+	c.closed++
+}
+
+func TestAuthenticator_CloseIdleConnectionsForwarded(t *testing.T) {
+	t.Parallel()
+	store := newTransportTestStore(t)
+	auth := NewAuthenticator(store, nil)
+
+	for _, withTimeout := range []bool{false, true} {
+		tracker := &closeTrackingRoundTripper{}
+		var opts ClientOptions
+		if withTimeout {
+			opts.RequestTimeout = func(*http.Request) time.Duration { return time.Second }
+		}
+		client, err := auth.NewHTTPClient(&http.Client{Transport: tracker}, transportRedirectEndpoint, transportTestConfig(), opts)
+		if err != nil {
+			t.Fatalf("NewHTTPClient(withTimeout=%v): %v", withTimeout, err)
+		}
+		client.CloseIdleConnections()
+		if tracker.closed != 1 {
+			t.Fatalf("CloseIdleConnections count (withTimeout=%v) = %d, want 1", withTimeout, tracker.closed)
+		}
+	}
+	plain, err := auth.NewHTTPClient(&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })}, transportRedirectEndpoint, transportTestConfig(), ClientOptions{
+		RequestTimeout: func(*http.Request) time.Duration { return time.Second },
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPClient(plain): %v", err)
+	}
+	plain.CloseIdleConnections()
 }
 
 func TestAuthenticator_ColdConnectRefreshesSecond401(t *testing.T) {

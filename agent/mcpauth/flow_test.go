@@ -1479,6 +1479,106 @@ func TestServiceScopeAssembly(t *testing.T) {
 		}
 	})
 
+	t.Run("transient issuer metadata or registration failure returns without trying next issuer", func(t *testing.T) {
+		t.Parallel()
+		const (
+			issuerASuffix = "/as-a"
+			issuerBSuffix = "/as-b"
+		)
+		for _, tc := range []struct {
+			name         string
+			seedStoredA  bool
+			cfg          Config
+			scriptA      func(*oauthScript)
+			wantFallback bool
+		}{
+			{
+				name:        "stored issuer metadata 500 returns transient with zero B requests",
+				seedStoredA: true,
+				cfg:         Config{ClientID: "scope-client"},
+				scriptA: func(s *oauthScript) {
+					s.handle("/.well-known/oauth-authorization-server"+issuerASuffix, oauthScriptResponse{Status: http.StatusInternalServerError})
+				},
+			},
+			{
+				name: "advertised issuer DCR 503 returns transient with zero B requests",
+				scriptA: func(s *oauthScript) {
+					s.handleJSON("/.well-known/oauth-authorization-server"+issuerASuffix, flowTestAuthMetadata("{{base}}"+issuerASuffix, func(meta map[string]any) {
+						meta["authorization_endpoint"] = "{{base}}/authorize-a"
+						meta["token_endpoint"] = "{{base}}/token-a"
+						meta["registration_endpoint"] = "{{base}}/register-a"
+						meta["authorization_response_iss_parameter_supported"] = true
+					}))
+					s.handle("/register-a", oauthScriptResponse{Status: http.StatusServiceUnavailable})
+				},
+			},
+			{
+				name:         "terminal 404 metadata falls through to B",
+				cfg:          Config{ClientID: "scope-client"},
+				scriptA:      func(*oauthScript) {},
+				wantFallback: true,
+			},
+			{
+				name: "terminal DCR 400 falls through to B",
+				scriptA: func(s *oauthScript) {
+					s.handleJSON("/.well-known/oauth-authorization-server"+issuerASuffix, flowTestAuthMetadata("{{base}}"+issuerASuffix, func(meta map[string]any) {
+						meta["authorization_endpoint"] = "{{base}}/authorize-a"
+						meta["token_endpoint"] = "{{base}}/token-a"
+						meta["registration_endpoint"] = "{{base}}/register-a"
+						meta["authorization_response_iss_parameter_supported"] = true
+					}))
+					s.handle("/register-a", oauthScriptResponse{Status: http.StatusBadRequest, JSON: map[string]any{"error": "invalid_client_metadata"}})
+				},
+				wantFallback: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				script := newOAuthScript().
+					handleJSON("/prm", flowTestProtectedResource(flowTestEndpoint, nil, "{{base}}"+issuerASuffix, "{{base}}"+issuerBSuffix)).
+					handleJSON("/.well-known/oauth-authorization-server"+issuerBSuffix, flowTestAuthMetadata("{{base}}"+issuerBSuffix, func(meta map[string]any) {
+						meta["authorization_endpoint"] = "{{base}}/authorize-b"
+						meta["token_endpoint"] = "{{base}}/token-b"
+						meta["registration_endpoint"] = "{{base}}/register-b"
+						meta["authorization_response_iss_parameter_supported"] = true
+					})).
+					handleJSON("/register-b", registrationTestDCRResponse(DefaultRedirectURI, "dcr-b"))
+				tc.scriptA(script)
+				server := startTLSOAuthTestServer(t, script)
+				resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+					return flowTestResolved(t, name, flowTestEndpoint, tc.cfg), nil
+				}}
+				svc, store, _, clock := newFlowTestService(t, server, resolver)
+				fingerprint := EndpointFingerprint(flowTestEndpoint, &tc.cfg)
+				saveFlowTestChallenge(t, store, flowTestChallenge(flowTestEndpoint, fingerprint, server.URL+"/prm", nil, nil, clock.Now()))
+				if tc.seedStoredA {
+					seedFlowToken(t, store, TokenRecord{
+						Issuer:       server.URL + issuerASuffix,
+						Endpoint:     flowTestEndpoint,
+						Resource:     flowTestEndpoint,
+						ClientID:     tc.cfg.ClientID,
+						ClientSource: ClientSourceConfig,
+						RedirectURI:  DefaultRedirectURI,
+					})
+				}
+				login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
+				if tc.wantFallback {
+					if err != nil || login.Issuer != server.URL+issuerBSuffix {
+						t.Fatalf("BeginLogin = (%+v, %v), want fallback to %q", login, err, server.URL+issuerBSuffix)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("BeginLogin unexpectedly fell through to %q", login.Issuer)
+				}
+				requireAuthErrorKind(t, err, ErrKindTransient)
+				if bReqs := flowTestRequestsAt(server, "/.well-known/oauth-authorization-server"+issuerBSuffix); len(bReqs) != 0 {
+					t.Fatalf("issuer B received %d metadata requests after transient issuer A failure, want 0", len(bReqs))
+				}
+			})
+		}
+	})
+
 	t.Run("omitted token scope treats requested as granted and clears pending", func(t *testing.T) {
 		t.Parallel()
 		cfg := Config{ClientID: "scope-client"}
@@ -3282,6 +3382,20 @@ func TestServiceCompletionValidation(t *testing.T) {
 						"&iss=&iss=" + url.QueryEscape(server.URL)
 				},
 			},
+			{
+				name: "empty iss without code or error",
+				redirectURL: func(base, state string) string {
+					return base + "?state=" + url.QueryEscape(state) + "&iss="
+				},
+			},
+			{
+				name: "duplicate iss without code or error",
+				redirectURL: func(base, state string) string {
+					return base + "?state=" + url.QueryEscape(state) +
+						"&iss=" + url.QueryEscape(server.URL) +
+						"&iss=" + url.QueryEscape("https://other-issuer.example.test")
+				},
+			},
 		}
 		for _, tc := range consumingCases {
 			login, flow := beginValidationFlow(t, svc)
@@ -3612,24 +3726,42 @@ func TestServiceCompletionValidation(t *testing.T) {
 		t.Parallel()
 		server, svc, _, _, _ := newValidationEnv(t, Config{ClientID: "validation-client"}, nil)
 		login, flow := beginValidationFlow(t, svc)
+		loginMissingISS, flowMissingISS := beginValidationFlow(t, svc)
+		server.script.handle("/prm", oauthScriptResponse{Status: http.StatusInternalServerError})
+		server.script.handle("/.well-known/oauth-authorization-server", oauthScriptResponse{Status: http.StatusInternalServerError})
+		server.ResetRequests()
+
 		errorRedirect := flowTestErrorRedirect(t, login.RedirectURI, flow.state, server.URL, "access_denied", "description-marker")
 		_, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{Name: flowTestName, FlowID: login.FlowID, RedirectURL: errorRedirect})
 		requireAuthErrorKind(t, err, ErrKindReauthRequired)
 		if strings.Contains(err.Error(), "description-marker") {
 			t.Fatalf("error leaked the authorization error description: %v", err)
 		}
-		if len(flowTestRequestsAt(server, "/token")) != 0 {
-			t.Fatal("token exchange ran on an error redirect")
+		if reqs := server.Requests(); len(reqs) != 0 {
+			t.Fatalf("error redirect triggered unexpected HTTP requests %v, want 0", server.RequestPaths())
 		}
-		if flowTestFlowCount(svc) != 0 {
-			t.Fatal("flow was not consumed by error redirect")
-		}
+		// Consumed flow cannot be replayed.
 		_, err = svc.CompleteLogin(context.Background(), CompleteLoginRequest{
 			Name:        flowTestName,
 			FlowID:      login.FlowID,
 			RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, "code-after-error", flow.state, server.URL),
 		})
 		requireAuthErrorKind(t, err, ErrKindFlowExpired)
+
+		// Required issuer is still validated on an error redirect without discovery.
+		missingISSRedirect := flowTestErrorRedirect(t, loginMissingISS.RedirectURI, flowMissingISS.state, "", "access_denied", "")
+		_, err = svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      loginMissingISS.FlowID,
+			RedirectURL: missingISSRedirect,
+		})
+		requireAuthErrorKind(t, err, ErrKindConfiguration)
+		if flowTestFlowCount(svc) != 0 {
+			t.Fatal("error redirect with missing required iss did not consume flow")
+		}
+		if reqs := server.Requests(); len(reqs) != 0 {
+			t.Fatalf("missing-iss error redirect triggered unexpected HTTP requests %v, want 0", server.RequestPaths())
+		}
 	})
 
 	t.Run("flow expires after default TTL with injected clock", func(t *testing.T) {
@@ -3865,6 +3997,92 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 			cached.RedirectURI != DefaultRedirectURI ||
 			cached.TokenEndpointAuthMethod != authMethodClientSecretBasic {
 			t.Fatalf("cached manual client = %+v", cached)
+		}
+	})
+
+	t.Run("cached manual client invalid_client under configured CIMD allows continuation retry", func(t *testing.T) {
+		t.Parallel()
+		script := newOAuthScript().
+			handleJSON("/prm", flowTestProtectedResource(flowTestEndpoint, nil, "{{base}}")).
+			handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
+				meta["authorization_response_iss_parameter_supported"] = true
+				meta["client_id_metadata_document_supported"] = true
+				meta["token_endpoint_auth_methods_supported"] = []string{authMethodNone, authMethodClientSecretBasic}
+			})).
+			handleJSON("/client.json", map[string]any{
+				"client_id":     "{{base}}/client.json",
+				"client_name":   "Evener",
+				"redirect_uris": []string{DefaultRedirectURI},
+			}).
+			handle("/token",
+				oauthScriptResponse{Status: http.StatusBadRequest, JSON: map[string]any{"error": "invalid_client"}},
+				oauthScriptResponse{JSON: flowTestTokenSuccess("manual-cimd-access", "manual-cimd-refresh", "docs:read")},
+			)
+		server := startTLSOAuthTestServer(t, script)
+		cfg := Config{ClientMetadataURL: server.URL + "/client.json", Scopes: []string{"docs:read"}}
+		resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+			return flowTestResolved(t, name, flowTestEndpoint, cfg), nil
+		}}
+		svc, store, _, clock := newFlowTestService(t, server, resolver)
+		fingerprint := EndpointFingerprint(flowTestEndpoint, &cfg)
+		saveFlowTestChallenge(t, store, flowTestChallenge(flowTestEndpoint, fingerprint, server.URL+"/prm", nil, nil, clock.Now()))
+		if err := store.SaveClient(ClientRecord{
+			Version:                 recordVersion,
+			Issuer:                  server.URL,
+			Source:                  ClientSourceManual,
+			ClientID:                "manual-old",
+			ClientSecret:            "manual-old-secret",
+			RedirectURI:             DefaultRedirectURI,
+			TokenEndpointAuthMethod: authMethodClientSecretBasic,
+			RevocationAuthMethod:    authMethodClientSecretBasic,
+		}); err != nil {
+			t.Fatalf("SaveClient: %v", err)
+		}
+
+		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace/docs"})
+		if err != nil {
+			t.Fatalf("BeginLogin cached manual under CIMD: %v", err)
+		}
+		if got := flowTestAuthQuery(t, login.AuthURL).Get("client_id"); got != "manual-old" {
+			t.Fatalf("authorize client_id = %q, want manual-old", got)
+		}
+		flow := flowTestFlow(t, svc, login.FlowID)
+		complete, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      login.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, "code-old", flow.state, server.URL),
+		})
+		if err != nil || !complete.Restart || !complete.ClientRequired || complete.Continuation == "" {
+			t.Fatalf("CompleteLogin(invalid_client) = (%+v, %v), want restart+clientRequired+continuation", complete, err)
+		}
+		retry, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
+			Name:         flowTestName,
+			CWD:          "/workspace/docs",
+			Continuation: complete.Continuation,
+			ClientID:     "manual-new",
+			ClientSecret: "manual-new-secret",
+		})
+		if err != nil {
+			t.Fatalf("BeginLogin continuation retry under CIMD: %v", err)
+		}
+		if got := flowTestAuthQuery(t, retry.AuthURL).Get("client_id"); got != "manual-new" {
+			t.Fatalf("retry authorize client_id = %q, want manual-new", got)
+		}
+		flow2 := flowTestFlow(t, svc, retry.FlowID)
+		complete2, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      retry.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, retry.RedirectURI, "code-new", flow2.state, server.URL),
+		})
+		if err != nil || complete2 != (CompleteResponse{Name: flowTestName}) {
+			t.Fatalf("CompleteLogin retry = (%+v, %v), want success", complete2, err)
+		}
+		if err := store.DeleteClient(server.URL, DefaultRedirectURI); err != nil {
+			t.Fatalf("DeleteClient: %v", err)
+		}
+		cimdLogin, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace/docs"})
+		if err != nil || flowTestAuthQuery(t, cimdLogin.AuthURL).Get("client_id") != cfg.ClientMetadataURL {
+			t.Fatalf("plain BeginLogin without manual cache = (%+v, %v), want CIMD client_id %q", cimdLogin, err, cfg.ClientMetadataURL)
 		}
 	})
 
@@ -4743,7 +4961,6 @@ func TestServiceBeginLoginRejectsConflictingOrIncompleteManualClient(t *testing.
 		req  BeginLoginRequest
 	}{
 		{name: "manual clientId conflicts with configured clientId", cfg: Config{ClientID: "cfg-client"}, req: BeginLoginRequest{Name: flowTestName, ClientID: "manual-client"}},
-		{name: "manual clientId conflicts with configured clientMetadataUrl", cfg: Config{ClientMetadataURL: "https://client.example.test/meta.json"}, req: BeginLoginRequest{Name: flowTestName, ClientID: "manual-client"}},
 		{name: "manual clientSecret without clientId", cfg: Config{}, req: BeginLoginRequest{Name: flowTestName, ClientSecret: "orphan-secret"}},
 		{name: "whitespace-only manual clientId", cfg: Config{}, req: BeginLoginRequest{Name: flowTestName, ClientID: "   "}},
 		{name: "whitespace-only manual clientSecret", cfg: Config{}, req: BeginLoginRequest{Name: flowTestName, ClientID: "manual-client", ClientSecret: "   "}},

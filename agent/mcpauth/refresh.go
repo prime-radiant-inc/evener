@@ -240,6 +240,8 @@ type refreshOptions struct {
 	checkSignIn      bool
 	expectedSignInID string
 	expectedGen      int64
+	challengeScopes  []string
+	prmScopes        []string
 	onDetached       func()
 }
 
@@ -408,13 +410,13 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 		}
 		return TokenRecord{}, false, reauthRefreshError(current, cause)
 	}
-	scopes, err := normalizeRequestedScopes(current.GrantedScopes)
+	scopes, err := refreshRequestScopes(opts.challengeScopes, opts.prmScopes, cfg)
 	if err != nil {
 		return TokenRecord{}, false, &AuthError{
 			Kind:     ErrKindConfiguration,
 			Issuer:   issuer,
 			Resource: current.Resource,
-			Message:  "stored granted scopes are invalid",
+			Message:  "requested scopes are invalid",
 			Err:      err,
 		}
 	}
@@ -470,6 +472,19 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 		return TokenRecord{}, true, reauthRefreshError(current, cause)
 	}
 	return updated, true, nil
+}
+
+func refreshRequestScopes(challengeScopes, prmScopes []string, cfg Config) ([]string, error) {
+	switch {
+	case len(challengeScopes) > 0:
+		return normalizeRequestedScopes(challengeScopes)
+	case len(cfg.Scopes) > 0:
+		return normalizeRequestedScopes(cfg.Scopes)
+	case len(prmScopes) > 0:
+		return normalizeRequestedScopes(sanitizeChallengeScopes(prmScopes))
+	default:
+		return nil, nil
+	}
 }
 
 func (m *TokenManager) handleRefreshFailure(ctx context.Context, lock *TokenLock, current TokenRecord, cachedClient *ClientRecord, tracker *refreshRoundTripper, cause error) (TokenRecord, error) {

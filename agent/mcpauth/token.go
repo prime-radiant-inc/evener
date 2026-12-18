@@ -528,7 +528,7 @@ func applyClientAuth(form url.Values, auth ClientAuth, method, endpointLabel, re
 
 func tokenEndpointHTTPError(status int, body []byte, endpointLabel, resource string) *AuthError {
 	message := fmt.Sprintf("%s request failed with HTTP %d", endpointLabel, status)
-	if status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500 {
+	if isTransientHTTPStatus(status) {
 		return &AuthError{
 			Kind:     ErrKindTransient,
 			Resource: resource,

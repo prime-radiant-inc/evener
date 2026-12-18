@@ -352,7 +352,28 @@ type authenticatingTransport struct {
 	boundOtherTokensFP   string
 	hadAnonymousResponse bool
 	teardownFenced       bool
+	prmScopes            []string
 	onFingerprint        func(string)
+}
+
+// CloseIdleConnections forwards idle-connection cleanup to base when supported
+// so http.Client.CloseIdleConnections works on OAuth clients.
+func (t *authenticatingTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func (t *authenticatingTransport) setPRMScopes(scopes []string) {
+	t.mu.Lock()
+	t.prmScopes = slices.Clone(scopes)
+	t.mu.Unlock()
+}
+
+func (t *authenticatingTransport) currentPRMScopes() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.prmScopes)
 }
 
 func (t *authenticatingTransport) currentCredential() *authCredential {
@@ -1250,6 +1271,8 @@ func (t *authenticatingTransport) refreshWithinContext(ctx context.Context, cred
 		checkSignIn:      true,
 		expectedSignInID: credential.signInID,
 		expectedGen:      credential.signInGeneration,
+		challengeScopes:  challengeScopes(challenge, hasChallenge),
+		prmScopes:        t.currentPRMScopes(),
 	}
 	type refreshOutcome struct {
 		record           TokenRecord
@@ -1497,6 +1520,7 @@ func (t *authenticatingTransport) resolveColdSelection(ctx context.Context, chal
 	if err != nil {
 		return coldSelection{}, err
 	}
+	t.setPRMScopes(prm.ScopesSupported)
 	advertised := prm.AuthorizationServers
 	if len(advertised) == 0 {
 		return coldSelection{}, &AuthError{
@@ -2054,7 +2078,7 @@ func prepareRequestAttempt(request *http.Request) (*requestAttempt, error) {
 		getBody := request.GetBody
 		_ = request.Body.Close()
 		template.Body = nil
-		template.GetBody = nil
+		template.GetBody = getBody
 		attempt.hasBody = true
 		attempt.getBody = getBody
 		return attempt, nil
@@ -2136,6 +2160,14 @@ func (t *requestTimeoutTransport) RoundTrip(request *http.Request) (*http.Respon
 		cancel:     cancel,
 	}
 	return response, nil
+}
+
+// CloseIdleConnections forwards idle-connection cleanup to base when supported
+// so http.Client.CloseIdleConnections reaches the underlying transport.
+func (t *requestTimeoutTransport) CloseIdleConnections() {
+	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 func (t *requestTimeoutTransport) Unwrap() http.RoundTripper { return t.base }
