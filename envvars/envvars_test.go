@@ -22,3 +22,21 @@ func TestGoogleVertexExpressVariablesAreRetired(t *testing.T) {
 		t.Fatalf("GOOGLE_VERTEX_EXPRESS_BASE_URL must be retired, still found %+v", v)
 	}
 }
+
+func TestEnvRegistryMCPOAuthVar(t *testing.T) {
+	want := Var{
+		Name:       "EVENER_MCP_OAUTH_STORE_ROOT",
+		Summary:    EVENERMCPOAuthStoreRoot.Summary,
+		Visibility: Internal,
+	}
+	if got := EVENERMCPOAuthStoreRoot; got.Name != want.Name || got.Visibility != want.Visibility {
+		t.Fatalf("EVENERMCPOAuthStoreRoot = %+v, want name %q and internal visibility", got, want.Name)
+	}
+	got, ok := Find(want.Name)
+	if !ok {
+		t.Fatalf("Find(%q) not found", want.Name)
+	}
+	if got != EVENERMCPOAuthStoreRoot {
+		t.Fatalf("Find(%q) = %+v, want registered row %+v", want.Name, got, EVENERMCPOAuthStoreRoot)
+	}
+}

@@ -1,11 +1,29 @@
 package mcphttp_test
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"primeradiant.com/evener/agent/internal/mcphttp"
+	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/agent/mcpconfig"
 )
 
 // recordingRoundTripper records the request it was handed so a test can assert
@@ -307,4 +325,918 @@ func TestClientWithHeaders_HostlessEndpointFailsClosed(t *testing.T) {
 			t.Errorf("endpoint %q: Authorization = %q, want none (must fail closed)", endpoint, got)
 		}
 	}
+}
+
+// recordedMCPHTTPRequest is one request observed by a test MCP server,
+// including its cloned headers so concurrent handlers do not race the test.
+type recordedMCPHTTPRequest struct {
+	Method        string
+	Path          string
+	Authorization string
+	Header        http.Header
+}
+
+// mcpHTTPRecorder records every request that reaches a test MCP server.
+type mcpHTTPRecorder struct {
+	mu       sync.Mutex
+	requests []recordedMCPHTTPRequest
+}
+
+func (r *mcpHTTPRecorder) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		r.record(request)
+		next.ServeHTTP(w, request)
+	})
+}
+
+func (r *mcpHTTPRecorder) record(request *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requests = append(r.requests, recordedMCPHTTPRequest{
+		Method:        request.Method,
+		Path:          request.URL.Path,
+		Authorization: request.Header.Get("Authorization"),
+		Header:        request.Header.Clone(),
+	})
+}
+
+func (r *mcpHTTPRecorder) snapshot() []recordedMCPHTTPRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]recordedMCPHTTPRequest(nil), r.requests...)
+}
+
+// newMCPHTTPTestServer starts a real MCP SDK server for http or sse, behind
+// wrap when supplied.
+func newMCPHTTPTestServer(t *testing.T, kind string, wrap func(http.Handler) http.Handler) *httptest.Server {
+	t.Helper()
+	return startMCPHTTPTestServer(t, kind, wrap, false)
+}
+
+// newMCPHTTPTLSTestServer is newMCPHTTPTestServer over HTTPS with a test CA
+// that callers inject into their client.
+func newMCPHTTPTLSTestServer(t *testing.T, kind string, wrap func(http.Handler) http.Handler) *httptest.Server {
+	t.Helper()
+	return startMCPHTTPTestServer(t, kind, wrap, true)
+}
+
+func startMCPHTTPTestServer(t *testing.T, kind string, wrap func(http.Handler) http.Handler, useTLS bool) *httptest.Server {
+	t.Helper()
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "mcphttp-test-server", Version: "v1"}, nil)
+	var handler http.Handler
+	switch kind {
+	case "http":
+		handler = mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+			return server
+		}, &mcpsdk.StreamableHTTPOptions{JSONResponse: true})
+	case "sse":
+		handler = mcpsdk.NewSSEHandler(func(*http.Request) *mcpsdk.Server {
+			return server
+		}, nil)
+	default:
+		t.Fatalf("unknown test MCP transport %q", kind)
+	}
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	var srv *httptest.Server
+	if useTLS {
+		srv = httptest.NewUnstartedServer(handler)
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.StartTLS()
+	} else {
+		srv = httptest.NewServer(handler)
+	}
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// newMCPHTTPTLSClient returns a client trusting the supplied TLS test servers'
+// certificates.
+func newMCPHTTPTLSClient(t *testing.T, servers ...*httptest.Server) *http.Client {
+	t.Helper()
+	pool := x509.NewCertPool()
+	for _, srv := range servers {
+		cert := srv.Certificate()
+		if cert == nil {
+			t.Fatalf("test server %s has no TLS certificate", srv.URL)
+		}
+		pool.AddCert(cert)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{RootCAs: pool}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
+// countingRoundTripper counts requests sent through the base client it wraps.
+type countingRoundTripper struct {
+	base  http.RoundTripper
+	count int
+	mu    sync.Mutex
+}
+
+func (c *countingRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	c.mu.Lock()
+	c.count++
+	c.mu.Unlock()
+	return c.base.RoundTrip(request)
+}
+
+func (c *countingRoundTripper) requests() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.count
+}
+
+// testOAuthServer is a local TLS server for OAuth metadata routes with its
+// test CA wired into client().
+type testOAuthServer struct {
+	srv    *httptest.Server
+	mu     sync.Mutex
+	routes map[string]http.HandlerFunc
+	paths  []string
+}
+
+func newTestOAuthServer(t *testing.T) *testOAuthServer {
+	t.Helper()
+	s := &testOAuthServer{routes: make(map[string]http.HandlerFunc)}
+	s.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		s.mu.Lock()
+		s.paths = append(s.paths, request.URL.Path)
+		handler := s.routes[request.URL.Path]
+		s.mu.Unlock()
+		if handler == nil {
+			http.NotFound(w, request)
+			return
+		}
+		handler(w, request)
+	}))
+	s.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	s.srv.StartTLS()
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *testOAuthServer) handle(path string, handler http.HandlerFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routes[path] = handler
+}
+
+func (s *testOAuthServer) serveMetadata(t *testing.T, endpoint string) {
+	t.Helper()
+	s.handle("/prm", func(w http.ResponseWriter, request *http.Request) {
+		writeTestJSON(t, w, map[string]any{
+			"resource":              endpoint,
+			"authorization_servers": []string{s.srv.URL},
+			"scopes_supported":      []string{"files:read", "files:write"},
+		})
+	})
+	s.handle("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, request *http.Request) {
+		writeTestJSON(t, w, map[string]any{
+			"issuer":                           s.srv.URL,
+			"authorization_endpoint":           s.srv.URL + "/authorize",
+			"token_endpoint":                   s.srv.URL + "/token",
+			"registration_endpoint":            s.srv.URL + "/register",
+			"code_challenge_methods_supported": []string{"S256"},
+		})
+	})
+}
+
+func writeTestJSON(t *testing.T, w http.ResponseWriter, value any) {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Errorf("marshal test JSON: %v", err)
+		http.Error(w, "encode", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(data)
+}
+
+func newMCPHTTPAuth(t *testing.T, client *http.Client) (*mcpauth.Store, *mcpauth.Authenticator) {
+	t.Helper()
+	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	return store, mcpauth.NewAuthenticator(store, client)
+}
+
+func saveMCPHTTPToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, accessToken string) {
+	t.Helper()
+	record := mcpauth.TokenRecord{
+		Version:                 1,
+		Issuer:                  issuer,
+		Endpoint:                endpoint,
+		Resource:                endpoint,
+		TokenEndpoint:           issuer + "/token",
+		TokenEndpointAuthMethod: "none",
+		RevocationAuthMethod:    "none",
+		ClientID:                "mcphttp-test-client",
+		ClientSource:            mcpauth.ClientSourceConfig,
+		RedirectURI:             mcpauth.DefaultRedirectURI,
+		RequestedScopes:         []string{"files:read"},
+		GrantedScopes:           []string{"files:read"},
+		SignInGeneration:        1,
+		AccessToken:             accessToken,
+		RefreshToken:            "mcphttp-test-refresh",
+		TokenType:               "Bearer",
+		State:                   mcpauth.TokenStateOK,
+	}
+	lock, err := store.AcquireTokenLock(context.Background(), issuer, endpoint)
+	if err != nil {
+		t.Fatalf("AcquireTokenLock: %v", err)
+	}
+	defer lock.Unlock()
+	if err := lock.Save(record); err != nil {
+		t.Fatalf("Save token record: %v", err)
+	}
+}
+
+func connectMCPHTTPSession(t *testing.T, transport mcpsdk.Transport) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mcphttp-test", Version: "v1"}, nil)
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatalf("MCP connect: %v", err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("MCP session close: %v", err)
+	}
+}
+
+// TestBuildServerTransport pins the shared server transport builder: static
+// headers and base clients keep BuildTransport's behavior, OAuth-eligible
+// servers require an authenticator and compose static headers inside the auth
+// client, invalid OAuth configuration is a typed configuration error, and the
+// streamable transport carries DisableStandaloneSSE.
+func TestBuildServerTransport(t *testing.T) {
+	t.Parallel()
+
+	t.Run("static-header server uses base client and headers", func(t *testing.T) {
+		t.Parallel()
+		for _, kind := range []string{"http", "sse"} {
+			t.Run(kind, func(t *testing.T) {
+				t.Parallel()
+				recorder := &mcpHTTPRecorder{}
+				srv := newMCPHTTPTestServer(t, kind, recorder.wrap)
+				baseTransport := http.DefaultTransport.(*http.Transport).Clone()
+				t.Cleanup(baseTransport.CloseIdleConnections)
+				base := &http.Client{Transport: &countingRoundTripper{base: baseTransport}}
+				counting := base.Transport.(*countingRoundTripper)
+
+				cfg := mcpconfig.ServerConfig{
+					Name:    "static",
+					Type:    kind,
+					URL:     srv.URL,
+					Headers: map[string]string{"Authorization": "Bearer static-token", "X-Extra": "extra"},
+				}
+				transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{BaseClient: base})
+				if err != nil {
+					t.Fatalf("BuildServerTransport(%s): %v", kind, err)
+				}
+				switch built := transport.(type) {
+				case *mcpsdk.StreamableClientTransport:
+					if built.OAuthHandler != nil {
+						t.Error("streamable OAuthHandler is set, want nil")
+					}
+				case *mcpsdk.SSEClientTransport:
+				default:
+					t.Fatalf("BuildServerTransport(%s) = %T", kind, transport)
+				}
+
+				connectMCPHTTPSession(t, transport)
+				if counting.requests() == 0 {
+					t.Error("base client transport received no requests")
+				}
+				requests := recorder.snapshot()
+				if len(requests) == 0 {
+					t.Fatal("test MCP server saw no requests")
+				}
+				for _, request := range requests {
+					if request.Authorization != "Bearer static-token" {
+						t.Errorf("%s %s Authorization = %q, want configured static header", request.Method, request.Path, request.Authorization)
+					}
+					if got := request.Header.Get("X-Extra"); got != "extra" {
+						t.Errorf("%s %s X-Extra = %q, want %q", request.Method, request.Path, got, "extra")
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("oauth server with stored token authenticates", func(t *testing.T) {
+		t.Parallel()
+		for _, kind := range []string{"http", "sse"} {
+			t.Run(kind, func(t *testing.T) {
+				t.Parallel()
+				const accessToken = "stored-access-token"
+				oauthServer := newTestOAuthServer(t)
+				recorder := &mcpHTTPRecorder{}
+				srv := newMCPHTTPTestServer(t, kind, func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+						recorder.record(request)
+						if request.Header.Get("Authorization") != "Bearer "+accessToken {
+							w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+						next.ServeHTTP(w, request)
+					})
+				})
+				endpoint, err := mcpauth.CanonicalEndpoint(srv.URL)
+				if err != nil {
+					t.Fatalf("CanonicalEndpoint: %v", err)
+				}
+				oauthServer.serveMetadata(t, endpoint)
+				store, auth := newMCPHTTPAuth(t, oauthServer.srv.Client())
+				saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+
+				cfg := mcpconfig.ServerConfig{
+					Name:  "oauth",
+					Type:  kind,
+					URL:   srv.URL,
+					OAuth: &mcpauth.Config{ClientID: "mcphttp-test-client"},
+				}
+				transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+					BaseClient: oauthServer.srv.Client(),
+					Auth:       auth,
+				})
+				if err != nil {
+					t.Fatalf("BuildServerTransport(%s): %v", kind, err)
+				}
+				if streamable, ok := transport.(*mcpsdk.StreamableClientTransport); ok && streamable.OAuthHandler != nil {
+					t.Error("streamable OAuthHandler is set, want nil")
+				}
+				connectMCPHTTPSession(t, transport)
+
+				requests := recorder.snapshot()
+				var sawToken bool
+				for _, request := range requests {
+					if request.Authorization == "Bearer "+accessToken {
+						sawToken = true
+					}
+				}
+				if !sawToken {
+					t.Fatalf("MCP server saw no request carrying stored bearer; requests = %+v", requests)
+				}
+			})
+		}
+	})
+
+	t.Run("static headers plus oauth apply on first and retried requests", func(t *testing.T) {
+		t.Parallel()
+		const accessToken = "stored-access-token"
+		oauthServer := newTestOAuthServer(t)
+		recorder := &mcpHTTPRecorder{}
+		srv := newMCPHTTPTestServer(t, "http", func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				recorder.record(request)
+				if request.Header.Get("Authorization") != "Bearer "+accessToken {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				next.ServeHTTP(w, request)
+			})
+		})
+		endpoint, err := mcpauth.CanonicalEndpoint(srv.URL)
+		if err != nil {
+			t.Fatalf("CanonicalEndpoint: %v", err)
+		}
+		oauthServer.serveMetadata(t, endpoint)
+		store, auth := newMCPHTTPAuth(t, oauthServer.srv.Client())
+		saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+
+		cfg := mcpconfig.ServerConfig{
+			Name:    "static-and-oauth",
+			Type:    "http",
+			URL:     srv.URL,
+			Headers: map[string]string{"X-Trace": "trace-value"},
+			OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
+		}
+		transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+			BaseClient: oauthServer.srv.Client(),
+			Auth:       auth,
+		})
+		if err != nil {
+			t.Fatalf("BuildServerTransport: %v", err)
+		}
+		connectMCPHTTPSession(t, transport)
+
+		requests := recorder.snapshot()
+		if len(requests) < 2 {
+			t.Fatalf("MCP server saw %d requests, want at least the anonymous and retried requests", len(requests))
+		}
+		for _, request := range requests {
+			if got := request.Header.Get("X-Trace"); got != "trace-value" {
+				t.Errorf("%s %s X-Trace = %q, want configured static header", request.Method, request.Path, got)
+			}
+		}
+		if requests[0].Authorization != "" {
+			t.Errorf("first request Authorization = %q, want anonymous first attempt", requests[0].Authorization)
+		}
+		var sawRetriedBearer bool
+		for _, request := range requests[1:] {
+			if request.Authorization == "Bearer "+accessToken {
+				sawRetriedBearer = true
+				break
+			}
+		}
+		if !sawRetriedBearer {
+			t.Fatalf("no retried request carried stored bearer; requests = %+v", requests)
+		}
+	})
+
+	t.Run("oauth with static headers preserves auth HTTP client when base client is nil", func(t *testing.T) {
+		t.Parallel()
+		const accessToken = "stored-access-token"
+		oauthServer := newTestOAuthServer(t)
+		recorder := &mcpHTTPRecorder{}
+		srv := newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				recorder.record(request)
+				if request.Header.Get("Authorization") != "Bearer "+accessToken {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				next.ServeHTTP(w, request)
+			})
+		})
+		endpoint, err := mcpauth.CanonicalEndpoint(srv.URL)
+		if err != nil {
+			t.Fatalf("CanonicalEndpoint: %v", err)
+		}
+		oauthServer.serveMetadata(t, endpoint)
+		authClient := newMCPHTTPTLSClient(t, oauthServer.srv, srv)
+		authClient.Timeout = 5 * time.Second
+		store, auth := newMCPHTTPAuth(t, authClient)
+		saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+
+		cfg := mcpconfig.ServerConfig{
+			Name:    "static-and-oauth-tls",
+			Type:    "http",
+			URL:     srv.URL,
+			Headers: map[string]string{"X-Trace": "trace-value"},
+			OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
+		}
+		transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{Auth: auth})
+		if err != nil {
+			t.Fatalf("BuildServerTransport: %v", err)
+		}
+		streamable, ok := transport.(*mcpsdk.StreamableClientTransport)
+		if !ok {
+			t.Fatalf("transport = %T, want *mcpsdk.StreamableClientTransport", transport)
+		}
+		if streamable.HTTPClient == nil {
+			t.Fatal("streamable HTTPClient is nil, want auth client copy")
+		}
+		if streamable.HTTPClient.Timeout != 0 {
+			t.Errorf("streamable HTTPClient.Timeout = %v, want 0 so streaming GET keeps its context lifetime", streamable.HTTPClient.Timeout)
+		}
+		connectMCPHTTPSession(t, transport)
+
+		requests := recorder.snapshot()
+		if len(requests) < 2 {
+			t.Fatalf("MCP server saw %d requests, want at least the anonymous and retried requests", len(requests))
+		}
+		for _, request := range requests {
+			if got := request.Header.Get("X-Trace"); got != "trace-value" {
+				t.Errorf("%s %s X-Trace = %q, want configured static header", request.Method, request.Path, got)
+			}
+		}
+		if requests[0].Authorization != "" {
+			t.Errorf("first request Authorization = %q, want anonymous first attempt", requests[0].Authorization)
+		}
+		var sawRetriedBearer bool
+		for _, request := range requests[1:] {
+			if request.Authorization == "Bearer "+accessToken {
+				sawRetriedBearer = true
+				break
+			}
+		}
+		if !sawRetriedBearer {
+			t.Fatalf("no retried request carried stored bearer; requests = %+v", requests)
+		}
+	})
+
+	t.Run("oauth configuration and missing authenticator are rejected", func(t *testing.T) {
+		t.Parallel()
+		_, auth := newMCPHTTPAuth(t, nil)
+		for _, kind := range []string{"http", "sse"} {
+			t.Run(kind, func(t *testing.T) {
+				t.Parallel()
+				cfg := mcpconfig.ServerConfig{
+					Name:  "eligible",
+					Type:  kind,
+					URL:   "https://mcp.example.test/mcp",
+					OAuth: &mcpauth.Config{ClientMetadataURL: "http://client.example.test/client.json"},
+				}
+				transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{Auth: auth})
+				if transport != nil {
+					t.Errorf("invalid OAuth config returned transport %T, want nil", transport)
+				}
+				authErr, ok := errors.AsType[*mcpauth.AuthError](err)
+				if !ok {
+					t.Fatalf("invalid OAuth config error = %v, want *mcpauth.AuthError", err)
+				}
+				if authErr.Kind != mcpauth.ErrKindConfiguration {
+					t.Errorf("invalid OAuth config kind = %q, want %q", authErr.Kind, mcpauth.ErrKindConfiguration)
+				}
+
+				unsigned := mcpconfig.ServerConfig{Name: "unsigned", Type: kind, URL: "https://mcp.example.test/mcp"}
+				transport, err = mcphttp.BuildServerTransport(unsigned, mcphttp.TransportOptions{})
+				if transport != nil {
+					t.Errorf("OAuth-eligible server without authenticator returned transport %T, want nil", transport)
+				}
+				authErr, ok = errors.AsType[*mcpauth.AuthError](err)
+				if !ok {
+					t.Fatalf("missing authenticator error = %v, want *mcpauth.AuthError", err)
+				}
+				if authErr.Kind != mcpauth.ErrKindConfiguration {
+					t.Errorf("missing authenticator kind = %q, want %q", authErr.Kind, mcpauth.ErrKindConfiguration)
+				}
+			})
+		}
+	})
+
+	t.Run("DisableStandaloneSSE and compatibility refusals", func(t *testing.T) {
+		t.Parallel()
+		_, auth := newMCPHTTPAuth(t, nil)
+		cfg := mcpconfig.ServerConfig{Name: "standalone", Type: "http", URL: "https://mcp.example.test/mcp"}
+		for _, disabled := range []bool{false, true} {
+			transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+				Auth:                 auth,
+				DisableStandaloneSSE: disabled,
+			})
+			if err != nil {
+				t.Fatalf("BuildServerTransport(DisableStandaloneSSE=%v): %v", disabled, err)
+			}
+			streamable, ok := transport.(*mcpsdk.StreamableClientTransport)
+			if !ok {
+				t.Fatalf("transport = %T, want *mcpsdk.StreamableClientTransport", transport)
+			}
+			if streamable.DisableStandaloneSSE != disabled {
+				t.Errorf("DisableStandaloneSSE = %v, want %v", streamable.DisableStandaloneSSE, disabled)
+			}
+			if streamable.OAuthHandler != nil {
+				t.Error("OAuthHandler is set, want nil")
+			}
+		}
+
+		if _, err := mcphttp.BuildServerTransport(mcpconfig.ServerConfig{Type: "stdio", Command: "true"}, mcphttp.TransportOptions{}); !errors.Is(err, mcphttp.ErrUnsupportedTransport) {
+			t.Errorf("stdio error = %v, want ErrUnsupportedTransport", err)
+		}
+		if _, err := mcphttp.BuildServerTransport(mcpconfig.ServerConfig{Type: "http", URL: ""}, mcphttp.TransportOptions{Auth: auth}); !errors.Is(err, mcphttp.ErrEndpointRequired) {
+			t.Errorf("empty http URL error = %v, want ErrEndpointRequired", err)
+		}
+	})
+}
+
+func startNonLoopbackMCPServer(t *testing.T, kind string, wrap func(http.Handler) http.Handler) (*httptest.Server, *http.Client, string) {
+	t.Helper()
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "nonloopback-test", Version: "v1"}, nil)
+	var handler http.Handler
+	switch kind {
+	case "http":
+		handler = mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+			return server
+		}, &mcpsdk.StreamableHTTPOptions{
+			JSONResponse:               true,
+			DisableLocalhostProtection: true,
+		})
+	case "sse":
+		handler = mcpsdk.NewSSEHandler(func(*http.Request) *mcpsdk.Server {
+			return server
+		}, &mcpsdk.SSEOptions{
+			DisableLocalhostProtection: true,
+		})
+	default:
+		t.Fatalf("unknown transport %q", kind)
+	}
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", srv.URL, err)
+	}
+	targetAddr := srv.Listener.Addr().String()
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, targetAddr)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	endpoint := "http://mcp.nonloopback.test:" + parsed.Port()
+	return srv, &http.Client{Transport: transport}, endpoint
+}
+
+func TestBuildServerTransport_NonLoopbackAnonymousHTTPAndSSE(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"http", "sse"} {
+		t.Run("anonymous "+kind+" handshake succeeds", func(t *testing.T) {
+			t.Parallel()
+			recorder := &mcpHTTPRecorder{}
+			_, baseClient, endpoint := startNonLoopbackMCPServer(t, kind, recorder.wrap)
+			_, auth := newMCPHTTPAuth(t, baseClient)
+
+			cfg := mcpconfig.ServerConfig{Name: "anon", Type: kind, URL: endpoint}
+			transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+				BaseClient:           baseClient,
+				Auth:                 auth,
+				DisableStandaloneSSE: kind == "http",
+			})
+			if err != nil {
+				t.Fatalf("BuildServerTransport(%s, non-loopback anonymous): %v", kind, err)
+			}
+			connectMCPHTTPSession(t, transport)
+
+			requests := recorder.snapshot()
+			if len(requests) == 0 {
+				t.Fatal("server observed no requests")
+			}
+			for _, req := range requests {
+				if req.Authorization != "" {
+					t.Errorf("%s %s sent Authorization %q, want anonymous", req.Method, req.Path, req.Authorization)
+				}
+			}
+		})
+
+		t.Run("challenged "+kind+" rejects without bearer or metadata", func(t *testing.T) {
+			t.Parallel()
+			recorder := &mcpHTTPRecorder{}
+			_, baseClient, endpoint := startNonLoopbackMCPServer(t, kind, func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					recorder.record(r)
+					w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://auth.example.test/prm", scope="files:read"`)
+					w.WriteHeader(http.StatusUnauthorized)
+				})
+			})
+			store, auth := newMCPHTTPAuth(t, baseClient)
+			canonical, err := mcpauth.CanonicalEndpoint(endpoint)
+			if err != nil {
+				t.Fatalf("CanonicalEndpoint: %v", err)
+			}
+			saveMCPHTTPToken(t, store, "https://issuer.example.test", canonical, "nonloopback-secret")
+
+			cfg := mcpconfig.ServerConfig{Name: "gated", Type: kind, URL: endpoint}
+			transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+				BaseClient:           baseClient,
+				Auth:                 auth,
+				DisableStandaloneSSE: kind == "http",
+			})
+			if err != nil {
+				t.Fatalf("BuildServerTransport(%s): %v", kind, err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mcphttp-test", Version: "v1"}, nil)
+			session, err := client.Connect(ctx, transport, nil)
+			if session != nil {
+				_ = session.Close()
+			}
+			if err == nil {
+				t.Fatal("Connect unexpectedly succeeded on challenged non-loopback HTTP endpoint")
+			}
+			authErr, ok := errors.AsType[*mcpauth.AuthError](err)
+			if !ok || authErr.Kind != mcpauth.ErrKindConfiguration {
+				t.Fatalf("Connect error = %v, want configuration *mcpauth.AuthError", err)
+			}
+			requests := recorder.snapshot()
+			if len(requests) == 0 {
+				t.Fatal("server observed no requests")
+			}
+			var handshakeCount int
+			for _, req := range requests {
+				if req.Authorization != "" {
+					t.Fatalf("%s %s carried Authorization %q, want empty", req.Method, req.Path, req.Authorization)
+				}
+				if req.Method != http.MethodDelete {
+					handshakeCount++
+				}
+			}
+			if handshakeCount != 1 {
+				t.Fatalf("non-DELETE handshake requests = %d, want 1 (cold anonymous only, no bearer retry): %+v", handshakeCount, requests)
+			}
+		})
+	}
+}
+
+func TestBuildServerTransport_StandaloneGETAuthRefusalNoRetries(t *testing.T) {
+	t.Parallel()
+
+	t.Run("initial standalone GET 403 makes exactly one GET attempt under default SDK MaxRetries", func(t *testing.T) {
+		t.Parallel()
+		const accessToken = "standalone-get-403-token"
+		oauthServer := newTestOAuthServer(t)
+		var getAttempts atomic.Int32
+		srv := newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+accessToken {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if r.Method == http.MethodGet {
+					getAttempts.Add(1)
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, error="insufficient_scope", scope="files:write"`, oauthServer.srv.URL+"/prm"))
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		endpoint, err := mcpauth.CanonicalEndpoint(srv.URL)
+		if err != nil {
+			t.Fatalf("CanonicalEndpoint: %v", err)
+		}
+		oauthServer.serveMetadata(t, endpoint)
+		tlsClient := newMCPHTTPTLSClient(t, oauthServer.srv, srv)
+		store, auth := newMCPHTTPAuth(t, tlsClient)
+		saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, accessToken)
+
+		cfg := mcpconfig.ServerConfig{
+			Name:  "get403",
+			Type:  "http",
+			URL:   srv.URL,
+			OAuth: &mcpauth.Config{ClientID: "mcphttp-test-client"},
+		}
+		transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{Auth: auth})
+		if err != nil {
+			t.Fatalf("BuildServerTransport: %v", err)
+		}
+		var observedMu sync.Mutex
+		var observed []*mcpauth.AuthError
+		transport = mcphttp.ObserveTransportAuthRefusals(transport, func(authErr *mcpauth.AuthError) {
+			observedMu.Lock()
+			observed = append(observed, authErr)
+			observedMu.Unlock()
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mcphttp-test", Version: "v1"}, nil)
+		session, err := client.Connect(ctx, transport, nil)
+		if session != nil {
+			_ = session.Close()
+		}
+		if err == nil {
+			t.Fatal("Connect unexpectedly succeeded despite standalone GET 403")
+		}
+		if got := getAttempts.Load(); got != 1 {
+			t.Fatalf("standalone GET attempts = %d, want exactly 1 (no SDK 5-retry loop on auth refusal)", got)
+		}
+		observedMu.Lock()
+		gotObserved := append([]*mcpauth.AuthError(nil), observed...)
+		observedMu.Unlock()
+		if len(gotObserved) != 1 || gotObserved[0].Kind != mcpauth.ErrKindInsufficientScope {
+			t.Fatalf("observed auth errors = %+v, want 1 insufficient_scope error", gotObserved)
+		}
+	})
+
+	t.Run("transient transport failure on standalone GET still retries and reconnects", func(t *testing.T) {
+		t.Parallel()
+		var getAttempts atomic.Int32
+		reconnected := make(chan struct{})
+		var reconnectedOnce sync.Once
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(closeRelease)
+
+		srv := newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					switch getAttempts.Add(1) {
+					case 1:
+						w.Header().Set("Content-Type", "text/event-stream")
+						w.WriteHeader(http.StatusOK)
+						_, _ = io.WriteString(w, "retry: 1\n\n")
+						if flusher, ok := w.(http.Flusher); ok {
+							flusher.Flush()
+						}
+						return
+					case 2:
+						// Force a transient network drop so the SDK exercises reconnect retry.
+						if hj, ok := w.(http.Hijacker); ok {
+							if conn, _, err := hj.Hijack(); err == nil {
+								_ = conn.Close()
+								return
+							}
+						}
+						http.Error(w, "transient", http.StatusServiceUnavailable)
+						return
+					default:
+						w.Header().Set("Content-Type", "text/event-stream")
+						w.WriteHeader(http.StatusOK)
+						if flusher, ok := w.(http.Flusher); ok {
+							flusher.Flush()
+						}
+						reconnectedOnce.Do(func() { close(reconnected) })
+						select {
+						case <-r.Context().Done():
+						case <-release:
+						}
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		tlsClient := newMCPHTTPTLSClient(t, srv)
+		_, auth := newMCPHTTPAuth(t, tlsClient)
+		cfg := mcpconfig.ServerConfig{Name: "healthy-reconnect", Type: "http", URL: srv.URL}
+		transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{Auth: auth})
+		if err != nil {
+			t.Fatalf("BuildServerTransport: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mcphttp-test", Version: "v1"}, nil)
+		session, err := client.Connect(ctx, transport, nil)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		defer func() {
+			closeRelease()
+			_ = session.Close()
+		}()
+		select {
+		case <-reconnected:
+		case <-ctx.Done():
+			t.Fatalf("standalone GET never reconnected after transient drop (attempts=%d)", getAttempts.Load())
+		}
+		if got := getAttempts.Load(); got < 3 {
+			t.Fatalf("standalone GET attempts = %d, want >= 3 (initial + dropped + recovered)", got)
+		}
+	})
+
+	t.Run("ObserveTransportAuth reports standalone GET setup abort without retrying", func(t *testing.T) {
+		t.Parallel()
+		var getAttempts atomic.Int32
+		getReached := make(chan struct{})
+		releaseGet := make(chan struct{})
+		var reachedOnce, releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(releaseGet) }) }
+		t.Cleanup(unblock)
+
+		srv := newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					getAttempts.Add(1)
+					reachedOnce.Do(func() { close(getReached) })
+					select {
+					case <-r.Context().Done():
+					case <-releaseGet:
+					}
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		tlsClient := newMCPHTTPTLSClient(t, srv)
+		_, auth := newMCPHTTPAuth(t, tlsClient)
+		cfg := mcpconfig.ServerConfig{Name: "abort-get", Type: "http", URL: srv.URL}
+		transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{Auth: auth})
+		if err != nil {
+			t.Fatalf("BuildServerTransport: %v", err)
+		}
+		var observedMu sync.Mutex
+		var observed []error
+		transport = mcphttp.ObserveTransportAuth(transport, func(streamErr error) {
+			observedMu.Lock()
+			observed = append(observed, streamErr)
+			observedMu.Unlock()
+		}, nil)
+
+		setupCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		phase := mcphttp.NewSetupPhase(setupCtx)
+		connectCtx := mcphttp.WithSetupPhase(context.Background(), phase)
+		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "mcphttp-test", Version: "v1"}, nil)
+		session, _ := client.Connect(connectCtx, transport, nil)
+		if session != nil {
+			_ = session.Close()
+		}
+		if got := getAttempts.Load(); got != 1 {
+			t.Fatalf("standalone GET attempts = %d, want 1", got)
+		}
+		observedMu.Lock()
+		gotObserved := append([]error(nil), observed...)
+		observedMu.Unlock()
+		if len(gotObserved) != 1 || !errors.Is(gotObserved[0], context.DeadlineExceeded) {
+			t.Fatalf("observed stream errors = %+v, want [context.DeadlineExceeded]", gotObserved)
+		}
+	})
 }

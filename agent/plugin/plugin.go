@@ -169,12 +169,27 @@ func discoverPluginSkills(pluginDir, pluginName string) map[string]skill.SkillMe
 // simply skipped. The error return is reserved for failures none of these
 // config-parse paths produce.
 func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
+	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, mcpconfig.ParseServerMapUntrusted)
+}
+
+// discoverPluginMCPConfigsWithLaunchEnv is discoverPluginMCPConfigs for a
+// caller resolving under a launch overlay: server entries expand only from
+// launchEnv, never the process environment, while ${CLAUDE_PLUGIN_ROOT} and
+// the plugin name namespace stay the same.
+func discoverPluginMCPConfigsWithLaunchEnv(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, launchEnv map[string]string) ([]mcpconfig.ServerConfig, []string, error) {
+	parse := func(servers map[string]json.RawMessage, source string) ([]mcpconfig.ServerConfig, error) {
+		return mcpconfig.ParseServerMapUntrustedWithLaunchEnv(servers, source, launchEnv)
+	}
+	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, parse)
+}
+
+func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error)) ([]mcpconfig.ServerConfig, []string, error) {
 	var layers [][]mcpconfig.ServerConfig
 	var warnings []string
 
 	// Layer 1: .mcp.json file in the plugin directory.
 	mcpPath := filepath.Join(pluginDir, ".mcp.json")
-	fileConfigs, err := loadPluginMCPFile(mcpPath, pluginDir)
+	fileConfigs, err := loadPluginMCPFileWith(mcpPath, pluginDir, parse)
 	switch {
 	case err == nil:
 		layers = append(layers, fileConfigs)
@@ -191,7 +206,7 @@ func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessa
 		if err := json.Unmarshal([]byte(expanded), &servers); err != nil {
 			warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 		} else if len(servers) > 0 {
-			inlineConfigs, err := mcpconfig.ParseServerMapUntrusted(servers, "inline")
+			inlineConfigs, err := parse(servers, "inline")
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 			} else {
@@ -213,9 +228,7 @@ func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessa
 	return merged, warnings, nil
 }
 
-// loadPluginMCPFile reads a plugin's .mcp.json file, expands
-// ${CLAUDE_PLUGIN_ROOT} in the raw JSON, then parses server configs.
-func loadPluginMCPFile(path, pluginDir string) ([]mcpconfig.ServerConfig, error) {
+func loadPluginMCPFileWith(path, pluginDir string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error)) ([]mcpconfig.ServerConfig, error) {
 	data, err := pluginReadFile(path)
 	if err != nil {
 		return nil, err
@@ -234,7 +247,7 @@ func loadPluginMCPFile(path, pluginDir string) ([]mcpconfig.ServerConfig, error)
 		return nil, fmt.Errorf("parsing MCP config %s: %w", path, err)
 	}
 
-	return mcpconfig.ParseServerMapUntrusted(cf.MCPServers, path)
+	return parse(cf.MCPServers, path)
 }
 
 // Load reads a plugin manifest from <dir>/.claude-plugin/plugin.json, falling
@@ -245,6 +258,22 @@ func loadPluginMCPFile(path, pluginDir string) ([]mcpconfig.ServerConfig, error)
 // codex flavor's SessionStart hooks re-inject on resume, which double-injects
 // under evener. The chosen flavor is recorded in Instance.ManifestFlavor.
 func Load(dir string) (Instance, error) {
+	return loadWithMCPDiscovery(dir, pluginDiscoverMCP)
+}
+
+// LoadWithLaunchEnv is Load with MCP server configs expanded under launchEnv
+// instead of the process environment: launchEnv answers every ${VAR}
+// reference and the process environment answers none, so a launch-only
+// resolution never reads ambient credentials. The .mcp.json file layer and
+// inline manifest mcpServers layer still expand ${CLAUDE_PLUGIN_ROOT} and
+// namespace their server names with plugin_<name>_.
+func LoadWithLaunchEnv(dir string, launchEnv map[string]string) (Instance, error) {
+	return loadWithMCPDiscovery(dir, func(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
+		return discoverPluginMCPConfigsWithLaunchEnv(pluginDir, manifestMCPServers, pluginName, launchEnv)
+	})
+}
+
+func loadWithMCPDiscovery(dir string, discoverMCP func(string, json.RawMessage, string) ([]mcpconfig.ServerConfig, []string, error)) (Instance, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return Instance{}, fmt.Errorf("resolving plugin dir %q: %w", dir, err)
@@ -297,7 +326,7 @@ func Load(dir string) (Instance, error) {
 	lp.UnsupportedHooks = unsupportedHooks
 	lp.UnknownHooks = unknownHooks
 
-	mcpConfigs, mcpWarnings, err := pluginDiscoverMCP(resolved, manifest.MCPServers, manifest.Name)
+	mcpConfigs, mcpWarnings, err := discoverMCP(resolved, manifest.MCPServers, manifest.Name)
 	if err != nil {
 		return Instance{}, fmt.Errorf("in plugin at %q: %w", resolved, err)
 	}
@@ -356,6 +385,21 @@ type SkippedPlugin struct {
 // Use this in batch contexts — session init, the hub's command catalog —
 // where one broken or duplicate directory must not brick everything else.
 func LoadAllFailSoft(dirs []string) ([]Instance, []SkippedPlugin) {
+	return loadAllFailSoft(dirs, Load)
+}
+
+// LoadAllFailSoftWithLaunchEnv is LoadAllFailSoft with each plugin's MCP
+// server configs expanded under launchEnv instead of the process
+// environment. A broken or duplicate directory is still skipped without
+// failing the batch, and a plugin whose MCP layer fails still loads with its
+// warnings.
+func LoadAllFailSoftWithLaunchEnv(dirs []string, launchEnv map[string]string) ([]Instance, []SkippedPlugin) {
+	return loadAllFailSoft(dirs, func(dir string) (Instance, error) {
+		return LoadWithLaunchEnv(dir, launchEnv)
+	})
+}
+
+func loadAllFailSoft(dirs []string, load func(string) (Instance, error)) ([]Instance, []SkippedPlugin) {
 	plugins := make([]Instance, 0, len(dirs))
 	seen := make(map[string]string) // plugin name -> dir already loaded
 	var skipped []SkippedPlugin
@@ -378,7 +422,7 @@ func LoadAllFailSoft(dirs []string) ([]Instance, []SkippedPlugin) {
 			continue
 		}
 		seen[manifestName] = dir
-		lp, err := Load(dir)
+		lp, err := load(dir)
 		if err != nil {
 			skipped = append(skipped, SkippedPlugin{
 				Dir:    dir,

@@ -2347,3 +2347,116 @@ func TestMustSubFSRefusesInvalidDirectories(t *testing.T) {
 	}()
 	mustSubFS(os.DirFS(t.TempDir()), "../escape")
 }
+
+// Not parallel: swaps the copyBundledPayload and enabledLoad seams and touches
+// the process environment.
+func TestPreviewForLaunchWithLoader_LoadsStagedBundledMCPFromLaunchEnv(t *testing.T) {
+	const (
+		launchBin    = "PLUGINS_PREVIEW_LAUNCH_BIN"
+		launchToken  = "PLUGINS_PREVIEW_LAUNCH_TOKEN"
+		ambientName  = "PLUGINS_PREVIEW_AMBIENT_SECRET"
+		ambientValue = "ambient-secret-value"
+	)
+	t.Setenv(launchBin, "")
+	t.Setenv(launchToken, "")
+	t.Setenv(ambientName, ambientValue)
+	launchEnv := map[string]string{launchBin: "/opt/launch/bin", launchToken: "launch-token"}
+
+	m := NewManager(t.TempDir())
+	digest, err := bundledPluginDigest("evener-feedback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := m.bundledPluginPath("evener-feedback", digest)
+
+	oldCopy := copyBundledPayload
+	t.Cleanup(func() { copyBundledPayload = oldCopy })
+	copyBundledPayload = func(dst string, _ fs.FS) error {
+		if err := os.MkdirAll(filepath.Join(dst, ".claude-plugin"), 0o755); err != nil {
+			return err
+		}
+		manifest := `{"name":"evener-feedback","mcpServers":{"ambient-srv":{"command":"${` + ambientName + `}"}}}`
+		if err := os.WriteFile(filepath.Join(dst, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+			return err
+		}
+		mcp := `{"mcpServers":{"srv":{"command":"${` + launchBin + `}","env":{"TOKEN":"${` + launchToken + `}"}}}}`
+		return os.WriteFile(filepath.Join(dst, ".mcp.json"), []byte(mcp), 0o644)
+	}
+	oldLoad := enabledLoad
+	t.Cleanup(func() { enabledLoad = oldLoad })
+	enabledLoad = func(string) (agentplugin.Instance, error) {
+		return agentplugin.Instance{}, errors.New("process environment loader must not run")
+	}
+
+	var loadedFrom []string
+	selection := []string{"evener-feedback"}
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, &selection, func(dir string) (agentplugin.Instance, error) {
+		loadedFrom = append(loadedFrom, dir)
+		return agentplugin.LoadWithLaunchEnv(dir, launchEnv)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := res.ValidateSelection(); err != nil {
+		t.Fatalf("bundled plugin not previewable: %v", err)
+	}
+	if len(res.SelectedInstances) != 1 {
+		t.Fatalf("SelectedInstances = %d, want 1", len(res.SelectedInstances))
+	}
+	if len(loadedFrom) != 1 || loadedFrom[0] == dest {
+		t.Fatalf("loaded from %v; want the live staging payload, not dest %q", loadedFrom, dest)
+	}
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Fatalf("preview published the bundled plugin at %s (err=%v)", dest, err)
+	}
+	if entries, err := os.ReadDir(m.bundledPublishingDir()); err == nil && len(entries) != 0 {
+		t.Fatalf("preview left staging behind: %v", entries)
+	}
+	inst := res.SelectedInstances[0]
+	if len(inst.MCPConfigs) != 1 || inst.MCPConfigs[0].Name != "plugin_evener-feedback_srv" ||
+		inst.MCPConfigs[0].Command != "/opt/launch/bin" || inst.MCPConfigs[0].Env["TOKEN"] != "launch-token" {
+		t.Fatalf("MCPConfigs = %+v, want the staged bundled server expanded from the launch env", inst.MCPConfigs)
+	}
+	if len(inst.MCPConfigWarnings) != 1 || !strings.Contains(inst.MCPConfigWarnings[0], ambientName) ||
+		strings.Contains(inst.MCPConfigWarnings[0], ambientValue) {
+		t.Fatalf("MCPConfigWarnings = %v, want one naming %s without its value", inst.MCPConfigWarnings, ambientName)
+	}
+}
+
+func TestPreviewForLaunchWithLoader_ConflictLoadsStagedBundledInstance(t *testing.T) {
+	t.Parallel()
+	m := NewManager(t.TempDir())
+	digest, err := bundledPluginDigest("coordinator-workflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := m.bundledPluginPath("coordinator-workflow", digest)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "foreign"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var loadedFrom []string
+	selection := []string{"coordinator-workflow"}
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, &selection, func(dir string) (agentplugin.Instance, error) {
+		loadedFrom = append(loadedFrom, dir)
+		return agentplugin.Load(dir)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.SelectedInstances) != 1 {
+		t.Fatalf("SelectedInstances = %d, want 1", len(res.SelectedInstances))
+	}
+	if len(loadedFrom) != 1 || loadedFrom[0] == dest {
+		t.Fatalf("loaded from %v; want live staging, not the foreign destination %q", loadedFrom, dest)
+	}
+	if res.SelectedInstances[0].Manifest.Name != "coordinator-workflow" {
+		t.Fatalf("instance = %+v, want the bundled coordinator-workflow", res.SelectedInstances[0].Manifest)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "foreign")); err != nil {
+		t.Fatalf("conflicting destination was altered: %v", err)
+	}
+}

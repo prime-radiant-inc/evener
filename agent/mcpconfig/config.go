@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/toolname"
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/valueexpr"
@@ -29,6 +31,7 @@ type ServerConfig struct {
 	Env     map[string]string // extra env vars (merged with process env)
 	URL     string            // sse/http: server URL
 	Headers map[string]string // sse/http: extra headers
+	OAuth   *mcpauth.Config   // sse/http: optional automatic OAuth settings
 	// DenyNetworkException withholds the trusted-infrastructure network
 	// carve-out from this server. It is set on a project-layer stdio entry that
 	// a sandboxed delegate admitted WITHOUT launch authorization, so the spawn
@@ -42,13 +45,68 @@ type ServerConfig struct {
 	// JSON tag keeps it out of any encoding of a server, and no config layer
 	// can set it.
 	DenyNetworkException bool `json:"-"`
+	// DisableOAuth withholds automatic host OAuth token attachment for this
+	// server. It is set on an unauthorized project-layer network entry admitted
+	// by a sandboxed delegate with network enabled, so a model-writable project
+	// config cannot reach host OAuth credentials while keeping static or
+	// anonymous connectivity. Discovery metadata only; never JSON.
+	DisableOAuth bool `json:"-"`
+}
+
+// OAuthEligible reports whether the server can use automatic OAuth: it uses an
+// http or sse transport with a valid canonical endpoint URL, no explicit
+// Authorization header overrides it, its URL carries no userinfo credentials,
+// and host OAuth is not disabled.
+func (c ServerConfig) OAuthEligible() bool {
+	if c.DisableOAuth {
+		return false
+	}
+	switch c.Type {
+	case "http", "sse":
+		if hasAuthorizationHeader(c.Headers) || hasURLUserinfo(c.URL) {
+			return false
+		}
+		_, err := mcpauth.CanonicalEndpoint(c.URL)
+		return err == nil
+	default:
+		return false
+	}
+}
+
+func hasAuthorizationHeader(headers map[string]string) bool {
+	for key := range headers {
+		if strings.EqualFold(key, "Authorization") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasURLUserinfo(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	if parsed, err := url.Parse(trimmed); err == nil {
+		return parsed.User != nil
+	}
+	// Fall back to authority inspection when unexpanded expressions (for
+	// example https://${USER}:${PASS}@host/mcp) fail strict URL parsing.
+	if _, after, ok := strings.Cut(trimmed, "://"); ok {
+		authority := after
+		if idx := strings.IndexAny(authority, "/?#"); idx >= 0 {
+			authority = authority[:idx]
+		}
+		return strings.Contains(authority, "@")
+	}
+	return false
 }
 
 // ServerInfo describes a connected MCP server and its tools.
 type ServerInfo struct {
 	Name   string   `json:"name"`             // server name as configured
 	Tools  []string `json:"tools"`            // namespaced tool names
-	Status string   `json:"status,omitempty"` // "connected" / "degraded" / "failed"
+	Status string   `json:"status,omitempty"` // "connected" / "degraded" / "failed" / "needs_auth"
 	Error  string   `json:"error,omitempty"`  // last failure of any kind, including a Channel-B application error on an otherwise "connected" server; empty when healthy
 }
 
@@ -65,6 +123,7 @@ type mcpServerJSON struct {
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	OAuth   *mcpauth.Config   `json:"oauth,omitempty"`
 }
 
 // ValidateServerJSON checks that raw is a JSON object decoding cleanly into
@@ -81,6 +140,36 @@ func ValidateServerJSON(name string, raw json.RawMessage) error {
 	var sj mcpServerJSON
 	if err := json.Unmarshal(raw, &sj); err != nil {
 		return err
+	}
+	if sj.OAuth != nil {
+		if err := validateOAuthCompatibility(sj.OAuth, sj.Type, sj.Headers, sj.URL); err != nil {
+			return err
+		}
+		if err := mcpauth.ValidateConfigShape(sj.OAuth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateOAuthCompatibility enforces the transport, static-header, and URL
+// userinfo rules for an oauth block. Static validation and config conversion
+// both call it, so on-disk, CLI, project, and plugin configs cannot load an
+// invalid combination that bypassed ValidateServerJSON.
+func validateOAuthCompatibility(cfg *mcpauth.Config, typ string, headers map[string]string, rawURL string) error {
+	if cfg == nil {
+		return nil
+	}
+	switch strings.TrimSpace(typ) {
+	case "http", "sse":
+	default:
+		return errors.New("oauth is supported only for http and sse MCP servers")
+	}
+	if hasAuthorizationHeader(headers) {
+		return errors.New("oauth cannot be combined with an Authorization header")
+	}
+	if hasURLUserinfo(rawURL) {
+		return errors.New("oauth cannot be combined with URL userinfo credentials")
 	}
 	return nil
 }
@@ -304,6 +393,17 @@ func ParseServerMapUntrusted(servers map[string]json.RawMessage, source string) 
 	return parseServerMap(servers, source, expandEnvVarsUntrusted)
 }
 
+// ParseServerMapUntrustedWithLaunchEnv is ParseServerMapUntrusted for a
+// config layer resolved under a launch overlay: ${VAR} references answer only
+// from launchEnv (never the process environment), and a $(command) expression
+// is refused rather than run on the host.
+func ParseServerMapUntrustedWithLaunchEnv(servers map[string]json.RawMessage, source string, launchEnv map[string]string) ([]ServerConfig, error) {
+	env := launchOverlayOnlyEnv(launchEnv)
+	return parseServerMap(servers, source, func(s string) (string, error) {
+		return expandEnvVarsUntrustedInEnv(s, env)
+	})
+}
+
 func parseServerMap(servers map[string]json.RawMessage, source string, expand func(string) (string, error)) ([]ServerConfig, error) {
 	var configs []ServerConfig
 	for name, raw := range servers {
@@ -332,6 +432,9 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 	typ := strings.TrimSpace(sj.Type)
 	if typ == "" {
 		typ = "stdio"
+	}
+	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, sj.URL); err != nil {
+		return ServerConfig{}, err
 	}
 
 	command, err := expand(sj.Command)
@@ -365,6 +468,9 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 	if err != nil {
 		return ServerConfig{}, fmt.Errorf("expanding url: %w", err)
 	}
+	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, url); err != nil {
+		return ServerConfig{}, err
+	}
 
 	headers := make(map[string]string, len(sj.Headers))
 	for k, v := range sj.Headers {
@@ -377,6 +483,11 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 		headers = nil
 	}
 
+	oauth, err := expandOAuthConfig(sj.OAuth, expand)
+	if err != nil {
+		return ServerConfig{}, err
+	}
+
 	return ServerConfig{
 		Name:    name,
 		Type:    typ,
@@ -385,7 +496,40 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 		Env:     env,
 		URL:     url,
 		Headers: headers,
+		OAuth:   oauth,
 	}, nil
+}
+
+func expandOAuthConfig(raw *mcpauth.Config, expand func(string) (string, error)) (*mcpauth.Config, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	oauth := &mcpauth.Config{}
+	var err error
+	if oauth.ClientID, err = expand(raw.ClientID); err != nil {
+		return nil, fmt.Errorf("expanding oauth.clientId: %w", err)
+	}
+	if oauth.ClientSecret, err = expand(raw.ClientSecret); err != nil {
+		return nil, fmt.Errorf("expanding oauth.clientSecret: %w", err)
+	}
+	if oauth.ClientMetadataURL, err = expand(raw.ClientMetadataURL); err != nil {
+		return nil, fmt.Errorf("expanding oauth.clientMetadataUrl: %w", err)
+	}
+	if oauth.RedirectURI, err = expand(raw.RedirectURI); err != nil {
+		return nil, fmt.Errorf("expanding oauth.redirectUri: %w", err)
+	}
+	if len(raw.Scopes) > 0 {
+		oauth.Scopes = make([]string, len(raw.Scopes))
+		for i, scope := range raw.Scopes {
+			if oauth.Scopes[i], err = expand(scope); err != nil {
+				return nil, fmt.Errorf("expanding oauth.scopes[%d]: %w", i, err)
+			}
+		}
+	}
+	if err := mcpauth.ValidateConfig(oauth); err != nil {
+		return nil, fmt.Errorf("invalid oauth configuration: %w", err)
+	}
+	return oauth, nil
 }
 
 // processExpansionEnv is the process environment: references and command
@@ -1099,6 +1243,7 @@ func (o discoverOptions) admitProjectServers(read layerRead) ([]ServerConfig, []
 			// model-authored spawn gets.
 			cfg.DenyNetworkException = true
 		case !o.noNet:
+			cfg.DisableOAuth = true
 		default:
 			warnings = append(warnings, fmt.Sprintf(
 				"MCP server %q in %s was not launch-authorized, so it is not connected over the host network while this session's sandbox has network disabled",

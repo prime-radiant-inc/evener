@@ -61,10 +61,15 @@ type PluginSelectionError struct {
 // LaunchPluginResolution is the complete launch-time plugin inventory and
 // effective selection.
 type LaunchPluginResolution struct {
-	Candidates      []LaunchPluginCandidate
-	SelectedDirs    []string
-	Diagnostics     []LaunchPluginDiagnostic
-	SelectionErrors []PluginSelectionError
+	Candidates   []LaunchPluginCandidate
+	SelectedDirs []string
+	// SelectedInstances holds each selected candidate's loaded instance, in
+	// the same order as SelectedDirs. A selected bundled plugin that was not
+	// yet published was loaded while its private staging copy was live, so
+	// callers use these instances instead of reloading SelectedDirs.
+	SelectedInstances []agentplugin.Instance
+	Diagnostics       []LaunchPluginDiagnostic
+	SelectionErrors   []PluginSelectionError
 }
 
 // ResolveForLaunch enumerates explicit plugin directories followed by every
@@ -77,6 +82,8 @@ func (m *Manager) ResolveForLaunch(ctx context.Context, explicitDirs []string, e
 	return m.resolveForLaunch(ctx, explicitDirs, enabledNames, func(name string) (bundledCandidate, error) {
 		path, warnings, err := m.materializeBundledPlugin(ctx, name)
 		return bundledCandidate{loadPath: path, path: path, warnings: warnings}, err
+	}, func(dir string) (agentplugin.Instance, error) {
+		return enabledLoad(dir)
 	})
 }
 
@@ -98,6 +105,22 @@ func (m *Manager) ResolveForLaunch(ctx context.Context, explicitDirs []string, e
 // away; the marked directory stays in the store until a later launch's sweep
 // reclaims it.
 func (m *Manager) PreviewForLaunch(ctx context.Context, explicitDirs []string, enabledNames *[]string) (LaunchPluginResolution, error) {
+	return m.previewForLaunch(ctx, explicitDirs, enabledNames, func(dir string) (agentplugin.Instance, error) {
+		return enabledLoad(dir)
+	})
+}
+
+// PreviewForLaunchWithLoader is PreviewForLaunch with every candidate loaded
+// through load instead of the process-environment loader. SelectedInstances
+// carries the instances loaded while any bundled staging copy was live, so the
+// caller never reloads SelectedDirs, which may name an unpublished bundled
+// destination or a conflicting foreign directory, and no plugin reads the
+// process environment on this path.
+func (m *Manager) PreviewForLaunchWithLoader(ctx context.Context, explicitDirs []string, enabledNames *[]string, load func(string) (agentplugin.Instance, error)) (LaunchPluginResolution, error) {
+	return m.previewForLaunch(ctx, explicitDirs, enabledNames, load)
+}
+
+func (m *Manager) previewForLaunch(ctx context.Context, explicitDirs []string, enabledNames *[]string, load func(string) (agentplugin.Instance, error)) (LaunchPluginResolution, error) {
 	var scratch []string
 	resolution, err := m.resolveForLaunch(ctx, explicitDirs, enabledNames, func(name string) (bundledCandidate, error) {
 		dest, staging, warnings, err := m.prepareBundledStore(ctx, name, previewBundledStore)
@@ -127,7 +150,7 @@ func (m *Manager) PreviewForLaunch(ctx context.Context, explicitDirs []string, e
 		}
 		handed = true
 		return bundledCandidate{loadPath: staging.payload, path: dest, warnings: warnings}, nil
-	})
+	}, load)
 	for _, dir := range scratch {
 		if cleanupErr := removeBundledPreview(dir); cleanupErr != nil {
 			// A diagnostic rather than an error: the inventory the caller
@@ -166,9 +189,9 @@ type bundledCandidate struct {
 // resolveForLaunch builds the inventory. bundledPath readies a requested
 // bundled plugin; it returns fs.ErrNotExist when no bundled plugin has that
 // name.
-func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, enabledNames *[]string, bundledPath func(name string) (bundledCandidate, error)) (LaunchPluginResolution, error) {
+func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, enabledNames *[]string, bundledPath func(name string) (bundledCandidate, error), load func(string) (agentplugin.Instance, error)) (LaunchPluginResolution, error) {
 	resolution := LaunchPluginResolution{
-		Candidates: []LaunchPluginCandidate{}, SelectedDirs: []string{},
+		Candidates: []LaunchPluginCandidate{}, SelectedDirs: []string{}, SelectedInstances: []agentplugin.Instance{},
 		Diagnostics: []LaunchPluginDiagnostic{}, SelectionErrors: []PluginSelectionError{},
 	}
 	// competing maps each manifest name to the paths of every candidate that
@@ -214,7 +237,7 @@ func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, e
 	}
 
 	add := func(loadPath, path string, source LaunchPluginSource, marketplace, registryVersion, registryName string, defaultSelected bool) {
-		instance, err := enabledLoad(loadPath)
+		instance, err := load(loadPath)
 		if err != nil {
 			name := registryName
 			message := err.Error()
@@ -274,6 +297,7 @@ func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, e
 		})
 		if selected {
 			resolution.SelectedDirs = append(resolution.SelectedDirs, path)
+			resolution.SelectedInstances = append(resolution.SelectedInstances, instance)
 		}
 	}
 
@@ -382,7 +406,7 @@ func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, e
 // on, and this caller is no longer there to act.
 func nothingForACallerThatLeft(err error) (LaunchPluginResolution, error) {
 	return LaunchPluginResolution{
-		Candidates: []LaunchPluginCandidate{}, SelectedDirs: []string{},
+		Candidates: []LaunchPluginCandidate{}, SelectedDirs: []string{}, SelectedInstances: []agentplugin.Instance{},
 		Diagnostics: []LaunchPluginDiagnostic{}, SelectionErrors: []PluginSelectionError{},
 	}, err
 }

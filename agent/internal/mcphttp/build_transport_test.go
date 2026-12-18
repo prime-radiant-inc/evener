@@ -9,6 +9,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"primeradiant.com/evener/agent/internal/mcphttp"
+	"primeradiant.com/evener/agent/mcpauth"
 )
 
 // TestBuildTransport_TypeSelectsTheSDKTransport pins the mapping both the
@@ -41,6 +42,89 @@ func TestBuildTransport_TypeSelectsTheSDKTransport(t *testing.T) {
 	}
 	if sse.Endpoint != endpoint {
 		t.Fatalf("sse endpoint = %q, want %q", sse.Endpoint, endpoint)
+	}
+}
+
+type authErrorRoundTripper struct {
+	err     error
+	methods []string
+	closed  bool
+}
+
+func (t *authErrorRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.methods = append(t.methods, request.Method)
+	return nil, t.err
+}
+
+func (t *authErrorRoundTripper) CloseIdleConnections() { t.closed = true }
+
+func TestObserveTransportAuthRefusals(t *testing.T) {
+	t.Parallel()
+	authErr := &mcpauth.AuthError{Kind: mcpauth.ErrKindInsufficientScope}
+	base := &authErrorRoundTripper{err: authErr}
+	baseClient := &http.Client{Transport: base}
+	original := &mcpsdk.StreamableClientTransport{
+		Endpoint:   "https://mcp.example.test/mcp",
+		HTTPClient: baseClient,
+	}
+	var observed []*mcpauth.AuthError
+	wrapped := mcphttp.ObserveTransportAuthRefusals(original, func(err *mcpauth.AuthError) {
+		observed = append(observed, err)
+	})
+	streamable, ok := wrapped.(*mcpsdk.StreamableClientTransport)
+	if !ok || streamable == original || streamable.HTTPClient == baseClient {
+		t.Fatalf("wrapped transport = %#v, want copied streamable transport and HTTP client", wrapped)
+	}
+	if original.HTTPClient != baseClient {
+		t.Fatal("ObserveTransportAuthRefusals mutated the original transport's HTTPClient")
+	}
+	getRequest, err := http.NewRequest(http.MethodGet, "https://mcp.example.test/mcp", nil)
+	if err != nil {
+		t.Fatalf("NewRequest GET: %v", err)
+	}
+	if len(observed) != 0 {
+		t.Fatalf("observed = %v before GET error, want zero refusals", observed)
+	}
+	if _, gotErr := streamable.HTTPClient.Do(getRequest); gotErr == nil {
+		t.Fatal("GET with auth error returned nil")
+	} else if gotAuth, ok := errors.AsType[*mcpauth.AuthError](gotErr); !ok || gotAuth != authErr {
+		t.Fatalf("GET error = %v, want *mcpauth.AuthError", gotErr)
+	}
+	if len(observed) != 1 || observed[0] != authErr {
+		t.Fatalf("observed = %v after GET, want one auth refusal", observed)
+	}
+	postRequest, err := http.NewRequest(http.MethodPost, "https://mcp.example.test/mcp", nil)
+	if err != nil {
+		t.Fatalf("NewRequest POST: %v", err)
+	}
+	if _, err := streamable.HTTPClient.Do(postRequest); err == nil {
+		t.Fatal("POST with auth error returned nil")
+	}
+	if len(observed) != 1 {
+		t.Fatalf("observed %d refusals after POST, want GET-only observation", len(observed))
+	}
+	streamable.HTTPClient.CloseIdleConnections()
+	if !base.closed {
+		t.Fatal("CloseIdleConnections did not reach the wrapped transport")
+	}
+
+	command := &mcpsdk.CommandTransport{}
+	if got := mcphttp.ObserveTransportAuthRefusals(command, func(*mcpauth.AuthError) {}); got != command {
+		t.Fatalf("non-http/sse transport = %#v, want unchanged input", got)
+	}
+	var nilStream *mcpsdk.StreamableClientTransport
+	var nilTransport mcpsdk.Transport = nilStream
+	if got := mcphttp.ObserveTransportAuthRefusals(nilTransport, func(*mcpauth.AuthError) {}); got != nilTransport {
+		t.Fatalf("nil typed transport = %#v, want unchanged input", got)
+	}
+	sse := &mcpsdk.SSEClientTransport{Endpoint: "https://mcp.example.test/sse"}
+	wrappedSSE := mcphttp.ObserveTransportAuthRefusals(sse, nil)
+	copiedSSE, ok := wrappedSSE.(*mcpsdk.SSEClientTransport)
+	if !ok || copiedSSE == sse || copiedSSE.HTTPClient == nil {
+		t.Fatalf("SSE wrapped transport = %#v, want copied transport with usable client", wrappedSSE)
+	}
+	if sse.HTTPClient != nil {
+		t.Fatal("ObserveTransportAuthRefusals mutated the original SSE transport")
 	}
 }
 

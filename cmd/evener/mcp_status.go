@@ -1,0 +1,293 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/agent/mcpprobe"
+)
+
+// mcpStatusProbeTimeout overrides mcpprobe's per-server probe bound when
+// non-zero; production leaves it zero (using mcpprobe's default 3s bound)
+// while tests shrink it to exercise detached slow-refresh draining fast.
+var mcpStatusProbeTimeout time.Duration
+
+type mcpStatusRow struct {
+	Name            string
+	Transport       string
+	Status          string
+	OAuth           string
+	PendingScopes   []string
+	DeniedScopeSets [][]string
+	ErrorCode       string
+	ErrorDetail     string
+	ProbeError      string
+}
+
+func runMCPStatus(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("mcp status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts mcpCommonOptions
+	registerMCPCommonFlags(fs, &opts)
+	fs.Usage = func() {
+		printMCPFlagUsage(stderr, fs,
+			"evener mcp status [flags]",
+			"Show configured MCP servers and their auth state.")
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return unexpectedArguments(fs)
+	}
+	opts.stateDirSet = flagSetHas(fs, "state-dir")
+
+	ctx := context.Background()
+	dir, err := opts.workingDir()
+	if err != nil {
+		return sanitizeMCPError(err)
+	}
+	result, err := opts.resolveConfigs(ctx, dir)
+	if err != nil {
+		return sanitizeMCPError(resolveConfigAuthError(err))
+	}
+	runtime, err := openMCPCLIRuntime(&opts)
+	if err != nil {
+		return sanitizeMCPError(err)
+	}
+	defer func() {
+		drainCtx, cancel := context.WithTimeout(ctx, runtime.auth.RefreshDrainTimeout())
+		defer cancel()
+		_ = runtime.auth.WaitPendingRefreshes(drainCtx)
+	}()
+
+	probeResults := mcpprobe.Probe(ctx, result.Configs, mcpprobe.ProbeOptions{
+		Auth:    runtime.auth,
+		Timeout: mcpStatusProbeTimeout,
+	})
+	rows := make([]mcpStatusRow, 0, len(result.Configs))
+	for i, cfg := range result.Configs {
+		row := mcpStatusRow{
+			Name:      cfg.Name,
+			Transport: probeResults[i].Transport,
+			Status:    probeResults[i].Status,
+			// Non-OAuth servers have no OAuth state.
+			OAuth:      "none",
+			ProbeError: probeResults[i].Error,
+		}
+		if cfg.OAuthEligible() {
+			fillMCPCLIOAuthRow(ctx, runtime, &row, cfg, probeResults[i])
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(a, b mcpStatusRow) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	for _, row := range rows {
+		line := fmt.Sprintf("name=%s transport=%s status=%s oauth=%s", row.Name, row.Transport, row.Status, row.OAuth)
+		if len(row.PendingScopes) > 0 {
+			line += " pending_scopes=" + strings.Join(row.PendingScopes, ",")
+		}
+		if denied := formatMCPDeniedScopeSets(row.DeniedScopeSets); denied != "" {
+			line += " denied_scopes=" + denied
+		}
+		if row.ErrorCode != "" {
+			line += " error=" + row.ErrorCode
+		}
+		_, _ = fmt.Fprintln(stdout, line)
+	}
+	flushMCPWriter(stdout)
+	var emittedWarning bool
+	for _, warning := range result.Warnings {
+		if strings.TrimSpace(warning) == "" {
+			continue
+		}
+		_, _ = fmt.Fprintf(stderr, "warning=config: %s\n", warning)
+		emittedWarning = true
+	}
+	for _, row := range rows {
+		detail := row.ErrorDetail
+		if row.ProbeError != "" {
+			if detail != "" {
+				detail += "; " + row.ProbeError
+			} else {
+				detail = row.ProbeError
+			}
+		}
+		if detail != "" {
+			_, _ = fmt.Fprintf(stderr, "warning=%s: %s\n", row.Name, detail)
+			emittedWarning = true
+		}
+	}
+	if emittedWarning {
+		flushMCPWriter(stderr)
+	}
+	return nil
+}
+
+// fillMCPCLIOAuthRow combines the stored credential state, live probe outcome,
+// and current challenge record into the displayed OAuth row. Per-server read
+// failures degrade only that row instead of aborting output for healthy rows.
+func fillMCPCLIOAuthRow(ctx context.Context, runtime *mcpCLIRuntime, row *mcpStatusRow, cfg mcpconfig.ServerConfig, probe mcpprobe.Result) {
+	endpoint, err := mcpauth.CanonicalEndpoint(cfg.URL)
+	if err != nil {
+		row.OAuth = "error"
+		row.ErrorCode = "invalid_endpoint"
+		row.ErrorDetail = "MCP endpoint is invalid for OAuth"
+		return
+	}
+	oauthCfg := mcpOAuthConfig(cfg)
+	fingerprint := mcpauth.EndpointFingerprint(endpoint, &oauthCfg)
+	status, statusErr := runtime.tokens.StatusForConfig(ctx, endpoint, oauthCfg)
+	challenge, challengeErr := mcpCLILiveChallenge(runtime.store, endpoint, fingerprint, time.Now())
+	if statusErr != nil {
+		row.OAuth = "error"
+		row.ErrorCode = "status_unreadable"
+		row.ErrorDetail = sanitizeMCPError(statusErr).Error()
+		if challengeErr == nil {
+			row.PendingScopes = mcpCLIRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
+		}
+		return
+	}
+	if challengeErr != nil {
+		row.ErrorCode = "challenge_unreadable"
+		row.ErrorDetail = "MCP OAuth challenge record could not be read"
+		if detail := safeMCPDiagnostic(challengeErr); detail != "" {
+			row.ErrorDetail += ": " + detail
+		}
+	}
+	state := status.State
+	effectiveStatus := status
+	probeNeedsAuth := probe.Status == "needs_auth" && probe.AuthErrorKind != mcpauth.ErrKindInsufficientScope
+	issuerChanged := probe.Status == "needs_auth" && probe.AuthIssuer != "" && status.Issuer != "" && probe.AuthIssuer != status.Issuer
+	insufficientScopeIssuerChanged := issuerChanged && probe.AuthErrorKind == mcpauth.ErrKindInsufficientScope
+	staleStatus := probeNeedsAuth && (issuerChanged || (status.State != mcpauth.AuthStateUnsigned && probe.AuthErrorKind == mcpauth.ErrKindNeedsAuth))
+	switch {
+	case insufficientScopeIssuerChanged:
+		issuerStatus, issuerErr := runtime.tokens.StatusForIssuer(ctx, endpoint, probe.AuthIssuer, oauthCfg)
+		if issuerErr != nil {
+			row.OAuth = "error"
+			row.ErrorCode = "status_unreadable"
+			row.ErrorDetail = sanitizeMCPError(issuerErr).Error()
+			if challengeErr == nil {
+				row.PendingScopes = mcpCLIRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
+			}
+			return
+		}
+		if issuerStatus.Issuer == probe.AuthIssuer {
+			effectiveStatus = issuerStatus
+			state = issuerStatus.State
+		} else {
+			state = mcpauth.AuthStateNeedsAuth
+			effectiveStatus = mcpauth.Status{
+				State:  state,
+				Issuer: probe.AuthIssuer,
+			}
+		}
+	case staleStatus:
+		if issuerChanged && probe.AuthErrorKind == mcpauth.ErrKindReauthRequired {
+			state = mcpauth.AuthStateReauthRequired
+			issuerStatus, issuerErr := runtime.tokens.StatusForIssuer(ctx, endpoint, probe.AuthIssuer, oauthCfg)
+			if issuerErr != nil {
+				row.OAuth = "error"
+				row.ErrorCode = "status_unreadable"
+				row.ErrorDetail = sanitizeMCPError(issuerErr).Error()
+				if challengeErr == nil {
+					row.PendingScopes = mcpCLIRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
+				}
+				return
+			}
+			if issuerStatus.Issuer == probe.AuthIssuer {
+				effectiveStatus = issuerStatus
+				effectiveStatus.State = state
+			} else {
+				effectiveStatus = mcpauth.Status{
+					State:  state,
+					Issuer: probe.AuthIssuer,
+				}
+			}
+		} else {
+			state = mcpauth.AuthStateNeedsAuth
+			effectiveStatus = mcpauth.Status{
+				State:  state,
+				Issuer: probe.AuthIssuer,
+			}
+		}
+	case state == mcpauth.AuthStateSignedIn && probeNeedsAuth && probe.AuthErrorKind == mcpauth.ErrKindReauthRequired:
+		state = mcpauth.AuthStateReauthRequired
+	case state == mcpauth.AuthStateUnsigned && (probe.Status == "needs_auth" || challenge != nil):
+		state = mcpauth.AuthStateNeedsAuth
+	}
+	row.OAuth = string(state)
+	row.DeniedScopeSets = effectiveStatus.DeniedScopeSets
+	row.PendingScopes = mcpCLIRequiredScopes(effectiveStatus, state, challenge)
+}
+
+func formatMCPDeniedScopeSets(sets [][]string) string {
+	parts := make([]string, 0, len(sets))
+	for _, set := range sets {
+		if len(set) == 0 {
+			continue
+		}
+		parts = append(parts, strings.Join(set, "+"))
+	}
+	return strings.Join(parts, ",")
+}
+
+func mcpCLILiveChallenge(store *mcpauth.Store, endpoint, fingerprint string, now time.Time) (*mcpauth.ChallengeRecord, error) {
+	record, found, err := store.LoadChallenge(endpoint)
+	if err != nil || !found {
+		return nil, err
+	}
+	if record.Endpoint != endpoint || record.ConfigFingerprint != fingerprint {
+		return nil, nil
+	}
+	if now.Sub(record.ObservedAt) >= mcpOAuthRecordTTL {
+		return nil, nil
+	}
+	return record, nil
+}
+
+func mcpCLIRequiredScopes(status mcpauth.Status, state mcpauth.ServerAuthState, challenge *mcpauth.ChallengeRecord) []string {
+	granted := make(map[string]bool, len(status.GrantedScopes))
+	for _, scope := range status.GrantedScopes {
+		granted[scope] = true
+	}
+	denied := make(map[string]bool)
+	for _, set := range status.DeniedScopeSets {
+		for _, scope := range set {
+			denied[scope] = true
+		}
+	}
+	seen := make(map[string]bool)
+	var required []string
+	add := func(scope string) {
+		if scope == "" || granted[scope] || denied[scope] || seen[scope] {
+			return
+		}
+		seen[scope] = true
+		required = append(required, scope)
+	}
+	for _, scope := range status.PendingRequiredScopes {
+		add(scope)
+	}
+	if challenge != nil {
+		if state != mcpauth.AuthStateSignedIn {
+			for _, scope := range challenge.Scopes {
+				add(scope)
+			}
+		}
+		for _, scope := range challenge.RequiredScopes {
+			add(scope)
+		}
+	}
+	return required
+}
