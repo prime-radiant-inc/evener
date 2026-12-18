@@ -55,6 +55,21 @@ func TestHarnessAdminReceiverAndSelectedHost(t *testing.T) {
 	if inventory.Host != "recipe-receiver" || inventory.Account == "" || len(inventory.Entries) == 0 {
 		t.Fatalf("selected host inventory = %+v", inventory)
 	}
+	// Inspection runs before an enable, so wait for the first pass to settle
+	// instead of racing it: the hub correctly refuses Enable while the row is
+	// still being verified.
+	testwait.Until(t, "initial inspection", func() bool {
+		var scan appwire.HarnessInventoryResponse
+		if err := forward(appwire.MethodEvenerHarnessList, "{}", &scan); err != nil {
+			return false
+		}
+		for _, e := range scan.Entries {
+			if e.ID == "codex" {
+				return e.Installed && !e.Inspecting && !e.RepairRequired
+			}
+		}
+		return false
+	})
 	var accepted appwire.HarnessActionResponse
 	if err := forward(appwire.MethodEvenerHarnessAction, `{"id":"codex","action":"enable"}`, &accepted); err != nil || accepted.Operation.ID == "" {
 		t.Fatalf("remote enable = %+v, %v", accepted, err)

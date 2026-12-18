@@ -300,6 +300,7 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	type row struct {
 		ID                            string
 		Manual, Installed, Registered bool
+		Inspecting, RepairRequired    bool
 		Operation                     *struct{ ID, Stage string }
 	}
 	list := func() map[string]row {
@@ -328,6 +329,13 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	if len(rows) != 6 || !rows["fixture"].Manual || !rows["fixture"].Registered || !rows["codex"].Installed || rows["codex"].Registered {
 		t.Fatalf("wrong inventory: %+v", rows)
 	}
+	// Inspection runs before an enable, so wait for the first pass to settle
+	// instead of racing it: the hub correctly refuses Enable while the row is
+	// still being verified.
+	testwait.Until(t, "initial inspection", func() bool {
+		r := list()["codex"]
+		return r.Installed && !r.Inspecting && !r.RepairRequired
+	})
 	for _, action := range []string{"enable", "disable"} {
 		var result struct{ Operation struct{ ID, Action string } }
 		if err := client.Request(t.Context(), "evener/harness/action", map[string]string{"id": "codex", "action": action}, &result); err != nil {
