@@ -108,8 +108,10 @@ When an ACP harness fails to launch, call `doctor_evener` with command
 `harnesses` first. It names the failure class and next step, and says when a
 shell resolves a different connector, agent or `PATH` than the recorded failure.
 It omits the Detail tier (stderr tail, the `PATH` the harness received, peer
-error), which the human sees with `evener doctor harnesses [--harness <id>]`.
-To reproduce the launch from a shell, the human runs `evener harness check <id>`:
+error, Evener's error text), which `evener doctor harnesses [--harness <id>]`
+prints when you run it through your own shell on the host that runs the harness;
+without such a shell, ask your human partner to run it.
+To reproduce the launch, run `evener harness check <id>` the same way:
 it opens and closes one session with that shell's environment and without the
 hub's sandbox admission, and writes nothing. Guide: `docs/product/acp-harnesses.md`,
 section "Diagnose a harness that will not start".
