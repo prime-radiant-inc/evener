@@ -64,6 +64,7 @@ var errorDataRoots = []any{
 	appwire.HistoryReadErrorData{},
 	appwire.HostBusyOperationErrorData{},
 	appwire.HostFieldErrorData{},
+	appwire.HarnessMissingErrorData{},
 	appwire.JobOutputPrunedErrorData{},
 	appwire.KeybindingsConflictData{},
 	appwire.KeybindingsPostRenameData{},

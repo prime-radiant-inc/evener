@@ -1286,6 +1286,26 @@ func Unavailable(message string) WireError {
 	}
 }
 
+// HarnessMissingErrorData names the program a harness launch needed and the
+// vendor source that installs it.
+type HarnessMissingErrorData struct {
+	ErrorData
+	Program string `json:"program,omitempty"`
+	Install string `json:"install,omitempty"`
+}
+
+func HarnessUnavailable(message, program, install string) WireError {
+	return WireError{
+		Code:    CodeUnavailable,
+		Message: message,
+		Data: HarnessMissingErrorData{
+			ErrorData: ErrorData{EvenerErrorInfo: ErrorActionUnavailable},
+			Program:   program,
+			Install:   install,
+		},
+	}
+}
+
 func SessionUnavailable(message string) WireError {
 	return WireError{
 		Code:    CodeUnavailable,

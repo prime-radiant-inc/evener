@@ -282,6 +282,8 @@
 {"type":"HarnessListResponse","variant":"empty collections","json":{"data":[]}},
 {"type":"HarnessMissing","variant":"full","json":{"program":"program","install":"install"}},
 {"type":"HarnessMissing","variant":"zero","json":{"program":""}},
+{"type":"HarnessMissingErrorData","variant":"full","json":{"evenerErrorInfo":"invalidParams","clientMutationId":"clientMutationId","mutationOutcome":"notAccepted","retryDisposition":"automatic","cause":"cause","program":"program","install":"install"}},
+{"type":"HarnessMissingErrorData","variant":"zero","json":{"evenerErrorInfo":""}},
 {"type":"HarnessOperation","variant":"full","json":{"id":"id","action":"action","stage":"stage","failedStage":"failedStage","failureReason":"failureReason"}},
 {"type":"HarnessOperation","variant":"zero","json":{"id":"","action":"","stage":""}},
 {"type":"HarnessOptionsParams","variant":"full","json":{"harness":"harness"}},

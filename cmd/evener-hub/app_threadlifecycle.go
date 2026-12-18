@@ -738,7 +738,7 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 			return localSpawnPlan{}, err
 		}
 		if _, err := lookupACPProfile(id); err != nil {
-			return localSpawnPlan{}, appwire.Unavailable(err.Error())
+			return localSpawnPlan{}, harnessLaunchRefusal(err)
 		}
 		project, err := admitACPLaunch(cfg, workingDir)
 		if err != nil {

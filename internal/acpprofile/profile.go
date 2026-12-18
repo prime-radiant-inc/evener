@@ -174,14 +174,23 @@ func decodeMCPBlock(md *toml.MetaData, block toml.Primitive) (mcpPolicy, bool) {
 }
 
 func Lookup(stateDir, id string) (Profile, error) {
-	ps, err := Load(stateDir)
+	rows, _, err := registry(stateDir)
 	if err != nil {
 		return Profile{}, err
 	}
-	for _, p := range ps {
-		if p.ID == id {
-			return p, nil
+	for _, row := range rows {
+		if row.ID != id {
+			continue
 		}
+		if row.registered && !row.launchBlocked {
+			if row.installed() {
+				return row.Profile, nil
+			}
+			if missing := row.missing(); missing != nil {
+				return Profile{}, &MissingError{ID: id, Missing: *missing}
+			}
+		}
+		break
 	}
 	return Profile{}, fmt.Errorf("ACP profile %q is not available on this host: %w", id, os.ErrNotExist)
 }

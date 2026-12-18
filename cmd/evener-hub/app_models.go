@@ -774,6 +774,15 @@ func lookupACPProfile(id string) (acpprofile.Profile, error) {
 	return profile, err
 }
 
+// harnessLaunchRefusal keeps the typed missing fact on a launch refusal so
+// the operator sees which program is absent and where to install it.
+func harnessLaunchRefusal(err error) appwire.WireError {
+	if missing, ok := errors.AsType[*acpprofile.MissingError](err); ok {
+		return appwire.HarnessUnavailable(err.Error(), missing.Missing.Program, missing.Missing.Install)
+	}
+	return appwire.Unavailable(err.Error())
+}
+
 func launchHarnessDescriptors() ([]appwire.HarnessDescriptor, error) {
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {

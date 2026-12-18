@@ -657,6 +657,82 @@ public struct HarnessMissing: Codable, Hashable, Sendable {
     }
 }
 
+public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
+    public var evenerErrorInfo: ErrorInfo
+    public var clientMutationId: String
+    public var mutationOutcome: MutationOutcome
+    public var retryDisposition: RetryDisposition
+    public var cause: String
+    public var program: String
+    public var install: String
+
+    public init(
+        evenerErrorInfo: ErrorInfo = ErrorInfo(rawValue: ""),
+        clientMutationId: String = "",
+        mutationOutcome: MutationOutcome = MutationOutcome(rawValue: ""),
+        retryDisposition: RetryDisposition = RetryDisposition(rawValue: ""),
+        cause: String = "",
+        program: String = "",
+        install: String = ""
+    ) {
+        self.evenerErrorInfo = evenerErrorInfo
+        self.clientMutationId = clientMutationId
+        self.mutationOutcome = mutationOutcome
+        self.retryDisposition = retryDisposition
+        self.cause = cause
+        self.program = program
+        self.install = install
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case evenerErrorInfo
+        case clientMutationId
+        case mutationOutcome
+        case retryDisposition
+        case cause
+        case program
+        case install
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessMissingErrorData()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.evenerErrorInfo = try container.decodeIfPresent(ErrorInfo.self, forKey: .evenerErrorInfo) ?? ErrorInfo(rawValue: "")
+        self.clientMutationId = try container.decodeIfPresent(String.self, forKey: .clientMutationId) ?? ""
+        self.mutationOutcome = try container.decodeIfPresent(MutationOutcome.self, forKey: .mutationOutcome) ?? MutationOutcome(rawValue: "")
+        self.retryDisposition = try container.decodeIfPresent(RetryDisposition.self, forKey: .retryDisposition) ?? RetryDisposition(rawValue: "")
+        self.cause = try container.decodeIfPresent(String.self, forKey: .cause) ?? ""
+        self.program = try container.decodeIfPresent(String.self, forKey: .program) ?? ""
+        self.install = try container.decodeIfPresent(String.self, forKey: .install) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.evenerErrorInfo, forKey: .evenerErrorInfo)
+        if !self.clientMutationId.isEmpty {
+            try container.encode(self.clientMutationId, forKey: .clientMutationId)
+        }
+        if !self.mutationOutcome.rawValue.isEmpty {
+            try container.encode(self.mutationOutcome, forKey: .mutationOutcome)
+        }
+        if !self.retryDisposition.rawValue.isEmpty {
+            try container.encode(self.retryDisposition, forKey: .retryDisposition)
+        }
+        if !self.cause.isEmpty {
+            try container.encode(self.cause, forKey: .cause)
+        }
+        if !self.program.isEmpty {
+            try container.encode(self.program, forKey: .program)
+        }
+        if !self.install.isEmpty {
+            try container.encode(self.install, forKey: .install)
+        }
+    }
+}
+
 public struct HarnessOperation: Codable, Hashable, Sendable {
     public var id: String
     public var action: String

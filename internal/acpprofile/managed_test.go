@@ -101,6 +101,29 @@ func TestAdapterWithoutConnectorNamesTheConnector(t *testing.T) {
 	}
 }
 
+func TestLookupReportsTheMissingProgramForARegisteredHarness(t *testing.T) {
+	root, pathDir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", pathDir)
+	installAdapter(t, filepath.Join(root, "harnesses", "pi", "bin"), "pi-acp")
+	enableManaged(t, root, "pi")
+
+	wantMissing := func(program string) {
+		t.Helper()
+		_, err := Lookup(root, "pi")
+		missing, ok := errors.AsType[*MissingError](err)
+		if !ok || missing.Missing.Program != program || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing %s lookup = %v", program, err)
+		}
+	}
+	wantMissing("pi")
+	installAdapter(t, pathDir, "pi")
+	wantMissing("node")
+	installAdapter(t, pathDir, "node")
+	if _, err := Lookup(root, "pi"); err != nil {
+		t.Fatalf("launchable lookup: %v", err)
+	}
+}
+
 func TestBuiltInNativeResolvesOnlyOperatorPath(t *testing.T) {
 	root, pathDir := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", pathDir)

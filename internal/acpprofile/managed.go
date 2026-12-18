@@ -49,6 +49,19 @@ type MissingFact struct {
 	Program, Install string
 }
 
+// MissingError reports a registered harness that cannot launch because a
+// program it needs does not resolve.
+type MissingError struct {
+	ID      string
+	Missing MissingFact
+}
+
+func (e *MissingError) Error() string {
+	return fmt.Sprintf("ACP profile %q needs %s: %v", e.ID, e.Missing.Program, os.ErrNotExist)
+}
+
+func (e *MissingError) Unwrap() error { return os.ErrNotExist }
+
 func (r registryRow) installed() bool {
 	if r.Command == "" {
 		return false
