@@ -90,6 +90,38 @@ func TestInventoryDanglingSymlinkIsNotExecutable(t *testing.T) {
 	}
 }
 
+func TestInventoryDuplicatePathEntryIsNotShadowed(t *testing.T) {
+	root, a, b := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", strings.Join([]string{a, b, a}, string(os.PathListSeparator)))
+	stageConnector(t, root, "pi", "pi-acp")
+	chosen := installAdapter(t, a, "pi")
+	later := installAdapter(t, b, "pi")
+	installAdapter(t, a, "node")
+
+	entry := inventoryByID(t, root, "pi")
+	want := Candidate{Program: "pi", Path: later, State: CandidateShadowed}
+	if entry.AgentPath != chosen || len(entry.Shadowed) != 1 || entry.Shadowed[0] != want {
+		t.Fatalf("AgentPath = %q, Shadowed = %+v, want one %+v", entry.AgentPath, entry.Shadowed, want)
+	}
+}
+
+func TestInventoryAliasedPathDirectoryIsNotShadowed(t *testing.T) {
+	root, real := t.TempDir(), t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", real+string(os.PathListSeparator)+alias)
+	stageConnector(t, root, "pi", "pi-acp")
+	installAdapter(t, real, "pi")
+	installAdapter(t, real, "node")
+
+	entry := inventoryByID(t, root, "pi")
+	if len(entry.Shadowed) != 0 {
+		t.Fatalf("Shadowed = %+v, want none", entry.Shadowed)
+	}
+}
+
 func TestInventoryReportsNodePath(t *testing.T) {
 	root, bin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", bin)

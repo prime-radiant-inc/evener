@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 )
 
 // CandidateState says why a copy of a program on PATH is not the one launched.
@@ -29,18 +30,34 @@ type Candidate struct {
 // other present copy, in search order, so the reported choice is always the
 // one launched.
 func walkCandidates(name string, dirs []string) (chosen string, others []Candidate) {
+	seen := map[string]bool{}
+	var executables []os.FileInfo
 	for _, dir := range dirs {
 		candidate := filepath.Join(dir, name)
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
 		if _, err := os.Lstat(candidate); err != nil {
 			continue
 		}
 		path, err := exec.LookPath(candidate)
-		switch {
-		case err != nil:
+		if err != nil {
 			others = append(others, Candidate{Program: name, Path: candidate, State: CandidateNotExecutable})
-		case chosen == "":
+			continue
+		}
+		// A copy reached through an aliased directory (a symlinked or
+		// merged /bin) is the same file, not another copy.
+		info, err := os.Stat(path)
+		if err == nil && slices.ContainsFunc(executables, func(other os.FileInfo) bool { return os.SameFile(info, other) }) {
+			continue
+		}
+		if err == nil {
+			executables = append(executables, info)
+		}
+		if chosen == "" {
 			chosen = path
-		default:
+		} else {
 			others = append(others, Candidate{Program: name, Path: path, State: CandidateShadowed})
 		}
 	}
