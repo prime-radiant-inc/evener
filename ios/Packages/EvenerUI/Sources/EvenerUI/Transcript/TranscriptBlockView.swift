@@ -68,10 +68,13 @@ struct TranscriptBlockView: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // An open group's members keep its header's edge. A line down
-        // their marks joins them, so the eye sees where the group ends.
+        // their marks joins them, so the eye sees where the group ends. A
+        // warning placed among them stands clear of that line, on their
+        // words' edge.
+        .padding(.leading, block.memberOf != nil && !block.content.takesSlot ? column.width : 0)
         .background(alignment: .topLeading) {
-            if block.memberOf != nil, block.content.takesSlot {
-                GroupRail(passesMark: isCall, continues: !block.isLastMember)
+            if block.memberOf != nil {
+                GroupRail(above: topSpace, passesMark: block.isCall, continues: !block.isLastMember)
             }
         }
         .background {
@@ -84,20 +87,7 @@ struct TranscriptBlockView: View, Equatable {
             }
         }
         .modifier(TranscriptTime(timestamp: block.memberOf == nil ? block.timestamp : nil))
-        .padding(.top, gap * unit * (comfortableSpacing ? 1 : 0.65))
-    }
-
-    /// Whether the block is a call, whose row has a mark ahead of its words.
-    private var isCall: Bool {
-        switch block.content {
-        case .step:
-            return true
-        case .row(let row, _):
-            if case .activity(let activity) = row.content { return activity.family != .reasoning }
-            return false
-        default:
-            return false
-        }
+        .padding(.top, topSpace)
     }
 
     @ViewBuilder private var content: some View {
@@ -260,11 +250,27 @@ struct TranscriptBlockView: View, Equatable {
 
     /// The space above the block at the default text size.
     ///
+    /// The space above the block. Gaps are set at the default text size and
+    /// grow with the text; the space a row's slot brings does not.
+    private var topSpace: CGFloat {
+        let scale = unit * (comfortableSpacing ? 1 : 0.65)
+        if block.lead == .followsRow, !isProse {
+            // A different kind of thing stands a turn's gap from the words
+            // of the row above it, whose slot is already part of that.
+            return max(0, apart * scale - Metrics.rowLineInset)
+        }
+        return gap * scale
+    }
+
+    private var isProse: Bool {
+        if case .prose = block.content { true } else { false }
+    }
+
     /// Rows touch: a row's slot is a tap target tall and brings the space
     /// above and below its words, so a reply stands close beside one and
     /// that reads as a paragraph's gap. Small things that are not rows sit a
     /// small gap apart. A different kind of thing stands a turn's gap from
-    /// its neighbours, less the space a row above it already brought.
+    /// its neighbours.
     private var gap: CGFloat {
         switch block.lead {
         case .first, .besideRow:
@@ -280,8 +286,7 @@ struct TranscriptBlockView: View, Equatable {
         case .followsAside:
             return Space.s
         case .followsRow:
-            if case .prose = block.content { return Space.xs }
-            return apart - Metrics.rowLineInset
+            return isProse ? Space.xs : apart
         case .follows:
             return block.content.takesSlot ? Space.xs : apart
         }

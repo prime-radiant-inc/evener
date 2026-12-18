@@ -290,11 +290,13 @@ A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
 only the word Thought and the count.
 
-Everything the agent did, and everything the system says about it, is a row:
-one line, a tap target tall. Rows share one edge for their words, a step in
-from the replies, and the column ahead of the words holds one mark: the kind
-of call, or a status mark. Words too long for the line are cut at its end
-until you open the row; at accessibility text sizes they wrap instead.
+What the agent did, and what the system notes about it, is a row at least a
+tap target tall. Rows share one edge for their words, a step in from the
+replies, and the column ahead of the words holds one mark: the kind of call,
+or a status mark. A row that opens or goes somewhere is one line while it is
+folded, cut at its end; opening it shows all of its words, and at
+accessibility text sizes they always wrap. A notice with nothing to open
+shows all of its words. A warning is an amber chip.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a

@@ -213,10 +213,11 @@ struct ActionGroupLine: View {
 /// open after them: "3 actions", "Goal restated", a call's intent. In
 /// secondary ink; `style` says whose words they are.
 ///
-/// At ordinary text sizes the row is one line. Words too long for it are cut
-/// at their end, and what follows them stays: `kept`, then the chevron. At
-/// accessibility sizes a line holds only a few words, so they wrap, and the
-/// chevron rides after the last of them.
+/// At ordinary text sizes a folded row is one line. Words too long for it
+/// are cut at their end, and what follows them stays: `kept`, then the
+/// chevron. An open row shows all of its words. So does a row at
+/// accessibility sizes, where a line holds only a few. Words that wrap carry
+/// the chevron after the last of them.
 struct FoldLine: View {
     let words: Text
     /// Words after `words` that are never cut, in the app's own voice: that
@@ -231,7 +232,7 @@ struct FoldLine: View {
     private static let spacing: CGFloat = 5
 
     var body: some View {
-        if textSize.isAccessibilitySize {
+        if isOpen || textSize.isAccessibilitySize {
             Self.text(run, style: style, isOpen: isOpen)
                 .fixedSize(horizontal: false, vertical: true)
         } else {

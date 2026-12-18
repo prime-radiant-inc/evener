@@ -48,7 +48,7 @@ struct DestinationRow<Evidence: View>: View {
 
     /// The space above and below the words of a row inside another row,
     /// which they fill only at the largest text sizes.
-    private static var nestedInset: CGFloat { Space.s - Space.xxs }
+    private static var nestedInset: CGFloat { 6 }
 
     var body: some View {
         if let go {
@@ -84,18 +84,20 @@ struct DestinationRow<Evidence: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             VStack(alignment: .leading, spacing: 3) {
                 words
-                    .textStyle(.row)
+                    .textStyle(standsAlone ? .row : .supporting)
                     .foregroundStyle(signal?.ink ?? Theme.inkSecondary)
                     .multilineTextAlignment(.leading)
                     // A name can be a whole sentence; the row stays a glance.
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    // One of the conversation's own rows is one line, as
+                    // every row there is.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : (standsAlone ? 1 : 2))
                     .fixedSize(horizontal: false, vertical: true)
                 evidence
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if goes {
                 Image(systemName: "chevron.forward")
-                    .textStyle(.mark)
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.inkTertiary)
                     .accessibilityHidden(true)
             }

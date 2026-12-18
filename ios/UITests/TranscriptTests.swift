@@ -394,6 +394,18 @@ final class TranscriptTests: EvenerUITestCase {
         shot("watch-match-rule")
     }
 
+    /// A watch's note can be a whole sentence. The conversation's row for it
+    /// is still one line: as tall as the row of a watch named in a few words.
+    func testAWatchRowNamedByASentenceIsNoTallerThanOneNamedBriefly() {
+        readBackFromLiveWatch()
+        let brief = visibleTranscriptAction("transcript.watch.match", searchEarlier: true).frame.height
+
+        launch("-fresh", "-demo", "transcript-rows", "-session", "transcript-rows")
+        let sentence = visibleTranscriptAction("transcript.watch.match", searchEarlier: true)
+        shot("watch-match-named-by-a-sentence")
+        XCTAssertEqual(sentence.frame.height, brief, accuracy: 0.5, "a long note makes its row taller")
+    }
+
     // MARK: Notifications
 
     /// What a delegate, a job and a watch delivered sit as rows at the

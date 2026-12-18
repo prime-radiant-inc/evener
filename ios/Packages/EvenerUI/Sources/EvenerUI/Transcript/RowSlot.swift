@@ -64,6 +64,9 @@ struct RowGlyph: View {
 /// mark column of one member. It stops short of the member's own mark, and
 /// under the last member's first line.
 struct GroupRail: View {
+    /// The space above the member, which the line crosses to reach the
+    /// member before it.
+    let above: CGFloat
     /// Whether the member has a mark on its first line.
     let passesMark: Bool
     /// Whether another member follows.
@@ -73,12 +76,13 @@ struct GroupRail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            line.frame(height: Metrics.rowLineInset)
+            line.frame(height: above + Metrics.rowLineInset)
             RowFirstLine().overlay { if !passesMark { line } }
             if continues { line.frame(maxHeight: .infinity) }
         }
         .frame(width: column.markSide)
         .frame(maxHeight: .infinity, alignment: .top)
+        .padding(.top, -above)
         .accessibilityHidden(true)
     }
 
@@ -104,5 +108,9 @@ private struct UnderRow: ViewModifier {
             .padding(.leading, column.width)
             .padding(.top, Space.xs - Metrics.rowLineInset)
             .padding(.bottom, Metrics.rowLineInset)
+            // It starts inside the row's own space, and text that can be
+            // selected takes touches a little beyond itself. Behind the row,
+            // it leaves the row's whole slot to the row.
+            .zIndex(-1)
     }
 }

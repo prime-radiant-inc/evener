@@ -410,8 +410,9 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             .besideRow, .besideRow, .followsAside, .followsAside, .besideRow, .besideRow,
             .continues, .continues,
             // A time marker over the person's next message starts a new
-            // stretch, though an aside stands above it.
-            .follows, .follows, .follows,
+            // stretch, though an aside stands above it. That aside is a
+            // row, whose slot is part of the space between them.
+            .followsRow, .follows, .follows,
         ])
 
         // An amber chip is not a small thing, and neither is a warning the
@@ -431,6 +432,38 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         // The chip stands under a notice's row, whose slot is part of the
         // space between them.
         #expect(chips.map(\.lead) == [.first, .followsRow, .follows, .follows, .follows])
+    }
+
+    @Test func aWarningUnderARowCountsTheRowsOwnSpace() async throws {
+        func lead(ofWarningIn blocks: [TranscriptBlock]) -> TranscriptBlock.Lead? {
+            blocks.first { if case .warning = $0.content { true } else { false } }?.lead
+        }
+        let nowhere = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "gone")
+
+        // With no place of its own it closes the transcript, under a call.
+        let underCall = await arrange([makeTurn([user("u"), tool("a")])], warnings: [nowhere])
+        #expect(shape(underCall) == ["user", "step:a:closed", "warning"])
+        #expect(lead(ofWarningIn: underCall) == .followsRow)
+
+        // Under a reply it stands a full gap away.
+        let underReply = await arrange([makeTurn([user("u"), reply("r", "Done.")])], warnings: [nowhere])
+        #expect(lead(ofWarningIn: underReply) == .follows)
+
+        // Placed between two of an open group's members, it stands under
+        // the first one's row.
+        let between = UnplacedWarning(id: 2, text: "Rate limited", warning: ItemWarning(), afterItem: "a")
+        let amongMembers = await arrange([makeTurn([tool("a"), tool("b")])], verbosity: .intent, warnings: [between])
+        #expect(shape(amongMembers) == ["actions:2:open", "step:a:closed", "warning", "step:b:closed"])
+        #expect(lead(ofWarningIn: amongMembers) == .followsRow)
+    }
+
+    @Test func aCallIsAStepWhetherOrNotItFailedAndAThoughtIsNot() async throws {
+        let blocks = await arrange(
+            [makeTurn([user("u"), tool("a"), thought("t"), tool("b", failed: true), reply("r", "Done.")])],
+            verbosity: .intent)
+
+        #expect(shape(blocks) == ["user", "actions:2:open", "step:a:closed", "thought:t", "activity", "prose0"])
+        #expect(blocks.map(\.isCall) == [false, false, true, false, true, false])
     }
 
     @Test func anOpenGroupSaysWhichMemberIsItsLast() async throws {

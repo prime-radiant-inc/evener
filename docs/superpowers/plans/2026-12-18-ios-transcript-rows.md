@@ -111,3 +111,11 @@ Each slice is one pull request against `main`, built on the one before it.
 - A folded thought dropping its token count at accessibility sizes was drawn
   but never ruled on.
 - Secondary ink for quiet notes is a trial; full ink is the fallback.
+- The design cuts a folded row's words at one line and is silent on the open
+  row. An open row shows all of its words, as every row does today, so a long
+  intent can still be read in place.
+- A notice with nothing to open is never cut, because there would be no way
+  to read the rest.
+- What a row opens starts 4 points under the row's line, inside the row's
+  44 point slot. The row keeps its whole slot as its tap target, so the top
+  8 points of the first opened line toggle the row.

@@ -27,11 +27,9 @@ public enum Metrics {
 
 /// The steps space is set in, at the default text size.
 public enum Space {
-    public static let xxs: CGFloat = 2
     public static let xs: CGFloat = 4
     public static let s: CGFloat = 8
     public static let m: CGFloat = 12
-    public static let l: CGFloat = 16
     public static let xl: CGFloat = 24
     public static let xxl: CGFloat = 32
 }

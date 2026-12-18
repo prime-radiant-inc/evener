@@ -78,6 +78,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
 
+    /// Whether the block is a call, ordinary or failed. A thought is not.
+    public var isCall: Bool { callDetailsOpen != nil }
+
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
         switch content {
@@ -203,15 +206,12 @@ extension TranscriptBlock {
         /// How a block of `joins` showing `content` stands to the block
         /// above it. One that `startsStretch` stands apart whatever is above.
         func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false) -> Lead {
-            if blocks.isEmpty { return .first }
+            guard let above = blocks.last?.content else { return .first }
             if let joins, joins.continues(group) { return .continues }
-            if startsStretch { return .follows }
-            let above = blocks.last?.content
-            if content.isAside, let above, above.isAside {
+            if !startsStretch, content.isAside, above.isAside {
                 return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
             }
-            if above?.takesSlot == true { return .followsRow }
-            return .follows
+            return Self.apart(under: above)
         }
 
         func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
@@ -342,7 +342,7 @@ extension TranscriptBlock {
         for (index, warning) in placed.enumerated().sorted(by: { ($0.element.index, $0.offset) > ($1.element.index, $1.offset) })
             .map(\.element)
         {
-            var placedWarning = Self.warning(warning)
+            var placedWarning = Self.warning(warning, under: index > 0 ? blocks[index - 1].content : nil)
             // Between two of an open group's members it stands among them.
             if index < blocks.count, let group = blocks[index - 1].memberOf, blocks[index].memberOf == group {
                 placedWarning.memberOf = group
@@ -354,7 +354,7 @@ extension TranscriptBlock {
             blocks.insert(placedWarning, at: index)
         }
         for warning in trailing {
-            blocks.append(Self.warning(warning, first: blocks.isEmpty))
+            blocks.append(Self.warning(warning, under: blocks.last?.content))
         }
         if !trailing.isEmpty { group = nil }
 
@@ -369,10 +369,16 @@ extension TranscriptBlock {
         return blocks
     }
 
-    private static func warning(_ warning: UnplacedWarning, first: Bool = false) -> TranscriptBlock {
+    private static func warning(_ warning: UnplacedWarning, under above: Content?) -> TranscriptBlock {
         TranscriptBlock(
             id: "warning:\(warning.id)", rowKey: nil, turnId: nil, content: .warning(warning),
-            lead: first ? .first : .follows)
+            lead: above.map(apart(under:)) ?? .first)
+    }
+
+    /// How a block that stands apart from `above` leads: a row above it
+    /// brought part of the space between them.
+    private static func apart(under above: Content) -> Lead {
+        above.takesSlot ? .followsRow : .follows
     }
 
     private func leading(_ lead: Lead) -> TranscriptBlock {
