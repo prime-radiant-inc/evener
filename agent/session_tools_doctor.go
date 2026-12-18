@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/bundled"
 	"primeradiant.com/evener/internal/plugins"
 )
@@ -49,11 +50,11 @@ var doctorEvenerCommandNames = tool.DoctorEvenerCommands()
 // no state root. The schema descriptions and both dispatcher branches consult
 // these, so adding a command cannot leave one of them stale.
 var doctorSelectorlessCommands = map[string]bool{
-	"turnids": true, "sessions": true, "audit": true, "plugins": true, "lifecycle": true,
+	"turnids": true, "sessions": true, "audit": true, "plugins": true, "lifecycle": true, "harnesses": true,
 }
 
 var doctorNoStateRootCommands = map[string]bool{
-	"plugins": true, "lifecycle": true,
+	"plugins": true, "lifecycle": true, "harnesses": true,
 }
 
 // doctorStateBase resolves the state root for one invocation: an explicit
@@ -93,8 +94,9 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]any) 
 		return nil, fmt.Errorf("unknown doctor command %q (one of: %s)", command, strings.Join(doctorEvenerCommandNames, ", "))
 	}
 
-	// The plugin check reads the config root and lifecycle reads compiled
-	// declarations, so neither needs a state root.
+	// The plugin check reads the config root, lifecycle reads compiled
+	// declarations, and harnesses reads the host state root; none needs a
+	// session state root.
 	stateBase := ""
 	if !doctorNoStateRootCommands[command] {
 		var err error
@@ -289,6 +291,24 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 			return nil, errors.New("doctor command \"lifecycle\" takes no state_dir (the machines are compiled declarations, not session evidence)")
 		}
 		return doctor.Lifecycle(), nil
+
+	case "harnesses":
+		// Harness records live under the host state root, which is not the
+		// session's project bucket, so state_dir has nothing to override.
+		if strings.TrimSpace(stringArg(args, "state_dir")) != "" {
+			return nil, errors.New("doctor command \"harnesses\" takes no state_dir (harness records live under the host state root, not a session state root)")
+		}
+		root, err := userdirs.DefaultStateRoot()
+		if err != nil {
+			return nil, err
+		}
+		report, err := doctor.Harnesses(root, stringArg(args, "harness"))
+		if err != nil {
+			return nil, err
+		}
+		// A model sees the Summary tier: harness stderr, peer errors, PATH and
+		// account stay with the operator-facing CLI.
+		return report.Summary(), nil
 	}
 
 	// Unreachable: execDoctorEvener's enum gate covers every command.

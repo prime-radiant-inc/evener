@@ -30,8 +30,8 @@ and `…/2026-06-20-evener-doctor-apilog-design.md`.
 
 Every session-scoped subcommand takes a session selector first: `local:<id>`,
 `proj:<project-id>:<id>`, or a bare `<id>` (searched across buckets). The
-state-root sweeps (`turnids`) and the compiled `lifecycle` table take no
-selector. Common flags: `--state-dir <path>` (state root; default
+state-root sweeps (`turnids`), the compiled `lifecycle` table, and `harnesses`
+take no selector. Common flags: `--state-dir <path>` (state root; default
 `EVENER_STATE_DIR` → `XDG_STATE_HOME` → `~/.local/state`) and `--json`. Run
 `evener doctor <subcommand> -h` for the full flag list.
 
@@ -46,6 +46,7 @@ selector. Common flags: `--state-dir <path>` (state root; default
 | `tree <sel>` | Parent ↔ delegate/observer session tree across buckets. | `--depth N`, `--observers` |
 | `turnids` | State-root sweep (no selector): which sessions persisted a reserved turn id inside the transcript's entry-index namespace (`turn_<digits>` rather than `turn_m<digits>`), so a reseed publishes one id for two turns. Names each session, the offending ids, the entries under them, and the turn kinds; a transcript it cannot decode is listed separately as unanswered rather than counted clean. | — |
 | `lifecycle` | The product's declared state machines (no selector, no state root): every state with its class, terminality and resting polarity, the initial state, and the legal transitions. Reads the same declaration the daemon and the generated client catalog use, so an agent can ask what state means and what may follow it without guessing from a transcript. | `--json` |
+| `harnesses` | ACP harness launch readiness for the host state root (no selector, no `--state-dir`: `EVENER_STATE_DIR` never moves it). For every profile: registered, launchable (installed and not launch-blocked), what Evener resolved (connector, agent path, shadowed candidates, what is missing), and the latest recorded launch failure. `ShellDiffers` marks a failure recorded under a different connector, agent path or `PATH` than this shell resolves, so the failure may not reproduce here. A damaged failure record shows as `RecordError` and the other profiles still report. Exits 1 when any registered profile is not launchable or the registry cannot be read; a recorded failure alone never changes the exit code. The `doctor_evener` tool returns the same report without stderr, peer errors, `PATH`, account or env names. | `--harness <id>`, `--json` |
 
 ## Examples
 
@@ -63,4 +64,5 @@ evener doctor watches <id> --self-loops
 evener doctor turnids                                     # which sessions carry a reserved turn id that collides with an entry's position
 evener doctor tree <id> --observers
 evener doctor lifecycle --json                            # states, classes, terminality and legal transitions for every machine
+evener doctor harnesses --harness codex                  # is codex launchable, and why did its last launch fail
 ```
