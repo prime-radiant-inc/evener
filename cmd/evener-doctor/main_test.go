@@ -1875,3 +1875,38 @@ func TestRun_HarnessesMalformedRegistry(t *testing.T) {
 		t.Errorf("output does not name the registry file %s:\n%s", registry, out)
 	}
 }
+
+func TestRun_HarnessesJSONKeysAreLowerCamel(t *testing.T) {
+	root := harnessesRoot(t)
+	t.Setenv("PATH", t.TempDir())
+	writeHarnessFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='mine'\ncommand='/bin/sh'\n")
+	writeHarnessFile(t, filepath.Join(root, "harness-diagnostics", "mine.json"), `{"id":"mine","class":"harness_error"}`)
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"harnesses", "--json", "--harness", "mine"}, &out, &errb); code != 0 {
+		t.Fatalf("exit = %d\n%s%s", code, out.String(), errb.String())
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &top); err != nil {
+		t.Fatal(err)
+	}
+	var profiles []map[string]json.RawMessage
+	if err := json.Unmarshal(top["profiles"], &profiles); err != nil || len(profiles) != 1 {
+		t.Fatalf("profiles = %s (%v), want one profile under the key profiles", top["profiles"], err)
+	}
+	for _, keys := range []map[string]json.RawMessage{top, profiles[0]} {
+		for key := range keys {
+			if key[0] < 'a' || key[0] > 'z' {
+				t.Errorf("JSON key %q is not lowerCamel", key)
+			}
+		}
+	}
+	for _, key := range []string{"id", "registered", "launchable", "resolution", "lastFailure", "shellDiffers"} {
+		if _, ok := profiles[0][key]; !ok {
+			t.Errorf("profile lacks key %q: %v", key, profiles[0])
+		}
+	}
+	if _, ok := top["root"]; !ok {
+		t.Error("report lacks key root")
+	}
+}

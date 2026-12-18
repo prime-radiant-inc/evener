@@ -3,10 +3,12 @@ package doctor
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpprofile"
 )
 
 // manualHarness registers a launchable manual profile named id.
@@ -162,5 +164,38 @@ func TestHarnessReportSummaryDropsDetail(t *testing.T) {
 	}
 	if harnessByID(t, report, "mine").LastFailure.Stderr == "" {
 		t.Error("Summary mutated the original report")
+	}
+}
+
+func TestRenderHarnessesShowsResolutionFacts(t *testing.T) {
+	report := HarnessReport{Root: "/root-marker", Profiles: []HarnessProfileReport{{
+		ID: "mine", Registered: true,
+		Resolution: acpdiag.Resolution{
+			Connector: "/connector-marker", AgentPath: "/agent-marker",
+			Missing:       &acpprofile.MissingFact{Program: "program-marker", Install: "install-marker"},
+			Shadowed:      []acpprofile.Candidate{{Program: "agent", Path: "/shadowed-marker", State: acpprofile.CandidateShadowed}},
+			RegistryError: "registry-error-marker",
+		},
+	}}}
+	text := RenderHarnesses(report, acpdiag.TierDetail)
+	for _, marker := range []string{"/connector-marker", "/agent-marker", "program-marker", "install-marker", "/shadowed-marker", "registry-error-marker"} {
+		if !strings.Contains(text, marker) {
+			t.Errorf("render omits %q:\n%s", marker, text)
+		}
+	}
+}
+
+// With no recorded failure the output names the records root a second time, so
+// an empty history is distinguishable from a root that was never read.
+func TestRenderHarnessesNamesRecordsRootWhenNoFailureIsRecorded(t *testing.T) {
+	empty := HarnessReport{Root: "/root-marker", Profiles: []HarnessProfileReport{{ID: "mine", Registered: true, Launchable: true}}}
+	if got := strings.Count(RenderHarnesses(empty, acpdiag.TierDetail), "/root-marker"); got < 2 {
+		t.Errorf("root named %d times with no records, want at least 2", got)
+	}
+	failed := empty
+	failed.Profiles = []HarnessProfileReport{{ID: "mine", Registered: true, Launchable: true,
+		LastFailure: &acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError}}}
+	if got := strings.Count(RenderHarnesses(failed, acpdiag.TierDetail), "/root-marker"); got != 1 {
+		t.Errorf("root named %d times with a record, want 1", got)
 	}
 }

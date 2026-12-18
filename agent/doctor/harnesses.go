@@ -17,19 +17,19 @@ import (
 // other profiles. ShellDiffers is true when this process resolves the
 // connector, the agent, or PATH differently than the recorded failure did.
 type HarnessProfileReport struct {
-	ID           string
-	Registered   bool
-	Launchable   bool
-	Resolution   acpdiag.Resolution
-	LastFailure  *acpdiag.Diagnostic
-	RecordError  string
-	ShellDiffers bool
+	ID           string              `json:"id"`
+	Registered   bool                `json:"registered"`
+	Launchable   bool                `json:"launchable"`
+	Resolution   acpdiag.Resolution  `json:"resolution"`
+	LastFailure  *acpdiag.Diagnostic `json:"lastFailure,omitempty"`
+	RecordError  string              `json:"recordError,omitempty"`
+	ShellDiffers bool                `json:"shellDiffers"`
 }
 
 // HarnessReport is every ACP profile the registry knows under Root.
 type HarnessReport struct {
-	Root     string
-	Profiles []HarnessProfileReport
+	Root     string                 `json:"root"`
+	Profiles []HarnessProfileReport `json:"profiles"`
 }
 
 // Harnesses reports each profile under the host state root, or only the
@@ -98,6 +98,7 @@ func (r HarnessReport) AllLaunchable() bool {
 func RenderHarnesses(r HarnessReport, tier acpdiag.Tier) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "state root: %s\n", r.Root)
+	recorded := false
 	for _, p := range r.Profiles {
 		b.WriteString("\n")
 		status := "not registered"
@@ -108,6 +109,7 @@ func RenderHarnesses(r HarnessReport, tier acpdiag.Tier) string {
 			status = "registered, not launchable"
 		}
 		fmt.Fprintf(&b, "%s: %s\n", p.ID, status)
+		writeResolution(&b, p.Resolution)
 		if p.RecordError != "" {
 			fmt.Fprintf(&b, "  failure record unreadable: %s\n", p.RecordError)
 		}
@@ -120,6 +122,33 @@ func RenderHarnesses(r HarnessReport, tier acpdiag.Tier) string {
 		b.WriteString("  latest failure: ")
 		b.WriteString(strings.ReplaceAll(strings.TrimSuffix(acpdiag.Render(*p.LastFailure, tier), "\n"), "\n", "\n  "))
 		b.WriteString("\n")
+		recorded = true
+	}
+	if !recorded {
+		fmt.Fprintf(&b, "\nno records at %s\n", r.Root)
 	}
 	return b.String()
+}
+
+// writeResolution lists what Evener resolves for the profile now, so a
+// profile that cannot launch says which program is missing and where else a
+// copy sits.
+func writeResolution(b *strings.Builder, r acpdiag.Resolution) {
+	line := func(label, value string) {
+		if value != "" {
+			fmt.Fprintf(b, "  %-10s %s\n", label, value)
+		}
+	}
+	line("Reg. error", r.RegistryError)
+	line("Registry", r.RegistryPath)
+	line("Connector", r.Connector)
+	line("Agent", r.AgentPath)
+	if r.Missing != nil {
+		line("Missing", r.Missing.Program)
+		line("Install", r.Missing.Install)
+	}
+	for _, c := range r.Shadowed {
+		line("Shadowed", fmt.Sprintf("%s (%s)", c.Path, c.State))
+	}
+	line("Node", r.Node)
 }
