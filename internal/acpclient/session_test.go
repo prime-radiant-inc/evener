@@ -67,18 +67,14 @@ func peer(mode string) int {
 			return 18
 		}
 	case "grandchild-stderr":
-		child := exec.Command(os.Args[0])
-		child.Env = []string{"EVENER_ACP_TEST_PEER=descendant"}
-		child.Stderr = os.Stderr
-		// Its own group survives the harness group's kill, so it keeps stderr open.
-		child.SysProcAttr = procgroup.SysProcAttr()
-		if child.Start() != nil {
-			return 9
-		}
-		if os.WriteFile("grandchild.pid", []byte(strconv.Itoa(child.Process.Pid)), 0600) != nil {
-			return 19
+		if code := holdStderrOpen(); code != 0 {
+			return code
 		}
 		return 1
+	case "stderr-holder":
+		if code := holdStderrOpen(); code != 0 {
+			return code
+		}
 	}
 	cwd, _ := os.Getwd()
 	sid := "vendor-7"
@@ -113,6 +109,7 @@ func peer(mode string) int {
 				return 2
 			}
 			if mode == "stall" {
+				peerReached("initialize-received")
 				time.Sleep(30 * time.Second)
 				return 3
 			}
@@ -147,6 +144,7 @@ func peer(mode string) int {
 				`]}`)
 		case "session/new", "session/resume", "session/load":
 			if mode == "stall-new" {
+				peerReached("session-new-received")
 				continue
 			}
 			if err := os.WriteFile("binding", []byte(f.Method), 0600); err != nil {
@@ -291,6 +289,28 @@ func peer(mode string) int {
 		}
 	}
 	return 0
+}
+
+// holdStderrOpen starts a descendant that keeps the peer's stderr open. Its own
+// process group survives the harness group's kill. It returns a nonzero exit
+// code for the peer when it cannot.
+func holdStderrOpen() int {
+	child := exec.Command(os.Args[0])
+	child.Env = []string{"EVENER_ACP_TEST_PEER=descendant"}
+	child.Stderr = os.Stderr
+	child.SysProcAttr = procgroup.SysProcAttr()
+	if child.Start() != nil {
+		return 9
+	}
+	if os.WriteFile("grandchild.pid", []byte(strconv.Itoa(child.Process.Pid)), 0600) != nil {
+		return 19
+	}
+	return 0
+}
+
+// peerReached tells the test that the peer is in the state it stalls in.
+func peerReached(marker string) {
+	_ = os.WriteFile(marker, nil, 0600)
 }
 
 func peerTrace(method string) {

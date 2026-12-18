@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // openFailure opens cmd expecting the launch to fail and returns the
@@ -33,11 +36,65 @@ func rejectWith(cmd *exec.Cmd, code string) {
 	cmd.Env = append(cmd.Env, "EVENER_ACP_TEST_CODE="+code)
 }
 
-func shortDeadline(t *testing.T) context.Context {
+// triggeredDeadline is a context whose deadline passes when expire is called,
+// so a test lets it fire only after the harness reached the state under test.
+type triggeredDeadline struct {
+	context.Context
+	passed chan struct{}
+	once   sync.Once
+}
+
+func newTriggeredDeadline(t *testing.T) *triggeredDeadline {
+	return &triggeredDeadline{Context: t.Context(), passed: make(chan struct{})}
+}
+
+func (c *triggeredDeadline) Done() <-chan struct{} { return c.passed }
+
+func (c *triggeredDeadline) Err() error {
+	select {
+	case <-c.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *triggeredDeadline) expire() { c.once.Do(func() { close(c.passed) }) }
+
+// openFailureAfter opens cmd in the background, waits until the peer writes
+// marker in its working directory, runs trigger, and returns the failure the
+// open ends with.
+func openFailureAfter(ctx context.Context, t *testing.T, cmd *exec.Cmd, marker string, trigger func()) *LaunchError {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	t.Cleanup(cancel)
-	return ctx
+	type outcome struct {
+		s   *Session
+		err error
+	}
+	result := make(chan outcome, 1)
+	go func() {
+		s, err := Open(ctx, cmd, cmd.Dir, "", nil, nil, nil)
+		result <- outcome{s, err}
+	}()
+	testwait.Until(t, "the peer to write "+marker, func() bool {
+		_, err := os.Stat(filepath.Join(cmd.Dir, marker))
+		return err == nil
+	})
+	trigger()
+	select {
+	case o := <-result:
+		if o.err == nil {
+			_ = o.s.Close()
+			t.Fatal("opened a session that should have failed")
+		}
+		var le *LaunchError
+		if !errors.As(o.err, &le) {
+			t.Fatalf("failure is not a *LaunchError: %v", o.err)
+		}
+		return le
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("Open did not return after the trigger")
+		return nil
+	}
 }
 
 func TestExitBeforeInitializeIsRefused(t *testing.T) {
@@ -86,7 +143,8 @@ func TestInitializeAgentInfoIsReported(t *testing.T) {
 }
 
 func TestSessionNewHangIsUncertain(t *testing.T) {
-	le, _ := openFailure(shortDeadline(t), t, command(t, "stall-new"), "")
+	ctx := newTriggeredDeadline(t)
+	le := openFailureAfter(ctx, t, command(t, "stall-new"), "session-new-received", ctx.expire)
 	if le.SessionNew != SessionNewPending || !le.DeadlineExceeded {
 		t.Fatalf("session/new %v deadline %v", le.SessionNew, le.DeadlineExceeded)
 	}
@@ -99,7 +157,8 @@ func TestSessionNewHangIsUncertain(t *testing.T) {
 }
 
 func TestInitializeHangIsRefused(t *testing.T) {
-	le, _ := openFailure(shortDeadline(t), t, command(t, "stall"), "")
+	ctx := newTriggeredDeadline(t)
+	le := openFailureAfter(ctx, t, command(t, "stall"), "initialize-received", ctx.expire)
 	if le.Step != StepInitialize || !le.DeadlineExceeded || !le.Refused() {
 		t.Fatalf("step %q deadline %v refused %v", le.Step, le.DeadlineExceeded, le.Refused())
 	}
@@ -171,8 +230,7 @@ func TestContextCancelIsAttributedToEvener(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, base.Path)
 	cmd.Dir, cmd.Env = base.Dir, base.Env
-	time.AfterFunc(200*time.Millisecond, cancel)
-	le, _ := openFailure(deadline(t), t, cmd, "")
+	le := openFailureAfter(t.Context(), t, cmd, "initialize-received", cancel)
 	if !le.Exit.ByEvener {
 		t.Fatalf("exit %+v", le.Exit)
 	}
@@ -196,10 +254,10 @@ func TestChattyStderrDoesNotBlockOpen(t *testing.T) {
 	}
 }
 
-func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
-	cmd := command(t, "grandchild-stderr")
+// killStderrHolderAtCleanup kills the descendant the peer started in dir.
+func killStderrHolderAtCleanup(t *testing.T, dir string) {
 	t.Cleanup(func() {
-		pid, err := os.ReadFile(filepath.Join(cmd.Dir, "grandchild.pid"))
+		pid, err := os.ReadFile(filepath.Join(dir, "grandchild.pid"))
 		if err != nil {
 			return
 		}
@@ -209,6 +267,11 @@ func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
+	cmd := command(t, "grandchild-stderr")
+	killStderrHolderAtCleanup(t, cmd.Dir)
 	begin := time.Now()
 	openFailure(deadline(t), t, cmd, "")
 	elapsed := time.Since(begin)
@@ -228,15 +291,15 @@ func TestEvenerCancelThatTerminatesIsAttributedToEvener(t *testing.T) {
 	cmd := exec.CommandContext(ctx, base.Path)
 	cmd.Dir, cmd.Env = base.Dir, base.Env
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	time.AfterFunc(200*time.Millisecond, cancel)
-	le, _ := openFailure(deadline(t), t, cmd, "")
+	le := openFailureAfter(t.Context(), t, cmd, "initialize-received", cancel)
 	if !le.Exit.ByEvener {
 		t.Fatalf("exit %+v", le.Exit)
 	}
 }
 
 func TestCleanCloseDoesNotWaitForStderr(t *testing.T) {
-	cmd := command(t, "stream")
+	cmd := command(t, "stderr-holder")
+	killStderrHolderAtCleanup(t, cmd.Dir)
 	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -245,8 +308,21 @@ func TestCleanCloseDoesNotWaitForStderr(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(begin); elapsed > 500*time.Millisecond {
+	// The descendant holds stderr open for 30 s, so a Close that waited for the
+	// drain would run to the bound.
+	if elapsed := time.Since(begin); elapsed > 10*time.Second {
 		t.Fatalf("close took %v", elapsed)
+	}
+	pid, err := os.ReadFile(filepath.Join(cmd.Dir, "grandchild.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(string(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syscall.Kill(n, 0) != nil {
+		t.Fatal("the descendant exited, so Close was not tested against a held stderr")
 	}
 }
 
