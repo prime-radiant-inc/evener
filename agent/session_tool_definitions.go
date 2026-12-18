@@ -451,8 +451,9 @@ func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap ma
 // schema upfront rather than deferred as a minimal stub. Built-in tools in
 // defaultPreloadedTools, non-built-in tools (MCP, plugin, custom), configured
 // PreloadTools, the configured result tool, URL tools and (when memory is
-// enabled) native memory tools in interactive root sessions, and every tool in
-// Manager sessions or parent-observer sessions are preloaded in full.
+// enabled) native memory tools in interactive root sessions, every tool in
+// Manager sessions, and role-required job and read tools for parent-observer
+// sessions are preloaded in full.
 func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
 	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() || s.isCodeModeOnlySurfaceLocked() {
 		return true
@@ -517,11 +518,6 @@ func deferredToolStub(canonicalName string, nameMap map[string]string, fullParam
 // object schema. Every nested map and slice is freshly allocated so the stub
 // shares no mutable state with the cached full definition.
 func minimalDeferredParameters(full map[string]any) map[string]any {
-	params := map[string]any{
-		"type":                 "object",
-		"properties":           map[string]any{},
-		"additionalProperties": true,
-	}
 	fullProperties, _ := full["properties"].(map[string]any)
 	properties := make(map[string]any, len(fullProperties))
 	for name, raw := range fullProperties {
@@ -531,7 +527,11 @@ func minimalDeferredParameters(full map[string]any) map[string]any {
 		property, _ := raw.(map[string]any)
 		properties[name] = minimalDeferredProperty(property)
 	}
-	params["properties"] = properties
+	params := map[string]any{
+		"type":                 "object",
+		"properties":           properties,
+		"additionalProperties": true,
+	}
 	required := hubListStrings(full["required"])
 	requiredNames := make([]string, 0, len(required))
 	for _, name := range required {
