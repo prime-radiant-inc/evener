@@ -16,7 +16,7 @@ const minSecretLen = 8
 
 var (
 	// ansiSequence matches CSI and OSC escape sequences.
-	ansiSequence = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	ansiSequence = regexp.MustCompile(`\x1b\[[0-?]*[\x20-/]*[\x40-\x7e]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	// controlByte matches C0 controls and DEL other than newline and tab.
 	controlByte = regexp.MustCompile(`[\x00-\x08\x0b-\x1f\x7f]`)
 )

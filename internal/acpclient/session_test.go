@@ -191,14 +191,15 @@ func peer(mode string) int {
 						return 17
 					}
 				}
-				if mode == "no-session-id" {
+				switch mode {
+				case "no-session-id":
 					response(f.ID, `{}`)
-				} else if mode == "advertise" {
+				case "advertise":
 					response(f.ID, `{"sessionId":"vendor-7","configOptions":[`+
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
 						`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 						`]}`)
-				} else {
+				default:
 					response(f.ID, `{"sessionId":"vendor-7"}`)
 				}
 			}

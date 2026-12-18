@@ -40,17 +40,17 @@ const (
 type Resolution struct {
 	// Source is "manual" or "path".
 	Source           string                  `json:"source,omitempty"`
-	RegistryPath     string                  `json:"registryPath,omitempty"`
+	RegistryPath     string                  `json:"registry_path,omitempty"`
 	Connector        string                  `json:"connector,omitempty"`
-	ConnectorVersion string                  `json:"connectorVersion,omitempty"`
+	ConnectorVersion string                  `json:"connector_version,omitempty"`
 	Agent            string                  `json:"agent,omitempty"`
-	AgentPath        string                  `json:"agentPath,omitempty"`
-	AgentRealPath    string                  `json:"agentRealPath,omitempty"`
+	AgentPath        string                  `json:"agent_path,omitempty"`
+	AgentRealPath    string                  `json:"agent_real_path,omitempty"`
 	Node             string                  `json:"node,omitempty"`
 	Missing          *acpprofile.MissingFact `json:"missing,omitempty"`
-	LaunchBlocked    bool                    `json:"launchBlocked,omitempty"`
+	LaunchBlocked    bool                    `json:"launch_blocked,omitempty"`
 	Shadowed         []acpprofile.Candidate  `json:"shadowed,omitempty"`
-	RegistryError    string                  `json:"registryError,omitempty"`
+	RegistryError    string                  `json:"registry_error,omitempty"`
 }
 
 // ResolutionFrom reads the resolution facts out of an inventory entry.
@@ -62,8 +62,8 @@ func ResolutionFrom(root string, e acpprofile.InventoryEntry) Resolution {
 		Missing: e.Missing, LaunchBlocked: e.LaunchBlocked, Shadowed: e.Shadowed,
 	}
 	if e.AgentPath != "" {
-		if real, err := filepath.EvalSymlinks(e.AgentPath); err == nil {
-			r.AgentRealPath = real
+		if realPath, err := filepath.EvalSymlinks(e.AgentPath); err == nil {
+			r.AgentRealPath = realPath
 		}
 	}
 	return r
@@ -82,18 +82,18 @@ type Diagnostic struct {
 	ID                string               `json:"id"`
 	Time              time.Time            `json:"time"`
 	Launcher          Launcher             `json:"launcher"`
-	WorkingDir        string               `json:"workingDir,omitempty"`
+	WorkingDir        string               `json:"working_dir,omitempty"`
 	Class             Class                `json:"class"`
 	Step              string               `json:"step,omitempty"`
 	Elapsed           time.Duration        `json:"elapsed"`
 	Exit              acpclient.Exit       `json:"exit"`
 	Resolution        Resolution           `json:"resolution"`
-	InitializeName    string               `json:"initializeName,omitempty"`
-	InitializeVersion string               `json:"initializeVersion,omitempty"`
-	AgentVersion      string               `json:"agentVersion,omitempty"`
+	InitializeName    string               `json:"initialize_name,omitempty"`
+	InitializeVersion string               `json:"initialize_version,omitempty"`
+	AgentVersion      string               `json:"agent_version,omitempty"`
 	PATH              string               `json:"path,omitempty"`
 	Account           string               `json:"account,omitempty"`
-	DeclaredEnv       []EnvName            `json:"declaredEnv,omitempty"`
+	DeclaredEnv       []EnvName            `json:"declared_env,omitempty"`
 	Peer              *acpclient.PeerError `json:"peer,omitempty"`
 	Stderr            string               `json:"stderr,omitempty"`
 }
@@ -136,8 +136,7 @@ func Build(ctx context.Context, in Input) (Diagnostic, bool) {
 	}
 	d.Class = classify(d.Resolution, found && entry.Registered, in.Resolved, inspectErr, in.Err)
 
-	var le *acpclient.LaunchError
-	if errors.As(in.Err, &le) {
+	if le, ok := errors.AsType[*acpclient.LaunchError](in.Err); ok {
 		d.Step, d.Elapsed, d.Exit, d.Peer, d.Stderr = string(le.Step), le.Elapsed, le.Exit, le.Peer, le.Stderr
 		d.InitializeName, d.InitializeVersion = le.InitializeName, le.InitializeVersion
 	}

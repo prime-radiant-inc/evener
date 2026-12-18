@@ -15,7 +15,7 @@ import (
 
 // openFailure opens cmd expecting the launch to fail and returns the
 // *LaunchError the failure carries.
-func openFailure(t *testing.T, ctx context.Context, cmd *exec.Cmd, resumeID string) (*LaunchError, error) {
+func openFailure(ctx context.Context, t *testing.T, cmd *exec.Cmd, resumeID string) (*LaunchError, error) {
 	t.Helper()
 	s, err := Open(ctx, cmd, cmd.Dir, resumeID, nil, nil, nil)
 	if err == nil {
@@ -41,7 +41,7 @@ func shortDeadline(t *testing.T) context.Context {
 }
 
 func TestExitBeforeInitializeIsRefused(t *testing.T) {
-	le, err := openFailure(t, deadline(t), command(t, "stderr-then-exit"), "")
+	le, err := openFailure(deadline(t), t, command(t, "stderr-then-exit"), "")
 	if le.Step != StepInitialize || le.SessionNew != SessionNewNotSent {
 		t.Fatalf("step %q, session/new %v", le.Step, le.SessionNew)
 	}
@@ -62,7 +62,7 @@ func TestExitBeforeInitializeIsRefused(t *testing.T) {
 func TestSessionNewErrorIsRefusedAndPrivate(t *testing.T) {
 	cmd := command(t, "reject:session/new")
 	rejectWith(cmd, "-32603")
-	le, err := openFailure(t, deadline(t), cmd, "")
+	le, err := openFailure(deadline(t), t, cmd, "")
 	if le.SessionNew != SessionNewAnswered || le.Step != StepSessionNew {
 		t.Fatalf("step %q, session/new %v", le.Step, le.SessionNew)
 	}
@@ -88,14 +88,14 @@ func TestInitializeAgentInfoIsReported(t *testing.T) {
 		t.Fatalf("agent info %q %q", name, version)
 	}
 	cmd = command(t, "no-session-id")
-	le, _ := openFailure(t, deadline(t), cmd, "")
+	le, _ := openFailure(deadline(t), t, cmd, "")
 	if le.InitializeName != "peer-agent" || le.InitializeVersion != "1.2" {
 		t.Fatalf("initialize info %q %q", le.InitializeName, le.InitializeVersion)
 	}
 }
 
 func TestSessionNewHangIsUncertain(t *testing.T) {
-	le, _ := openFailure(t, shortDeadline(t), command(t, "stall-new"), "")
+	le, _ := openFailure(shortDeadline(t), t, command(t, "stall-new"), "")
 	if le.SessionNew != SessionNewPending || !le.DeadlineExceeded {
 		t.Fatalf("session/new %v deadline %v", le.SessionNew, le.DeadlineExceeded)
 	}
@@ -105,14 +105,14 @@ func TestSessionNewHangIsUncertain(t *testing.T) {
 }
 
 func TestInitializeHangIsRefused(t *testing.T) {
-	le, _ := openFailure(t, shortDeadline(t), command(t, "stall"), "")
+	le, _ := openFailure(shortDeadline(t), t, command(t, "stall"), "")
 	if le.Step != StepInitialize || !le.DeadlineExceeded || !le.Refused() {
 		t.Fatalf("step %q deadline %v refused %v", le.Step, le.DeadlineExceeded, le.Refused())
 	}
 }
 
 func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
-	le, _ := openFailure(t, deadline(t), command(t, "no-session-id"), "")
+	le, _ := openFailure(deadline(t), t, command(t, "no-session-id"), "")
 	if le.SessionNew != SessionNewAnswered || !le.Refused() {
 		t.Fatalf("session/new %v refused %v", le.SessionNew, le.Refused())
 	}
@@ -121,7 +121,7 @@ func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
 func TestResumeFailureIsNeverRefused(t *testing.T) {
 	cmd := command(t, "reject:session/resume")
 	rejectWith(cmd, "-32603")
-	le, _ := openFailure(t, deadline(t), cmd, "saved-8")
+	le, _ := openFailure(deadline(t), t, cmd, "saved-8")
 	if le.Fresh || le.Refused() {
 		t.Fatalf("fresh %v refused %v", le.Fresh, le.Refused())
 	}
@@ -134,14 +134,14 @@ func TestContextCancelIsAttributedToEvener(t *testing.T) {
 	cmd := exec.CommandContext(ctx, base.Path)
 	cmd.Dir, cmd.Env = base.Dir, base.Env
 	time.AfterFunc(200*time.Millisecond, cancel)
-	le, _ := openFailure(t, deadline(t), cmd, "")
+	le, _ := openFailure(deadline(t), t, cmd, "")
 	if !le.Exit.ByEvener {
 		t.Fatalf("exit %+v", le.Exit)
 	}
 }
 
 func TestLastStderrLineIsCaptured(t *testing.T) {
-	le, _ := openFailure(t, deadline(t), command(t, "last-line"), "")
+	le, _ := openFailure(deadline(t), t, command(t, "last-line"), "")
 	if !strings.Contains(le.Stderr, "final-canary") {
 		t.Fatalf("stderr %q", le.Stderr)
 	}
@@ -172,7 +172,7 @@ func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
 		}
 	})
 	begin := time.Now()
-	openFailure(t, deadline(t), cmd, "")
+	openFailure(deadline(t), t, cmd, "")
 	elapsed := time.Since(begin)
 	// The grandchild outlives the harness's group kill and holds stderr open, so
 	// teardown waits out the grace period and no longer.
@@ -189,7 +189,7 @@ func TestEvenerCancelThatTerminatesIsAttributedToEvener(t *testing.T) {
 	cmd.Dir, cmd.Env = base.Dir, base.Env
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	time.AfterFunc(200*time.Millisecond, cancel)
-	le, _ := openFailure(t, deadline(t), cmd, "")
+	le, _ := openFailure(deadline(t), t, cmd, "")
 	if !le.Exit.ByEvener {
 		t.Fatalf("exit %+v", le.Exit)
 	}
@@ -211,7 +211,7 @@ func TestCleanCloseDoesNotWaitForStderr(t *testing.T) {
 }
 
 func TestProtocolMismatchIsRefused(t *testing.T) {
-	le, _ := openFailure(t, deadline(t), command(t, "bad-version"), "")
+	le, _ := openFailure(deadline(t), t, command(t, "bad-version"), "")
 	if !le.ProtocolMismatch || le.Step != StepInitialize || !le.Refused() {
 		t.Fatalf("mismatch %v step %q refused %v", le.ProtocolMismatch, le.Step, le.Refused())
 	}

@@ -71,16 +71,14 @@ func TestConcurrentRecordsNeverTear(t *testing.T) {
 	root := t.TempDir()
 	var wg sync.WaitGroup
 	for i := range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			d := sampleDiagnostic()
 			d.WorkingDir = strconv.Itoa(i)
 			d.Stderr = string(make([]byte, 64<<10))
 			if err := Record(root, d); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if _, found, err := Load(root, "pi"); !found || err != nil {

@@ -21,9 +21,9 @@ type HarnessProfileReport struct {
 	Registered   bool                `json:"registered"`
 	Launchable   bool                `json:"launchable"`
 	Resolution   acpdiag.Resolution  `json:"resolution"`
-	LastFailure  *acpdiag.Diagnostic `json:"lastFailure,omitempty"`
-	RecordError  string              `json:"recordError,omitempty"`
-	ShellDiffers bool                `json:"shellDiffers"`
+	LastFailure  *acpdiag.Diagnostic `json:"last_failure,omitempty"`
+	RecordError  string              `json:"record_error,omitempty"`
+	ShellDiffers bool                `json:"shell_differs"`
 }
 
 // HarnessReport is every ACP profile the registry knows under Root.

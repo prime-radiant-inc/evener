@@ -39,7 +39,7 @@ type Exit struct {
 	Signal string `json:"signal"`
 	// ByEvener means Evener killed the process: its teardown, its context, or
 	// its command's own cancellation.
-	ByEvener bool `json:"byEvener"`
+	ByEvener bool `json:"by_evener"`
 	// Confirmed means the process was reaped.
 	Confirmed bool `json:"confirmed"`
 }

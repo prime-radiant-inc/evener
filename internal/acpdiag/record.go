@@ -80,7 +80,7 @@ func WriteLaunchFile(path string, d Diagnostic) error {
 func ConsumeLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
 	d, err = read(path)
 	if err != nil {
-		return Diagnostic{}, false, nil
+		return Diagnostic{}, false, nil //nolint:nilerr // a missing or unreadable launch file means the worker wrote no diagnostic; ok=false reports that
 	}
 	if err := Record(root, d); err != nil {
 		return d, true, err

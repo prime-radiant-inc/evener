@@ -1876,7 +1876,7 @@ func TestRun_HarnessesMalformedRegistry(t *testing.T) {
 	}
 }
 
-func TestRun_HarnessesJSONKeysAreLowerCamel(t *testing.T) {
+func TestRun_HarnessesJSONKeysAreSnakeCase(t *testing.T) {
 	root := harnessesRoot(t)
 	t.Setenv("PATH", t.TempDir())
 	writeHarnessFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='mine'\ncommand='/bin/sh'\n")
@@ -1896,12 +1896,12 @@ func TestRun_HarnessesJSONKeysAreLowerCamel(t *testing.T) {
 	}
 	for _, keys := range []map[string]json.RawMessage{top, profiles[0]} {
 		for key := range keys {
-			if key[0] < 'a' || key[0] > 'z' {
-				t.Errorf("JSON key %q is not lowerCamel", key)
+			if strings.ToLower(key) != key {
+				t.Errorf("JSON key %q is not snake_case", key)
 			}
 		}
 	}
-	for _, key := range []string{"id", "registered", "launchable", "resolution", "lastFailure", "shellDiffers"} {
+	for _, key := range []string{"id", "registered", "launchable", "resolution", "last_failure", "shell_differs"} {
 		if _, ok := profiles[0][key]; !ok {
 			t.Errorf("profile lacks key %q: %v", key, profiles[0])
 		}

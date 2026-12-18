@@ -106,15 +106,15 @@ func TestInventoryDuplicatePathEntryIsNotShadowed(t *testing.T) {
 }
 
 func TestInventoryAliasedPathDirectoryIsNotShadowed(t *testing.T) {
-	root, real := t.TempDir(), t.TempDir()
+	root, target := t.TempDir(), t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(real, alias); err != nil {
+	if err := os.Symlink(target, alias); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", real+string(os.PathListSeparator)+alias)
+	t.Setenv("PATH", target+string(os.PathListSeparator)+alias)
 	stageConnector(t, root, "pi", "pi-acp")
-	installAdapter(t, real, "pi")
-	installAdapter(t, real, "node")
+	installAdapter(t, target, "pi")
+	installAdapter(t, target, "node")
 
 	entry := inventoryByID(t, root, "pi")
 	if len(entry.Shadowed) != 0 {
