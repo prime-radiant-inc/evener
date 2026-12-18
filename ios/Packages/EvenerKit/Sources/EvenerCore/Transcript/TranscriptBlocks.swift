@@ -82,6 +82,11 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Whether the block is the last one its open action group lists, where
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
+    /// Whether the block is a failed turn's row that Retry can still act
+    /// on: the failure of the conversation's latest turn. An older failure
+    /// is false. Whether Retry can be pressed right now is the session's
+    /// `retryEligibility`.
+    public internal(set) var isRetryableFailure = false
 
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
@@ -183,6 +188,7 @@ extension TranscriptBlock {
     ///     divider shows.
     ///   - pending: what waits to reach the agent.
     ///   - warnings: the warnings the thread could not place in a turn.
+    ///   - retryableFailureTurnId: the turn whose failure Retry can act on.
     ///   - reply: the parsed Markdown of the reply with a row key. A reply
     ///     with no parsed rows has no blocks yet.
     @MainActor
@@ -194,6 +200,7 @@ extension TranscriptBlock {
         dividerTurnId: String? = nil,
         pending: PendingRows? = nil,
         warnings: [UnplacedWarning] = [],
+        retryableFailureTurnId: String? = nil,
         reply: (String) -> MarkdownContent?
     ) -> [TranscriptBlock] {
         var blocks: [TranscriptBlock] = []
@@ -271,6 +278,9 @@ extension TranscriptBlock {
                 let joins: Group
                 if case .thought = failure.kind { joins = .machinery(row.turnId) } else { joins = .other }
                 append(row.key, .row(row, isOpen: isOpen(row.key)), row: row, joins: joins)
+                if case .turn = failure.kind, row.turnId != nil, row.turnId == retryableFailureTurnId {
+                    blocks[blocks.count - 1].isRetryableFailure = true
+                }
             case .attachments(let attachments):
                 // Images name the row they belong to by its transcript key,
                 // and a row without one by its id, which their own id holds.

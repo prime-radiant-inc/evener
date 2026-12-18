@@ -914,6 +914,7 @@ public final class TranscriptPresentation {
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
+            retryableFailureTurnId: showingLocatedHistory ? nil : retryableFailureTurnId,
             reply: { [replies] in replies[$0]?.content })
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.
@@ -940,6 +941,14 @@ public final class TranscriptPresentation {
         refreshFind()
         continueSearchingEarlier()
         continueBoardHit()
+    }
+
+    /// The turn whose failure Retry can act on: the latest turn, while it is
+    /// the conversation's live tail and failed.
+    private var retryableFailureTurnId: String? {
+        guard let model = thread.model, let turn = model.turns.last, turn.error != nil,
+              isLatestRetryTurn(model, failedTurnId: turn.id) else { return nil }
+        return turn.id
     }
 
     /// Keep the reading preset's normal rows. Find can temporarily reveal a
