@@ -430,12 +430,11 @@ func (s *Session) treeHasOutstandingWorkBesidesOwnJobs() (bool, error) {
 	}
 	for _, sub := range s.liveDirectSubagents() {
 		active, child := s.subagentActive(sub)
-		if child != nil && (s.childStopGated(child.id) || s.childFatalRunGated(child.id) || s.childDrainAbandoned(child.id)) {
-			// A deliberately stopped or fatally failed child is never driven —
-			// driveChildrenWithUndeliveredAttention skips all three gates — so its
-			// attention will never be
-			// delivered. Counting it (or its subtree) would hang the drain forever,
-			// so match the drive gate and skip it.
+		if child != nil && (s.childStopGated(child.id) || s.childDrainAbandoned(child.id)) {
+			// A deliberately stopped or drain-abandoned child is never driven —
+			// driveChildrenWithUndeliveredAttention skips both gates — so its
+			// attention will never be delivered. Counting it (or its subtree) would
+			// hang the drain forever, so match the drive gate and skip it.
 			//
 			// The abandoned gate belongs here as much as in
 			// subtreeHasLiveComponent, and #382 item 3 is why: the
@@ -448,13 +447,21 @@ func (s *Session) treeHasOutstandingWorkBesidesOwnJobs() (bool, error) {
 			// other family's work, both dead, forever.
 			continue
 		}
+		if active {
+			return true, nil
+		}
+		if child != nil && s.childFatalRunGated(child.id) {
+			// A fatally failed child is never auto-driven after it settles, so its
+			// own remaining attention cannot be delivered. Its terminal result is
+			// delivered to the parent during finalization, however; active above
+			// (including stillFinalizing) keeps the drain waiting until that
+			// result is announced. Skip it only after the finalize tail releases it.
+			continue
+		}
 		if child != nil && s.childDrainGracePending(child.id) {
 			// Window two is still owed, so this remains outstanding work. Unlike an
 			// abandoned child it must keep the undisposed-shell ladder from exiting
 			// early in a mixed shell/delegate tree.
-			return true, nil
-		}
-		if active {
 			return true, nil
 		}
 		// A delegate whose finish append failed reads quiet on its own run flags
@@ -728,11 +735,14 @@ func (s *Session) subtreeHasLiveComponent() (bool, error) {
 	}
 	for _, sub := range s.liveDirectSubagents() {
 		active, child := s.subagentActive(sub)
-		if child != nil && (s.childStopGated(child.id) || s.childFatalRunGated(child.id) || s.childDrainAbandoned(child.id) || s.childDrainGracePending(child.id)) {
+		if child != nil && (s.childStopGated(child.id) || s.childDrainAbandoned(child.id) || s.childDrainGracePending(child.id)) {
 			continue
 		}
 		if active {
 			return true, nil
+		}
+		if child != nil && s.childFatalRunGated(child.id) {
+			continue
 		}
 		if child != nil {
 			live, err := child.subtreeHasLiveComponent()
