@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	_ "primeradiant.com/evener/llm/providers/all"
 	"primeradiant.com/evener/llm/registry"
@@ -354,6 +356,9 @@ type runConfig struct {
 	clearOpenAIAPIKey  bool
 	sandbox            string
 	sandboxNet         string
+	// credentialEnvNames are the configured provider key variables the grading
+	// environment must not expose. They come from the run's loaded registry.
+	credentialEnvNames []string
 	// sandboxExplicit records that the operator named a --sandbox mode rather
 	// than leaving the default in place, so the probe's own default (restricted)
 	// cannot override a deliberate choice.
@@ -552,6 +557,7 @@ func runSuiteWithConfig(cfg runConfig) error {
 	if err != nil {
 		return fmt.Errorf("provider registry: %w", err)
 	}
+	cfg.credentialEnvNames = providerCredentialEnvNames(reg)
 	wireNames, err := wireNameToCanonicalForModel(reg, cfg.model)
 	if err != nil {
 		return err
@@ -1009,6 +1015,25 @@ func runProbe(cfg runConfig, probe probeFile, rep int, available map[string]bool
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
+	// Outcome checks execute code the model wrote in the work dir, so they run
+	// under the probe's own sandbox and a scrubbed environment. Only a probe
+	// with checks needs that runner: a checkless probe must not require an
+	// enforcing backend. Set the runner up before the probe so a host that
+	// cannot confine the checks fails closed here instead of after the probe
+	// has already run.
+	var checks *checkRunner
+	if len(probe.Expect.Checks) > 0 {
+		runner, cerr := newCheckRunner(cfg, probe, workDir)
+		if cerr != nil {
+			res.Status = "blocked_infra"
+			res.Error = cerr.Error()
+			res.Findings = append(res.Findings, finding{Category: "infra", Title: "check sandbox setup failed", Detail: cerr.Error()})
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+		checks = runner
+		defer checks.Close()
+	}
 	// timeout <= 0 means no per-probe deadline: deterministic offline tests
 	// run under go test's own -timeout as the hang backstop instead of a
 	// wall-clock budget that load spikes can breach (supersedes the
@@ -1059,7 +1084,7 @@ func runProbe(cfg runConfig, probe probeFile, rep int, available map[string]bool
 		}
 		res.Findings = append(res.Findings, finding{Category: category, Title: "probe command failed", Detail: err.Error()})
 	}
-	res.Findings = append(res.Findings, evaluateExpectations(workDir, probe, res)...)
+	res.Findings = append(res.Findings, evaluateExpectations(checks, workDir, probe, res)...)
 	if len(res.Findings) == 0 {
 		res.Status = "passed"
 	} else if res.Status == "failed" {
@@ -1586,9 +1611,10 @@ func commitFixture(workDir string) error {
 }
 
 // fixtureEnv is the environment for anything that acts on a fixture: the
-// agent's evener process and the task checks. It cuts the fixture off from any
-// Go workspace or git repository above it, so results that land inside a
-// repository, such as evener's own, still run each fixture as its own project.
+// agent's evener process and, with credential-named variables scrubbed, the
+// task checks. It cuts the fixture off from any Go workspace or git repository
+// above it, so results that land inside a repository, such as evener's own,
+// still run each fixture as its own project.
 func fixtureEnv(workDir string) []string {
 	env := append(os.Environ(), "GOWORK=off")
 	if parent, err := filepath.Abs(filepath.Dir(workDir)); err == nil {
@@ -1698,7 +1724,7 @@ func callCount(res probeResult, name string) int {
 	return max(res.CanonicalToolCounts[name], res.ModelToolCounts[name])
 }
 
-func evaluateExpectations(workDir string, probe probeFile, res probeResult) []finding {
+func evaluateExpectations(checks *checkRunner, workDir string, probe probeFile, res probeResult) []finding {
 	var out []finding
 	for _, call := range probe.Expect.Calls {
 		minCalls := call.Min
@@ -1759,7 +1785,7 @@ func evaluateExpectations(workDir string, probe probeFile, res probeResult) []fi
 		}
 	}
 	for _, check := range probe.Expect.Checks {
-		if ok, detail := runCheck(workDir, check, checkTimeout); !ok {
+		if ok, detail := runCheck(checks, workDir, check, checkTimeout); !ok {
 			out = append(out, finding{
 				Category: "outcome",
 				Title:    "check failed: " + check.Name,
@@ -1806,14 +1832,259 @@ func resultContains(res probeResult, want string) bool {
 // terminal or on a child process cannot stall a run.
 const checkTimeout = 2 * time.Minute
 
+// checkRunner runs a probe's outcome checks. A check executes whatever the
+// model under test wrote in the work dir, so it runs under the probe's own
+// sandbox policy and a credential-scrubbed environment rather than the
+// operator's. A nil wrapper means the operator chose --sandbox off; the
+// environment scrub still applies.
+type checkRunner struct {
+	wrapper            *sandbox.Wrapper
+	tmp                *sandbox.SessionTmp
+	goBinDir           string
+	credentialEnvNames []string
+}
+
+// goSubcommands are the go commands a check may invoke. The list keeps a
+// non-Go check that merely mentions "go" from requiring a toolchain.
+const goSubcommands = " build clean doc env fix fmt generate get install list mod run test tool version vet work "
+const goTmpDirEnv = "GOTMPDIR"
+
+// providerCredentialEnvNames lists the environment variable names the loaded
+// registry configures for provider credentials. It reads only metadata: the
+// curated providers and the stored user config, never a credential value.
+func providerCredentialEnvNames(reg *registry.Registry) []string {
+	var names []string
+	for _, id := range reg.ProviderIDs() {
+		if p, ok := reg.Provider(id); ok {
+			names = append(names, p.APIKeyEnv...)
+		}
+	}
+	_, data := reg.UserConfigSnapshot()
+	if len(data) > 0 {
+		if layer, err := registry.ParseConfig(data); err == nil {
+			for _, p := range layer.Providers {
+				names = append(names, p.APIKeyEnv...)
+			}
+		}
+	}
+	return names
+}
+
+// checksNeedGo reports whether any check invokes the go command, so a
+// checkless or non-Go probe never has to resolve a toolchain.
+func checksNeedGo(checks []checkSpec) bool {
+	for _, check := range checks {
+		fields := strings.Fields(check.Run)
+		for i := 0; i+1 < len(fields); i++ {
+			if fields[i] == "go" && strings.Contains(goSubcommands, " "+fields[i+1]+" ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// toolchainEnv returns the operator's environment for offline toolchain
+// selection. The fixture may require a toolchain that is already in the
+// operator's module cache, so GOPROXY serves that cache directly instead of
+// forcing a network download. GOENV remains honored so GOMODCACHE is the
+// operator's effective cache.
+func toolchainEnv(ctx context.Context, goBin, dir string) []string {
+	env := append(sandbox.ScrubSecretEnv(os.Environ()), "GO111MODULE=on", "GOWORK=off")
+	proxy, modCache := "off", ""
+	cmd := exec.CommandContext(ctx, goBin, "env", "GOMODCACHE")
+	cmd.Dir = dir
+	cmd.Env = append(slices.Clone(env), "GOTOOLCHAIN=local", "GOPROXY=off")
+	if out, err := cmd.Output(); err == nil {
+		modCache = strings.TrimSpace(string(out))
+		proxy = moduleCacheProxy(modCache)
+	}
+	return append(env, "GOPROXY="+proxy, "GOSUMDB=off")
+}
+
+// moduleCacheProxy names the download records under modCache as a local file
+// proxy, escaping GOPROXY's list separators. An empty or relative cache has no
+// proxy.
+func moduleCacheProxy(modCache string) string {
+	if !filepath.IsAbs(modCache) {
+		return "off"
+	}
+	download := filepath.Join(modCache, "cache", "download")
+	if info, err := os.Stat(download); err != nil || !info.IsDir() {
+		return "off"
+	}
+	proxy := url.URL{Scheme: "file", Path: download}
+	escaped := strings.ReplaceAll(proxy.EscapedPath(), ",", "%2C")
+	escaped = strings.ReplaceAll(escaped, "|", "%7C")
+	proxy.RawPath = escaped
+	return proxy.String()
+}
+
+// resolveGoToolchainRoot returns the GOROOT of the installed toolchain a
+// check's go command will select for the fixture's go.mod, resolved offline
+// through the operator's PATH/toolchain selection.
+func resolveGoToolchainRoot(workDir string) (string, error) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		return "", fmt.Errorf("go is not on PATH: %w", err)
+	}
+	if identifier.PathUnder(sandbox.CanonicalPath(goBin), sandbox.CanonicalPath(workDir)) {
+		return "", fmt.Errorf("go on PATH resolves inside the probe work dir: %q", goBin)
+	}
+	dir := os.TempDir()
+	if data, err := os.ReadFile(filepath.Join(workDir, "go.mod")); err == nil {
+		if dir, err = os.MkdirTemp("", "evener-fluency-toolchain"); err != nil {
+			return "", err
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), data, 0o600); err != nil {
+			return "", err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, goBin, "env", "GOROOT")
+	cmd.Dir = dir
+	cmd.Env = toolchainEnv(ctx, goBin, dir)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("go env GOROOT: %w", err)
+	}
+	root := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("go env GOROOT returned %q", root)
+	}
+	if _, err := os.Stat(filepath.Join(root, "bin", "go")); err != nil {
+		return "", fmt.Errorf("go toolchain %s is unusable: %w", root, err)
+	}
+	return root, nil
+}
+
+// newCheckRunner resolves the same sandbox mode and network the probe runs
+// under (probeSandbox) for the probe's work dir, so a check is confined
+// exactly as the probe was. Off returns a runner with no kernel wrapper.
+func newCheckRunner(cfg runConfig, probe probeFile, workDir string) (*checkRunner, error) {
+	mode, net, err := parseSandboxFlags(probeSandbox(cfg, probe), cfg.sandboxNet)
+	if err != nil {
+		return nil, err
+	}
+	if mode == sandbox.ModeOff {
+		return &checkRunner{credentialEnvNames: cfg.credentialEnvNames}, nil
+	}
+	host := liveProbeSandboxHost(workDir)
+	var infra []string
+	goBinDir := ""
+	needsGo := checksNeedGo(probe.Expect.Checks)
+	offlineWorkspace := mode == sandbox.ModeWorkspaceWrite && !net
+	if needsGo && (mode == sandbox.ModeRestricted || offlineWorkspace) {
+		root, err := resolveGoToolchainRoot(workDir)
+		if err != nil {
+			return nil, fmt.Errorf("check sandbox needs the Go toolchain: %w", err)
+		}
+		root = sandbox.NewRootGuard(host.Home, workDir).Permit(root)
+		if root == "" {
+			return nil, fmt.Errorf("check sandbox Go toolchain root %q is not a safe read grant", root)
+		}
+		infra = append(infra, root)
+		goBinDir = filepath.Join(root, "bin")
+	}
+	rp, err := sandbox.ResolveNamed(mode.String(), &net, host, workDir, infra)
+	if err != nil {
+		return nil, err
+	}
+	if rp == nil {
+		return &checkRunner{credentialEnvNames: cfg.credentialEnvNames}, nil
+	}
+	binPath := rp.HostBinaryPath()
+	if binPath == "" {
+		return nil, &sandbox.RefusalError{
+			Mode: rp.Mode, Net: rp.Network, RequiredBackend: rp.Backend.String(),
+			Reason: fmt.Sprintf("--sandbox %s: no %s backend binary is available to confine outcome checks", rp.Mode, rp.Backend),
+		}
+	}
+	tmp, err := sandbox.NewSessionTmp()
+	if err != nil {
+		return nil, err
+	}
+	wrapper, err := sandbox.NewWrapper(*rp, binPath, tmp.Dir)
+	if err != nil {
+		_ = tmp.Remove()
+		return nil, err
+	}
+	runner := &checkRunner{wrapper: wrapper, tmp: tmp, goBinDir: goBinDir, credentialEnvNames: cfg.credentialEnvNames}
+	if goBinDir != "" {
+		if ok, detail := runCheck(runner, workDir, checkSpec{Name: "go toolchain", Run: "go version"}, checkTimeout); !ok {
+			runner.Close()
+			return nil, fmt.Errorf("check sandbox needs the Go toolchain: %s", detail)
+		}
+	}
+	return runner, nil
+}
+
+// Close releases the per-run scratch the check sandbox used.
+func (r *checkRunner) Close() {
+	if r == nil || r.tmp == nil {
+		return
+	}
+	_ = r.tmp.Remove()
+}
+
+// canonicalizePathDirs points PATH entries at the real directory when the
+// entry is a symlink whose target the confined process can already read. It
+// never grants a new root, changes the order, or rewrites unreadable or
+// relative entries.
+func canonicalizePathDirs(env []string, policy sandbox.ResolvedPolicy) []string {
+	for i, kv := range env {
+		value, ok := strings.CutPrefix(kv, envvars.Path.Name+"=")
+		if !ok {
+			continue
+		}
+		dirs := filepath.SplitList(value)
+		for j, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			canonical := sandbox.CanonicalDir(dir)
+			if canonical == "" || canonical == dir || policy.Masks(canonical) {
+				continue
+			}
+			readable := policy.Spawned.Read == sandbox.ReadAnywhere
+			for _, root := range policy.Spawned.ReadRoots {
+				readable = readable || (filepath.IsAbs(root) && identifier.PathUnder(canonical, root))
+			}
+			if readable {
+				dirs[j] = canonical
+			}
+		}
+		env[i] = envvars.Path.Assignment(strings.Join(dirs, string(os.PathListSeparator)))
+	}
+	return env
+}
+
+func scrubCheckEnv(env []string, configured []string) []string {
+	return slices.DeleteFunc(sandbox.ScrubSecretEnv(env), func(kv string) bool {
+		name, _, ok := strings.Cut(kv, "=")
+		return ok && (slices.Contains(configured, name) || strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_PAT") || strings.HasSuffix(strings.ToUpper(name), "APIKEY"))
+	})
+}
+
 // runCheck runs one check in workDir with no stdin. It reports whether the
-// check passed and, when it failed, why.
-func runCheck(workDir string, check checkSpec, timeout time.Duration) (bool, string) {
+// check passed and, when it failed, why. The check runs under the probe's
+// sandbox (when the probe had one) and with credential-named environment
+// variables removed, because the command executes code the model wrote.
+func runCheck(checks *checkRunner, workDir string, check checkSpec, timeout time.Duration) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", check.Run)
 	cmd.Dir = workDir
-	cmd.Env = fixtureEnv(workDir)
+	var configured []string
+	if checks != nil {
+		configured = checks.credentialEnvNames
+	}
+	cmd.Env = scrubCheckEnv(fixtureEnv(workDir), configured)
+	if checks != nil && checks.goBinDir != "" {
+		cmd.Env = envvars.Set(cmd.Env, envvars.Path.Name, checks.goBinDir+string(os.PathListSeparator)+os.Getenv(envvars.Path.Name))
+	}
 	// The check runs in its own process group, so the kill at the deadline
 	// reaches everything it started, such as a go test binary stuck in a loop.
 	// The cost: a Ctrl-C of the runner no longer reaches a running check.
@@ -1827,6 +2098,17 @@ func runCheck(workDir string, check checkSpec, timeout time.Duration) (bool, str
 	// A descendant that left the group can still hold the output pipe; stop
 	// waiting for it shortly after the kill.
 	cmd.WaitDelay = 5 * time.Second
+	if checks != nil && checks.wrapper != nil {
+		if err := checks.wrapper.Confirm(ctx); err != nil {
+			return false, fmt.Sprintf("sandbox: %v", err)
+		}
+		cmd.Env = sandbox.ApplyEnvFloor(cmd.Env, checks.wrapper.Policy(), checks.wrapper.SessionTmp(), workDir)
+		cmd.Env = envvars.Set(cmd.Env, goTmpDirEnv, checks.wrapper.SessionTmp())
+		cmd.Env = canonicalizePathDirs(cmd.Env, checks.wrapper.Policy())
+		// Run the canonical target of the host-resolved bash, not its profile symlink.
+		cmd.Args[0] = cmp.Or(sandbox.CanonicalPath(cmd.Path), cmd.Args[0])
+		checks.wrapper.Confine(cmd, workDir)
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return true, ""

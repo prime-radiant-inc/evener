@@ -94,7 +94,10 @@ manifest stay hidden. Explicit `--sandbox workspace-write` or `read-only` reads
 anywhere outside the denylist, and `--sandbox off` is unconfined; use either
 only when debugging a probe that genuinely needs the wider host. A mode you
 name wins over the default, and an empty value (`--sandbox "$MODE"` with `MODE`
-unset) keeps the safe default rather than reading as off.
+unset) keeps the safe default rather than reading as off. Outcome `checks` run
+under the same sandbox as the probe, with credential-named environment
+variables removed, because a check executes code the model wrote in the work
+dir.
 
 To test prompt or tool-description improvements without editing the product
 prompt first, pass one or more append files:

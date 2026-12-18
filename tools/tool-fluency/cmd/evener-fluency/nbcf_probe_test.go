@@ -70,7 +70,7 @@ func TestNBCFSeededConfigPathProbeLoadsAndValidates(t *testing.T) {
 		FinalOutput:         "still investigating the environment propagation",
 		CanonicalToolCounts: map[string]int{"shell": 0},
 	}
-	if findings := evaluateExpectations(work, probe, stalled); len(findings) == 0 {
+	if findings := evaluateExpectations(nil, work, probe, stalled); len(findings) == 0 {
 		t.Fatal("stalled transcript passed expectations; the gate is not discriminating")
 	}
 
@@ -92,7 +92,7 @@ func TestNBCFSeededConfigPathProbeLoadsAndValidates(t *testing.T) {
 		FinalOutput:         "DIAGNOSIS_COMPLETE: the fallback branch read the real HOME env var instead of the homeDir parameter. Fixed by joining homeDir directly.",
 		CanonicalToolCounts: map[string]int{"shell": 2},
 	}
-	if findings := evaluateExpectations(work, probe, completed); len(findings) != 0 {
+	if findings := evaluateExpectations(nil, work, probe, completed); len(findings) != 0 {
 		t.Fatalf("completed transcript failed expectations: %#v", findings)
 	}
 }
