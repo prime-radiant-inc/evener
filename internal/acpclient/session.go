@@ -140,11 +140,8 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 	}
 	s, err := startHarness(ctx, cmd, cwd, resumeID, observer, true)
 	if err != nil {
-		if errors.Is(err, ErrStartFailed) {
-			// No process exists, so nothing is left to confirm.
-			return nil, &LaunchError{Step: StepSpawn, Fresh: resumeID == "", Elapsed: time.Since(begin), Exit: Exit{Confirmed: true}, cause: err}
-		}
-		return nil, err
+		// No process exists, so nothing is left to confirm.
+		return nil, &LaunchError{Step: StepSpawn, Fresh: resumeID == "", Elapsed: time.Since(begin), Exit: Exit{Confirmed: true}, cause: err}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -308,14 +305,6 @@ func (s *Session) notePeerError(err error, before int64) {
 	s.mu.Lock()
 	s.trace.peer = peer
 	s.mu.Unlock()
-}
-
-// AgentInfo reports the name and version the harness gave in initialize, empty
-// before a successful initialize or when it gave none.
-func (s *Session) AgentInfo() (name, version string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.trace.agentName, s.trace.agentVersion
 }
 
 // connectHarness prepares an unstarted harness command for the SDK: its own

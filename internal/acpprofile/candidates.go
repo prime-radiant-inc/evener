@@ -21,8 +21,9 @@ const (
 // Candidate is a copy of a program found in a search directory other than the
 // one chosen.
 type Candidate struct {
-	Program, Path string
-	State         CandidateState
+	Program string         `json:"program"`
+	Path    string         `json:"path"`
+	State   CandidateState `json:"state"`
 }
 
 // walkCandidates is the one place that decides whether a program is

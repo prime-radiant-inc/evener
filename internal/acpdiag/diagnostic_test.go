@@ -110,16 +110,47 @@ func TestBuildSkipsCancellation(t *testing.T) {
 	}
 }
 
+func TestBuildKeepsEvenerSideErrorAndNextStep(t *testing.T) {
+	root := t.TempDir()
+	d, ok := Build(context.Background(), Input{Root: root, ID: "x", Err: errors.New("mcp setup failed: boom")})
+	if !ok {
+		t.Fatal("Build declined a failure")
+	}
+	if d.Error != "mcp setup failed: boom" || d.NextStep == "" {
+		t.Fatalf("Error %q NextStep %q", d.Error, d.NextStep)
+	}
+}
+
+func TestBuildNamesTheCommandOfAManualEntryThatDoesNotResolve(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATH", t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='mine'\ncommand='/absent/executable'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := Build(context.Background(), Input{Root: root, ID: "mine", Err: errors.New("lookup failed")})
+	if !ok || d.Class != ClassSpawnFailed || d.Resolution.Command != "/absent/executable" {
+		t.Fatalf("Build = %+v, %v", d, ok)
+	}
+}
+
+func TestUnknownNextStepDependsOnHavingAnError(t *testing.T) {
+	withError := nextStep(Diagnostic{Class: ClassUnknown, Error: "boom"})
+	without := nextStep(Diagnostic{Class: ClassUnknown})
+	if withError == "" || without == "" || withError == without {
+		t.Fatalf("next steps %q and %q", withError, without)
+	}
+}
+
 func TestSummaryHasNoDetail(t *testing.T) {
 	d := Diagnostic{
-		Class: ClassHarnessError, Step: "session_new", PATH: "/bin", Account: "me",
+		Class: ClassHarnessError, Step: "session_new", PATH: "/bin", Account: "me", NextStep: "step", Error: "err",
 		DeclaredEnv: []EnvName{{Name: "KEY", Set: true}}, Peer: &acpclient.PeerError{Message: "m"}, Stderr: "e",
 	}
 	s := d.Summary()
-	if s.Stderr != "" || s.PATH != "" || s.Account != "" || s.Peer != nil || s.DeclaredEnv != nil {
+	if s.Stderr != "" || s.PATH != "" || s.Account != "" || s.Peer != nil || s.DeclaredEnv != nil || s.Error != "" {
 		t.Fatalf("Summary kept detail: %+v", s)
 	}
-	if s.Class != d.Class || s.Step != d.Step {
+	if s.Class != d.Class || s.Step != d.Step || s.NextStep != d.NextStep {
 		t.Fatalf("Summary dropped summary fields: %+v", s)
 	}
 	if d.Stderr == "" {

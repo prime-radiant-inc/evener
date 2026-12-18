@@ -1,10 +1,12 @@
 package acpdiag
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +22,58 @@ func sampleDiagnostic() Diagnostic {
 		Resolution: Resolution{Source: "path", Agent: "pi", AgentPath: "/usr/bin/pi"},
 		PATH:       "/usr/bin", Account: "me", DeclaredEnv: []EnvName{{Name: "KEY", Set: true}},
 		Peer: &acpclient.PeerError{Code: -32000, Message: "peer"}, Stderr: "stderr",
+		NextStep: "step", Error: "error",
+	}
+}
+
+// TestOverlappingLaunchFilesEachReachHistory runs two failing launches of one
+// profile at once: each writes its own launch file and each is consumed into
+// the record without tearing it.
+func TestOverlappingLaunchFilesEachReachHistory(t *testing.T) {
+	root := t.TempDir()
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	paths := make([]string, 2)
+	for i := range paths {
+		paths[i] = filepath.Join(dir, "launch-"+strconv.Itoa(i)+".json")
+		d := sampleDiagnostic()
+		d.WorkingDir = strconv.Itoa(i)
+		d.Stderr = strings.Repeat("x", 64<<10)
+		if err := WriteLaunchFile(paths[i], d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range paths {
+		wg.Go(func() {
+			d, ok, err := ConsumeLaunchFile(root, paths[i])
+			if err != nil || !ok || d.WorkingDir != strconv.Itoa(i) {
+				t.Errorf("consume %d = %+v, %v, %v", i, d.WorkingDir, ok, err)
+			}
+		})
+	}
+	wg.Wait()
+	got, found, err := Load(root, "pi")
+	if err != nil || !found || (got.WorkingDir != "0" && got.WorkingDir != "1") {
+		t.Fatalf("Load = %+v, %v, %v", got.WorkingDir, found, err)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("launch file %s remains: %v", path, err)
+		}
+	}
+}
+
+func TestRecordStoresElapsedInMilliseconds(t *testing.T) {
+	data, err := json.Marshal(sampleDiagnostic())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := keys["elapsed"]; ok || string(keys["elapsed_ms"]) != "800" {
+		t.Fatalf("elapsed keys: %s", data)
 	}
 }
 

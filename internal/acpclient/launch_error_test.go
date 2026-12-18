@@ -78,16 +78,7 @@ func TestSessionNewErrorIsRefusedAndPrivate(t *testing.T) {
 }
 
 func TestInitializeAgentInfoIsReported(t *testing.T) {
-	cmd := command(t, "stream")
-	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if name, version := s.AgentInfo(); name != "peer-agent" || version != "1.2" {
-		t.Fatalf("agent info %q %q", name, version)
-	}
-	cmd = command(t, "no-session-id")
+	cmd := command(t, "no-session-id")
 	le, _ := openFailure(deadline(t), t, cmd, "")
 	if le.InitializeName != "peer-agent" || le.InitializeVersion != "1.2" {
 		t.Fatalf("initialize info %q %q", le.InitializeName, le.InitializeVersion)
@@ -102,6 +93,9 @@ func TestSessionNewHangIsUncertain(t *testing.T) {
 	if le.Refused() {
 		t.Fatal("a session/new that may have been created is not a refusal")
 	}
+	if !le.Exit.ByEvener {
+		t.Fatalf("exit %+v: the bind deadline's teardown is Evener's", le.Exit)
+	}
 }
 
 func TestInitializeHangIsRefused(t *testing.T) {
@@ -109,6 +103,40 @@ func TestInitializeHangIsRefused(t *testing.T) {
 	if le.Step != StepInitialize || !le.DeadlineExceeded || !le.Refused() {
 		t.Fatalf("step %q deadline %v refused %v", le.Step, le.DeadlineExceeded, le.Refused())
 	}
+	if !le.Exit.ByEvener {
+		t.Fatalf("exit %+v: the bind deadline's teardown is Evener's", le.Exit)
+	}
+}
+
+func TestPreStartFailuresAreRefusedLaunchErrors(t *testing.T) {
+	t.Run("invalid command", func(t *testing.T) {
+		cmd := command(t, "stream")
+		cmd.Env = nil
+		le, err := openFailure(deadline(t), t, cmd, "")
+		if le.Step != StepSpawn || !le.Refused() || !le.Exit.Confirmed {
+			t.Fatalf("step %q refused %v exit %+v", le.Step, le.Refused(), le.Exit)
+		}
+		if errors.Is(err, ErrStartFailed) {
+			t.Fatalf("a rejected command never reached start: %v", err)
+		}
+	})
+	t.Run("cancelled before start", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		cmd := command(t, "stream")
+		le, err := openFailure(ctx, t, cmd, "")
+		if le.Step != StepSpawn || !le.Refused() || !errors.Is(err, context.Canceled) {
+			t.Fatalf("step %q refused %v err %v", le.Step, le.Refused(), err)
+		}
+	})
+	t.Run("resume is never refused", func(t *testing.T) {
+		cmd := command(t, "stream")
+		cmd.Env = nil
+		le, _ := openFailure(deadline(t), t, cmd, "saved-9")
+		if le.Fresh || le.Refused() {
+			t.Fatalf("fresh %v refused %v", le.Fresh, le.Refused())
+		}
+	})
 }
 
 func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
@@ -176,7 +204,9 @@ func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
 	elapsed := time.Since(begin)
 	// The grandchild outlives the harness's group kill and holds stderr open, so
 	// teardown waits out the grace period and no longer.
-	if elapsed < 400*time.Millisecond || elapsed > closeLimit+500*time.Millisecond {
+	// The descendant sleeps far longer than the bound, so the upper bound
+	// still proves the grace limits the wait, with slack for a loaded runner.
+	if elapsed < 400*time.Millisecond || elapsed > 10*time.Second {
 		t.Fatalf("teardown took %v", elapsed)
 	}
 }

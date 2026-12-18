@@ -68,9 +68,14 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 			err:  launch(&acpclient.LaunchError{Step: acpclient.StepInitialize, DeadlineExceeded: true, Exit: acpclient.Exit{ByEvener: true}}, nil),
 			want: ClassTimedOut,
 		},
+		{name: "manual command did not resolve", found: true, res: Resolution{Source: "manual", Command: "/absent"}, want: ClassSpawnFailed},
 		{
 			name: "exited without evener", found: true, resolved: true,
-			err: launch(&acpclient.LaunchError{Step: acpclient.StepRunning, Exit: acpclient.Exit{Confirmed: true, Code: 2}}, nil), want: ClassExited,
+			err: launch(&acpclient.LaunchError{Step: acpclient.StepSessionNew, Exit: acpclient.Exit{Confirmed: true, Code: 2}}, nil), want: ClassExited,
+		},
+		{
+			name: "exit never confirmed", found: true, resolved: true,
+			err: launch(&acpclient.LaunchError{Step: acpclient.StepSessionNew}, nil), want: ClassUnknown,
 		},
 		{
 			name: "evener killed it", found: true, resolved: true,

@@ -117,6 +117,41 @@ func TestHarnessesShellDiffers(t *testing.T) {
 	}
 }
 
+// The recorded PATH is the one the harness received, which drops relative and
+// empty entries; the shell's raw PATH must be compared after the same
+// normalization.
+func TestHarnessesShellDiffersComparesNormalizedPath(t *testing.T) {
+	root := t.TempDir()
+	path := t.TempDir()
+	t.Setenv("PATH", path+string(os.PathListSeparator))
+	manualHarness(t, root, "mine")
+	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
+		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh"}})
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers true although only a trailing empty PATH entry differs")
+	}
+}
+
+func TestHarnessesShellDiffersWhenConnectorDiffers(t *testing.T) {
+	root := t.TempDir()
+	path := t.TempDir()
+	t.Setenv("PATH", path)
+	manualHarness(t, root, "mine")
+	recordFailure(t, root, acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError, PATH: path,
+		Resolution: acpdiag.Resolution{AgentPath: "/bin/sh", Connector: "/old/connector"}})
+	report, err := Harnesses(root, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !harnessByID(t, report, "mine").ShellDiffers {
+		t.Error("ShellDiffers false although the connector differs")
+	}
+}
+
 func TestHarnessesUnreadableRecordKeepsOtherProfiles(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", t.TempDir())
@@ -171,14 +206,14 @@ func TestRenderHarnessesShowsResolutionFacts(t *testing.T) {
 	report := HarnessReport{Root: "/root-marker", Profiles: []HarnessProfileReport{{
 		ID: "mine", Registered: true,
 		Resolution: acpdiag.Resolution{
-			Connector: "/connector-marker", AgentPath: "/agent-marker",
+			Connector: "/connector-marker", AgentPath: "/agent-marker", Command: "/command-marker",
 			Missing:       &acpprofile.MissingFact{Program: "program-marker", Install: "install-marker"},
 			Shadowed:      []acpprofile.Candidate{{Program: "agent", Path: "/shadowed-marker", State: acpprofile.CandidateShadowed}},
 			RegistryError: "registry-error-marker",
 		},
 	}}}
 	text := RenderHarnesses(report, acpdiag.TierDetail)
-	for _, marker := range []string{"/connector-marker", "/agent-marker", "program-marker", "install-marker", "/shadowed-marker", "registry-error-marker"} {
+	for _, marker := range []string{"/connector-marker", "/agent-marker", "/command-marker", "program-marker", "install-marker", "/shadowed-marker", "registry-error-marker"} {
 		if !strings.Contains(text, marker) {
 			t.Errorf("render omits %q:\n%s", marker, text)
 		}

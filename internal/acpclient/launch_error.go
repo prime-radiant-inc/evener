@@ -16,7 +16,6 @@ const (
 	StepInitialize    Step = "initialize"
 	StepSessionNew    Step = "session_new"
 	StepSessionResume Step = "session_resume"
-	StepRunning       Step = "running"
 )
 
 // SessionNewState says whether the harness may have created a session.
@@ -44,7 +43,7 @@ type Exit struct {
 	Confirmed bool `json:"confirmed"`
 }
 
-// maxPeerErrorData bounds the peer's error data kept for diagnosis.
+// maxPeerErrorData bounds the peer's error message and data kept for diagnosis.
 const maxPeerErrorData = 4 << 10
 
 // PeerError is the JSON-RPC error the harness itself replied with.

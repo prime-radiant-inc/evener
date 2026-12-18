@@ -827,8 +827,8 @@ func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := acpdiag.Diagnostic{
-		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker",
-		Peer: &acpclient.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker",
+		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker", NextStep: "next-step-marker",
+		Peer: &acpclient.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker", Error: "error-marker",
 	}
 	if err := acpdiag.Record(root, failure); err != nil {
 		t.Fatal(err)
@@ -847,10 +847,14 @@ func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, marker := range []string{"stderr-marker", "peer-marker", "path-marker"} {
+	for _, marker := range []string{"stderr-marker", "peer-marker", "path-marker", "error-marker"} {
 		if strings.Contains(string(encoded), marker) {
 			t.Errorf("result leaks Detail marker %q: %s", marker, encoded)
 		}
+	}
+	// The Summary tier keeps the next step.
+	if report.Profiles[0].LastFailure.NextStep == "" {
+		t.Errorf("result lost the next step: %s", encoded)
 	}
 
 	for _, extra := range []map[string]any{

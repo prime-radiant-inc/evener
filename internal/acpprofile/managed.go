@@ -47,7 +47,8 @@ func connectorRecipe(id string) bool {
 // MissingFact names a program a harness needs and the vendor source that
 // installs it. Connectors carry no install pointer.
 type MissingFact struct {
-	Program, Install string
+	Program string `json:"program"`
+	Install string `json:"install,omitempty"`
 }
 
 // MissingError reports a registered harness that cannot launch because a
@@ -188,12 +189,14 @@ type InventoryEntry struct {
 	LaunchBlocked                          bool
 	Connector, ConnectorVersion            string
 	Agent, AgentPath, AgentSource          string
-	Node                                   string
-	Shadowed                               []Candidate
-	Missing                                *MissingFact
-	Leftover                               bool
-	Fingerprint                            string
-	TurnLoginRequired                      bool
+	// ConfiguredCommand is what a manual entry names when it does not resolve.
+	ConfiguredCommand string
+	Node              string
+	Shadowed          []Candidate
+	Missing           *MissingFact
+	Leftover          bool
+	Fingerprint       string
+	TurnLoginRequired bool
 }
 
 var loginCommands = map[string][]string{
@@ -273,6 +276,8 @@ func inventoryEntry(root string, row registryRow) InventoryEntry {
 		entry.AgentSource = "manual"
 		if row.Command != "" {
 			entry.Agent, entry.AgentPath = filepath.Base(row.Command), row.Command
+		} else {
+			entry.ConfiguredCommand = row.configured
 		}
 		return entry
 	}

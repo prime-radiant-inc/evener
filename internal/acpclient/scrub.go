@@ -67,11 +67,15 @@ const maxIdentityLen = 256
 // scrubIdentity scrubs a harness name or version and caps it at maxIdentityLen
 // bytes, cutting on a UTF-8 boundary.
 func scrubIdentity(text string, secrets map[string]string) string {
-	text = scrub(text, secrets, false)
-	if len(text) <= maxIdentityLen {
+	return capUTF8(scrub(text, secrets, false), maxIdentityLen)
+}
+
+// capUTF8 cuts text to at most limit bytes without splitting a rune.
+func capUTF8(text string, limit int) string {
+	if len(text) <= limit {
 		return text
 	}
-	return strings.ToValidUTF8(text[:maxIdentityLen], "")
+	return strings.ToValidUTF8(text[:limit], "")
 }
 
 // scrubJSON scrubs every string in a JSON document and keeps it valid JSON.
@@ -116,7 +120,7 @@ func (e *LaunchError) scrub(secrets map[string]string, stderrWrapped bool) {
 	e.InitializeVersion = scrubIdentity(e.InitializeVersion, secrets)
 	if e.Peer != nil {
 		peer := *e.Peer
-		peer.Message = scrub(peer.Message, secrets, false)
+		peer.Message = capUTF8(scrub(peer.Message, secrets, false), maxPeerErrorData)
 		if peer.Data != nil {
 			peer.Data = scrubJSON(peer.Data, secrets)
 		}

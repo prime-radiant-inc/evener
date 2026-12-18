@@ -38,6 +38,9 @@ func classify(r Resolution, registered, resolved bool, inspectErr, err error) Cl
 			return ClassProgramMissing
 		case r.ConnectorVersion != "" && (r.Connector == "" || r.LaunchBlocked):
 			return ClassConnectorUnavailable
+		case r.Source == "manual" && r.AgentPath == "":
+			// The entry's command did not resolve to an executable.
+			return ClassSpawnFailed
 		}
 		return ClassUnknown
 	}
@@ -55,7 +58,7 @@ func classify(r Resolution, registered, resolved bool, inspectErr, err error) Cl
 		return ClassHarnessError
 	case le.DeadlineExceeded:
 		return ClassTimedOut
-	case !le.Exit.ByEvener:
+	case le.Exit.Confirmed && !le.Exit.ByEvener:
 		return ClassExited
 	}
 	return ClassUnknown

@@ -14,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/llm"
@@ -1878,12 +1880,31 @@ func TestRun_HarnessesMalformedRegistry(t *testing.T) {
 
 func TestRun_HarnessesJSONKeysAreSnakeCase(t *testing.T) {
 	root := harnessesRoot(t)
-	t.Setenv("PATH", t.TempDir())
-	writeHarnessFile(t, filepath.Join(root, "acp-harnesses.toml"), "[[harness]]\nid='mine'\ncommand='/bin/sh'\n")
-	writeHarnessFile(t, filepath.Join(root, "harness-diagnostics", "mine.json"), `{"id":"mine","class":"harness_error"}`)
+	// A registered pi whose agent is missing and whose PATH holds a copy the
+	// launcher would reject fills the nested missing and shadowed objects.
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	writeHarnessFile(t, filepath.Join(bin, "pi"), "not executable")
+	writeHarnessFile(t, filepath.Join(root, "acp-harnesses-managed.toml"), "enabled = [\"pi\"]\n")
+	if err := os.MkdirAll(filepath.Join(root, "harnesses", "pi", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "bin", "pi-acp"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	failure := acpdiag.Diagnostic{
+		ID: "pi", Class: acpdiag.ClassHarnessError, Elapsed: 1500 * time.Millisecond,
+		Resolution: acpdiag.Resolution{
+			Missing:  &acpprofile.MissingFact{Program: "pi", Install: "x"},
+			Shadowed: []acpprofile.Candidate{{Program: "pi", Path: "/p/pi", State: acpprofile.CandidateShadowed}},
+		},
+	}
+	if err := acpdiag.Record(root, failure); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
-	if code := run([]string{"harnesses", "--json", "--harness", "mine"}, &out, &errb); code != 0 {
+	if code := run([]string{"harnesses", "--json", "--harness", "pi"}, &out, &errb); code != 1 {
 		t.Fatalf("exit = %d\n%s%s", code, out.String(), errb.String())
 	}
 	var top map[string]json.RawMessage
@@ -1894,12 +1915,39 @@ func TestRun_HarnessesJSONKeysAreSnakeCase(t *testing.T) {
 	if err := json.Unmarshal(top["profiles"], &profiles); err != nil || len(profiles) != 1 {
 		t.Fatalf("profiles = %s (%v), want one profile under the key profiles", top["profiles"], err)
 	}
-	for _, keys := range []map[string]json.RawMessage{top, profiles[0]} {
-		for key := range keys {
-			if strings.ToLower(key) != key {
-				t.Errorf("JSON key %q is not snake_case", key)
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for key, item := range v {
+				if strings.ToLower(key) != key {
+					t.Errorf("JSON key %s.%q is not snake_case", path, key)
+				}
+				walk(path+"."+key, item)
+			}
+		case []any:
+			for _, item := range v {
+				walk(path+"[]", item)
 			}
 		}
+	}
+	var whole any
+	if err := json.Unmarshal(out.Bytes(), &whole); err != nil {
+		t.Fatal(err)
+	}
+	walk("", whole)
+	var last struct {
+		ElapsedMS  *int64 `json:"elapsed_ms"`
+		Resolution struct {
+			Missing  map[string]any   `json:"missing"`
+			Shadowed []map[string]any `json:"shadowed"`
+		}
+	}
+	if err := json.Unmarshal(profiles[0]["last_failure"], &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.ElapsedMS == nil || *last.ElapsedMS != 1500 || last.Resolution.Missing == nil || len(last.Resolution.Shadowed) != 1 {
+		t.Fatalf("last_failure %s lacks elapsed_ms, missing or shadowed", profiles[0]["last_failure"])
 	}
 	for _, key := range []string{"id", "registered", "launchable", "resolution", "last_failure", "shell_differs"} {
 		if _, ok := profiles[0][key]; !ok {

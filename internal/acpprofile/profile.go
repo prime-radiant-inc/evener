@@ -20,8 +20,11 @@ type Profile struct {
 	env                       []string
 	binDir                    string
 	agentPath                 string
-	mcpTools                  bool
-	mcpChildren               []string
+	// configured is the command a manual entry names, kept when it does not
+	// resolve so a diagnostic can say which path is missing.
+	configured  string
+	mcpTools    bool
+	mcpChildren []string
 }
 
 // MCPToolsEnabled reports whether this profile opted in to session-supplied
@@ -115,6 +118,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 				return nil, nil, fmt.Errorf("ACP profile %q needs an absolute executable", h.ID)
 			}
 			p.Command, _ = exec.LookPath(h.Command)
+			p.configured = h.Command
 		} else {
 			recipe, ok := recipes[h.ID]
 			if !ok || h.Args != nil {
@@ -126,6 +130,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 				p.Label = recipe.Label
 			}
 			p.Command = resolveCommand(recipe.Command, dirs)
+			p.configured = recipe.Command
 		}
 		if p.Label == "" {
 			p.Label = h.ID

@@ -7,11 +7,11 @@ import (
 )
 
 // Render writes a readable block for d. TierSummary never prints harness
-// output (peer error, stderr), the PATH, the account or env names, whatever d
-// holds.
+// output (peer error, stderr), Evener's error text, the PATH, the account or
+// env names, whatever d holds.
 func Render(d Diagnostic, tier Tier) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s\n", headline(d), nextStep(d))
+	fmt.Fprintf(&b, "%s: %s\n", headline(d), d.NextStep)
 	r := d.Resolution
 	line := func(label, value string) {
 		if value != "" {
@@ -41,6 +41,7 @@ func Render(d Diagnostic, tier Tier) string {
 		agent += " " + d.AgentVersion
 	}
 	line("Agent", agent)
+	line("Command", r.Command)
 	for _, c := range r.Shadowed {
 		line("Shadowed", fmt.Sprintf("%s (%s)", c.Path, c.State))
 	}
@@ -56,6 +57,7 @@ func Render(d Diagnostic, tier Tier) string {
 	if tier != TierDetail {
 		return b.String()
 	}
+	line("Error", d.Error)
 	line("PATH", d.PATH)
 	line("Account", d.Account)
 	for _, e := range d.DeclaredEnv {
@@ -131,6 +133,9 @@ func nextStep(d Diagnostic) string {
 		return "the harness did not answer in time; check its output and the host's load, then retry"
 	case ClassExited:
 		return "the harness exited on its own; read its output in the detail below"
+	}
+	if d.Error != "" {
+		return "read the error in the detail below, then retry"
 	}
 	return "run evener doctor harnesses on the host for the full record"
 }

@@ -58,7 +58,7 @@ func harnessProfile(root string, entry acpprofile.InventoryEntry) HarnessProfile
 		ID:         entry.ID,
 		Registered: entry.Registered,
 		Launchable: entry.Installed && !entry.LaunchBlocked,
-		Resolution: acpdiag.ResolutionFrom(root, entry),
+		Resolution: acpdiag.ResolutionFrom(entry),
 	}
 	failure, found, err := acpdiag.Load(root, entry.ID)
 	switch {
@@ -68,9 +68,20 @@ func harnessProfile(root string, entry acpprofile.InventoryEntry) HarnessProfile
 		p.LastFailure = &failure
 		p.ShellDiffers = p.Resolution.Connector != failure.Resolution.Connector ||
 			p.Resolution.AgentPath != failure.Resolution.AgentPath ||
-			os.Getenv("PATH") != failure.PATH
+			launchPath() != failure.PATH
 	}
 	return p
+}
+
+// launchPath is the PATH this process's environment gives a harness: the
+// recorded PATH went through the same normalization.
+func launchPath() string {
+	for _, kv := range (acpprofile.Profile{}).Environment(os.Environ()) {
+		if path, ok := strings.CutPrefix(kv, "PATH="); ok {
+			return path
+		}
+	}
+	return ""
 }
 
 // Summary returns the report without any profile's Detail tier, for surfaces
@@ -143,6 +154,7 @@ func writeResolution(b *strings.Builder, r acpdiag.Resolution) {
 	line("Registry", r.RegistryPath)
 	line("Connector", r.Connector)
 	line("Agent", r.AgentPath)
+	line("Command", r.Command)
 	if r.Missing != nil {
 		line("Missing", r.Missing.Program)
 		line("Install", r.Missing.Install)

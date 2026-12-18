@@ -107,6 +107,18 @@ func TestPeerErrorIsScrubbed(t *testing.T) {
 	}
 }
 
+func TestPeerErrorMessageIsCapped(t *testing.T) {
+	// Each 3-byte rune straddles the cap.
+	cmd := command(t, "reject:session/new")
+	rejectWith(cmd, "-32603")
+	cmd.Env = append(cmd.Env, "EVENER_ACP_TEST_MESSAGE="+strings.Repeat("€", maxPeerErrorData))
+	_, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, nil)
+	le := asLaunchError(t, err)
+	if le.Peer == nil || len(le.Peer.Message) == 0 || len(le.Peer.Message) > maxPeerErrorData || !utf8.ValidString(le.Peer.Message) {
+		t.Fatalf("message is %d bytes", len(le.Peer.Message))
+	}
+}
+
 func TestScrubJSONKeepsValidJSONAndScrubsEscapedValues(t *testing.T) {
 	secrets := map[string]string{`quote"secret-0123`: "$Q"}
 	got := scrubJSON([]byte(`{"a":["x quote\"secret-0123 y",1],"b":null}`), secrets)
