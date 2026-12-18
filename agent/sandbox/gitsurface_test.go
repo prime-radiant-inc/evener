@@ -3,10 +3,12 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -44,6 +46,315 @@ func readFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(b)
+}
+
+// TestRestrictedBwrapOmitsMainCheckoutSubmodulePointer is a PR #8899 review
+// regression: a linked worktree's common dir contains a submodule initialized in
+// the main checkout, but that checkout's submodule .git pointer is outside the
+// lane's grants. It must not be protected (and therefore mounted) at all.
+func TestRestrictedBwrapOmitsMainCheckoutSubmodulePointer(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	lane := filepath.Join(base, "lane")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	lane = clean(lane)
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeRestricted, Network: &net}, bwrapFacts(home), lane)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	external := filepath.Join(main, "sub", ".git")
+	if slices.Contains(rp.Git.ProtectedPaths, external) {
+		t.Errorf("linked worktree protects a pointer outside its grants: %q", external)
+	}
+	args := buildBwrapArgv(rp, "", lane)
+	if hasSeq(args, "--ro-bind", external, external) {
+		t.Errorf("restricted bwrap args mount a pointer outside the session's grants: %v", args)
+	}
+}
+
+// A session's resolved policy is static, so a submodule removed after resolution
+// must not be pinned as an empty .git file on the next sandboxed command. Missing
+// config/hook surfaces keep their existing pinning behavior.
+func TestBwrapSkipsMissingSubmodulePointer(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	super = clean(super)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), super)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	pointer := filepath.Join(super, "sub", ".git")
+	mustContain(t, rp.Git.ProtectedPaths, pointer, "ProtectedPaths (submodule pointer at resolve)")
+	if err := os.Remove(pointer); err != nil {
+		t.Fatalf("remove submodule pointer: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", super)
+	if hasSeq(args, "--ro-bind", "/dev/null", pointer) {
+		t.Errorf("missing submodule pointer must not be pinned: %v", args)
+	}
+	missingConfig := filepath.Join(super, ".git", "config.worktree")
+	mustContain(t, rp.Git.ProtectedPaths, missingConfig, "ProtectedPaths (missing config.worktree)")
+	if !hasSeq(args, "--ro-bind", "/dev/null", missingConfig) {
+		t.Errorf("missing config surfaces must keep their existing pinning: %v", args)
+	}
+}
+
+// A linked worktree's bwrap common-dir bind is writable, so a sibling lane's
+// submodule metadata under .git/worktrees/<id>/modules must be protected too.
+// The sibling checkout's own .git pointer stays outside the active checkout.
+func TestLinkedWorktreeProtectsSiblingSubmoduleMetadata(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	laneA := filepath.Join(base, "lane-a")
+	laneB := filepath.Join(base, "lane-b")
+	gittest.Run(t, main, "worktree", "add", "-q", laneA)
+	gittest.Run(t, main, "worktree", "add", "-q", laneB)
+	gittest.Run(t, laneB, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	laneA = clean(laneA)
+	laneB = clean(laneB)
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), laneA)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	siblingConfig := filepath.Join(main, ".git", "worktrees", "lane-b", "modules", "sub", "config")
+	siblingHooks := filepath.Join(main, ".git", "worktrees", "lane-b", "modules", "sub", "hooks")
+	mustContain(t, rp.Git.ProtectedPaths, siblingConfig, "ProtectedPaths (sibling submodule config)")
+	mustContain(t, rp.Git.ProtectedPaths, siblingHooks, "ProtectedPaths (sibling submodule hooks)")
+	args := buildBwrapArgv(rp, "", laneA)
+	if !hasSeq(args, "--ro-bind", siblingConfig, siblingConfig) {
+		t.Errorf("sibling submodule config must be re-bound read-only: %v", args)
+	}
+	if !hasSeq(args, "--ro-bind", siblingHooks, siblingHooks) {
+		t.Errorf("sibling submodule hooks must be re-bound read-only: %v", args)
+	}
+	if slices.Contains(rp.Git.ProtectedPaths, filepath.Join(laneB, "sub", ".git")) {
+		t.Errorf("sibling checkout pointer must stay outside the active checkout: %q", filepath.Join(laneB, "sub", ".git"))
+	}
+}
+
+// A worktree registry that is a symlink out of the authorized write root must
+// not let pinning or preparation create files at the link target.
+func TestGitSurfacesRefuseSymlinkedWorktreeRegistry(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(filepath.Join(outside, "lane"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(main, ".git", "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(main, ".git", "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	escaped := filepath.Join(main, ".git", "worktrees", "lane", "commondir")
+	args := buildBwrapArgv(rp, "", main)
+	if hasSeq(args, "--ro-bind", "/dev/null", escaped) {
+		t.Errorf("missing surface behind a symlinked registry must not be pinned: %v", args)
+	}
+	if err := prepareGitSurfaces(rp); err != nil {
+		t.Fatalf("prepareGitSurfaces: %v", err)
+	}
+	if pathExists(filepath.Join(outside, "lane", "commondir")) {
+		t.Errorf("preparation escaped the authorized write root through the symlinked registry")
+	}
+}
+
+// requireMountOrder asserts that first appears in args before second.
+func requireMountOrder(t *testing.T, args []string, first, second []string, label string) {
+	t.Helper()
+	i, j := seqIndex(args, first...), seqIndex(args, second...)
+	if i < 0 {
+		t.Errorf("%s: missing %v", label, first)
+	}
+	if j < 0 {
+		t.Errorf("%s: missing %v", label, second)
+	}
+	if i >= 0 && j >= 0 && i > j {
+		t.Errorf("%s: %v must precede %v", label, first, second)
+	}
+}
+
+// A redirect file's writable ancestor directories must be pinned as
+// mountpoints before the file itself is made read-only; otherwise a sandboxed
+// process can rename an ancestor out from under the read-only mount.
+func TestBwrapRedirectMountsHaveStableAncestors(t *testing.T) {
+	requireGit(t)
+	main, laneA, _ := twoLinkedLanes(t)
+	upstreamBase := clean(t.TempDir())
+	upstream := filepath.Join(upstreamBase, "upstream")
+	gittest.Run(t, upstreamBase, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, laneA, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	main, laneA = clean(main), clean(laneA)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), laneA)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", laneA)
+
+	// Submodule pointer: its writable parent must be a mountpoint first.
+	subDir := filepath.Join(laneA, "sub")
+	pointer := filepath.Join(subDir, ".git")
+	requireMountOrder(t, args,
+		[]string{"--bind", subDir, subDir},
+		[]string{"--ro-bind", pointer, pointer},
+		"submodule pointer ancestor")
+
+	// Linked-worktree redirect files: the shared worktrees dir must be pinned.
+	worktreesRoot := filepath.Dir(rp.Git.GitDir)
+	for _, leaf := range []string{"commondir", "gitdir"} {
+		redirect := filepath.Join(rp.Git.GitDir, leaf)
+		requireMountOrder(t, args,
+			[]string{"--bind", worktreesRoot, worktreesRoot},
+			[]string{"--ro-bind", redirect, redirect},
+			"linked worktree "+leaf+" ancestor")
+	}
+
+	// Ordinary checkout write roots keep their writable binds.
+	if !hasSeq(args, "--bind", laneA, laneA) {
+		t.Errorf("lane worktree write root must stay writable: %v", args)
+	}
+	if !hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
+		t.Errorf("common dir write grant must stay writable: %v", args)
+	}
+
+	// Trusted worktree removal must not inherit ancestor pins for lane registry
+	// dirs; its control policy already drops their protected paths.
+	control, err := rp.ControlPolicy(main)
+	if err != nil {
+		t.Fatalf("ControlPolicy: %v", err)
+	}
+	controlArgs := buildBwrapArgv(*control, "", main)
+	laneGitDir := filepath.Join(main, ".git", "worktrees", filepath.Base(laneA))
+	if hasSeq(controlArgs, "--bind", laneGitDir, laneGitDir) {
+		t.Errorf("control policy must not pin the lane registry dir: %v", controlArgs)
+	}
+	if hasSeq(controlArgs, "--ro-bind", filepath.Join(laneGitDir, "commondir"), filepath.Join(laneGitDir, "commondir")) {
+		t.Errorf("control policy must leave lane registry files removable: %v", controlArgs)
+	}
+}
+
+// A missing include target is still pinned when its existing ancestor is
+// beneath an authorized write root. A directory that escapes the root through
+// a symlink is not a missing directory and must not be pinned.
+func TestBwrapPinsMissingIncludeTargetWithAbsentParent(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "main")
+	target := filepath.Join(main, "missing", "dir", "included.cfg")
+	appendFile(t, filepath.Join(main, ".git", "config"), "\n[include]\n\tpath = ../missing/dir/included.cfg\n")
+	main = clean(main)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	args := buildBwrapArgv(rp, "", main)
+	if !hasSeq(args, "--ro-bind", "/dev/null", target) {
+		t.Errorf("missing include target under an existing ancestor must stay pinned: %v", args)
+	}
+
+	outside := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(main, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	escapeTarget := filepath.Join(main, "escape", "included.cfg")
+	appendFile(t, filepath.Join(main, ".git", "config"), "\n[include]\n\tpath = ../escape/included.cfg\n")
+	rp, err = Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve with symlink escape: %v", err)
+	}
+	args = buildBwrapArgv(rp, "", main)
+	if hasSeq(args, "--ro-bind", "/dev/null", escapeTarget) {
+		t.Errorf("include target behind a symlink escape must not be pinned: %v", args)
+	}
+}
+
+// TestWritableBwrapOmitsRemovedSubmodulePointer is a PR #8899 review regression:
+// git rm removes the submodule checkout but leaves its module git dir and
+// core.worktree. Protecting the missing .git path would make bwrap materialize an
+// empty file there. Initialized submodule pointers stay protected.
+func TestWritableBwrapOmitsRemovedSubmodulePointer(t *testing.T) {
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "keep")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "gone")
+	gittest.Run(t, super, "rm", "-q", "-f", "gone")
+	super = clean(super)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), super)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	keep := filepath.Join(super, "keep", ".git")
+	gone := filepath.Join(super, "gone", ".git")
+	mustContain(t, rp.Git.ProtectedPaths, keep, "ProtectedPaths (initialized submodule pointer)")
+	if slices.Contains(rp.Git.ProtectedPaths, gone) {
+		t.Errorf("removed submodule pointer must not be protected: %q", gone)
+	}
+	args := buildBwrapArgv(rp, "", super)
+	if !hasSeq(args, "--ro-bind", keep, keep) {
+		t.Errorf("initialized submodule pointer must stay protected: %v", args)
+	}
+	if hasSeq(args, "--ro-bind", "/dev/null", gone) {
+		t.Errorf("removed submodule pointer must not be pinned: %v", args)
+	}
+	if pathExists(gone) {
+		t.Errorf("removed submodule path must stay absent: %q", gone)
+	}
 }
 
 // A main checkout has no commondir, and it sits under the worktree write root —
@@ -215,9 +526,17 @@ func TestBwrapCommonDirNotGrantedForMainCheckout(t *testing.T) {
 	if got := commonDirWriteGrant(rp); got != "" {
 		t.Errorf("a main checkout's .git is already under the worktree write root; extra grant %q is a widening", got)
 	}
+	// .git may be pinned once as a mountpoint to stabilize its redirect files,
+	// but a second bind would be the separate common-dir write grant.
 	args := buildBwrapArgv(rp, t.TempDir(), cwd)
-	if hasSeq(args, "--bind", rp.Git.CommonDir, rp.Git.CommonDir) {
-		t.Errorf("main checkout must not get a separate common-dir bind: %v", args)
+	binds := 0
+	for i := 0; i+2 < len(args); i++ {
+		if args[i] == "--bind" && args[i+1] == rp.Git.CommonDir && args[i+2] == rp.Git.CommonDir {
+			binds++
+		}
+	}
+	if binds != 1 {
+		t.Errorf("main checkout common dir must be bound once as a stabilized ancestor, not granted separately: %v", args)
 	}
 }
 

@@ -27,6 +27,38 @@ func twoLinkedLanes(t *testing.T) (string, string, string) {
 	return main, identifier.ResolveClean(laneA), identifier.ResolveClean(laneB)
 }
 
+func TestControlPolicyLeavesLaneRegistryRemovable(t *testing.T) {
+	main, laneA, _ := twoLinkedLanes(t)
+	facts := bwrapFacts(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, facts, laneA)
+	if err != nil {
+		t.Fatalf("resolve at lane A: %v", err)
+	}
+	control, err := rp.ControlPolicy(main)
+	if err != nil {
+		t.Fatalf("ControlPolicy: %v", err)
+	}
+	registry := filepath.Join(main, ".git", "worktrees")
+	if !isUnderAnyRoot(registry, control.Spawned.WriteRoots) {
+		t.Fatalf("control policy must grant the lane registry writable: %v", control.Spawned.WriteRoots)
+	}
+	for _, p := range control.Git.ProtectedPaths {
+		if p != registry && isUnderAnyRoot(p, []string{registry}) {
+			t.Errorf("control policy keeps lane registry path %q write-denied, so git worktree remove cannot delete it", p)
+		}
+	}
+	// The ordinary session policy must keep the lane's redirect files protected.
+	ordinary, err := rp.ReRoot(main)
+	if err != nil {
+		t.Fatalf("re-root ordinary policy to main: %v", err)
+	}
+	commondir := filepath.Join(registry, filepath.Base(laneA), "commondir")
+	if !slices.Contains(ordinary.Git.ProtectedPaths, commondir) {
+		t.Errorf("ordinary policy must keep lane commondir protected: %q", commondir)
+	}
+}
+
 func TestReRootToLinkedWorktree(t *testing.T) {
 	_, laneA, laneB := twoLinkedLanes(t)
 	facts := bwrapFacts(t.TempDir())

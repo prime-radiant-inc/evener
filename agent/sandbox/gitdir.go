@@ -1,11 +1,14 @@
 package sandbox
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/identifier"
@@ -296,8 +299,24 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 		}
 	}
 	// Submodule config/hook surfaces of nested modules (protect .git/modules/*/config).
-	for _, mp := range moduleConfigProtections(commonDir) {
-		l.ProtectedPaths = appendUnique(l.ProtectedPaths, mp)
+	// A submodule's in-worktree .git pointer is protected only when it lives in the
+	// active worktree: a linked lane's common dir also names submodules initialized
+	// in the main checkout, and protecting those external pointers would mount a
+	// host file the lane's policy never granted. A linked worktree also has its own
+	// worktrees/<id>/modules, which its whole-git-dir writable grant covers, so scan
+	// that tree too.
+	moduleRoots := []string{commonDir}
+	// The common dir is bound writable as a whole for linked worktrees, and a
+	// main checkout's .git sits inside its writable worktree root, so every
+	// linked worktree's module store under worktrees/<id> is writable too.
+	moduleRoots = append(moduleRoots, worktreeGitDirs(commonDir)...)
+	for _, root := range moduleRoots {
+		for _, mp := range moduleConfigProtections(root) {
+			if filepath.Base(mp) == ".git" && !isUnderAnyRoot(mp, []string{l.WorktreeRoot}) {
+				continue
+			}
+			l.ProtectedPaths = appendUnique(l.ProtectedPaths, mp)
+		}
 	}
 
 	// A git dir outside the worktree (linked worktree / submodule) must be
@@ -314,35 +333,46 @@ func newLayout(kind WorkspaceKind, worktreeRoot, gitDir, commonDir string) GitLa
 	return l
 }
 
-// gitDirProtectedSurfaces returns the config + hook surfaces of a single git dir
-// that stay write-denied: its own config, config.worktree, and hooks, PLUS each
-// per-worktree worktrees/<id>/config.worktree (and config), which can independently
-// carry a core.hooksPath redirect. Paths are listed whether or not they exist yet
-// (protecting a not-yet-created surface denies a plant).
+// gitDirProtectedSurfaces returns the write-denied surfaces of a single git dir:
+// its own gitProtectedLeaves, plus the same set for each worktrees/<id>/
+// directory (config.worktree can carry core.hooksPath; commondir redirects the
+// common dir). Paths are listed whether or not they exist yet.
 func gitDirProtectedSurfaces(gitDir string) []string {
 	out := make([]string, 0, len(gitProtectedLeaves)+2)
 	for _, leaf := range gitProtectedLeaves {
 		out = append(out, filepath.Join(gitDir, leaf))
 	}
-	worktreesRoot := filepath.Join(gitDir, "worktrees")
-	entries, err := os.ReadDir(worktreesRoot)
-	if err != nil {
-		return out
-	}
-	for _, e := range entries {
-		if e.IsDir() {
-			wtDir := filepath.Join(worktreesRoot, e.Name())
-			out = append(out, filepath.Join(wtDir, "config.worktree"), filepath.Join(wtDir, "config"))
+	for _, wtDir := range worktreeGitDirs(gitDir) {
+		for _, leaf := range gitProtectedLeaves {
+			out = append(out, filepath.Join(wtDir, leaf))
 		}
 	}
 	return out
 }
 
+// worktreeGitDirs returns the per-worktree git dirs registered under
+// <gitDir>/worktrees, shared by config-surface protection and module scanning.
+func worktreeGitDirs(gitDir string) []string {
+	worktreesRoot := filepath.Join(gitDir, "worktrees")
+	entries, err := os.ReadDir(worktreesRoot)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, filepath.Join(worktreesRoot, e.Name()))
+		}
+	}
+	return dirs
+}
+
 // moduleConfigProtections walks <commonDir>/modules (if present) and returns the
-// config + hook surfaces of every nested submodule git dir, so classifying a
-// superproject protects its submodules' persistence vectors too. It prunes the
-// large content subtrees (objects/refs/logs) — which never hold a config surface —
-// so the walk is a config-surface scan, not a full object-store traversal.
+// config + hook surfaces of every nested submodule git dir, plus each submodule's
+// in-worktree .git pointer. It prunes a registered git dir's content subtrees
+// (objects/refs/logs/worktrees), which never hold config surfaces; under modules/
+// those names are also legal submodule path components, so the prune is gated on
+// the protected config registry, not on the name.
 func moduleConfigProtections(commonDir string) []string {
 	modulesRoot := filepath.Join(commonDir, "modules")
 	info, err := os.Stat(modulesRoot)
@@ -350,6 +380,7 @@ func moduleConfigProtections(commonDir string) []string {
 		return nil
 	}
 	var out []string
+	registered := registeredModuleGitDirs(commonDir)
 	// A submodule git dir is any directory under modules/ that holds a "config"
 	// file; protect its full surface set (incl. its own per-worktree configs).
 	_ = gitWalkDir(modulesRoot, func(path string, d fs.DirEntry, err error) error {
@@ -358,17 +389,184 @@ func moduleConfigProtections(commonDir string) []string {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case "objects", "refs", "logs", "worktrees":
-				return fs.SkipDir // no config surface here; worktrees handled per git dir
+			case "objects", "refs", "logs":
+				if isGitDir(filepath.Dir(path)) {
+					return fs.SkipDir
+				}
+			case "worktrees":
+				parent := filepath.Dir(path)
+				// A registered name may be only a path prefix whose git dir
+				// was never created, so prune its storage dirs only when
+				// the parent really is a git dir.
+				if registered[parent] && isGitDir(parent) {
+					return fs.SkipDir
+				}
 			}
 			return nil
 		}
-		if d.Name() == "config" {
-			out = append(out, gitDirProtectedSurfaces(filepath.Dir(path))...)
+		if d.Name() == "config" && isGitDir(filepath.Dir(path)) {
+			gitDir := filepath.Dir(path)
+			out = append(out, gitDirProtectedSurfaces(gitDir)...)
+			out = append(out, submoduleWorktreeGitPointer(gitDir)...)
 		}
 		return nil
 	})
 	return out
+}
+
+// isGitDir reports whether dir is an existing git dir: it holds non-directory
+// config and HEAD files. A registered name may be only a path prefix, and a
+// deinitialized submodule may leave a loose refs/heads/config; neither is a git
+// dir.
+func isGitDir(dir string) bool {
+	for _, name := range []string{"config", "HEAD"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// registeredModuleGitDirs returns submodule git dirs registered in protected
+// config: commonDir/config and, recursively, each registered submodule's config.
+// A planted config must never make a real submodule path look like a content
+// subtree, so only registered dirs are prune candidates.
+func registeredModuleGitDirs(commonDir string) map[string]bool {
+	out := map[string]bool{}
+	var add func(gitDir string)
+	add = func(gitDir string) {
+		for _, name := range submoduleNames(filepath.Join(gitDir, "config")) {
+			sub := filepath.Join(gitDir, "modules", name)
+			if out[sub] {
+				continue
+			}
+			out[sub] = true
+			add(sub)
+		}
+	}
+	add(commonDir)
+	return out
+}
+
+// gitMetadataMaxBytes bounds a git metadata read. Real configs and submodule
+// registries are tiny; a larger file is corrupt or hostile.
+const gitMetadataMaxBytes = 1 << 20
+
+// openGitMetadataFile resolves path and opens it as a regular file without
+// blocking on a special file or reading a pseudo-filesystem stream.
+func openGitMetadataFile(path string) (*os.File, error) {
+	target := path
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		target = resolved
+	} else if info, lerr := os.Lstat(path); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("open %q: %w", path, identifier.ErrNotRegularFile)
+	}
+	f, err := identifier.OpenRegularNoFollow(target)
+	if err != nil {
+		return nil, err
+	}
+	if identifier.FDOnPseudoMount(int(f.Fd())) {
+		_ = f.Close()
+		return nil, fmt.Errorf("open %q: %w", path, identifier.ErrNotRegularFile)
+	}
+	return f, nil
+}
+
+// readGitMetadataFile resolves path first, then reads only a regular file
+// without blocking on special files or pseudo-filesystem streams, and bounds the
+// bytes.
+func readGitMetadataFile(path string) ([]byte, error) {
+	f, err := openGitMetadataFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, gitMetadataMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > gitMetadataMaxBytes {
+		return nil, fmt.Errorf("read %q: git metadata file exceeds %d bytes", path, gitMetadataMaxBytes)
+	}
+	return data, nil
+}
+
+func submoduleNames(path string) []string {
+	data, err := readGitMetadataFile(path)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for raw := range strings.SplitSeq(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "[") {
+			continue
+		}
+		end := strings.Index(line, "]")
+		if end < 0 {
+			continue
+		}
+		if name, ok := submoduleSectionName(line[:end+1]); ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func submoduleSectionName(header string) (string, bool) {
+	h := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(header), "["), "]"))
+	const section = "submodule"
+	if len(h) <= len(section) || !strings.EqualFold(h[:len(section)], section) {
+		return "", false
+	}
+	rest := strings.TrimSpace(h[len(section):])
+	if !strings.HasPrefix(rest, "\"") {
+		return "", false
+	}
+	return quotedConfigValue(rest)
+}
+
+// submoduleWorktreeGitPointer returns the in-worktree .git entry of the
+// submodule whose git dir is gitDir. The protected config's core.worktree names
+// the worktree, and that .git file is a git-dir redirect surface, so it must be
+// write-denied like the classified workspace's own pointer. A .git DIRECTORY is
+// a real git dir, not a redirect, and is left alone.
+func submoduleWorktreeGitPointer(gitDir string) []string {
+	data, err := readGitMetadataFile(filepath.Join(gitDir, "config"))
+	if err != nil {
+		return nil //nolint:nilerr // an unreadable config has no worktree to protect
+	}
+	worktree := parseCoreWorktree(string(data))
+	if parseWorktreeConfigEnabled(string(data)) {
+		if extra, err := readGitMetadataFile(filepath.Join(gitDir, "config.worktree")); err == nil {
+			if wt := parseCoreWorktree(string(extra)); wt != "" {
+				worktree = wt
+			}
+		}
+	}
+	if worktree == "" {
+		return nil
+	}
+	if !filepath.IsAbs(worktree) {
+		worktree = filepath.Join(gitDir, worktree)
+	}
+	pointer := filepath.Join(identifier.ResolveClean(worktree), ".git")
+	content, err := identifier.ReadGitPointerFile(pointer)
+	if err != nil {
+		return nil
+	}
+	target, ok := identifier.ParseGitdirPointer(string(content))
+	if !ok {
+		return nil
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(pointer), target)
+	}
+	if identifier.ResolveClean(target) != identifier.ResolveClean(gitDir) {
+		return nil
+	}
+	return []string{pointer}
 }
 
 // gitConfigIncludeMaxDepth bounds recursion through chained config includes so a
@@ -424,14 +622,19 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	}
 	seen[configFile] = true
 
-	data, err := os.ReadFile(configFile)
+	f, err := openGitMetadataFile(configFile)
 	if err != nil {
 		return nil, nil //nolint:nilerr // a not-yet-created/unreadable config has no includes to follow
+	}
+	defer func() { _ = f.Close() }()
+	paths, err := parseIncludePathsStream(f)
+	if err != nil {
+		return nil, err
 	}
 	configDir := filepath.Dir(configFile)
 
 	var out []string
-	for _, v := range parseIncludePaths(string(data)) {
+	for _, v := range paths {
 		if strings.HasPrefix(v, "~") {
 			continue // home-relative; a home directory is never a writable root
 		}
@@ -458,17 +661,15 @@ func scanConfigIncludes(configFile string, writable []string, seen map[string]bo
 	return out, nil
 }
 
-// parseIncludePaths extracts the `path` values of [include] and [includeIf "..."]
-// sections from git config text. It ignores the includeIf CONDITION — we treat
-// every include as active (fail closed) rather than trying to evaluate it — and
-// returns only the raw, quote-trimmed path values. It is a deliberately small
-// git-config reader: enough to find include directives, handling both the
-// canonical multi-line form and a same-line "[include] path = x".
-func parseIncludePaths(text string) []string {
-	var out []string
+// parseIncludePathsStream reads include directives from r with bounded memory,
+// so a config larger than gitMetadataMaxBytes still contributes its includes.
+func parseIncludePathsStream(r io.Reader) ([]string, error) {
+	var paths []string
 	inInclude := false
-	for raw := range strings.SplitSeq(text, "\n") {
-		line := strings.TrimSpace(raw)
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), gitMetadataMaxBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
@@ -481,7 +682,7 @@ func parseIncludePaths(text string) []string {
 			inInclude = isIncludeSectionHeader(line[:end+1])
 			if rest := strings.TrimSpace(line[end+1:]); inInclude && rest != "" {
 				if p := includePathValue(rest); p != "" {
-					out = append(out, p)
+					paths = append(paths, p)
 				}
 			}
 			continue
@@ -490,37 +691,103 @@ func parseIncludePaths(text string) []string {
 			continue
 		}
 		if p := includePathValue(line); p != "" {
-			out = append(out, p)
+			paths = append(paths, p)
 		}
 	}
-	return out
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	return paths, nil
 }
 
 // isIncludeSectionHeader reports whether a "[section ...]" header names the
 // include or includeIf section (case-insensitive, matching git).
 func isIncludeSectionHeader(header string) bool {
+	h := configSectionName(header)
+	return strings.EqualFold(h, "include") || strings.EqualFold(h, "includeIf")
+}
+
+// configSectionName returns the section name of a "[section ...]" header,
+// dropping a subsection and any trailing syntax.
+func configSectionName(header string) string {
 	h := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(header), "["), "]")
 	h = strings.TrimSpace(h)
 	if i := strings.IndexAny(h, " \t\""); i >= 0 {
 		h = h[:i]
 	}
-	return strings.EqualFold(h, "include") || strings.EqualFold(h, "includeIf")
+	return h
+}
+
+// configValueInSection returns the value of key in the named git config
+// section, or "" when the section or key is absent.
+func configValueInSection(text, section, key string) string {
+	inSection := false
+	var value string
+	for raw := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			end := strings.Index(line, "]")
+			inSection = end >= 0 && strings.EqualFold(configSectionName(line[:end+1]), section)
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		if v := configValueForKey(line, key); v != "" {
+			value = v
+		}
+	}
+	return value
+}
+
+// parseWorktreeConfigEnabled reports whether Git reads config.worktree.
+func parseWorktreeConfigEnabled(text string) bool {
+	v := configValueInSection(text, "extensions", "worktreeConfig")
+	return v != "" && parseGitConfigBool(v)
+}
+
+func parseGitConfigBool(v string) bool {
+	if b, err := strconv.ParseBool(v); err == nil {
+		return b
+	}
+	switch strings.ToLower(v) {
+	case "yes", "on":
+		return true
+	case "no", "off":
+		return false
+	}
+	n, err := strconv.Atoi(v)
+	return err == nil && n != 0
+}
+
+// parseCoreWorktree extracts core.worktree from a protected submodule config.
+// Empty means unset, in which case git uses its default worktree.
+func parseCoreWorktree(text string) string {
+	return configValueInSection(text, "core", "worktree")
 }
 
 // includePathValue returns the path value of a "path = <value>" config line
-// (empty if the line is not a path key). It strips surrounding double quotes and,
-// for an unquoted value, an inline # or ; comment.
+// (empty if the line is not a path key).
 func includePathValue(line string) string {
-	key, value, found := strings.Cut(line, "=")
+	return configValueForKey(line, "path")
+}
+
+// configValueForKey returns key's value from a "key = value" config line,
+// stripping surrounding double quotes or an inline # or ; comment.
+func configValueForKey(line, key string) string {
+	k, value, found := strings.Cut(line, "=")
 	if !found {
 		return ""
 	}
-	if !strings.EqualFold(strings.TrimSpace(key), "path") {
+	if !strings.EqualFold(strings.TrimSpace(k), key) {
 		return ""
 	}
 	val := strings.TrimSpace(value)
 	if len(val) >= 2 && val[0] == '"' {
-		if parsed, ok := quotedIncludePathValue(val); ok {
+		if parsed, ok := quotedConfigValue(val); ok {
 			return parsed
 		}
 		return ""
@@ -531,11 +798,11 @@ func includePathValue(line string) string {
 	return val
 }
 
-// quotedIncludePathValue returns the first complete double-quoted git-config
+// quotedConfigValue returns the first complete double-quoted git-config
 // value. Git permits escaped quotes and backslashes in a quoted value; scanning
 // the closing quote rather than using strings.Index prevents an escaped quote in
-// an include path from truncating the path and bypassing include protection.
-func quotedIncludePathValue(value string) (string, bool) {
+// a value from truncating it and bypassing protection.
+func quotedConfigValue(value string) (string, bool) {
 	var out strings.Builder
 	for i := 1; i < len(value); i++ {
 		switch value[i] {

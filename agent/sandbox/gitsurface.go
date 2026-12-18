@@ -1,11 +1,13 @@
 package sandbox
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // gitSurfaceInertContent returns the content evener writes when it must materialize
@@ -72,11 +74,65 @@ func prepareGitSurfaces(rp ResolvedPolicy) error {
 		if !ok || pathExists(p) || !isUnderAnyRoot(p, writeRoots) {
 			continue
 		}
-		if err := createFileIfAbsent(p, content); err != nil {
+		dir, err := openDirBeneath(writeRoots, filepath.Dir(p))
+		if err != nil {
+			continue // the registry parent escapes the authorized roots
+		}
+		if err := createFileIfAbsent(dir, filepath.Base(p), content); err != nil {
+			_ = dir.Close()
 			return fmt.Errorf("sandbox: preparing git surface %s: %w", p, err)
 		}
+		_ = dir.Close()
 	}
 	return nil
+}
+
+// openDirBeneath opens dir beneath an authorized write root. os.Root refuses
+// symlink escapes from the root, so a registry directory swapped for a link to
+// outside the grant cannot be used for preparation or pinning.
+func openDirBeneath(roots []string, dir string) (*os.Root, error) {
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		r, err := os.OpenRoot(root)
+		if err != nil {
+			continue
+		}
+		if rel == "." {
+			return r, nil
+		}
+		d, err := r.OpenRoot(rel)
+		_ = r.Close()
+		if err == nil {
+			return d, nil
+		}
+	}
+	return nil, fmt.Errorf("sandbox: directory %q is not beneath an authorized write root", dir)
+}
+
+// existingDirBeneath reports whether dir or its nearest existing ancestor is
+// beneath an authorized write root. A missing directory is not a symlink
+// escape; an existing path that resolves outside the root is.
+func existingDirBeneath(roots []string, dir string) bool {
+	for {
+		if _, err := os.Stat(dir); err == nil {
+			d, err := openDirBeneath(roots, dir)
+			if err != nil {
+				return false
+			}
+			_ = d.Close()
+			return true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // createFileIfAbsent creates path holding content and does NOTHING when path
@@ -93,27 +149,26 @@ func prepareGitSurfaces(rp ResolvedPolicy) error {
 // The result is deliberately NOT cleaned up at teardown: a commondir holding "."
 // is semantically correct for that git dir and inert to leave behind, whereas
 // deleting it would race every concurrent session that has it bind-mounted.
-func createFileIfAbsent(path, content string) error {
-	dir := filepath.Dir(path)
-	staged, err := os.CreateTemp(dir, ".evener-sandbox-*")
+func createFileIfAbsent(dir *os.Root, name, content string) error {
+	tmp := ".evener-sandbox-" + rand.Text()
+	staged, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	name := staged.Name()
-	defer func() { _ = os.Remove(name) }()
+	defer func() { _ = dir.Remove(tmp) }()
 
 	if _, err := staged.WriteString(content); err != nil {
+		_ = staged.Close()
+		return err
+	}
+	if err := staged.Chmod(0o644); err != nil {
 		_ = staged.Close()
 		return err
 	}
 	if err := staged.Close(); err != nil {
 		return err
 	}
-	// git writes these surfaces world-readable; CreateTemp makes them 0600.
-	if err := os.Chmod(name, 0o644); err != nil {
-		return err
-	}
-	if err := os.Link(name, path); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := dir.Link(tmp, name); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	return nil

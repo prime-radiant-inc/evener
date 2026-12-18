@@ -6,11 +6,23 @@ import (
 	"testing"
 )
 
+// createFileIfAbsentAt opens the parent directory as a confined root and
+// creates name beneath it, matching the production caller's shape.
+func createFileIfAbsentAt(t *testing.T, path, content string) error {
+	t.Helper()
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return createFileIfAbsent(dir, filepath.Base(path), content)
+}
+
 // TestCreateFileIfAbsent_Success covers the happy path of createFileIfAbsent.
 func TestCreateFileIfAbsent_Success(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "testfile")
-	if err := createFileIfAbsent(path, "content\n"); err != nil {
+	if err := createFileIfAbsentAt(t, path, "content\n"); err != nil {
 		t.Fatalf("createFileIfAbsent: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -30,7 +42,7 @@ func TestCreateFileIfAbsent_AlreadyExists(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := createFileIfAbsent(path, "newcontent"); err != nil {
+	if err := createFileIfAbsentAt(t, path, "newcontent"); err != nil {
 		t.Fatalf("createFileIfAbsent on existing file should succeed: %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -45,9 +57,9 @@ func TestCreateFileIfAbsent_AlreadyExists(t *testing.T) {
 // TestCreateFileIfAbsent_TempCreateError covers the error when the
 // temp directory does not exist (line 99-100).
 func TestCreateFileIfAbsent_TempCreateError(t *testing.T) {
-	// Parent directory does not exist → CreateTemp fails.
+	// Parent directory does not exist → opening the confined dir fails.
 	path := filepath.Join(t.TempDir(), "nonexistent_dir", "testfile")
-	if err := createFileIfAbsent(path, "content"); err == nil {
+	if err := createFileIfAbsentAt(t, path, "content"); err == nil {
 		t.Fatal("expected error for missing parent directory")
 	}
 }

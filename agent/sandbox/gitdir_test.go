@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,6 +274,476 @@ func TestClassifyMainCheckoutWithSubmoduleProtectsModuleConfig(t *testing.T) {
 	}
 	moduleConfig := filepath.Join(super, ".git", "modules", "sub", "config")
 	mustContain(t, got.ProtectedPaths, moduleConfig, "ProtectedPaths (submodule config)")
+	assertNoWritableProtected(t, got)
+}
+
+// A deinitialized submodule's object stores are not module search space, but
+// its worktrees and modules dirs can still hold nested submodule paths.
+func TestModuleConfigProtectionsSkipsDeinitializedObjectStores(t *testing.T) {
+	root := clean(t.TempDir())
+	moduleGit := filepath.Join(root, "modules", "outer")
+	for _, sub := range []string{"objects/pack", "refs/heads", "logs", "worktrees/inner", "modules/nested"} {
+		if err := os.MkdirAll(filepath.Join(moduleGit, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{moduleGit, filepath.Join(moduleGit, "worktrees", "inner"), filepath.Join(moduleGit, "modules", "nested")} {
+		if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[core]\n\trepositoryformatversion = 0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{
+		filepath.Join(moduleGit, "objects", "pack", "sentinel"),
+		filepath.Join(moduleGit, "refs", "heads", "sentinel"),
+		filepath.Join(moduleGit, "logs", "sentinel"),
+	} {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldWalk := gitWalkDir
+	var walked []string
+	gitWalkDir = func(root string, fn fs.WalkDirFunc) error {
+		return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			walked = append(walked, path)
+			return fn(path, d, err)
+		})
+	}
+	defer func() { gitWalkDir = oldWalk }()
+
+	got := moduleConfigProtections(root)
+	mustContain(t, got, filepath.Join(moduleGit, "modules", "nested", "config"), "nested module config")
+	mustContain(t, got, filepath.Join(moduleGit, "worktrees", "inner", "config"), "nested worktrees path config")
+	for _, skip := range []string{"objects", "refs", "logs"} {
+		prefix := filepath.Join(moduleGit, skip) + string(filepath.Separator)
+		for _, p := range walked {
+			if strings.HasPrefix(p, prefix) {
+				t.Errorf("walked %q under %s; deinitialized object store must be pruned", p, skip)
+			}
+		}
+	}
+}
+
+// A config larger than the bounded read cap still contributes its includes;
+// include scanning streams from the validated descriptor.
+func TestClassifyLargeConfigStillFollowsIncludes(t *testing.T) {
+	t.Parallel()
+	root := clean(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	included := filepath.Join(root, ".git", "included.cfg")
+	if err := os.WriteFile(included, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var config strings.Builder
+	for config.Len() <= gitMetadataMaxBytes {
+		config.WriteString("# padding padding padding padding padding\n")
+	}
+	config.WriteString("[include]\n\tpath = included.cfg\n")
+	if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte(config.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	mustContain(t, got.ProtectedPaths, included, "ProtectedPaths (include in large config)")
+}
+
+// TestClassifyMainCheckoutProtectsContentNamedSubmodule is the
+// F-8699387093 regression: a submodule registered at a path whose first
+// component is objects, refs, logs, or worktrees has its git dir under
+// .git/modules/<name>/..., and the modules walk must not prune those names as
+// if they were object-store subtrees.
+func TestClassifyMainCheckoutProtectsContentNamedSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	for _, tc := range []struct {
+		name   string
+		path   string
+		marker string
+	}{
+		{name: "objects", path: "objects/foo", marker: "config"},
+		{name: "refs", path: "refs/foo", marker: "config"},
+		{name: "logs", path: "logs/foo", marker: "config"},
+		{name: "worktrees", path: "worktrees/foo", marker: "config"},
+		// A planted config inside a path-component dir must not turn its
+		// child content-named dir into a prune candidate.
+		{name: "nested content names", path: "objects/refs/foo", marker: "objects/config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := clean(t.TempDir())
+			upstream := filepath.Join(base, "upstream")
+			super := filepath.Join(base, "super")
+			gittest.Run(t, base, "init", "-q", "upstream")
+			gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, base, "init", "-q", "super")
+			gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, tc.path)
+			super = clean(super)
+			// A config file planted outside the protected registry must not
+			// make the walk prune the real submodule path.
+			marker := filepath.Join(super, ".git", "modules", tc.marker)
+			if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(marker, []byte("[core]\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := ClassifyWorkspace(super, nil)
+			if err != nil {
+				t.Fatalf("ClassifyWorkspace: %v", err)
+			}
+			if got.Kind != MainCheckout {
+				t.Fatalf("Kind = %v, want MainCheckout", got.Kind)
+			}
+			moduleGitDir := filepath.Join(super, ".git", "modules", tc.path)
+			mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (submodule config)")
+			mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (submodule hooks)")
+			assertNoWritableProtected(t, got)
+		})
+	}
+}
+
+// An initialized submodule can keep core.worktree in config.worktree when
+// extensions.worktreeConfig is enabled. Pointer discovery must honor that
+// Git-supported location and Git's precedence when config also sets it.
+func TestClassifySubmoduleWorktreeConfigPointer(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	for _, tc := range []struct {
+		name    string
+		primary string
+	}{
+		{name: "config.worktree only"},
+		{name: "config.worktree overrides config", primary: "../../../decoy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := clean(t.TempDir())
+			upstream := filepath.Join(base, "upstream")
+			super := filepath.Join(base, "super")
+			gittest.Run(t, base, "init", "-q", "upstream")
+			gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, base, "init", "-q", "super")
+			gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+			gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+			moduleDir := filepath.Join(super, ".git", "modules", "sub")
+			gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "extensions.worktreeConfig", "true")
+			if tc.primary == "" {
+				gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "--unset", "core.worktree")
+			} else {
+				gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "core.worktree", tc.primary)
+			}
+			gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config.worktree"), "core.worktree", "../../../sub")
+			subWT := clean(filepath.Join(super, "sub"))
+			// Git's own selection is the oracle: config.worktree must win.
+			if root := gittest.Run(t, subWT, "rev-parse", "--show-toplevel"); root != subWT {
+				t.Fatalf("git worktree = %q, want %q", root, subWT)
+			}
+			var decoyPointer string
+			if tc.primary != "" {
+				decoy := clean(filepath.Join(moduleDir, tc.primary))
+				if err := os.MkdirAll(decoy, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				decoyPointer = filepath.Join(decoy, ".git")
+				if err := os.WriteFile(decoyPointer, []byte("gitdir: "+moduleDir+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			super = clean(super)
+
+			got, err := ClassifyWorkspace(super, nil)
+			if err != nil {
+				t.Fatalf("ClassifyWorkspace: %v", err)
+			}
+			mustContain(t, got.ProtectedPaths, filepath.Join(subWT, ".git"), "ProtectedPaths (config.worktree submodule pointer)")
+			if decoyPointer != "" && slices.Contains(got.ProtectedPaths, decoyPointer) {
+				t.Errorf("lower-priority config core.worktree won: %q", decoyPointer)
+			}
+			assertNoWritableProtected(t, got)
+		})
+	}
+}
+
+// A config file that is a symlink is read at its target, but relative includes
+// resolve from the logical file's directory, matching how git names the file.
+func TestClassifySymlinkedConfigUsesLogicalIncludeDir(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	root := filepath.Join(base, "repo")
+	gittest.Run(t, base, "init", "-q", "repo")
+	external := filepath.Join(base, "external")
+	if err := os.MkdirAll(external, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realConfig := filepath.Join(external, "config")
+	if err := os.WriteFile(realConfig, []byte("[include]\n\tpath = included.cfg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, ".git", "config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realConfig, filepath.Join(root, ".git", "config")); err != nil {
+		t.Fatal(err)
+	}
+	logicalInclude := filepath.Join(root, ".git", "included.cfg")
+	if err := os.WriteFile(logicalInclude, []byte("[core]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root = clean(root)
+
+	got, err := ClassifyWorkspace(root, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	mustContain(t, got.ProtectedPaths, logicalInclude, "ProtectedPaths (include beside logical config)")
+}
+
+// Git uses the last core.worktree value in each file, and config.worktree takes
+// precedence over config when extensions.worktreeConfig is enabled.
+func TestClassifySubmoduleWorktreeLastValueWins(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	moduleDir := filepath.Join(super, ".git", "modules", "sub")
+	for _, name := range []string{"decoy-a", "decoy-b", "decoy-c"} {
+		decoy := filepath.Join(super, name)
+		if err := os.MkdirAll(decoy, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(decoy, ".git"), []byte("gitdir: "+moduleDir+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "core.worktree", "../../../decoy-a")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "--add", "core.worktree", "../../../decoy-b")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config"), "extensions.worktreeConfig", "true")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config.worktree"), "core.worktree", "../../../decoy-c")
+	gittest.Run(t, super, "config", "-f", filepath.Join(moduleDir, "config.worktree"), "--add", "core.worktree", "../../../sub")
+	subWT := clean(filepath.Join(super, "sub"))
+	if root := gittest.Run(t, subWT, "rev-parse", "--show-toplevel"); root != subWT {
+		t.Fatalf("git worktree = %q, want %q", root, subWT)
+	}
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	mustContain(t, got.ProtectedPaths, filepath.Join(subWT, ".git"), "ProtectedPaths (last config.worktree value)")
+	for _, name := range []string{"decoy-a", "decoy-b", "decoy-c"} {
+		if slices.Contains(got.ProtectedPaths, filepath.Join(super, name, ".git")) {
+			t.Errorf("earlier core.worktree value won: %q", filepath.Join(super, name, ".git"))
+		}
+	}
+}
+
+// TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef is a PR #8899 review
+// regression: a deinitialized submodule keeps its module git dir, including a
+// loose branch named "config". The walk must require a HEAD marker before treating
+// a config file as a git dir, or refs/heads/config would be mistaken for one.
+func TestClassifyDeinitializedSubmoduleIgnoresLooseConfigRef(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	gittest.Run(t, super, "submodule", "deinit", "-q", "-f", "sub")
+	moduleDir := filepath.Join(super, ".git", "modules", "sub")
+	gittest.Run(t, super, "--git-dir="+moduleDir, "branch", "config", "HEAD")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	loose := filepath.Join(super, ".git", "modules", "sub", "refs", "heads", "commondir")
+	if slices.Contains(got.ProtectedPaths, loose) {
+		t.Errorf("loose refs/heads/config was treated as a module git dir: %q", loose)
+	}
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, ".git", "modules", "sub", "config"), "ProtectedPaths (real submodule config)")
+}
+
+// A main checkout's .git is inside its writable worktree root, so submodule
+// metadata under a linked worktree's own worktrees/<id>/modules is writable too
+// and must be protected. The checkout .git pointer stays scoped to the lane
+// worktree, which is the active checkout only for that lane's own session.
+func TestMainCheckoutProtectsLinkedWorktreeSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	lane := filepath.Join(base, "lane")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	gittest.Run(t, lane, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	main = clean(main)
+	lane = clean(lane)
+	home := clean(t.TempDir())
+	net := true
+	rp, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: &net}, bwrapFacts(home), main)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if rp.Git.Kind != MainCheckout {
+		t.Fatalf("Kind = %v, want MainCheckout", rp.Git.Kind)
+	}
+	moduleGitDir := filepath.Join(main, ".git", "worktrees", "lane", "modules", "sub")
+	if !isUnderAnyRoot(moduleGitDir, rp.Spawned.WriteRoots) {
+		t.Fatalf("fixture: lane module storage is not under the session write roots: %v", rp.Spawned.WriteRoots)
+	}
+	mustContain(t, rp.Git.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (linked worktree submodule config)")
+	mustContain(t, rp.Git.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (linked worktree submodule hooks)")
+	if slices.Contains(rp.Git.ProtectedPaths, filepath.Join(lane, "sub", ".git")) {
+		t.Errorf("main checkout protected a checkout pointer outside its active worktree: %q", filepath.Join(lane, "sub", ".git"))
+	}
+}
+
+// A submodule initialized in a linked worktree stores its git dir under that
+// worktree's own worktrees/<id>/modules. Its config, hooks, and checkout pointer
+// must be protected just like a main checkout's submodule.
+func TestClassifyLinkedWorktreeProtectsOwnSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	main := filepath.Join(base, "main")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "main")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	lane := filepath.Join(base, "lane")
+	gittest.Run(t, main, "worktree", "add", "-q", lane)
+	gittest.Run(t, lane, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub")
+	lane = clean(lane)
+	main = clean(main)
+
+	got, err := ClassifyWorkspace(lane, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if got.Kind != LinkedWorktree {
+		t.Fatalf("Kind = %v, want LinkedWorktree", got.Kind)
+	}
+	moduleGitDir := filepath.Join(main, ".git", "worktrees", "lane", "modules", "sub")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (linked worktree submodule config)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (linked worktree submodule hooks)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(lane, "sub", ".git"), "ProtectedPaths (linked worktree submodule pointer)")
+	assertNoWritableProtected(t, got)
+}
+
+// A registration for a name that was never cloned must not make the walk prune a
+// real submodule whose name extends that prefix through a content-named
+// component.
+func TestClassifyRegisteredNamePrefixDoesNotPruneRealSubmodule(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	// Register a name whose git dir is never created, then add a real submodule
+	// whose name extends it through a content-named component.
+	gittest.Run(t, super, "config", "-f", ".git/config", "submodule.foo.url", upstream)
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "foo/objects/bar", upstream, "bar")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	moduleGitDir := filepath.Join(super, ".git", "modules", "foo", "objects", "bar")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "config"), "ProtectedPaths (real submodule config under registered prefix)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(moduleGitDir, "hooks"), "ProtectedPaths (real submodule hooks under registered prefix)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "bar", ".git"), "ProtectedPaths (real submodule pointer under registered prefix)")
+	assertNoWritableProtected(t, got)
+}
+
+// TestClassifyMainCheckoutProtectsSubmoduleGitPointer is the X-9a0e8b5ee9
+// regression: each submodule's in-worktree .git pointer file redirects git to
+// its real git dir, so it must be write-protected exactly like the classified
+// workspace's own .git pointer.
+func TestClassifyMainCheckoutProtectsSubmoduleGitPointer(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	base := clean(t.TempDir())
+	upstream := filepath.Join(base, "upstream")
+	super := filepath.Join(base, "super")
+	gittest.Run(t, base, "init", "-q", "upstream")
+	gittest.Run(t, upstream, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, base, "init", "-q", "super")
+	gittest.Run(t, super, "commit", "-q", "--allow-empty", "-m", "init")
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "libs/foo")
+	// A submodule whose registered name differs from its path: the protected
+	// module config's core.worktree is the authority for the pointer location.
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--name", "custom-name", upstream, "libs/bar")
+	super = clean(super)
+
+	got, err := ClassifyWorkspace(super, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace: %v", err)
+	}
+	if got.Kind != MainCheckout {
+		t.Fatalf("Kind = %v, want MainCheckout", got.Kind)
+	}
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "libs", "foo", ".git"), "ProtectedPaths (submodule .git pointer)")
+	mustContain(t, got.ProtectedPaths, filepath.Join(super, "libs", "bar", ".git"), "ProtectedPaths (renamed submodule .git pointer)")
+	assertNoWritableProtected(t, got)
+}
+
+// TestClassifyMainCheckoutProtectsLinkedWorktreeRedirects is the X-4387ce51db
+// regression: a MAIN checkout that owns a linked worktree must protect that
+// worktree's commondir and gitdir redirect files, not only its config surfaces.
+// Repointing commondir makes git read an attacker-planted common config.
+func TestClassifyMainCheckoutProtectsLinkedWorktreeRedirects(t *testing.T) {
+	t.Parallel()
+	requireGit(t)
+	main := clean(t.TempDir())
+	gittest.Run(t, main, "init", "-q")
+	gittest.Run(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := main + "-wt"
+	gittest.Run(t, main, "worktree", "add", "-q", wt)
+
+	got, err := ClassifyWorkspace(main, nil)
+	if err != nil {
+		t.Fatalf("ClassifyWorkspace(main): %v", err)
+	}
+	if got.Kind != MainCheckout {
+		t.Fatalf("Kind = %v, want MainCheckout", got.Kind)
+	}
+	wtDir := filepath.Join(main, ".git", "worktrees", filepath.Base(wt))
+	for _, leaf := range []string{"config", "config.worktree", "hooks", "commondir", "gitdir"} {
+		mustContain(t, got.ProtectedPaths, filepath.Join(wtDir, leaf), "ProtectedPaths (linked worktree "+leaf+")")
+	}
 	assertNoWritableProtected(t, got)
 }
 
