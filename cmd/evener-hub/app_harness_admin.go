@@ -127,8 +127,9 @@ func harnessActionAllowed(entry appwire.HarnessEntry, action string) bool {
 		return entry.RepairRequired || entry.Registered && entry.Installed
 	case "remove":
 		// Remove clears what Evener owns under the managed directory: a
-		// connector publication, a damaged one, or a pre-upgrade leftover.
-		return !entry.Manual && (entry.Connector != "" || entry.LaunchBlocked || entry.Leftover)
+		// connector publication, a damaged one, a pre-upgrade leftover, or a
+		// repair that no other action can start.
+		return !entry.Manual && (entry.Connector != "" || entry.LaunchBlocked || entry.Leftover || entry.RepairRequired)
 	}
 	return false
 }
@@ -206,6 +207,10 @@ func sessionRunsHarness(stateDir, sessionID, id string) bool {
 	return err == nil && meta.ACPHarness == id
 }
 
+// installHarness publishes a connector. Tests replace it to exercise an
+// install that completes without reaching the network.
+var installHarness = acpinstall.Install
+
 // Re-read manual overrides and PATH after dispatch; never overwrite an installation.
 func installAvailableHarness(ctx context.Context, root, id string) error {
 	entries, err := acpprofile.Inventory(root)
@@ -214,7 +219,7 @@ func installAvailableHarness(ctx context.Context, root, id string) error {
 	}
 	for _, entry := range entries {
 		if entry.ID == id && harnessActionAllowed(harnessEntry(entry), "install") {
-			return acpinstall.Install(ctx, root, id)
+			return installHarness(ctx, root, id)
 		}
 	}
 	return appwire.InvalidParams("Installation is unavailable.")
@@ -235,24 +240,26 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 	case "install":
 		stage("installing")
 		err = installAvailableHarness(ctx, root, id)
-		if err != nil {
-			break
+		// Install publishes the connector and stops there: registering the
+		// harness is the operator's next act, once the agent and runtime are
+		// in place.
+		if err == nil {
+			var complete bool
+			complete, err = h.inspect(root, id, nil)
+			if err == nil && !complete {
+				err = appwire.Unavailable("Installation requires repair.")
+			}
 		}
-		fallthrough
 	case "enable":
 		stage("enabling")
-		var complete bool
 		// Native recipes have no managed publication to inspect; the
 		// profile's own PATH resolution decides whether they can launch.
 		if entry.Recipe != nil {
-			complete, err = h.inspect(root, id, nil)
+			if _, err = h.inspect(root, id, nil); err != nil {
+				break
+			}
 		}
-		if op.Action == "install" && !complete && err == nil {
-			err = appwire.Unavailable("Installation requires repair.")
-		}
-		if err == nil {
-			err = acpprofile.Enable(root, id)
-		}
+		err = acpprofile.Enable(root, id)
 	case "disable":
 		stage("disabling")
 		err = acpprofile.Disable(root, id)

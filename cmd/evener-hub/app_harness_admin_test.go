@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -120,6 +121,7 @@ func TestHarnessRemoveRequiresManagedFiles(t *testing.T) {
 	}{
 		{"connector present", appwire.HarnessEntry{ID: "codex", BuiltIn: true, Connector: "/state/harnesses/codex/bin/codex-acp"}, true},
 		{"damaged connector install", appwire.HarnessEntry{ID: "codex", BuiltIn: true, LaunchBlocked: true}, true},
+		{"damaged publication without a connector", appwire.HarnessEntry{ID: "codex", BuiltIn: true, RepairRequired: true}, true},
 		{"pre-upgrade leftover", appwire.HarnessEntry{ID: "opencode", BuiltIn: true, Leftover: true}, true},
 		{"nothing managed", appwire.HarnessEntry{ID: "opencode", BuiltIn: true}, false},
 		{"manual", appwire.HarnessEntry{ID: "mine", Manual: true, Connector: "/bin/sh"}, false},
@@ -363,5 +365,36 @@ func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
 	}
 	if e := row(); e.Connection != "" || e.Operation != nil {
 		t.Fatalf("superseded profile retained old check: %+v", e)
+	}
+}
+
+// An install publishes the connector and stops there: it does not register the
+// harness, because the operator's agent and runtime may still be missing.
+func TestHarnessInstallPublishesWithoutEnabling(t *testing.T) {
+	acpTestHost(t)
+	// Neither the agent nor the Node runtime is on PATH.
+	t.Setenv("PATH", t.TempDir())
+	orig := installHarness
+	installHarness = func(_ context.Context, stateDir, id string) error {
+		stageManagedConnector(t, stateDir, id, "codex-acp", "eb0823ed12856193624dd1aeaf293f4fe63d4d44ef82666a35a4567923986cce", []byte("#!/bin/sh\nexit 0\n"))
+		return nil
+	}
+	t.Cleanup(func() { installHarness = orig })
+	h := new(harnessAdmin)
+	h.cfg.LaunchConfigRoot = t.TempDir()
+	row := harnessRow(t, h, "codex")
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "install"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "install completion", func() bool {
+		e := row()
+		return e.Operation != nil && e.Operation.ID == result.Operation.ID && (e.Operation.Stage == "complete" || e.Operation.Stage == "failed")
+	})
+	if op := row().Operation; op == nil || op.Stage != "complete" {
+		t.Fatalf("install operation = %+v", op)
+	}
+	if e := row(); e.Connector == "" || e.Registered {
+		t.Fatalf("row after install = %+v", e)
 	}
 }
