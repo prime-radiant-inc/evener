@@ -135,13 +135,7 @@ func TestServeACPWirePeer(t *testing.T) {
 				select {}
 			}
 			if refusal, err := os.ReadFile("session-new-error.json"); err == nil {
-				_, exitAfter := os.Stat("exit-after-session-new-error")
 				send(map[string]any{"id": msg.ID, "error": json.RawMessage(refusal)})
-				if exitAfter == nil {
-					// Hang up at once, so the harness ends itself rather than being killed.
-					_ = os.Stdout.Close()
-					os.Exit(0)
-				}
 				continue
 			}
 			reply(msg.ID, map[string]any{"sessionId": "vendor-wire-id"})
@@ -998,7 +992,6 @@ func TestACPStartErrorReplyExitsRefused(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
 	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"fixture"}`)
-	r.writePeerFile(t, "exit-after-session-new-error", "1")
 	file := filepath.Join(t.TempDir(), "diagnostic.json")
 	_, err := r.serve(t, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
@@ -1088,7 +1081,6 @@ func TestACPStartWithoutDiagnosticFileRecordsHistory(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
 	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"fixture"}`)
-	r.writePeerFile(t, "exit-after-session-new-error", "1")
 	_, err := r.serve(t, "--acp-harness", "fixture")
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
 	got, found, loadErr := acpdiag.Load(r.root, "fixture")
@@ -1138,7 +1130,6 @@ func TestACPWorkerStderrNeverReachesDiagnosticOutput(t *testing.T) {
 	r.registerWirePeer(t)
 	r.writePeerFile(t, "session-new-stderr", harnessTextMarker)
 	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"`+harnessTextMarker+`"}`)
-	r.writePeerFile(t, "exit-after-session-new-error", "1")
 	output, err := r.serve(t, "--acp-harness", "fixture")
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
 	if strings.Contains(output, harnessTextMarker) {

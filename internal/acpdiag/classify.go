@@ -51,7 +51,7 @@ func classify(r Resolution, registered, resolved bool, inspectErr, err error) Cl
 		return ClassUnknown
 	case le.ProtocolMismatch:
 		return ClassProtocolMismatch
-	case le.Peer != nil && !le.Exit.ByEvener:
+	case le.Peer != nil:
 		return ClassHarnessError
 	case le.DeadlineExceeded:
 		return ClassTimedOut

@@ -59,6 +59,11 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 			want: ClassHarnessError,
 		},
 		{
+			name: "peer error then evener stops it", found: true, resolved: true,
+			err:  launch(&acpclient.LaunchError{Step: acpclient.StepSessionNew, Peer: &acpclient.PeerError{Code: -1}, Exit: acpclient.Exit{ByEvener: true}}, nil),
+			want: ClassHarnessError,
+		},
+		{
 			name: "deadline", found: true, resolved: true,
 			err:  launch(&acpclient.LaunchError{Step: acpclient.StepInitialize, DeadlineExceeded: true, Exit: acpclient.Exit{ByEvener: true}}, nil),
 			want: ClassTimedOut,
