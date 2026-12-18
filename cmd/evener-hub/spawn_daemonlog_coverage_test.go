@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/execsupport/tailbuf"
 )
 
 // TestOpenDaemonLogNoRunDir covers the empty-runDir guard.
@@ -49,8 +50,8 @@ func TestOpenDaemonLogCreateTempFailure(t *testing.T) {
 
 // TestCopyDaemonLogSnapshotNegative covers the negative-size guard.
 func TestCopyDaemonLogSnapshotNegative(t *testing.T) {
-	var sb tailBuffer
-	if err := copyDaemonLogSnapshot(&sb, nil, -1); err == nil {
+	sb := tailbuf.New(10)
+	if err := copyDaemonLogSnapshot(sb, nil, -1); err == nil {
 		t.Fatalf("copyDaemonLogSnapshot with negative size should error")
 	}
 }
@@ -400,8 +401,8 @@ func TestWriteDaemonLogSnapshotLargeSource(t *testing.T) {
 func TestCopyDaemonLogSnapshotUnexpectedEOF(t *testing.T) {
 	// A reader that returns 0 bytes with io.EOF immediately.
 	src := strings.NewReader("")
-	var sb tailBuffer
-	err := copyDaemonLogSnapshot(&sb, src, 100)
+	sb := tailbuf.New(10)
+	err := copyDaemonLogSnapshot(sb, src, 100)
 	if err == nil {
 		t.Fatalf("copyDaemonLogSnapshot with empty reader should error")
 	}

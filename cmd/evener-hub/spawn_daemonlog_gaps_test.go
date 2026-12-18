@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
+	"primeradiant.com/evener/execsupport/tailbuf"
 )
 
 // TestOpenDaemonLogReplacementCreateTempError covers the CreateTemp error path.
@@ -131,8 +132,8 @@ func TestOpenDaemonLogReplacementSuccess(t *testing.T) {
 // TestCopyDaemonLogSnapshotCopyError covers the io.Copy error path.
 func TestCopyDaemonLogSnapshotCopyError(t *testing.T) {
 	// Use a reader that returns an error.
-	var sb tailBuffer
-	if err := copyDaemonLogSnapshot(&sb, &daemonLogErrReader{}, 10); err == nil {
+	sb := tailbuf.New(10)
+	if err := copyDaemonLogSnapshot(sb, &daemonLogErrReader{}, 10); err == nil {
 		t.Fatalf("copyDaemonLogSnapshot with erroring reader should error")
 	}
 }
@@ -146,8 +147,8 @@ func (*daemonLogErrReader) Read([]byte) (int, error) {
 // TestCopyDaemonLogSnapshotShortRead covers the short-copy path.
 func TestCopyDaemonLogSnapshotShortRead(t *testing.T) {
 	// Use a reader that returns fewer bytes than requested.
-	var sb tailBuffer
-	if err := copyDaemonLogSnapshot(&sb, &daemonLogShortReader{}, 100); err == nil {
+	sb := tailbuf.New(10)
+	if err := copyDaemonLogSnapshot(sb, &daemonLogShortReader{}, 100); err == nil {
 		t.Fatalf("copyDaemonLogSnapshot with short reader should error")
 	}
 }

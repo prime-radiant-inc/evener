@@ -17,6 +17,8 @@ used by Evener's root, agent, auth, and LLM modules:
   filesystem cannot sync" and the one directory sync.
 - `componentlog` builds the component-tagged `*slog.Logger` daemons use for
   stderr diagnostics (`[component] message key=value ...`, one line per record).
+- `tailbuf` keeps the last N bytes written to it (a bounded, concurrency-safe
+  tail of child output) and reports whether older bytes were dropped.
 - `syncio` wraps an io.Writer so concurrent writes from different goroutines
   serialize onto it instead of racing.
 

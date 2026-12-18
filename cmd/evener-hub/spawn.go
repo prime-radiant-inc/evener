@@ -1052,31 +1052,6 @@ func superviseDetachedResume(claim *hubcore.PendingLaunch, runDir string, child 
 	claim.Settle(entry, nil)
 }
 
-type tailBuffer struct {
-	buf   []byte
-	limit int
-}
-
-func (b *tailBuffer) Write(p []byte) (int, error) {
-	if b.limit <= 0 {
-		return len(p), nil
-	}
-	if len(p) >= b.limit {
-		b.buf = append(b.buf[:0], p[len(p)-b.limit:]...)
-		return len(p), nil
-	}
-	if extra := len(b.buf) + len(p) - b.limit; extra > 0 {
-		copy(b.buf, b.buf[extra:])
-		b.buf = b.buf[:len(b.buf)-extra]
-	}
-	b.buf = append(b.buf, p...)
-	return len(p), nil
-}
-
-func (b *tailBuffer) String() string {
-	return string(b.buf)
-}
-
 // errRendezvousTimeout is the rendezvous wait running out of time, as opposed
 // to the child dying first or the caller walking away. Those are the only
 // three ways the wait fails, the operator's next move differs for each, and a
