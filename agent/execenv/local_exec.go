@@ -450,7 +450,12 @@ func (e *LocalExecutionEnvironment) StreamCommand(ctx context.Context, command, 
 		return nil, err
 	}
 	cmd, env := e.commandRuntimeForCommand(command, dir, env)
-	return e.startStreamCommand(ctx, cmd, dir, env, out)
+	handle, err := e.startStreamCommand(ctx, cmd, dir, env, out)
+	if err != nil {
+		return nil, err
+	}
+	handle.HeadSampleLines, handle.HeadSampleProducer = headSampleEvidence(command, env)
+	return handle, nil
 }
 
 // prepareStreamCommand settles everything a streaming run needs before a runtime

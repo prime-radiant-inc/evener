@@ -2783,3 +2783,82 @@ func TestShellTimeoutPolicyOneShotDefaults(t *testing.T) {
 		}
 	})
 }
+
+func TestShellHeadSampleResultPresentationAndRetention(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("head sample grammar is POSIX only")
+	}
+	jm, env := newShellTestRig(t)
+	env.EnvPolicy = execenv.EnvPolicyCoreOnly
+	defer jm.close()
+	small := runShell(context.Background(), jm, env, shellArgs{Command: "yes item | head -2", BlockTimeoutMS: 5000})
+	smallResult, err := marshalShellToolResult(small, shellToolResultDefaultMaxChars, 200, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if smallResult.IsError {
+		t.Fatalf("small sample is_error = true; output %q", smallResult.Output)
+	}
+	smallOut, ok := smallResult.State.(shellToolResult)
+	if !ok {
+		t.Fatalf("state type = %T, want shellToolResult", smallResult.State)
+	}
+	if smallOut.Status != string(jobstore.StatusCompleted) || smallOut.Reason == nil || *smallOut.Reason != headSampleReason || smallOut.ExitCode == nil || *smallOut.ExitCode != 141 {
+		t.Fatalf("small state = %s/%v/%v, want completed/%s/141", smallOut.Status, smallOut.Reason, smallOut.ExitCode, headSampleReason)
+	}
+	if smallOut.JobID != "" {
+		t.Fatalf("small sample retained job %q, want inline", smallOut.JobID)
+	}
+	if strings.Count(strings.TrimSpace(smallResult.Output), "item") != 2 {
+		t.Fatalf("small output = %q, want two sample lines", smallResult.Output)
+	}
+	if strings.Count(strings.ToLower(smallResult.Output), strings.ToLower(headSampleNote)) != 1 {
+		t.Fatalf("small output note count != 1: %q", smallResult.Output)
+	}
+	smallStructured, ok := smallResult.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("small structured type = %T, want map[string]any", smallResult.StructuredValue)
+	}
+	if smallStructured["status"] != string(jobstore.StatusCompleted) || smallStructured["exit_code"] != 141 || smallStructured["reason"] != headSampleReason {
+		t.Fatalf("small structured = %#v, want completed/%s/141", smallStructured, headSampleReason)
+	}
+	if output, _ := smallStructured["output"].(string); strings.Contains(strings.ToLower(output), strings.ToLower(headSampleNote)) || strings.Count(output, "item") != 2 {
+		t.Fatalf("small structured output = %q, want raw sample without footer", output)
+	}
+
+	large := runShell(context.Background(), jm, env, shellArgs{Command: "yes item | head -2000", BlockTimeoutMS: 5000})
+	largeResult, err := marshalShellToolResult(large, shellToolResultDefaultMaxChars, 200, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if largeResult.IsError {
+		t.Fatalf("large sample is_error = true")
+	}
+	largeOut, ok := largeResult.State.(shellToolResult)
+	if !ok {
+		t.Fatalf("large state type = %T, want shellToolResult", largeResult.State)
+	}
+	if largeOut.Status != string(jobstore.StatusCompleted) || largeOut.Reason == nil || *largeOut.Reason != headSampleReason || largeOut.ExitCode == nil || *largeOut.ExitCode != 141 {
+		t.Fatalf("large state = %s/%v/%v, want completed/%s/141", largeOut.Status, largeOut.Reason, largeOut.ExitCode, headSampleReason)
+	}
+	if largeOut.JobID == "" {
+		t.Fatalf("large sample was not retained as a durable job")
+	}
+	if !strings.Contains(largeResult.Output, "exit 141") {
+		t.Fatalf("large footer lost raw exit: %q", largeResult.Output)
+	}
+	if strings.Count(strings.ToLower(largeResult.Output), strings.ToLower(headSampleNote)) != 1 {
+		t.Fatalf("large output note count != 1: %q", largeResult.Output)
+	}
+	largeStructured, ok := largeResult.StructuredValue.(map[string]any)
+	if !ok {
+		t.Fatalf("large structured type = %T, want map[string]any", largeResult.StructuredValue)
+	}
+	if largeStructured["status"] != string(jobstore.StatusCompleted) || largeStructured["exit_code"] != 141 || largeStructured["reason"] != headSampleReason {
+		t.Fatalf("large structured = %#v, want completed/%s/141", largeStructured, headSampleReason)
+	}
+	if output, _ := largeStructured["output"].(string); strings.Contains(strings.ToLower(output), strings.ToLower(headSampleNote)) {
+		t.Fatalf("large structured output carries footer text")
+	}
+}

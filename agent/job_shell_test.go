@@ -21,7 +21,7 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-func newShellTestRig(t *testing.T) (*jobManager, execenv.StreamingExecutor) {
+func newShellTestRig(t *testing.T) (*jobManager, *execenv.LocalExecutionEnvironment) {
 	t.Helper()
 	jm := newTestJM(t)
 	env := &execenv.LocalExecutionEnvironment{RootDir: t.TempDir()}
@@ -803,7 +803,7 @@ func TestRunShellBackgroundReturnsImmediately(t *testing.T) {
 func TestRunShellBackgroundRecordsLaunchWorkingDirForLiveWorkGuard(t *testing.T) {
 	t.Parallel()
 	jm, se := newShellTestRig(t)
-	wd := se.(*execenv.LocalExecutionEnvironment).WorkingDirectory()
+	wd := se.WorkingDirectory()
 	res := runShell(context.Background(), jm, se, shellArgs{Command: "sleep 30", Background: true, WorkingDir: wd})
 	if res.JobID == "" || !res.RunningInBackground {
 		t.Fatalf("res = %+v, want background job", res)
@@ -1046,5 +1046,153 @@ func TestJobStartedEventFoldsBackToRecord(t *testing.T) {
 				t.Fatalf("folded record = %+v, want %+v", *got, want)
 			}
 		})
+	}
+}
+
+// scriptedHeadSampleExecutor streams a fixed output and exits with a fixed
+// code, advertising the given head-sample line count as the local executor
+// would after recognized its pipeline.
+type scriptedHeadSampleExecutor struct {
+	output     string
+	exitCode   int
+	lines      int
+	producer   string
+	signalName string
+	waitErr    error
+}
+
+func (e scriptedHeadSampleExecutor) StreamCommand(_ context.Context, _ string, _ string, _ map[string]string, out io.Writer) (*execenv.StreamHandle, error) {
+	_, _ = out.Write([]byte(e.output))
+	return &execenv.StreamHandle{
+		Wait:               func() (int, error) { return e.exitCode, e.waitErr },
+		Signal:             func() {},
+		SignalName:         func() string { return e.signalName },
+		HeadSampleLines:    e.lines,
+		HeadSampleProducer: e.producer,
+	}, nil
+}
+
+func TestRunShellHeadSampleExit141(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("head sample grammar is POSIX only")
+	}
+
+	jm, env := newShellTestRig(t)
+	env.EnvPolicy = execenv.EnvPolicyCoreOnly
+	defer jm.close()
+	realCases := []struct {
+		name       string
+		command    string
+		wantStatus jobstore.Status
+		wantReason string
+	}{
+		{"yes sample", "yes item | head -n 2", jobstore.StatusCompleted, headSampleReason},
+		{"seq sample", "seq 1 1000000 | head -3", jobstore.StatusCompleted, headSampleReason},
+		{"explicit exit", "exit 141", jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"hidden earlier failure", "(exit 7) | yes item | head -2", jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"absent grep file", "grep needle missing-head-sample.txt 2>&1 | head -2", jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+	}
+	for _, tc := range realCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runShell(context.Background(), jm, env, shellArgs{Command: tc.command, BlockTimeoutMS: 5000})
+			if res.settle != nil {
+				res.settle(false)
+			}
+			if res.Status != string(tc.wantStatus) || res.Reason != tc.wantReason {
+				t.Fatalf("res status/reason = %s/%s, want %s/%s (exit=%v)", res.Status, res.Reason, tc.wantStatus, tc.wantReason, res.ExitCode)
+			}
+			if tc.wantStatus == jobstore.StatusCompleted && (res.ExitCode == nil || *res.ExitCode != 141) {
+				t.Fatalf("exit code = %v, want raw 141", res.ExitCode)
+			}
+		})
+	}
+
+	header := "a\nb\n"
+	edgeCases := []struct {
+		name       string
+		exec       scriptedHeadSampleExecutor
+		wantStatus jobstore.Status
+		wantReason string
+	}{
+		{"complete sample", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: 141, lines: 2}, jobstore.StatusCompleted, headSampleReason},
+		{"empty output", scriptedHeadSampleExecutor{output: "", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"short sample", scriptedHeadSampleExecutor{output: "one\n", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"extra line", scriptedHeadSampleExecutor{output: header + "c\n", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"partial final line", scriptedHeadSampleExecutor{output: "one\ntwo", exitCode: 141, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"not found diagnostic", scriptedHeadSampleExecutor{output: "grep: missing: No such file or directory\n", exitCode: 141, lines: 1, producer: "grep"}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"ripgrep not found diagnostic", scriptedHeadSampleExecutor{output: "rg: missing: No such file or directory (os error 2)\n", exitCode: 141, lines: 1, producer: "rg"}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"sched not found diagnostic", scriptedHeadSampleExecutor{output: "sched: missing schedule: not found\n", exitCode: 141, lines: 1, producer: "sched"}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"grep accepts rg diagnostic wording", scriptedHeadSampleExecutor{output: "rg: missing: No such file or directory\n", exitCode: 141, lines: 1, producer: "grep"}, jobstore.StatusCompleted, headSampleReason},
+		{"not found phrase", scriptedHeadSampleExecutor{output: "needle not found\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
+		{"no such file phrase", scriptedHeadSampleExecutor{output: "config: no such file or directory in log\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
+		{"embedded diagnostic wording", scriptedHeadSampleExecutor{output: "log: grep: missing: No such file or directory\n", exitCode: 141, lines: 1}, jobstore.StatusCompleted, headSampleReason},
+		{"wait failure", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: 141, lines: 2, waitErr: errors.New("wait failed")}, jobstore.StatusFailed, "wait_failed"},
+		{"negative signal", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: -141, lines: 2}, jobstore.StatusCommandKilled, "killed_by_signal"},
+		{"exit one", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: 1, lines: 2}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+		{"no evidence", scriptedHeadSampleExecutor{output: "one\ntwo\n", exitCode: 141, lines: 0}, jobstore.StatusCommandExitedNonzero, "exit_nonzero"},
+	}
+	for _, tc := range edgeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runShell(context.Background(), jm, tc.exec, shellArgs{Command: "yes item | head -2", BlockTimeoutMS: 5000})
+			if res.Status != string(tc.wantStatus) || res.Reason != tc.wantReason {
+				t.Fatalf("res status/reason = %s/%s, want %s/%s", res.Status, res.Reason, tc.wantStatus, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestShellTerminalHeadSampleStopAndTimeoutPrecedence(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	newRun := func(t *testing.T, body string) *runningJob {
+		t.Helper()
+		out, err := jm.createOutput(filepath.Join(t.TempDir(), "out"), maxJobOutputRetentionBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := out.Append([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		return &runningJob{rec: &jobstore.JobRecord{JobID: "job_hs"}, output: out, done: make(chan struct{})}
+	}
+	wait := shellWaitResult{exitCode: 141, headSampleLines: 2}
+	run := newRun(t, "one\ntwo\n")
+	if status, reason, code := jm.shellTerminalWithSignal(run, wait, false); status != jobstore.StatusCompleted || reason != headSampleReason || code == nil || *code != 141 {
+		t.Fatalf("qualified decision = %s/%s/%v, want completed/%s/141", status, reason, code, headSampleReason)
+	}
+	run.stopStatus, run.stopReason = jobstore.StatusStopped, "stopped_by_parent"
+	if status, reason, _ := jm.shellTerminalWithSignal(run, wait, false); status != jobstore.StatusStopped || reason != "stopped_by_parent" {
+		t.Fatalf("stop precedence = %s/%s", status, reason)
+	}
+	run.stopStatus, run.stopReason = "", ""
+	if status, reason, _ := jm.shellTerminalWithSignal(run, wait, true); status != jobstore.StatusStopped || reason != "run_timeout" {
+		t.Fatalf("timeout precedence = %s/%s", status, reason)
+	}
+
+	bigLine := strings.Repeat("a", 99) + "\n"
+	const bigLines = 3000
+	bigOut, err := jm.createOutput(filepath.Join(t.TempDir(), "big"), maxJobOutputRetentionBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bigOut.Append([]byte(strings.Repeat(bigLine, bigLines))); err != nil {
+		t.Fatal(err)
+	}
+	bigRun := &runningJob{rec: &jobstore.JobRecord{JobID: "job_big"}, output: bigOut, done: make(chan struct{})}
+	if status, reason, code := jm.shellTerminalWithSignal(bigRun, shellWaitResult{exitCode: 141, headSampleLines: bigLines}, false); status != jobstore.StatusCompleted || reason != headSampleReason || code == nil || *code != 141 {
+		t.Fatalf("sample over structured limit = %s/%s/%v, want completed/%s/141", status, reason, code, headSampleReason)
+	}
+
+	prunedOut, err := jm.createOutput(filepath.Join(t.TempDir(), "pruned"), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prunedOut.Append([]byte(strings.Repeat("one\ntwo\n", 20))); err != nil {
+		t.Fatal(err)
+	}
+	prunedRun := &runningJob{rec: &jobstore.JobRecord{JobID: "job_pruned"}, output: prunedOut, done: make(chan struct{})}
+	if status, reason, _ := jm.shellTerminalWithSignal(prunedRun, shellWaitResult{exitCode: 141, headSampleLines: 40}, false); status != jobstore.StatusCommandExitedNonzero || reason != "exit_nonzero" {
+		t.Fatalf("pruned sample = %s/%s, want command_exited_nonzero/exit_nonzero", status, reason)
 	}
 }

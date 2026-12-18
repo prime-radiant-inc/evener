@@ -194,7 +194,7 @@ func (c *delegateTreeController) inputPersistFailureBatch(lease delegateLease, i
 }
 
 func (jm *jobManager) shellTerminal(run *runningJob, exitCode int, timedOut bool, waitErr error) (jobstore.Status, string, *int) {
-	return jm.shellTerminalWithSignal(run, exitCode, "", timedOut, waitErr)
+	return jm.shellTerminalWithSignal(run, shellWaitResult{exitCode: exitCode, err: waitErr}, timedOut)
 }
 
 func (jm *jobManager) watchCount() int {

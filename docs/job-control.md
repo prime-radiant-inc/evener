@@ -438,7 +438,7 @@ or `idle`; its prior generation is summarized separately in `last_outcome` with
 | --- | --- | --- | --- | --- |
 | `running` | shell or delegate status | A shell has a live or believed-live process, or a delegate has an open generation. | `stop_pending`, `foreground_timeout` for shell | progress/match as configured |
 | `idle` | delegate status | No delegate generation is processing; resumability is separate metadata. | usually `null` | none by lifecycle alone |
-| `completed` | shell status or delegate `last_outcome` | Work ended normally. | `exit_zero` for shell; otherwise usually `null` | typed terminal attention |
+| `completed` | shell status or delegate `last_outcome` | Work ended normally, or a recognized two-stage `head` pipeline delivered its complete requested sample. | `exit_zero` or `head_sample_141` for shell; otherwise usually `null` | typed terminal attention |
 | `failed` | shell status or delegate `last_outcome` | For a shell, the job system's own machinery failed (launch, supervision, reaping, finalization); for a delegate `last_outcome`, the delegate's run itself failed. | `start_failed`, `wait_failed`, `finalize_failed`, `forward_failed`, `missing_terminal`, `terminal_error`, `runtime_lost` as applicable | typed terminal attention |
 | `command_exited_nonzero` | shell status | The supervised command exited nonzero. The job machinery launched, supervised, and reaped it fine — the COMMAND is what failed. | `exit_nonzero` | typed terminal attention |
 | `command_killed` | shell status | The supervised command died on a signal. | `killed_by_signal: SIGNAL` | typed terminal attention |
@@ -472,7 +472,7 @@ two-state `running`/`idle` model above.
 ```mermaid
 stateDiagram-v2
     [*] --> running: job_started
-    running --> completed: success / exit 0
+    running --> completed: success / exit 0 or verified head sample
     running --> command_exited_nonzero: exit nonzero
     running --> command_killed: killed_by_signal
     running --> failed: error / denied
@@ -1388,6 +1388,8 @@ fresh activity, which is the signal the quiet watchdog acts on. A per-action
 `command` is shell-only and omitted for delegates.
 
 `exit_code` is the process's own exit status only for a job that exited on its own (`completed`/`command_exited_nonzero`). A `command_killed`, `cancelled`, `stopped`, or `run_timeout` job was signalled rather than exiting cleanly, so it has no real exit status: `exit_code` is `-1` (a sentinel, not a shell code). Interpret a job that did not exit on its own from its `status` + `reason`, never from `exit_code`.
+
+A shell job with status `completed` and reason `head_sample_141` retains raw `exit_code` `141`: its recognized `grep`, `rg`, `yes`, `seq`, or `sched list` upstream producer was cut short by SIGPIPE after `head` delivered exactly the requested complete lines. Consumers treat this tuple as success while preserving the numeric exit evidence; every other completed nonzero exit remains a command failure.
 
 `job_list` returns a collection. Status/stop operate on one typed `job_id` (`job_...` or `dlg_...`). Both shell and delegate `job_status` results provide consistent top-level `id` and `type` fields (alongside legacy `job_id` and `kind` on shell targets), plus observable `phase` on delegates.
 

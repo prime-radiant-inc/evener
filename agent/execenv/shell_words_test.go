@@ -883,3 +883,69 @@ func (inertCommandRuntime) PID() int                       { return 0 }
 func (inertCommandRuntime) ExitCode(error) (int, bool)     { return 0, false }
 func (inertCommandRuntime) Terminate()                     {}
 func (inertCommandRuntime) Kill()                          {}
+
+func TestHeadSampleLines(t *testing.T) {
+	t.Parallel()
+	env := fixturePathEnv("/usr/bin", "/bin")
+
+	accepted := []struct {
+		name    string
+		command string
+		want    int
+	}{
+		{"yes default", "yes item | head", 10},
+		{"yes -2", "yes item | head -2", 2},
+		{"yes -n2", "yes item | head -n2", 2},
+		{"yes -n 2", "yes item | head -n 2", 2},
+		{"yes merged", "yes item 2>&1 | head -2", 2},
+		{"seq", "seq 1 100 | head -3", 3},
+		{"grep merged", "grep needle big.txt 2>&1 | head -2", 2},
+		{"rg merged", "rg needle big.txt 2>&1 | head -4", 4},
+		{"quoted regex alternation", `grep 'foo|bar' big.txt 2>&1 | head -2`, 2},
+		{"sched list merged", "sched list 2>&1 | head -2", 2},
+		{"tabs and trailing spaces", "yes\titem\t2>&1\t|\thead\t-2  ", 2},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got, _ := headSampleEvidence(tc.command, env); got != tc.want {
+				t.Fatalf("headSampleEvidence(%q) = %d, want %d", tc.command, got, tc.want)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name    string
+		command string
+		env     []string
+	}{
+		{"explicit exit", "exit 141", env},
+		{"hidden earlier failure", "(exit 7) | yes item | head -2", env},
+		{"grep without merge", "grep needle big.txt | head -2", env},
+		{"rg without merge", "rg needle big.txt | head -2", env},
+		{"sched without merge", "sched list | head -2", env},
+		{"other producer", "cat big.txt | head -2", env},
+		{"tail not head", "yes item | tail -2", env},
+		{"head file", "yes item | head -2 big.txt", env},
+		{"head trailing command", "yes item | head -2; true", env},
+		{"head zero", "yes item | head -0", env},
+		{"head overflow", "yes item | head -999999999999999999999999", env},
+		{"head missing count", "yes item | head -n", env},
+		{"extra stage", "yes item | head -2 | head -1", env},
+		{"subshell", "($(yes item)) | head -2", env},
+		{"and chain", "yes item && true | head -2", env},
+		{"quoted fake pipe only", "grep 'x | head -2' big.txt 2>&1", env},
+		{"dangling escape", "grep x\\ | head -2", env},
+		{"bash env", "yes item | head -2", append(append([]string{}, env...), "BASH_ENV=/dev/null")},
+		{"head function shadow", "yes item | head -2", append(append([]string{}, env...), "BASH_FUNC_head%%=() { builtin head \"$@\"; }")},
+		{"producer function shadow", "yes item | head -2", append(append([]string{}, env...), "BASH_FUNC_yes%%=() { builtin yes \"$@\"; }")},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got, _ := headSampleEvidence(tc.command, tc.env); got != 0 {
+				t.Fatalf("headSampleEvidence(%q) = %d, want 0", tc.command, got)
+			}
+		})
+	}
+}

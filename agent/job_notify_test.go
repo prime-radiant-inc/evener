@@ -1477,3 +1477,26 @@ func TestWatchNotificationFromWatchStampsOriginWatchID(t *testing.T) {
 		t.Errorf("notification identity/reason = %q/%q, want job_x/output_match: ready", n.JobID, n.Reason)
 	}
 }
+
+func TestShellHeadSampleNotificationNote(t *testing.T) {
+	t.Parallel()
+	code := 141
+	block := formatJobNotificationBody(jobNotification{
+		JobID:       "job_hs",
+		JobType:     string(jobstore.JobShell),
+		Status:      string(jobstore.StatusCompleted),
+		Reason:      headSampleReason,
+		ExitCode:    &code,
+		Intent:      "sample lines",
+		OutputBytes: 12,
+	}, notificationExcerpt{text: "item\nitem", complete: true}, transcriptReaderDirect)
+	if !strings.Contains(block, `status="completed"`) || !strings.Contains(block, `reason="head_sample_141"`) || !strings.Contains(block, `exit_code="141"`) {
+		t.Fatalf("notification attrs missing completed/reason/exit evidence: %s", block)
+	}
+	if strings.Contains(block, "search failures") {
+		t.Fatalf("completed sample notification still carries failure-search cue: %s", block)
+	}
+	if !strings.Contains(strings.ToLower(block), strings.ToLower(headSampleNote)) {
+		t.Fatalf("notification missing head sample note: %s", block)
+	}
+}

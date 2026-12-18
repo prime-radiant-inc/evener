@@ -43,6 +43,7 @@ export type NotificationWireCase =
   | "job-shell-completed"
   | "job-shell-failed"
   | "job-shell-killed"
+  | "job-shell-head-sample"
   | "job-shell-cancelled"
   | "job-shell-attention"
   | "job-pair"

@@ -140,6 +140,7 @@ type JobDisposition = "success" | "failure" | "cancelled" | "stopped" | "unknown
 interface JobNotificationAnalysis {
   disposition: JobDisposition;
   exitCode?: number;
+  headSample: boolean;
 }
 
 const JOB_OUTCOMES: Record<JobDisposition, NotificationOutcome | undefined> = {
@@ -181,6 +182,7 @@ function analyzeJobNotification(
   const communicateStatus = (communicate?.status ?? "").trim().toLowerCase();
   const status = outerStatus || outerEvent || communicateStatus;
   const exitCode = optionalSignedInteger(attrs.exit_code);
+  const headSample = isCompletedHeadSample(status, attrs.reason ?? "", exitCode);
 
   let disposition: JobDisposition = "unknown";
   if (
@@ -198,12 +200,33 @@ function analyzeJobNotification(
   } else if (status === "stopped") {
     disposition = "stopped";
   } else if (status === "completed" || status === "done") {
-    disposition = exitCode !== undefined && exitCode !== 0 ? "failure" : "success";
+    disposition = exitCode !== undefined && exitCode !== 0 && !headSample ? "failure" : "success";
   } else if (exitCode !== undefined && exitCode !== 0) {
     disposition = "failure";
   }
 
-  return exitCode === undefined ? { disposition } : { disposition, exitCode };
+  return exitCode === undefined ? { disposition, headSample } : { disposition, exitCode, headSample };
+}
+
+// isCompletedHeadSample is the single completed tuple exempt from the numeric
+// failure check: a verified head sample keeps raw exit 141 as SIGPIPE evidence.
+function isCompletedHeadSample(status: string, reason: string, exitCode?: number): boolean {
+  return (
+    status.trim().toLowerCase() === "completed" &&
+    decodeNotificationAttributeEntities(reason).trim() === "head_sample_141" &&
+    exitCode === 141
+  );
+}
+
+// The daemon puts the explanation for a kept exit 141 in the notification
+// body; a verified head sample keeps that prose (or this sentence when a
+// frame omitted it) so the card explains the numeric exit.
+const HEAD_SAMPLE_EXPLANATION = "Head sample complete; likely upstream SIGPIPE.";
+
+function headSampleProse(prose: string): string {
+  const trimmed = prose.trim();
+  if (/sigpipe/i.test(trimmed)) return trimmed;
+  return [trimmed, HEAD_SAMPLE_EXPLANATION].filter(Boolean).join(" ");
 }
 
 // A notification-text fragment in source order: either a raw
@@ -834,7 +857,7 @@ function terminalJobTitle(status: string, reason: string, exitCode?: number): st
   // status). -1 is the signalled-not-exited sentinel, and failed/stopped/
   // cancelled/exhausted are the job system's own words — a wait failure
   // carries the underlying 127 — so those keep their status titles.
-  if (exitCode !== undefined && exitCode !== 0 && exitCode !== -1) {
+  if (exitCode !== undefined && exitCode !== 0 && exitCode !== -1 && !isCompletedHeadSample(status, reason, exitCode)) {
     switch (status) {
       case "failed":
       case "stopped":
@@ -1085,7 +1108,8 @@ function parseJobNotification(block: string): ParsedNotification | null {
     // A timer's body IS its content (the fired sentence plus the watch's
     // note); every other job's body is a redundant "Job j completed." line
     // the card's title already says, so only watch cards carry prose.
-    prose: type === "watch" && prose ? prose : undefined,
+    prose:
+      type === "watch" && prose ? prose : type === "job" && analysis.headSample ? headSampleProse(prose) : undefined,
     message: communicate?.message || undefined,
     concerns: communicate?.concerns ?? [],
     rawText: block,

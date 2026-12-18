@@ -855,6 +855,9 @@ func shellStructuredValue(res shellResult, out shellToolResult) map[string]any {
 	if out.ExitCode != nil {
 		sv["exit_code"] = *out.ExitCode
 	}
+	if completedHeadSample(res.Status, res.Reason, res.ExitCode) {
+		sv["reason"] = res.Reason
+	}
 	if out.JobID != "" {
 		sv["job_id"] = out.JobID
 		sv["transcript_ref"] = "job:" + out.JobID
@@ -935,6 +938,9 @@ func formatShellResult(out shellToolResult) string {
 	var foot []string
 	if out.ExitCode != nil && out.Mode != string(shellModeBackground) && !runTimeout {
 		foot = append(foot, fmt.Sprintf("exit %d", *out.ExitCode))
+	}
+	if out.Reason != nil && !backgrounded && completedHeadSample(out.Status, *out.Reason, out.ExitCode) {
+		foot = append(foot, headSampleNote)
 	}
 	if out.TimedOut && !promoted {
 		foot = append(foot, "timed out")

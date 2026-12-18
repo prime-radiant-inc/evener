@@ -476,7 +476,7 @@ private enum JobDisposition {
 }
 
 private func jobDisposition(_ attrs: [String: String], _ communicate: CommunicateEnvelope?) -> (
-    JobDisposition, Int?
+    JobDisposition, Int?, Bool
 ) {
     let outerStatus = (attrs["status"] ?? "").trimmed.lowercased()
     let outerEvent = (attrs["event"] ?? "").trimmed.lowercased()
@@ -484,6 +484,7 @@ private func jobDisposition(_ attrs: [String: String], _ communicate: Communicat
     let status = outerStatus.nonEmpty ?? outerEvent.nonEmpty ?? communicateStatus
     let exitCode = optionalSignedInteger(attrs["exit_code"])
     let nonzero = exitCode.map { $0 != 0 } ?? false
+    let headSample = isCompletedHeadSample(status, attrs["reason"] ?? "", exitCode)
     let disposition: JobDisposition
     if ["command_exited_nonzero", "command_killed", "error", "exhausted"].contains(status) || status.contains("fail") {
         disposition = .failure
@@ -492,11 +493,30 @@ private func jobDisposition(_ attrs: [String: String], _ communicate: Communicat
     } else if status == "stopped" {
         disposition = .stopped
     } else if status == "completed" || status == "done" {
-        disposition = nonzero ? .failure : .success
+        disposition = nonzero && !headSample ? .failure : .success
     } else {
         disposition = nonzero ? .failure : .unknown
     }
-    return (disposition, exitCode)
+    return (disposition, exitCode, headSample)
+}
+
+// The one completed tuple exempt from the numeric failure check: a verified
+// head sample keeps raw exit 141 as evidence of the producer's SIGPIPE.
+private func isCompletedHeadSample(_ status: String, _ reason: String, _ exitCode: Int?) -> Bool {
+    status.trimmed.lowercased() == "completed"
+        && decodeAttributeEntities(reason).trimmed == "head_sample_141"
+        && exitCode == 141
+}
+
+// The daemon puts the explanation for a kept exit 141 in the notification
+// body; a verified head sample keeps that prose (or this sentence when a
+// frame omitted it) so the row explains the numeric exit.
+private let headSampleExplanation = "Head sample complete; likely upstream SIGPIPE."
+
+private func headSampleProse(_ prose: String) -> String {
+    let trimmed = prose.trimmed
+    if trimmed.range(of: "SIGPIPE", options: .caseInsensitive) != nil { return trimmed }
+    return [trimmed, headSampleExplanation].filter { !$0.isEmpty }.joined(separator: " ")
 }
 
 private func isLongRunningJobsReminder(_ attrs: [String: String], _ source: SteeringNotification.Source) -> Bool {
@@ -562,7 +582,8 @@ private func jobHeadline(
     // words of its own; -1 is the signalled-not-exited sentinel, and the job
     // system's own statuses keep theirs.
     if let exit = optionalSignedInteger(attrs["exit_code"]), exit != 0, exit != -1,
-        !["failed", "stopped", "cancelled", "exhausted"].contains(status)
+        !["failed", "stopped", "cancelled", "exhausted"].contains(status),
+        !isCompletedHeadSample(status, attrs["reason"] ?? "", exit)
     {
         return .jobEnded(.commandFailed)
     }
@@ -663,7 +684,7 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     // Only a delegate's report can carry a communicate envelope; shell output
     // that looks like one is still output.
     let communicate = attrs["job_type"] == "delegate" ? communicateEnvelope(excerpt) : nil
-    let (disposition, exitCode) = jobDisposition(attrs, communicate)
+    let (disposition, exitCode, headSample) = jobDisposition(attrs, communicate)
     let tone = jobTone(attrs, communicate, disposition, source)
     var notification = SteeringNotification(
         source: source, headline: headline, tone: tone,
@@ -716,7 +737,8 @@ private func parseJobNotification(_ block: String) -> SteeringNotification? {
     notification.excerpt = excerpt
     // A watch's body is its content; every other job's body only repeats the
     // head.
-    notification.prose = source == .watch ? prose.nonEmpty : nil
+    notification.prose =
+        source == .watch ? prose.nonEmpty : (source == .job && headSample ? headSampleProse(prose).nonEmpty : nil)
     notification.message = communicate?.message.nonEmpty ?? notification.message
     notification.concerns = communicate?.concerns ?? []
     return notification

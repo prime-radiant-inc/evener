@@ -7529,7 +7529,7 @@ export const LIFECYCLE_MACHINES = {
     initial: "running",
     states: {
       "running": { class: "active", terminal: false, summary: "runtime work is in progress" },
-      "completed": { class: "settled", terminal: true, summary: "the command exited zero" },
+      "completed": { class: "settled", terminal: true, summary: "the command exited zero or delivered a complete head sample" },
       "command_exited_nonzero": { class: "failed", terminal: true, summary: "the supervised command reported failure" },
       "command_killed": { class: "failed", terminal: true, summary: "the supervised command was killed by a signal" },
       "failed": { class: "failed", terminal: true, summary: "the job system failed" },
