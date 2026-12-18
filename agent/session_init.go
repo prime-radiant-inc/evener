@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,6 +33,7 @@ import (
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -1099,7 +1101,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
-	cfg.MCPOAuthStoreRoot = restoreCfg.MCPOAuthStoreRoot
+	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
 	cfg.Project = restoreCfg.Project
 	cfg.ResolveProfile = restoreCfg.ResolveProfile
@@ -3099,6 +3101,35 @@ func commandUnenforcedFieldWarnings(p plugin.Instance) []events.WarningData {
 	return out
 }
 
+// mcpOAuthAuthenticator opens the host-local MCP OAuth store and builds the
+// shared authenticator for OAuth-eligible configured servers.
+func (s *Session) mcpOAuthAuthenticator() (*mcpauth.Authenticator, error) {
+	root := mcpauth.CleanStoreRoot(s.cfg.MCPOAuthStoreRoot)
+	if root == "" {
+		var err error
+		root, err = mcpauth.StoreRootFromEnv()
+		if err != nil {
+			return nil, err
+		}
+	}
+	store, err := mcpauth.OpenStore(root)
+	if err != nil {
+		return nil, err
+	}
+	return mcpauth.NewAuthenticator(store, s.mcpOAuthHTTPClient()), nil
+}
+
+// mcpOAuthHTTPClient returns the HTTP client used for MCP OAuth discovery and
+// requests, reusing an injected session *http.Client when one is present.
+func (s *Session) mcpOAuthHTTPClient() *http.Client {
+	if client, ok := s.httpClient.(*http.Client); ok && client != nil {
+		copied := *client
+		copied.Timeout = 0
+		return &copied
+	}
+	return &http.Client{}
+}
+
 // initMCP discovers and connects to MCP servers if configured.
 // Uses a 30-second timeout since NewSession doesn't take a context.
 func (s *Session) initMCP() error {
@@ -3167,7 +3198,20 @@ func (s *Session) initMCP() error {
 	// A server that fails to connect or register is not fatal: fold its outcome
 	// into a pending warning and keep going. A session with zero healthy MCP
 	// servers still constructs successfully.
-	mgr, connectOutcomes := mcp.NewManager(ctx, configs, nil, mcp.WithSandboxWrapper(s.sandboxWrapper()))
+	mgrOptions := []mcp.Option{mcp.WithSandboxWrapper(s.sandboxWrapper())}
+	if slices.ContainsFunc(configs, func(cfg mcpconfig.ServerConfig) bool { return cfg.OAuthEligible() }) {
+		auth, authErr := s.mcpOAuthAuthenticator()
+		if authErr != nil {
+			s.pendingMCPWarnings = append(s.pendingMCPWarnings, events.WarningData{
+				Source:  string(diagnostic.SourceMCP),
+				Title:   "MCP OAuth unavailable",
+				Message: fmt.Sprintf("MCP OAuth credential store could not be opened: %v", authErr),
+			})
+		} else {
+			mgrOptions = append(mgrOptions, mcp.WithMCPAuth(auth))
+		}
+	}
+	mgr, connectOutcomes := mcp.NewManager(ctx, configs, nil, mgrOptions...)
 	mgr.OnReconnect = func(name string) {
 		s.emitDiagnosticWarning(reconnectRecoveryWarning(name))
 	}

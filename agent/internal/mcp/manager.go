@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mcphttp"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolname"
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -32,6 +34,11 @@ type Manager struct {
 	// (its conn has no session, so the lazy reconnect in a registered tool's
 	// closure cannot reach it).
 	client *mcpsdk.Client
+	// auth supplies the shared origin-scoped OAuth authenticator for every
+	// OAuth-eligible http/sse server this manager connects, and backs the
+	// credential/challenge fingerprint comparisons that trigger auth-driven
+	// session replacement.
+	auth *mcpauth.Authenticator
 
 	// OnReconnect, if set, is called after a conn's lazy reconnect (Task 8)
 	// successfully swaps in a healed session, with that server's configured
@@ -58,7 +65,7 @@ type conn struct {
 	session   *mcpsdk.ClientSession
 	tools     []llm.ToolDefinition // namespaced: servername__toolname
 	origNames map[string]string    // sanitized namespaced name → original MCP tool name
-	status    string               // "connected" / "degraded" / "failed"
+	status    string               // "connected" / "degraded" / "failed" / "needs_auth"
 	lastErr   error
 	lastErrAt time.Time
 
@@ -67,6 +74,15 @@ type conn struct {
 	// that failRegister demoted stays false: its tools were discovered and
 	// refused, and another dial would discover the same ones.
 	connectFailed bool
+	// toolsRegistered records whether registerConn has registered this conn's
+	// discovered tools into the session registry, so RetryFailed knows whether
+	// reconnecting a needs_auth conn after a credential change should register
+	// tools or only swap the underlying session.
+	toolsRegistered bool
+	// pendingRegister marks tools installed by commit() during RetryFailed
+	// that have not yet been registered into the session registry, keeping
+	// ToolDefinitions from advertising unregistered closures.
+	pendingRegister bool
 
 	// mu guards session, status, lastErr, lastErrAt, closed, backoffUntil,
 	// connectFailed, and reconnecting against concurrent access between Close(), a
@@ -95,6 +111,13 @@ type conn struct {
 	// makes a second concurrent caller bail out immediately instead of
 	// racing its own redundant dial.
 	reconnecting bool
+	// flight tracks an in-flight dial so concurrent prepareCallSession callers
+	// can wait on its completion instead of failing spuriously while
+	// reconnecting is true. Guarded by mu.
+	flight *reconnectFlight
+	// onWaitReplacement, when set by a test, runs right before a caller waits
+	// on flight.done. Production leaves it nil.
+	onWaitReplacement func()
 
 	// now, when set, overrides time.Now() for backoff-window comparisons —
 	// a test seam only (see newManagerWithClock in the tests). Production conns never set
@@ -102,6 +125,95 @@ type conn struct {
 	// (including test fixtures that construct conn{} directly) keeps working
 	// unchanged.
 	now func() time.Time
+
+	// lifeCtx and lifeCancel own the current session's transport lifetime.
+	// They are created for each connection attempt, stay live after a
+	// successful connect (so an SSE hanging GET stream or streamable
+	// connection outlives connectOne), and are canceled when the session is
+	// displaced or Close runs.
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+
+	// authErr caches the typed auth refusal that marked this connection
+	// needs_auth, with authFingerprint recording the store fingerprint at that
+	// point. An unchanged fingerprint returns the cached error without
+	// touching the session; a changed fingerprint replaces the session before
+	// the next call.
+	authErr         *mcpauth.AuthError
+	authFingerprint string
+	// latched marks a connection whose SDK session cannot be reused after an
+	// auth refusal (legacy SSE write latch or terminal SDK failure). A latched
+	// connection whose last refusal was insufficient_scope needs a replacement
+	// before the next call even when the credential fingerprint is unchanged.
+	latched             bool
+	needsReplacement    bool
+	failedReplacement   bool
+	failedReplacementFP string
+	// authObserver records typed auth refusals seen on background GET
+	// streams, where the SDK discards the error type while failing the
+	// session. Nil on direct test conns and non-HTTP transports.
+	authObserver *authRefusalObserver
+	// fingerprint returns the current credential/challenge store fingerprint
+	// for this connection's configured endpoint. Nil on direct test conns.
+	fingerprint func() string
+}
+
+type reconnectFlight struct {
+	done chan struct{}
+
+	mu       sync.Mutex
+	live     int
+	canceled bool
+	cancel   context.CancelFunc
+
+	session *mcpsdk.ClientSession
+	ok      bool
+	err     error
+}
+
+func newReconnectFlight(cancel context.CancelFunc) *reconnectFlight {
+	return &reconnectFlight{
+		done:   make(chan struct{}),
+		live:   1,
+		cancel: cancel,
+	}
+}
+
+// tryJoin registers another live caller on an active flight while c.mu is held.
+// It returns false once all prior callers have left and canceled the flight.
+func (f *reconnectFlight) tryJoin() bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.canceled || f.live <= 0 {
+		return false
+	}
+	f.live++
+	return true
+}
+
+// leave unregisters one caller from the flight. When abandon is true and this
+// was the last live caller, it cancels the flight context and returns true so
+// the caller can wait for the flight goroutine to finish cleanup.
+func (f *reconnectFlight) leave(abandon bool) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	f.live--
+	last := f.live == 0
+	if last && abandon {
+		f.canceled = true
+	}
+	cancel := f.cancel
+	f.mu.Unlock()
+	if last && abandon && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
 }
 
 // clock returns c.now() if the test seam is set, else time.Now(). Reads
@@ -127,14 +239,38 @@ type ServerOutcome struct {
 // still stored — and connectFailed records that a dial is what heals it — so
 // RetryFailed can connect the server again later in the session.
 func failedConn(cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), err error) conn {
+	return failedConnWithAuth(cfg, dial, err, nil, "")
+}
+
+func failedConnWithAuth(cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), err error, observer *authRefusalObserver, preDialFP string) conn {
+	status := "failed"
+	var typedAuth *mcpauth.AuthError
+	if primary, combined := extractAuthErrors(err); combined != nil {
+		err = combined
+		if primary.Kind.NeedsUserAuth() {
+			status = "needs_auth"
+			typedAuth = primary
+		}
+	}
+	var authFP string
+	if status == "needs_auth" {
+		if fp := observer.latestFingerprint(); fp != "" {
+			authFP = fp
+		} else {
+			authFP = preDialFP
+		}
+	}
+	observer.fenceTeardown()
 	return conn{
-		name:          cfg.Name,
-		cfg:           cfg,
-		dial:          dial,
-		status:        "failed",
-		connectFailed: dial != nil,
-		lastErr:       err,
-		lastErrAt:     time.Now(),
+		name:            cfg.Name,
+		cfg:             cfg,
+		dial:            dial,
+		status:          status,
+		connectFailed:   dial != nil,
+		lastErr:         err,
+		lastErrAt:       time.Now(),
+		authErr:         typedAuth,
+		authFingerprint: authFP,
 	}
 }
 
@@ -173,26 +309,48 @@ func NewManager(ctx context.Context, configs []mcpconfig.ServerConfig, dials []f
 		Version: "v1",
 	}, nil)
 
-	mgr := &Manager{conns: make([]conn, len(configs)), client: client}
+	mgr := &Manager{conns: make([]conn, len(configs)), client: client, auth: o.auth}
 	var wg sync.WaitGroup
 	wg.Add(len(configs))
 	for i, cfg := range configs {
-		dial := productionDial(cfg, o.wrapper)
+		dial := productionDialWithAuth(cfg, o.wrapper, o.auth)
 		if dials != nil && i < len(dials) {
 			dial = dials[i]
 		}
-		go func(i int, cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error)) {
+		var preDialFP string
+		if cfg.OAuthEligible() {
+			preDialFP = mgr.authFingerprint(cfg.URL)
+		}
+		go func(i int, cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), preDialFP string) {
 			defer wg.Done()
-			mgr.conns[i] = connectOne(ctx, client, cfg, dial)
-		}(i, cfg, dial)
+			mgr.conns[i] = connectOneWithFingerprint(ctx, client, cfg, dial, preDialFP)
+		}(i, cfg, dial, preDialFP)
 	}
 	wg.Wait()
+	for i := range mgr.conns {
+		c := &mgr.conns[i]
+		c.mu.Lock()
+		if configs[i].OAuthEligible() {
+			endpoint := configs[i].URL
+			c.fingerprint = func() string { return mgr.authFingerprint(endpoint) }
+		}
+		var observer *authRefusalObserver
+		if c.status == "connected" {
+			observer = c.authObserver
+		}
+		c.mu.Unlock()
+		c.attachAuthObserver(observer)
+	}
 
 	var outcomes []ServerOutcome
 	for i := range mgr.conns {
 		c := &mgr.conns[i]
-		if c.status != "connected" {
-			outcomes = append(outcomes, ServerOutcome{Name: c.name, Stage: "connect", Err: c.lastErr})
+		c.mu.Lock()
+		status := c.status
+		lastErr := c.lastErr
+		c.mu.Unlock()
+		if status != "connected" {
+			outcomes = append(outcomes, ServerOutcome{Name: c.name, Stage: "connect", Err: lastErr})
 		}
 	}
 
@@ -205,24 +363,58 @@ func NewManager(ctx context.Context, configs []mcpconfig.ServerConfig, dials []f
 // recording the error; NewManager turns that into a connect-stage
 // ServerOutcome. dial is stored on the returned conn regardless of outcome.
 func connectOne(ctx context.Context, client *mcpsdk.Client, cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error)) conn {
-	perServerCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	return connectOneWithFingerprint(ctx, client, cfg, dial, "")
+}
 
-	transport, err := dial(perServerCtx)
+func connectOneWithFingerprint(ctx context.Context, client *mcpsdk.Client, cfg mcpconfig.ServerConfig, dial func(context.Context) (mcpsdk.Transport, error), preDialFP string) conn {
+	lifetime, lifeCancel, stopSetup := startConnectionLifetime(ctx)
+	setupCtx, setupCancel := context.WithTimeout(ctx, connectSetupTimeout)
+	defer setupCancel()
+
+	transport, err := dial(setupCtx)
 	if err != nil {
-		return failedConn(cfg, dial, err)
+		stopSetup()
+		lifeCancel()
+		return failedConnWithAuth(cfg, dial, err, nil, preDialFP)
+	}
+	transport, observer := instrumentAuthRefusal(transport)
+	if err := lifetime.Err(); err != nil {
+		stopSetup()
+		lifeCancel()
+		return failedConnWithAuth(cfg, dial, err, observer, preDialFP)
 	}
 
-	session, err := connectAndRelease(perServerCtx, client, transport)
+	// Connect and tools/list run on the lifetime context so a successful setup
+	// leaves an SSE hanging GET stream alive; the setup watchdog cancels that
+	// context if the whole setup exceeds its deadline.
+	session, err := connectAndRelease(lifetime, client, transport)
 	if err != nil {
-		return failedConn(cfg, dial, err)
+		err = observedAuthError(err, observer)
+		stopSetup()
+		lifeCancel()
+		return failedConnWithAuth(cfg, dial, err, observer, preDialFP)
 	}
 
 	// Discover tools from the server.
-	result, err := session.ListTools(perServerCtx, nil)
+	result, err := session.ListTools(lifetime, nil)
 	if err != nil {
+		err = observedAuthError(err, observer)
+		stopSetup()
+		lifeCancel()
 		_ = session.Close()
-		return failedConn(cfg, dial, err)
+		return failedConnWithAuth(cfg, dial, err, observer, preDialFP)
+	}
+	stopSetup()
+	if err := lifetime.Err(); err != nil {
+		err = observedAuthError(err, observer)
+		lifeCancel()
+		_ = session.Close()
+		return failedConnWithAuth(cfg, dial, err, observer, preDialFP)
+	}
+	if refusal := observer.takePending(); refusal != nil && refusal.err != nil {
+		lifeCancel()
+		_ = session.Close()
+		return failedConnWithAuth(cfg, dial, refusal.err, observer, preDialFP)
 	}
 
 	var tools []llm.ToolDefinition
@@ -238,15 +430,59 @@ func connectOne(ctx context.Context, client *mcpsdk.Client, cfg mcpconfig.Server
 		})
 	}
 
+	authFP := observer.latestFingerprint()
+	if authFP == "" {
+		authFP = preDialFP
+	}
 	return conn{
-		name:      cfg.Name,
-		cfg:       cfg,
-		dial:      dial,
-		client:    client,
-		session:   session,
-		tools:     tools,
-		origNames: origNames,
-		status:    "connected",
+		name:            cfg.Name,
+		cfg:             cfg,
+		dial:            dial,
+		client:          client,
+		session:         session,
+		tools:           tools,
+		origNames:       origNames,
+		status:          "connected",
+		lifeCtx:         lifetime,
+		lifeCancel:      lifeCancel,
+		authFingerprint: authFP,
+		authObserver:    observer,
+	}
+}
+
+// startConnectionLifetime creates a connection-owned lifetime context detached
+// from parent cancellation while preserving its values. The returned stop
+// function disarms the setup deadline and parent-cancellation watchers after a
+// successful setup; lifeCancel remains the caller's way to tear the transport
+// down later.
+func startConnectionLifetime(parent context.Context) (context.Context, context.CancelFunc, func()) {
+	deadline := time.Now().Add(connectSetupTimeout)
+	if parentDeadline, ok := parent.Deadline(); ok && parentDeadline.Before(deadline) {
+		deadline = parentDeadline
+	}
+	setupCtx, setupCancel := context.WithDeadline(parent, deadline)
+	setupPhase := mcphttp.NewSetupPhase(setupCtx)
+	lifetime, lifeCancel := context.WithCancel(mcphttp.WithSetupPhase(context.WithoutCancel(parent), setupPhase))
+	// Callbacks and stop synchronize on stopMu so stopSetup returning with a
+	// live lifetime guarantees no setup-deadline or parent cancellation can
+	// fire afterwards.
+	var stopMu sync.Mutex
+	stopped := false
+	cancelForSetup := func() {
+		stopMu.Lock()
+		if !stopped {
+			lifeCancel()
+		}
+		stopMu.Unlock()
+	}
+	stopWatch := context.AfterFunc(setupCtx, cancelForSetup)
+	return lifetime, lifeCancel, func() {
+		stopMu.Lock()
+		stopped = true
+		stopMu.Unlock()
+		setupPhase.Disarm()
+		stopWatch()
+		setupCancel()
 	}
 }
 
@@ -284,6 +520,7 @@ type Option func(*managerOptions)
 
 type managerOptions struct {
 	wrapper *sandbox.Wrapper
+	auth    *mcpauth.Authenticator
 }
 
 // WithSandboxWrapper confines every stdio MCP server this manager spawns to the
@@ -291,6 +528,14 @@ type managerOptions struct {
 // is a no-op, so a non-sandboxed session behaves exactly as before.
 func WithSandboxWrapper(w *sandbox.Wrapper) Option {
 	return func(o *managerOptions) { o.wrapper = w }
+}
+
+// WithMCPAuth supplies the shared origin-scoped OAuth authenticator used for
+// OAuth-eligible http and sse servers and for credential/challenge fingerprint
+// comparisons. A nil authenticator leaves static-header and stdio behavior
+// unchanged.
+func WithMCPAuth(auth *mcpauth.Authenticator) Option {
+	return func(o *managerOptions) { o.auth = auth }
 }
 
 // productionDial returns the default dial factory for cfg: build a fresh
@@ -301,7 +546,13 @@ func WithSandboxWrapper(w *sandbox.Wrapper) Option {
 // stdio server's command is kernel-confined to the session sandbox before the
 // transport hands it to the SDK.
 func productionDial(cfg mcpconfig.ServerConfig, wrapper *sandbox.Wrapper) func(context.Context) (mcpsdk.Transport, error) {
-	return productionDialWithEnv(cfg, wrapper, os.Environ)
+	return productionDialWithEnvAuth(cfg, wrapper, os.Environ, nil)
+}
+
+// productionDialWithAuth is productionDial with the manager's shared OAuth
+// authenticator threaded into the transport builder.
+func productionDialWithAuth(cfg mcpconfig.ServerConfig, wrapper *sandbox.Wrapper, auth *mcpauth.Authenticator) func(context.Context) (mcpsdk.Transport, error) {
+	return productionDialWithEnvAuth(cfg, wrapper, os.Environ, auth)
 }
 
 // productionDialWithEnv is productionDial's deterministic construction seam.
@@ -309,6 +560,10 @@ func productionDial(cfg mcpconfig.ServerConfig, wrapper *sandbox.Wrapper) func(c
 // environment while exercising the same transport and sandbox wiring without
 // observing the developer machine's process environment.
 func productionDialWithEnv(cfg mcpconfig.ServerConfig, wrapper *sandbox.Wrapper, environ func() []string) func(context.Context) (mcpsdk.Transport, error) {
+	return productionDialWithEnvAuth(cfg, wrapper, environ, nil)
+}
+
+func productionDialWithEnvAuth(cfg mcpconfig.ServerConfig, wrapper *sandbox.Wrapper, environ func() []string, auth *mcpauth.Authenticator) func(context.Context) (mcpsdk.Transport, error) {
 	return func(ctx context.Context) (mcpsdk.Transport, error) {
 		// MCP servers — stdio and remote (sse/http) alike — are trusted
 		// infrastructure, so net=off does not sever them (kata 83pm). That holds
@@ -317,7 +572,7 @@ func productionDialWithEnv(cfg mcpconfig.ServerConfig, wrapper *sandbox.Wrapper,
 		// without authorization carries DenyNetworkException and is confined
 		// ordinarily instead (see confineCommandUnderSandbox). Model-directed
 		// egress (web_fetch/web_search) is unaffected and stays refused elsewhere.
-		t, err := transportForConfigWithEnv(cfg, environ)
+		t, err := transportForConfigWithEnvAuth(cfg, environ, auth)
 		if err != nil {
 			return nil, err
 		}
@@ -478,12 +733,29 @@ func envMap(env []string) map[string]string {
 	return out
 }
 
+// hasRegisterableToolsLocked reports whether c has discovered tools eligible
+// for RegisterTools. Callers must hold c.mu.
+func (c *conn) hasRegisterableToolsLocked() bool {
+	if c.closed {
+		return false
+	}
+	return c.status == "connected" ||
+		(c.status != "failed" && len(c.tools) > 0 && (c.status == "needs_auth" || c.latched))
+}
+
+// hasCallableToolsLocked reports whether c has discovered tools that should be
+// advertised by ToolDefinitions. Callers must hold c.mu.
+func (c *conn) hasCallableToolsLocked() bool {
+	return !c.pendingRegister && c.hasRegisterableToolsLocked()
+}
+
 // ToolDefinitions returns namespaced tool definitions from servers whose
-// tools are actually registered and callable (status "connected"). A server
-// demoted to "failed" during RegisterTools contributes no definitions, so the
-// system-prompt-visible tool surface always matches the callable set. Each
-// conn's state is read under its mutex: RetryFailed can publish a new session
-// and a new tool list for a conn after a failed first connect.
+// tools are registered and callable: connected servers, plus servers whose
+// registered tools survive a later needs_auth or latched refusal. A server
+// demoted to "failed" during RegisterTools contributes no definitions, and a
+// connect-stage failure contributes none because it has no discovered tools.
+// Each conn's state is read under its mutex: RetryFailed can publish a new
+// session and a new tool list for a conn after a failed first connect.
 func (m *Manager) ToolDefinitions() []llm.ToolDefinition {
 	if m == nil {
 		return nil
@@ -492,11 +764,9 @@ func (m *Manager) ToolDefinitions() []llm.ToolDefinition {
 	for i := range m.conns {
 		c := &m.conns[i]
 		c.mu.Lock()
-		if c.status != "connected" {
-			c.mu.Unlock()
-			continue
+		if c.hasCallableToolsLocked() {
+			defs = append(defs, c.tools...)
 		}
-		defs = append(defs, c.tools...)
 		c.mu.Unlock()
 	}
 	return defs
@@ -519,12 +789,12 @@ func (m *Manager) RegisterTools(reg *tool.Registry) []ServerOutcome {
 	for i := range m.conns {
 		c := &m.conns[i]
 		c.mu.Lock()
-		connected := c.status == "connected"
+		registerable := c.hasRegisterableToolsLocked()
 		c.mu.Unlock()
-		if !connected {
+		if !registerable {
 			continue
 		}
-		if outcome := m.registerConn(c, reg); outcome != nil {
+		if _, outcome := m.registerConn(c, reg); outcome != nil {
 			outcomes = append(outcomes, *outcome)
 		}
 	}
@@ -538,8 +808,12 @@ func (m *Manager) RegisterTools(reg *tool.Registry) []ServerOutcome {
 // Registration always runs on the session's own turn driver — at init, or from
 // RetryFailed before a turn's first round — so the collision check sees every
 // name an earlier server already claimed; the registry itself self-synchronizes.
-func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
+func (m *Manager) registerConn(c *conn, reg *tool.Registry) (bool, *ServerOutcome) {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return false, nil
+	}
 	tools := c.tools
 	origNames := c.origNames
 	c.mu.Unlock()
@@ -548,14 +822,14 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 		// Validate the namespaced name (length, charset).
 		if err := llm.ValidateToolName(td.Name); err != nil {
 			outcome := failRegister(c, reg, added, fmt.Errorf("MCP tool %q: %w", td.Name, err))
-			return &outcome
+			return false, &outcome
 		}
 
 		// Check for collision with existing tools (built-ins, or another
 		// server's tools).
 		if reg.Get(td.Name) != nil {
 			outcome := failRegister(c, reg, added, fmt.Errorf("MCP tool %q collides with existing tool", td.Name))
-			return &outcome
+			return false, &outcome
 		}
 
 		// Look up the original MCP tool name for CallTool.
@@ -565,42 +839,92 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 			Definition: td,
 			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 				call := func(sess *mcpsdk.ClientSession) (*mcpsdk.CallToolResult, error) {
+					if sess == nil {
+						return nil, mcpsdk.ErrConnectionClosed
+					}
 					return sess.CallTool(ctx, &mcpsdk.CallToolParams{
 						Name:      origName,
 						Arguments: args,
 					})
 				}
 
-				// c.lockedSession(), not a session captured once at
-				// registration time: Task 8 lets session change out from
-				// under a long-lived conn via a reconnect swap, so every
-				// call must read the CURRENT session under c.mu.
-				result, err := call(c.lockedSession())
-				if err != nil && isDroppedConn(err) {
-					// Channel A: the transport itself dropped — the SDK's
-					// ErrConnectionClosed, or the raw transport error a call
-					// racing the teardown surfaces first (see isDroppedConn);
-					// never a ctx cancellation, never a plain JSON-RPC error.
-					// Demote the conn and, if reconnect actually swaps in a
-					// healed session, retry this same call once against it.
-					c.markDegraded(err)
-					if newSess, ok := c.reconnect(ctx); ok {
-						if m.OnReconnect != nil {
-							m.OnReconnect(c.name)
+				// Read the CURRENT session and decide whether an auth-driven
+				// replacement must happen before this call; a cached
+				// needs_auth error with an unchanged fingerprint returns here
+				// without touching the (possibly latched) session.
+				session, err := m.prepareCallSession(ctx, c)
+				if err != nil {
+					return nil, err
+				}
+				result, err := call(session)
+				if err != nil {
+					if primary, combined := extractAuthErrors(err); combined != nil {
+						c.recordCallAuthError(session, err, primary, combined)
+						return nil, combined
+					}
+					if c.isCurrentSession(session) {
+						if cached := c.cachedAuthError(); cached != nil {
+							return nil, cached
 						}
-						result, err = call(newSess)
+						if authErr := c.latchedAuthError(); authErr != nil {
+							return nil, authErr
+						}
+					}
+					if isDroppedConn(err) && c.isCurrentSession(session) {
+						// Channel A: the transport itself dropped — the SDK's
+						// ErrConnectionClosed, or the raw transport error a call
+						// racing the teardown surfaces first (see isDroppedConn);
+						// never a ctx cancellation, never a plain JSON-RPC error,
+						// and never a typed auth refusal.
+						// Demote the conn and, if reconnect actually swaps in a
+						// healed session, retry this same call once against it.
+						if blocked, authErr := c.markDegraded(session, err); blocked {
+							if authErr != nil {
+								return nil, authErr
+							}
+							return nil, err
+						}
+						if newSess, ok := c.reconnect(ctx); ok {
+							if m.OnReconnect != nil {
+								m.OnReconnect(c.name)
+							}
+							session = newSess
+							result, err = call(newSess)
+						}
 					}
 				}
 
 				if err != nil {
+					if primary, combined := extractAuthErrors(err); combined != nil {
+						c.recordCallAuthError(session, err, primary, combined)
+						return nil, combined
+					}
+					// A reconnect attempt that ended in an auth refusal caches
+					// that typed error; return it instead of the dropped-conn
+					// error that triggered the redial.
+					if c.isCurrentSession(session) {
+						if cached := c.cachedAuthError(); cached != nil {
+							return nil, cached
+						}
+						if authErr := c.latchedAuthError(); authErr != nil {
+							return nil, authErr
+						}
+					} else if isDroppedConn(err) {
+						if cached := c.cachedAuthErrorIfCleared(); cached != nil {
+							return nil, cached
+						}
+					}
 					// Final Channel-A error return: a ctx cancellation, a plain
 					// JSON-RPC error, or an ErrConnectionClosed that reconnect
 					// either didn't attempt or couldn't heal (in which case
 					// markDegraded already stamped lastErr above; recording it
 					// again here is harmless — it doesn't touch status).
-					c.recordError(err)
+					if authErr := c.recordError(session, err); authErr != nil {
+						return nil, authErr
+					}
 					return nil, err
 				}
+				c.recordSuccess(session)
 				body := mcpResultToString(result)
 				var structured any
 				if result != nil {
@@ -619,7 +943,7 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 					// stays whatever it already was (typically "connected"): the
 					// server is reachable and responding, just reporting an
 					// application-level error for this call.
-					c.recordError(errors.New(body))
+					_ = c.recordError(session, errors.New(body))
 					return tool.StructuredResult{
 						Output: body,
 						Value:  structured,
@@ -632,12 +956,25 @@ func (m *Manager) registerConn(c *conn, reg *tool.Registry) *ServerOutcome {
 			},
 		}); err != nil {
 			outcome := failRegister(c, reg, added, fmt.Errorf("registering MCP tool %q: %w", td.Name, err))
-			return &outcome
+			return false, &outcome
 		}
 
 		added = append(added, td.Name)
 	}
-	return nil
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		for _, n := range added {
+			reg.Remove(n)
+		}
+		return false, nil
+	}
+	c.pendingRegister = false
+	if len(added) > 0 {
+		c.toolsRegistered = true
+	}
+	c.mu.Unlock()
+	return true, nil
 }
 
 // failRegister rolls back exactly the names c itself added to reg (added)
@@ -651,10 +988,33 @@ func failRegister(c *conn, reg *tool.Registry, added []string, err error) Server
 		reg.Remove(n)
 	}
 	c.mu.Lock()
+	oldSess := c.session
+	oldCancel := c.lifeCancel
+	oldObs := c.authObserver
+	c.session = nil
+	c.lifeCancel = nil
+	c.lifeCtx = nil
+	c.authObserver = nil
 	c.status = "failed"
+	c.connectFailed = false
+	c.toolsRegistered = false
+	c.pendingRegister = false
+	c.authErr = nil
+	c.authFingerprint = ""
+	c.latched = false
+	c.needsReplacement = false
+	c.failedReplacement = false
+	c.failedReplacementFP = ""
 	c.lastErr = err
-	c.lastErrAt = time.Now()
+	c.lastErrAt = c.clock()
 	c.mu.Unlock()
+	oldObs.fenceTeardown()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldSess != nil {
+		_ = oldSess.Close()
+	}
 	return ServerOutcome{Name: c.name, Stage: "register", Err: err}
 }
 
@@ -701,6 +1061,7 @@ func (m *Manager) RetryFailed(ctx context.Context, reg *tool.Registry) ([]Server
 	// happens-before, so these slices need no mutex (the same shape NewManager
 	// uses for conns).
 	attempted := make([]bool, len(m.conns))
+	needsRegister := make([]bool, len(m.conns))
 	errs := make([]error, len(m.conns))
 	var wg sync.WaitGroup
 	for i := range m.conns {
@@ -710,7 +1071,7 @@ func (m *Manager) RetryFailed(ctx context.Context, reg *tool.Registry) ([]Server
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			attempted[i], errs[i] = m.conns[i].connectIfRetryable(ctx, m.client)
+			attempted[i], needsRegister[i], errs[i] = m.connectIfRetryable(ctx, &m.conns[i])
 		}(i)
 	}
 	wg.Wait()
@@ -724,12 +1085,25 @@ func (m *Manager) RetryFailed(ctx context.Context, reg *tool.Registry) ([]Server
 			continue
 		}
 		c := &m.conns[i]
+		c.mu.Lock()
+		closed := c.closed
+		c.mu.Unlock()
+		if closed {
+			continue
+		}
 		if err := errs[i]; err != nil {
 			outcomes = append(outcomes, ServerOutcome{Name: c.name, Stage: "connect", Err: err})
 			continue
 		}
-		if outcome := m.registerConn(c, reg); outcome != nil {
+		if !needsRegister[i] {
+			continue
+		}
+		registered, outcome := m.registerConn(c, reg)
+		if outcome != nil {
 			outcomes = append(outcomes, *outcome)
+			continue
+		}
+		if !registered {
 			continue
 		}
 		recovered = append(recovered, ServerRecovery{Name: c.name, Tools: c.toolNames()})
@@ -752,75 +1126,276 @@ func (c *conn) toolNames() []string {
 // whose first connect failed and that has not connected since, replacing it
 // with the freshly-connected conn on success. attempted is false when c has
 // nothing to retry — it connected, a retry is already in flight, it was closed,
-// or its last failed attempt's backoff window has not elapsed. A dial failure is
-// recorded on c (so Servers() keeps naming the most recent cause), starts a
-// backoff window, and is returned.
-func (c *conn) connectIfRetryable(ctx context.Context, client *mcpsdk.Client) (attempted bool, err error) {
+// or its last failed attempt's backoff window has not elapsed. An auth failure
+// whose credential/challenge fingerprint changed since that attempt bypasses
+// the backoff window so signing in is picked up at the next round. A dial
+// failure is recorded on c (so Servers() keeps naming the most recent cause),
+// starts a backoff window, and is returned.
+func (m *Manager) connectIfRetryable(ctx context.Context, c *conn) (attempted, needsRegister bool, err error) {
 	c.mu.Lock()
-	if !c.connectFailed || c.closed || c.reconnecting || c.clock().Before(c.backoffUntil) {
+	if c.closed || c.reconnecting {
 		c.mu.Unlock()
-		return false, nil
+		return false, false, nil
 	}
+	if !c.connectFailed {
+		if c.status == "failed" {
+			c.mu.Unlock()
+			return false, false, nil
+		}
+		if c.status == "connected" && len(c.tools) > 0 && !c.toolsRegistered {
+			c.mu.Unlock()
+			return true, true, nil
+		}
+		if c.status != "needs_auth" && !c.latched {
+			c.mu.Unlock()
+			return false, false, nil
+		}
+		recordedFP := c.authFingerprint
+		toolsRegistered := c.toolsRegistered
+		needsReplacement := c.needsReplacement
+		status := c.status
+		c.mu.Unlock()
+		currentFP := c.currentFingerprint()
+		if currentFP == recordedFP && !needsReplacement && status == "needs_auth" {
+			return false, false, nil
+		}
+		if toolsRegistered {
+			if ctx.Err() != nil {
+				return false, false, nil //nolint:nilerr // pre-canceled ctx skips starting a replacement attempt, matching RetryFailed's loop check
+			}
+			newSess, inFlight, attempted, replaceErr := c.replaceSession(ctx)
+			if newSess != nil {
+				return attempted, false, nil
+			}
+			if inFlight != nil {
+				c.mu.Lock()
+				onWait := c.onWaitReplacement
+				c.mu.Unlock()
+				_, waitErr := waitForJoinedFlight(ctx, c, inFlight, onWait)
+				if waitErr == nil {
+					return true, false, nil
+				}
+				c.mu.Lock()
+				closed := c.closed
+				c.mu.Unlock()
+				if closed {
+					return false, false, nil
+				}
+				return true, false, waitErr
+			}
+			if !attempted {
+				return false, false, nil
+			}
+			c.mu.Lock()
+			closed := c.closed
+			c.mu.Unlock()
+			if closed {
+				return false, false, nil
+			}
+			return true, false, replaceErr
+		}
+		c.mu.Lock()
+		if c.closed || c.reconnecting || c.status == "failed" || (c.status != "needs_auth" && !c.latched) {
+			c.mu.Unlock()
+			return false, false, nil
+		}
+	}
+	inBackoff := c.clock().Before(c.backoffUntil)
+	needsAuth := c.status == "needs_auth"
+	if inBackoff {
+		if !needsAuth {
+			c.mu.Unlock()
+			return false, false, nil
+		}
+		c.mu.Unlock()
+		currentFingerprint := c.currentFingerprint()
+		c.mu.Lock()
+		if (!c.connectFailed && c.status != "needs_auth") || c.closed || c.reconnecting {
+			c.mu.Unlock()
+			return false, false, nil
+		}
+		bypassBackoff := c.status == "needs_auth" && currentFingerprint != c.authFingerprint
+		if !bypassBackoff && c.clock().Before(c.backoffUntil) {
+			c.mu.Unlock()
+			return false, false, nil
+		}
+	}
+	flightCtx, flightCancel := context.WithCancel(context.Background())
+	flight := newReconnectFlight(flightCancel)
 	c.reconnecting = true
+	c.flight = flight
 	dial := c.dial
 	cfg := c.cfg
 	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		c.reconnecting = false
-		c.mu.Unlock()
+
+	go func() {
+		defer flightCancel()
+		defer func() {
+			c.mu.Lock()
+			c.reconnecting = false
+			if c.flight == flight {
+				c.flight = nil
+			}
+			close(flight.done)
+			c.mu.Unlock()
+		}()
+
+		preDialFP := c.currentFingerprint()
+		dialCtx, cancel := context.WithTimeout(flightCtx, reconnectDialTimeout)
+		defer cancel()
+
+		connected := connectOneWithFingerprint(dialCtx, m.client, cfg, dial, preDialFP)
+		if connected.status != "connected" {
+			flight.err = connected.lastErr
+			boundFP := connected.authFingerprint
+			if boundFP == "" {
+				boundFP = preDialFP
+			}
+			var (
+				oldSess   *mcpsdk.ClientSession
+				oldCancel context.CancelFunc
+				oldObs    *authRefusalObserver
+			)
+			c.mu.Lock()
+			// A cancellation is not evidence the server is down, so it neither
+			// rewrites the recorded cause nor starts a backoff window.
+			if !c.closed && flightCtx.Err() == nil {
+				oldSess = c.session
+				oldCancel = c.lifeCancel
+				oldObs = c.authObserver
+				c.session = nil
+				c.lifeCancel = nil
+				c.lifeCtx = nil
+				c.authObserver = nil
+				c.status = connected.status
+				c.lastErr = connected.lastErr
+				c.lastErrAt = time.Now()
+				c.backoffUntil = c.clock().Add(reconnectBackoff)
+				c.latched = false
+				c.needsReplacement = false
+				if connected.status == "needs_auth" {
+					c.authErr = connected.authErr
+					c.authFingerprint = boundFP
+				} else {
+					c.authErr = nil
+					c.authFingerprint = ""
+					if !c.toolsRegistered {
+						c.connectFailed = true
+					}
+				}
+			}
+			c.mu.Unlock()
+			oldObs.fenceTeardown()
+			if oldCancel != nil {
+				oldCancel()
+			}
+			if oldSess != nil {
+				_ = oldSess.Close()
+			}
+			return
+		}
+		boundFP := connected.authObserver.latestFingerprint()
+		if boundFP == "" {
+			boundFP = preDialFP
+		}
+		if !c.commit(m.client, &connected, boundFP) {
+			flight.err = mcpsdk.ErrConnectionClosed
+			return
+		}
+		flight.session = connected.session
+		flight.ok = true
 	}()
 
-	dialCtx, cancel := context.WithTimeout(ctx, reconnectDialTimeout)
-	defer cancel()
-
-	connected := connectOne(dialCtx, client, cfg, dial)
-	if connected.status != "connected" {
-		c.mu.Lock()
-		// A cancellation is not evidence the server is down, so it neither
-		// rewrites the recorded cause nor starts a backoff window.
-		if !c.closed && ctx.Err() == nil {
-			c.lastErr = connected.lastErr
-			c.lastErrAt = time.Now()
-			c.backoffUntil = c.clock().Add(reconnectBackoff)
+	select {
+	case <-flight.done:
+		flight.leave(false)
+	case <-ctx.Done():
+		if flight.leave(true) {
+			<-flight.done
+			if flight.ok {
+				c.mu.Lock()
+				closed := c.closed
+				c.mu.Unlock()
+				if closed {
+					return false, false, nil
+				}
+				return true, true, nil
+			}
 		}
+		c.mu.Lock()
+		closed := c.closed
 		c.mu.Unlock()
-		return true, connected.lastErr
+		if closed {
+			return false, false, nil
+		}
+		return true, false, ctx.Err()
 	}
-	c.commit(client, connected.session, connected.tools, connected.origNames)
-	return true, nil
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return false, false, nil
+	}
+	if flight.ok {
+		return true, true, nil
+	}
+	return true, false, flight.err
 }
 
-// commit installs the client, the freshly-connected session, and the tools
-// discovered on it, unless c was closed while the dial was in flight — then the
-// new session is closed instead of leaked, and c stays failed.
+// commit installs the client, the freshly-connected session, its lifetime
+// context, and the tools discovered on it, unless c was closed while the dial
+// was in flight — then the new session is closed instead of leaked, c stays
+// failed, and commit reports false.
 //
 // The client is installed with the session because it is what a LATER reconnect
 // needs: a conn built by failedConn has no client, so without this the lazy
 // reconnect after a recovered connection drops would call Connect on a nil
 // client.
-func (c *conn) commit(client *mcpsdk.Client, session *mcpsdk.ClientSession, tools []llm.ToolDefinition, origNames map[string]string) {
+func (c *conn) commit(client *mcpsdk.Client, connected *conn, fingerprint string) bool {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		if session != nil {
-			_ = session.Close()
+		connected.authObserver.fenceTeardown()
+		if connected.lifeCancel != nil {
+			connected.lifeCancel()
 		}
-		return
+		if connected.session != nil {
+			_ = connected.session.Close()
+		}
+		return false
 	}
 	old := c.session
+	oldCancel := c.lifeCancel
+	oldObs := c.authObserver
 	c.client = client
-	c.session = session
-	c.tools = tools
-	c.origNames = origNames
+	c.session = connected.session
+	c.tools = connected.tools
+	c.origNames = connected.origNames
+	c.lifeCtx = connected.lifeCtx
+	c.lifeCancel = connected.lifeCancel
+	c.authObserver = connected.authObserver
 	c.status = "connected"
 	c.connectFailed = false
+	c.pendingRegister = !c.toolsRegistered && len(connected.tools) > 0
 	c.lastErr = nil
+	c.lastErrAt = time.Time{}
 	c.backoffUntil = c.clock().Add(reconnectBackoff)
+	c.authErr = nil
+	c.authFingerprint = fingerprint
+	c.latched = false
+	c.needsReplacement = false
+	c.failedReplacement = false
+	c.failedReplacementFP = ""
 	c.mu.Unlock()
+	oldObs.fenceTeardown()
+	if oldCancel != nil {
+		oldCancel()
+	}
 	if old != nil {
 		_ = old.Close()
 	}
+	c.attachAuthObserver(connected.authObserver)
+	return true
 }
 
 // Servers returns per-server info including name, namespaced tool names,
@@ -872,12 +1447,27 @@ func (m *Manager) Close() {
 		c := &m.conns[i]
 		c.mu.Lock()
 		c.closed = true
+		c.pendingRegister = false
 		sess := c.session
 		c.session = nil
+		cancel := c.lifeCancel
+		c.lifeCancel = nil
+		c.lifeCtx = nil
+		oldObs := c.authObserver
+		c.authObserver = nil
 		c.mu.Unlock()
+		oldObs.fenceTeardown()
+		if cancel != nil {
+			cancel()
+		}
 		if sess != nil {
 			_ = sess.Close()
 		}
+	}
+	if m.auth != nil {
+		waitCtx, cancel := context.WithTimeout(context.Background(), m.auth.RefreshDrainTimeout())
+		_ = m.auth.WaitPendingRefreshes(waitCtx)
+		cancel()
 	}
 }
 
@@ -890,6 +1480,559 @@ func (c *conn) lockedSession() *mcpsdk.ClientSession {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.session
+}
+
+func (c *conn) isCurrentSession(sess *mcpsdk.ClientSession) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.session == sess
+}
+
+// authFingerprint returns the credential/challenge store fingerprint for
+// endpoint's canonical URL, or "" when no store is configured or the endpoint
+// cannot be canonicalized.
+func (m *Manager) authFingerprint(endpoint string) string {
+	if m == nil || m.auth == nil || m.auth.Store == nil || endpoint == "" {
+		return ""
+	}
+	canonical, err := mcpauth.CanonicalEndpoint(endpoint)
+	if err != nil {
+		return ""
+	}
+	fingerprint, err := m.auth.Store.CredentialFingerprint(canonical)
+	if err != nil {
+		return ""
+	}
+	return fingerprint
+}
+
+func (c *conn) currentFingerprint() string {
+	if c.fingerprint == nil {
+		return ""
+	}
+	return c.fingerprint()
+}
+
+// extractAuthErrors collects every *mcpauth.AuthError in err's unwrap tree in
+// encounter order, returning the first as primary and either primary itself or
+// errors.Join of all collected auth errors so joined storage failures survive
+// alongside the primary typed refusal without leaking SDK wrapper errors.
+func extractAuthErrors(err error) (*mcpauth.AuthError, error) {
+	var found []*mcpauth.AuthError
+	seen := make(map[*mcpauth.AuthError]bool)
+	seenMsg := make(map[string]bool)
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if authErr, ok := e.(*mcpauth.AuthError); ok { //nolint:errorlint // intentionally inspects each direct node while walking the unwrap tree
+			if seen[authErr] {
+				return
+			}
+			seen[authErr] = true
+			if msg := authErr.Error(); !seenMsg[msg] {
+				seenMsg[msg] = true
+				found = append(found, authErr)
+			}
+			walk(authErr.Err)
+			return
+		}
+		switch unwrapped := e.(type) { //nolint:errorlint // intentionally dispatches single/multi Unwrap on the current node
+		case interface{ Unwrap() []error }:
+			for _, child := range unwrapped.Unwrap() {
+				walk(child)
+			}
+		case interface{ Unwrap() error }:
+			walk(unwrapped.Unwrap())
+		}
+	}
+	walk(err)
+	if len(found) == 0 {
+		return nil, nil
+	}
+	if len(found) == 1 {
+		return found[0], found[0]
+	}
+	joined := make([]error, len(found))
+	for i, authErr := range found {
+		joined[i] = authErr
+	}
+	return found[0], errors.Join(joined...)
+}
+
+type authRefusal struct {
+	err error
+}
+
+// authRefusalObserver records typed auth refusals from background GET
+// streams. The streamable HTTP SDK formats those errors with %v while failing
+// the session, so this is the only point where the typed refusal survives.
+type authRefusalObserver struct {
+	mu            sync.Mutex
+	pending       []authRefusal
+	onRefusal     func(authRefusal)
+	boundFP       string
+	onFingerprint func(string)
+	onFence       func()
+}
+
+func (o *authRefusalObserver) fenceTeardown() {
+	if o != nil && o.onFence != nil {
+		o.onFence()
+	}
+}
+
+func (o *authRefusalObserver) observe(refusal authRefusal) {
+	if o == nil || refusal.err == nil {
+		return
+	}
+	o.mu.Lock()
+	callback := o.onRefusal
+	if callback == nil {
+		o.pending = append(o.pending, refusal)
+		o.mu.Unlock()
+		return
+	}
+	o.mu.Unlock()
+	callback(refusal)
+}
+
+func (o *authRefusalObserver) observeFingerprint(fp string) {
+	if o == nil || fp == "" {
+		return
+	}
+	o.mu.Lock()
+	o.boundFP = fp
+	callback := o.onFingerprint
+	o.mu.Unlock()
+	if callback != nil {
+		callback(fp)
+	}
+}
+
+func (o *authRefusalObserver) latestFingerprint() string {
+	if o == nil {
+		return ""
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.boundFP
+}
+
+func (o *authRefusalObserver) attach(onRefusal func(authRefusal), onFingerprint func(string)) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	o.onRefusal = onRefusal
+	o.onFingerprint = onFingerprint
+	pending := o.pending
+	o.pending = nil
+	fp := o.boundFP
+	o.mu.Unlock()
+	if fp != "" && onFingerprint != nil {
+		onFingerprint(fp)
+	}
+	for _, refusal := range pending {
+		onRefusal(refusal)
+	}
+}
+
+func (o *authRefusalObserver) takePending() *authRefusal {
+	if o == nil {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.pending) == 0 {
+		return nil
+	}
+	refusal := o.pending[0]
+	o.pending = o.pending[1:]
+	return &refusal
+}
+
+// instrumentAuthRefusal wraps an http/sse SDK transport with an HTTP client
+// whose round tripper observes typed auth refusals on GET stream requests.
+func instrumentAuthRefusal(transport mcpsdk.Transport) (mcpsdk.Transport, *authRefusalObserver) {
+	observer := &authRefusalObserver{}
+	wrapped := mcphttp.ObserveTransportAuth(transport, func(err error) {
+		if err == nil {
+			return
+		}
+		if primary, combined := extractAuthErrors(err); combined != nil {
+			if primary.Kind == mcpauth.ErrKindTransient {
+				return
+			}
+			observer.observe(authRefusal{err: combined})
+			return
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			observer.observe(authRefusal{err: err})
+		}
+	}, observer.observeFingerprint)
+	observer.onFence = func() { mcphttp.FenceTransportTeardown(wrapped) }
+	return wrapped, observer
+}
+
+// observedAuthError upgrades an untyped SDK failure to the typed auth refusal
+// observed on a background stream request, when one was recorded.
+func observedAuthError(err error, observer *authRefusalObserver) error {
+	if err == nil || observer == nil {
+		return err
+	}
+	if _, ok := errors.AsType[*mcpauth.AuthError](err); ok {
+		return err
+	}
+	if refusal := observer.takePending(); refusal != nil && refusal.err != nil {
+		return refusal.err
+	}
+	return err
+}
+
+func (c *conn) attachAuthObserver(observer *authRefusalObserver) {
+	if observer == nil {
+		return
+	}
+	observer.attach(
+		func(refusal authRefusal) {
+			c.recordBackgroundAuthRefusal(observer, refusal)
+		},
+		func(fp string) {
+			c.updateBoundFingerprint(observer, fp)
+		},
+	)
+}
+
+func (c *conn) updateBoundFingerprint(observer *authRefusalObserver, fp string) {
+	if fp == "" {
+		return
+	}
+	c.mu.Lock()
+	if !c.closed && c.status != "failed" && c.authObserver == observer {
+		c.authFingerprint = fp
+	}
+	c.mu.Unlock()
+}
+
+// recordBackgroundAuthRefusal applies an auth refusal observed on a background
+// GET stream. Such a refusal fails the SDK session terminally: 403
+// insufficient_scope must replace the session before the next call, while
+// other refusals cache the typed needs_auth error for the next call.
+func (c *conn) recordBackgroundAuthRefusal(observer *authRefusalObserver, refusal authRefusal) {
+	if refusal.err == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.status == "failed" || c.authObserver != observer {
+		return
+	}
+	observer.fenceTeardown()
+	if primary, combined := extractAuthErrors(refusal.err); combined != nil {
+		switch primary.Kind {
+		case mcpauth.ErrKindInsufficientScope:
+			c.lastErr = combined
+			c.lastErrAt = c.clock()
+			c.latched = true
+			c.needsReplacement = true
+			c.authObserver = nil
+		case mcpauth.ErrKindNeedsAuth, mcpauth.ErrKindReauthRequired, mcpauth.ErrKindClientRequired:
+			c.status = "needs_auth"
+			c.authErr = primary
+			c.latched = true
+			c.needsReplacement = false
+			c.lastErr = combined
+			c.lastErrAt = c.clock()
+			c.authObserver = nil
+		default:
+			c.status = "degraded"
+			c.lastErr = combined
+			c.lastErrAt = c.clock()
+			c.latched = true
+			c.needsReplacement = true
+			c.authObserver = nil
+		}
+		return
+	}
+	c.status = "degraded"
+	c.lastErr = refusal.err
+	c.lastErrAt = c.clock()
+	c.latched = true
+	c.needsReplacement = true
+	c.authObserver = nil
+}
+
+func (c *conn) latchedAuthError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.latched || !c.needsReplacement {
+		return nil
+	}
+	if _, ok := errors.AsType[*mcpauth.AuthError](c.lastErr); ok {
+		return c.lastErr
+	}
+	return nil
+}
+
+func (c *conn) cachedAuthError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cachedAuthErrorLocked()
+}
+
+func (c *conn) cachedAuthErrorIfCleared() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.session != nil {
+		return nil
+	}
+	return c.cachedAuthErrorLocked()
+}
+
+func (c *conn) cachedAuthErrorLocked() error {
+	if c.status == "needs_auth" && c.authErr != nil {
+		if typed, ok := errors.AsType[*mcpauth.AuthError](c.lastErr); ok && typed == c.authErr {
+			return c.lastErr
+		}
+		return c.authErr
+	}
+	return nil
+}
+
+func (c *conn) activeAuthRefusalLocked() error {
+	if cached := c.cachedAuthErrorLocked(); cached != nil {
+		return cached
+	}
+	if c.latched || c.needsReplacement {
+		if _, ok := errors.AsType[*mcpauth.AuthError](c.lastErr); ok {
+			return c.lastErr
+		}
+		if c.authErr != nil {
+			return c.authErr
+		}
+	}
+	return nil
+}
+
+// terminalAuthSessionFailure reports whether rawErr shows the SDK session
+// itself was left unusable (transport drop or missing session), rather than a
+// non-terminal rejected request.
+func terminalAuthSessionFailure(rawErr error) bool {
+	if rawErr == nil {
+		return false
+	}
+	return isDroppedConn(rawErr) || errors.Is(rawErr, mcpsdk.ErrSessionMissing)
+}
+
+// recordCallAuthError records a typed auth refusal observed by a tool call.
+// A 403 insufficient-scope refusal fails only this call and records the
+// post-challenge fingerprint so unchanged credentials reuse a healthy HTTP
+// session without a spurious redial. When the transport latched (legacy SSE)
+// or the SDK session failed terminally, the next call replaces the session
+// even with the same token. Other refusals mark the connection needs_auth and
+// preserve tools.
+func (c *conn) recordCallAuthError(sess *mcpsdk.ClientSession, rawErr error, authErr *mcpauth.AuthError, combined error) {
+	if combined == nil {
+		combined = authErr
+	}
+	switch authErr.Kind {
+	case mcpauth.ErrKindInsufficientScope:
+		latched := c.cfg.Type == "sse" || terminalAuthSessionFailure(rawErr)
+		c.mu.Lock()
+		if c.session == sess {
+			c.lastErr = combined
+			c.lastErrAt = c.clock()
+			if latched {
+				c.latched = true
+				c.needsReplacement = true
+			}
+		}
+		c.mu.Unlock()
+	case mcpauth.ErrKindNeedsAuth, mcpauth.ErrKindReauthRequired, mcpauth.ErrKindClientRequired:
+		latched := c.cfg.Type == "sse" || terminalAuthSessionFailure(rawErr)
+		c.mu.Lock()
+		if c.session == sess {
+			c.status = "needs_auth"
+			c.authErr = authErr
+			c.latched = latched
+			c.needsReplacement = false
+			c.lastErr = combined
+			c.lastErrAt = c.clock()
+		}
+		c.mu.Unlock()
+	case mcpauth.ErrKindConfiguration:
+		var oldObs *authRefusalObserver
+		c.mu.Lock()
+		if c.session == sess {
+			oldObs = c.authObserver
+			c.status = "degraded"
+			c.authErr = nil
+			c.latched = true
+			c.needsReplacement = true
+			c.lastErr = combined
+			c.lastErrAt = c.clock()
+			c.authObserver = nil
+		}
+		c.mu.Unlock()
+		oldObs.fenceTeardown()
+	default:
+		_ = c.recordError(sess, combined)
+	}
+}
+
+// recordSuccess clears needs_auth/latched state and the last error after a
+// successful call, restoring the connection to "connected".
+func (c *conn) recordSuccess(sess *mcpsdk.ClientSession) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.session != sess {
+		return
+	}
+	if c.latched || c.needsReplacement || c.authErr != nil || c.status == "needs_auth" {
+		// A background auth refusal arrived while the call was in flight;
+		// keep the refusal state for the next call's replacement/cached path.
+		return
+	}
+	c.status = "connected"
+	c.authErr = nil
+	c.latched = false
+	c.needsReplacement = false
+	c.lastErr = nil
+	c.lastErrAt = time.Time{}
+}
+
+// prepareCallSession returns the session a tool call should use. A needs_auth
+// connection with the same credential fingerprint returns its cached typed
+// error without touching the session; a changed fingerprint or a latched
+// insufficient-scope session is replaced before the call, bypassing the
+// ordinary reconnect backoff.
+func (m *Manager) prepareCallSession(ctx context.Context, c *conn) (*mcpsdk.ClientSession, error) {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, mcpsdk.ErrConnectionClosed
+		}
+		if c.reconnecting && c.flight != nil {
+			flight := c.flight
+			onWait := c.onWaitReplacement
+			if flight.tryJoin() {
+				c.mu.Unlock()
+				return waitForJoinedFlight(ctx, c, flight, onWait)
+			}
+			c.mu.Unlock()
+			select {
+			case <-flight.done:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		status := c.status
+		cachedErr := c.cachedAuthErrorLocked()
+		fingerprint := c.authFingerprint
+		latched := c.latched
+		needsReplacement := c.needsReplacement
+		hasFingerprint := c.fingerprint != nil
+		c.mu.Unlock()
+
+		if status != "needs_auth" && !latched && !needsReplacement {
+			if status == "failed" {
+				return nil, mcpsdk.ErrConnectionClosed
+			}
+			if !hasFingerprint || c.currentFingerprint() == fingerprint {
+				session := c.lockedSession()
+				if session == nil {
+					return nil, mcpsdk.ErrConnectionClosed
+				}
+				return session, nil
+			}
+		} else if status == "needs_auth" && !needsReplacement && cachedErr != nil {
+			if c.currentFingerprint() == fingerprint {
+				return nil, cachedErr
+			}
+		}
+		newSess, inFlight, attempted, replaceErr := c.replaceSession(ctx)
+		if newSess != nil {
+			return newSess, nil
+		}
+		if inFlight != nil {
+			c.mu.Lock()
+			onWait := c.onWaitReplacement
+			c.mu.Unlock()
+			return waitForJoinedFlight(ctx, c, inFlight, onWait)
+		}
+		if replaceErr != nil && (errors.Is(replaceErr, context.Canceled) || errors.Is(replaceErr, context.DeadlineExceeded)) {
+			return nil, replaceErr
+		}
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, mcpsdk.ErrConnectionClosed
+		}
+		if !attempted {
+			if c.reconnecting && c.flight != nil {
+				c.mu.Unlock()
+				continue
+			}
+			if c.status != "needs_auth" && c.status != "failed" && !c.latched && !c.needsReplacement && c.session != nil {
+				fingerprint := c.authFingerprint
+				hasFingerprint := c.fingerprint != nil
+				c.mu.Unlock()
+				if !hasFingerprint || c.currentFingerprint() == fingerprint {
+					continue
+				}
+				c.mu.Lock()
+				if c.closed {
+					c.mu.Unlock()
+					return nil, mcpsdk.ErrConnectionClosed
+				}
+			}
+		}
+		cachedAuthErr := c.authErr
+		lastErr := c.lastErr
+		c.mu.Unlock()
+		if attempted && replaceErr != nil {
+			return nil, replaceErr
+		}
+		if typed, ok := errors.AsType[*mcpauth.AuthError](lastErr); ok && typed == cachedAuthErr {
+			return nil, lastErr
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		if cachedAuthErr != nil {
+			return nil, cachedAuthErr
+		}
+		return nil, mcpsdk.ErrConnectionClosed
+	}
+}
+
+func waitForJoinedFlight(ctx context.Context, c *conn, flight *reconnectFlight, onWait func()) (*mcpsdk.ClientSession, error) {
+	if onWait != nil {
+		onWait()
+	}
+	select {
+	case <-flight.done:
+		flight.leave(false)
+	case <-ctx.Done():
+		if flight.leave(true) {
+			<-flight.done
+		}
+		return nil, ctx.Err()
+	}
+	if flight.ok {
+		if sess := c.lockedSession(); sess != nil {
+			return sess, nil
+		}
+		return nil, mcpsdk.ErrConnectionClosed
+	}
+	if flight.err != nil {
+		return nil, flight.err
+	}
+	return nil, mcpsdk.ErrConnectionClosed
 }
 
 // isDroppedConn reports whether err means the transport itself dropped and a
@@ -927,13 +2070,24 @@ func isDroppedConn(err error) bool {
 // markDegraded records a dropped connection (see isDroppedConn) on c, demoting
 // its status to "degraded". It does not touch session, dial, or
 // backoffUntil: a subsequent call to reconnect (gated by backoffUntil)
-// decides whether THIS call may trigger a redial.
-func (c *conn) markDegraded(err error) {
+// decides whether THIS call may trigger a redial. When a background or
+// concurrent auth refusal has already latched the connection or marked it
+// needs_auth, markDegraded preserves that state and returns the refusal with
+// blocked=true so the caller does not overwrite status or trigger an ordinary
+// reconnect.
+func (c *conn) markDegraded(sess *mcpsdk.ClientSession, err error) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if sess != nil && c.session != sess {
+		return false, nil
+	}
+	if c.latched || c.needsReplacement || c.authErr != nil || c.status == "needs_auth" {
+		return true, c.activeAuthRefusalLocked()
+	}
 	c.status = "degraded"
 	c.lastErr = err
 	c.lastErrAt = time.Now()
+	return false, nil
 }
 
 // recordError records the last error observed on c — a Channel-A transport
@@ -943,15 +2097,28 @@ func (c *conn) markDegraded(err error) {
 // this call's result that failed, so status must stay whatever it already
 // was (typically "connected"). Calling recordError after markDegraded already
 // ran for the same failed call is harmless: it just overwrites lastErr with
-// the same (or, after a failed retry, a newer) error.
-func (c *conn) recordError(err error) {
+// the same (or, after a failed retry, a newer) error. When a concurrent auth
+// refusal has already latched the connection or marked it needs_auth,
+// recordError preserves that typed refusal and returns it.
+func (c *conn) recordError(sess *mcpsdk.ClientSession, err error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if sess != nil && c.session != sess {
+		return nil
+	}
+	if c.latched || c.needsReplacement || c.authErr != nil || c.status == "needs_auth" {
+		return c.activeAuthRefusalLocked()
+	}
 	c.lastErr = err
 	c.lastErrAt = time.Now()
+	return nil
 }
 
 const (
+	// connectSetupTimeout bounds transport setup, connect/initialize, and
+	// tools/list. The connection owns a lifetime context that stays live after
+	// a successful setup; the deadline cancels it only while setup is running.
+	connectSetupTimeout = 10 * time.Second
 	// reconnectDialTimeout bounds a lazy reconnect's redial (see reconnect),
 	// independent of the triggering call's own context — see reconnect's doc
 	// comment for why.
@@ -964,6 +2131,20 @@ const (
 	// re-paying the full dial timeout.
 	reconnectBackoff = 30 * time.Second
 )
+
+// mcpCleanupRequestTimeout bounds streamable DELETE cleanup requests made
+// through the shared transport wrapper. Tests shrink it to observe the bound
+// without waiting out the production timeout.
+var mcpCleanupRequestTimeout = 5 * time.Second
+
+// serverRequestTimeout imposes finite deadlines on cleanup requests without
+// imposing a total timeout on healthy streaming GET responses.
+func serverRequestTimeout(request *http.Request) time.Duration {
+	if request != nil && request.Method == http.MethodDelete {
+		return mcpCleanupRequestTimeout
+	}
+	return 0
+}
 
 // reconnect attempts to heal c after one of its calls reported
 // mcpsdk.ErrConnectionClosed. It bails out immediately, without dialing, if c
@@ -997,59 +2178,281 @@ const (
 // dial/Connect error, or Close() won the race), it returns (nil, false) and
 // the exec closure surfaces the original triggering error.
 func (c *conn) reconnect(_ context.Context) (*mcpsdk.ClientSession, bool) {
-	c.mu.Lock()
-	if c.closed || c.reconnecting || c.clock().Before(c.backoffUntil) {
-		c.mu.Unlock()
-		return nil, false
+	sess, _, _, _ := c.attemptReconnect(context.Background(), false, false)
+	return sess, sess != nil
+}
+
+func (c *conn) canBypassReplacementBackoffLocked(currentFP string) bool {
+	if c.fingerprint != nil && currentFP != c.authFingerprint {
+		return !c.failedReplacement || currentFP != c.failedReplacementFP
 	}
-	c.reconnecting = true
-	dial := c.dial
-	client := c.client
-	c.mu.Unlock()
-	defer func() {
+	return c.needsReplacement && !c.failedReplacement
+}
+
+// replaceSession dials and initializes a replacement session for an
+// auth-failed or latched connection before the next call. Backoff is bypassed
+// only for the first replacement attempt for a given credential fingerprint or
+// latch; subsequent attempts honor backoffUntil until it elapses or the
+// credential fingerprint changes again.
+func (c *conn) replaceSession(ctx context.Context) (*mcpsdk.ClientSession, *reconnectFlight, bool, error) {
+	return c.attemptReconnect(ctx, true, true)
+}
+
+func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisting bool) (*mcpsdk.ClientSession, *reconnectFlight, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
+	var (
+		flight       *reconnectFlight
+		flightCtx    context.Context
+		flightCancel context.CancelFunc
+		dial         func(context.Context) (mcpsdk.Transport, error)
+		client       *mcpsdk.Client
+	)
+	for {
+		var currentFP string
+		if authReplacement {
+			currentFP = c.currentFingerprint()
+		}
 		c.mu.Lock()
-		c.reconnecting = false
+		if c.closed {
+			c.mu.Unlock()
+			return nil, nil, false, nil
+		}
+		if c.reconnecting {
+			inFlight := c.flight
+			if !joinExisting || inFlight == nil {
+				c.mu.Unlock()
+				return nil, nil, false, nil
+			}
+			if inFlight.tryJoin() {
+				c.mu.Unlock()
+				return nil, inFlight, false, nil
+			}
+			onWait := c.onWaitReplacement
+			c.mu.Unlock()
+			if onWait != nil {
+				onWait()
+			}
+			select {
+			case <-inFlight.done:
+				continue
+			case <-ctx.Done():
+				return nil, nil, false, ctx.Err()
+			}
+		}
+		bypassBackoff := false
+		if authReplacement {
+			if c.status == "failed" {
+				c.mu.Unlock()
+				return nil, nil, false, nil
+			}
+			if c.status == "connected" && !c.latched && !c.needsReplacement && c.session != nil &&
+				(c.fingerprint == nil || currentFP == c.authFingerprint) {
+				sess := c.session
+				c.mu.Unlock()
+				return sess, nil, false, nil
+			}
+			if c.status == "needs_auth" && !c.needsReplacement && c.cachedAuthErrorLocked() != nil &&
+				(c.fingerprint == nil || currentFP == c.authFingerprint) {
+				c.mu.Unlock()
+				return nil, nil, false, nil
+			}
+			if c.status != "needs_auth" && c.status != "connected" && !c.latched && !c.needsReplacement && c.session != nil &&
+				(c.fingerprint == nil || currentFP == c.authFingerprint) {
+				c.mu.Unlock()
+				return nil, nil, false, nil
+			}
+			bypassBackoff = c.canBypassReplacementBackoffLocked(currentFP)
+		}
+		if !bypassBackoff && c.clock().Before(c.backoffUntil) {
+			c.mu.Unlock()
+			return nil, nil, false, nil
+		}
+		flightCtx, flightCancel = context.WithCancel(context.Background())
+		flight = newReconnectFlight(flightCancel)
+		c.reconnecting = true
+		c.flight = flight
+		dial = c.dial
+		client = c.client
 		c.mu.Unlock()
+		break
+	}
+
+	go func() {
+		defer flightCancel()
+		defer func() {
+			c.mu.Lock()
+			c.reconnecting = false
+			if c.flight == flight {
+				c.flight = nil
+			}
+			close(flight.done)
+			c.mu.Unlock()
+		}()
+
+		preDialFP := c.currentFingerprint()
+		dialCtx, cancel := context.WithTimeout(flightCtx, reconnectDialTimeout)
+		defer cancel()
+
+		lifetime, lifeCancel, stopSetup := startConnectionLifetime(flightCtx)
+		var observer *authRefusalObserver
+		transport, err := dial(dialCtx)
+		if err == nil {
+			transport, observer = instrumentAuthRefusal(transport)
+			var newSess *mcpsdk.ClientSession
+			// The lazy redial builds a fresh confined command with its own private
+			// child-env fd, so its parent copy is released exactly like the first
+			// connect's.
+			newSess, err = connectAndRelease(lifetime, client, transport)
+			if err == nil {
+				stopSetup()
+				if lifetime.Err() != nil {
+					err = observedAuthError(lifetime.Err(), observer)
+					lifeCancel()
+					_ = newSess.Close()
+				} else if refusal := observer.takePending(); refusal != nil && refusal.err != nil {
+					err = refusal.err
+					lifeCancel()
+					_ = newSess.Close()
+				} else {
+					boundFP := observer.latestFingerprint()
+					if boundFP == "" {
+						boundFP = preDialFP
+					}
+					old, committed := c.swap(newSess, connectionLifetime{ctx: lifetime, cancel: lifeCancel, observer: observer, fingerprint: boundFP})
+					if !committed {
+						// Close() won the race while we were dialing: discard the
+						// freshly-connected session rather than leak or publish it.
+						observer.fenceTeardown()
+						lifeCancel()
+						_ = newSess.Close()
+						flight.err = mcpsdk.ErrConnectionClosed
+						return
+					}
+					c.attachAuthObserver(observer)
+					if old != nil {
+						_ = old.Close() // displaced session; closed outside the lock per swap's contract
+					}
+					flight.session = newSess
+					flight.ok = true
+					return
+				}
+			} else {
+				err = observedAuthError(err, observer)
+			}
+		}
+		stopSetup()
+		lifeCancel()
+		observer.fenceTeardown()
+
+		// All callers canceling is not evidence the server is down, so it
+		// neither stamps backoff nor clobbers connection state.
+		if flightCtx.Err() != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				err = flightCtx.Err()
+			}
+			flight.err = err
+			return
+		}
+
+		// The redial itself failed (dial or Connect error). Record the failure
+		// and apply the same backoff as a success, so a burst of calls against a
+		// still-dead server fails fast — returning the ORIGINAL triggering
+		// error — instead of each re-paying a fresh dial timeout. The deferred
+		// clear above handles reconnecting for this (and every other) exit path.
+		var (
+			oldSess   *mcpsdk.ClientSession
+			oldCancel context.CancelFunc
+			oldObs    *authRefusalObserver
+		)
+		if primary, combined := extractAuthErrors(err); combined != nil && primary.Kind.NeedsUserAuth() {
+			flight.err = combined
+			boundFP := observer.latestFingerprint()
+			if boundFP == "" {
+				boundFP = preDialFP
+			}
+			c.mu.Lock()
+			if !c.closed {
+				oldSess = c.session
+				oldCancel = c.lifeCancel
+				oldObs = c.authObserver
+				c.session = nil
+				c.lifeCancel = nil
+				c.lifeCtx = nil
+				c.authObserver = nil
+				c.status = "needs_auth"
+				c.authErr = primary
+				c.authFingerprint = boundFP
+				c.latched = true
+				c.needsReplacement = false
+				c.failedReplacement = false
+				c.failedReplacementFP = ""
+				c.lastErr = combined
+				c.lastErrAt = c.clock()
+				c.backoffUntil = c.clock().Add(reconnectBackoff)
+			}
+			c.mu.Unlock()
+			oldObs.fenceTeardown()
+			if oldCancel != nil {
+				oldCancel()
+			}
+			if oldSess != nil {
+				_ = oldSess.Close()
+			}
+			return
+		}
+		if _, combined := extractAuthErrors(err); combined != nil {
+			err = combined
+		}
+		flight.err = err
+		c.mu.Lock()
+		if !c.closed {
+			if authReplacement {
+				oldSess = c.session
+				oldCancel = c.lifeCancel
+				oldObs = c.authObserver
+				c.session = nil
+				c.lifeCancel = nil
+				c.lifeCtx = nil
+				c.authObserver = nil
+				c.status = "degraded"
+				c.authErr = nil
+				c.authFingerprint = preDialFP
+				c.latched = true
+				c.needsReplacement = true
+				c.failedReplacement = true
+				c.failedReplacementFP = preDialFP
+			}
+			c.lastErr = err
+			c.lastErrAt = c.clock()
+			c.backoffUntil = c.clock().Add(reconnectBackoff)
+		}
+		c.mu.Unlock()
+		oldObs.fenceTeardown()
+		if oldCancel != nil {
+			oldCancel()
+		}
+		if oldSess != nil {
+			_ = oldSess.Close()
+		}
 	}()
 
-	dialCtx, cancel := context.WithTimeout(context.Background(), reconnectDialTimeout)
-	defer cancel()
-
-	transport, err := dial(dialCtx)
-	if err == nil {
-		var newSess *mcpsdk.ClientSession
-		// The lazy redial builds a fresh confined command with its own private
-		// child-env fd, so its parent copy is released exactly like the first
-		// connect's.
-		newSess, err = connectAndRelease(dialCtx, client, transport)
-		if err == nil {
-			old, committed := c.swap(newSess)
-			if !committed {
-				// Close() won the race while we were dialing: discard the
-				// freshly-connected session rather than leak or publish it.
-				_ = newSess.Close()
-				return nil, false
-			}
-			if old != nil {
-				_ = old.Close() // displaced session; closed outside the lock per swap's contract
-			}
-			return newSess, true
-		}
+	sess, waitErr := waitForJoinedFlight(ctx, c, flight, nil)
+	if waitErr != nil {
+		return nil, nil, true, waitErr
 	}
+	return sess, nil, true, nil
+}
 
-	// The redial itself failed (dial or Connect error). Record the failure
-	// and apply the same backoff as a success, so a burst of calls against a
-	// still-dead server fails fast — returning the ORIGINAL triggering
-	// error — instead of each re-paying a fresh dial timeout. The deferred
-	// clear above handles reconnecting for this (and every other) exit path.
-	c.mu.Lock()
-	if !c.closed {
-		c.lastErr = err
-		c.lastErrAt = c.clock()
-		c.backoffUntil = c.clock().Add(reconnectBackoff)
-	}
-	c.mu.Unlock()
-	return nil, false
+type connectionLifetime struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	observer    *authRefusalObserver
+	fingerprint string
 }
 
 // swap commits newSess as c's live session, unless c was closed while the
@@ -1059,18 +2462,42 @@ func (c *conn) reconnect(_ context.Context) (*mcpsdk.ClientSession, bool) {
 // reconnectBackoff. On failure (c.closed is true), it returns (nil, false);
 // newSess is then the caller's responsibility to discard. swap no longer
 // touches reconnecting — reconnect's own deferred clear owns that for every
-// exit path, including swap's.
-func (c *conn) swap(newSess *mcpsdk.ClientSession) (old *mcpsdk.ClientSession, committed bool) {
+// exit path, including swap's. An optional lifetime replaces the connection's
+// previous lifetime, whose cancel runs under the lock before returning.
+func (c *conn) swap(newSess *mcpsdk.ClientSession, lifetimes ...connectionLifetime) (old *mcpsdk.ClientSession, committed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil, false
 	}
 	old = c.session
+	if c.lifeCancel != nil {
+		c.lifeCancel()
+	}
+	if c.authObserver != nil {
+		c.authObserver.fenceTeardown()
+	}
 	c.session = newSess
+	if len(lifetimes) > 0 {
+		c.lifeCtx = lifetimes[0].ctx
+		c.lifeCancel = lifetimes[0].cancel
+		c.authObserver = lifetimes[0].observer
+		if lifetimes[0].fingerprint != "" {
+			c.authFingerprint = lifetimes[0].fingerprint
+		}
+	} else if c.fingerprint != nil {
+		c.authFingerprint = c.fingerprint()
+	}
 	c.status = "connected"
 	c.connectFailed = false
-	c.backoffUntil = time.Now().Add(reconnectBackoff)
+	c.backoffUntil = c.clock().Add(reconnectBackoff)
+	c.lastErr = nil
+	c.lastErrAt = time.Time{}
+	c.authErr = nil
+	c.latched = false
+	c.needsReplacement = false
+	c.failedReplacement = false
+	c.failedReplacementFP = ""
 	return old, true
 }
 
@@ -1148,6 +2575,13 @@ var commandTerminateDuration time.Duration
 // Production passes os.Environ; callers that need hermetic transport assembly
 // can supply a fixed base environment.
 func transportForConfigWithEnv(cfg mcpconfig.ServerConfig, environ func() []string) (mcpsdk.Transport, error) {
+	return transportForConfigWithEnvAuth(cfg, environ, nil)
+}
+
+// transportForConfigWithEnvAuth is transportForConfigWithEnv with the shared
+// OAuth authenticator threaded into the http/sse builder. A nil authenticator
+// and no oauth configuration keep the unauthenticated static transport path.
+func transportForConfigWithEnvAuth(cfg mcpconfig.ServerConfig, environ func() []string, auth *mcpauth.Authenticator) (mcpsdk.Transport, error) {
 	switch cfg.Type {
 	case "stdio", "":
 		if cfg.Command == "" {
@@ -1161,12 +2595,19 @@ func transportForConfigWithEnv(cfg mcpconfig.ServerConfig, environ func() []stri
 		return &mcpsdk.CommandTransport{Command: cmd, TerminateDuration: commandTerminateDuration}, nil
 
 	case "sse", "http":
-		// The http and sse transports come from the builder the reachability
-		// probe uses too (#2396): one policy for which SDK transport a
-		// configured type means, its endpoint, header injection and the empty-URL
-		// refusal. A nil client keeps the SDK's own, as the manager has always
-		// done; the probe passes the client it pools.
-		return mcphttp.BuildTransport(cfg.Type, cfg.URL, cfg.Headers, nil)
+		if auth == nil && cfg.OAuth == nil && cfg.OAuthEligible() {
+			// Even when the OAuth store is unavailable, keep the standalone-GET
+			// setup bound and DELETE cleanup timeout from BuildServerTransport.
+			fallback := cfg
+			fallback.DisableOAuth = true
+			return mcphttp.BuildServerTransport(fallback, mcphttp.TransportOptions{
+				RequestTimeout: serverRequestTimeout,
+			})
+		}
+		return mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+			Auth:           auth,
+			RequestTimeout: serverRequestTimeout,
+		})
 
 	default:
 		return nil, fmt.Errorf("unknown MCP transport type %q", cfg.Type)

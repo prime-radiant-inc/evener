@@ -447,11 +447,12 @@ Check the effective policy for those paths.
 A session the hub spawns also masks the hub-owned credential and runtime
 paths under its configured `hub_state_root`: `auth-token`, `auth/`, `run/`, and
 `mcp-oauth/`. The hub passes its resolved hub state root as
-`EVENER_HUB_STATE_ROOT`, and any absolute `EVENER_MCP_OAUTH_STORE_ROOT` carried
-in the environment is masked directly as well, so both are masked even when a
-launch layer overrides `XDG_STATE_HOME` or places `hub_state_root` outside the
-XDG state home. The rest of the state root, including managed worktrees under
-`projects/`, stays subject to the session's normal sandbox grants.
+`EVENER_HUB_STATE_ROOT` and its pre-overlay MCP OAuth store root as
+`EVENER_MCP_OAUTH_STORE_ROOT`, so both are masked even when a launch layer
+overrides `XDG_STATE_HOME` or places `hub_state_root` outside the XDG state
+home. Standalone CLI sessions with `--state-dir` likewise mask
+`<state-dir>/mcp-oauth`. The rest of the state root, including managed worktrees
+under `projects/`, stays subject to the session's normal sandbox grants.
 
 Masking `/proc` is load-bearing: without it a `read_file("/proc/<evener-pid>/environ")`
 would leak Evener's own environment, including the provider API key. On Linux, masking the
