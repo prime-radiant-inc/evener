@@ -2,17 +2,20 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
@@ -106,6 +109,98 @@ func TestHarnessNativeRecipeEnablesAndChecksFromPath(t *testing.T) {
 	}
 	if op := op("check"); op.Stage != "complete" || row().Connection != "opened" {
 		t.Fatalf("native check = %+v", op)
+	}
+}
+
+func TestHarnessRemoveRequiresManagedFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		entry appwire.HarnessEntry
+		want  bool
+	}{
+		{"connector present", appwire.HarnessEntry{ID: "codex", BuiltIn: true, Connector: "/state/harnesses/codex/bin/codex-acp"}, true},
+		{"damaged connector install", appwire.HarnessEntry{ID: "codex", BuiltIn: true, LaunchBlocked: true}, true},
+		{"pre-upgrade leftover", appwire.HarnessEntry{ID: "opencode", BuiltIn: true, Leftover: true}, true},
+		{"nothing managed", appwire.HarnessEntry{ID: "opencode", BuiltIn: true}, false},
+		{"manual", appwire.HarnessEntry{ID: "mine", Manual: true, Connector: "/bin/sh"}, false},
+	} {
+		if got := harnessActionAllowed(tc.entry, "remove"); got != tc.want {
+			t.Errorf("%s: remove allowed = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestHarnessRemoveDeletesOnlyItsManagedDirectory(t *testing.T) {
+	h, bin, row := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	sibling := filepath.Join(root, "harnesses", "sibling")
+	if err := os.MkdirAll(sibling, 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "remove completion", func() bool {
+		e := row().Operation
+		return e != nil && e.ID == result.Operation.ID && (e.Stage == "complete" || e.Stage == "failed")
+	})
+	if op := row().Operation; op == nil || op.Stage != "complete" {
+		t.Fatalf("remove operation = %+v", op)
+	}
+	if _, err := os.Stat(filepath.Join(root, "harnesses", "codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("managed directory survived: %v", err)
+	}
+	if _, err := os.Stat(sibling); err != nil {
+		t.Fatalf("remove touched a sibling: %v", err)
+	}
+	if e := row(); !e.Registered || e.Installed || e.Connector != "" {
+		t.Fatalf("row after remove = %+v", e)
+	}
+	registry, err := os.ReadFile(filepath.Join(root, "acp-harnesses-managed.toml"))
+	if err != nil || !strings.Contains(string(registry), "codex") {
+		t.Fatalf("enabled state did not survive: %q, %v", registry, err)
+	}
+}
+
+func TestHarnessRemoveRefusesWhileTheHarnessRuns(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	stateDir, sessionID := t.TempDir(), "live-codex"
+	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sessionID, ACPHarness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	writeRendezvous(t, runDir, rendezvous.Entry{
+		PID: os.Getpid(), Protocol: appwire.ProtocolVersion, SourceID: "local",
+		ThreadID: sessionID, SessionID: sessionID, StateDir: stateDir, WorkingDir: t.TempDir(),
+	})
+	roster := hubcore.NewRoster(runDir, fakeProber{sessionID: sessionID, status: appwire.ThreadStatusActive})
+	roster.Refresh()
+	h.cfg.Roster = roster
+	_, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("remove under a live session = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "harnesses", "codex")); statErr != nil {
+		t.Fatalf("remove deleted a running installation: %v", statErr)
+	}
+}
+
+func TestHarnessRemoveRefusesWhileAnotherOperationRuns(t *testing.T) {
+	h, bin, _ := managedCodex(t)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(bin)))
+	h.mu.Lock()
+	h.operations = map[string]appwire.HarnessOperation{"codex": {ID: "running", Action: "install", Stage: "installing"}}
+	h.mu.Unlock()
+	_, err := h.action(t.Context(), appwire.HarnessActionParams{ID: "codex", Action: "remove"})
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("remove beside a running operation = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "harnesses", "codex")); statErr != nil {
+		t.Fatalf("remove raced a running operation: %v", statErr)
 	}
 }
 

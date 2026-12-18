@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -123,6 +125,10 @@ func harnessActionAllowed(entry appwire.HarnessEntry, action string) bool {
 		return !entry.Manual && entry.Registered
 	case "check":
 		return entry.RepairRequired || entry.Registered && entry.Installed
+	case "remove":
+		// Remove clears what Evener owns under the managed directory: a
+		// connector publication, a damaged one, or a pre-upgrade leftover.
+		return !entry.Manual && (entry.Connector != "" || entry.LaunchBlocked || entry.Leftover)
 	}
 	return false
 }
@@ -154,6 +160,9 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 		if !harnessActionAllowed(r, p.Action) {
 			return result, unavailable
 		}
+		if p.Action == "remove" && h.liveHarness(p.ID) {
+			return result, appwire.Conflict("Close the running harness session before removing its installation.")
+		}
 		op := appwire.HarnessOperation{ID: uuid.NewString(), Action: p.Action, Stage: "queued"}
 		if h.operations == nil {
 			h.operations = make(map[string]appwire.HarnessOperation)
@@ -167,6 +176,34 @@ func (h *harnessAdmin) action(ctx context.Context, p appwire.HarnessActionParams
 		return result, nil
 	}
 	return result, unavailable
+}
+
+// liveHarness reports whether a live session on this hub runs harness id. A
+// live roster entry carries the ACP state directory its session meta lives in,
+// and that meta names the owning harness profile.
+func (h *harnessAdmin) liveHarness(id string) bool {
+	if h.cfg.Roster == nil {
+		return false
+	}
+	for _, entry := range h.cfg.Roster.List() {
+		if sessionRunsHarness(entry.StateDir, entry.SessionID, id) {
+			return true
+		}
+		for _, child := range entry.RunningSubagentIDs {
+			if sessionRunsHarness(entry.StateDir, child, id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sessionRunsHarness(stateDir, sessionID, id string) bool {
+	if stateDir == "" || sessionID == "" {
+		return false
+	}
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	return err == nil && meta.ACPHarness == id
 }
 
 // Re-read manual overrides and PATH after dispatch; never overwrite an installation.
@@ -247,6 +284,9 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		if outcome != "opened" {
 			err = appwire.Unavailable("Connection did not open.")
 		}
+	case "remove":
+		stage("removing")
+		err = os.RemoveAll(filepath.Join(root, "harnesses", id))
 	}
 	if err != nil {
 		if op.Action == "install" {
