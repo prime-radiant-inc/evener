@@ -124,6 +124,22 @@ func TestHarnessCheckWritesNothing(t *testing.T) {
 	}
 }
 
+func TestHarnessCheckRemovesTempDir(t *testing.T) {
+	for _, mode := range []string{"ok", "fail"} {
+		t.Run(mode, func(t *testing.T) {
+			harnessCheckHost(t, mode)
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+			var stdout, stderr bytes.Buffer
+			runHarnessCheck([]string{"probe", "--json"}, &stdout, &stderr)
+			left, err := filepath.Glob(filepath.Join(tmp, "evener-acp-probe-*"))
+			if err != nil || len(left) != 0 {
+				t.Fatalf("temp dirs remain: %v %v", left, err)
+			}
+		})
+	}
+}
+
 func TestHarnessCheckUnknownProfile(t *testing.T) {
 	harnessCheckHost(t, "ok")
 	var stdout, stderr bytes.Buffer

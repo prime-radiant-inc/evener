@@ -61,13 +61,14 @@ func runHarnessCheck(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	dir, err := os.MkdirTemp("", "evener-acp-probe-")
+	tempDir, err := os.MkdirTemp("", "evener-acp-probe-")
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+	defer func() { _ = os.RemoveAll(tempDir) }()
+	dir, err := filepath.EvalSymlinks(tempDir)
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
@@ -101,7 +102,9 @@ func runHarnessCheck(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	d, ok := acpdiag.Build(ctx, acpdiag.Input{
+	// The check's deadline may be spent; the diagnostic's version probe has
+	// its own bound.
+	d, ok := acpdiag.Build(context.WithoutCancel(ctx), acpdiag.Input{
 		Root: root, ID: id, Profile: profile, Resolved: resolved,
 		Env: env, Launcher: acpdiag.LauncherCheck, WorkingDir: dir, Err: err, Now: time.Now(),
 	})
