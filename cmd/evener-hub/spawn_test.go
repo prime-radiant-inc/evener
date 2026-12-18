@@ -20,6 +20,7 @@ import (
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/acpdiag"
@@ -2221,14 +2222,10 @@ func diagnosticWritingWorker(t *testing.T, dir string) string {
 	t.Helper()
 	bin := filepath.Join(dir, "fake-evener")
 	writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
-while [ $# -gt 0 ]; do
-  if [ "$1" = --acp-diagnostic-file ]; then file="$2"; fi
-  shift
-done
-printf '%%s' '{"id":"pi","class":"harness_error","step":"session_new","exit":{"code":3,"confirmed":true},"stderr":"%[1]s"}' > "$file"
+printf '%%s' '{"id":"pi","class":"harness_error","step":"session_new","exit":{"code":3,"confirmed":true},"stderr":"%[1]s"}' > "$%[3]s"
 echo %[1]s >&2
 exit %[2]d
-`, diagnosticMarker, cmdutil.ExitACPStartRefused))
+`, diagnosticMarker, cmdutil.ExitACPStartRefused, envvars.EVENERACPDiagnosticFile.Name))
 	return bin
 }
 
@@ -2283,13 +2280,9 @@ func TestSpawnACPRemovesUnrecordableLaunchFile(t *testing.T) {
 			runDir := filepath.Join(dir, "run")
 			bin := filepath.Join(dir, "fake-evener")
 			writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
-while [ $# -gt 0 ]; do
-  if [ "$1" = --acp-diagnostic-file ]; then file="$2"; fi
-  shift
-done
-printf '%%s' '%s' > "$file"
+printf '%%s' '%s' > "$%s"
 exit %d
-`, content, cmdutil.ExitACPStartRefused))
+`, content, envvars.EVENERACPDiagnosticFile.Name, cmdutil.ExitACPStartRefused))
 			err := spawnACPFresh(bin, runDir, io.Discard)
 			if !spawnRefusedBeforeCreation(err, "pi") {
 				t.Fatalf("spawn error = %v", err)
@@ -2315,21 +2308,26 @@ func TestSpawnACPSuccessLeavesNoLaunchFile(t *testing.T) {
 	}
 }
 
-func TestSpawnACPArgsCarryDiagnosticFile(t *testing.T) {
+// The launch file's path reaches only a fresh ACP worker, and through its
+// environment: a worker from an earlier release rejects an unknown flag, and
+// the same hub spawns it.
+func TestSpawnACPEnvCarriesDiagnosticFile(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	argsOut := filepath.Join(dir, "args")
+	envOut := filepath.Join(dir, "env")
 	bin := filepath.Join(dir, "fake-evener")
 	writeFakeEvener(t, bin, fmt.Sprintf(`#!/bin/sh
 printf '%%s\n' "$@" > "%[1]s"
+printf '%%s' "$%[3]s" > "%[4]s"
 mkdir -p "%[2]s"
 cat > "%[2]s/$$.json" <<RENDEZVOUS
 {"pid":$$,"address":"127.0.0.1:1","session_id":"033z7k96Nj0LLiLImAqa9s","started_at":"2999-01-01T00:00:00Z"}
 RENDEZVOUS
 sleep 1
-`, argsOut, runDir))
-	launchArgs := func(launch func() error) []string {
+`, argsOut, runDir, envvars.EVENERACPDiagnosticFile.Name, envOut))
+	launched := func(launch func() error) (args []string, file string) {
 		t.Helper()
 		if err := launch(); err != nil {
 			t.Fatal(err)
@@ -2338,7 +2336,11 @@ sleep 1
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Fields(string(data))
+		env, err := os.ReadFile(envOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Fields(string(data)), string(env)
 	}
 	spawn := func(req hubcore.SpawnRequest) func() error {
 		return func() error {
@@ -2346,18 +2348,23 @@ sleep 1
 			return err
 		}
 	}
-	if args := launchArgs(spawn(hubcore.SpawnRequest{ACPHarness: "pi"})); !slices.Contains(args, "--acp-diagnostic-file") {
-		t.Fatalf("ACP fresh start args = %v", args)
+	args, file := launched(spawn(hubcore.SpawnRequest{ACPHarness: "pi"}))
+	if filepath.Dir(file) != filepath.Join(runDir, daemonLogDirName) {
+		t.Fatalf("ACP fresh start launch file %q is not beside the daemon log", file)
 	}
-	if args := launchArgs(spawn(hubcore.SpawnRequest{})); slices.Contains(args, "--acp-diagnostic-file") {
-		t.Fatalf("native start args = %v", args)
+	wantArgs := append([]string{"serve"}, buildSpawnArgs(hubcore.SpawnRequest{ACPHarness: "pi"})...)
+	if !slices.Equal(args, wantArgs) {
+		t.Fatalf("ACP fresh start args = %v, want only the arguments an earlier release accepts: %v", args, wantArgs)
+	}
+	if _, file := launched(spawn(hubcore.SpawnRequest{})); file != "" {
+		t.Fatalf("native start launch file = %q", file)
 	}
 	resume := func() error {
 		_, err := resumeDaemon(context.Background(), bin, runDir, hubcore.ResumeRequest{SessionID: "sess_old", ACPHarness: "pi"}, 60*time.Second, io.Discard)
 		return err
 	}
-	if args := launchArgs(resume); slices.Contains(args, "--acp-diagnostic-file") {
-		t.Fatalf("ACP resume args = %v", args)
+	if _, file := launched(resume); file != "" {
+		t.Fatalf("ACP resume launch file = %q", file)
 	}
 }
 

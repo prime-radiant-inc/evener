@@ -42,7 +42,7 @@ func validateACPLaunch(fs *flag.FlagSet) error {
 	var err error
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "acp-harness", "acp-config-option", "acp-diagnostic-file", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
+		case "acp-harness", "acp-config-option", "addr", "dir", "state-dir", "run-dir", "app-replay-size", "resume", "resume-last":
 			return
 		default:
 			if f.Value.String() != f.DefValue && err == nil {

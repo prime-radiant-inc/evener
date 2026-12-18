@@ -237,7 +237,7 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 	}
 	req := spawnRequestForPlan(cfg, params, plan)
 	bin := filepath.Join(t.TempDir(), "observer")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$HOME\" \"$XDG_STATE_HOME\" \"$EVENER_HUB_TOKEN\" >\"$OWNER_OUTPUT\"\nexit 7\n"), 0700); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" \"$HOME\" \"$XDG_STATE_HOME\" \"$EVENER_HUB_TOKEN\" \"$EVENER_ACP_DIAGNOSTIC_FILE\" >\"$OWNER_OUTPUT\"\nexit 7\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	run := t.TempDir()
@@ -257,12 +257,11 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 	}
 	// The hub names a per-launch diagnostic file beside the daemon log; its
 	// generated name is not part of the contract this test pins.
-	got, tail, _ := strings.Cut(string(b), "--acp-diagnostic-file\n")
-	file, tail, _ := strings.Cut(tail, "\n")
+	got, file, _ := strings.Cut(strings.TrimSuffix(string(b), "\n"), "test-owner-token\n")
 	if filepath.Dir(file) != filepath.Join(run, daemonLogDirName) {
 		t.Fatalf("diagnostic file %q is not beside the daemon log", file)
 	}
-	if got+tail != fmt.Sprintf("serve\n--addr\n127.0.0.1:0\n--dir\n%s\n--state-dir\n%s\n--run-dir\n%s\n--acp-harness\nfixture\n%s\n%s\ntest-owner-token\n", plan.workingDir, defaultState, run, home, os.Getenv("XDG_STATE_HOME")) {
+	if got != fmt.Sprintf("serve\n--addr\n127.0.0.1:0\n--dir\n%s\n--state-dir\n%s\n--run-dir\n%s\n--acp-harness\nfixture\n%s\n%s\n", plan.workingDir, defaultState, run, home, os.Getenv("XDG_STATE_HOME")) {
 		t.Fatalf("unexpected worker arguments or authority: %q", b)
 	}
 }

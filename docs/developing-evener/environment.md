@@ -46,6 +46,7 @@ set them by hand.
 
 | Variable | Description |
 |---|---|
+| `EVENER_ACP_DIAGNOSTIC_FILE` | Set by `evener hub` on a fresh ACP harness start: the file where the worker saves the diagnostic of a failed launch for the hub to record. It is not an `evener serve` flag, so an older worker ignores it, and it never reaches the harness. |
 | `EVENER_HUB_SPAWNED` | Set by `evener hub` for spawned `evener serve` daemons. |
 | `EVENER_HUB_TOKEN` | Per-hub bearer token passed to spawned `evener serve` daemons. |
 | `EVENER_RUN_DIR` | Rendezvous directory passed by `evener hub` to spawned daemons. |

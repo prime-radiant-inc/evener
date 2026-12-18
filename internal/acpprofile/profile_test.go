@@ -42,7 +42,7 @@ func TestRegistryRequiresInstalledOptIn(t *testing.T) {
 }
 func TestRegistryCustomAuthority(t *testing.T) {
 	root := t.TempDir()
-	writeRegistry(t, root, "[[harness]]\nid='fixture'\nlabel='Fixture'\ncommand='/bin/sh'\nargs=['one arg']\nenv=['VENDOR_TOKEN','EVENER_HUB_TOKEN','EVENER_CREDENTIALS_CONFIG']\n")
+	writeRegistry(t, root, "[[harness]]\nid='fixture'\nlabel='Fixture'\ncommand='/bin/sh'\nargs=['one arg']\nenv=['VENDOR_TOKEN','EVENER_HUB_TOKEN','EVENER_CREDENTIALS_CONFIG','EVENER_ACP_DIAGNOSTIC_FILE']\n")
 	p, err := Lookup(root, "fixture")
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestRegistryCustomAuthority(t *testing.T) {
 	if p.Label != "Fixture" || p.Command != "/bin/sh" || !slices.Equal(p.Args, []string{"one arg"}) {
 		t.Fatal(p)
 	}
-	got := p.Environment([]string{"HOME=/host", "PATH=.:/host/bin:relative", "EVENER_HUB_TOKEN=bearer", "EVENER_CREDENTIALS_CONFIG=secret", "VENDOR_TOKEN=selected", "OTHER_API_KEY=private"})
+	got := p.Environment([]string{"HOME=/host", "PATH=.:/host/bin:relative", "EVENER_HUB_TOKEN=bearer", "EVENER_CREDENTIALS_CONFIG=secret", "EVENER_ACP_DIAGNOSTIC_FILE=/run/launch.diagnostic.json", "VENDOR_TOKEN=selected", "OTHER_API_KEY=private"})
 	if !slices.Equal(got, []string{"HOME=/host", "PATH=/host/bin", "VENDOR_TOKEN=selected"}) {
 		t.Fatalf("unexpected filtered environment: %v", got)
 	}

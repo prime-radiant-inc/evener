@@ -722,17 +722,23 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	args := append([]string{"serve"}, buildSpawnArgs(req)...)
 	// An ACP worker hands its failure diagnostic back through a file named
 	// beside the daemon log. The name is fixed here, before adopt renames the
-	// log, so every failure path before rendezvous reads the same file.
+	// log, so every failure path before rendezvous reads the same file. The
+	// path travels in the environment, which a worker from an earlier release
+	// ignores; a flag it does not know would stop it before it starts.
+	env := req.Env
 	diagnosticFile := ""
 	if req.ACPHarness != "" {
 		diagnosticFile = dlog.path + ".diagnostic.json"
-		args = append(args, "--acp-diagnostic-file", diagnosticFile)
+		if env == nil {
+			env = os.Environ()
+		}
+		env = append(slices.Clone(env), envvars.EVENERACPDiagnosticFile.Assignment(diagnosticFile))
 	}
 
 	// NOT CommandContext: the spawned daemon must outlive this call's ctx (it
 	// runs independently until killed or sent /shutdown). ctx scopes only the
 	// rendezvous wait below; on timeout we kill the process explicitly.
-	cmd := daemonProcessCommand(evenerBinary, args, req.Env)
+	cmd := daemonProcessCommand(evenerBinary, args, env)
 	cmd.SysProcAttr = daemonSysProcAttr()
 	dlog.attach(cmd)
 

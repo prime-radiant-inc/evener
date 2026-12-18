@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/cmdutil"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/internal/acpdiag"
@@ -970,6 +971,15 @@ func requireStartExitCode(t *testing.T, err error, want int) {
 	}
 }
 
+// hubLaunchFile makes the worker a hub-spawned one: the hub names the file the
+// worker saves a failed launch's diagnostic in.
+func hubLaunchFile(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "diagnostic.json")
+	t.Setenv(envvars.EVENERACPDiagnosticFile.Name, file)
+	return file
+}
+
 func readLaunchFile(t *testing.T, path string) acpdiag.Diagnostic {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -996,8 +1006,8 @@ func TestACPStartErrorReplyExitsRefused(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
 	r.writePeerFile(t, "session-new-error.json", `{"code":-32603,"message":"fixture"}`)
-	file := filepath.Join(t.TempDir(), "diagnostic.json")
-	_, err := r.serve(t, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "fixture")
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
 	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassHarnessError {
 		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassHarnessError)
@@ -1012,8 +1022,8 @@ func TestACPStartExitBeforeInitializeExitsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeHarnessConfig(t, r.root, launcher, nil)
-	file := filepath.Join(t.TempDir(), "diagnostic.json")
-	_, err := r.serve(t, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "fixture")
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
 	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassExited {
 		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassExited)
@@ -1049,8 +1059,8 @@ func TestACPStartHangAtSessionNewStaysUncertain(t *testing.T) {
 	}
 }
 
-// A start the caller cancels is not a harness failure: nothing is recorded and
-// no diagnostic file is written.
+// A start the caller cancels is not a harness failure: with no hub-named
+// launch file, nothing is recorded.
 func TestACPStartCancelledByCallerRecordsNothing(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
@@ -1058,7 +1068,7 @@ func TestACPStartCancelledByCallerRecordsNothing(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "diagnostic.json")
 	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
 	defer cancel()
-	done, stop, _ := r.start(t, nil, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
+	done, stop, _ := r.start(t, nil, "--acp-harness", "fixture")
 	testwait.Until(t, "the peer to receive session/new", func() bool {
 		_, err := os.Stat(filepath.Join(r.wd, "session-new-received"))
 		return err == nil
@@ -1113,10 +1123,10 @@ func TestACPResumeFailureRecordsHistoryNotLaunchFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeHarnessConfig(t, r.root, launcher, nil)
-	file := filepath.Join(t.TempDir(), "diagnostic.json")
+	file := hubLaunchFile(t)
 	// A worker whose resume failed keeps serving the archived thread, so the
 	// test waits for the record and then stops it.
-	resumed, stopResumed, _ := r.start(t, nil, "--resume", sessionID, "--acp-harness", "fixture", "--acp-diagnostic-file", file)
+	resumed, stopResumed, _ := r.start(t, nil, "--resume", sessionID, "--acp-harness", "fixture")
 	testwait.Until(t, "the failed resume to be recorded", func() bool {
 		_, found, err := acpdiag.Load(r.root, "fixture")
 		return err == nil && found
@@ -1134,8 +1144,8 @@ func TestACPResumeFailureRecordsHistoryNotLaunchFile(t *testing.T) {
 
 func TestACPStartUnknownProfileExitsRefused(t *testing.T) {
 	r := newACPStartRun(t)
-	file := filepath.Join(t.TempDir(), "diagnostic.json")
-	_, err := r.serve(t, "--acp-harness", "nosuch", "--acp-diagnostic-file", file)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "nosuch")
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
 	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassNotEnabled {
 		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassNotEnabled)
@@ -1156,8 +1166,8 @@ func TestACPStartMissingAgentExitsRefused(t *testing.T) {
 	}
 	// No PATH entry resolves the pi agent the connector needs.
 	t.Setenv("PATH", t.TempDir())
-	file := filepath.Join(t.TempDir(), "diagnostic.json")
-	_, err := r.serve(t, "--acp-harness", "pi", "--acp-diagnostic-file", file)
+	file := hubLaunchFile(t)
+	_, err := r.serve(t, "--acp-harness", "pi")
 	requireStartExitCode(t, err, cmdutil.ExitACPStartRefused)
 	if got := readLaunchFile(t, file); got.Class != acpdiag.ClassProgramMissing {
 		t.Fatalf("diagnostic class = %q, want %q", got.Class, acpdiag.ClassProgramMissing)
