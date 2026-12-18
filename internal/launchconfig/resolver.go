@@ -31,8 +31,9 @@ func Resolve(stateRoot, cwd string, overrides Layer) (Resolved, error) {
 // credentials to whatever the checkout names, just by rendering Settings.
 // A local layer carrying any of those fields is reported as a diagnostic
 // so the probe can say why its list may differ from what a session
-// launched in the same directory would use; the session-side Resolve
-// keeps applying the layer as before.
+// launched in the same directory would use: the session-side Resolve
+// excludes the same env and MCP fields but keeps applying the layer's
+// other project defaults.
 func ResolveTrustedOnly(stateRoot, cwd string, overrides Layer) (Resolved, error) {
 	project, err := identifier.ResolveProject(cwd)
 	if err != nil {
@@ -125,8 +126,10 @@ func resolveLayersFS(fs afero.Fs, stateRoot, cwd string, project identifier.Proj
 		if err != nil {
 			return Resolved{}, fmt.Errorf("project: %w", err)
 		}
+		p, excludedDiags := excludeLocalProjectFields(p)
 		p = validateAbsolutePaths(LayerProject, p, &pathDiags)
 		layers[LayerProject] = p
+		pathDiags = append(pathDiags, excludedDiags...)
 		pathDiags = append(pathDiags, projectDiags...)
 	} else if local, _, err := loadProjectLayerFS(fs, paths); err == nil && localLayerTouchesProbe(local) {
 		repoDiags = append(repoDiags, Diagnostic{
@@ -147,14 +150,53 @@ func resolveLayersFS(fs afero.Fs, stateRoot, cwd string, project identifier.Proj
 	return resolved, nil
 }
 
+// localLayerExcludedFieldNames returns the fields a project-local layer may
+// not contribute to a session: the env that answers expansions and routes the
+// global MCP layer, and the MCP sources a checkout would otherwise load as
+// trusted files or inline specs. The settings probe excludes the whole layer
+// on the same rule.
+func localLayerExcludedFieldNames(l Layer) []string {
+	var fields []string
+	if len(l.Env) > 0 {
+		fields = append(fields, EnvField)
+	}
+	if len(l.MCPConfigs) > 0 {
+		fields = append(fields, MCPConfigsField)
+	}
+	if len(l.MCPs) > 0 {
+		fields = append(fields, MCPsField)
+	}
+	return fields
+}
+
+// excludeLocalProjectFields drops the fields a project-local layer may not
+// contribute to a session. The canonical file is checkout-controlled and the
+// legacy file is user-private, but both are project-local settings: env and
+// MCP sources belong in global, trusted repository, or per-launch settings.
+func excludeLocalProjectFields(l Layer) (Layer, []Diagnostic) {
+	fields := localLayerExcludedFieldNames(l)
+	if len(fields) == 0 {
+		return l, nil
+	}
+	// Env, MCPConfigs, and MCPs are the only fields named above, so clear them
+	// together; nil and empty merge identically.
+	l.Env, l.MCPConfigs, l.MCPs = nil, nil, nil
+	diags := make([]Diagnostic, 0, len(fields))
+	for _, field := range fields {
+		diags = append(diags, Diagnostic{
+			Layer:   LayerProject,
+			Field:   field,
+			Message: field + " is not honored from the project-local launch layer; set it in global, trusted repository, or per-launch settings",
+		})
+	}
+	return l, diags
+}
+
 // localLayerTouchesProbe reports whether the local project layer carries
-// any field the settings probe consumes: the env that answers its
-// expansions and routes its global MCP layer, and the MCP sources it would
-// otherwise load as trusted files or inline specs. Only such a layer can
-// change what the probe reports, so only such a layer gets an exclusion
-// note.
+// any field the settings probe consumes. Only such a layer can change what
+// the probe reports, so only such a layer gets an exclusion note.
 func localLayerTouchesProbe(l Layer) bool {
-	return len(l.Env) > 0 || len(l.MCPConfigs) > 0 || len(l.MCPs) > 0
+	return len(localLayerExcludedFieldNames(l)) > 0
 }
 
 // LoadProjectLayer reads the local project layer. The canonical path is

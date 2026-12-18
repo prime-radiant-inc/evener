@@ -160,7 +160,8 @@ export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
       <h3 className={BODY_HEADING}>Local overrides</h3>
       <p className={CLASS.help}>
         Saved in <code>.evener/launch.local.toml</code> for this directory. These values override session defaults and
-        trusted repository settings.
+        trusted repository settings, except environment variables, MCP config files, and inline MCP servers, which this
+        layer ignores; set them in session defaults, trusted repository settings, or per-launch options.
       </p>
       {load.phase === "loading" && <Loader label="Loading project launch settings" />}
       {load.phase === "error" && (

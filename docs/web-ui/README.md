@@ -126,8 +126,9 @@ Project settings remain reachable through the Project settings action in each si
 They combine repository-file review and explicit trust with local overrides for the
 selected host and working directory. Shared `.evener/launch.toml` settings apply
 only after approval of the reviewed hash; `.evener/launch.local.toml` overrides
-remain separate. Discovery checks that directory, not its ancestors. Repository
-inspection failures do not prevent editing local overrides.
+remain separate, except that its environment variables, MCP config files, and
+inline MCP servers are not applied. Discovery checks that directory, not its
+ancestors. Repository inspection failures do not prevent editing local overrides.
 
 Conversation display edits one device layout at a time, initially the current
 device class. Both shared layouts remain available through the layout selector.

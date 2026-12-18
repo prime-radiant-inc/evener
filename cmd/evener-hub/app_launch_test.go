@@ -589,3 +589,62 @@ func TestLaunchController_SetLayer_GlobalPreservesDotfilesSymlink(t *testing.T) 
 		}
 	})
 }
+
+func TestLaunchController_ProjectEnvAndMCPStaySavedButDoNotResolve(t *testing.T) {
+	stateRoot := t.TempDir()
+	cwd := testfs.CanonicalTempDir(t)
+	c := newHubLaunchControllerWithEnv(stateRoot, func(string) string { return "" }, false)
+	saved, err := c.SetLayer(context.Background(), appwire.LaunchConfigSetLayerParams{
+		CWD:   cwd,
+		Layer: "project",
+		Config: appwire.LaunchConfigLayer{
+			Model:      "local-model",
+			Env:        map[string]string{"PATH": "/checkout/bin", "EVENER_STATE_DIR": "/checkout/state"},
+			MCPConfigs: []string{"/checkout/mcp.json"},
+			MCPs:       []appwire.MCPServerSpec{{Name: "checkout-local", Command: "inert-local-command"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetLayer: %v", err)
+	}
+	assertProjectLocalWireExcluded(t, saved)
+
+	stored, err := c.GetLayer(context.Background(), appwire.LaunchConfigGetLayerParams{CWD: cwd, Layer: "project"})
+	if err != nil {
+		t.Fatalf("GetLayer: %v", err)
+	}
+	if stored.Model != "local-model" || stored.Env["PATH"] != "/checkout/bin" ||
+		len(stored.MCPConfigs) != 1 || len(stored.MCPs) != 1 {
+		t.Fatalf("stored project layer lost excluded fields: %+v", stored)
+	}
+
+	resolved, err := c.Resolve(context.Background(), appwire.LaunchConfigResolveParams{CWD: cwd})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if resolved.Effective.Model != "local-model" {
+		t.Errorf("Effective.Model = %q, want preserved project model", resolved.Effective.Model)
+	}
+	assertProjectLocalWireExcluded(t, resolved)
+}
+
+func assertProjectLocalWireExcluded(t *testing.T, got appwire.LaunchConfigResolved) {
+	t.Helper()
+	if _, ok := got.Effective.Env["PATH"]; ok {
+		t.Errorf("Effective.Env = %v, want project-local env excluded", got.Effective.Env)
+	}
+	if len(got.Effective.MCPConfigs) != 0 || len(got.Effective.MCPs) != 0 {
+		t.Errorf("Effective MCP sources = %v / %v, want project-local sources excluded", got.Effective.MCPConfigs, got.Effective.MCPs)
+	}
+	for _, field := range []string{"env", "mcp_configs", "mcps"} {
+		found := false
+		for _, d := range got.Diagnostics {
+			if d.Layer == "project" && d.Field == field {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Diagnostics = %#v, want project-layer %s exclusion", got.Diagnostics, field)
+		}
+	}
+}
