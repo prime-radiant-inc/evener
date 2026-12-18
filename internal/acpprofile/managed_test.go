@@ -87,16 +87,19 @@ func TestAdapterWithoutOperatorAgentIsNotInstalled(t *testing.T) {
 	}
 }
 
-func TestAdapterWithoutConnectorNamesTheConnector(t *testing.T) {
+func TestAdapterWithoutConnectorIsNotAMissingOperatorProgram(t *testing.T) {
 	root, pathDir := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", pathDir)
 	installAdapter(t, pathDir, "codex")
 
-	if err := Enable(root, "codex"); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "codex-acp") {
+	// The connector is Evener's to install, so an absent connector is the row's
+	// installable state and never a missing operator program. Enable still
+	// refuses because the row cannot launch.
+	if err := Enable(root, "codex"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("enable without the connector = %v", err)
 	}
 	row := inventoryByID(t, root, "codex")
-	if row.Installed || row.PrivateExecutable || row.Missing == nil || row.Missing.Program != "codex-acp" {
+	if row.Installed || row.PrivateExecutable || row.Missing != nil {
 		t.Fatalf("missing connector facts = %+v", row)
 	}
 }

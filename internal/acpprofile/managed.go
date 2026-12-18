@@ -82,6 +82,11 @@ func (r registryRow) missing() *MissingFact {
 	program := ""
 	switch {
 	case r.Command == "":
+		// The connector is Evener's to install, so its absence is the row's
+		// installable state, never a missing operator program.
+		if connectorRecipe(r.ID) {
+			return nil
+		}
 		program = recipes[r.ID].Command
 	case connectorRecipe(r.ID) && r.agentPath == "":
 		program = r.Agent
