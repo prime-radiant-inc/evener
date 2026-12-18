@@ -35,6 +35,17 @@ between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the
 action that replaced it.
 
+What you open or close stays that way, kept with your reading place for
+each conversation through leaving it, new work arriving, older history
+loading, reconnecting and a relaunch. Closing a group keeps what you opened
+inside it, each notification a steer delivers folds on its own, and a
+preview you grew with Show more stays grown. A level you pick on the phone
+sets every row to that level's defaults; nothing else does. A new mobile
+default from the hub, saved on another device or read as the phone
+connects, applies the next time you open a conversation, never while you
+read one. Find opens what matches, shows rows the level hides without
+counting them, and puts everything back when it closes.
+
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
