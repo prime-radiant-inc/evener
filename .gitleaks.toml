@@ -54,6 +54,9 @@ paths = [
   # test suite grows new fixture shapes over time.
   '''agent/redact_test\.go''',
   '''agent/subagent_output_test\.go''',
+  # The ACP scrubbing tests plant fake secret values (env, grant, argument) to
+  # prove the harness-output scrubber replaces them; none is a credential.
+  '''internal/acpclient/scrub_test\.go''',
   # This tracked frontend test uses a deterministic project identifier as a
   # fixture, not a credential; the generic API-key rule cannot distinguish it.
   '''cmd/evener-hub/frontend/src/shell/rail/Rail\.test\.tsx''',
