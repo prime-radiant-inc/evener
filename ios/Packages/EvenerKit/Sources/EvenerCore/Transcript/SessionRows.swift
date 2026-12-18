@@ -92,7 +92,7 @@ extension TranscriptRows {
                     if !(olderToLoad && firstLoadedTurn),
                         let marker = timeMarker(
                             byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar,
-                            withinActions: verbosity.arrangesActionGroups && previous?.joinsActionStretch == true && row.joinsActionStretch)
+                            withinActions: verbosity.hidesClockBetweenWork && previous?.joinsActionStretch == true && row.joinsActionStretch)
                     {
                         out.append(marker)
                     }

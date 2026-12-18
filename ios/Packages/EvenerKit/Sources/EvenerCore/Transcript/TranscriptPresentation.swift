@@ -215,7 +215,7 @@ public final class TranscriptPresentation {
 
     private func blockHolding(_ key: String, in blocks: [TranscriptBlock]) -> String? {
         func matches(_ row: TranscriptRow) -> Bool { row.key == key || row.turnId.map(timeMarkerKey) == key }
-        for item in arrangedRows(rowsForDisplay(), verbosity: transcript.verbosity) {
+        for item in arrangedRows(rowsForDisplay()) {
             if case .group(let id, let members, _) = item, members.contains(where: matches) { return id }
             if matches(item.firstRow) { return blocks.first { $0.rowKey == item.firstRow.key }?.id }
         }
@@ -985,7 +985,7 @@ public final class TranscriptPresentation {
                 result[row.key] = true
             }
         }
-        for arranged in arrangedRows(rows, verbosity: transcript.verbosity) {
+        for arranged in arrangedRows(rows) {
             switch arranged {
             case .row(let row):
                 switch row.content {

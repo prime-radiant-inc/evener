@@ -169,7 +169,7 @@ import Testing
         #expect(duration == turn.durationMs && usage == turn.usage && cost == turn.cost)
     }
 
-    @Test @MainActor func aLongToolRunGroupsAtChatAndOpensAtActivity() throws {
+    @Test @MainActor func aLongToolRunGroupsClosedAtChatAndOpenedElsewhere() throws {
         let calls = (0..<5).map { i in
             makeItem("shell-\(i)", "commandExecution") {
                 $0.toolName = "shell"
@@ -196,10 +196,7 @@ import Testing
 
         for level in [TranscriptVerbosity.tools, .activity, .full] {
             let blocks = TranscriptBlock.arrange(rows: rows, verbosity: level) { _ in nil }
-            #expect(!blocks.contains { block in
-                if case .actionGroup = block.content { return true }
-                return false
-            })
+            #expect(try group(level).open)
             let steps = blocks.compactMap { block -> Bool? in
                 if case .step(_, let open) = block.content { return open }
                 return nil

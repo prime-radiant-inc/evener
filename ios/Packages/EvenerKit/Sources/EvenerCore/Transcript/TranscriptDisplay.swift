@@ -26,10 +26,10 @@ public extension TranscriptDisplayConfig {
     var expandsTools: Bool { vector.expandByDefault }
     /// The named Intent preset, whose action groups start open.
     var isIntentPreset: Bool { content.kind == .preset && content.level == .intent }
-    /// Chat and Intent hold a run of ordinary calls in one action group.
-    var arrangesActionGroups: Bool { chatOnly || isIntentPreset }
-    /// A new action group starts open at Intent; Chat starts closed.
-    var actionGroupOpensByDefault: Bool { isIntentPreset }
+    /// Chat and Intent show no clock between two turns whose work meets.
+    var hidesClockBetweenWork: Bool { chatOnly || isIntentPreset }
+    /// An action group arrives closed at Chat and open at every other level.
+    var actionGroupOpensByDefault: Bool { !chatOnly }
     /// A call's own detail starts open only where tools expand by default.
     var stepDetailsOpenByDefault: Bool { expandsTools }
     var showsInformational: Bool {

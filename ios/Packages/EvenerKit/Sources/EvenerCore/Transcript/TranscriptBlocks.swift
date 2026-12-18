@@ -231,17 +231,12 @@ extension TranscriptBlock {
         // The first row of what comes after the row being arranged.
         var upcoming: TranscriptRow?
 
-        func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
+        func appendStep(_ step: TranscriptRow) {
+            let open = isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)
             if step.isFailedStep {
-                append(
-                    step.key,
-                    .row(step, isOpen: isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)),
-                    row: step, joins: .other)
+                append(step.key, .row(step, isOpen: open), row: step, joins: .other)
             } else {
-                append(
-                    step.key,
-                    .step(step, isOpen: isOpen(step.key, byDefault: opensDetails)),
-                    row: step, joins: .machinery(step.turnId))
+                append(step.key, .step(step, isOpen: open), row: step, joins: .machinery(step.turnId))
             }
             lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
         }
@@ -264,7 +259,7 @@ extension TranscriptBlock {
                 }
             case .run(let run):
                 for step in run.steps {
-                    appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
+                    appendStep(step)
                 }
             case .activity(let activity):
                 let opens = activity.family == .reasoning
@@ -296,7 +291,7 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        let arrangement = arrangedRows(rows, verbosity: verbosity)
+        let arrangement = arrangedRows(rows)
         for (index, arranged) in arrangement.enumerated() {
             let head = arranged.firstRow
             upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
@@ -310,7 +305,7 @@ extension TranscriptBlock {
             case .row(let row):
                 appendRow(row)
             case .step(let step):
-                appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
+                appendStep(step)
             case .group(let id, let members, let calls):
                 let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
                 // The header stands for its first call, as it does at levels
@@ -325,7 +320,7 @@ extension TranscriptBlock {
                         continue
                     }
                     let first = blocks.count
-                    if member.isThought { appendRow(member) } else { appendStep(member, opensDetails: false) }
+                    if member.isThought { appendRow(member) } else { appendStep(member) }
                     for index in first..<blocks.count { blocks[index].memberOf = id }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
@@ -450,15 +445,13 @@ func actionGroupID(_ key: String) -> String {
     "action-group:\(key)"
 }
 
-/// `rows` as `verbosity` lays them out. Where action groups are arranged,
-/// each unbroken stretch of thoughts and ordinary calls that holds a
-/// call is one group. Anything else ends a stretch: a reply, a message, a
-/// notice, a non-ordinary call, a call that is a row of its own, the end of
-/// its turn. A stretch of thoughts alone leaves them rows of their own, and a
-/// lone call where groups start open is a line of its own, since an open
-/// header would say nothing the line does not.
-func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [ArrangedRow] {
-    guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
+/// `rows` as an action group lays them out, at every level: each unbroken
+/// stretch of thoughts and ordinary calls that holds a call is one group.
+/// Anything else ends a stretch: a reply, a message, a notice, a
+/// non-ordinary call, a call that is a row of its own, the end of its turn.
+/// A stretch of thoughts alone leaves them rows of their own. A lone call is
+/// a group too, so a second call changes only its count.
+func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
     // The stretch so far, how many calls it holds, and its id once a call
     // has joined it.
@@ -467,11 +460,7 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity) -> [A
     var id: String?
     func close() {
         if let id {
-            if stretch.count == 1, verbosity.actionGroupOpensByDefault {
-                arranged.append(.step(stretch[0]))
-            } else {
-                arranged.append(.group(id: id, members: stretch, calls: calls))
-            }
+            arranged.append(.group(id: id, members: stretch, calls: calls))
         } else {
             arranged += stretch.map(ArrangedRow.row)
         }
