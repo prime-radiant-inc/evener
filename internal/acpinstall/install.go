@@ -41,6 +41,19 @@ var catalogs = map[string]func(string, string, string) []artifact{
 
 func components(id string) []artifact { return catalogs[id](id, runtime.GOOS, runtime.GOARCH) }
 
+// Connector names the catalog artifact that speaks ACP for an adapter recipe.
+// A harness that speaks ACP natively has no connector.
+func Connector(id string) (name, version string, ok bool) {
+	if catalogs[id] == nil {
+		return "", "", false
+	}
+	arts := components(id)
+	if len(arts) == 0 {
+		return "", "", false
+	}
+	return arts[0].name, arts[0].version, true
+}
+
 func Describe(id string) (Recipe, bool) {
 	return localPlatform.describe(id)
 }
@@ -172,6 +185,11 @@ type missingBinaryError struct{ repair }
 func (m missingBinaryError) Unwrap() error { return m.repair }
 
 func LaunchBlocked(stateDir, id string) bool {
+	if catalogs[id] == nil {
+		// A harness that speaks ACP natively has no connector to block; a
+		// managed directory left from before the split is a leftover.
+		return false
+	}
 	dst, err := location(stateDir, id)
 	if err != nil {
 		return true
@@ -206,6 +224,27 @@ func LaunchBlocked(stateDir, id string) bool {
 		return true
 	}
 	return !d.recheck()
+}
+
+// Leftover reports managed files no current catalog component accounts for: a
+// pre-upgrade receipt naming removed components, or any managed directory for
+// a harness that speaks ACP natively. Leftovers are reported, never treated as
+// damage and never removed automatically.
+func Leftover(stateDir, id string) bool {
+	parent, err := harnessDir(stateDir)
+	if err != nil {
+		return false
+	}
+	dst := filepath.Join(parent, id)
+	if catalogs[id] == nil {
+		_, err := os.Lstat(dst)
+		return err == nil
+	}
+	sums, err := readReceipt(dst)
+	if err != nil {
+		return false
+	}
+	return len(legacyComponents(components(id), sums)) > 0
 }
 
 // Install publishes a complete installation or leaves the destination untouched.
@@ -268,10 +307,10 @@ func install(ctx context.Context, dst string, arts []artifact) error {
 			return fmt.Errorf("extract %s: %w", a.name, err)
 		}
 	}
-	if err := probeRuntimes(ctx, bin, work, arts); err != nil {
+	sums, err := snapshot(bin, arts)
+	if err != nil {
 		return err
 	}
-	sums, err := snapshot(bin, arts)
 	if err != nil {
 		return err
 	}
@@ -299,24 +338,6 @@ func RepairComponent(err error) string {
 	return string(r)
 }
 
-func probeRuntimes(ctx context.Context, bin, home string, arts []artifact) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	for _, a := range arts {
-		switch a.name {
-		case "node", "pi", "claude", "opencode", "agy", "codex":
-		default:
-			continue
-		}
-		cmd := exec.CommandContext(ctx, filepath.Join(bin, a.name), "--version")
-		cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + home}
-		if err := cmd.Run(); err != nil {
-			return repair(a.name)
-		}
-	}
-	return nil
-}
-
 func inspect(dst string, arts []artifact) (bool, error) {
 	st, err := os.Lstat(dst)
 	if errors.Is(err, os.ErrNotExist) {
@@ -337,7 +358,13 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	legacy := legacyComponents(arts, sums)
+	recorded := 0
 	for name, sum := range sums {
+		if legacyReceiptName(name, legacy) {
+			continue
+		}
+		recorded++
 		if got[name] != sum {
 			mismatch := fmt.Errorf("changed component: %s", name)
 			for _, a := range arts {
@@ -358,7 +385,12 @@ func inspect(dst string, arts []artifact) (bool, error) {
 			return false, mismatch
 		}
 	}
-	if len(got) != len(sums) {
+	for name := range got {
+		if legacyFile(name, legacy) {
+			delete(got, name)
+		}
+	}
+	if len(got) != recorded {
 		// Every recorded name matched above, so the extra length is an
 		// unrecorded file; guard on the first one's bytes like a change.
 		for _, name := range slices.Sorted(maps.Keys(got)) {
@@ -369,6 +401,41 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		return false, errors.New("unexpected installation files")
 	}
 	return true, nil
+}
+
+// legacyComponents names receipt-recorded components the current catalog no
+// longer ships. A pre-upgrade bundle keeps them on disk until an explicit
+// removal, so their recorded files are inert rather than damage.
+func legacyComponents(arts []artifact, sums map[string]string) map[string]bool {
+	current := map[string]bool{}
+	for _, a := range arts {
+		current[a.name] = true
+	}
+	legacy := map[string]bool{}
+	for name := range sums {
+		if component, ok := strings.CutPrefix(name, "@"); ok && !current[component] {
+			legacy[component] = true
+		}
+	}
+	return legacy
+}
+
+func legacyReceiptName(name string, legacy map[string]bool) bool {
+	if component, ok := strings.CutPrefix(name, "@"); ok {
+		return legacy[component]
+	}
+	return legacyFile(name, legacy)
+}
+
+// legacyFile reports whether a recorded path belongs to a removed component:
+// the component's own executable, a subtree it extracted, or its package.
+func legacyFile(name string, legacy map[string]bool) bool {
+	for component := range legacy {
+		if name == component || strings.HasPrefix(name, component+"/") || strings.HasPrefix(name, "node_modules/"+component+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func readReceipt(dst string) (map[string]string, error) {
@@ -407,7 +474,14 @@ func RecordedFilesFingerprint(stateDir, id string) string {
 	if err != nil {
 		return ""
 	}
-	for _, a := range components(id) {
+	arts := components(id)
+	legacy := legacyComponents(arts, sums)
+	for name := range sums {
+		if legacyReceiptName(name, legacy) {
+			delete(sums, name)
+		}
+	}
+	for _, a := range arts {
 		delete(sums, "@"+a.name)
 	}
 	bin, err := os.OpenRoot(filepath.Join(dst, "bin"))

@@ -229,6 +229,134 @@ func TestRecordedFilesFingerprintCarriesPermissionIdentity(t *testing.T) {
 	}
 }
 
+// seedPreUpgradePi writes the managed directory shape the pre-split bundle
+// left behind: the current connector plus the pi and node components and Node
+// runtime the catalog no longer ships, all recorded in one receipt.
+func seedPreUpgradePi(t *testing.T, keepLegacy bool) (root string) {
+	t.Helper()
+	arts := components("pi")
+	if len(arts) == 0 {
+		t.Skip("pi connector is unavailable on this platform")
+	}
+	root = t.TempDir()
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	if err := os.MkdirAll(filepath.Join(bin, "node_modules", "pi-acp", "dist"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	receipt := map[string]string{"@pi-acp": arts[0].sha256, "@pi": "pin", "@node": "pin"}
+	files := map[string]string{"pi-acp": "connector", piEntryPoint: "entrypoint"}
+	if keepLegacy {
+		files["pi"], files["node"] = "agent", "runtime"
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+		receipt[name] = sum(data)
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// TestPreUpgradeReceiptComponentsAreLeftovers pins the migration contract: a
+// receipt naming components the current catalog no longer ships is inert. The
+// recorded pi and node files are never damage, whether the old bundle's files
+// are still on disk or already gone, and the recorded shape stays non-empty so
+// first-launch admission is not refused.
+func TestPreUpgradeReceiptComponentsAreLeftovers(t *testing.T) {
+	for _, keepLegacy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy-files-present=%t", keepLegacy), func(t *testing.T) {
+			root := seedPreUpgradePi(t, keepLegacy)
+			if ok, err := Inspect(root, "pi"); !ok || err != nil {
+				t.Fatalf("pre-upgrade receipt failed inspection: ok=%v err=%v", ok, err)
+			}
+			if RecordedFilesFingerprint(root, "pi") == "" {
+				t.Fatal("pre-upgrade receipt has no readable recorded shape")
+			}
+			if LaunchBlocked(root, "pi") {
+				t.Fatal("pre-upgrade receipt blocked its first launch")
+			}
+		})
+	}
+}
+
+// TestPreUpgradeReceiptKeepsCurrentComponentDamage pins the other half: a
+// component the catalog still ships keeps every existing damage rule even
+// beside leftovers.
+func TestPreUpgradeReceiptKeepsCurrentComponentDamage(t *testing.T) {
+	root := seedPreUpgradePi(t, true)
+	path := filepath.Join(root, "harnesses", "pi", "bin", "pi-acp")
+	if err := os.WriteFile(path, []byte("tampered"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := Inspect(root, "pi"); ok || RepairComponent(err) != "pi-acp" {
+		t.Fatalf("changed connector admitted: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestLeftoverReportsPreUpgradeBundleAndNativeDirectories(t *testing.T) {
+	t.Run("pre-upgrade receipt", func(t *testing.T) {
+		if root := seedPreUpgradePi(t, true); !Leftover(root, "pi") {
+			t.Fatal("pre-upgrade components were not reported as leftovers")
+		}
+	})
+	t.Run("current catalog", func(t *testing.T) {
+		root, _ := seedManagedPi(t)
+		if Leftover(root, "pi") {
+			t.Fatal("current receipt was reported as a leftover")
+		}
+	})
+	t.Run("native harness directory", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "harnesses", "opencode", "bin"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if !Leftover(root, "opencode") {
+			t.Fatal("native harness directory was not reported as a leftover")
+		}
+	})
+	t.Run("absent directory", func(t *testing.T) {
+		if Leftover(t.TempDir(), "pi") {
+			t.Fatal("absent managed directory was reported as a leftover")
+		}
+	})
+}
+
+// TestLaunchBlockedIgnoresNativeHarness pins that a leftover managed directory
+// for a harness with no connector is inert rather than a blocked launch.
+func TestLaunchBlockedIgnoresNativeHarness(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "harnesses", "opencode", "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if LaunchBlocked(root, "opencode") {
+		t.Fatal("native harness directory blocked a launch")
+	}
+}
+
+func TestConnectorReportsTheCatalogAdapter(t *testing.T) {
+	for id, want := range map[string]struct{ name, version string }{
+		"pi":     {"pi-acp", "0.0.35"},
+		"claude": {"claude-agent-acp", "0.113.0"},
+		"codex":  {"codex-acp", "2.12.1"},
+	} {
+		name, version, ok := Connector(id)
+		if !ok || name != want.name || version != want.version {
+			t.Fatalf("Connector(%q) = %q %q %v, want %q %q", id, name, version, ok, want.name, want.version)
+		}
+	}
+	if _, _, ok := Connector("opencode"); ok {
+		t.Fatal("native harness reported a connector")
+	}
+}
+
 func TestInstallPublishesOnlyCompleteVerifiedRecipe(t *testing.T) {
 	data := []byte("#!/bin/sh\nexit 0\n")
 	for _, format := range []string{"tgz", "zip"} {
@@ -312,17 +440,6 @@ func TestInstallPublishesOnlyCompleteVerifiedRecipe(t *testing.T) {
 				t.Fatal("reinstalled over changed runtime")
 			}
 		})
-	}
-}
-
-func TestRuntimeVerificationRequiresExecutableLoader(t *testing.T) {
-	bin := t.TempDir()
-	p := filepath.Join(bin, "node")
-	if err := os.WriteFile(p, []byte("#!/nonexistent-interpreter\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := probeRuntimes(t.Context(), bin, t.TempDir(), []artifact{{name: "node"}}); RepairComponent(err) != "node" || FailureReason(err) != "verification" {
-		t.Fatalf("did not identify unusable runtime: %v", err)
 	}
 }
 
