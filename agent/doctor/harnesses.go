@@ -100,9 +100,9 @@ func (r HarnessReport) AllLaunchable() bool {
 	})
 }
 
-// RenderHarnesses writes the report for a person reading the CLI. An agent
-// should use --json and read the structs.
-func RenderHarnesses(r HarnessReport, tier acpdiag.Tier) string {
+// RenderHarnesses writes the report for a person reading the CLI, showing
+// what r holds. An agent should use --json and read the structs.
+func RenderHarnesses(r HarnessReport) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "state root: %s\n", r.Root)
 	recorded := false
@@ -127,7 +127,7 @@ func RenderHarnesses(r HarnessReport, tier acpdiag.Tier) string {
 			b.WriteString("  this shell resolves the harness differently than the recorded failure did\n")
 		}
 		b.WriteString("  latest failure: ")
-		b.WriteString(strings.ReplaceAll(strings.TrimSuffix(acpdiag.Render(*p.LastFailure, tier), "\n"), "\n", "\n  "))
+		b.WriteString(strings.ReplaceAll(strings.TrimSuffix(acpdiag.Render(*p.LastFailure), "\n"), "\n", "\n  "))
 		b.WriteString("\n")
 		recorded = true
 	}

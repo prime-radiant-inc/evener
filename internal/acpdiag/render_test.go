@@ -16,8 +16,8 @@ func TestRenderSummaryOmitsHarnessOutput(t *testing.T) {
 	d.Account = "ACCOUNT-MARKER"
 	d.DeclaredEnv = []EnvName{{Name: "ENV-MARKER", Set: true}}
 
-	summary := Render(d, TierSummary)
-	detail := Render(d, TierDetail)
+	summary := Render(d.Summary())
+	detail := Render(d)
 	for _, marker := range []string{"STDERR-MARKER", "PEER-MARKER", "PATH-MARKER", "ACCOUNT-MARKER", "ENV-MARKER"} {
 		if strings.Contains(summary, marker) {
 			t.Errorf("summary render contains %s", marker)
@@ -30,7 +30,7 @@ func TestRenderSummaryOmitsHarnessOutput(t *testing.T) {
 
 func TestRenderShowsErrorOnlyAtDetail(t *testing.T) {
 	d := Diagnostic{Class: ClassUnknown, Error: "ERROR-MARKER", NextStep: "NEXT-MARKER", Resolution: Resolution{Command: "COMMAND-MARKER"}}
-	summary, detail := Render(d, TierSummary), Render(d, TierDetail)
+	summary, detail := Render(d.Summary()), Render(d)
 	if strings.Contains(summary, "ERROR-MARKER") || !strings.Contains(detail, "ERROR-MARKER") {
 		t.Fatalf("error tiers wrong:\n%s\n%s", summary, detail)
 	}
@@ -50,7 +50,7 @@ func TestRenderNamesMissingProgramAndInstallPointer(t *testing.T) {
 		},
 	}
 	d.NextStep = nextStep(d)
-	out := Render(d, TierSummary)
+	out := Render(d.Summary())
 	for _, marker := range []string{"PROGRAM-MARKER", "INSTALL-MARKER", "SHADOW-MARKER"} {
 		if !strings.Contains(out, marker) {
 			t.Errorf("render lacks %s", marker)

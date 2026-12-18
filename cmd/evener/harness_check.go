@@ -128,7 +128,7 @@ func runHarnessCheck(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, harnessCheckEnvironmentNote)
 		return 1
 	}
-	_, _ = fmt.Fprintln(stdout, acpdiag.Render(d, acpdiag.TierDetail))
+	_, _ = fmt.Fprintln(stdout, acpdiag.Render(d))
 	_, _ = fmt.Fprintln(stdout, harnessCheckEnvironmentNote)
 	return 1
 }

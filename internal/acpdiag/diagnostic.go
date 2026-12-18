@@ -17,15 +17,6 @@ import (
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
-// Tier selects how much of a diagnostic a surface shows. Fields added later
-// belong to TierDetail unless a surface needs them.
-type Tier int
-
-const (
-	TierSummary Tier = iota
-	TierDetail
-)
-
 // Launcher names the code path that attempted the launch.
 type Launcher string
 
@@ -130,10 +121,17 @@ func (d *Diagnostic) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Summary returns the diagnostic without its Detail tier.
+// Summary returns a diagnostic holding only the Summary fields. It names each
+// field it keeps, so a field added to Diagnostic stays out of summary surfaces
+// until it is added here.
 func (d Diagnostic) Summary() Diagnostic {
-	d.PATH, d.Account, d.DeclaredEnv, d.Peer, d.Stderr, d.Error = "", "", nil, nil, "", ""
-	return d
+	return Diagnostic{
+		ID: d.ID, Time: d.Time, Launcher: d.Launcher, WorkingDir: d.WorkingDir,
+		Class: d.Class, NextStep: d.NextStep, Step: d.Step, Elapsed: d.Elapsed,
+		Exit: d.Exit, Resolution: d.Resolution,
+		InitializeName: d.InitializeName, InitializeVersion: d.InitializeVersion,
+		AgentVersion: d.AgentVersion,
+	}
 }
 
 // Input is everything Build needs about one failed launch. Resolved is true

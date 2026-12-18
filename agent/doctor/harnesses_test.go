@@ -212,7 +212,7 @@ func TestRenderHarnessesShowsResolutionFacts(t *testing.T) {
 			RegistryError: "registry-error-marker",
 		},
 	}}}
-	text := RenderHarnesses(report, acpdiag.TierDetail)
+	text := RenderHarnesses(report)
 	for _, marker := range []string{"/connector-marker", "/agent-marker", "/command-marker", "program-marker", "install-marker", "/shadowed-marker", "registry-error-marker"} {
 		if !strings.Contains(text, marker) {
 			t.Errorf("render omits %q:\n%s", marker, text)
@@ -224,13 +224,13 @@ func TestRenderHarnessesShowsResolutionFacts(t *testing.T) {
 // an empty history is distinguishable from a root that was never read.
 func TestRenderHarnessesNamesRecordsRootWhenNoFailureIsRecorded(t *testing.T) {
 	empty := HarnessReport{Root: "/root-marker", Profiles: []HarnessProfileReport{{ID: "mine", Registered: true, Launchable: true}}}
-	if got := strings.Count(RenderHarnesses(empty, acpdiag.TierDetail), "/root-marker"); got < 2 {
+	if got := strings.Count(RenderHarnesses(empty), "/root-marker"); got < 2 {
 		t.Errorf("root named %d times with no records, want at least 2", got)
 	}
 	failed := empty
 	failed.Profiles = []HarnessProfileReport{{ID: "mine", Registered: true, Launchable: true,
 		LastFailure: &acpdiag.Diagnostic{ID: "mine", Class: acpdiag.ClassHarnessError}}}
-	if got := strings.Count(RenderHarnesses(failed, acpdiag.TierDetail), "/root-marker"); got != 1 {
+	if got := strings.Count(RenderHarnesses(failed), "/root-marker"); got != 1 {
 		t.Errorf("root named %d times with a record, want 1", got)
 	}
 }

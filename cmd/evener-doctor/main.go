@@ -44,7 +44,6 @@ import (
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
-	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/bundled"
 	"primeradiant.com/evener/internal/plugins"
 )
@@ -788,7 +787,7 @@ func cmdHarnesses(args []string, stdout, stderr io.Writer) int {
 	if *asJSON {
 		code = emitJSON(stdout, report)
 	} else {
-		code = writeText(stdout, doctor.RenderHarnesses(report, acpdiag.TierDetail))
+		code = writeText(stdout, doctor.RenderHarnesses(report))
 	}
 	if code == 0 && !report.AllLaunchable() {
 		return 1

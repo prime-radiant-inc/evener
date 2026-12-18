@@ -63,7 +63,7 @@ Jesse chose approach 2 and asked for the diagnostics in the UIs.
 
 ## The diagnostic
 
-One Go type and one AppWire type, `HarnessDiagnostic`, in two tiers. The renderer takes a tier; each surface picks one, so a field added later lands in Detail and stays out of summary surfaces by default.
+One Go type and one AppWire type, `HarnessDiagnostic`, in two tiers. `Summary()` builds a new value from an allowlist of the Summary fields, and the renderer renders whatever it is given, so a summary surface renders `Summary()` and a field added later stays out of summary surfaces by default.
 
 **Summary**
 - `class`, its next step, `step`, `elapsed`.

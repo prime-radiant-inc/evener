@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// Render writes a readable block for d. TierSummary never prints harness
-// output (peer error, stderr), Evener's error text, the PATH, the account or
-// env names, whatever d holds.
-func Render(d Diagnostic, tier Tier) string {
+// Render writes a readable block for whatever d holds. A summary surface
+// renders d.Summary(), which holds no harness output (peer error, stderr),
+// Evener error text, PATH, account or env names.
+func Render(d Diagnostic) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %s\n", headline(d), d.NextStep)
 	r := d.Resolution
@@ -51,9 +51,6 @@ func Render(d Diagnostic, tier Tier) string {
 	line("Directory", d.WorkingDir)
 	if !d.Time.IsZero() {
 		line("Time", d.Time.Format(time.RFC3339))
-	}
-	if tier != TierDetail {
-		return b.String()
 	}
 	line("Error", d.Error)
 	line("PATH", d.PATH)
