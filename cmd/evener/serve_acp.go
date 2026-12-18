@@ -152,17 +152,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	var surfaceEver, delegationEver bool
 	var admittedChildren []string
 	var delegateAllowlist []string
-	// launch is what the diagnostic of a failed open needs to know: how far it
-	// got before it failed.
-	var launch struct {
-		root     string
-		profile  acpprofile.Profile
-		resolved bool
-		env      []string
-		// opened is set once acpclient.Open is about to run: a failure before
-		// that point ran no harness process.
-		opened bool
-	}
+	var launch acpLaunchProgress
 	open := func() (*acpclient.Session, error) {
 		root, err := userdirs.DefaultStateRoot()
 		if err != nil {
@@ -257,32 +247,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return child, nil
 	}
 	child, openErr := open()
-	if launch.root != "" {
-		if openErr == nil {
-			reportDiagnosticFailure(deps.diagnosticOut(), profileID, acpdiag.Clear(launch.root, profileID))
-		} else {
-			launcher := acpdiag.LauncherSession
-			if resume != "" {
-				launcher = acpdiag.LauncherResume
-			}
-			env := launch.env
-			if env == nil {
-				env = launch.profile.Environment(os.Environ())
-			}
-			if d, ok := acpdiag.Build(ctx, acpdiag.Input{
-				Root: launch.root, ID: profileID, Profile: launch.profile, Resolved: launch.resolved,
-				Env: env, Launcher: launcher, WorkingDir: cwd, Err: openErr, Now: time.Now(),
-			}); ok {
-				// The hub that spawned a fresh start takes the diagnostic from
-				// the file it named; every other failure goes to the history.
-				if resume == "" && diagnosticFile != "" {
-					reportDiagnosticFailure(deps.diagnosticOut(), profileID, acpdiag.WriteLaunchFile(diagnosticFile, d))
-				} else {
-					reportDiagnosticFailure(deps.diagnosticOut(), profileID, acpdiag.Record(launch.root, d))
-				}
-			}
-		}
-	}
+	launch.reportOutcome(ctx, deps.diagnosticOut(), profileID, resume, cwd, diagnosticFile, openErr)
 	if openErr != nil && resume == "" {
 		startErr := fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
 		if errors.Is(openErr, acpclient.ErrStartAuthRequired) {
@@ -673,6 +638,62 @@ func acpMCPChildrenIntersection(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// acpLaunchProgress is what the diagnostic of a failed open needs to know: how
+// far the open got before it failed.
+type acpLaunchProgress struct {
+	root     string
+	profile  acpprofile.Profile
+	resolved bool
+	env      []string
+	// opened is set once acpclient.Open is about to run: a failure before
+	// that point ran no harness process.
+	opened bool
+}
+
+// reportOutcome clears the profile's recorded failure after a successful open
+// and otherwise saves the failure's diagnostic. Nothing is saved when the open
+// failed before the state root was known.
+func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, profileID, resume, cwd, diagnosticFile string, openErr error) {
+	if l.root == "" {
+		return
+	}
+	if openErr == nil {
+		reportDiagnosticFailure(out, profileID, acpdiag.Clear(l.root, profileID))
+		return
+	}
+	launcher := acpdiag.LauncherSession
+	if resume != "" {
+		launcher = acpdiag.LauncherResume
+	}
+	env := l.env
+	if env == nil {
+		env = l.profile.Environment(os.Environ())
+	}
+	in := acpdiag.Input{
+		Root: l.root, ID: profileID, Profile: l.profile, Resolved: l.resolved,
+		Env: env, Launcher: launcher, WorkingDir: cwd, Err: openErr,
+	}
+	// The hub that spawned a fresh start takes the diagnostic from the file it
+	// named; every other failure goes to the history.
+	if resume != "" || diagnosticFile == "" {
+		recordLaunchDiagnostic(ctx, out, in)
+		return
+	}
+	in.Now = time.Now()
+	if d, ok := acpdiag.Build(ctx, in); ok {
+		reportDiagnosticFailure(out, profileID, acpdiag.WriteLaunchFile(diagnosticFile, d))
+	}
+}
+
+// recordLaunchDiagnostic files why a harness failed to launch in its profile's
+// history. A failure to file it never changes the launch's outcome.
+func recordLaunchDiagnostic(ctx context.Context, out io.Writer, in acpdiag.Input) {
+	in.Now = time.Now()
+	if d, ok := acpdiag.Build(ctx, in); ok {
+		reportDiagnosticFailure(out, in.ID, acpdiag.Record(in.Root, d))
+	}
 }
 
 // reportDiagnosticFailure notes that a launch diagnostic could not be saved.

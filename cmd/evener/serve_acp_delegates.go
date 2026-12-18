@@ -967,8 +967,6 @@ func spawnReason(err error) string {
 // recordLaunchFailure files why a child's harness failed to launch in its
 // profile's history. A failure to file it never changes the spawn's outcome.
 func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acpdiag.Input) {
-	in.Launcher, in.Now = acpdiag.LauncherDelegate, time.Now()
-	if diagnostic, ok := acpdiag.Build(ctx, in); ok {
-		reportDiagnosticFailure(d.diagnosticOut, in.ID, acpdiag.Record(in.Root, diagnostic))
-	}
+	in.Launcher = acpdiag.LauncherDelegate
+	recordLaunchDiagnostic(ctx, d.diagnosticOut, in)
 }
