@@ -49,8 +49,12 @@ function actions(entry: Entry): Action[] {
     if (entry.registered) result.push("check");
   }
   // Evener installs only the connector, so a resolved agent never hides
-  // Install and a missing agent never makes the connector present.
-  if (!entry.manual && !entry.repairRequired && entry.recipe?.supported && !entry.connector) result.push("install");
+  // Install and a missing agent never makes the connector present. Installed
+  // also gates it: a hub running an older release never sends the connector
+  // field, and an installed row from that host must not offer an install the
+  // host cannot perform.
+  if (!entry.manual && !entry.installed && !entry.repairRequired && entry.recipe?.supported && !entry.connector)
+    result.push("install");
   // A damaged managed publication is removable too: Remove is how an operator
   // clears a connector repair cannot fix.
   if (!entry.manual && (entry.connector || entry.launchBlocked || entry.leftover || entry.repairRequired)) {

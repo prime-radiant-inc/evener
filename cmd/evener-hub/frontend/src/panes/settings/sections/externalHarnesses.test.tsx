@@ -143,6 +143,12 @@ test("shows independent connection, turn refusal, manual override and operation 
             label: "Unsupported fixture",
             recipe: { ...pi.recipe, supported: false, unsupportedReason },
           },
+          {
+            ...pi,
+            id: "legacy",
+            label: "Legacy host fixture",
+            installed: true,
+          },
         ],
       }) as never,
   );
@@ -158,7 +164,10 @@ test("shows independent connection, turn refusal, manual override and operation 
   expect(document.querySelector(`[data-harness="${id}"] p code`)?.textContent).toBe(loginCommand);
   expect(document.querySelector('[data-connection="opened"]')).toBeTruthy();
   expect(screen.getByText("/srv/acp-harnesses.toml")).toBeTruthy();
-  for (const name of ["manual", "busy", "repair", "unsupported"]) expect(action("install", name)).toBeNull();
+  // A hub running the previous release never sends the connector field, so an
+  // installed row from that host must not offer Install: the button would only
+  // produce the generic host-did-not-confirm notice.
+  for (const name of ["manual", "busy", "repair", "unsupported", "legacy"]) expect(action("install", name)).toBeNull();
   expect(action("remove", "manual")).toBeNull();
   expect(screen.getByText(unsupportedReason)).toBeTruthy();
   expect(row("unsupported").querySelector("[data-installer-note]")?.textContent).toContain(unsupportedReason);
