@@ -1,0 +1,186 @@
+package acpclient
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// openFailure opens cmd expecting the launch to fail and returns the
+// *LaunchError the failure carries.
+func openFailure(t *testing.T, ctx context.Context, cmd *exec.Cmd, resumeID string) (*LaunchError, error) {
+	t.Helper()
+	s, err := Open(ctx, cmd, cmd.Dir, resumeID, nil, nil)
+	if err == nil {
+		_ = s.Close()
+		t.Fatal("opened a session that should have failed")
+	}
+	var le *LaunchError
+	if !errors.As(err, &le) {
+		t.Fatalf("failure is not a *LaunchError: %v", err)
+	}
+	return le, err
+}
+
+func rejectWith(cmd *exec.Cmd, code string) {
+	cmd.Env = append(cmd.Env, "EVENER_ACP_TEST_CODE="+code)
+}
+
+func shortDeadline(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestExitBeforeInitializeIsRefused(t *testing.T) {
+	le, err := openFailure(t, deadline(t), command(t, "stderr-then-exit"), "")
+	if le.Step != StepInitialize || le.SessionNew != SessionNewNotSent {
+		t.Fatalf("step %q, session/new %v", le.Step, le.SessionNew)
+	}
+	if le.Exit.Code != 7 || le.Exit.ByEvener {
+		t.Fatalf("exit %+v", le.Exit)
+	}
+	if !strings.Contains(le.Stderr, "stderr-canary") {
+		t.Fatalf("stderr %q", le.Stderr)
+	}
+	if !le.Refused() {
+		t.Fatal("an exit before initialize is a refusal")
+	}
+	if strings.Contains(err.Error(), "stderr-canary") {
+		t.Fatalf("stderr leaked into the error text: %v", err)
+	}
+}
+
+func TestSessionNewErrorIsRefusedAndPrivate(t *testing.T) {
+	cmd := command(t, "reject:session/new")
+	rejectWith(cmd, "-32603")
+	le, err := openFailure(t, deadline(t), cmd, "")
+	if le.SessionNew != SessionNewAnswered || le.Step != StepSessionNew {
+		t.Fatalf("step %q, session/new %v", le.Step, le.SessionNew)
+	}
+	if le.Peer == nil || le.Peer.Message != "peer-message-canary" || le.Peer.Code != -32603 {
+		t.Fatalf("peer %+v", le.Peer)
+	}
+	if !le.Exit.ByEvener || !le.Refused() {
+		t.Fatalf("exit %+v refused %v", le.Exit, le.Refused())
+	}
+	if strings.Contains(err.Error(), "peer-message-canary") || strings.Contains(err.Error(), "peer-data-canary") {
+		t.Fatalf("peer diagnostics leaked into the error text: %v", err)
+	}
+}
+
+func TestInitializeAgentInfoIsReported(t *testing.T) {
+	cmd := command(t, "stream")
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if name, version := s.AgentInfo(); name != "peer-agent" || version != "1.2" {
+		t.Fatalf("agent info %q %q", name, version)
+	}
+	cmd = command(t, "no-session-id")
+	le, _ := openFailure(t, deadline(t), cmd, "")
+	if le.InitializeName != "peer-agent" || le.InitializeVersion != "1.2" {
+		t.Fatalf("initialize info %q %q", le.InitializeName, le.InitializeVersion)
+	}
+}
+
+func TestSessionNewHangIsUncertain(t *testing.T) {
+	le, _ := openFailure(t, shortDeadline(t), command(t, "stall-new"), "")
+	if le.SessionNew != SessionNewPending || !le.DeadlineExceeded {
+		t.Fatalf("session/new %v deadline %v", le.SessionNew, le.DeadlineExceeded)
+	}
+	if le.Refused() {
+		t.Fatal("a session/new that may have been created is not a refusal")
+	}
+}
+
+func TestInitializeHangIsRefused(t *testing.T) {
+	le, _ := openFailure(t, shortDeadline(t), command(t, "stall"), "")
+	if le.Step != StepInitialize || !le.DeadlineExceeded || !le.Refused() {
+		t.Fatalf("step %q deadline %v refused %v", le.Step, le.DeadlineExceeded, le.Refused())
+	}
+}
+
+func TestAnswerWithoutSessionIDIsRefused(t *testing.T) {
+	le, _ := openFailure(t, deadline(t), command(t, "no-session-id"), "")
+	if le.SessionNew != SessionNewAnswered || !le.Refused() {
+		t.Fatalf("session/new %v refused %v", le.SessionNew, le.Refused())
+	}
+}
+
+func TestResumeFailureIsNeverRefused(t *testing.T) {
+	cmd := command(t, "reject:session/resume")
+	rejectWith(cmd, "-32603")
+	le, _ := openFailure(t, deadline(t), cmd, "saved-8")
+	if le.Fresh || le.Refused() {
+		t.Fatalf("fresh %v refused %v", le.Fresh, le.Refused())
+	}
+}
+
+func TestContextCancelIsAttributedToEvener(t *testing.T) {
+	base := command(t, "stall")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, base.Path)
+	cmd.Dir, cmd.Env = base.Dir, base.Env
+	time.AfterFunc(200*time.Millisecond, cancel)
+	le, _ := openFailure(t, deadline(t), cmd, "")
+	if !le.Exit.ByEvener {
+		t.Fatalf("exit %+v", le.Exit)
+	}
+}
+
+func TestLastStderrLineIsCaptured(t *testing.T) {
+	le, _ := openFailure(t, deadline(t), command(t, "last-line"), "")
+	if !strings.Contains(le.Stderr, "final-canary") {
+		t.Fatalf("stderr %q", le.Stderr)
+	}
+}
+
+func TestChattyStderrDoesNotBlockOpen(t *testing.T) {
+	cmd := command(t, "chatty-stderr")
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGrandchildHoldingStderrDoesNotDelayTeardown(t *testing.T) {
+	cmd := command(t, "grandchild-stderr")
+	begin := time.Now()
+	openFailure(t, deadline(t), cmd, "")
+	if elapsed := time.Since(begin); elapsed > closeLimit+500*time.Millisecond {
+		t.Fatalf("teardown took %v", elapsed)
+	}
+}
+
+func TestCleanCloseDoesNotWaitForStderr(t *testing.T) {
+	cmd := command(t, "stream")
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := time.Now()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(begin); elapsed > 500*time.Millisecond {
+		t.Fatalf("close took %v", elapsed)
+	}
+}
+
+func TestProtocolMismatchIsRefused(t *testing.T) {
+	le, _ := openFailure(t, deadline(t), command(t, "bad-version"), "")
+	if !le.ProtocolMismatch || le.Step != StepInitialize || !le.Refused() {
+		t.Fatalf("mismatch %v step %q refused %v", le.ProtocolMismatch, le.Step, le.Refused())
+	}
+}

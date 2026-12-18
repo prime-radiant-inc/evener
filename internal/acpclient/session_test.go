@@ -53,6 +53,23 @@ func peer(mode string) int {
 		time.Sleep(30 * time.Second)
 		return 0
 	}
+	switch mode {
+	case "stderr-then-exit":
+		fmt.Fprint(os.Stderr, "stderr-canary\n")
+		return 7
+	case "chatty-stderr":
+		if _, err := os.Stderr.Write(make([]byte, 1<<20)); err != nil {
+			return 18
+		}
+	case "grandchild-stderr":
+		child := exec.Command(os.Args[0])
+		child.Env = []string{"EVENER_ACP_TEST_PEER=descendant"}
+		child.Stderr = os.Stderr
+		if child.Start() != nil {
+			return 9
+		}
+		return 1
+	}
 	cwd, _ := os.Getwd()
 	sid := "vendor-7"
 	in := bufio.NewScanner(os.Stdin)
@@ -96,7 +113,11 @@ func peer(mode string) int {
 			if mode == "options-gate" {
 				caps = `{"loadSession":true,"sessionCapabilities":{"options":{}}}`
 			}
-			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"authMethods":[]}`, version, caps))
+			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"agentInfo":{"name":"peer-agent","version":"1.2"},"authMethods":[]}`, version, caps))
+			if mode == "last-line" {
+				fmt.Fprint(os.Stderr, "final-canary\n")
+				return 3
+			}
 		case "session/options":
 			if mode != "options-gate" {
 				return 16
@@ -106,6 +127,9 @@ func peer(mode string) int {
 				`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 				`]}`)
 		case "session/new", "session/resume", "session/load":
+			if mode == "stall-new" {
+				continue
+			}
 			if err := os.WriteFile("binding", []byte(f.Method), 0600); err != nil {
 				return 4
 			}
@@ -135,7 +159,9 @@ func peer(mode string) int {
 						return 17
 					}
 				}
-				if mode == "advertise" {
+				if mode == "no-session-id" {
+					response(f.ID, `{}`)
+				} else if mode == "advertise" {
 					response(f.ID, `{"sessionId":"vendor-7","configOptions":[`+
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
 						`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
