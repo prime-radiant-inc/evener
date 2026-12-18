@@ -1629,6 +1629,14 @@ export interface HarnessEntry {
   repairRequired?: boolean;
   repairComponent?: string;
   inspecting?: boolean;
+  connector?: string;
+  connectorVersion?: string;
+  agent?: string;
+  agentPath?: string;
+  agentSource?: string;
+  agentVersion?: string;
+  missing?: HarnessMissing;
+  leftover?: boolean;
 }
 
 export interface HarnessInventoryResponse {
@@ -1642,6 +1650,11 @@ export interface HarnessListParams {
 
 export interface HarnessListResponse {
   data: HarnessDescriptor[];
+}
+
+export interface HarnessMissing {
+  program: string;
+  install?: string;
 }
 
 export interface HarnessOperation {

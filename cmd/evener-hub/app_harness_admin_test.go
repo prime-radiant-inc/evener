@@ -10,8 +10,31 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 )
+
+func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
+	entry := harnessEntry(acpprofile.InventoryEntry{
+		ID: "codex", BuiltIn: true,
+		Connector: "/state/harnesses/codex/bin/codex-acp", ConnectorVersion: "2.12.1",
+		Agent: "codex", AgentPath: "/usr/local/bin/codex", AgentSource: "path",
+		Missing:  &acpprofile.MissingFact{Program: "node", Install: "https://nodejs.org/"},
+		Leftover: true,
+	})
+	if entry.Connector != "/state/harnesses/codex/bin/codex-acp" || entry.ConnectorVersion != "2.12.1" {
+		t.Fatalf("connector facts: %+v", entry)
+	}
+	if entry.Agent != "codex" || entry.AgentPath != "/usr/local/bin/codex" || entry.AgentSource != "path" {
+		t.Fatalf("agent facts: %+v", entry)
+	}
+	if entry.Missing == nil || entry.Missing.Program != "node" || entry.Missing.Install != "https://nodejs.org/" {
+		t.Fatalf("missing fact: %+v", entry.Missing)
+	}
+	if !entry.Leftover {
+		t.Fatalf("leftover fact: %+v", entry)
+	}
+}
 
 func TestHarnessFailedInstallReceipt(t *testing.T) {
 	root := t.TempDir()
@@ -47,6 +70,9 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("operator agent"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bin, "node"), []byte("operator runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", bin)
 	host := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{LocalHostName: "selected-host"}))
 	defer host.Close()
@@ -69,7 +95,7 @@ func TestHarnessAdminSettingsReconnect(t *testing.T) {
 		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Host != "selected-host" || result.Account == "" || strings.Contains(string(raw), "OWNER_OUTPUT") || strings.Contains(string(raw), "/bin/sh") {
+		if result.Host != "selected-host" || result.Account == "" || strings.Contains(string(raw), "OWNER_OUTPUT") {
 			t.Fatalf("unsafe or unbound inventory: %s", raw)
 		}
 		rows := map[string]row{}

@@ -34,6 +34,12 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r := appwire.HarnessEntry{ID: e.ID, Label: e.Label, BuiltIn: e.BuiltIn, Manual: e.Manual, Registered: e.Registered, Installed: e.Installed, ConfigPath: e.ConfigPath}
 	r.LoginCommand = e.LoginCommand
 	r.LaunchBlocked = e.LaunchBlocked
+	r.Connector, r.ConnectorVersion = e.Connector, e.ConnectorVersion
+	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
+	r.Leftover = e.Leftover
+	if e.Missing != nil {
+		r.Missing = &appwire.HarnessMissing{Program: e.Missing.Program, Install: e.Missing.Install}
+	}
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
 		r.Recipe = &appwire.HarnessRecipe{
 			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),

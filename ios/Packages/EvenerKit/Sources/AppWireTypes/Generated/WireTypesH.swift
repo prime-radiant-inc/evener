@@ -358,6 +358,14 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
     public var repairRequired: Bool
     public var repairComponent: String
     public var inspecting: Bool
+    public var connector: String
+    public var connectorVersion: String
+    public var agent: String
+    public var agentPath: String
+    public var agentSource: String
+    public var agentVersion: String
+    public var missing: HarnessMissing?
+    public var leftover: Bool
 
     public init(
         id: String = "",
@@ -375,7 +383,15 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         turnLoginRequired: Bool = false,
         repairRequired: Bool = false,
         repairComponent: String = "",
-        inspecting: Bool = false
+        inspecting: Bool = false,
+        connector: String = "",
+        connectorVersion: String = "",
+        agent: String = "",
+        agentPath: String = "",
+        agentSource: String = "",
+        agentVersion: String = "",
+        missing: HarnessMissing? = nil,
+        leftover: Bool = false
     ) {
         self.id = id
         self.label = label
@@ -393,6 +409,14 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.repairRequired = repairRequired
         self.repairComponent = repairComponent
         self.inspecting = inspecting
+        self.connector = connector
+        self.connectorVersion = connectorVersion
+        self.agent = agent
+        self.agentPath = agentPath
+        self.agentSource = agentSource
+        self.agentVersion = agentVersion
+        self.missing = missing
+        self.leftover = leftover
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -412,6 +436,14 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         case repairRequired
         case repairComponent
         case inspecting
+        case connector
+        case connectorVersion
+        case agent
+        case agentPath
+        case agentSource
+        case agentVersion
+        case missing
+        case leftover
     }
 
     public init(from decoder: any Decoder) throws {
@@ -436,6 +468,14 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.repairRequired = try container.decodeIfPresent(Bool.self, forKey: .repairRequired) ?? false
         self.repairComponent = try container.decodeIfPresent(String.self, forKey: .repairComponent) ?? ""
         self.inspecting = try container.decodeIfPresent(Bool.self, forKey: .inspecting) ?? false
+        self.connector = try container.decodeIfPresent(String.self, forKey: .connector) ?? ""
+        self.connectorVersion = try container.decodeIfPresent(String.self, forKey: .connectorVersion) ?? ""
+        self.agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        self.agentPath = try container.decodeIfPresent(String.self, forKey: .agentPath) ?? ""
+        self.agentSource = try container.decodeIfPresent(String.self, forKey: .agentSource) ?? ""
+        self.agentVersion = try container.decodeIfPresent(String.self, forKey: .agentVersion) ?? ""
+        self.missing = try container.decodeIfPresent(HarnessMissing.self, forKey: .missing)
+        self.leftover = try container.decodeIfPresent(Bool.self, forKey: .leftover) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -471,6 +511,28 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         }
         if self.inspecting {
             try container.encode(self.inspecting, forKey: .inspecting)
+        }
+        if !self.connector.isEmpty {
+            try container.encode(self.connector, forKey: .connector)
+        }
+        if !self.connectorVersion.isEmpty {
+            try container.encode(self.connectorVersion, forKey: .connectorVersion)
+        }
+        if !self.agent.isEmpty {
+            try container.encode(self.agent, forKey: .agent)
+        }
+        if !self.agentPath.isEmpty {
+            try container.encode(self.agentPath, forKey: .agentPath)
+        }
+        if !self.agentSource.isEmpty {
+            try container.encode(self.agentSource, forKey: .agentSource)
+        }
+        if !self.agentVersion.isEmpty {
+            try container.encode(self.agentVersion, forKey: .agentVersion)
+        }
+        try container.encodeIfPresent(self.missing, forKey: .missing)
+        if self.leftover {
+            try container.encode(self.leftover, forKey: .leftover)
         }
     }
 }
@@ -556,6 +618,42 @@ public struct HarnessListResponse: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.data, forKey: .data)
+    }
+}
+
+public struct HarnessMissing: Codable, Hashable, Sendable {
+    public var program: String
+    public var install: String
+
+    public init(
+        program: String = "",
+        install: String = ""
+    ) {
+        self.program = program
+        self.install = install
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case program
+        case install
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessMissing()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.program = try container.decodeIfPresent(String.self, forKey: .program) ?? ""
+        self.install = try container.decodeIfPresent(String.self, forKey: .install) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.program, forKey: .program)
+        if !self.install.isEmpty {
+            try container.encode(self.install, forKey: .install)
+        }
     }
 }
 
