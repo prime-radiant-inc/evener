@@ -107,7 +107,8 @@ func (e *LaunchError) Refused() bool {
 // The SDK reports its own local failures (a disconnect, a context end, a result
 // it cannot decode) as the same error type as a peer's reply, and reports a
 // context end even for a reply it already read, so only the wire tells a
-// harness that answered from one that did not.
+// harness that answered from one that did not. It decodes each frame as the
+// SDK does, so a frame the SDK drops is neither counted nor judged.
 type replyWatcher struct {
 	r       io.Reader
 	partial []byte
@@ -115,8 +116,8 @@ type replyWatcher struct {
 	// requests names the session/new request whose response is judged.
 	requests     *promptPipe
 	errorReplies atomic.Int64
-	// sessionNewReplied is set by the first response to session/new; only the
-	// reader goroutine touches it.
+	// sessionNewReplied is set by the first response the SDK may route to
+	// session/new; only the reader goroutine touches it.
 	sessionNewReplied bool
 	// sessionNewDeclined means that response was an error or a result without a
 	// session id.
@@ -151,25 +152,38 @@ func (w *replyWatcher) scan(chunk []byte) {
 			}
 			return
 		}
-		var f struct {
-			Method string
-			ID     json.RawMessage `json:"id"`
-			Error  json.RawMessage
-			Result json.RawMessage
-		}
+		var f replyFrame
 		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) {
-			if isJSONValue(f.Error) {
+			if f.Error != nil {
 				w.errorReplies.Add(1)
 			}
-			// The SDK delivers only the first response to a request, so a later
-			// duplicate never changes the verdict.
-			if !w.sessionNewReplied && w.requests.isSessionNewID(f.ID) {
+			// The SDK delivers only the first response it routes to a request,
+			// so a later duplicate never changes the verdict. A response routed
+			// to session/new under an id spelled another way, such as 2.0, ends
+			// judging without a verdict, which leaves the start uncertain.
+			if !w.sessionNewReplied && w.requests.routesToSessionNew(f.ID) {
 				w.sessionNewReplied = true
-				w.sessionNewDeclined.Store(isJSONValue(f.Error) || carriesNoSessionID(f.Result))
+				if w.requests.isSessionNewID(f.ID) {
+					w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
+				}
 			}
 		}
 		w.partial = w.partial[end+1:]
 	}
+}
+
+// replyFrame has the field types of the SDK's own message (anyMessage,
+// connection.go:24-31 in the pinned fork), decoded by the same encoding/json.
+// The SDK drops a line that does not decode into it (connection.go:438-442),
+// such as a "jsonrpc" that is not a string or an "error" that is not an error
+// object, so such a line fails here too. Params is left out: as raw JSON it
+// accepts every value.
+type replyFrame struct {
+	JSONRPC string            `json:"jsonrpc"`
+	ID      json.RawMessage   `json:"id"`
+	Method  string            `json:"method"`
+	Error   *acp.RequestError `json:"error"`
+	Result  json.RawMessage   `json:"result"`
 }
 
 // carriesNoSessionID reports whether a success reply's result, decoded as
@@ -191,8 +205,7 @@ func (w *replyWatcher) answeredWithoutSession() bool {
 }
 
 // isJSONValue reports whether a field is present and not JSON null. The SDK
-// reads a null "error" as absent and a null "id" as no reply to any request,
-// so neither makes a frame an error reply.
+// reads a null "id" as no reply to any request.
 func isJSONValue(raw json.RawMessage) bool {
 	v := bytes.TrimSpace(raw)
 	return len(v) > 0 && !bytes.Equal(v, []byte("null"))

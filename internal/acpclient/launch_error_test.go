@@ -247,7 +247,16 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 		{"error reply for another id", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"m"}}`, false},
 		{"empty result for a string id", `{"jsonrpc":"2.0","id":"2","result":{}}`, false},
 		{"empty result for the id spelled another way", `{"jsonrpc":"2.0","id":2.0,"result":{}}`, false},
+		{"stray error after a session id under the id spelled another way", `{"jsonrpc":"2.0","id":2.0,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"stray error after a session id under the id with an exponent", `{"jsonrpc":"2.0","id":20e-1,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"duplicate after a session id", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"result":{}}`, false},
+		{"error that is a string", `{"jsonrpc":"2.0","id":2,"error":"junk"}`, false},
+		{"error that is a number", `{"jsonrpc":"2.0","id":2,"error":5}`, false},
+		{"error whose code is not a number", `{"jsonrpc":"2.0","id":2,"error":{"code":"x","message":"m"}}`, false},
+		{"jsonrpc that is not a string", `{"jsonrpc":2,"id":2,"result":{}}`, false},
+		{"error with no fields", `{"jsonrpc":"2.0","id":2,"error":{}}`, true},
+		{"empty result without jsonrpc", `{"id":2,"result":{}}`, true},
+		{"error reply after a malformed frame", `{"jsonrpc":2,"id":2,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}

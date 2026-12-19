@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -124,14 +125,34 @@ func (w *promptPipe) Write(frame []byte) (int, error) {
 	return n, err
 }
 
-// isSessionNewID reports whether a response's id is the session/new request's.
-// It compares the raw id bytes: the SDK numbers its requests with plain
-// integers, which a harness echoes byte for byte. An id the SDK would still
-// match after canonicalizing, such as 2.0, is not recognized, which leaves the
-// binding uncertain rather than refused.
+// isSessionNewID reports whether a response's id is byte for byte the
+// session/new request's, as a harness echoing the SDK's id writes it.
 func (w *promptPipe) isSessionNewID(id json.RawMessage) bool {
 	sent := w.sessionNewID.Load()
 	return sent != nil && bytes.Equal(bytes.TrimSpace(id), *sent)
+}
+
+// routesToSessionNew reports whether the SDK may deliver a response with this
+// id as the session/new reply. The SDK keys a response by
+// canonicalJSONRPCIDKey (connection.go:201, applied at connection.go:601-609
+// in the pinned fork), under which numbers of equal value, such as 2 and 2.0,
+// name one request, and keys each request it sends by its plain unsigned
+// integer id (prepareRequest, connection.go:782-798). Two JSON numbers of
+// equal value parse to the same float64, so comparing float64 values misses
+// no id the SDK matches. It can match an id the SDK does not, such as
+// 2.0000000000000001, which only ends judging early and leaves the start
+// uncertain.
+func (w *promptPipe) routesToSessionNew(id json.RawMessage) bool {
+	sent := w.sessionNewID.Load()
+	if sent == nil {
+		return false
+	}
+	got, err := strconv.ParseFloat(string(bytes.TrimSpace(id)), 64)
+	if err != nil {
+		return false
+	}
+	want, err := strconv.ParseFloat(string(*sent), 64)
+	return err == nil && got == want
 }
 
 // frameEnvelope is a frame's JSON-RPC method and id, both empty for a frame
