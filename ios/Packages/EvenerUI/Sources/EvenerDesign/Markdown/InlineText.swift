@@ -30,7 +30,7 @@ extension EnvironmentValues {
     /// Standalone Markdown opens external URLs. A session adds its documents and entities.
     @Entry public var markdownLinks: @MainActor @Sendable (AttributedString) -> AttributedString = MarkdownLinks.externalOnly
     /// The ink Markdown prose is set in. A block quote sets its own.
-    @Entry var markdownInk: Color = Theme.ink
+    @Entry public var markdownInk: Color = Theme.ink
 }
 
 enum InlineStyling {

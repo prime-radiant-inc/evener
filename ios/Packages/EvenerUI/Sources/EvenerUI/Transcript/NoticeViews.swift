@@ -58,10 +58,11 @@ struct NoticeView: View {
 
 /// The agent speaking quietly, ending its turn without asking for the
 /// person: said as a reply is, on the voice edge, a step down in ink. Its
-/// commentary follows it, flat; nothing folds.
+/// commentary follows it, set as a reply's Markdown is; nothing folds.
 private struct QuietNote: View {
     let note: String
     let commentary: String?
+    @State private var content = MarkdownContent()
 
     /// A quiet note's ink. A step down from a reply's is on trial; a reply's
     /// own `Theme.ink` is the fallback.
@@ -70,14 +71,19 @@ private struct QuietNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             SessionMarkdownText(note, style: .prose)
-            if let commentary {
-                SessionMarkdownText(commentary, style: .prose)
+                .foregroundStyle(Self.ink)
+            if commentary != nil {
+                MarkdownView(content)
+                    .environment(\.markdownInk, Self.ink)
             }
         }
-        .foregroundStyle(Self.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transcript.row.quietNote")
+        .task(id: commentary) {
+            guard let commentary else { return }
+            await content.update(commentary, isStreaming: false).value
+        }
     }
 }
 
