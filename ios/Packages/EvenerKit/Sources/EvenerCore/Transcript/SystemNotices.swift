@@ -316,6 +316,14 @@ extension Notice {
     /// A hook that exited nonzero.
     public var failedHook: Bool { eventKind == .hookCompleted && (exitCode ?? 0) != 0 }
 
+    /// Whether the notice reports that something failed: an error event, or
+    /// a hook that exited nonzero. It is drawn as a failure. A notice that
+    /// needs attention without reporting a failure (a warning, a loop, a
+    /// turn limit) is a concern.
+    public var reportsFailure: Bool {
+        failedHook || (origin == .system && eventKind == .error)
+    }
+
     /// The agent speaking quietly: a quiet yield with words of its own (its
     /// label, and its commentary when it wrote any). It is the agent's voice,
     /// set as a reply is. A quiet yield with no words is a plain row.
