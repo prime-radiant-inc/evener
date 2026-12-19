@@ -454,3 +454,26 @@ func TestInventoryNamesTheCommandOfAManualEntryThatDoesNotResolve(t *testing.T) 
 		t.Fatalf("row = %+v", row)
 	}
 }
+
+func TestRegistryReadErrorNamesTheFileOnce(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files regardless of mode")
+	}
+	for _, file := range []string{"acp-harnesses.toml", managedFile} {
+		root := t.TempDir()
+		path := filepath.Join(root, file)
+		if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := registry(root)
+		if err == nil {
+			t.Fatalf("%s: unreadable registry file did not fail", file)
+		}
+		if got := strings.Count(err.Error(), path); got != 1 {
+			t.Errorf("%s: error names the path %d times: %v", file, got, err)
+		}
+	}
+}

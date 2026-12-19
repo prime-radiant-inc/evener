@@ -4,6 +4,7 @@ package acpprofile
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,7 +80,7 @@ func manualProfiles(stateDir string) (profiles []Profile, policies map[string]mc
 	path := filepath.Join(stateDir, "acp-harnesses.toml")
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("%s: %w", path, err)
+			err = registryFileError(path, err)
 		}
 	}()
 	md, err := toml.DecodeFile(path, &config)
@@ -268,4 +269,14 @@ func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []st
 	owner.env = declared
 	owner.agentPath = ""
 	return owner.Environment(hostEnv)
+}
+
+// registryFileError names path on err unless err is already a file error for
+// that path, so the path appears once.
+func registryFileError(path string, err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Path == path {
+		return err
+	}
+	return fmt.Errorf("%s: %w", path, err)
 }

@@ -110,7 +110,7 @@ func managedIDs(root string) (ids map[string]bool, err error) {
 	path := filepath.Join(root, managedFile)
 	defer func() {
 		if err != nil {
-			err = fmt.Errorf("%s: %w", path, err)
+			err = registryFileError(path, err)
 		}
 	}()
 	md, err := toml.DecodeFile(path, &config)
