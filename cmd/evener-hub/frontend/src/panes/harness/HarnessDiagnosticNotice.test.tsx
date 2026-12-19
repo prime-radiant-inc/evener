@@ -1,5 +1,5 @@
 import type { HarnessDiagnostic } from "@evener/appwire-client";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { HarnessDiagnosticNotice } from "./HarnessDiagnosticNotice";
@@ -33,7 +33,7 @@ test("keeps harness output behind the disclosure", async () => {
   expect(summary).not.toBeNull();
   await user.click(summary as Element);
   expect(document.body.textContent).toContain("STDERR-MARKER");
-  await user.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+  await user.click(within(container.querySelector("details") as HTMLElement).getByRole("button"));
   expect(writeText).toHaveBeenCalledExactlyOnceWith("STDERR-MARKER");
 });
 
