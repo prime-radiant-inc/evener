@@ -37,7 +37,12 @@ struct NoticeWordsTests {
     /// long notice of another kind opens in its own line.
     @Test func aLongPromptOpensUnderItsLine() throws {
         let long = String(repeating: "word ", count: 40)
-        let prompt = NoticeWords(try notice(.systemPrompt, text: long))
+        // The rows leave a prompt out unless the person shows prompt events,
+        // so one is made from a notice they keep.
+        var promptNotice = try notice(.turnUncertain, text: long)
+        promptNotice.eventKind = .systemPrompt
+        promptNotice.event = .other(kind: .systemPrompt, text: long)
+        let prompt = NoticeWords(promptNotice)
         #expect(prompt.opens)
         #expect(!prompt.opensInPlace)
         #expect(prompt.folded != nil)
