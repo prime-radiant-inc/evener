@@ -120,7 +120,10 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
       setConfirm((current) => {
         if (!current || current.host !== reply.host || current.account !== reply.account) return null;
         const entry = reply.entries.find((row) => row.id === current.entry.id);
-        return entry && JSON.stringify(entry) === JSON.stringify(current.entry) ? { ...current, entry } : null;
+        // A failure recorded after the dialog opened does not change what the dialog confirms.
+        const { lastFailure: _latest, ...now } = entry ?? {};
+        const { lastFailure: _opened, ...opened } = current.entry;
+        return entry && JSON.stringify(now) === JSON.stringify(opened) ? { ...current, entry } : null;
       });
     } catch {
       if (ticket !== seq.current) return;
@@ -235,7 +238,10 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   )}
                   {entry.shadowed?.map((copy) => (
                     <div key={`${copy.program}:${copy.path}`} data-shadowed={copy.state}>
-                      Another {copy.program} on the search path: <code>{copy.path}</code>
+                      {copy.state === "not_executable"
+                        ? "Present but cannot run (no execute permission, or a dangling link)"
+                        : "Not used, an earlier copy takes precedence"}{" "}
+                      ({copy.program}): <code>{copy.path}</code>
                     </div>
                   ))}
                   {entry.missing && (

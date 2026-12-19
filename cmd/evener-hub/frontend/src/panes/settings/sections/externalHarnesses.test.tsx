@@ -299,6 +299,24 @@ test("inspection blocks reinstall, coalesces slow progress reads and permits exp
   expect(action("install")).toBeNull();
 });
 
+test("a failure recorded while a confirmation is open leaves it open", async () => {
+  const fake = start(false);
+  let reads = 0;
+  fake.on(
+    "evener/host/request",
+    () => ({ host: "beta", account, entries: [{ ...pi, ...(++reads > 1 ? { lastFailure: failure } : {}) }] }) as never,
+  );
+  mount();
+  await screen.findByText(pi.label);
+  fireEvent.click(action("install")!);
+  for (const state of ["hidden", "visible"]) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  await waitFor(() => expect(row().querySelector("[data-last-failure]")).toBeTruthy());
+  expect(screen.queryByRole("dialog")).toBeTruthy();
+});
+
 test("finishing another operation does not dismiss an unchanged recipe confirmation", async () => {
   const fake = start(false);
   let reads = 0;
@@ -587,6 +605,20 @@ function serve(entries: unknown[]) {
   const fake = start(false);
   fake.on("evener/host/request", () => ({ host: "beta", account, entries }) as never);
 }
+
+test("a shadowed copy and a non-executable copy read differently", async () => {
+  const same = { program: "pi", path: "/shadow-fixture/pi" };
+  serve([
+    { ...pi, shadowed: [{ ...same, state: "shadowed" }] },
+    { ...pi, id: "plain", label: "Plain fixture", shadowed: [{ ...same, state: "not_executable" }] },
+  ]);
+  mount();
+  await screen.findByText(pi.label);
+  const shadowed = row().querySelector("[data-shadowed]")?.textContent;
+  const notExecutable = row("plain").querySelector("[data-shadowed]")?.textContent;
+  expect(shadowed).toBeTruthy();
+  expect(shadowed).not.toEqual(notExecutable);
+});
 
 test("a row lists the shadowed copies of its agent and Node from the wire", async () => {
   serve([
