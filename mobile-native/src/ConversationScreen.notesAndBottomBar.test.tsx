@@ -348,6 +348,33 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(markers(tree, "session-notice")).toEqual(["harnessFailed"]);
 		expect(field(tree)).toBeUndefined();
 	});
+
+	it("shows a failed harness generation's diagnostic", async () => {
+		const ref = "ref-acp-harness-failed-diagnostic";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+			harnessFailure: {
+				id: "diag-thread",
+				launcher: "hub",
+				class: "exited",
+				headline: "HEADLINE-MARKER",
+				nextStep: "NEXT-STEP-MARKER",
+				elapsedMs: 10,
+				exit: {},
+				resolution: {},
+			},
+			harnessFailureText: "TEXT-MARKER",
+		});
+		const { tree } = await mount(served);
+		await settle();
+		expect(markers(tree, "session-notice")).toEqual(["harnessFailed"]);
+		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
+		expect(renderedText(tree)).toContain("HEADLINE-MARKER");
+	});
 });
 
 it("Retry continues an image-only failed turn without reattaching it", async () => {

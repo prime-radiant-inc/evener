@@ -950,7 +950,9 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   return (
     <>
       {model.status.type === "restartRequired" && <RestartRequiredNotice />}
-      {needsHarnessReconnect(model) && <HarnessReconnect key={sessionRef} sessionRef={sessionRef} />}
+      {needsHarnessReconnect(model) && (
+        <HarnessReconnect key={sessionRef} sessionRef={sessionRef} savedFailure={model.harnessFailure} />
+      )}
       {/* An owner whose harness generation failed serves a read-only transcript
           and names the reason in the envelope's failure title: the restore
           failure or vendor exit no transcript row explains. Nothing in this
@@ -961,6 +963,13 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
           {model.failureTitle}
         </InlineNotice>
       )}
+      {!needsHarnessReconnect(model) && model.harnessFailure && (
+        <HarnessDiagnosticNotice
+          data-testid="thread-harness-diagnostic"
+          diagnostic={model.harnessFailure.diagnostic}
+          text={model.harnessFailure.text}
+        />
+      )}
       {reconciliationFailed && (
         <InlineNotice live="alert" data-testid="message-recovery-pending">
           Message recovery has not completed. Sending will resume after recovery succeeds.
@@ -970,7 +979,13 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   );
 }
 
-function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
+function HarnessReconnect({
+  sessionRef,
+  savedFailure,
+}: {
+  sessionRef: string;
+  savedFailure: ReturnType<typeof harnessDiagnosticOf>;
+}) {
   const [pending, setPending] = useState(false);
   const [diagnostic, setDiagnostic] = useState<HarnessDiagnosticReport>();
   const toasts = useToasts();
@@ -999,6 +1014,13 @@ function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
           data-testid="resume-harness-diagnostic"
           diagnostic={diagnostic.diagnostic}
           text={diagnostic.text}
+        />
+      )}
+      {!diagnostic && savedFailure && (
+        <HarnessDiagnosticNotice
+          data-testid="thread-harness-diagnostic"
+          diagnostic={savedFailure.diagnostic}
+          text={savedFailure.text}
         />
       )}
     </>

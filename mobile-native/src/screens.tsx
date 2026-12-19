@@ -4172,10 +4172,25 @@ function ConversationScreenView({
 										text={controlsState.harnessDiagnostic.text}
 										testID="resume-harness-diagnostic"
 									/>
+								) : conversation?.harnessFailure ? (
+									<HarnessDiagnosticDetails
+										diagnostic={conversation.harnessFailure.diagnostic}
+										text={conversation.harnessFailure.text}
+										testID="thread-harness-diagnostic"
+									/>
 								) : null}
 							</>
 						) : harnessFailed ? (
-							<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
+							<>
+								<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
+								{conversation.harnessFailure ? (
+									<HarnessDiagnosticDetails
+										diagnostic={conversation.harnessFailure.diagnostic}
+										text={conversation.harnessFailure.text}
+										testID="thread-harness-diagnostic"
+									/>
+								) : null}
+							</>
 						) : null}
 					</BarFrame>
 				</View>

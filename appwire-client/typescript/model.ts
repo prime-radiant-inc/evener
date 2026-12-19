@@ -13,6 +13,7 @@ import type {
   EvenerTurnSlots,
   EvenerUsage,
   GoalState,
+  HarnessDiagnostic,
   OverlayItem,
   PendingAskCall,
   PendingMutation,
@@ -472,6 +473,11 @@ export interface ThreadModel {
   // authoritative like the harness identity: a fresh read without it clears
   // a held title.
   failureTitle?: string;
+  // The thread's last harness failure (EvenerThread.harnessFailure and its
+  // hub-rendered harnessFailureText), kept together because the clients render
+  // them as one unit. Snapshot-only and snapshot-authoritative like failureTitle:
+  // a read without it clears a held diagnostic.
+  harnessFailure?: { diagnostic: HarnessDiagnostic; text: string };
   // ResumeRequired is the hub's recovery fence, carried straight from
   // appwire.EvenerThread.ResumeRequired on the snapshot: recovery stopped this
   // session and every action waits for an explicit thread/resume, while saved
