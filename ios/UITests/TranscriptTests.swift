@@ -1109,10 +1109,11 @@ final class TranscriptTests: EvenerUITestCase {
     func testAGrownPreviewStaysGrownAfterLeavingAndReturning() {
         launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
         setTranscriptVerbosity("intent")
-        let call = revealRecordedCall("delegate_send")
-        let message = first("transcript.outgoingMessage", in: call)
+        // The failed link check's report is longer than a preview shows.
+        let call = revealRecordedCall("docs__check_links")
+        let message = first("transcript.toolOutput", in: call)
         let more = first("tool.showMore", in: call)
-        // The message is longer than a preview shows; read on to its end.
+        // Read on to the end of what the preview shows.
         let transcript = waitFor("transcript")
         for _ in 0..<40 where !(more.exists && more.frame.maxY < readableArea().maxY - 40 && more.isHittable) {
             drag(transcript, by: -400)
@@ -1125,7 +1126,7 @@ final class TranscriptTests: EvenerUITestCase {
         shot("preview-grown")
 
         leaveAndReturn()
-        let returned = first("transcript.outgoingMessage", in: element(call.identifier))
+        let returned = first("transcript.toolOutput", in: element(call.identifier))
         waitFor(returned)
         XCTAssertEqual(returned.frame.height, grown, accuracy: 1, "the preview went back to its first length")
         shot("preview-grown-after-returning")

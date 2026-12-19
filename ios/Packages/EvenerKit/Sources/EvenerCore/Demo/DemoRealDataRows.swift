@@ -40,12 +40,13 @@ extension DemoWorld {
             ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed, steeringKind: kind.rawValue)
         }
         addHistory(session, [DemoTurnScript(input: .user("Tidy the hook notes, then watch the dispatcher tests."), rounds: [
-            // Four ordinary calls fold into an action group, including the
-            // call that fails.
+            // Five ordinary calls fold into an action group, including the
+            // two calls that fail.
             DemoRound(prose: "Reading the notes before touching them.", tools: [
                 DemoTools.read("docs/hooks.md", "Read the hook notes", "# Hooks\n"),
                 DemoTools.read("docs/watches.md", "Read the watch notes", "# Watches\n"),
                 DemoTools.grep("hook", in: "docs", "Look for other mentions", "docs/hooks.md:1:# Hooks\n"),
+                linkCheck,
                 DemoTool(name: "memory_write", arguments: #"{"scope":"personal"}"#, intent: "Save what I learned",
                          error: "memory_write: arguments did not match the schema.\nRequired arguments: file_path (string), when (string)",
                          summaryTarget: "memory_write"),
@@ -67,14 +68,11 @@ extension DemoWorld {
         ]),
         // The race run's ending reaches the agent as a turn of its own,
         // whose first row stands straight under the last turn's reply.
-        // Two reminders delivered together follow it, then a message to
-        // an agent longer than an opened call's preview shows.
+        // Two reminders delivered together follow it.
         DemoTurnScript(input: .none, rounds: [
             DemoRound(preface: [Self.jobEnded(session.jobs.last!)],
                       prose: "The race run has ended; endpoint 07 is its only failure."),
-            DemoRound(preface: [quietJobsReminders],
-                      prose: "Asking the audit agent to check every endpoint's budget.", tools: [endpointAudit]),
-            DemoRound(prose: "The audit agent has the list."),
+            DemoRound(preface: [quietJobsReminders], prose: "Two jobs have gone quiet; leaving them running for now."),
         ]),
         // The agent ends a turn quietly, with a note and its commentary.
         DemoTurnScript(input: .none, rounds: [DemoRound(preface: [quietNote])]),
@@ -101,23 +99,30 @@ extension DemoWorld {
             """)
     }
 
-    /// A message to an agent naming what to check at each of forty
-    /// endpoints: more than an opened call's preview shows before Show more.
-    private var endpointAudit: DemoTool {
-        let checks = (1...40).map { index in
-            let endpoint = String(format: "endpoint_%02d", index)
-            return "- `\(endpoint)`: replay one dead letter against it, then confirm its retry count stays within "
-                + "its own budget of five, that no other receiver's budget moves while it retries, and that the "
-                + "ten-minute window resets only after its last attempt."
+    /// An MCP link check that failed with a report of every broken link and
+    /// a link to the report's file, as the MCP client records a tool error
+    /// (`[MCP Error]` and the result's content). Its words run longer than
+    /// an opened call's preview shows before Show more.
+    private var linkCheck: DemoTool {
+        let pages = ["hooks", "watches", "jobs", "delegates", "notes", "replay", "dispatch", "budgets", "receivers"]
+        let broken = pages.flatMap { page in
+            (1...10).map { index in
+                "- `docs/\(page).md` line \(index * 7): the link to `../\(pages[(index + page.count) % pages.count]).md` "
+                    + "names a heading that no longer exists, so the docs build stops there."
+            }
         }
-        let message = (["Check each endpoint's retry budget on its own:"] + checks).joined(separator: "\n")
+        let report = (["The docs build found \(broken.count) relative links that point nowhere:"] + broken)
+            .joined(separator: "\n")
+        let result: JSONValue = [
+            "isError": true,
+            "content": [
+                ["type": "text", "text": .string(report)],
+                ["type": "resource_link", "uri": "file:///tmp/docs-links/report.txt", "mimeType": "text/plain"],
+            ],
+        ]
         return DemoTool(
-            name: "delegate_send",
-            arguments: String(decoding: DemoWire.encode(["to": "dlg_endpoint_audit", "content": message]), as: UTF8.self),
-            intent: "Ask the audit agent to check every endpoint",
-            output: "[delegate_id dlg_endpoint_audit · steered · running in background]",
-            raw: ["delegate_id": "dlg_endpoint_audit", "name": "endpoint-audit", "type": "delegate", "action": "steered",
-                  "running_in_background": true])
+            name: "docs__check_links", arguments: #"{"path":"docs"}"#, intent: "Check the links in the notes",
+            error: "[MCP Error] " + String(decoding: DemoWire.encode(result), as: UTF8.self))
     }
 
     /// An error the session reported in a turn that did not fail, as the

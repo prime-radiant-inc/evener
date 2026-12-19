@@ -19,12 +19,10 @@ import Testing
         let groups = presentation.blocks.filter { $0.actionTally != nil }
         // Reading the notes ends at the hook that failed after them; editing
         // them gathers two hooks' context, the notes handed over and a thought.
-        // Chat keeps the failed hook but shows no hook context or notes. A
-        // later turn's message to an agent is a stretch of its own.
+        // Chat keeps the failed hook but shows no hook context or notes.
         #expect(groups.compactMap(\.actionTally) == [
-            ActionTally(count: 5, failed: 2, isRunning: false),
+            ActionTally(count: 6, failed: 3, isRunning: false),
             ActionTally(count: level == .chat ? 1 : 4, failed: 0, isRunning: false),
-            ActionTally(count: 1, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
         // Chat arrives with its groups closed; open the first to see inside.
@@ -46,8 +44,7 @@ import Testing
         // Chat hides the second stretch's hook context and handed-over notes,
         // so only its edit is counted; a failure is never hidden.
         #expect(groups.compactMap(\.actionTally) == [
-            ActionTally(count: 5, failed: 2, isRunning: false),
-            ActionTally(count: 1, failed: 0, isRunning: false),
+            ActionTally(count: 6, failed: 3, isRunning: false),
             ActionTally(count: 1, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
@@ -82,6 +79,24 @@ import Testing
         #expect(notifications.allSatisfy { NotificationRowFacts($0).isNotice })
         presentation.toggle(steer.notificationFoldID(1))
         #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [1])
+    }
+
+    @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {
+        let (harness, presentation) = try await transcriptRows(at: .intent)
+        defer { withExtendedLifetime(harness) {} }
+        let checks = presentation.blocks.compactMap { block -> Activity? in
+            guard let row = row(in: block), case .activity(let activity) = row.content,
+                  activity.toolName?.hasSuffix("check_links") == true else { return nil }
+            return activity
+        }
+        let check = try #require(checks.first)
+        let payload = ToolPayload(check.item)
+        #expect(check.state == .failed)
+        // A failure that is not all words opens as recorded parts, whose
+        // prose shows its first 8,000 characters before Show more.
+        #expect(payload.isError)
+        #expect(payload.result.contains { if case .text(let text) = $0 { text.count > 8_000 } else { false } })
+        #expect(payload.result.contains { if case .attachment = $0 { true } else { false } })
     }
 
     /// Custom settings that change which rows a stretch opens to.
