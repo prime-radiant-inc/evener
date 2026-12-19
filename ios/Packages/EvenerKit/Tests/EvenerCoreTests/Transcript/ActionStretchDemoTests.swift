@@ -58,7 +58,24 @@ import Testing
         })
     }
 
-    @Test(arguments: TranscriptVerbosity.allCases)
+    /// Custom settings that change which rows a stretch opens to.
+    nonisolated static let customSettings: [TranscriptVerbosity] = {
+        func custom(intent: Bool, calls: Bool, hookExits: TranscriptHookExitDetail = .noneValue) -> TranscriptVerbosity {
+            var level = TranscriptVerbosity.intent
+            level.content = .init(kind: .custom, custom: .init(toolIntent: intent, toolCalls: calls))
+            level.advanced.hookExits = hookExits
+            return level
+        }
+        return [
+            custom(intent: true, calls: true, hookExits: .all),
+            custom(intent: true, calls: true, hookExits: .successful),
+            custom(intent: true, calls: false),
+            custom(intent: false, calls: true),
+            custom(intent: false, calls: false),
+        ]
+    }()
+
+    @Test(arguments: TranscriptVerbosity.allCases + customSettings)
     func aCountIsTheActionsItsStretchOpensTo(_ level: TranscriptVerbosity) async throws {
         let (harness, presentation) = try await transcriptRows(at: level)
         defer { withExtendedLifetime(harness) {} }
