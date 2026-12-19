@@ -112,7 +112,7 @@ struct TranscriptBlockView: View, Equatable {
             }
         case .moreQueued(let count):
             MoreQueuedLine(count: count)
-        case .warning(let warning):
+        case .warning(let warning, _):
             WarningRow(title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint)
         }
     }

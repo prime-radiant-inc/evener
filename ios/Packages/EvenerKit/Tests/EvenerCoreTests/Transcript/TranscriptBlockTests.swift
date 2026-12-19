@@ -610,6 +610,23 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.suffix(4).map(\.lead) == [.follows, .continues, .continues, .continues])
     }
 
+    @Test func aWarningWithNoPlaceOpensLikeARow() async throws {
+        let turns = [makeTurn([user("u"), reply("r", "Done.")])]
+        let placed = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "u")
+        let trailing = UnplacedWarning(id: 2, text: "Slow provider", warning: ItemWarning(), afterItem: "gone")
+        func openness(_ blocks: [TranscriptBlock]) -> [Bool] {
+            blocks.compactMap { if case .warning(_, let isOpen) = $0.content { isOpen } else { nil } }
+        }
+
+        let folded = await arrange(turns, warnings: [placed, trailing])
+        #expect(openness(folded) == [false, false])
+        let ids = folded.filter { if case .warning = $0.content { true } else { false } }.map(\.id)
+        #expect(ids.count == 2)
+
+        let opened = await arrange(turns, opened: Set(ids), warnings: [placed, trailing])
+        #expect(openness(opened) == [true, true])
+    }
+
     @Test func aWarningWithNoPlaceFollowsTheItemItArrivedAfter() async {
         let turns = [makeTurn([user("u"), reply("r", "One.\n\nTwo.")])]
         let placed = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "u")

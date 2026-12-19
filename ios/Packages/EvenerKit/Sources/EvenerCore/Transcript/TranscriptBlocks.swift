@@ -56,8 +56,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         case pending(PendingRow)
         /// How many queued messages wait beyond the ones shown.
         case moreQueued(Int)
-        /// A warning the thread could not place in a turn.
-        case warning(UnplacedWarning)
+        /// A warning the thread could not place in a turn, and whether it is
+        /// open to what to do about it.
+        case warning(UnplacedWarning, isOpen: Bool)
     }
 
     /// Stable from a block's first appearance to its last: a list keys by it.
@@ -373,7 +374,7 @@ extension TranscriptBlock {
         for (index, warning) in placed.enumerated().sorted(by: { ($0.element.index, $0.offset) > ($1.element.index, $1.offset) })
             .map(\.element)
         {
-            var placedWarning = Self.warning(warning, under: index > 0 ? blocks[index - 1].content : nil)
+            var placedWarning = Self.warning(warning, opened: opened, under: index > 0 ? blocks[index - 1].content : nil)
             // Between two of an open group's members it stands among them.
             if index < blocks.count, let group = blocks[index - 1].memberOf, blocks[index].memberOf == group {
                 placedWarning.memberOf = group
@@ -385,7 +386,7 @@ extension TranscriptBlock {
             blocks.insert(placedWarning, at: index)
         }
         for warning in trailing {
-            blocks.append(Self.warning(warning, under: blocks.last?.content))
+            blocks.append(Self.warning(warning, opened: opened, under: blocks.last?.content))
         }
         if !trailing.isEmpty { group = nil }
 
@@ -400,10 +401,13 @@ extension TranscriptBlock {
         return blocks
     }
 
-    private static func warning(_ warning: UnplacedWarning, under above: Content?) -> TranscriptBlock {
-        let content = Content.warning(warning)
+    private static func warning(
+        _ warning: UnplacedWarning, opened: Set<String>, under above: Content?
+    ) -> TranscriptBlock {
+        let id = "warning:\(warning.id)"
+        let content = Content.warning(warning, isOpen: opened.contains(id))
         return TranscriptBlock(
-            id: "warning:\(warning.id)", rowKey: nil, turnId: nil, content: content,
+            id: id, rowKey: nil, turnId: nil, content: content,
             lead: above.map { lead(of: content, under: $0) } ?? .first)
     }
 
@@ -658,7 +662,7 @@ extension TranscriptBlock {
             return step.searchText(isOpen: isOpen)
         case .pending(let pending):
             return pending.text
-        case .warning(let warning):
+        case .warning(let warning, _):
             return [warning.text, warning.warning.title, warning.warning.hint].compactMap { $0 }.joined(separator: "\n")
         case .actionGroup, .seenDivider, .moreQueued:
             return ""
