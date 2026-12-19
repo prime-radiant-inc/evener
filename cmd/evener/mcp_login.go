@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/cmdutil"
 )
 
 const mcpLoginMaxAttempts = 5
@@ -39,6 +40,9 @@ func runMCPLogin(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 			"Sign in to an OAuth-eligible MCP server and store the resulting token.")
 	}
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := cmdutil.CheckLegacyDataDirs(); err != nil {
 		return err
 	}
 	name, err := requireSingleArg(fs, "evener mcp login [flags] <server>", "server name",

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
+	"primeradiant.com/evener/cmdutil"
 )
 
 // mcpStatusProbeTimeout overrides mcpprobe's per-server probe bound when
@@ -48,19 +51,30 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := cmdutil.CheckLegacyDataDirs(); err != nil {
+		return err
+	}
 	if fs.NArg() != 0 {
 		return unexpectedArguments(fs)
 	}
 	opts.stateDirSet = flagSetHas(fs, "state-dir")
 
-	ctx := context.Background()
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
+
 	dir, err := opts.workingDir()
 	if err != nil {
 		return sanitizeMCPError(err)
 	}
 	result, err := opts.resolveConfigs(ctx, dir)
 	if err != nil {
+		if ctx.Err() != nil {
+			return mcpStatusInterrupted()
+		}
 		return sanitizeMCPError(resolveConfigAuthError(err))
+	}
+	if ctx.Err() != nil {
+		return mcpStatusInterrupted()
 	}
 	hasOAuthServer := false
 	for _, cfg := range result.Configs {
@@ -77,10 +91,13 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	}
 	if runtime != nil {
 		defer func() {
-			drainCtx, cancel := context.WithTimeout(ctx, runtime.auth.RefreshDrainTimeout())
+			drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtime.auth.RefreshDrainTimeout())
 			defer cancel()
 			_ = runtime.auth.WaitPendingRefreshes(drainCtx)
 		}()
+	}
+	if ctx.Err() != nil {
+		return mcpStatusInterrupted()
 	}
 
 	var probeResults []mcpprobe.Result
@@ -91,6 +108,9 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		})
 	} else {
 		probeResults = mcpprobe.Probe(ctx, result.Configs)
+	}
+	if ctx.Err() != nil {
+		return mcpStatusInterrupted()
 	}
 	rows := make([]mcpStatusRow, 0, len(result.Configs))
 	for i, cfg := range result.Configs {
@@ -155,7 +175,16 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	if emittedWarning {
 		flushMCPWriter(stderr)
 	}
+	if ctx.Err() != nil {
+		return mcpStatusInterrupted()
+	}
 	return nil
+}
+
+// mcpStatusInterrupted reports the signal-derived exit status for an
+// interrupted status run after its deferred refresh drain settles.
+func mcpStatusInterrupted() error {
+	return subcommandExitError(exitCodeForSignal(os.Interrupt))
 }
 
 // encodeMCPStatusName encodes a configured server name as one status token.

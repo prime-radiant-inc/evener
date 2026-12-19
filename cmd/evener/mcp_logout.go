@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
+	"primeradiant.com/evener/cmdutil"
 )
 
 const mcpLogoutUsage = "evener mcp logout [flags] <server> | evener mcp logout --all [flags]"
@@ -25,6 +26,9 @@ func runMCPLogout(args []string, stdout, stderr io.Writer) error {
 			"Remove stored MCP OAuth credentials for one server or the whole state root.")
 	}
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := cmdutil.CheckLegacyDataDirs(); err != nil {
 		return err
 	}
 	opts.stateDirSet = flagSetHas(fs, "state-dir")
