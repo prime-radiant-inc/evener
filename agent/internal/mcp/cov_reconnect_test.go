@@ -492,22 +492,12 @@ func TestReconnect_FailedConn_NeverGetsExecClosure(t *testing.T) {
 	}
 }
 
-// TestReconnect_CloseVsSwapRace is the highest-value concurrency case (I6):
-// Close() and a reconnect's swap must serialize correctly under -race, and a
-// dial that completes AFTER Close() has already run must be discarded (its
-// freshly-connected session closed), never leaked and never published as
-// the conn's live session.
-//
-// The interleaving is deterministically forced (not left to scheduler luck):
-// conn.dial is swapped for a synchronized closure that signals dialStarted
-// the instant it's entered (i.e. exactly when reconnect has unlocked c.mu
-// for the dial) and then blocks until the test says proceedDial. The test
-// waits for dialStarted, THEN calls mgr.Close() — guaranteeing Close() runs,
-// and completes, entirely within the window where reconnect's dial is known
-// to still be in flight (c.mu unlocked) — before ever unblocking the dial.
-// This exercises the "dial finishes after closed" branch on every run, not
-// just probabilistically; go test -race (run at -count>1) additionally
-// verifies there's no data race in reaching that outcome.
+// TestReconnect_CloseVsSwapRace checks that Close() aborts and joins a
+// reconnect dial while it is in flight: the dial is canceled before it can
+// connect its transport, so no session is leaked or published as the conn's
+// live session. The interleaving is forced by signaling dialStarted inside
+// conn.dial (after reconnect unlocked c.mu) and calling Close while the dial
+// is still blocked.
 func TestReconnect_CloseVsSwapRace(t *testing.T) {
 	ctx := context.Background()
 
@@ -546,9 +536,9 @@ func TestReconnect_CloseVsSwapRace(t *testing.T) {
 		newSess, ok = c.reconnect(ctx)
 	}()
 
-	<-dialStarted      // reconnect has unlocked c.mu and is blocked inside the dial
-	mgr.Close()        // must win: sets closed=true (and closes the CURRENT session) while the dial is still in flight
-	close(proceedDial) // let the dial complete now that Close() has already run
+	<-dialStarted // reconnect has unlocked c.mu and is blocked inside the dial
+	mgr.Close()   // aborts the flight and waits for its dial goroutine
+	close(proceedDial)
 	<-done
 
 	if ok || newSess != nil {
@@ -557,8 +547,8 @@ func TestReconnect_CloseVsSwapRace(t *testing.T) {
 	if !c.closed {
 		t.Error("conn.closed should be true after Close()")
 	}
-	if got := atomic.LoadInt32(&dial2Closes); got != 1 {
-		t.Errorf("post-Close dial's session Close() called %d times, want exactly 1 (discarded, not leaked)", got)
+	if got := atomic.LoadInt32(&dial2Closes); got != 0 {
+		t.Errorf("post-Close dial's session Close() called %d times, want 0 (dial aborted before connecting)", got)
 	}
 }
 

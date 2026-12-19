@@ -3119,15 +3119,20 @@ func (s *Session) mcpOAuthAuthenticator() (*mcpauth.Authenticator, error) {
 	return mcpauth.NewAuthenticator(store, s.mcpOAuthHTTPClient()), nil
 }
 
+// mcpOAuthDiscoveryTimeout bounds MCP OAuth metadata discovery requests.
+const mcpOAuthDiscoveryTimeout = 30 * time.Second
+
 // mcpOAuthHTTPClient returns the HTTP client used for MCP OAuth discovery and
-// requests, reusing an injected session *http.Client when one is present.
+// requests, reusing an injected session *http.Client when one is present. The
+// finite timeout applies to metadata discovery; endpoint streams get a
+// Timeout-zero client from mcphttp.
 func (s *Session) mcpOAuthHTTPClient() *http.Client {
 	if client, ok := s.httpClient.(*http.Client); ok && client != nil {
 		copied := *client
-		copied.Timeout = 0
+		copied.Timeout = mcpOAuthDiscoveryTimeout
 		return &copied
 	}
-	return &http.Client{}
+	return &http.Client{Timeout: mcpOAuthDiscoveryTimeout}
 }
 
 // initMCP discovers and connects to MCP servers if configured.

@@ -25,9 +25,26 @@ var credentialBlocklistSuffixes = []string{
 // provider file defines every configured endpoint. The global layer, a trusted
 // repo layer, the per-launch overrides, and the parent process still set them.
 var projectLayerRefusedEnvKeys = map[string]string{
-	"GITHUB_COPILOT_BASE_URL":            "the GitHub Copilot credential destination",
-	envvars.EVENERProvidersConfig.Name:   "the provider configuration, and with it every configured provider endpoint",
+	"GITHUB_COPILOT_BASE_URL":          "the GitHub Copilot credential destination",
+	envvars.EVENERProvidersConfig.Name: "the provider configuration, and with it every configured provider endpoint",
+}
+
+// allLayerRefusedEnvKeys maps each env key the hub owns to what it selects;
+// no launch layer may set it, and the hub stamps its own resolved value into
+// the child environment.
+var allLayerRefusedEnvKeys = map[string]string{
 	envvars.EVENERMCPOAuthStoreRoot.Name: "the MCP OAuth credential store root",
+}
+
+// allLayerRefusedEnvKey reports the hub-owned resolution a blocked key would
+// choose.
+func allLayerRefusedEnvKey(key string) (string, bool) {
+	for blocked, purpose := range allLayerRefusedEnvKeys {
+		if strings.EqualFold(key, blocked) {
+			return purpose, true
+		}
+	}
+	return "", false
 }
 
 // projectLayerRefusedEnvKey reports the resolution a blocked project-layer key
@@ -246,6 +263,13 @@ func mergeLayers(layers map[LayerName]Layer) (Resolved, []Diagnostic) {
 				diags = append(diags, Diagnostic{
 					Layer: name, Field: EnvField + "." + k,
 					Message: fmt.Sprintf("env key %q looks like a credential; route through credentials store", k),
+				})
+				continue
+			}
+			if purpose, refused := allLayerRefusedEnvKey(k); refused {
+				diags = append(diags, Diagnostic{
+					Layer: name, Field: EnvField + "." + k,
+					Message: fmt.Sprintf("env key %q is not honored from a launch layer: the hub chooses %s", k, purpose),
 				})
 				continue
 			}

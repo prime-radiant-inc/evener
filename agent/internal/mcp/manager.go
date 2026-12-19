@@ -216,6 +216,22 @@ func (f *reconnectFlight) leave(abandon bool) bool {
 	return false
 }
 
+// abort cancels the flight's context and marks it canceled so no later caller
+// can join it. Manager.Close uses it to stop an active dial before waiting for
+// the flight goroutine to finish.
+func (f *reconnectFlight) abort() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.canceled = true
+	cancel := f.cancel
+	f.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // clock returns c.now() if the test seam is set, else time.Now(). Reads
 // under c.mu are unaffected — clock() takes no lock of its own.
 func (c *conn) clock() time.Time {
@@ -252,13 +268,9 @@ func failedConnWithAuth(cfg mcpconfig.ServerConfig, dial func(context.Context) (
 			typedAuth = primary
 		}
 	}
-	var authFP string
-	if status == "needs_auth" {
-		if fp := observer.latestFingerprint(); fp != "" {
-			authFP = fp
-		} else {
-			authFP = preDialFP
-		}
+	authFP := observer.latestFingerprint()
+	if authFP == "" {
+		authFP = preDialFP
 	}
 	observer.fenceTeardown()
 	return conn{
@@ -462,7 +474,8 @@ func startConnectionLifetime(parent context.Context) (context.Context, context.C
 	}
 	setupCtx, setupCancel := context.WithDeadline(parent, deadline)
 	setupPhase := mcphttp.NewSetupPhase(setupCtx)
-	lifetime, lifeCancel := context.WithCancel(mcphttp.WithSetupPhase(context.WithoutCancel(parent), setupPhase))
+	baseLifetime, lifeCancel := context.WithCancel(mcphttp.WithSetupPhase(context.WithoutCancel(parent), setupPhase))
+	lifetime := &setupLifetimeContext{Context: baseLifetime, setupCtx: setupCtx}
 	// Callbacks and stop synchronize on stopMu so stopSetup returning with a
 	// live lifetime guarantees no setup-deadline or parent cancellation can
 	// fire afterwards.
@@ -476,6 +489,9 @@ func startConnectionLifetime(parent context.Context) (context.Context, context.C
 		stopMu.Unlock()
 	}
 	stopWatch := context.AfterFunc(setupCtx, cancelForSetup)
+	if setupCtx.Err() != nil {
+		cancelForSetup()
+	}
 	return lifetime, lifeCancel, func() {
 		stopMu.Lock()
 		stopped = true
@@ -484,6 +500,24 @@ func startConnectionLifetime(parent context.Context) (context.Context, context.C
 		stopWatch()
 		setupCancel()
 	}
+}
+
+// setupLifetimeContext keeps the connection lifetime's error aligned with the
+// setup context while a setup deadline is what canceled it, so callers see
+// context.DeadlineExceeded rather than context.Canceled.
+type setupLifetimeContext struct {
+	context.Context
+	setupCtx context.Context
+}
+
+func (c *setupLifetimeContext) Err() error {
+	if err := c.Context.Err(); err != nil {
+		if setupErr := c.setupCtx.Err(); setupErr != nil {
+			return setupErr
+		}
+		return err
+	}
+	return nil
 }
 
 // releaseChildEnvChannel closes the private child-env fd the sandbox attached
@@ -508,6 +542,10 @@ func releaseChildEnvChannel(t mcpsdk.Transport) {
 // it were left open. Every connect site goes through here, on success and on
 // error alike: a launcher that started and then failed still inherited the fd.
 func connectAndRelease(ctx context.Context, client *mcpsdk.Client, transport mcpsdk.Transport) (*mcpsdk.ClientSession, error) {
+	if err := ctx.Err(); err != nil {
+		releaseChildEnvChannel(transport)
+		return nil, err
+	}
 	session, err := client.Connect(ctx, transport, nil)
 	releaseChildEnvChannel(transport)
 	return session, err
@@ -1201,20 +1239,19 @@ func (m *Manager) connectIfRetryable(ctx context.Context, c *conn) (attempted, n
 		}
 	}
 	inBackoff := c.clock().Before(c.backoffUntil)
-	needsAuth := c.status == "needs_auth"
 	if inBackoff {
-		if !needsAuth {
+		if c.fingerprint == nil {
 			c.mu.Unlock()
 			return false, false, nil
 		}
 		c.mu.Unlock()
 		currentFingerprint := c.currentFingerprint()
 		c.mu.Lock()
-		if (!c.connectFailed && c.status != "needs_auth") || c.closed || c.reconnecting {
+		if c.closed || c.reconnecting || (!c.connectFailed && c.status != "needs_auth" && !c.latched) {
 			c.mu.Unlock()
 			return false, false, nil
 		}
-		bypassBackoff := c.status == "needs_auth" && currentFingerprint != c.authFingerprint
+		bypassBackoff := currentFingerprint != c.authFingerprint
 		if !bypassBackoff && c.clock().Before(c.backoffUntil) {
 			c.mu.Unlock()
 			return false, false, nil
@@ -1273,12 +1310,11 @@ func (m *Manager) connectIfRetryable(ctx context.Context, c *conn) (attempted, n
 				c.backoffUntil = c.clock().Add(reconnectBackoff)
 				c.latched = false
 				c.needsReplacement = false
+				c.authFingerprint = boundFP
 				if connected.status == "needs_auth" {
 					c.authErr = connected.authErr
-					c.authFingerprint = boundFP
 				} else {
 					c.authErr = nil
-					c.authFingerprint = ""
 					if !c.toolsRegistered {
 						c.connectFailed = true
 					}
@@ -1443,11 +1479,13 @@ func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
+	var flights []*reconnectFlight
 	for i := range m.conns {
 		c := &m.conns[i]
 		c.mu.Lock()
 		c.closed = true
 		c.pendingRegister = false
+		flight := c.flight
 		sess := c.session
 		c.session = nil
 		cancel := c.lifeCancel
@@ -1456,6 +1494,7 @@ func (m *Manager) Close() {
 		oldObs := c.authObserver
 		c.authObserver = nil
 		c.mu.Unlock()
+		flight.abort()
 		oldObs.fenceTeardown()
 		if cancel != nil {
 			cancel()
@@ -1463,6 +1502,12 @@ func (m *Manager) Close() {
 		if sess != nil {
 			_ = sess.Close()
 		}
+		if flight != nil {
+			flights = append(flights, flight)
+		}
+	}
+	for _, flight := range flights {
+		<-flight.done
 	}
 	if m.auth != nil {
 		waitCtx, cancel := context.WithTimeout(context.Background(), m.auth.RefreshDrainTimeout())
@@ -2482,9 +2527,7 @@ func (c *conn) swap(newSess *mcpsdk.ClientSession, lifetimes ...connectionLifeti
 		c.lifeCtx = lifetimes[0].ctx
 		c.lifeCancel = lifetimes[0].cancel
 		c.authObserver = lifetimes[0].observer
-		if lifetimes[0].fingerprint != "" {
-			c.authFingerprint = lifetimes[0].fingerprint
-		}
+		c.authFingerprint = lifetimes[0].fingerprint
 	} else if c.fingerprint != nil {
 		c.authFingerprint = c.fingerprint()
 	}

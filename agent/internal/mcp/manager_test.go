@@ -2142,3 +2142,163 @@ func TestManager_RetryFailedSkipsFingerprintHashOnHealthyServer(t *testing.T) {
 		t.Fatalf("RetryFailed hashed credential fingerprint %d times for a healthy connected server, want 0", got)
 	}
 }
+
+func TestManager_RetryFailedFingerprintChangeBypassesBackoffAfterTransientFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fp := "fp-1"
+	var dialCalls atomic.Int32
+	dial := func(context.Context) (mcpsdk.Transport, error) {
+		dialCalls.Add(1)
+		return nil, errors.New("transient failure")
+	}
+	now := time.Unix(1000, 0)
+	mgr := &Manager{
+		client: mcpsdk.NewClient(&mcpsdk.Implementation{Name: "evener", Version: "v1"}, nil),
+		conns: []conn{{
+			name:            "svc",
+			cfg:             mcpconfig.ServerConfig{Name: "svc", Type: "stdio"},
+			dial:            dial,
+			status:          "needs_auth",
+			connectFailed:   true,
+			authFingerprint: fp,
+			fingerprint:     func() string { return fp },
+			now:             func() time.Time { return now },
+		}},
+	}
+	reg := tool.NewRegistry()
+
+	fp = "fp-2"
+	if recovered, outs := mgr.RetryFailed(ctx, reg); len(recovered) != 0 || len(outs) != 1 || outs[0].Stage != "connect" {
+		t.Fatalf("RetryFailed after sign-in = (%+v, %+v), want one connect outcome", recovered, outs)
+	}
+	if got := dialCalls.Load(); got != 1 {
+		t.Fatalf("dials after sign-in = %d, want 1", got)
+	}
+	if recovered, outs := mgr.RetryFailed(ctx, reg); len(recovered) != 0 || len(outs) != 0 {
+		t.Fatalf("RetryFailed inside backoff with unchanged fingerprint = (%+v, %+v), want no attempt", recovered, outs)
+	}
+	if got := dialCalls.Load(); got != 1 {
+		t.Fatalf("unchanged-fingerprint retry dialed: %d calls, want 1", got)
+	}
+
+	fp = "fp-3"
+	if recovered, outs := mgr.RetryFailed(ctx, reg); len(recovered) != 0 || len(outs) != 1 || outs[0].Stage != "connect" {
+		t.Fatalf("RetryFailed after second sign-in = (%+v, %+v), want one connect outcome", recovered, outs)
+	}
+	if got := dialCalls.Load(); got != 2 {
+		t.Fatalf("dials after second sign-in = %d, want 2 (backoff bypassed once)", got)
+	}
+	if recovered, outs := mgr.RetryFailed(ctx, reg); len(recovered) != 0 || len(outs) != 0 {
+		t.Fatalf("RetryFailed after bypass attempt = (%+v, %+v), want backoff honored", recovered, outs)
+	}
+	if got := dialCalls.Load(); got != 2 {
+		t.Fatalf("same-fingerprint retry after bypass dialed: %d calls, want 2", got)
+	}
+}
+
+func TestManager_CloseAbortsAndJoinsActiveReconnectFlight(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var calls atomic.Int32
+	dialStarted := make(chan struct{})
+	dialCanceled := make(chan struct{})
+	release := make(chan struct{})
+	dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("first connect down")
+		}
+		close(dialStarted)
+		<-dialCtx.Done()
+		close(dialCanceled)
+		<-release
+		return nil, dialCtx.Err()
+	}
+	now := time.Unix(1000, 0)
+	mgr, outcomes := newManagerWithClock(ctx, []mcpconfig.ServerConfig{{Name: "s", Type: "stdio"}},
+		[]func(context.Context) (mcpsdk.Transport, error){dial},
+		func() time.Time { return now })
+	if len(outcomes) != 1 {
+		t.Fatalf("NewManager outcomes = %+v, want one connect failure", outcomes)
+	}
+	reg := tool.NewRegistry()
+	retryDone := make(chan struct{})
+	go func() {
+		defer close(retryDone)
+		mgr.RetryFailed(ctx, reg)
+	}()
+	select {
+	case <-dialStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect dial never started")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		mgr.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-dialCanceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Manager.Close did not abort the active reconnect dial")
+	}
+	select {
+	case <-closeDone:
+		t.Fatal("Manager.Close returned before the active reconnect flight finished")
+	default:
+	}
+	close(release)
+	select {
+	case <-closeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Manager.Close did not finish after the dial returned")
+	}
+	select {
+	case <-retryDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RetryFailed did not finish after Manager.Close aborted its flight")
+	}
+}
+
+func TestStartConnectionLifetime_ClassifiesSetupFailureSynchronously(t *testing.T) {
+	t.Parallel()
+	t.Run("pre-canceled setup context", func(t *testing.T) {
+		parent, cancel := context.WithCancel(context.Background())
+		cancel()
+		lifetime, _, stopSetup := startConnectionLifetime(parent)
+		defer stopSetup()
+		if !errors.Is(lifetime.Err(), context.Canceled) {
+			t.Fatalf("lifetime.Err() = %v, want context.Canceled before return", lifetime.Err())
+		}
+	})
+	t.Run("expired setup deadline", func(t *testing.T) {
+		parent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		lifetime, _, stopSetup := startConnectionLifetime(parent)
+		defer stopSetup()
+		if !errors.Is(lifetime.Err(), context.DeadlineExceeded) {
+			t.Fatalf("lifetime.Err() = %v, want context.DeadlineExceeded", lifetime.Err())
+		}
+	})
+}
+
+func TestConnSwapClearsAuthFingerprintWhenLifetimeFingerprintEmpty(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	c := &conn{
+		status:          "needs_auth",
+		authFingerprint: "stale-fingerprint",
+		fingerprint:     func() string { return "" },
+		now:             func() time.Time { return now },
+	}
+	old, committed := c.swap(nil, connectionLifetime{fingerprint: ""})
+	if !committed || old != nil {
+		t.Fatalf("swap = (%v, %v), want (nil, true)", old, committed)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.authFingerprint != "" {
+		t.Fatalf("authFingerprint = %q, want empty after swap with empty lifetime fingerprint", c.authFingerprint)
+	}
+}

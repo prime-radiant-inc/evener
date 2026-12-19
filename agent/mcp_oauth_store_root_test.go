@@ -2,9 +2,11 @@ package agent
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/sandbox"
@@ -58,6 +60,19 @@ func TestMCPOAuthAuthenticatorUsesSessionStoreRoot(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(other, "tokens")); !os.IsNotExist(err) {
 			t.Fatalf("mcpOAuthAuthenticator opened fallback store %q instead of the session root: %v", other, err)
 		}
+	}
+}
+
+func TestSessionMCPOAuthHTTPClientBoundsDiscoveryTimeout(t *testing.T) {
+	t.Parallel()
+	injected := &http.Client{Timeout: 5 * time.Second}
+	sess := &Session{httpClient: injected}
+	client := sess.mcpOAuthHTTPClient()
+	if client.Timeout != mcpOAuthDiscoveryTimeout {
+		t.Fatalf("mcpOAuthHTTPClient Timeout = %v, want %v", client.Timeout, mcpOAuthDiscoveryTimeout)
+	}
+	if injected.Timeout != 5*time.Second {
+		t.Fatalf("mcpOAuthHTTPClient mutated injected client Timeout to %v", injected.Timeout)
 	}
 }
 

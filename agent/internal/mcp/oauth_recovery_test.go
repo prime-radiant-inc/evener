@@ -2285,9 +2285,25 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		t.Fatal("RetryFailed never started dial #2")
 	}
 
-	// Close the manager before dial #2 completes so commit() discards the session.
-	mgr.Close()
+	// Close the manager before dial #2 completes: Close aborts the flight and
+	// waits for the dial goroutine, which returns its session for discard.
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		mgr.Close()
+	}()
+	testwait.Until(t, "manager Close to mark the conn closed", func() bool {
+		c := &mgr.conns[0]
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.closed
+	})
 	unblock()
+	select {
+	case <-closeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Manager.Close did not finish after the dial returned")
+	}
 
 	res := <-done
 	if len(res.recovered) != 0 {
@@ -2634,12 +2650,27 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 	})
 
 	// Close after servera committed, while serverb is still blocking wg.Wait().
-	mgr.Close()
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		mgr.Close()
+	}()
+	testwait.Until(t, "manager Close to mark serverb closed", func() bool {
+		c := &mgr.conns[1]
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.closed
+	})
 	if defs := mgr.ToolDefinitions(); len(defs) != 0 {
 		t.Fatalf("ToolDefinitions after Close = %+v, want empty", defs)
 	}
 
 	unblockB()
+	select {
+	case <-closeDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Manager.Close did not finish after serverb's dial returned")
+	}
 	res := <-done
 	if len(res.recovered) != 0 {
 		t.Fatalf("RetryFailed reported recovery after Close: %+v", res.recovered)

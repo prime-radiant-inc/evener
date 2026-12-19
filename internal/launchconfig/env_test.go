@@ -96,6 +96,35 @@ func TestToEnvPinsMCPOAuthStoreRootOverOverlay(t *testing.T) {
 	}
 }
 
+func TestMergeRefusesMCPOAuthStoreRootInEveryLayer(t *testing.T) {
+	layers := map[LayerName]Layer{
+		LayerGlobal:  {Env: map[string]string{"EVENER_MCP_OAUTH_STORE_ROOT": "/global", "GLOBAL_KEPT": "global"}},
+		LayerRepo:    {Env: map[string]string{"EVENER_MCP_OAUTH_STORE_ROOT": "/repo", "REPO_KEPT": "repo"}},
+		LayerProject: {Env: map[string]string{"EVENER_MCP_OAUTH_STORE_ROOT": "/project", "PROJECT_KEPT": "project"}},
+		LayerLaunch:  {Env: map[string]string{"EVENER_MCP_OAUTH_STORE_ROOT": "/launch", "LAUNCH_KEPT": "launch"}},
+	}
+	resolved, diags := mergeLayers(layers)
+	if len(diags) != 4 {
+		t.Fatalf("diagnostics = %v, want one refusal per layer", diags)
+	}
+	if _, ok := resolved.Effective.Env["EVENER_MCP_OAUTH_STORE_ROOT"]; ok {
+		t.Fatalf("effective env kept EVENER_MCP_OAUTH_STORE_ROOT: %v", resolved.Effective.Env)
+	}
+	for _, kept := range []string{"GLOBAL_KEPT", "REPO_KEPT", "PROJECT_KEPT", "LAUNCH_KEPT"} {
+		if resolved.Effective.Env[kept] == "" {
+			t.Fatalf("unrelated env key %s was dropped: %v", kept, resolved.Effective.Env)
+		}
+	}
+	env := envSliceToMap(ToEnv(EnvInputs{
+		Resolved:          resolved,
+		ParentEnv:         []string{"PATH=/usr/bin", "EVENER_MCP_OAUTH_STORE_ROOT=/parent"},
+		MCPOAuthStoreRoot: "/hub-owned",
+	}))
+	if got := env["EVENER_MCP_OAUTH_STORE_ROOT"]; got != "/hub-owned" {
+		t.Fatalf("EVENER_MCP_OAUTH_STORE_ROOT = %q, want the hub-owned value", got)
+	}
+}
+
 func TestToEnvStripsMCPOAuthStoreRootWithoutAbsoluteHubRoot(t *testing.T) {
 	for _, tc := range []struct {
 		name string
