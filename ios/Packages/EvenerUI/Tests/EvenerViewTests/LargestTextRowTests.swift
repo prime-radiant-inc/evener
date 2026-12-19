@@ -29,6 +29,41 @@ struct LargestTextRowTests {
             .sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
     }
 
+    /// The view drawn at one pixel a point.
+    private func image(_ view: some View, width: CGFloat = Self.words) throws -> CGImage {
+        let renderer = ImageRenderer(content: view
+            .frame(width: width, alignment: .leading)
+            .environment(\.dynamicTypeSize, .accessibility5))
+        renderer.scale = 1
+        return try #require(renderer.cgImage)
+    }
+
+    /// The alpha of each pixel of `rect` in `image`, row by row.
+    private func alpha(_ image: CGImage, _ rect: CGRect) throws -> [[UInt8]] {
+        let crop = try #require(image.cropping(to: rect))
+        var bytes = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                bytesPerRow: crop.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        }
+        return (0..<crop.height).map { row in (0..<crop.width).map { bytes[(row * crop.width + $0) * 4 + 3] } }
+    }
+
+    /// The rows of `image` with ink in its trailing `width` points.
+    private func inkedRows(_ image: CGImage, trailing width: Int) throws -> [Int] {
+        let pixels = try alpha(image, CGRect(x: image.width - width, y: 0, width: width, height: image.height))
+        return pixels.indices.filter { pixels[$0].contains { $0 > 0 } }
+    }
+
+    /// The columns of `image` with ink.
+    private func inkedColumns(_ image: CGImage) throws -> [Int] {
+        let pixels = try alpha(image, CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return (0..<image.width).filter { column in pixels.contains { $0[column] > 0 } }
+    }
+
     private func words(_ count: Int) -> Text {
         Text(verbatim: Array(repeating: "word", count: count).joined(separator: " "))
     }
@@ -50,29 +85,49 @@ struct LargestTextRowTests {
             == rendered(FoldLine.text(wrapped, isOpen: false)))
     }
 
-    @Test func aLinkRowsNameWrapsToThreeLinesThenCuts() {
-        func row(_ count: Int) -> some View {
-            DestinationRow(
-                kind: .job, name: Array(repeating: "word", count: count).joined(separator: " "), standsAlone: true,
-                identifier: "row", go: {}) { EmptyView() }
-        }
-        let one = height(row(1))
-        let long = height(row(40))
-        #expect(long == height(row(80)))
-        #expect(long > one)
+    private func linkRow(_ name: String) -> some View {
+        DestinationRow(kind: .job, name: name, standsAlone: true, identifier: "row", go: {}) { EmptyView() }
     }
 
-    @Test func aCountLineThatWrapsStartsItsSecondPartWithNoDot() throws {
+    @Test func aLinkRowsWordsWrapToExactlyThreeLinesThenCut() {
+        /// A name that takes `count` lines on its own.
+        func lines(_ count: Int) -> String { Array(repeating: "word", count: count).joined(separator: "\n") }
+        let long = Array(repeating: "word", count: 40).joined(separator: " ")
+        #expect(height(linkRow(lines(2))) < height(linkRow(lines(3))))
+        #expect(height(linkRow(long)) == height(linkRow(lines(3))))
+    }
+
+    @Test func aWrappedLinkRowsChevronStaysOnItsFirstLine() throws {
+        // The trailing column holds only the chevron.
+        let column = 12
+        let one = try inkedRows(image(linkRow("word")), trailing: column)
+        let wrapped = try inkedRows(image(linkRow(Array(repeating: "word", count: 40).joined(separator: " "))),
+                                    trailing: column)
+        #expect(!one.isEmpty)
+        #expect(wrapped == one)
+    }
+
+    @Test func aCountLineThatWrapsStartsItsSecondLineWithTheFailedCount() throws {
         let tally = ActionTally(count: 5, failed: 2, isRunning: false)
+        let line = try image(CountLineWords(tally: tally, isOpen: false))
+        let firstLine = try image(CountLineWords.count(tally).textStyle(.row))
+        #expect(line.height > firstLine.height)
+        // The bare number of failures, in the failed ink, starts the line.
+        let number = try image(Text(verbatim: String(tally.failed)).textStyle(.row).foregroundStyle(Signal.failed.ink))
+        let width = try #require(inkedColumns(number).last) + 1
+        try #require(line.height >= firstLine.height + number.height)
+        let start = try alpha(line, CGRect(x: 0, y: firstLine.height, width: width, height: number.height))
+        #expect(try start == alpha(number, CGRect(x: 0, y: 0, width: width, height: number.height)))
+    }
+
+    @Test func aCountLineThatFitsKeepsItsDot() throws {
+        let tally = ActionTally(count: 5, failed: 2, isRunning: false)
+        let wide: CGFloat = 2000
         let line = CountLineWords(tally: tally, isOpen: false)
-        // The parts do not fit one line at this size.
-        #expect(height(line) > height(FoldLine(words: CountLineWords.count(tally), isOpen: false)))
+        #expect(height(line, width: wide) == height(CountLineWords.count(tally).textStyle(.row), width: wide))
         let failed = try #require(CountLineWords.failed(tally))
-        let stacked = VStack(alignment: .leading, spacing: 0) {
-            CountLineWords.count(tally).textStyle(.row).foregroundStyle(Theme.inkSecondary)
-            FoldLine.text(failed, isOpen: false)
-        }
-        #expect(try rendered(line) == rendered(stacked))
+        let undotted = FoldLine.text(Text("\(CountLineWords.count(tally)) \(failed)"), isOpen: false)
+        #expect(try rendered(line, width: wide) != rendered(undotted, width: wide))
     }
 
     @Test func aPatchsFileLineIsTheFilesNameAloneWrapped() throws {
