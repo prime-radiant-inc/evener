@@ -279,6 +279,7 @@ no router (reserved).
 | `evener/harnesses/list` | hub | [HarnessListParams](#harnesslistparams) | [HarnessListResponse](#harnesslistresponse) | Lists available harness descriptors. |
 | `evener/harness/list` | hub | [EmptyParams](#emptyparams) | [HarnessInventoryResponse](#harnessinventoryresponse) | Lists external harnesses and operations on this host. |
 | `evener/harness/action` | hub | [HarnessActionParams](#harnessactionparams) | [HarnessActionResponse](#harnessactionresponse) | Starts an external harness operation on this host. |
+| `evener/harness/diagnostic` | hub | [HarnessDiagnosticParams](#harnessdiagnosticparams) | [HarnessDiagnosticResponse](#harnessdiagnosticresponse) | Reads one external harness's latest recorded launch failure on this host: the full diagnostic and its plain-text rendering, or an empty response when none is recorded. |
 | `evener/harness/options` | hub | [HarnessOptionsParams](#harnessoptionsparams) | [HarnessOptionsResponse](#harnessoptionsresponse) | Lists the config option selectors one external harness advertises for new sessions. |
 | `evener/upgrade` | hub | [UpgradeParams](#upgradeparams) | [UpgradeResponse](#upgraderesponse) | Performs or reports an Evener binary upgrade. |
 | `evener/update/check` | hub | [UpdateCheckParams](#updatecheckparams) | [UpdateCheckResponse](#updatecheckresponse) | Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed. |
@@ -1736,6 +1737,21 @@ Underlying Go kind: `string` (no struct fields).
 | `peer` | \*[appwire.HarnessPeerError](#harnesspeererror) | yes |  |
 | `stderr` | string | yes |  |
 | `error` | string | yes |  |
+
+
+### `HarnessDiagnosticParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+
+
+### `HarnessDiagnosticResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `diagnostic` | \*[appwire.HarnessDiagnostic](#harnessdiagnostic) | yes |  |
+| `text` | string | yes |  |
 
 
 ### `HarnessEntry`

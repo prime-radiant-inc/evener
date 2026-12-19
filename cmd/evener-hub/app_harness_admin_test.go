@@ -798,3 +798,68 @@ func TestHarnessListNeverRunsTheAgent(t *testing.T) {
 		t.Fatalf("agent ran during list: %v", err)
 	}
 }
+
+func TestHarnessDiagnosticRequestReturnsDetailAndText(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acpdiag.Record(root, recordedDiagnostic(t, "fixture")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Diagnostic == nil {
+		t.Fatal("no Diagnostic")
+	}
+	if !strings.Contains(got.Diagnostic.Stderr, "STDERR-MARKER-7d1") || got.Diagnostic.Peer == nil || got.Diagnostic.Peer.Message != "PEER-MARKER-7d1" {
+		t.Fatalf("Diagnostic lacks detail: %+v", got.Diagnostic)
+	}
+	loaded, found, err := acpdiag.Load(root, "fixture")
+	if err != nil || !found {
+		t.Fatalf("Load = %v, %v", found, err)
+	}
+	if got.Text != acpdiag.Render(loaded) || !strings.Contains(got.Text, "STDERR-MARKER-7d1") {
+		t.Fatalf("Text = %q", got.Text)
+	}
+}
+
+func TestHarnessDiagnosticRequestWithoutRecordIsEmpty(t *testing.T) {
+	acpTestHost(t)
+	got, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Diagnostic != nil || got.Text != "" {
+		t.Fatalf("response = %+v", got)
+	}
+}
+
+func TestHarnessDiagnosticRequestRejectsANonProfileID(t *testing.T) {
+	acpTestHost(t)
+	_, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "../escape"})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+}
+
+func TestHarnessDiagnosticRequestUnreadableRecordIsUnavailable(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "harness-diagnostics")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture.json"), []byte(`{"id":"fixture","stderr":"RECORD-MARKER`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
+	assertWireCode(t, err, appwire.CodeUnavailable)
+	if strings.Contains(err.Error(), "RECORD-MARKER") {
+		t.Fatalf("error echoes the record: %v", err)
+	}
+}

@@ -1641,6 +1641,15 @@ export interface HarnessDiagnostic {
   error?: string;
 }
 
+export interface HarnessDiagnosticParams {
+  id: string;
+}
+
+export interface HarnessDiagnosticResponse {
+  diagnostic?: HarnessDiagnostic;
+  text?: string;
+}
+
 export interface HarnessEntry {
   id: string;
   label: string;
@@ -7173,6 +7182,7 @@ export const METHOD_NAMES = [
   "evener/harnesses/list",
   "evener/harness/list",
   "evener/harness/action",
+  "evener/harness/diagnostic",
   "evener/harness/options",
   "evener/upgrade",
   "evener/update/check",
@@ -7286,6 +7296,7 @@ export const HOST_REQUEST_METHODS = [
   "evener/files/search",
   "evener/git/head",
   "evener/harness/action",
+  "evener/harness/diagnostic",
   "evener/harness/list",
   "evener/harness/options",
   "evener/harnesses/list",
@@ -7886,6 +7897,7 @@ export interface MethodTypes {
   "evener/harnesses/list": { params: HarnessListParams; result: HarnessListResponse };
   "evener/harness/list": { params: EmptyParams; result: HarnessInventoryResponse };
   "evener/harness/action": { params: HarnessActionParams; result: HarnessActionResponse };
+  "evener/harness/diagnostic": { params: HarnessDiagnosticParams; result: HarnessDiagnosticResponse };
   "evener/harness/options": { params: HarnessOptionsParams; result: HarnessOptionsResponse };
   "evener/upgrade": { params: UpgradeParams; result: UpgradeResponse };
   "evener/update/check": { params: UpdateCheckParams; result: UpdateCheckResponse };

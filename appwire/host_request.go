@@ -17,6 +17,14 @@ import (
 var hostRequestMethods = map[string]struct{}{
 	MethodEvenerHarnessList:   {},
 	MethodEvenerHarnessAction: {},
+	// evener/harness/diagnostic is read by the Settings harness pane. It
+	// carries harness stderr and the peer's error: scrubbed of the secrets
+	// Evener handed the harness, but untrusted text that may hold secrets the
+	// harness read itself. Its readers are the audience that can open this
+	// host's Settings and already reads the harness's transcripts. The spawn
+	// form never asks for it, so it stays out of the discovery subset pinned by
+	// host_request_methods.txt.
+	MethodEvenerHarnessDiagnostic: {},
 	// Provider instances (hubInstancesController, app_instances.go). The
 	// settings panes drive these five handlers remotely; the catalog's newer
 	// evener/instance/setModelDisabled and evener/instance/refreshModels are
@@ -95,8 +103,9 @@ var hostRequestMethods = map[string]struct{}{
 	// point: path validation, auto-completion, directory creation, recent
 	// projects, harnesses, and the slash catalog must describe the selected host,
 	// not the controller. They are read-mostly; the only mutation is creating the
-	// directory the user just asked for (dirs/create), and none exposes a secret
-	// the admin families above do not already carry. Without these rows a remote
+	// directory the user just asked for (dirs/create), and none exposes more
+	// secret material than the admin families above already carry, harness
+	// diagnostic output included. Without these rows a remote
 	// settings pane or spawn form fails closed with appwire.InvalidParams.
 	MethodEvenerPathsComplete:  {},
 	MethodEvenerFilesSearch:    {},

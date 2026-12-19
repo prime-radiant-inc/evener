@@ -149,3 +149,15 @@ type HarnessResolution struct {
 	Shadowed         []HarnessCandidate `json:"shadowed,omitempty"`
 	RegistryError    string             `json:"registryError,omitempty"`
 }
+
+type HarnessDiagnosticParams struct {
+	ID string `json:"id"`
+}
+
+// HarnessDiagnosticResponse answers with the harness's latest recorded failure
+// at Detail tier and its plain-text rendering. Both are empty when no failure
+// is recorded.
+type HarnessDiagnosticResponse struct {
+	Diagnostic *HarnessDiagnostic `json:"diagnostic,omitempty"`
+	Text       string             `json:"text,omitempty"`
+}

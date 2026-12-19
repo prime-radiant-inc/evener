@@ -145,6 +145,7 @@ const (
 	MethodEvenerHarnessesList            = "evener/harnesses/list"
 	MethodEvenerHarnessList              = "evener/harness/list"
 	MethodEvenerHarnessAction            = "evener/harness/action"
+	MethodEvenerHarnessDiagnostic        = "evener/harness/diagnostic"
 	MethodEvenerHarnessOptions           = "evener/harness/options"
 	MethodEvenerUpgrade                  = "evener/upgrade"
 	MethodEvenerUpdateCheck              = "evener/update/check"

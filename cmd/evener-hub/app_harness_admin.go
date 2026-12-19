@@ -115,6 +115,30 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	return result, nil
 }
 
+// diagnostic answers from this host's own record. An unreadable record is
+// reported without its bytes.
+func (h *harnessAdmin) diagnostic(_ context.Context, p appwire.HarnessDiagnosticParams) (appwire.HarnessDiagnosticResponse, error) {
+	var result appwire.HarnessDiagnosticResponse
+	if !acpprofile.ValidID(p.ID) {
+		return result, appwire.InvalidParams("Not a harness id.")
+	}
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		return result, appwire.Unavailable("Cannot locate the host state directory.")
+	}
+	d, found, err := acpdiag.Load(root, p.ID)
+	if err != nil {
+		return result, appwire.Unavailable("The recorded failure could not be read.")
+	}
+	if !found {
+		return result, nil
+	}
+	w := harnessDiagnosticWire(d)
+	result.Diagnostic = &w
+	result.Text = acpdiag.Render(d)
+	return result, nil
+}
+
 func harnessActionAllowed(entry appwire.HarnessEntry, action string) bool {
 	if entry.Inspecting && action != "disable" {
 		return false

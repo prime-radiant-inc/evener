@@ -545,6 +545,70 @@ public struct HarnessDiagnostic: Codable, Hashable, Sendable {
     }
 }
 
+public struct HarnessDiagnosticParams: Codable, Hashable, Sendable {
+    public var id: String
+
+    public init(
+        id: String = ""
+    ) {
+        self.id = id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessDiagnosticParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+    }
+}
+
+public struct HarnessDiagnosticResponse: Codable, Hashable, Sendable {
+    public var diagnostic: HarnessDiagnostic?
+    public var text: String
+
+    public init(
+        diagnostic: HarnessDiagnostic? = nil,
+        text: String = ""
+    ) {
+        self.diagnostic = diagnostic
+        self.text = text
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case diagnostic
+        case text
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessDiagnosticResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.diagnostic = try container.decodeIfPresent(HarnessDiagnostic.self, forKey: .diagnostic)
+        self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.diagnostic, forKey: .diagnostic)
+        if !self.text.isEmpty {
+            try container.encode(self.text, forKey: .text)
+        }
+    }
+}
+
 public struct HarnessEntry: Codable, Hashable, Sendable {
     public var id: String
     public var label: String

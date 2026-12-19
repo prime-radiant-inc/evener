@@ -38,6 +38,7 @@ public enum WireProtocol {
         "evener/files/search",
         "evener/git/head",
         "evener/harness/action",
+        "evener/harness/diagnostic",
         "evener/harness/list",
         "evener/harness/options",
         "evener/harnesses/list",
@@ -492,6 +493,11 @@ extension WireMethod where Params == NoParams, Result == HarnessInventoryRespons
 extension WireMethod where Params == HarnessActionParams, Result == HarnessActionResponse {
     /// Starts an external harness operation on this host.
     public static var evenerHarnessAction: WireMethod<HarnessActionParams, HarnessActionResponse> { WireMethod<HarnessActionParams, HarnessActionResponse>("evener/harness/action") }
+}
+
+extension WireMethod where Params == HarnessDiagnosticParams, Result == HarnessDiagnosticResponse {
+    /// Reads one external harness's latest recorded launch failure on this host: the full diagnostic and its plain-text rendering, or an empty response when none is recorded.
+    public static var evenerHarnessDiagnostic: WireMethod<HarnessDiagnosticParams, HarnessDiagnosticResponse> { WireMethod<HarnessDiagnosticParams, HarnessDiagnosticResponse>("evener/harness/diagnostic") }
 }
 
 extension WireMethod where Params == HarnessOptionsParams, Result == HarnessOptionsResponse {
