@@ -1,0 +1,154 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/mcpauth"
+)
+
+func TestMCPLogoutIgnoresInvalidSignInFieldsAndUsesConfiguredClientSecret(t *testing.T) {
+	// Not parallel: injects the test TLS CA into http.DefaultTransport.
+	const (
+		clientID     = "config-client"
+		clientSecret = "config-client-secret-for-revocation"
+		refreshToken = "stored-revocation-refresh-secret"
+	)
+	oauth := startMCPOAuthTestServer(t, mcpOAuthTestOptions{})
+	trustMCPTestServers(t, oauth)
+	endpoint := mcpCanonicalEndpoint(t, oauth.Endpoint)
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"alpha": {
+			"type": "http",
+			"url":  oauth.Endpoint,
+			"oauth": map[string]any{
+				"clientId":          clientID,
+				"clientSecret":      clientSecret,
+				"redirectUri":       "http://not-loopback.example.test/callback",
+				"clientMetadataUrl": "http://insecure.example.test/metadata.json",
+				"scopes":            []string{"bad scope"},
+			},
+		},
+	})
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	record := mcpTestTokenRecord(oauth.URL, endpoint)
+	record.ClientID = clientID
+	record.ClientSource = mcpauth.ClientSourceConfig
+	record.RefreshToken = refreshToken
+	record.RevocationEndpoint = oauth.URL + "/revoke"
+	record.RevocationAuthMethod = "client_secret_basic"
+	seedMCPTokenRecord(t, storeRoot, record)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--mcp-config", configPath, "alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+	}
+	if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+		t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+	}
+	if strings.TrimSpace(stderr.String()) != "" {
+		t.Fatalf("logout stderr = %q, want no revocation warning", stderr.String())
+	}
+	requests := oauth.RequestsFor("/revoke")
+	if len(requests) != 1 {
+		t.Fatalf("revocation requests = %d, want 1", len(requests))
+	}
+	req := &http.Request{Header: requests[0].Header}
+	gotID, gotSecret, ok := req.BasicAuth()
+	if !ok || gotID != clientID || gotSecret != clientSecret {
+		t.Fatalf("revocation BasicAuth = (%q, %q, ok=%v), want (%q, %q, true)", gotID, gotSecret, ok, clientID, clientSecret)
+	}
+	if got := requests[0].Form.Get("token"); got != refreshToken {
+		t.Fatalf("revocation token = %q, want stored refresh token", got)
+	}
+	output := stdout.String() + stderr.String()
+	for _, secret := range []string{clientSecret, refreshToken} {
+		if strings.Contains(output, secret) {
+			t.Fatalf("logout output leaked secret %q:\n%s", secret, output)
+		}
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+		t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+	}
+}
+
+func TestMCPLogoutRefusesPluginManifestUnresolvedEndpointShadowingLowerLayer(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	const missingEnv = "EVENER_TEST_UNSET_PLUGIN_MANIFEST_ENDPOINT"
+	t.Setenv(missingEnv, "")
+	if err := os.Unsetenv(missingEnv); err != nil {
+		t.Fatalf("Unsetenv(%s): %v", missingEnv, err)
+	}
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", t.TempDir())
+
+	lowerEndpointURL := "https://logout-shadowed-plugin.example.test/mcp"
+	lowerEndpoint := mcpCanonicalEndpoint(t, lowerEndpointURL)
+	issuer := "https://issuer.example.test"
+	pluginDir := filepath.Join(t.TempDir(), "plug")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatalf("creating plugin manifest directory: %v", err)
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"name":    "plug",
+		"version": "1.0.0",
+		"mcpServers": map[string]any{
+			"alpha": map[string]any{
+				"type": "http",
+				"url":  "https://${" + missingEnv + "}.example.test/mcp",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), manifest, 0o644); err != nil {
+		t.Fatalf("writing plugin manifest: %v", err)
+	}
+	writeMCPConfigFile(t, filepath.Join(pluginDir, ".mcp.json"), map[string]map[string]any{
+		"alpha": {
+			"type":  "http",
+			"url":   lowerEndpointURL,
+			"oauth": map[string]any{"clientId": "plugin-client", "clientSecret": "plugin-secret"},
+		},
+	})
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, issuer, lowerEndpoint)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--plugin-root", t.TempDir(), "--plugin-dir", pluginDir,
+		"--enabled-plugins=plug", "plugin_plug_alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("logout accepted plugin manifest server with unresolved endpoint shadowing .mcp.json: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "deleted=true") {
+		t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(lowerEndpoint); err != nil || len(tokens) != 1 {
+		t.Fatalf("lower-layer tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(lowerEndpoint); err != nil || !found {
+		t.Fatalf("lower-layer challenge after failed logout found=%t, err=%v; want preserved", found, err)
+	}
+}

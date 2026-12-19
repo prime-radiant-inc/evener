@@ -336,7 +336,10 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 	now := s.nowTime()
 	ttl := s.flowTTL()
 
-	name := strings.TrimSpace(req.Name)
+	name := req.Name
+	if strings.TrimSpace(name) == "" {
+		name = ""
+	}
 	cwd := req.CWD
 	var continuation *loginContinuation
 	if req.Continuation != "" {

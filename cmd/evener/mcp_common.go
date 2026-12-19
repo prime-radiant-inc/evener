@@ -222,7 +222,7 @@ func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name
 }
 
 func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string, requireOAuthEligible bool) (mcpauth.ResolvedServer, error) {
-	server, ok := mcpresolve.Find(configs, strings.TrimSpace(name))
+	server, ok := mcpresolve.Find(configs, name)
 	if !ok {
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,

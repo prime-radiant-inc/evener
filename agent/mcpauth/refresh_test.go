@@ -70,6 +70,23 @@ func tokenManagerTestRecord(tokenEndpoint, issuer, endpoint string) TokenRecord 
 	}
 }
 
+func refreshTestToken(ctx context.Context, manager *TokenManager, record TokenRecord, failedAccessToken string, cfg Config) (TokenRecord, error) {
+	updated, _, err := manager.refresh(ctx, record.Endpoint, record.Issuer, failedAccessToken, cfg, refreshOptions{
+		expectedSignInID: record.SignInID,
+		expectedGen:      record.SignInGeneration,
+	})
+	return updated, err
+}
+
+func loadStoredTokenRecord(t *testing.T, store *Store, issuer, endpoint string) TokenRecord {
+	t.Helper()
+	record, found, err := store.LoadToken(issuer, endpoint)
+	if err != nil || !found {
+		t.Fatalf("LoadToken(%s, %s) = (%+v, found=%v, err=%v)", issuer, endpoint, record, found, err)
+	}
+	return record
+}
+
 func writeTokenManagerJSON(w http.ResponseWriter, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
@@ -116,13 +133,13 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 
 		firstResults := make(chan tokenManagerRefreshResult, 1)
 		go func() {
-			updated, err := firstManager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+			updated, err := refreshTestToken(context.Background(), firstManager, record, "", Config{})
 			firstResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
 		awaitSignal(t, entered, "first refresh request")
 		secondResults := make(chan tokenManagerRefreshResult, 1)
 		go func() {
-			updated, err := secondManager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+			updated, err := refreshTestToken(context.Background(), secondManager, record, "", Config{})
 			secondResults <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
 		awaitSignal(t, contended, "second refresh lock contention")
@@ -207,7 +224,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		})
 		results := make(chan tokenManagerRefreshResult, 1)
 		go func() {
-			updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+			updated, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 			results <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
 		select {
@@ -257,7 +274,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 		defer cancel()
 		results := make(chan tokenManagerRefreshResult, 1)
 		go func() {
-			updated, err := manager.Refresh(callerCtx, tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+			updated, err := refreshTestToken(callerCtx, manager, record, "", Config{})
 			results <- tokenManagerRefreshResult{record: updated, err: err}
 		}()
 		awaitSignal(t, seen, "token request")
@@ -280,7 +297,7 @@ func TestTokenManager_RefreshRotationConcurrent(t *testing.T) {
 	})
 }
 
-func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
+func TestTokenManager_RefreshValidatesSignInAcrossLock(t *testing.T) {
 	t.Parallel()
 
 	futureExpiry := tokenManagerTestNow.Add(time.Hour)
@@ -410,7 +427,7 @@ func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
 
 			results := make(chan tokenManagerRefreshResult, 1)
 			go func() {
-				rec, refreshErr := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, tc.failedAccessToken, Config{})
+				rec, refreshErr := refreshTestToken(context.Background(), manager, accountA, tc.failedAccessToken, Config{})
 				results <- tokenManagerRefreshResult{record: rec, err: refreshErr}
 			}()
 			awaitSignal(t, contended, "public Refresh lock contention")
@@ -565,7 +582,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 		})
 		done := make(chan error, 1)
 		go func() {
-			_, err := manager.Refresh(context.Background(), endpoint, srv.URL, record.AccessToken, Config{})
+			_, err := refreshTestToken(context.Background(), manager, record, record.AccessToken, Config{})
 			done <- err
 		}()
 
@@ -685,7 +702,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 			HTTPClient: srv.Client(),
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		_, err := manager.Refresh(context.Background(), endpoint, srv.URL, record.AccessToken, Config{})
+		_, err := refreshTestToken(context.Background(), manager, record, record.AccessToken, Config{})
 		authErr := requireAuthErrorKind(t, err, ErrKindReauthRequired)
 		if strings.Contains(authErr.Error(), deadClientSecret) {
 			t.Fatalf("refresh error leaked manual secret: %v", authErr)
@@ -781,7 +798,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 			HTTPClient: srv.Client(),
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		_, err := manager.Refresh(context.Background(), endpoint, srv.URL, record.AccessToken, Config{})
+		_, err := refreshTestToken(context.Background(), manager, record, record.AccessToken, Config{})
 		requireAuthErrorKind(t, err, ErrKindReauthRequired)
 		cached, found, clientErr := store.LoadClient(srv.URL, DefaultRedirectURI)
 		if clientErr != nil || !found || cached.ClientID != newClientID {
@@ -819,7 +836,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			HTTPClient: client,
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		updated, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
@@ -854,7 +871,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			HTTPClient: &http.Client{Timeout: 2 * time.Second},
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err == nil {
 			t.Fatal("Refresh succeeded against a closed port")
 		}
@@ -887,7 +904,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		updated, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
@@ -942,12 +959,13 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := startTLSOAuthTestServer(t, newOAuthScript().handle("/token", tc.resp))
 			store, _ := newStoreTestRoot(t)
-			saveStoreTestToken(t, store, tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint))
+			record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			saveStoreTestToken(t, store, record)
 			manager := NewTokenManager(store, ManagerOptions{
 				HTTPClient: server.Client,
 				Now:        func() time.Time { return tokenManagerTestNow },
 			})
-			_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+			_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 			requireAuthErrorKind(t, err, ErrKindReauthRequired)
 			if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
 				t.Fatalf("error leaked authorization server description: %v", err)
@@ -971,7 +989,8 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess(tc.access, tc.fresh, "")))
 			store, _ := newStoreTestRoot(t)
-			saveStoreTestToken(t, store, tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint))
+			record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
+			saveStoreTestToken(t, store, record)
 			var syncCalls atomic.Int32
 			store.syncDir = func(string) error {
 				if syncCalls.Add(1) == tc.failSyncCall {
@@ -988,7 +1007,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 				HTTPClient: server.Client,
 				Now:        func() time.Time { return tokenManagerTestNow },
 			})
-			updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{
+			updated, err := refreshTestToken(context.Background(), manager, record, "", Config{
 				ClientID:     "client-1",
 				ClientSecret: tc.secret,
 			})
@@ -1057,7 +1076,7 @@ func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err == nil {
 			t.Fatal("Refresh succeeded with an expired cached client secret")
 		}
@@ -1111,7 +1130,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		}
 		results := make(chan pendingResult, 1)
 		go func() {
-			updated, err := manager.AddPendingScopes(context.Background(), record.Endpoint, record.Issuer, []string{"files:write"})
+			updated, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, record.SignInID, record.SignInGeneration, []string{"files:write"})
 			results <- pendingResult{record: updated, err: err}
 		}()
 		awaitSignal(t, contended, "pending scope update lock contention")
@@ -1163,7 +1182,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		updated, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err != nil {
 			t.Fatalf("Refresh: %v", err)
 		}
@@ -1198,7 +1217,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		manager := NewTokenManager(store, ManagerOptions{Now: func() time.Time { return tokenManagerTestNow }})
 
 		for range 2 {
-			updated, err := manager.AddPendingScopes(context.Background(), record.Endpoint, record.Issuer, []string{"files:write"})
+			updated, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, record.SignInID, record.SignInGeneration, []string{"files:write"})
 			if err != nil {
 				t.Fatalf("AddPendingScopes before scope is requested: %v", err)
 			}
@@ -1232,14 +1251,14 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		lock.Unlock()
 
 		required := []string{"files:write", "files:admin"}
-		updated, err := manager.AddPendingScopes(context.Background(), record.Endpoint, record.Issuer, required)
+		updated, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, signIn.SignInID, signIn.SignInGeneration, required)
 		if err != nil {
 			t.Fatalf("AddPendingScopes after step-up: %v", err)
 		}
 		if len(updated.DeniedScopeSets) != 1 || !slices.Equal(updated.DeniedScopeSets[0], []string{"files:admin", "files:write"}) {
 			t.Fatalf("denied scope sets = %v, want canonical refused set", updated.DeniedScopeSets)
 		}
-		repeated, err := manager.AddPendingScopes(context.Background(), record.Endpoint, record.Issuer, []string{"files:admin", "files:write"})
+		repeated, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, signIn.SignInID, signIn.SignInGeneration, []string{"files:admin", "files:write"})
 		if err != nil {
 			t.Fatalf("repeated AddPendingScopes: %v", err)
 		}
@@ -1275,7 +1294,7 @@ func TestTokenManager_AddPendingScopesLocking(t *testing.T) {
 		if cleared.SignInGeneration != 3 || len(cleared.DeniedScopeSets) != 0 {
 			t.Fatalf("new sign-in record = %+v, want generation 3 with denied state cleared", cleared)
 		}
-		fresh, err := manager.AddPendingScopes(context.Background(), record.Endpoint, record.Issuer, []string{"files:delete"})
+		fresh, _, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, newSignIn.SignInID, newSignIn.SignInGeneration, []string{"files:delete"})
 		if err != nil {
 			t.Fatalf("AddPendingScopes after new sign-in: %v", err)
 		}
@@ -1295,8 +1314,8 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 	record.PendingRequiredScopes = []string{"files:write"}
 	saveStoreTestToken(t, store, record)
 	manager := NewTokenManager(store, ManagerOptions{})
-	if err := manager.MarkReauthRequired(context.Background(), record.Endpoint, record.Issuer, "", 0); err != nil {
-		t.Fatalf("MarkReauthRequired: %v", err)
+	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, record.AccessToken, record.SignInGeneration, record.SignInID); err != nil {
+		t.Fatalf("markReauthRequired: %v", err)
 	}
 	stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
 	if err != nil || !found {
@@ -1306,23 +1325,23 @@ func TestTokenManager_MarkReauthRequired(t *testing.T) {
 		t.Fatalf("state = %q, want %q", stored.State, TokenStateReauthRequired)
 	}
 	if stored.AccessToken != record.AccessToken || stored.RefreshToken != record.RefreshToken {
-		t.Fatalf("MarkReauthRequired altered tokens: %+v", stored)
+		t.Fatalf("markReauthRequired altered tokens: %+v", stored)
 	}
 	if !slices.Equal(stored.PendingRequiredScopes, record.PendingRequiredScopes) {
-		t.Fatalf("MarkReauthRequired altered pending scopes: %v", stored.PendingRequiredScopes)
+		t.Fatalf("markReauthRequired altered pending scopes: %v", stored.PendingRequiredScopes)
 	}
-	if err := manager.MarkReauthRequired(context.Background(), record.Endpoint, record.Issuer, "", 0); err != nil {
-		t.Fatalf("second MarkReauthRequired: %v", err)
+	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, record.AccessToken, record.SignInGeneration, record.SignInID); err != nil {
+		t.Fatalf("second markReauthRequired: %v", err)
 	}
-	if err := manager.MarkReauthRequired(context.Background(), "https://other.example.test/mcp", record.Issuer, "", 0); err != nil {
-		t.Fatalf("MarkReauthRequired for absent record: %v", err)
+	if err := manager.markReauthRequired(context.Background(), "https://other.example.test/mcp", record.Issuer, record.AccessToken, record.SignInGeneration, record.SignInID); err != nil {
+		t.Fatalf("markReauthRequired for absent record: %v", err)
 	}
 }
 
 func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 	t.Parallel()
 
-	newManager := func(t *testing.T, client *http.Client) (*TokenManager, *Store) {
+	newManager := func(t *testing.T, client *http.Client) (*TokenManager, *Store, TokenRecord) {
 		t.Helper()
 		store, _ := newStoreTestRoot(t)
 		record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
@@ -1331,7 +1350,7 @@ func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 			HTTPClient: client,
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		return manager, store
+		return manager, store, record
 	}
 
 	t.Run("non-nil response without httptrace callbacks is ambiguous", func(t *testing.T) {
@@ -1345,8 +1364,8 @@ func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 				Request:    request,
 			}, nil
 		})}
-		manager, store := newManager(t, client)
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		manager, store, record := newManager(t, client)
+		_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err == nil {
 			t.Fatal("Refresh succeeded on an HTTP error response")
 		}
@@ -1401,8 +1420,8 @@ func TestTokenManager_RefreshDispatchClassification(t *testing.T) {
 					}
 					return nil, errors.New("connection failed after partial write")
 				})}
-				manager, store := newManager(t, client)
-				_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+				manager, store, record := newManager(t, client)
+				_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 				if err == nil {
 					t.Fatal("Refresh succeeded after a partial write failure")
 				}
@@ -1453,7 +1472,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 				HTTPClient: server.Client,
 				Now:        func() time.Time { return tokenManagerTestNow },
 			})
-			_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", tc.cfg)
+			_, err := refreshTestToken(context.Background(), manager, record, "", tc.cfg)
 			assertMismatch(t, err, record)
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0 on configured client mismatch", len(requests))
@@ -1489,7 +1508,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 			})
 			results := make(chan tokenManagerRefreshResult, 1)
 			go func() {
-				updated, refreshErr := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", tc.cfg)
+				updated, refreshErr := refreshTestToken(context.Background(), manager, record, "", tc.cfg)
 				results <- tokenManagerRefreshResult{record: updated, err: refreshErr}
 			}()
 			awaitSignal(t, contended, "mismatch refresh lock contention")
@@ -1534,7 +1553,7 @@ func TestTokenManager_RefreshConfiguredClientMismatch(t *testing.T) {
 			Now:             func() time.Time { return tokenManagerTestNow },
 			LockWaitTimeout: 50 * time.Millisecond,
 		})
-		_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{ClientSecret: "secret-without-client-id"})
+		_, err = refreshTestToken(context.Background(), manager, record, "", Config{ClientSecret: "secret-without-client-id"})
 		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Refresh waited for the lock before validating config: %v", err)
@@ -1587,7 +1606,7 @@ func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T)
 			t.Fatalf("StatusForConfig = %+v, want signed_in for %q", status, tokenManagerTestIssuer)
 		}
 
-		refreshed, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", cimdCfg)
+		refreshed, err := refreshTestToken(context.Background(), manager, record, "", cimdCfg)
 		if err != nil {
 			t.Fatalf("Refresh with configured CIMD and manual token: %v", err)
 		}
@@ -1633,7 +1652,7 @@ func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T)
 				if status.State != AuthStateUnsigned {
 					t.Fatalf("StatusForConfig = %+v, want unsigned on mismatch", status)
 				}
-				_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", tc.cfg)
+				_, err = refreshTestToken(context.Background(), manager, record, "", tc.cfg)
 				requireAuthErrorKind(t, err, ErrKindNeedsAuth)
 				if len(server.Requests()) != 0 {
 					t.Fatalf("token requests = %d, want 0 on mismatch", len(server.Requests()))
@@ -1657,7 +1676,7 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 			HTTPClient: server.Client,
 			Now:        func() time.Time { return tokenManagerTestNow },
 		})
-		_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		_, err := refreshTestToken(context.Background(), manager, record, "", Config{})
 		if err == nil {
 			t.Fatal("Refresh succeeded on a crashed refresh_pending record")
 		}
@@ -1693,7 +1712,7 @@ func TestTokenManager_RefreshRecoveryAndLockTimeout(t *testing.T) {
 			Now:             func() time.Time { return tokenManagerTestNow },
 			LockWaitTimeout: 50 * time.Millisecond,
 		})
-		_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", Config{})
+		_, err = refreshTestToken(context.Background(), manager, record, "", Config{})
 		requireAuthErrorKind(t, err, ErrKindTransient)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("lock wait error does not preserve context deadline: %v", err)
@@ -1728,7 +1747,7 @@ func TestTokenManager_RefreshDedupWithFailedAccessToken(t *testing.T) {
 		Now:        func() time.Time { return tokenManagerTestNow },
 	})
 	// Another caller already completed T1 -> T2 before Refresh was even called.
-	reused, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "stale-presented-token", Config{})
+	reused, err := refreshTestToken(context.Background(), manager, record, "stale-presented-token", Config{})
 	if err != nil {
 		t.Fatalf("Refresh with stale failedAccessToken: %v", err)
 	}
@@ -1740,7 +1759,7 @@ func TestTokenManager_RefreshDedupWithFailedAccessToken(t *testing.T) {
 	}
 
 	// Calling Refresh with the current on-disk access token still rotates once.
-	rotated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "already-rotated-access-token", Config{})
+	rotated, err := refreshTestToken(context.Background(), manager, record, "already-rotated-access-token", Config{})
 	if err != nil {
 		t.Fatalf("Refresh with current failedAccessToken: %v", err)
 	}
@@ -1769,7 +1788,7 @@ func TestTokenManager_RefreshExpiredNewerCredentialRefreshesInsteadOfReusing(t *
 		Now:        func() time.Time { return tokenManagerTestNow },
 	})
 	// Stale caller failed with T1 while disk already holds expired T2.
-	updated, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "stale-t1-access", Config{})
+	updated, err := refreshTestToken(context.Background(), manager, record, "stale-t1-access", Config{})
 	if err != nil {
 		t.Fatalf("Refresh with stale failedAccessToken and expired T2: %v", err)
 	}
@@ -1864,7 +1883,7 @@ func TestTokenManager_RefreshMissingClientSecretMarksReauthRequired(t *testing.T
 				HTTPClient: server.Client,
 				Now:        func() time.Time { return tokenManagerTestNow },
 			})
-			_, err := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, "", cfg)
+			_, err := refreshTestToken(context.Background(), manager, record, "", cfg)
 			requireAuthErrorKind(t, err, ErrKindReauthRequired)
 			if requests := server.Requests(); len(requests) != 0 {
 				t.Fatalf("token endpoint received %d requests, want 0", len(requests))
@@ -1889,18 +1908,27 @@ func TestTokenManager_MarkReauthRequiredConditional(t *testing.T) {
 	saveStoreTestToken(t, store, record)
 	manager := NewTokenManager(store, ManagerOptions{})
 
-	// Different access token is left untouched.
-	if err := manager.MarkReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v1", 2); err != nil {
-		t.Fatalf("MarkReauthRequired(different token): %v", err)
+	// Different sign-in identity is left untouched.
+	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 2, "signin-other"); err != nil {
+		t.Fatalf("markReauthRequired(different sign-in): %v", err)
 	}
 	stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
+	if err != nil || !found || stored.State != TokenStateOK {
+		t.Fatalf("after different sign-in: stored=(%+v, found=%v, err=%v), want ok", stored, found, err)
+	}
+
+	// Different access token is left untouched.
+	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v1", 2, record.SignInID); err != nil {
+		t.Fatalf("markReauthRequired(different token): %v", err)
+	}
+	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
 	if err != nil || !found || stored.State != TokenStateOK {
 		t.Fatalf("after different token: stored=(%+v, found=%v, err=%v), want ok", stored, found, err)
 	}
 
 	// Older sign-in generation is left untouched even if token string matched.
-	if err := manager.MarkReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 1); err != nil {
-		t.Fatalf("MarkReauthRequired(older generation): %v", err)
+	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 1, record.SignInID); err != nil {
+		t.Fatalf("markReauthRequired(older generation): %v", err)
 	}
 	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
 	if err != nil || !found || stored.State != TokenStateOK {
@@ -1908,8 +1936,8 @@ func TestTokenManager_MarkReauthRequiredConditional(t *testing.T) {
 	}
 
 	// Matching token and generation transitions to reauth_required.
-	if err := manager.MarkReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 2); err != nil {
-		t.Fatalf("MarkReauthRequired(matching): %v", err)
+	if err := manager.markReauthRequired(context.Background(), record.Endpoint, record.Issuer, "token-v2", 2, record.SignInID); err != nil {
+		t.Fatalf("markReauthRequired(matching): %v", err)
 	}
 	stored, found, err = store.LoadToken(record.Issuer, record.Endpoint)
 	if err != nil || !found || stored.State != TokenStateReauthRequired {
@@ -1923,6 +1951,7 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	record := tokenManagerTestRecord("https://issuer.example.test/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
 	record.AccessToken = "account-b-access"
 	record.SignInGeneration = 2
+	record.SignInID = "signin-account-b"
 	record.RequestedScopes = []string{"files:read", "files:write"}
 	record.GrantedScopes = []string{"files:read"}
 	record.PendingRequiredScopes = nil
@@ -1930,26 +1959,26 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	saveStoreTestToken(t, store, record)
 	manager := NewTokenManager(store, ManagerOptions{})
 
-	// Stale access token from account A must not add pending or denied scopes to B.
-	_, applied, err := manager.AddPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "account-a-access", 2, []string{"files:write"})
+	// Stale sign-in from account A must not add pending or denied scopes to B.
+	_, applied, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "signin-account-a", 2, []string{"files:write"})
 	if err != nil {
-		t.Fatalf("AddPendingScopesForCredential(stale token): %v", err)
+		t.Fatalf("addPendingScopesForCredential(stale sign-in): %v", err)
 	}
 	if applied {
-		t.Fatal("stale access token unexpectedly applied pending scopes")
+		t.Fatal("stale sign-in unexpectedly applied pending scopes")
 	}
 	stored, found, err := store.LoadToken(record.Issuer, record.Endpoint)
 	if err != nil || !found {
 		t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, err)
 	}
 	if len(stored.PendingRequiredScopes) != 0 || len(stored.DeniedScopeSets) != 0 {
-		t.Fatalf("stale access token contaminated B's grant: pending=%v denied=%v", stored.PendingRequiredScopes, stored.DeniedScopeSets)
+		t.Fatalf("stale sign-in contaminated B's grant: pending=%v denied=%v", stored.PendingRequiredScopes, stored.DeniedScopeSets)
 	}
 
 	// Stale sign-in generation must not add pending or denied scopes to B.
-	_, applied, err = manager.AddPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "account-b-access", 1, []string{"files:write"})
+	_, applied, err = manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "signin-account-b", 1, []string{"files:write"})
 	if err != nil {
-		t.Fatalf("AddPendingScopesForCredential(stale generation): %v", err)
+		t.Fatalf("addPendingScopesForCredential(stale generation): %v", err)
 	}
 	if applied {
 		t.Fatal("stale sign-in generation unexpectedly applied pending scopes")
@@ -1963,9 +1992,9 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	}
 
 	// Matching token and sign-in generation records both pending and persistent denied scopes.
-	updated, applied, err := manager.AddPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "account-b-access", 2, []string{"files:write"})
+	updated, applied, err := manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "signin-account-b", 2, []string{"files:write"})
 	if err != nil {
-		t.Fatalf("AddPendingScopesForCredential(matching): %v", err)
+		t.Fatalf("addPendingScopesForCredential(matching): %v", err)
 	}
 	if !applied {
 		t.Fatal("matching credential did not apply pending scopes")
@@ -1981,7 +2010,7 @@ func TestTokenManager_AddPendingScopesForCredential(t *testing.T) {
 	if _, err := manager.Logout(context.Background(), record.Endpoint); err != nil {
 		t.Fatalf("Logout: %v", err)
 	}
-	_, applied, err = manager.AddPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "account-b-access", 2, []string{"files:write"})
+	_, applied, err = manager.addPendingScopesForCredential(context.Background(), record.Endpoint, record.Issuer, "signin-account-b", 2, []string{"files:write"})
 	if applied {
 		t.Fatal("logged-out credential unexpectedly applied pending scopes")
 	}
@@ -2065,7 +2094,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		}
 		done := make(chan refreshRes, 1)
 		go func() {
-			rec, refreshErr := manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, record.AccessToken, Config{})
+			rec, refreshErr := refreshTestToken(context.Background(), manager, record, record.AccessToken, Config{})
 			done <- refreshRes{rec: rec, err: refreshErr}
 		}()
 
@@ -2138,7 +2167,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 			Now:             func() time.Time { return tokenManagerTestNow },
 			LockWaitTimeout: 50 * time.Millisecond,
 		})
-		_, err = manager.Refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, record.AccessToken, Config{})
+		_, err = refreshTestToken(context.Background(), manager, record, record.AccessToken, Config{})
 		authErr := requireAuthErrorKind(t, err, ErrKindTransient)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("client lock timeout error does not wrap DeadlineExceeded: %v", err)

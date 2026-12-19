@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestExplicitDiscoveryTolerantOAuthOmitsUnavailableFields(t *testing.T) {
+func TestLogoutDiscoveryIgnoresInvalidSignInFields(t *testing.T) {
 	const missingPort = "EVENER_TEST_TOLERANT_OAUTH_PORT"
 	t.Setenv(missingPort, "")
 
@@ -30,21 +30,23 @@ func TestExplicitDiscoveryTolerantOAuthOmitsUnavailableFields(t *testing.T) {
 			"type": "http",
 			"url":  endpointURL,
 			"oauth": map[string]any{
-				"clientId":     "config-client",
-				"clientSecret": "config-secret",
-				"redirectUri":  "http://127.0.0.1:${" + missingPort + "}/callback",
+				"clientId":          "config-client",
+				"clientSecret":      "config-secret",
+				"redirectUri":       "not a valid redirect uri",
+				"clientMetadataUrl": "not a valid metadata url",
+				"scopes":            []string{"bad scope"},
 			},
 		},
 	}
 	path := writeConfig(t, servers)
 
 	if _, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, StrictDiscovery); err == nil {
-		t.Fatal("strict discovery accepted an unavailable OAuth redirect variable")
+		t.Fatal("strict discovery accepted invalid OAuth sign-in fields")
 	}
 
-	configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, TolerantOAuthDiscovery)
+	configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
 	if err != nil {
-		t.Fatalf("tolerant discovery: %v", err)
+		t.Fatalf("logout discovery: %v", err)
 	}
 	if len(configs) != 1 {
 		t.Fatalf("configs = %+v, want one server", configs)
@@ -59,16 +61,26 @@ func TestExplicitDiscoveryTolerantOAuthOmitsUnavailableFields(t *testing.T) {
 	if oauth.RedirectURI != "" {
 		t.Fatalf("OAuth.RedirectURI = %q, want omitted", oauth.RedirectURI)
 	}
+	if oauth.ClientMetadataURL != "" || len(oauth.Scopes) != 0 {
+		t.Fatalf("OAuth = %+v, want ignored metadata URL and scopes", oauth)
+	}
 
-	t.Run("endpoint URL remains strict", func(t *testing.T) {
+	t.Run("endpoint URL stays unresolved only in logout discovery", func(t *testing.T) {
 		path := writeConfig(t, map[string]map[string]any{
 			"alpha": {
 				"type": "http",
 				"url":  "https://${" + missingPort + "}.example.test/mcp",
 			},
 		})
-		if _, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, TolerantOAuthDiscovery); err == nil {
-			t.Fatal("tolerant discovery accepted an unavailable endpoint variable")
+		if _, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, StrictDiscovery); err == nil {
+			t.Fatal("strict discovery accepted an unavailable endpoint variable")
+		}
+		configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
+		if err != nil {
+			t.Fatalf("logout discovery: %v", err)
+		}
+		if len(configs) != 1 || !configs[0].EndpointUnresolved || configs[0].URL != "" {
+			t.Fatalf("configs = %+v, want one unresolved endpoint declaration", configs)
 		}
 	})
 
@@ -83,9 +95,9 @@ func TestExplicitDiscoveryTolerantOAuthOmitsUnavailableFields(t *testing.T) {
 				},
 			},
 		})
-		configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, TolerantOAuthDiscovery)
+		configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
 		if err != nil {
-			t.Fatalf("tolerant discovery: %v", err)
+			t.Fatalf("logout discovery: %v", err)
 		}
 		if len(configs) != 1 || configs[0].OAuth == nil || configs[0].OAuth.ClientID != "" || configs[0].OAuth.ClientSecret != "" {
 			t.Fatalf("OAuth = %+v, want unavailable client id and dependent secret omitted", configs)
@@ -189,7 +201,7 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 	})
 }
 
-func TestParseServerMapUntrustedWithLaunchEnvModeKeepsEndpointStrict(t *testing.T) {
+func TestPluginLogoutDiscoveryRetainsUnresolvedEndpoint(t *testing.T) {
 	const missing = "EVENER_TEST_PLUGIN_LOGOUT_ENDPOINT"
 	t.Setenv(missing, "")
 	if err := os.Unsetenv(missing); err != nil {
@@ -198,11 +210,21 @@ func TestParseServerMapUntrustedWithLaunchEnvModeKeepsEndpointStrict(t *testing.
 	servers := map[string]json.RawMessage{
 		"alpha": json.RawMessage(`{"type":"http","url":"https://${` + missing + `}.example.test/mcp","oauth":{"clientId":"client","redirectUri":"http://127.0.0.1:${` + missing + `}/callback"}}`),
 	}
-	if _, err := ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, LogoutDiscovery); err == nil {
-		t.Fatal("plugin logout discovery accepted an unavailable endpoint variable")
+	if _, err := ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, StrictDiscovery); err == nil {
+		t.Fatal("strict plugin discovery accepted an unavailable endpoint variable")
+	}
+	configs, err := ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, LogoutDiscovery)
+	if err != nil {
+		t.Fatalf("plugin logout discovery: %v", err)
+	}
+	if len(configs) != 1 || configs[0].Name != "alpha" || !configs[0].EndpointUnresolved || configs[0].URL != "" {
+		t.Fatalf("configs = %+v, want unresolved plugin endpoint retained", configs)
+	}
+	if configs[0].OAuth == nil || configs[0].OAuth.ClientID != "client" || configs[0].OAuth.RedirectURI != "" {
+		t.Fatalf("OAuth = %+v, want literal client ID and ignored redirect", configs[0].OAuth)
 	}
 	servers["alpha"] = json.RawMessage(`{"type":"http","url":"https://plugin-logout.example.test/mcp","oauth":{"clientId":"client","redirectUri":"http://127.0.0.1:${` + missing + `}/callback"}}`)
-	configs, err := ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, LogoutDiscovery)
+	configs, err = ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, LogoutDiscovery)
 	if err != nil {
 		t.Fatalf("plugin logout discovery: %v", err)
 	}

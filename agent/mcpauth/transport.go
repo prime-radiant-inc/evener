@@ -1169,7 +1169,6 @@ func (t *authenticatingTransport) refreshAndRetry(ctx context.Context, attempt *
 // observes ctx directly and unwinds synchronously before returning.
 func (t *authenticatingTransport) refreshWithinContext(ctx context.Context, credential *authCredential, expectedOtherFP string, challenge Challenge, hasChallenge bool, status int, preChallengeGen challengeClearGen, updateBound bool) (TokenRecord, bool, error) {
 	opts := refreshOptions{
-		checkSignIn:      true,
 		expectedSignInID: credential.signInID,
 		expectedGen:      credential.signInGeneration,
 		challengeScopes:  challengeScopes(challenge, hasChallenge),
@@ -1311,7 +1310,7 @@ func (t *authenticatingTransport) retryOnceWithCredential(ctx context.Context, a
 		if canMarkReauth {
 			markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), t.manager.lockTimeout())
 			defer cancel()
-			if markErr := t.manager.markReauthRequired(markCtx, t.endpoint, credential.issuer, credential.accessToken, credential.signInGeneration, true, credential.signInID); markErr != nil {
+			if markErr := t.manager.markReauthRequired(markCtx, t.endpoint, credential.issuer, credential.accessToken, credential.signInGeneration, credential.signInID); markErr != nil {
 				result = errors.Join(result, ensureAuthError(markErr, credential.issuer, t.endpoint, "credential state could not be updated"))
 			}
 		}
@@ -1344,7 +1343,7 @@ func (t *authenticatingTransport) retryOnceWithCredential(ctx context.Context, a
 
 func (t *authenticatingTransport) handlePresentedInsufficientScope(ctx context.Context, credential *authCredential, expectedOtherFP string, challenge Challenge, required, priorScopes []string, preChallengeGen challengeClearGen, updateBound bool) error {
 	result := error(insufficientScopeError(credential.issuer, t.endpoint, required))
-	updated, applied, err := t.manager.addPendingScopesForCredential(ctx, t.endpoint, credential.issuer, credential.accessToken, credential.signInGeneration, true, credential.signInID, required)
+	updated, applied, err := t.manager.addPendingScopesForCredential(ctx, t.endpoint, credential.issuer, credential.signInID, credential.signInGeneration, required)
 	if err != nil {
 		if authErrorKind(err) == ErrKindNeedsAuth {
 			t.clearCredential(credential, ErrKindNeedsAuth)

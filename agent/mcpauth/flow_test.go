@@ -465,6 +465,61 @@ func TestServiceBeginCompleteLogin(t *testing.T) {
 	}
 }
 
+func TestServiceBeginLoginPreservesExactServerName(t *testing.T) {
+	t.Parallel()
+	cfg := Config{}
+	script := newOAuthScript().
+		handleJSON("/prm", flowTestProtectedResource(flowTestEndpoint, nil, "{{base}}")).
+		handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
+			meta["authorization_response_iss_parameter_supported"] = true
+			meta["token_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
+		}))
+	server := startTLSOAuthTestServer(t, script)
+	resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+		return flowTestResolved(t, name, flowTestEndpoint, cfg), nil
+	}}
+	svc, store, _, clock := newFlowTestService(t, server, resolver)
+	fingerprint := EndpointFingerprint(flowTestEndpoint, &cfg)
+	saveFlowTestChallenge(t, store, flowTestChallenge(flowTestEndpoint, fingerprint, server.URL+"/prm", nil, nil, clock.Now()))
+
+	exactName := "Google Drive "
+	first, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: exactName, CWD: "/workspace"})
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	if !first.ClientRequired || first.Continuation == "" {
+		t.Fatalf("BeginLogin response = %+v, want client-required continuation", first)
+	}
+	calls := resolver.recordedCalls()
+	if len(calls) != 1 || calls[0].Name != exactName {
+		t.Fatalf("resolver calls = %+v, want exact server name %q", calls, exactName)
+	}
+
+	retry, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
+		Name:         "   ",
+		CWD:          "/workspace",
+		Continuation: first.Continuation,
+		ClientID:     "manual-client",
+		ClientSecret: "manual-secret",
+	})
+	if err != nil {
+		t.Fatalf("BeginLogin continuation with blank name: %v", err)
+	}
+	if retry.FlowID == "" || retry.AuthURL == "" {
+		t.Fatalf("continuation response = %+v, want authorize flow", retry)
+	}
+	calls = resolver.recordedCalls()
+	if len(calls) != 2 || calls[1].Name != exactName {
+		t.Fatalf("resolver calls after continuation = %+v, want exact continuation name %q", calls, exactName)
+	}
+
+	_, err = svc.BeginLogin(context.Background(), BeginLoginRequest{Name: "   ", CWD: "/workspace"})
+	requireAuthErrorKind(t, err, ErrKindConfiguration)
+	if got := len(resolver.recordedCalls()); got != 2 {
+		t.Fatalf("blank name without continuation reached resolver (%d calls)", got)
+	}
+}
+
 func TestServiceContinuationPreservesIssuer(t *testing.T) {
 	t.Parallel()
 
@@ -2090,7 +2145,7 @@ func TestService_ConcurrentDifferentConfidentialClientsDoNotPersistUnrefreshable
 		if stored.ClientID != "manual-winner" || stored.AccessToken != "access-winner" {
 			t.Fatalf("loser overwrote stored TokenRecord with unrefreshable client: got ClientID=%q AccessToken=%q, want manual-winner/access-winner", stored.ClientID, stored.AccessToken)
 		}
-		if refreshed, err := svc.Manager.Refresh(context.Background(), flowTestEndpoint, server.URL, "access-winner", cfg); err != nil || refreshed.AccessToken != "access-refreshed" {
+		if refreshed, err := refreshTestToken(context.Background(), svc.Manager, stored, "access-winner", cfg); err != nil || refreshed.AccessToken != "access-refreshed" {
 			t.Fatalf("Refresh after concurrent confidential logins = (%+v, %v), want access-refreshed", refreshed, err)
 		}
 	})
@@ -2171,11 +2226,11 @@ func TestService_ConcurrentDifferentConfidentialClientsDoNotPersistUnrefreshable
 				t.Fatalf("cached manual client for %s = %+v, want %s/%s", want.endpoint, cached, want.clientID, want.secret)
 			}
 		}
-		refreshed1, err := svc.Manager.Refresh(context.Background(), ep1, server.URL, "access-ep1", cfg)
+		refreshed1, err := refreshTestToken(context.Background(), svc.Manager, loadStoredTokenRecord(t, store, server.URL, ep1), "access-ep1", cfg)
 		if err != nil || refreshed1.AccessToken != "access-ep1-refreshed" {
 			t.Fatalf("Refresh(ep1) = (%+v, %v), want access-ep1-refreshed", refreshed1, err)
 		}
-		refreshed2, err := svc.Manager.Refresh(context.Background(), ep2, server.URL, "access-ep2", cfg)
+		refreshed2, err := refreshTestToken(context.Background(), svc.Manager, loadStoredTokenRecord(t, store, server.URL, ep2), "access-ep2", cfg)
 		if err != nil || refreshed2.AccessToken != "access-ep2-refreshed" {
 			t.Fatalf("Refresh(ep2) = (%+v, %v), want access-ep2-refreshed", refreshed2, err)
 		}
@@ -2284,8 +2339,12 @@ func TestService_MonotonicSignInGenerationAcrossIssuers(t *testing.T) {
 	resolvedB := server.URL + issuerBSuffix
 	completeFor(resolvedA, "code-a-1")
 	completeFor(resolvedA, "code-a-2")
-	if err := svc.Manager.MarkReauthRequired(context.Background(), flowTestEndpoint, resolvedA, "tok-a-2", 2); err != nil {
-		t.Fatalf("MarkReauthRequired(A): %v", err)
+	recABeforeMark, foundA, err := store.LoadToken(resolvedA, flowTestEndpoint)
+	if err != nil || !foundA {
+		t.Fatalf("LoadToken(A before mark) = (%+v, %v, %v)", recABeforeMark, foundA, err)
+	}
+	if err := svc.Manager.markReauthRequired(context.Background(), flowTestEndpoint, resolvedA, recABeforeMark.AccessToken, recABeforeMark.SignInGeneration, recABeforeMark.SignInID); err != nil {
+		t.Fatalf("markReauthRequired(A): %v", err)
 	}
 
 	completeFor(resolvedB, "code-b-1")
@@ -2671,7 +2730,7 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 			t.Fatalf("cached client after manual switch A->B = %+v, want manual-b/secret-b", cached)
 		}
 
-		refreshed, err := svc.Manager.Refresh(context.Background(), flowTestEndpoint, server.URL, "access-b", cfg)
+		refreshed, err := refreshTestToken(context.Background(), svc.Manager, loadStoredTokenRecord(t, store, server.URL, flowTestEndpoint), "access-b", cfg)
 		if err != nil {
 			t.Fatalf("Refresh after manual switch A->B: %v", err)
 		}
@@ -2778,7 +2837,7 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 			t.Fatalf("LoadToken after failed switch = (%+v, %v, %v), want original manual-a token", tokenRec, tokenFound, tokenErr)
 		}
 
-		refreshed, err := svc.Manager.Refresh(context.Background(), flowTestEndpoint, server.URL, "access-a", cfg)
+		refreshed, err := refreshTestToken(context.Background(), svc.Manager, tokenRec, "access-a", cfg)
 		if err != nil {
 			t.Fatalf("Refresh after failed manual switch: %v", err)
 		}

@@ -30,10 +30,11 @@ type Inputs struct {
 	PluginManager       *plugins.Manager
 	PluginDirs          []string
 	EnabledPlugins      *[]string
-	// TolerantOAuth selects logout discovery: unavailable OAuth sign-in fields
-	// are omitted, unrelated fields and command expressions stay unevaluated,
-	// and an unresolved endpoint stays in its layer to shadow lower-priority
-	// declarations instead of failing the server entry.
+	// TolerantOAuth selects logout discovery: only the endpoint plus any
+	// available client ID and secret are resolved, unrelated fields and command
+	// expressions stay unevaluated, and an unresolved endpoint stays in its
+	// layer to shadow lower-priority declarations instead of failing the server
+	// entry.
 	TolerantOAuth bool
 }
 

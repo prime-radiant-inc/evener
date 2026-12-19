@@ -562,7 +562,7 @@ func TestAuthenticator_SameIssuerLogoutAndSignInLate401(t *testing.T) {
 
 		// Another process rotates Account A's token within the same sign-in.
 		otherManager := NewTokenManager(store, ManagerOptions{HTTPClient: combinedClient})
-		rotated, err := otherManager.Refresh(context.Background(), endpoint, oauthServer.URL, "account-a-token", cfg)
+		rotated, err := refreshTestToken(context.Background(), otherManager, recA, "account-a-token", cfg)
 		if err != nil {
 			t.Fatalf("other process Refresh: %v", err)
 		}

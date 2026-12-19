@@ -40,8 +40,7 @@ func runMCPLogout(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		name = strings.TrimSpace(name)
-		if name == "" {
+		if strings.TrimSpace(name) == "" {
 			return errors.New("MCP server name is required")
 		}
 	}

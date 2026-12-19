@@ -51,9 +51,9 @@ type ServerConfig struct {
 	// config cannot reach host OAuth credentials while keeping static or
 	// anonymous connectivity. Discovery metadata only; never JSON.
 	DisableOAuth bool `json:"-"`
-	// EndpointUnresolved marks an http or sse entry whose URL could not be
-	// resolved during named logout discovery. The entry stays in its layer so
-	// a higher-precedence declaration still shadows lower-precedence servers,
+	// EndpointUnresolved marks an entry whose URL could not be resolved during
+	// named logout discovery. The entry stays in its layer so a
+	// higher-precedence declaration still shadows lower-precedence servers,
 	// and logout refuses it rather than falling back to another endpoint.
 	EndpointUnresolved bool `json:"-"`
 }
@@ -138,22 +138,14 @@ type DiscoveryMode int
 const (
 	// StrictDiscovery resolves every field strictly, including OAuth fields.
 	StrictDiscovery DiscoveryMode = iota
-	// TolerantOAuthDiscovery omits an OAuth sign-in field (clientId,
-	// clientSecret, clientMetadataUrl, redirectUri, or scopes) whose expansion
-	// references an unavailable environment variable. Endpoint, transport,
-	// header, command, and argument fields still resolve strictly. Logout
-	// resolves with this mode so unavailable sign-in settings do not block
-	// local credential deletion.
-	TolerantOAuthDiscovery
-	// LogoutDiscovery resolves the server layers named logout inspects: OAuth
-	// sign-in fields whose expansion references an unavailable variable or a
-	// command expression are omitted, and only the endpoint, transport, static
-	// header names, and OAuth fields are resolved. Command, argument,
-	// environment, and header values are left unevaluated, and command
-	// expressions are never executed, so logout does not run configured
-	// commands. An endpoint whose variable is unavailable stays in a layer
-	// marked EndpointUnresolved when the layer may shadow a lower-precedence
-	// declaration.
+	// LogoutDiscovery resolves the server layers named logout inspects: only
+	// the endpoint, transport, static header names, and any available client ID
+	// and secret are resolved. Command, argument, environment, and header
+	// values are left unevaluated, and command expressions are never executed,
+	// so logout does not run configured commands. Redirect URI, metadata URL,
+	// and scope fields are ignored. An endpoint whose variable is unavailable
+	// stays in its layer marked EndpointUnresolved to preserve declaration
+	// precedence.
 	LogoutDiscovery
 )
 
@@ -279,7 +271,7 @@ type layerRead struct {
 type layerReadOptions struct {
 	// expand answers every entry, and is used only when authorize is nil.
 	expand func(string) (string, error)
-	// mode selects tolerant OAuth-field resolution for this layer.
+	// mode selects strict or logout OAuth-field resolution for this layer.
 	mode DiscoveryMode
 	// authorize decides per entry: which expander parses it, and whether the
 	// launch authorized it. Nil parses the layer as one trust class, which is
@@ -378,7 +370,7 @@ func parseServerMapAuthorized(servers map[string]json.RawMessage, source string,
 			warnings = append(warnings, fmt.Sprintf("MCP config %s: parsing MCP server %q: %v", source, name, err))
 			continue
 		}
-		cfg, err := serverJSONToConfigMode(name, sj, expand, mode)
+		cfg, err := serverJSONToConfig(name, sj, expand, mode)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("MCP config %s: MCP server %q: %v", source, name, err))
 			continue
@@ -441,16 +433,15 @@ func ParseServerMapUntrustedWithLaunchEnv(servers map[string]json.RawMessage, so
 
 // ParseServerMapUntrustedWithLaunchEnvMode is
 // ParseServerMapUntrustedWithLaunchEnv under a discovery mode. Endpoint
-// expansion stays strict regardless of the mode: plugin content is
-// third-party, and an endpoint whose variable is unavailable must not resolve
-// to a usable endpoint. Only OAuth sign-in fields tolerate unavailable
-// references, and LogoutDiscovery leaves fields logout does not use
-// unevaluated.
+// expansion stays strict in strict discovery: plugin content is third-party,
+// and an endpoint whose variable is unavailable must not resolve to a usable
+// endpoint. LogoutDiscovery retains an unresolved endpoint declaration in its
+// layer so it keeps precedence and logout refuses it.
 func ParseServerMapUntrustedWithLaunchEnvMode(servers map[string]json.RawMessage, source string, launchEnv map[string]string, mode DiscoveryMode) ([]ServerConfig, error) {
 	env := launchOverlayOnlyEnv(launchEnv)
-	return parseServerMapModeRetain(servers, source, func(s string) (string, error) {
+	return parseServerMapMode(servers, source, func(s string) (string, error) {
 		return expandEnvVarsUntrustedInEnv(s, env)
-	}, mode, false)
+	}, mode)
 }
 
 func parseServerMap(servers map[string]json.RawMessage, source string, expand func(string) (string, error)) ([]ServerConfig, error) {
@@ -458,10 +449,6 @@ func parseServerMap(servers map[string]json.RawMessage, source string, expand fu
 }
 
 func parseServerMapMode(servers map[string]json.RawMessage, source string, expand func(string) (string, error), mode DiscoveryMode) ([]ServerConfig, error) {
-	return parseServerMapModeRetain(servers, source, expand, mode, mode == LogoutDiscovery)
-}
-
-func parseServerMapModeRetain(servers map[string]json.RawMessage, source string, expand func(string) (string, error), mode DiscoveryMode, retainUnresolvedEndpoint bool) ([]ServerConfig, error) {
 	var configs []ServerConfig
 	for name, raw := range servers {
 		if strings.TrimSpace(name) == "" {
@@ -472,7 +459,7 @@ func parseServerMapModeRetain(servers map[string]json.RawMessage, source string,
 			return nil, fmt.Errorf("parsing MCP server %q in %s: %w", name, source, err)
 		}
 
-		cfg, err := serverJSONToConfig(name, sj, expand, mode, retainUnresolvedEndpoint)
+		cfg, err := serverJSONToConfig(name, sj, expand, mode)
 		if err != nil {
 			return nil, fmt.Errorf("MCP server %q in %s: %w", name, source, err)
 		}
@@ -485,11 +472,7 @@ func parseServerMapModeRetain(servers map[string]json.RawMessage, source string,
 	return configs, nil
 }
 
-func serverJSONToConfigMode(name string, sj mcpServerJSON, expand func(string) (string, error), mode DiscoveryMode) (ServerConfig, error) {
-	return serverJSONToConfig(name, sj, expand, mode, mode == LogoutDiscovery)
-}
-
-func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (string, error), mode DiscoveryMode, retainUnresolvedEndpoint bool) (ServerConfig, error) {
+func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (string, error), mode DiscoveryMode) (ServerConfig, error) {
 	typ := strings.TrimSpace(sj.Type)
 	if typ == "" {
 		typ = "stdio"
@@ -498,7 +481,7 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 		return ServerConfig{}, err
 	}
 	if mode == LogoutDiscovery {
-		return serverJSONToLogoutConfig(name, sj, typ, expand, retainUnresolvedEndpoint)
+		return serverJSONToLogoutConfig(name, sj, typ, expand)
 	}
 
 	command, err := expand(sj.Command)
@@ -565,17 +548,17 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 }
 
 // serverJSONToLogoutConfig converts one entry for named logout discovery. It
-// resolves only the transport, endpoint, static header names, and OAuth
-// sign-in fields: command, argument, environment, and header values are left
-// unevaluated, and command expressions are never executed. An unavailable
-// endpoint stays in the layer marked EndpointUnresolved when the layer may
-// shadow a lower-precedence declaration; otherwise the expansion error is
-// returned so plugin configs keep strict endpoint resolution.
-func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand func(string) (string, error), retainUnresolvedEndpoint bool) (ServerConfig, error) {
+// resolves only the transport, endpoint, static header names, and any
+// available client ID and secret: command, argument, environment, and header
+// values are left unevaluated, and command expressions are never executed.
+// Redirect URI, metadata URL, and scope fields are ignored. An unavailable
+// endpoint stays in the layer marked EndpointUnresolved so it keeps its
+// declaration precedence and logout refuses it.
+func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand func(string) (string, error)) (ServerConfig, error) {
 	url, err := expandLogoutValue(expand, sj.URL)
 	unresolved := false
 	if err != nil {
-		if !isLogoutUnavailable(err) || !retainUnresolvedEndpoint {
+		if !isLogoutUnavailable(err) {
 			return ServerConfig{}, fmt.Errorf("expanding url: %w", err)
 		}
 		unresolved = true
@@ -588,7 +571,7 @@ func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand 
 	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, compatURL); err != nil {
 		return ServerConfig{}, err
 	}
-	oauth, err := expandOAuthConfig(sj.OAuth, expand, LogoutDiscovery)
+	oauth, err := logoutOAuthConfig(sj.OAuth, expand)
 	if err != nil {
 		return ServerConfig{}, err
 	}
@@ -602,13 +585,35 @@ func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand 
 	}, nil
 }
 
+// logoutOAuthConfig extracts only the OAuth fields revocation can use,
+// ignoring unavailable sign-in fields and never validating redirect URI,
+// metadata URL, or scope values.
+func logoutOAuthConfig(raw *mcpauth.Config, expand func(string) (string, error)) (*mcpauth.Config, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	clientID, clientIDAvailable, err := expandOAuthField(expand, "clientId", raw.ClientID, LogoutDiscovery)
+	if err != nil {
+		return nil, err
+	}
+	clientSecret, _, err := expandOAuthField(expand, "clientSecret", raw.ClientSecret, LogoutDiscovery)
+	if err != nil {
+		return nil, err
+	}
+	// A secret without its client ID cannot authenticate revocation, so it is
+	// omitted with an unavailable client ID.
+	if !clientIDAvailable {
+		clientSecret = ""
+	}
+	return &mcpauth.Config{ClientID: clientID, ClientSecret: clientSecret}, nil
+}
+
 func expandOAuthConfig(raw *mcpauth.Config, expand func(string) (string, error), mode DiscoveryMode) (*mcpauth.Config, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	tolerant := mode == TolerantOAuthDiscovery || mode == LogoutDiscovery
 	oauth := &mcpauth.Config{}
-	clientID, clientIDAvailable, err := expandOAuthField(expand, "clientId", raw.ClientID, mode)
+	clientID, _, err := expandOAuthField(expand, "clientId", raw.ClientID, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -617,36 +622,23 @@ func expandOAuthConfig(raw *mcpauth.Config, expand func(string) (string, error),
 	if err != nil {
 		return nil, err
 	}
-	// A secret without its client ID cannot authenticate revocation, so it is
-	// omitted with an unavailable client ID rather than failing validation.
-	if tolerant && !clientIDAvailable {
-		clientSecret = ""
-	}
 	oauth.ClientSecret = clientSecret
-	clientMetadataURL, metadataAvailable, err := expandOAuthField(expand, "clientMetadataUrl", raw.ClientMetadataURL, mode)
+	clientMetadataURL, _, err := expandOAuthField(expand, "clientMetadataUrl", raw.ClientMetadataURL, mode)
 	if err != nil {
 		return nil, err
 	}
-	if metadataAvailable {
-		oauth.ClientMetadataURL = clientMetadataURL
-	}
-	redirectURI, redirectAvailable, err := expandOAuthField(expand, "redirectUri", raw.RedirectURI, mode)
+	oauth.ClientMetadataURL = clientMetadataURL
+	redirectURI, _, err := expandOAuthField(expand, "redirectUri", raw.RedirectURI, mode)
 	if err != nil {
 		return nil, err
 	}
-	if redirectAvailable {
-		oauth.RedirectURI = redirectURI
-	}
+	oauth.RedirectURI = redirectURI
 	if len(raw.Scopes) > 0 {
 		scopes := make([]string, 0, len(raw.Scopes))
 		for i, scope := range raw.Scopes {
-			expanded, available, err := expandOAuthField(expand, fmt.Sprintf("scopes[%d]", i), scope, mode)
+			expanded, _, err := expandOAuthField(expand, fmt.Sprintf("scopes[%d]", i), scope, mode)
 			if err != nil {
 				return nil, err
-			}
-			if !available {
-				scopes = nil
-				break
 			}
 			scopes = append(scopes, expanded)
 		}
@@ -658,11 +650,9 @@ func expandOAuthConfig(raw *mcpauth.Config, expand func(string) (string, error),
 	return oauth, nil
 }
 
-// expandOAuthField expands one sign-in-only OAuth field. In tolerant mode an
-// unavailable environment variable omits the field instead of failing config
-// resolution, so logout can still delete local records for the endpoint.
-// LogoutDiscovery also omits fields whose expansion would execute a command
-// expression, without running it.
+// expandOAuthField expands one OAuth field. LogoutDiscovery omits a field
+// whose expansion references an unavailable variable or would execute a
+// command expression, without running it.
 func expandOAuthField(expand func(string) (string, error), field, raw string, mode DiscoveryMode) (string, bool, error) {
 	if mode == LogoutDiscovery {
 		expanded, err := expandLogoutValue(expand, raw)
@@ -676,9 +666,6 @@ func expandOAuthField(expand func(string) (string, error), field, raw string, mo
 	}
 	expanded, err := expand(raw)
 	if err != nil {
-		if mode == TolerantOAuthDiscovery && isUnavailableEnvVar(err) {
-			return "", false, nil
-		}
 		return "", false, fmt.Errorf("expanding oauth.%s: %w", field, err)
 	}
 	return expanded, true, nil
@@ -1362,7 +1349,7 @@ type discoverOptions struct {
 	env         execenv.ExecutionEnvironment
 	extraFiles  []string
 	inlineSpecs []string
-	// mode selects tolerant OAuth-field resolution for every discovered layer.
+	// mode selects strict or logout OAuth-field resolution for every discovered layer.
 	mode DiscoveryMode
 	// trustedEnv answers the layers the user authors: the global config and the
 	// launch/CLI files.

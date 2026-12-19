@@ -254,7 +254,6 @@ func configuredClientMismatch(cfg Config, record TokenRecord) *AuthError {
 }
 
 type refreshOptions struct {
-	checkSignIn      bool
 	expectedSignInID string
 	expectedGen      int64
 	challengeScopes  []string
@@ -268,17 +267,13 @@ func matchesExpectedSignIn(record TokenRecord, expectedSignInID string, expected
 	return record.SignInID == expectedSignInID && record.SignInGeneration == expectedGen
 }
 
-// Refresh rotates the stored credential for (issuer, canonicalEndpoint) under
-// the per-record lock. A newer token written by another holder while this
-// caller waited for the lock is reused without dispatching a second request;
-// when failedAccessToken is non-empty, any ok record on disk with a different
-// unexpired access token is reused even if rotation completed before Refresh
-// ran, while an expired newer record is refreshed.
-func (m *TokenManager) Refresh(ctx context.Context, canonicalEndpoint, issuer, failedAccessToken string, cfg Config) (TokenRecord, error) {
-	record, _, err := m.refresh(ctx, canonicalEndpoint, issuer, failedAccessToken, cfg, refreshOptions{})
-	return record, err
-}
-
+// refresh rotates the stored credential for (issuer, canonicalEndpoint) under
+// the per-record lock for the presented sign-in identity. A newer token
+// written by another holder while this caller waited for the lock is reused
+// without dispatching a second request; when failedAccessToken is non-empty,
+// any ok record on disk with a different unexpired access token is reused even
+// if rotation completed before refresh ran, while an expired newer record is
+// refreshed.
 func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, failedAccessToken string, cfg Config, opts refreshOptions) (TokenRecord, bool, error) {
 	store, err := m.requireStore()
 	if err != nil {
@@ -306,7 +301,7 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 		snapshot      TokenRecord
 		snapshotFound bool
 	)
-	if !opts.checkSignIn || failedAccessToken == "" {
+	if failedAccessToken == "" {
 		snapshot, snapshotFound, err = store.LoadToken(issuer, canonicalEndpoint)
 		if err != nil {
 			return TokenRecord{}, false, &AuthError{
@@ -342,13 +337,7 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 			Message:  "no stored credential for this server",
 		}
 	}
-	signInMatches := true
-	if opts.checkSignIn {
-		signInMatches = matchesExpectedSignIn(current, opts.expectedSignInID, opts.expectedGen)
-	} else if !snapshotFound || !matchesExpectedSignIn(current, snapshot.SignInID, snapshot.SignInGeneration) {
-		signInMatches = false
-	}
-	if !signInMatches {
+	if !matchesExpectedSignIn(current, opts.expectedSignInID, opts.expectedGen) {
 		return TokenRecord{}, false, &AuthError{
 			Kind:     ErrKindNeedsAuth,
 			Issuer:   issuer,
@@ -784,16 +773,12 @@ func trackedRefreshClient(base *http.Client) (*http.Client, *refreshRoundTripper
 	return &client, tracker
 }
 
-// MarkReauthRequired transitions the stored credential for (issuer,
-// canonicalEndpoint) to reauth_required under the per-record lock. When
-// rejectedAccessToken is non-empty or rejectedGeneration is positive, a newer
-// on-disk access token or sign-in generation is left untouched so a stale 401
-// cannot clobber freshly rotated or re-signed-in credentials.
-func (m *TokenManager) MarkReauthRequired(ctx context.Context, canonicalEndpoint, issuer, rejectedAccessToken string, rejectedGeneration int64) error {
-	return m.markReauthRequired(ctx, canonicalEndpoint, issuer, rejectedAccessToken, rejectedGeneration, false, "")
-}
-
-func (m *TokenManager) markReauthRequired(ctx context.Context, canonicalEndpoint, issuer, rejectedAccessToken string, rejectedGeneration int64, checkSignInID bool, rejectedSignInID string) error {
+// markReauthRequired transitions the stored credential for (issuer,
+// canonicalEndpoint) to reauth_required under the per-record lock when it
+// still belongs to the rejected access token's sign-in identity. A newer
+// on-disk access token or sign-in is left untouched so a stale 401 cannot
+// clobber freshly rotated or re-signed-in credentials.
+func (m *TokenManager) markReauthRequired(ctx context.Context, canonicalEndpoint, issuer, rejectedAccessToken string, rejectedGeneration int64, rejectedSignInID string) error {
 	store, err := m.requireStore()
 	if err != nil {
 		return err
@@ -827,34 +812,21 @@ func (m *TokenManager) markReauthRequired(ctx context.Context, canonicalEndpoint
 	if rejectedAccessToken != "" && record.AccessToken != rejectedAccessToken {
 		return nil
 	}
-	if rejectedGeneration > 0 && record.SignInGeneration != rejectedGeneration {
-		return nil
-	}
-	if checkSignInID && record.SignInID != rejectedSignInID {
+	if !matchesExpectedSignIn(record, rejectedSignInID, rejectedGeneration) {
 		return nil
 	}
 	return m.persistReauthRequired(lock, record)
 }
 
-// AddPendingScopes records required scopes from an insufficient-scope 403 on
-// the stored credential under the per-record lock. It preserves rotated tokens
-// and records a persistent denied scope set when the refused scopes were
-// already part of the current sign-in generation's requested scopes.
-func (m *TokenManager) AddPendingScopes(ctx context.Context, canonicalEndpoint, issuer string, required []string) (TokenRecord, error) {
-	record, _, err := m.AddPendingScopesForCredential(ctx, canonicalEndpoint, issuer, "", 0, required)
-	return record, err
-}
-
-// AddPendingScopesForCredential is AddPendingScopes guarded by the presented
-// credential's access token and sign-in generation. When expectedAccessToken
-// is non-empty or expectedGeneration is positive and the locked on-disk record
-// no longer matches, the record is left untouched and applied is false so a
-// late 403 after logout or account switch cannot contaminate another grant.
-func (m *TokenManager) AddPendingScopesForCredential(ctx context.Context, canonicalEndpoint, issuer, expectedAccessToken string, expectedGeneration int64, required []string) (TokenRecord, bool, error) {
-	return m.addPendingScopesForCredential(ctx, canonicalEndpoint, issuer, expectedAccessToken, expectedGeneration, false, "", required)
-}
-
-func (m *TokenManager) addPendingScopesForCredential(ctx context.Context, canonicalEndpoint, issuer, expectedAccessToken string, expectedGeneration int64, checkSignInID bool, expectedSignInID string, required []string) (TokenRecord, bool, error) {
+// addPendingScopesForCredential records required scopes from an
+// insufficient-scope 403 on the stored credential under the per-record lock
+// when it still belongs to the presented sign-in identity. It preserves
+// rotated tokens and records a persistent denied scope set when the refused
+// scopes were already part of the current sign-in generation's requested
+// scopes. When the locked on-disk record no longer matches, the record is left
+// untouched and applied is false so a late 403 after logout or account switch
+// cannot contaminate another grant.
+func (m *TokenManager) addPendingScopesForCredential(ctx context.Context, canonicalEndpoint, issuer, expectedSignInID string, expectedGeneration int64, required []string) (TokenRecord, bool, error) {
 	store, err := m.requireStore()
 	if err != nil {
 		return TokenRecord{}, false, err
@@ -900,17 +872,8 @@ func (m *TokenManager) addPendingScopesForCredential(ctx context.Context, canoni
 			Message:  "no stored credential for this server",
 		}
 	}
-	if checkSignInID {
-		if !matchesExpectedSignIn(record, expectedSignInID, expectedGeneration) {
-			return record, false, nil
-		}
-	} else {
-		if expectedAccessToken != "" && record.AccessToken != expectedAccessToken {
-			return record, false, nil
-		}
-		if expectedGeneration > 0 && record.SignInGeneration != expectedGeneration {
-			return record, false, nil
-		}
+	if !matchesExpectedSignIn(record, expectedSignInID, expectedGeneration) {
+		return record, false, nil
 	}
 	updated := record
 	changed := false
