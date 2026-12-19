@@ -723,15 +723,17 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		return rendezvous.Entry{}, err
 	}
 	args := append([]string{"serve"}, buildSpawnArgs(req)...)
-	// An ACP worker hands its failure diagnostic back through a file named
-	// beside the daemon log. The name is fixed here, before adopt renames the
-	// log, so every failure path before rendezvous reads the same file. The
-	// path travels in the environment, which a worker from an earlier release
-	// ignores; a flag it does not know would stop it before it starts.
+	// A fresh ACP worker saves its failure diagnostic to a file beside the
+	// daemon log, named before the log is adopted under its session id so every
+	// failure path before rendezvous reads the same file. The path travels in
+	// the environment, which a worker from an earlier release ignores; a flag
+	// it does not know would stop it before it starts. This function removes
+	// the file on every path and is its only remover.
 	env := req.Env
 	diagnosticFile := ""
 	if req.ACPHarness != "" {
 		diagnosticFile = dlog.path + ".diagnostic.json"
+		defer func() { _ = os.Remove(diagnosticFile) }()
 		if env == nil {
 			env = os.Environ()
 		}
@@ -780,7 +782,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			// failure must not sit through the teardown wait.
 			tail := dlog.tail(daemonLaunchOutputLimit)
 			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
-			consumeLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.ConsumeLaunchFile)
+			recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordLaunchFile)
 			dlog.removeIfPending()
 			return rendezvous.Entry{}, failure
 		}
@@ -806,47 +808,34 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		// not get, so nothing will ever read it again (kata dd8d).
 		tail := dlog.tail(daemonLaunchOutputLimit)
 		failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
-		if ctx.Err() != nil {
-			// The caller gave up on the launch: the worker's stop is not a
-			// harness failure.
-			if diagnosticFile != "" {
-				_ = os.Remove(diagnosticFile)
-			}
-		} else {
-			// The rendezvous deadline stopped a worker still negotiating.
-			consumeLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.ConsumeTimedOutLaunchFile)
+		// A caller that gave up on the launch did not see a harness failure; only
+		// the rendezvous deadline stopping a worker still negotiating is one.
+		if ctx.Err() == nil {
+			recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordTimedOutLaunchFile)
 		}
 		dlog.removeIfPending()
 		return rendezvous.Entry{}, failure
-	}
-	if diagnosticFile != "" {
-		_ = os.Remove(diagnosticFile)
 	}
 	dlog.adopt(entry.SessionID)
 	_, _ = io.WriteString(hubLog, daemonSpawnBanner(entry.SessionID, entry.PID, dlog.path))
 	return entry, nil
 }
 
-// consumeLaunchDiagnostic moves the diagnostic a failed ACP worker left at path
-// into the profile's history and notes it in the hub log. It runs on every
-// failure before rendezvous that the caller did not cancel, through consume,
-// and never changes the launch's outcome: a path of
-// "" (not an ACP launch) or a worker that wrote nothing is a no-op. The log
-// lines carry the profile id, class, step and exit code only, never harness
-// output.
-func consumeLaunchDiagnostic(hubLog io.Writer, path string, consume func(root, path string) (acpdiag.Diagnostic, bool, error)) {
+// recordLaunchDiagnostic records the diagnostic a failed worker left in path,
+// using record, and notes it in the hub log. It never changes the launch's
+// outcome and never removes path: the caller owns the file. A launch with no
+// file, or a worker that wrote nothing, is a no-op. The log lines carry the
+// profile id, class, step and exit code only, never harness output.
+func recordLaunchDiagnostic(hubLog io.Writer, path string, record func(root, path string) (acpdiag.Diagnostic, bool, error)) {
 	if path == "" {
 		return
 	}
-	// The hub owns the launch file's lifetime: nothing reads it after this
-	// attempt, whether or not it parsed or could be recorded.
-	defer func() { _ = os.Remove(path) }()
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic not recorded: %v", err))
 		return
 	}
-	d, ok, err := consume(root, path)
+	d, ok, err := record(root, path)
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s not recorded: %v", d.ID, err))
 		return

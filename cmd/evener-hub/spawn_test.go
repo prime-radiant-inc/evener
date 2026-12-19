@@ -2502,3 +2502,40 @@ func TestHubLogLineCarriesNoHarnessOutput(t *testing.T) {
 		t.Fatalf("harness output reached the hub log:\n%s", hubLog.String())
 	}
 }
+
+// recordLaunchDiagnostic records what the worker saved as the given record
+// function says, and leaves the file for the caller's single removal.
+func TestRecordLaunchDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		record    func(root, path string) (acpdiag.Diagnostic, bool, error)
+		wantClass acpdiag.Class
+	}{
+		{"record", acpdiag.RecordLaunchFile, acpdiag.ClassHarnessError},
+		{"record timed out", acpdiag.RecordTimedOutLaunchFile, acpdiag.ClassTimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			root, err := userdirs.DefaultStateRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "daemon.log.diagnostic.json")
+			saved := acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError, Step: "session_new", Exit: acpdiag.Exit{Code: 3, Confirmed: true}}
+			if err := acpdiag.WriteLaunchFile(path, saved); err != nil {
+				t.Fatal(err)
+			}
+			recordLaunchDiagnostic(io.Discard, path, tc.record)
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("launch file after recording: %v, want it left for the caller", err)
+			}
+			d, found, err := acpdiag.Load(root, "pi")
+			if err != nil || !found {
+				t.Fatalf("Load = %v, %v; want a recorded diagnostic", found, err)
+			}
+			if d.Class != tc.wantClass || d.Step != saved.Step || d.Exit != saved.Exit {
+				t.Fatalf("recorded diagnostic = %+v, want class %q and the worker's step and exit", d, tc.wantClass)
+			}
+		})
+	}
+}

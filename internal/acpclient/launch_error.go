@@ -6,6 +6,8 @@ import (
 	"io"
 	"sync/atomic"
 	"time"
+
+	acp "github.com/coder/acp-go-sdk"
 )
 
 // Step is how far a launch got.
@@ -22,27 +24,30 @@ const (
 type SessionNewState int
 
 const (
-	// SessionNewNotSent means no session/new request reached the harness.
+	// SessionNewNotSent means no session/new request reached the harness: none
+	// was sent, or its write failed before the request's whole JSON text was on
+	// the harness's stdin.
 	SessionNewNotSent SessionNewState = iota
 	// SessionNewPending means the request was sent and no reply arrived, so the
 	// harness may have created a session.
 	SessionNewPending
 	// SessionNewAnswered means the harness replied with an error, or with a
-	// result that carries no session id. A result followed by a local failure
-	// stays Pending: the harness may have created the session.
+	// result that carries no session id, whether the SDK delivered that reply
+	// or it was read just before the binding's deadline. A result followed by a
+	// local failure stays Pending: the harness may have created the session.
 	SessionNewAnswered
 )
 
 // Exit describes how the harness process ended. Code and Signal are valid only
 // when Confirmed.
 type Exit struct {
-	Code   int    `json:"code"`
-	Signal string `json:"signal"`
+	Code   int
+	Signal string
 	// ByEvener means Evener killed the process: its teardown, its context, or
 	// its command's own cancellation.
-	ByEvener bool `json:"by_evener"`
+	ByEvener bool
 	// Confirmed means the process was reaped.
-	Confirmed bool `json:"confirmed"`
+	Confirmed bool
 }
 
 // maxPeerErrorData bounds the peer's error message and data kept for diagnosis.
@@ -50,10 +55,10 @@ const maxPeerErrorData = 4 << 10
 
 // PeerError is the JSON-RPC error the harness itself replied with.
 type PeerError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int
+	Message string
 	// Data is the peer's error data, omitted when larger than 4 KiB.
-	Data json.RawMessage `json:"data,omitempty"`
+	Data json.RawMessage
 }
 
 // LaunchError reports a failed launch of an ACP harness. Its Error text carries
@@ -91,28 +96,46 @@ func (e *LaunchError) Error() string {
 func (e *LaunchError) Unwrap() error { return e.cause }
 
 // Refused reports that no session can have been created: a fresh binding whose
-// harness is confirmed gone and whose session/new, if sent, was answered.
+// harness is confirmed gone and whose session/new either never reached it or
+// was answered with an error or without a session id.
 func (e *LaunchError) Refused() bool {
 	return e.Fresh && e.Exit.Confirmed && e.SessionNew != SessionNewPending
 }
 
-// replyWatcher counts the error responses the harness sends while a binding is
-// in flight. The SDK reports its own local failures (a disconnect, a context
-// end, a result it cannot decode) as the same error type as a peer's reply, so
-// only the wire tells a harness that answered with an error from one that did
-// not.
+// replyWatcher reads the harness's responses while a binding is in flight. It
+// counts error replies to any request, and judges the response to session/new.
+// The SDK reports its own local failures (a disconnect, a context end, a result
+// it cannot decode) as the same error type as a peer's reply, and reports a
+// context end even for a reply it already read, so only the wire tells a
+// harness that answered from one that did not. It decodes each frame as the
+// SDK does, so a frame the SDK drops is neither counted nor judged; one that
+// names session/new's id ends judging without a verdict.
 type replyWatcher struct {
-	r            io.Reader
-	partial      []byte
-	active       atomic.Bool
+	r       io.Reader
+	partial []byte
+	// overlong is set from dropping the start of a line longer than
+	// maxWatchedLine until that line's newline: the SDK reads the line whole,
+	// so its tail alone is never a frame.
+	overlong bool
+	active   atomic.Bool
+	// requests names the session/new request whose response is judged.
+	requests     *promptPipe
 	errorReplies atomic.Int64
+	// sessionNewReplied is set by the first response the SDK may route to
+	// session/new, or by a frame naming its id that the SDK drops; only the
+	// reader goroutine touches it.
+	sessionNewReplied bool
+	// sessionNewDeclined means that response was an error or a result without a
+	// session id.
+	sessionNewDeclined atomic.Bool
 }
 
-// maxWatchedLine bounds the bytes kept while waiting for a newline.
+// maxWatchedLine bounds the bytes kept while waiting for a newline. A longer
+// line is not judged.
 const maxWatchedLine = 1 << 20
 
-func newReplyWatcher(r io.Reader) *replyWatcher {
-	w := &replyWatcher{r: r}
+func newReplyWatcher(r io.Reader, requests *promptPipe) *replyWatcher {
+	w := &replyWatcher{r: r, requests: requests}
 	w.active.Store(true)
 	return w
 }
@@ -132,25 +155,86 @@ func (w *replyWatcher) scan(chunk []byte) {
 		end := bytes.IndexByte(w.partial, '\n')
 		if end < 0 {
 			if len(w.partial) > maxWatchedLine {
-				w.partial = nil
+				w.partial, w.overlong = nil, true
 			}
 			return
 		}
-		var f struct {
-			Method string
-			ID     json.RawMessage `json:"id"`
-			Error  json.RawMessage
+		if !w.overlong {
+			w.judge(w.partial[:end])
 		}
-		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) && isJSONValue(f.Error) {
-			w.errorReplies.Add(1)
-		}
+		w.overlong = false
 		w.partial = w.partial[end+1:]
 	}
 }
 
+// judge reads one whole line.
+func (w *replyWatcher) judge(line []byte) {
+	var f replyFrame
+	if json.Unmarshal(line, &f) != nil {
+		// The SDK drops a frame it cannot decode. One naming session/new's id
+		// may still be the harness's real answer, perhaps carrying a session
+		// id, so no later reply proves that no session exists: judging ends
+		// without a verdict.
+		var named struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(line, &named) == nil && w.requests.routesToSessionNew(named.ID) {
+			w.sessionNewReplied = true
+		}
+		return
+	}
+	if f.Method != "" || !isJSONValue(f.ID) {
+		return
+	}
+	if f.Error != nil {
+		w.errorReplies.Add(1)
+	}
+	// The SDK delivers only the first response it routes to a request, so a
+	// later duplicate never changes the verdict. A response routed to
+	// session/new under an id spelled another way, such as 2.0, ends judging
+	// without a verdict, which leaves the start uncertain.
+	if !w.sessionNewReplied && w.requests.routesToSessionNew(f.ID) {
+		w.sessionNewReplied = true
+		if w.requests.isSessionNewID(f.ID) {
+			w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
+		}
+	}
+}
+
+// replyFrame has the field types of the SDK's own message (anyMessage,
+// connection.go:24-31 in the pinned fork), decoded by the same encoding/json.
+// The SDK drops a line that does not decode into it (connection.go:438-442),
+// such as a "jsonrpc" that is not a string or an "error" that is not an error
+// object, so such a line fails here too. Params is left out: as raw JSON it
+// accepts every value.
+type replyFrame struct {
+	JSONRPC string            `json:"jsonrpc"`
+	ID      json.RawMessage   `json:"id"`
+	Method  string            `json:"method"`
+	Error   *acp.RequestError `json:"error"`
+	Result  json.RawMessage   `json:"result"`
+}
+
+// carriesNoSessionID reports whether a success reply's result, decoded as
+// SendRequest decodes a session/new result, has no session id. An absent result
+// decodes as the zero response. An undecodable result is not counted: delivered,
+// it leaves the binding uncertain, and read before the deadline it must too.
+func carriesNoSessionID(result json.RawMessage) bool {
+	var r acp.NewSessionResponse
+	if len(result) > 0 && json.Unmarshal(result, &r) != nil {
+		return false
+	}
+	return r.SessionId == ""
+}
+
+// answeredWithoutSession reports whether the response to session/new was an
+// error reply or a result without a session id.
+func (w *replyWatcher) answeredWithoutSession() bool {
+	return w.sessionNewDeclined.Load()
+}
+
 // isJSONValue reports whether a field is present and not JSON null. The SDK
-// reads a null "error" as absent and a null "id" as no reply to any request,
-// so neither makes a frame an error reply.
+// reads a null "id" as no reply to any request.
 func isJSONValue(raw json.RawMessage) bool {
 	v := bytes.TrimSpace(raw)
 	return len(v) > 0 && !bytes.Equal(v, []byte("null"))

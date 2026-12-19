@@ -2,6 +2,7 @@
 package acpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -89,19 +91,87 @@ const stderrWait = 500 * time.Millisecond
 // write lock. Cancel must not overtake a prompt that is still being marshaled.
 type promptPipe struct {
 	io.Writer
-	pending atomic.Pointer[chan struct{}]
+	pending      atomic.Pointer[chan struct{}]
+	sessionNewID atomic.Pointer[json.RawMessage]
+	// sessionNewUndelivered is set when a session/new write failed before the
+	// request's whole JSON text reached the harness's stdin.
+	sessionNewUndelivered atomic.Bool
 }
 
+// Write takes one whole frame: the SDK writes each message, newline included,
+// in a single call.
 func (w *promptPipe) Write(frame []byte) (int, error) {
+	// Only a frame that can matter is decoded. A prompt is sent only after
+	// pending is set, and a session/new request names its method in plain
+	// text. A session/new frame missed here is neither recorded nor judged,
+	// which can only leave the start uncertain, never refused.
+	var method string
+	var id json.RawMessage
+	if w.pending.Load() != nil || bytes.Contains(frame, []byte(acp.AgentMethodSessionNew)) {
+		method, id = frameEnvelope(frame)
+	}
+	if method == acp.AgentMethodSessionNew {
+		// Recorded before the write: the harness can answer as soon as it reads
+		// the frame.
+		id = bytes.TrimSpace(id)
+		w.sessionNewID.Store(&id)
+	}
 	n, err := w.Writer.Write(frame)
-	if ready := w.pending.Load(); ready != nil {
-		var envelope struct{ Method string }
-		if json.Unmarshal(frame, &envelope) == nil && envelope.Method == acp.AgentMethodSessionPrompt {
-			w.pending.Store(nil)
-			close(*ready)
-		}
+	// frame[:n] is all the harness can have read. Without the request's whole
+	// JSON text no reader can decode it; a request missing only its newline may
+	// still be decoded, by a streaming reader or by a line reader at end of
+	// input, so it counts as delivered.
+	if err != nil && method == acp.AgentMethodSessionNew && !json.Valid(frame[:n]) {
+		w.sessionNewUndelivered.Store(true)
+	}
+	if ready := w.pending.Load(); ready != nil && method == acp.AgentMethodSessionPrompt {
+		w.pending.Store(nil)
+		close(*ready)
 	}
 	return n, err
+}
+
+// isSessionNewID reports whether a response's id is byte for byte the
+// session/new request's, as a harness echoing the SDK's id writes it.
+func (w *promptPipe) isSessionNewID(id json.RawMessage) bool {
+	sent := w.sessionNewID.Load()
+	return sent != nil && bytes.Equal(bytes.TrimSpace(id), *sent)
+}
+
+// routesToSessionNew reports whether the SDK may deliver a response with this
+// id as the session/new reply. The SDK keys a response by
+// canonicalJSONRPCIDKey (connection.go:201, applied at connection.go:601-609
+// in the pinned fork), under which numbers of equal value, such as 2 and 2.0,
+// name one request, and keys each request it sends by its plain unsigned
+// integer id (prepareRequest, connection.go:782-798). Two JSON numbers of
+// equal value parse to the same float64, so comparing float64 values misses
+// no id the SDK matches. It can match an id the SDK does not, such as
+// 2.0000000000000001, which only ends judging early and leaves the start
+// uncertain.
+func (w *promptPipe) routesToSessionNew(id json.RawMessage) bool {
+	sent := w.sessionNewID.Load()
+	if sent == nil {
+		return false
+	}
+	got, err := strconv.ParseFloat(string(bytes.TrimSpace(id)), 64)
+	if err != nil {
+		return false
+	}
+	want, err := strconv.ParseFloat(string(*sent), 64)
+	return err == nil && got == want
+}
+
+// frameEnvelope is a frame's JSON-RPC method and id, both empty for a frame
+// that does not decode.
+func frameEnvelope(frame []byte) (method string, id json.RawMessage) {
+	var envelope struct {
+		Method string
+		ID     json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(frame, &envelope) != nil {
+		return "", nil
+	}
+	return envelope.Method, envelope.ID
 }
 
 const closeLimit = 2 * time.Second
@@ -328,7 +398,7 @@ func (s *Session) notePeerError(err error, before int64) {
 // process group, captured stderr, and a connection over freshly claimed stdio
 // pipes. The caller starts the command and closes childEnds, the child's pipe
 // ends.
-func (s *Session) connectHarness(cmd *exec.Cmd, input io.Writer) (output *os.File, childEnds []*os.File, err error) {
+func (s *Session) connectHarness(cmd *exec.Cmd, input *promptPipe) (output *os.File, childEnds []*os.File, err error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = procgroup.SysProcAttr()
 	}
@@ -346,7 +416,7 @@ func (s *Session) connectHarness(cmd *exec.Cmd, input io.Writer) (output *os.Fil
 	// A file, not a writer: os/exec starts no copy goroutine that a descendant
 	// holding the pipe could keep alive.
 	cmd.Stdout, cmd.Stderr = childOut, childErr
-	s.replies = newReplyWatcher(output)
+	s.replies = newReplyWatcher(output, input)
 	s.conn = acp.NewClientSideConnection((*callbacks)(s), input, s.replies)
 	// Install before Start: the SDK's default parse diagnostics include raw frames.
 	s.conn.SetLogger(slog.New(slog.DiscardHandler))
@@ -376,12 +446,18 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 		}
 		return nil
 	}
-	// Pending unless the harness answers with an error or with no session id: a
-	// request that may have created a session is never reported as refused.
+	// Pending unless the request never reached the harness, or the harness
+	// answers with an error or with no session id: a request that may have
+	// created a session is never reported as refused. A failed NewSession may
+	// still follow such an answer, read just before the deadline, so the reply
+	// watcher decides.
 	s.setTrace(StepSessionNew, SessionNewPending)
 	before := s.replies.errorReplies.Load()
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
-	if (err == nil && r.SessionId == "") || (err != nil && s.errorReplied(before)) {
+	switch {
+	case err != nil && s.input.sessionNewUndelivered.Load():
+		s.setTrace(StepSessionNew, SessionNewNotSent)
+	case (err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession()):
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {

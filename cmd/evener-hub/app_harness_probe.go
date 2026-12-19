@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
@@ -59,7 +60,7 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 		// A successful check also refreshes the config options this
 		// installation advertises, so New Session selectors stay current
 		// without a launch.
-		_ = acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), acpprofile.FromSessionConfigOptions(child.ConfigOptions()))
+		_ = acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), acplaunch.AdvertisedOptions(child.ConfigOptions()))
 		if err == nil {
 			return "opened", acpdiag.Diagnostic{}, false
 		}
@@ -68,7 +69,7 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 	if errors.Is(err, acpclient.ErrStartAuthRequired) {
 		outcome = "loginRequired"
 	}
-	d, record = acpdiag.Build(ctx, acpdiag.Input{
+	d, record = acplaunch.Diagnose(ctx, acplaunch.Input{
 		Root: root, ID: profile.ID, Profile: profile, Resolved: true,
 		Env: cmd.Env, Launcher: acpdiag.LauncherCheck, WorkingDir: dir, Err: err, Now: time.Now(),
 	})

@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
@@ -50,7 +51,7 @@ func hubHarnessOptions(ctx context.Context, cfg hubcore.WebConfig, params appwir
 	if err != nil {
 		return appwire.HarnessOptionsResponse{Options: []appwire.HarnessConfigOption{}}, appwire.Unavailable("The harness did not report its options.")
 	}
-	advertised := acpprofile.FromSessionConfigOptions(options)
+	advertised := acplaunch.AdvertisedOptions(options)
 	// The cache is an optimization for later New Session opens; a harness
 	// whose options cannot be persisted still answers this call.
 	if err := acpprofile.SaveAdvertisedOptions(root, id, profile.Fingerprint(), advertised); err != nil {

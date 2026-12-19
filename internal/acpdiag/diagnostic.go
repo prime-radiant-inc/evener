@@ -1,18 +1,15 @@
-// Package acpdiag turns a failed ACP harness launch and the profile's
-// inventory facts into one classified diagnostic, renders it per audience, and
-// owns the per-profile record of the latest failure. Nothing here decides
-// whether a harness may launch.
+// Package acpdiag defines the classified diagnostic of a failed ACP harness
+// launch, renders it per audience, and owns the per-profile record of the
+// latest failure. It imports neither the ACP client nor the SDK. Nothing here
+// decides whether a harness may launch.
 package acpdiag
 
 import (
-	"context"
-	"errors"
-	"os/user"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
@@ -70,30 +67,50 @@ type EnvName struct {
 	Set  bool   `json:"set"`
 }
 
+// Exit describes how the harness process ended. Code and Signal are valid only
+// when Confirmed.
+type Exit struct {
+	Code   int    `json:"code"`
+	Signal string `json:"signal"`
+	// ByEvener means Evener killed the process: its teardown, its context, or
+	// its command's own cancellation.
+	ByEvener bool `json:"by_evener"`
+	// Confirmed means the process was reaped.
+	Confirmed bool `json:"confirmed"`
+}
+
+// PeerError is the JSON-RPC error the harness itself replied with.
+type PeerError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	// Data is the peer's error data, omitted when larger than 4 KiB.
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
 // Diagnostic describes one failed harness launch. ID is the profile id.
 // NextStep is what the operator does about Class. PATH, Account, DeclaredEnv,
 // Peer, Stderr and Error are the Detail tier. Error is Evener's own text for
 // the failure, which never carries harness output.
 type Diagnostic struct {
-	ID                string               `json:"id"`
-	Time              time.Time            `json:"time"`
-	Launcher          Launcher             `json:"launcher"`
-	WorkingDir        string               `json:"working_dir,omitempty"`
-	Class             Class                `json:"class"`
-	NextStep          string               `json:"next_step"`
-	Step              string               `json:"step,omitempty"`
-	ElapsedMS         int64                `json:"elapsed_ms"`
-	Exit              acpclient.Exit       `json:"exit"`
-	Resolution        Resolution           `json:"resolution"`
-	InitializeName    string               `json:"initialize_name,omitempty"`
-	InitializeVersion string               `json:"initialize_version,omitempty"`
-	AgentVersion      string               `json:"agent_version,omitempty"`
-	PATH              string               `json:"path,omitempty"`
-	Account           string               `json:"account,omitempty"`
-	DeclaredEnv       []EnvName            `json:"declared_env,omitempty"`
-	Peer              *acpclient.PeerError `json:"peer,omitempty"`
-	Stderr            string               `json:"stderr,omitempty"`
-	Error             string               `json:"error,omitempty"`
+	ID                string     `json:"id"`
+	Time              time.Time  `json:"time"`
+	Launcher          Launcher   `json:"launcher"`
+	WorkingDir        string     `json:"working_dir,omitempty"`
+	Class             Class      `json:"class"`
+	NextStep          string     `json:"next_step"`
+	Step              string     `json:"step,omitempty"`
+	ElapsedMS         int64      `json:"elapsed_ms"`
+	Exit              Exit       `json:"exit"`
+	Resolution        Resolution `json:"resolution"`
+	InitializeName    string     `json:"initialize_name,omitempty"`
+	InitializeVersion string     `json:"initialize_version,omitempty"`
+	AgentVersion      string     `json:"agent_version,omitempty"`
+	PATH              string     `json:"path,omitempty"`
+	Account           string     `json:"account,omitempty"`
+	DeclaredEnv       []EnvName  `json:"declared_env,omitempty"`
+	Peer              *PeerError `json:"peer,omitempty"`
+	Stderr            string     `json:"stderr,omitempty"`
+	Error             string     `json:"error,omitempty"`
 }
 
 // Summary returns a diagnostic holding only the Summary fields. It names each
@@ -109,65 +126,6 @@ func (d Diagnostic) Summary() Diagnostic {
 	}
 }
 
-// Input is everything Build needs about one failed launch. Resolved is true
-// when Lookup succeeded and Profile is the profile that was launched.
-type Input struct {
-	Root, ID   string
-	Profile    acpprofile.Profile
-	Resolved   bool
-	Env        []string
-	Launcher   Launcher
-	WorkingDir string
-	Err        error
-	Now        time.Time
-	// KeepCancelled reports a cancelled launch too, for a caller that is
-	// stopped from outside and whose stopper decides what the stop means.
-	KeepCancelled bool
-}
-
-// Build classifies a failed launch from the profile's inventory facts and the
-// launch error. It returns false when there is nothing to report: no error, or
-// a launch the caller cancelled unless Input.KeepCancelled is set. When the
-// profile did not resolve there is no profile to probe, so Build never runs
-// the agent.
-func Build(ctx context.Context, in Input) (Diagnostic, bool) {
-	if in.Err == nil || (errors.Is(in.Err, context.Canceled) && !in.KeepCancelled) {
-		return Diagnostic{}, false
-	}
-	if in.KeepCancelled {
-		// The probes below must outlive the cancellation they report.
-		ctx = context.WithoutCancel(ctx)
-	}
-	d := Diagnostic{ID: in.ID, Time: in.Now, Launcher: in.Launcher, WorkingDir: in.WorkingDir, Error: in.Err.Error()}
-	d.PATH, _ = lookupEnv(in.Env, "PATH")
-
-	entry, found, inspectErr := acpprofile.Inspect(in.Root, in.ID)
-	if inspectErr != nil {
-		d.Resolution.RegistryError = inspectErr.Error()
-	} else if found {
-		d.Resolution = ResolutionFrom(entry)
-	}
-	d.Class = classify(d.Resolution, found && entry.Registered, in.Resolved, inspectErr, in.Err)
-
-	if le, ok := errors.AsType[*acpclient.LaunchError](in.Err); ok {
-		d.Step, d.ElapsedMS, d.Exit, d.Peer, d.Stderr = string(le.Step), le.Elapsed.Milliseconds(), le.Exit, le.Peer, le.Stderr
-		d.InitializeName, d.InitializeVersion = le.InitializeName, le.InitializeVersion
-	}
-	if in.Resolved {
-		secrets := in.Profile.Secrets(in.Profile.NewCommand(ctx, in.WorkingDir))
-		d.AgentVersion = acpclient.ScrubIdentity(in.Profile.Version(ctx), secrets)
-		for _, name := range in.Profile.DeclaredEnv() {
-			_, set := lookupEnv(in.Env, name)
-			d.DeclaredEnv = append(d.DeclaredEnv, EnvName{Name: name, Set: set})
-		}
-	}
-	if u, err := user.Current(); err == nil {
-		d.Account = u.Username
-	}
-	d.NextStep = nextStep(d)
-	return d, true
-}
-
 // LookupEnv returns the last value env assigns to name, as exec resolves
 // duplicates.
 func LookupEnv(env []string, name string) (value string, set bool) {
@@ -177,8 +135,4 @@ func LookupEnv(env []string, name string) (value string, set bool) {
 		}
 	}
 	return value, set
-}
-
-func lookupEnv(env []string, name string) (value string, set bool) {
-	return LookupEnv(env, name)
 }

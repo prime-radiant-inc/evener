@@ -103,17 +103,17 @@ func resolveCommand(name string, dirs []string) string {
 	return chosen
 }
 
-func managedIDs(root string) (map[string]bool, error) {
+func managedIDs(path string) (map[string]bool, error) {
 	var config struct {
 		Enabled []string `toml:"enabled"`
 	}
-	md, err := toml.DecodeFile(filepath.Join(root, managedFile), &config)
+	md, err := toml.DecodeFile(path, &config)
 	ids := map[string]bool{}
 	if errors.Is(err, os.ErrNotExist) {
 		return ids, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(root, managedFile), err)
+		return nil, err
 	}
 	if keys := md.Undecoded(); len(keys) > 0 {
 		return nil, fmt.Errorf("unknown managed ACP registry key %q", keys[0])
@@ -128,13 +128,18 @@ func managedIDs(root string) (map[string]bool, error) {
 }
 
 func registry(root string) ([]registryRow, map[string]bool, error) {
-	manual, policies, err := manualProfiles(root)
-	if err != nil {
-		return nil, nil, err
+	if !filepath.IsAbs(root) {
+		return nil, nil, errors.New("ACP profile registry requires an absolute host state directory")
 	}
-	enabled, err := managedIDs(root)
+	manualPath := filepath.Join(root, "acp-harnesses.toml")
+	manual, policies, err := manualProfiles(manualPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, registryFileError(manualPath, err)
+	}
+	managedPath := filepath.Join(root, managedFile)
+	enabled, err := managedIDs(managedPath)
+	if err != nil {
+		return nil, nil, registryFileError(managedPath, err)
 	}
 	rows := make([]registryRow, 0, len(manual)+len(recipes))
 	seen := map[string]bool{}

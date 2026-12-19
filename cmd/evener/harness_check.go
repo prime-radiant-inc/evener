@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
@@ -110,7 +111,7 @@ func runHarnessCheck(args []string, stdout, stderr io.Writer) int {
 
 	// The check's deadline may be spent; the diagnostic's version probe has
 	// its own bound.
-	d, ok := acpdiag.Build(context.WithoutCancel(ctx), acpdiag.Input{
+	d, ok := acplaunch.Diagnose(context.WithoutCancel(ctx), acplaunch.Input{
 		Root: root, ID: id, Profile: profile, Resolved: resolved,
 		Env: env, Launcher: acpdiag.LauncherCheck, WorkingDir: dir, Err: err, Now: time.Now(),
 	})

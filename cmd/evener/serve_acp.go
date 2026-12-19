@@ -30,6 +30,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/reviewmcp"
@@ -239,7 +240,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// the cache refresh so overridden currentValues never replace defaults
 		// shown on the next New Session draft.
 		if resume == "" && len(initial) == 0 {
-			advertised := acpprofile.FromSessionConfigOptions(child.ConfigOptions())
+			advertised := acplaunch.AdvertisedOptions(child.ConfigOptions())
 			if saveErr := acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), advertised); saveErr != nil {
 				_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve: could not record harness config options")
 			}
@@ -671,7 +672,7 @@ func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, pro
 	if env == nil {
 		env = l.profile.Environment(os.Environ())
 	}
-	in := acpdiag.Input{
+	in := acplaunch.Input{
 		Root: l.root, ID: profileID, Profile: l.profile, Resolved: l.resolved,
 		Env: env, Launcher: launcher, WorkingDir: cwd, Err: openErr,
 	}
@@ -685,16 +686,16 @@ func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, pro
 	}
 	in.Now = time.Now()
 	in.KeepCancelled = true
-	if d, ok := acpdiag.Build(ctx, in); ok {
+	if d, ok := acplaunch.Diagnose(ctx, in); ok {
 		reportDiagnosticFailure(out, profileID, acpdiag.WriteLaunchFile(diagnosticFile, d))
 	}
 }
 
 // recordLaunchDiagnostic files why a harness failed to launch in its profile's
 // history. A failure to file it never changes the launch's outcome.
-func recordLaunchDiagnostic(ctx context.Context, out io.Writer, in acpdiag.Input) {
+func recordLaunchDiagnostic(ctx context.Context, out io.Writer, in acplaunch.Input) {
 	in.Now = time.Now()
-	if d, ok := acpdiag.Build(ctx, in); ok {
+	if d, ok := acplaunch.Diagnose(ctx, in); ok {
 		reportDiagnosticFailure(out, in.ID, acpdiag.Record(in.Root, d))
 	}
 }
