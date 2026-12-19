@@ -34,13 +34,19 @@ func harnessFailureFile(t *testing.T, stateDir string) string {
 
 func TestHarnessFailureRoundTrip(t *testing.T) {
 	stateDir := t.TempDir()
-	want := harnessFailureTestDiagnostic()
-	if err := SaveHarnessFailure(stateDir, harnessFailureTestSession, want); err != nil {
+	saved := harnessFailureTestDiagnostic()
+	saved.NextStep = "stale"
+	if err := SaveHarnessFailure(stateDir, harnessFailureTestSession, saved); err != nil {
 		t.Fatal(err)
 	}
 	got, found, err := LoadHarnessFailure(stateDir, harnessFailureTestSession)
 	if err != nil || !found {
 		t.Fatalf("load = found %v, err %v", found, err)
+	}
+	want := saved
+	want.NextStep = acpdiag.NextStep(saved)
+	if want.NextStep == saved.NextStep {
+		t.Fatal("derived next step equals the stale value; the test proves nothing")
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("load = %+v, want %+v", got, want)
@@ -73,6 +79,24 @@ func TestLoadUnreadableHarnessFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(`{"id":"cla`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := LoadHarnessFailure(stateDir, harnessFailureTestSession); found || err == nil {
+		t.Fatalf("load = found %v, err %v; want not found and an error", found, err)
+	}
+}
+
+func TestLoadSymlinkedHarnessFailure(t *testing.T) {
+	stateDir := t.TempDir()
+	path := harnessFailureFile(t, stateDir)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target.json")
+	if err := os.WriteFile(target, []byte(`{"id":"claude"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, err := LoadHarnessFailure(stateDir, harnessFailureTestSession); found || err == nil {

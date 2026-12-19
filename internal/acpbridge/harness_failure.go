@@ -38,8 +38,9 @@ func SaveHarnessFailure(stateDir, sessionID string, d acpdiag.Diagnostic) error 
 }
 
 // LoadHarnessFailure returns the thread's harness failure. found is false,
-// with a nil error, when none is stored. A corrupt or unreadable file returns
-// a non-nil error.
+// with a nil error, when none is stored. NextStep is derived from the loaded
+// diagnostic, so a file written under older text shows the current text. A
+// corrupt or unreadable file returns a non-nil error.
 func LoadHarnessFailure(stateDir, sessionID string) (d acpdiag.Diagnostic, found bool, err error) {
 	path, err := harnessFailurePath(stateDir, sessionID)
 	if err != nil {
@@ -59,6 +60,7 @@ func LoadHarnessFailure(stateDir, sessionID string) (d acpdiag.Diagnostic, found
 	if err := json.Unmarshal(data, &d); err != nil {
 		return acpdiag.Diagnostic{}, false, fmt.Errorf("decode harness failure for %s: %w", sessionID, err)
 	}
+	d.NextStep = acpdiag.NextStep(d)
 	return d, true, nil
 }
 
@@ -68,6 +70,11 @@ func ClearHarnessFailure(stateDir, sessionID string) error {
 	path, err := harnessFailurePath(stateDir, sessionID)
 	if err != nil {
 		return err
+	}
+	// Every successful resume clears; a file that is not there needs no
+	// directory sync.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
 	return fsatomic.Remove(path)
 }
