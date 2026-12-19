@@ -29,7 +29,6 @@ import Testing
             return notice.failedHook
         })
         #expect(failedHook.memberOf == first.id)
-        #expect(failedHook.countsAsAction)
         #expect(failedHook.isLastMember)
     }
 

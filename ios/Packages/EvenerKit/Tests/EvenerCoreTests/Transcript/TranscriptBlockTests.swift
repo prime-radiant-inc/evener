@@ -827,8 +827,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             "step:call-a", "hook-failed", "context", "nudge", "hook", "handoff", "reminder", "round:round-t:reasoning",
             "step:call-b",
         ])
-        #expect(members.map(\.countsAsAction) == [true, true, true, false, true, true, false, false, true])
-        // The failed hook counts as a failure.
+        // Counted: the two calls, both hook results, the hook context and the
+        // notes hand-over. The failed hook counts as a failure.
         #expect(group.block.actionTally == ActionTally(count: 6, failed: 1, isRunning: false))
         #expect(blocks.last.map { shape([$0]) } == ["prose0"])
 

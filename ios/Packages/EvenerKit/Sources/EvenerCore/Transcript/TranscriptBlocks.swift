@@ -90,16 +90,6 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
 
-    /// Whether the block is one of the actions its group's count line
-    /// counts: a call, failed or not, a hook's result, or notes handed over.
-    /// A thought, a nudge or a reminder is listed among them uncounted.
-    public var countsAsAction: Bool {
-        switch content {
-        case .step(let row, _), .row(let row, _): row.countsAsAction
-        default: false
-        }
-    }
-
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
         switch content {
