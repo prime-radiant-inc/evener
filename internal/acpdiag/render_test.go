@@ -98,3 +98,26 @@ func TestNextStepNamesTheProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestNextStepHasNoMarkdownBackticks(t *testing.T) {
+	for _, class := range []Class{
+		ClassRegistryUnreadable, ClassNotEnabled, ClassProgramMissing, ClassConnectorUnavailable, ClassSpawnFailed,
+		ClassLoginRequired, ClassProtocolMismatch, ClassHarnessError, ClassTimedOut, ClassExited, ClassUnknown,
+	} {
+		if step := NextStep(Diagnostic{ID: "office-7", Class: class}); strings.Contains(step, "`") {
+			t.Errorf("class %q next step carries a backtick: %q", class, step)
+		}
+	}
+}
+
+func TestHeadlineOmitsElapsedThatRoundsToZero(t *testing.T) {
+	at := func(ms int64) string {
+		return headline(Diagnostic{Class: ClassTimedOut, Step: "initialize", ElapsedMS: ms})
+	}
+	if at(3) != at(0) {
+		t.Errorf("sub-resolution elapsed changed the headline: %q vs %q", at(3), at(0))
+	}
+	if at(800) == at(0) {
+		t.Errorf("control: a measurable elapsed did not change the headline: %q", at(800))
+	}
+}
