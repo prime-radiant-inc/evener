@@ -517,11 +517,11 @@ func TestEndedReportsAHarnessThatExitedAfterBind(t *testing.T) {
 }
 
 func TestEndedScrubsHandedSecrets(t *testing.T) {
-	const argSecret = "arg-secret-0123"
-	s := openBound(t, "exit-after-bind", map[string]string{argSecret: "<arg 1>"}, "first", argSecret)
+	const handedArg = "handed-argument-0123"
+	s := openBound(t, "exit-after-bind", map[string]string{handedArg: "<arg 1>"}, "first", handedArg)
 	waitDone(t, s)
 	le := s.Ended()
-	if strings.Contains(le.Stderr, argSecret) || !strings.Contains(le.Stderr, "<arg 1>") {
+	if strings.Contains(le.Stderr, handedArg) || !strings.Contains(le.Stderr, "<arg 1>") {
 		t.Fatalf("stderr %q", le.Stderr)
 	}
 }
