@@ -9,8 +9,8 @@
 //     ways a configuration cannot be turned into one, and
 //   - BuildServerTransport adds the shared OAuth authenticator around a
 //     server's static headers for OAuth-eligible http and sse servers, and
-//   - ObserveTransportAuthRefusals wraps an http or sse transport's HTTP
-//     client so typed auth failures on GET stream requests reach an observer.
+//   - ObserveTransportAuth wraps an http or sse transport's HTTP client so
+//     typed auth failures on GET stream requests reach an observer.
 //
 // The stdio transport is deliberately not built here: the probe only checks that
 // a configured command is on PATH, while the manager starts the process (see
@@ -251,24 +251,6 @@ func buildServerTransport(cfg mcpconfig.ServerConfig, client *http.Client, opts 
 			DisableStandaloneSSE: opts.DisableStandaloneSSE,
 		}, nil
 	}
-}
-
-// ObserveTransportAuthRefusals returns a copy of an http or sse SDK transport
-// whose HTTP client reports typed mcpauth.AuthError failures observed on GET
-// requests to observe. It copies the transport and its HTTP client rather than
-// mutating either; a nil HTTPClient gets a zero client over
-// http.DefaultTransport. Non-http/sse transports and nil typed inputs are
-// returned unchanged, and a nil observe callback receives no reports.
-func ObserveTransportAuthRefusals(transport mcpsdk.Transport, observe func(*mcpauth.AuthError)) mcpsdk.Transport {
-	var observeErr func(error)
-	if observe != nil {
-		observeErr = func(err error) {
-			if authErr, ok := errors.AsType[*mcpauth.AuthError](err); ok {
-				observe(authErr)
-			}
-		}
-	}
-	return ObserveTransportAuth(transport, observeErr, nil)
 }
 
 // ObserveTransportAuth wraps an http or sse transport to report GET auth and
@@ -663,6 +645,11 @@ func (h *HeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (h *HeaderRoundTripper) Unwrap() http.RoundTripper { return h.Base }
+
+// StaticHeaders reports the headers this wrapper injects, identifying static
+// MCP server headers for consumers such as OAuth token requests that must not
+// inherit them.
+func (h *HeaderRoundTripper) StaticHeaders() map[string]string { return h.Headers }
 
 // CloseIdleConnections delegates to Base when it supports idle-connection
 // cleanup, so http.Client.CloseIdleConnections keeps working through the

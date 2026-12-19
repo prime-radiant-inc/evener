@@ -68,19 +68,13 @@ func (a *Authenticator) RefreshDrainTimeout() time.Duration {
 }
 
 // ClientOptions configures clients returned by NewHTTPClient.
-type ClientOptions struct {
-	// OnCredentialFingerprint, when set, is notified with the endpoint's store
-	// CredentialFingerprint whenever this transport binds a credential or
-	// updates store state for its bound credential, so callers never stamp a
-	// session with a post-logout or post-switch fingerprint.
-	OnCredentialFingerprint func(string)
-}
+type ClientOptions struct{}
 
 // NewHTTPClient returns a clone of base whose transport performs MCP OAuth
 // authentication for canonicalEndpoint's origin and whose CheckRedirect
 // enforces origin and downgrade policy. base is never mutated; when base is
 // nil, a.HTTPClient is used, falling back to a default transport clone.
-func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint string, cfg Config, opts ClientOptions) (*http.Client, error) {
+func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint string, cfg Config, _ ClientOptions) (*http.Client, error) {
 	if a == nil || a.Store == nil {
 		return nil, &AuthError{
 			Kind:    ErrKindConfiguration,
@@ -135,7 +129,7 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 	manager := a.Manager
 	if manager == nil {
 		manager = NewTokenManager(a.Store, ManagerOptions{
-			HTTPClient: discoveryClient,
+			HTTPClient: a.tokenHTTPClient(effectiveBase),
 			Now:        a.nowTime,
 		})
 	}
@@ -148,7 +142,6 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 		endpoint:        endpoint,
 		endpointURL:     endpointURL,
 		cfg:             cfg,
-		onFingerprint:   opts.OnCredentialFingerprint,
 	}
 	var client http.Client
 	var inheritedCheckRedirect func(*http.Request, []*http.Request) error
@@ -209,6 +202,47 @@ func defaultTransportClone() http.RoundTripper {
 		return transport.Clone()
 	}
 	return http.DefaultTransport
+}
+
+// staticHeaderTransport is a caller-supplied transport that injects static MCP
+// server headers. Its headers must not apply to OAuth token requests.
+type staticHeaderTransport interface {
+	StaticHeaders() map[string]string
+	Unwrap() http.RoundTripper
+}
+
+func stripStaticHeaderTransport(transport http.RoundTripper) (http.RoundTripper, bool) {
+	stripped := false
+	for {
+		headerRT, ok := transport.(staticHeaderTransport)
+		if !ok {
+			return transport, stripped
+		}
+		transport = headerRT.Unwrap()
+		stripped = true
+	}
+}
+
+// tokenHTTPClient returns the HTTP client TokenManager uses for token endpoint
+// requests. Static MCP headers must not overwrite the form Content-Type token
+// requests set, so prefer the authenticator's own unwrapped client and
+// otherwise strip the static-header wrapper from base while keeping its TLS
+// and transport settings.
+func (a *Authenticator) tokenHTTPClient(base *http.Client) *http.Client {
+	if a != nil && a.HTTPClient != nil {
+		if _, wrapped := stripStaticHeaderTransport(a.HTTPClient.Transport); !wrapped {
+			copied := *a.HTTPClient
+			return &copied
+		}
+	}
+	if base == nil {
+		return nil
+	}
+	copied := *base
+	if stripped, wrapped := stripStaticHeaderTransport(base.Transport); wrapped {
+		copied.Transport = stripped
+	}
+	return &copied
 }
 
 func authRedirectPolicy(inherited func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {

@@ -1789,6 +1789,7 @@ func TestManager_HTTPTerminal403ReplacesBeforeNextCall(t *testing.T) {
 		t.Fatalf("NewManager outcomes = %+v", outcomes)
 	}
 	defer mgr.Close()
+	defer releaseFirst()
 	reg := tool.NewRegistry()
 	if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 		t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -1889,7 +1890,11 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 			if dialCount.Add(1) == 2 {
 				enteredOnce.Do(func() { close(replacementEntered) })
-				<-releaseReplacement
+				select {
+				case <-releaseReplacement:
+				case <-dialCtx.Done():
+					return nil, dialCtx.Err()
+				}
 			}
 			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
 		}
@@ -1900,6 +1905,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
 		defer mgr.Close()
+		defer release()
 		reg := tool.NewRegistry()
 		if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 			t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -2008,7 +2014,11 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 		dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 			if dialCount.Add(1) == 2 {
 				enteredOnce.Do(func() { close(replacementEntered) })
-				<-releaseReplacement
+				select {
+				case <-releaseReplacement:
+				case <-dialCtx.Done():
+					return nil, dialCtx.Err()
+				}
 			}
 			return transportForConfigWithEnvAuth(cfg, os.Environ, auth)
 		}
@@ -2018,6 +2028,7 @@ func TestManager_ParallelToolCallsWaitOnSessionReplacement(t *testing.T) {
 			t.Fatalf("NewManager outcomes = %+v", outcomes)
 		}
 		defer mgr.Close()
+		defer release()
 		reg := tool.NewRegistry()
 		if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 			t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -2204,6 +2215,9 @@ func TestManager_CloseAbortsAndJoinsActiveReconnectFlight(t *testing.T) {
 	dialStarted := make(chan struct{})
 	dialCanceled := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
 	dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 		if calls.Add(1) == 1 {
 			return nil, errors.New("first connect down")
@@ -2248,7 +2262,7 @@ func TestManager_CloseAbortsAndJoinsActiveReconnectFlight(t *testing.T) {
 		t.Fatal("Manager.Close returned before the active reconnect flight finished")
 	default:
 	}
-	close(release)
+	unblock()
 	select {
 	case <-closeDone:
 	case <-time.After(5 * time.Second):

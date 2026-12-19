@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -338,4 +339,84 @@ func sessionAuthToolNames(defs []llm.ToolDefinition) []string {
 		names[i] = td.Name
 	}
 	return names
+}
+
+func TestSessionInitMCPRegistersProtectedServerFromSavedCredential(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const accessToken = "session-init-driven-access"
+
+	oauth := newSessionAuthOAuthServer(t)
+	oauth.handle("/token", func(w http.ResponseWriter, _ *http.Request) {
+		writeSessionAuthJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+	})
+	gate := &sessionAuthGate{}
+	gate.set(accessToken)
+	srv := newSessionAuthMCPTLSServer(t, "http", newSessionAuthEchoServer("protected", "protected-ok"), func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gate.allows(r) {
+				writeSessionAuthChallenge(w, http.StatusUnauthorized, oauth.prmURL(), "files:read")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	endpoint := sessionAuthCanonicalEndpoint(t, srv.URL)
+	oauth.serveMetadata(endpoint)
+
+	storeRoot := filepath.Join(t.TempDir(), "mcp-oauth")
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	sessionAuthSaveToken(t, store, oauth.srv.URL, endpoint, accessToken)
+
+	mcpConfig := map[string]any{
+		"mcpServers": map[string]any{
+			"protected": map[string]any{
+				"type":  "http",
+				"url":   srv.URL,
+				"oauth": map[string]any{"clientId": sessionAuthClientID},
+			},
+		},
+	}
+	configData, err := json.Marshal(mcpConfig)
+	if err != nil {
+		t.Fatalf("marshal MCP config: %v", err)
+	}
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(configPath, configData, 0o600); err != nil {
+		t.Fatalf("write MCP config: %v", err)
+	}
+
+	client := newSessionAuthTLSClient(t, oauth.srv, srv)
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)))
+	sess.httpClient = client
+	sess.cfg.MCPConfigFiles = []string{configPath}
+	sess.cfg.MCPOAuthStoreRoot = storeRoot
+	if err := sess.initMCP(); err != nil {
+		t.Fatalf("initMCP: %v", err)
+	}
+	if sess.mcpMgr == nil {
+		t.Fatal("mcpMgr is nil after initMCP with a protected configured server")
+	}
+	if !slices.Contains(sessionAuthToolNames(sess.mcpTools), "protected__echo") {
+		t.Fatalf("mcpTools missing protected__echo; got %v", sessionAuthToolNames(sess.mcpTools))
+	}
+	if sess.reg.Get("protected__echo") == nil {
+		t.Fatal("protected__echo was not registered during startup")
+	}
+	res := sess.reg.ExecuteCall(ctx, sess.env, llm.ToolCallData{
+		ID:        "call_protected",
+		Name:      "protected__echo",
+		Arguments: json.RawMessage(`{}`),
+	})
+	if res.IsError {
+		t.Fatalf("protected__echo call errored: %s", res.Output)
+	}
+	if res.Output != "protected-ok" {
+		t.Fatalf("protected__echo output = %q, want %q", res.Output, "protected-ok")
+	}
 }

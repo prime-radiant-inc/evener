@@ -126,12 +126,10 @@ type conn struct {
 	// unchanged.
 	now func() time.Time
 
-	// lifeCtx and lifeCancel own the current session's transport lifetime.
-	// They are created for each connection attempt, stay live after a
-	// successful connect (so an SSE hanging GET stream or streamable
-	// connection outlives connectOne), and are canceled when the session is
-	// displaced or Close runs.
-	lifeCtx    context.Context
+	// lifeCancel owns the current session's transport lifetime. It is created
+	// for each connection attempt, stays live after a successful connect (so
+	// an SSE hanging GET stream or streamable connection outlives connectOne),
+	// and is canceled when the session is displaced or Close runs.
 	lifeCancel context.CancelFunc
 
 	// authErr caches the typed auth refusal that marked this connection
@@ -166,9 +164,8 @@ type reconnectFlight struct {
 	canceled bool
 	cancel   context.CancelFunc
 
-	session *mcpsdk.ClientSession
-	ok      bool
-	err     error
+	ok  bool
+	err error
 }
 
 func newReconnectFlight(cancel context.CancelFunc) *reconnectFlight {
@@ -455,7 +452,6 @@ func connectOneWithFingerprint(ctx context.Context, client *mcpsdk.Client, cfg m
 		tools:           tools,
 		origNames:       origNames,
 		status:          "connected",
-		lifeCtx:         lifetime,
 		lifeCancel:      lifeCancel,
 		authFingerprint: authFP,
 		authObserver:    observer,
@@ -1031,7 +1027,6 @@ func failRegister(c *conn, reg *tool.Registry, added []string, err error) Server
 	oldObs := c.authObserver
 	c.session = nil
 	c.lifeCancel = nil
-	c.lifeCtx = nil
 	c.authObserver = nil
 	c.status = "failed"
 	c.connectFailed = false
@@ -1232,150 +1227,11 @@ func (m *Manager) connectIfRetryable(ctx context.Context, c *conn) (attempted, n
 			}
 			return true, false, replaceErr
 		}
-		c.mu.Lock()
-		if c.closed || c.reconnecting || c.status == "failed" || (c.status != "needs_auth" && !c.latched) {
-			c.mu.Unlock()
-			return false, false, nil
-		}
-	}
-	inBackoff := c.clock().Before(c.backoffUntil)
-	if inBackoff {
-		if c.fingerprint == nil {
-			c.mu.Unlock()
-			return false, false, nil
-		}
+	} else {
 		c.mu.Unlock()
-		currentFingerprint := c.currentFingerprint()
-		c.mu.Lock()
-		if c.closed || c.reconnecting || (!c.connectFailed && c.status != "needs_auth" && !c.latched) {
-			c.mu.Unlock()
-			return false, false, nil
-		}
-		bypassBackoff := currentFingerprint != c.authFingerprint
-		if !bypassBackoff && c.clock().Before(c.backoffUntil) {
-			c.mu.Unlock()
-			return false, false, nil
-		}
 	}
-	flightCtx, flightCancel := context.WithCancel(context.Background())
-	flight := newReconnectFlight(flightCancel)
-	c.reconnecting = true
-	c.flight = flight
-	dial := c.dial
-	cfg := c.cfg
-	c.mu.Unlock()
-
-	go func() {
-		defer flightCancel()
-		defer func() {
-			c.mu.Lock()
-			c.reconnecting = false
-			if c.flight == flight {
-				c.flight = nil
-			}
-			close(flight.done)
-			c.mu.Unlock()
-		}()
-
-		preDialFP := c.currentFingerprint()
-		dialCtx, cancel := context.WithTimeout(flightCtx, reconnectDialTimeout)
-		defer cancel()
-
-		connected := connectOneWithFingerprint(dialCtx, m.client, cfg, dial, preDialFP)
-		if connected.status != "connected" {
-			flight.err = connected.lastErr
-			boundFP := connected.authFingerprint
-			if boundFP == "" {
-				boundFP = preDialFP
-			}
-			var (
-				oldSess   *mcpsdk.ClientSession
-				oldCancel context.CancelFunc
-				oldObs    *authRefusalObserver
-			)
-			c.mu.Lock()
-			// A cancellation is not evidence the server is down, so it neither
-			// rewrites the recorded cause nor starts a backoff window.
-			if !c.closed && flightCtx.Err() == nil {
-				oldSess = c.session
-				oldCancel = c.lifeCancel
-				oldObs = c.authObserver
-				c.session = nil
-				c.lifeCancel = nil
-				c.lifeCtx = nil
-				c.authObserver = nil
-				c.status = connected.status
-				c.lastErr = connected.lastErr
-				c.lastErrAt = time.Now()
-				c.backoffUntil = c.clock().Add(reconnectBackoff)
-				c.latched = false
-				c.needsReplacement = false
-				c.authFingerprint = boundFP
-				if connected.status == "needs_auth" {
-					c.authErr = connected.authErr
-				} else {
-					c.authErr = nil
-					if !c.toolsRegistered {
-						c.connectFailed = true
-					}
-				}
-			}
-			c.mu.Unlock()
-			oldObs.fenceTeardown()
-			if oldCancel != nil {
-				oldCancel()
-			}
-			if oldSess != nil {
-				_ = oldSess.Close()
-			}
-			return
-		}
-		boundFP := connected.authObserver.latestFingerprint()
-		if boundFP == "" {
-			boundFP = preDialFP
-		}
-		if !c.commit(m.client, &connected, boundFP) {
-			flight.err = mcpsdk.ErrConnectionClosed
-			return
-		}
-		flight.session = connected.session
-		flight.ok = true
-	}()
-
-	select {
-	case <-flight.done:
-		flight.leave(false)
-	case <-ctx.Done():
-		if flight.leave(true) {
-			<-flight.done
-			if flight.ok {
-				c.mu.Lock()
-				closed := c.closed
-				c.mu.Unlock()
-				if closed {
-					return false, false, nil
-				}
-				return true, true, nil
-			}
-		}
-		c.mu.Lock()
-		closed := c.closed
-		c.mu.Unlock()
-		if closed {
-			return false, false, nil
-		}
-		return true, false, ctx.Err()
-	}
-	c.mu.Lock()
-	closed := c.closed
-	c.mu.Unlock()
-	if closed {
-		return false, false, nil
-	}
-	if flight.ok {
-		return true, true, nil
-	}
-	return true, false, flight.err
+	result := c.attemptReconnect(ctx, reconnectInitialRecovery, false, m.client)
+	return result.attempted, result.needsRegister, result.err
 }
 
 // commit installs the client, the freshly-connected session, its lifetime
@@ -1407,7 +1263,6 @@ func (c *conn) commit(client *mcpsdk.Client, connected *conn, fingerprint string
 	c.session = connected.session
 	c.tools = connected.tools
 	c.origNames = connected.origNames
-	c.lifeCtx = connected.lifeCtx
 	c.lifeCancel = connected.lifeCancel
 	c.authObserver = connected.authObserver
 	c.status = "connected"
@@ -1490,7 +1345,6 @@ func (m *Manager) Close() {
 		c.session = nil
 		cancel := c.lifeCancel
 		c.lifeCancel = nil
-		c.lifeCtx = nil
 		oldObs := c.authObserver
 		c.authObserver = nil
 		c.mu.Unlock()
@@ -2223,7 +2077,7 @@ func serverRequestTimeout(request *http.Request) time.Duration {
 // dial/Connect error, or Close() won the race), it returns (nil, false) and
 // the exec closure surfaces the original triggering error.
 func (c *conn) reconnect(_ context.Context) (*mcpsdk.ClientSession, bool) {
-	sess, _, _, _ := c.attemptReconnect(context.Background(), false, false)
+	sess := c.attemptReconnect(context.Background(), reconnectLazy, false, nil).session
 	return sess, sess != nil
 }
 
@@ -2240,15 +2094,42 @@ func (c *conn) canBypassReplacementBackoffLocked(currentFP string) bool {
 // latch; subsequent attempts honor backoffUntil until it elapses or the
 // credential fingerprint changes again.
 func (c *conn) replaceSession(ctx context.Context) (*mcpsdk.ClientSession, *reconnectFlight, bool, error) {
-	return c.attemptReconnect(ctx, true, true)
+	result := c.attemptReconnect(ctx, reconnectAuthReplacement, true, nil)
+	return result.session, result.inFlight, result.attempted, result.err
 }
 
-func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisting bool) (*mcpsdk.ClientSession, *reconnectFlight, bool, error) {
+type reconnectMode int
+
+const (
+	// reconnectLazy heals an ordinary dropped connection for an already
+	// registered server.
+	reconnectLazy reconnectMode = iota
+	// reconnectAuthReplacement replaces an auth-failed or latched connection
+	// before the next call.
+	reconnectAuthReplacement
+	// reconnectInitialRecovery dials a server whose first connect failed and
+	// lists its tools so RetryFailed can register them.
+	reconnectInitialRecovery
+)
+
+type reconnectResult struct {
+	session       *mcpsdk.ClientSession
+	inFlight      *reconnectFlight
+	attempted     bool
+	needsRegister bool
+	err           error
+}
+
+func (c *conn) attemptReconnect(ctx context.Context, mode reconnectMode, joinExisting bool, managerClient *mcpsdk.Client) reconnectResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, nil, false, err
+	authReplacement := mode == reconnectAuthReplacement
+	initialRecovery := mode == reconnectInitialRecovery
+	if !initialRecovery {
+		if err := ctx.Err(); err != nil {
+			return reconnectResult{err: err}
+		}
 	}
 	var (
 		flight       *reconnectFlight
@@ -2256,6 +2137,7 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 		flightCancel context.CancelFunc
 		dial         func(context.Context) (mcpsdk.Transport, error)
 		client       *mcpsdk.Client
+		cfg          mcpconfig.ServerConfig
 	)
 	for {
 		var currentFP string
@@ -2265,17 +2147,17 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 		c.mu.Lock()
 		if c.closed {
 			c.mu.Unlock()
-			return nil, nil, false, nil
+			return reconnectResult{}
 		}
 		if c.reconnecting {
 			inFlight := c.flight
 			if !joinExisting || inFlight == nil {
 				c.mu.Unlock()
-				return nil, nil, false, nil
+				return reconnectResult{}
 			}
 			if inFlight.tryJoin() {
 				c.mu.Unlock()
-				return nil, inFlight, false, nil
+				return reconnectResult{inFlight: inFlight}
 			}
 			onWait := c.onWaitReplacement
 			c.mu.Unlock()
@@ -2286,36 +2168,59 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 			case <-inFlight.done:
 				continue
 			case <-ctx.Done():
-				return nil, nil, false, ctx.Err()
+				return reconnectResult{err: ctx.Err()}
 			}
 		}
 		bypassBackoff := false
 		if authReplacement {
 			if c.status == "failed" {
 				c.mu.Unlock()
-				return nil, nil, false, nil
+				return reconnectResult{}
 			}
 			if c.status == "connected" && !c.latched && !c.needsReplacement && c.session != nil &&
 				(c.fingerprint == nil || currentFP == c.authFingerprint) {
 				sess := c.session
 				c.mu.Unlock()
-				return sess, nil, false, nil
+				return reconnectResult{session: sess}
 			}
 			if c.status == "needs_auth" && !c.needsReplacement && c.cachedAuthErrorLocked() != nil &&
 				(c.fingerprint == nil || currentFP == c.authFingerprint) {
 				c.mu.Unlock()
-				return nil, nil, false, nil
+				return reconnectResult{}
 			}
 			if c.status != "needs_auth" && c.status != "connected" && !c.latched && !c.needsReplacement && c.session != nil &&
 				(c.fingerprint == nil || currentFP == c.authFingerprint) {
 				c.mu.Unlock()
-				return nil, nil, false, nil
+				return reconnectResult{}
 			}
 			bypassBackoff = c.canBypassReplacementBackoffLocked(currentFP)
 		}
-		if !bypassBackoff && c.clock().Before(c.backoffUntil) {
+		if initialRecovery {
+			if !c.connectFailed && (c.status == "failed" || (c.status != "needs_auth" && !c.latched)) {
+				c.mu.Unlock()
+				return reconnectResult{}
+			}
+			if c.clock().Before(c.backoffUntil) {
+				if c.fingerprint == nil {
+					c.mu.Unlock()
+					return reconnectResult{}
+				}
+				fp := c.fingerprint
+				c.mu.Unlock()
+				currentFP = fp()
+				c.mu.Lock()
+				if c.closed || c.reconnecting || (!c.connectFailed && c.status != "needs_auth" && !c.latched) {
+					c.mu.Unlock()
+					return reconnectResult{}
+				}
+				if currentFP == c.authFingerprint && c.clock().Before(c.backoffUntil) {
+					c.mu.Unlock()
+					return reconnectResult{}
+				}
+			}
+		} else if !bypassBackoff && c.clock().Before(c.backoffUntil) {
 			c.mu.Unlock()
-			return nil, nil, false, nil
+			return reconnectResult{}
 		}
 		flightCtx, flightCancel = context.WithCancel(context.Background())
 		flight = newReconnectFlight(flightCancel)
@@ -2323,6 +2228,10 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 		c.flight = flight
 		dial = c.dial
 		client = c.client
+		if initialRecovery && managerClient != nil {
+			client = managerClient
+		}
+		cfg = c.cfg
 		c.mu.Unlock()
 		break
 	}
@@ -2342,6 +2251,67 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 		preDialFP := c.currentFingerprint()
 		dialCtx, cancel := context.WithTimeout(flightCtx, reconnectDialTimeout)
 		defer cancel()
+
+		if initialRecovery {
+			connected := connectOneWithFingerprint(dialCtx, client, cfg, dial, preDialFP)
+			if connected.status != "connected" {
+				flight.err = connected.lastErr
+				boundFP := connected.authFingerprint
+				if boundFP == "" {
+					boundFP = preDialFP
+				}
+				var (
+					oldSess   *mcpsdk.ClientSession
+					oldCancel context.CancelFunc
+					oldObs    *authRefusalObserver
+				)
+				c.mu.Lock()
+				// A cancellation is not evidence the server is down, so it neither
+				// rewrites the recorded cause nor starts a backoff window.
+				if !c.closed && flightCtx.Err() == nil {
+					oldSess = c.session
+					oldCancel = c.lifeCancel
+					oldObs = c.authObserver
+					c.session = nil
+					c.lifeCancel = nil
+					c.authObserver = nil
+					c.status = connected.status
+					c.lastErr = connected.lastErr
+					c.lastErrAt = time.Now()
+					c.backoffUntil = c.clock().Add(reconnectBackoff)
+					c.latched = false
+					c.needsReplacement = false
+					c.authFingerprint = boundFP
+					if connected.status == "needs_auth" {
+						c.authErr = connected.authErr
+					} else {
+						c.authErr = nil
+						if !c.toolsRegistered {
+							c.connectFailed = true
+						}
+					}
+				}
+				c.mu.Unlock()
+				oldObs.fenceTeardown()
+				if oldCancel != nil {
+					oldCancel()
+				}
+				if oldSess != nil {
+					_ = oldSess.Close()
+				}
+				return
+			}
+			boundFP := connected.authFingerprint
+			if boundFP == "" {
+				boundFP = preDialFP
+			}
+			if !c.commit(client, &connected, boundFP) {
+				flight.err = mcpsdk.ErrConnectionClosed
+				return
+			}
+			flight.ok = true
+			return
+		}
 
 		lifetime, lifeCancel, stopSetup := startConnectionLifetime(flightCtx)
 		var observer *authRefusalObserver
@@ -2368,7 +2338,7 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 					if boundFP == "" {
 						boundFP = preDialFP
 					}
-					old, committed := c.swap(newSess, connectionLifetime{ctx: lifetime, cancel: lifeCancel, observer: observer, fingerprint: boundFP})
+					old, committed := c.swap(newSess, connectionLifetime{cancel: lifeCancel, observer: observer, fingerprint: boundFP})
 					if !committed {
 						// Close() won the race while we were dialing: discard the
 						// freshly-connected session rather than leak or publish it.
@@ -2382,7 +2352,6 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 					if old != nil {
 						_ = old.Close() // displaced session; closed outside the lock per swap's contract
 					}
-					flight.session = newSess
 					flight.ok = true
 					return
 				}
@@ -2427,7 +2396,6 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 				oldObs = c.authObserver
 				c.session = nil
 				c.lifeCancel = nil
-				c.lifeCtx = nil
 				c.authObserver = nil
 				c.status = "needs_auth"
 				c.authErr = primary
@@ -2462,7 +2430,6 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 				oldObs = c.authObserver
 				c.session = nil
 				c.lifeCancel = nil
-				c.lifeCtx = nil
 				c.authObserver = nil
 				c.status = "degraded"
 				c.authErr = nil
@@ -2486,15 +2453,51 @@ func (c *conn) attemptReconnect(ctx context.Context, authReplacement, joinExisti
 		}
 	}()
 
+	if initialRecovery {
+		select {
+		case <-flight.done:
+			flight.leave(false)
+		case <-ctx.Done():
+			if flight.leave(true) {
+				<-flight.done
+				if flight.ok {
+					c.mu.Lock()
+					closed := c.closed
+					c.mu.Unlock()
+					if closed {
+						return reconnectResult{}
+					}
+					return reconnectResult{attempted: true, needsRegister: true}
+				}
+			}
+			c.mu.Lock()
+			closed := c.closed
+			c.mu.Unlock()
+			if closed {
+				return reconnectResult{}
+			}
+			return reconnectResult{attempted: true, err: ctx.Err()}
+		}
+		c.mu.Lock()
+		closed := c.closed
+		c.mu.Unlock()
+		if closed {
+			return reconnectResult{}
+		}
+		if flight.ok {
+			return reconnectResult{attempted: true, needsRegister: true}
+		}
+		return reconnectResult{attempted: true, err: flight.err}
+	}
+
 	sess, waitErr := waitForJoinedFlight(ctx, c, flight, nil)
 	if waitErr != nil {
-		return nil, nil, true, waitErr
+		return reconnectResult{attempted: true, err: waitErr}
 	}
-	return sess, nil, true, nil
+	return reconnectResult{session: sess, attempted: true}
 }
 
 type connectionLifetime struct {
-	ctx         context.Context
 	cancel      context.CancelFunc
 	observer    *authRefusalObserver
 	fingerprint string
@@ -2524,7 +2527,6 @@ func (c *conn) swap(newSess *mcpsdk.ClientSession, lifetimes ...connectionLifeti
 	}
 	c.session = newSess
 	if len(lifetimes) > 0 {
-		c.lifeCtx = lifetimes[0].ctx
 		c.lifeCancel = lifetimes[0].cancel
 		c.authObserver = lifetimes[0].observer
 		c.authFingerprint = lifetimes[0].fingerprint

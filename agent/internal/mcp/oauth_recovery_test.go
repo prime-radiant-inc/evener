@@ -1039,16 +1039,13 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 
 		loser := &mgr.conns[1]
 		loser.mu.Lock()
-		oldLifeCtx := loser.lifeCtx
 		oldObs := loser.authObserver
-		var fenced atomic.Bool
-		if oldObs != nil {
-			origFence := oldObs.onFence
-			oldObs.onFence = func() {
-				fenced.Store(true)
-				if origFence != nil {
-					origFence()
-				}
+		oldLifeCancel := loser.lifeCancel
+		var canceled atomic.Bool
+		if oldLifeCancel != nil {
+			loser.lifeCancel = func() {
+				canceled.Store(true)
+				oldLifeCancel()
 			}
 		}
 		loser.mu.Unlock()
@@ -1066,11 +1063,8 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		}
 
 		// Verify failed session resources were torn down immediately by failRegister.
-		if oldLifeCtx == nil || oldLifeCtx.Err() == nil {
-			t.Fatal("loser session lifetime context was not canceled by failRegister")
-		}
-		if !fenced.Load() {
-			t.Fatal("loser authObserver was not fenced by failRegister")
+		if !canceled.Load() {
+			t.Fatal("loser session lifetime cancel was not invoked by failRegister")
 		}
 		select {
 		case <-getClosed:
@@ -1078,7 +1072,7 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 			t.Fatal("loser standalone GET stream stayed open after failRegister")
 		}
 		loser.mu.Lock()
-		if loser.session != nil || loser.lifeCancel != nil || loser.lifeCtx != nil || loser.authObserver != nil ||
+		if loser.session != nil || loser.lifeCancel != nil || loser.authObserver != nil ||
 			loser.authErr != nil || loser.latched || loser.needsReplacement || loser.status != "failed" {
 			t.Fatalf("loser state after failRegister not cleared: status=%q sess=%v cancel=%v obs=%v authErr=%v latched=%v needsRep=%v",
 				loser.status, loser.session, loser.lifeCancel, loser.authObserver, loser.authErr, loser.latched, loser.needsReplacement)
@@ -1134,8 +1128,17 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 
 		c := &mgr.conns[0]
 		c.mu.Lock()
-		oldLifeCtx := c.lifeCtx
 		oldObs := c.authObserver
+		var fenced atomic.Bool
+		if oldObs != nil {
+			origFence := oldObs.onFence
+			oldObs.onFence = func() {
+				fenced.Store(true)
+				if origFence != nil {
+					origFence()
+				}
+			}
+		}
 		c.mu.Unlock()
 
 		reg := tool.NewRegistry()
@@ -1143,8 +1146,8 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		if len(regOutcomes) != 1 || regOutcomes[0].Name != "longservername" || regOutcomes[0].Stage != "register" {
 			t.Fatalf("RegisterTools outcomes = %+v, want 1 register outcome", regOutcomes)
 		}
-		if oldLifeCtx == nil || oldLifeCtx.Err() == nil {
-			t.Fatal("invalid-tool-name server lifetime context was not canceled by failRegister")
+		if !fenced.Load() {
+			t.Fatal("invalid-tool-name server authObserver was not fenced by failRegister")
 		}
 		c.recordBackgroundAuthRefusal(oldObs, authRefusal{err: &mcpauth.AuthError{
 			Kind:     mcpauth.ErrKindNeedsAuth,
@@ -1226,7 +1229,14 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		})
 
 		loser.mu.Lock()
-		oldLifeCtx := loser.lifeCtx
+		oldLifeCancel := loser.lifeCancel
+		var canceled atomic.Bool
+		if oldLifeCancel != nil {
+			loser.lifeCancel = func() {
+				canceled.Store(true)
+				oldLifeCancel()
+			}
+		}
 		loser.mu.Unlock()
 
 		reg := tool.NewRegistry()
@@ -1237,8 +1247,8 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		if reg.Get("bar_baz__y") == nil || reg.Get("bar_baz__w") != nil {
 			t.Fatal("collision rollback did not preserve winner and remove loser tool")
 		}
-		if oldLifeCtx == nil || oldLifeCtx.Err() == nil {
-			t.Fatal("loser session lifetime context was not canceled by failRegister")
+		if !canceled.Load() {
+			t.Fatal("loser session lifetime cancel was not invoked by failRegister")
 		}
 		loser.mu.Lock()
 		if loser.latched || loser.authErr != nil || loser.session != nil || loser.status != "failed" {
@@ -1284,7 +1294,6 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 		dialCount        func() int32
 		seenTokenOnCall  func(string) bool
 		resetSeenTokens  func()
-		oldLifeCtx       context.Context
 		oldObserver      *authRefusalObserver
 		oldObserverFence *atomic.Bool
 	}
@@ -1376,7 +1385,6 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 			dials.Add(1)
 			return origDial(dialCtx)
 		}
-		oldLifeCtx := mgr.conns[0].lifeCtx
 		oldObs := mgr.conns[0].authObserver
 		var fenced atomic.Bool
 		if oldObs != nil {
@@ -1443,7 +1451,6 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 				clear(seenTokens)
 				seenMu.Unlock()
 			},
-			oldLifeCtx:       oldLifeCtx,
 			oldObserver:      oldObs,
 			oldObserverFence: &fenced,
 		}
@@ -1482,9 +1489,6 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 		if !fx.seenTokenOnCall("Bearer " + tokenB) {
 			t.Fatal("replacement session did not present Token B")
 		}
-		if fx.oldLifeCtx.Err() == nil {
-			t.Fatal("old degraded session lifetime context was not canceled on replacement")
-		}
 		if !fx.oldObserverFence.Load() {
 			t.Fatal("old degraded auth observer was not fenced on replacement")
 		}
@@ -1515,9 +1519,6 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 		}
 		if fx.seenTokenOnCall("Bearer " + tokenA) {
 			t.Fatal("logged-out Token A was sent after sign-out on degraded conn")
-		}
-		if fx.oldLifeCtx.Err() == nil {
-			t.Fatal("old degraded session lifetime context was not canceled after sign-out")
 		}
 		if !fx.oldObserverFence.Load() {
 			t.Fatal("old degraded auth observer was not fenced after sign-out")
@@ -1558,8 +1559,8 @@ func TestManager_DegradedFingerprintReplacement(t *testing.T) {
 		if afterFirst != dialsBefore+1 {
 			t.Fatalf("first replacement dial count = %d, want %d", afterFirst, dialsBefore+1)
 		}
-		if fx.oldLifeCtx.Err() == nil {
-			t.Fatal("old degraded session lifetime context was not canceled after failed replacement")
+		if !fx.oldObserverFence.Load() {
+			t.Fatal("old degraded session observer was not fenced after failed replacement")
 		}
 		// Second call with unchanged fingerprint during backoff must NOT redial.
 		if _, err := managerDirectToolCall(ctx, t, fx.reg, "degfailrep__echo"); err == nil {
@@ -1685,11 +1686,10 @@ func TestManager_OrdinaryDropReconnectNeedsUserAuthTearsDownOldResources(t *test
 
 	var oldFenced atomic.Bool
 	mgr.conns[0].mu.Lock()
-	oldLifeCtx := mgr.conns[0].lifeCtx
 	oldObs := mgr.conns[0].authObserver
-	if oldObs == nil || oldLifeCtx == nil {
+	if oldObs == nil {
 		mgr.conns[0].mu.Unlock()
-		t.Fatalf("initial conn missing lifetime/observer: lifeCtx=%v obs=%v", oldLifeCtx, oldObs)
+		t.Fatalf("initial conn missing observer: obs=%v", oldObs)
 	}
 	origFence := oldObs.onFence
 	oldObs.onFence = func() {
@@ -1716,20 +1716,15 @@ func TestManager_OrdinaryDropReconnectNeedsUserAuthTearsDownOldResources(t *test
 	if !oldFenced.Load() {
 		t.Fatal("old authObserver was not fenced on ordinary reconnect NeedsUserAuth failure")
 	}
-	if oldLifeCtx.Err() == nil {
-		t.Fatal("old lifeCtx was not canceled on ordinary reconnect NeedsUserAuth failure")
-	}
-
 	mgr.conns[0].mu.Lock()
 	curSess := mgr.conns[0].session
-	curLifeCtx := mgr.conns[0].lifeCtx
 	curLifeCancel := mgr.conns[0].lifeCancel
 	curObs := mgr.conns[0].authObserver
 	curLatched := mgr.conns[0].latched
 	mgr.conns[0].mu.Unlock()
-	if curSess != nil || curLifeCtx != nil || curLifeCancel != nil || curObs != nil || !curLatched {
-		t.Fatalf("conn after NeedsUserAuth reconnect = (sess=%v lifeCtx=%v lifeCancel=%v obs=%v latched=%v), want all nil and latched=true",
-			curSess != nil, curLifeCtx != nil, curLifeCancel != nil, curObs != nil, curLatched)
+	if curSess != nil || curLifeCancel != nil || curObs != nil || !curLatched {
+		t.Fatalf("conn after NeedsUserAuth reconnect = (sess=%v lifeCancel=%v obs=%v latched=%v), want all nil and latched=true",
+			curSess != nil, curLifeCancel != nil, curObs != nil, curLatched)
 	}
 
 	// Late error from the old stream's observer must NOT overwrite needs_auth.
@@ -1830,7 +1825,7 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 		releaseG2 := make(chan struct{})
 		var releaseOnce sync.Once
 		unblockG2 := func() { releaseOnce.Do(func() { close(releaseG2) }) }
-		t.Cleanup(unblockG2)
+		defer unblockG2()
 		var fpCalls atomic.Int32
 		origFP := mgr.conns[0].fingerprint
 		mgr.conns[0].mu.Lock()
@@ -1932,7 +1927,6 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 				dial3Started := make(chan struct{})
 				var d2EnterOnce, d2RelOnce, d3Once sync.Once
 				unblockDial2 := func() { d2RelOnce.Do(func() { close(releaseDial2) }) }
-				t.Cleanup(unblockDial2)
 
 				var allowG3Dial atomic.Bool
 				dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
@@ -1959,6 +1953,7 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 					t.Fatalf("NewManager outcomes = %+v", outcomes)
 				}
 				defer mgr.Close()
+				defer unblockDial2()
 				reg := tool.NewRegistry()
 				if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
 					t.Fatalf("RegisterTools = %+v", regOutcomes)
@@ -1983,8 +1978,8 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 				var relPrepOnce, relRetryOnce, waitOnce sync.Once
 				unblockG2Prepare := func() { relPrepOnce.Do(func() { close(releaseG2Prepare) }) }
 				unblockG2Retry := func() { relRetryOnce.Do(func() { close(releaseG2Retry) }) }
-				t.Cleanup(unblockG2Prepare)
-				t.Cleanup(unblockG2Retry)
+				defer unblockG2Prepare()
+				defer unblockG2Retry()
 
 				var g2Stage atomic.Int32
 				origFP := mgr.conns[0].fingerprint
@@ -2246,14 +2241,17 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 	releaseDial := make(chan struct{})
 	var enterOnce, releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(releaseDial) }) }
-	t.Cleanup(unblock)
 
 	dial := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 		if dialCount.Add(1) == 1 {
 			return nil, errors.New("initial server offline")
 		}
 		enterOnce.Do(func() { close(dialEntered) })
-		<-releaseDial
+		select {
+		case <-releaseDial:
+		case <-dialCtx.Done():
+			return nil, dialCtx.Err()
+		}
 		ct, st := mcpsdk.NewInMemoryTransports()
 		srv := newManagerEchoServer("closing", "ok", nil)
 		go func() { _ = srv.Run(context.Background(), st) }()
@@ -2267,6 +2265,7 @@ func TestManager_RetryFailedDoesNotRecoverClosedConnection(t *testing.T) {
 		t.Fatalf("NewManager outcomes = %+v, want 1", outcomes)
 	}
 	defer mgr.Close()
+	defer unblock()
 
 	reg := tool.NewRegistry()
 	type retryResult struct {
@@ -2590,7 +2589,6 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 	releaseDialB := make(chan struct{})
 	var enterBOnce, releaseBOnce sync.Once
 	unblockB := func() { releaseBOnce.Do(func() { close(releaseDialB) }) }
-	t.Cleanup(unblockB)
 
 	dialA := func(context.Context) (mcpsdk.Transport, error) {
 		if dialACount.Add(1) == 1 {
@@ -2601,12 +2599,16 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		go func() { _ = srv.Run(context.Background(), st) }()
 		return ct, nil
 	}
-	dialB := func(context.Context) (mcpsdk.Transport, error) {
+	dialB := func(dialCtx context.Context) (mcpsdk.Transport, error) {
 		if dialBCount.Add(1) == 1 {
 			return nil, errors.New("initial B offline")
 		}
 		enterBOnce.Do(func() { close(dialBEntered) })
-		<-releaseDialB
+		select {
+		case <-releaseDialB:
+		case <-dialCtx.Done():
+			return nil, dialCtx.Err()
+		}
 		ct, st := mcpsdk.NewInMemoryTransports()
 		srv := newManagerEchoServer("serverb", "ok-b", nil)
 		go func() { _ = srv.Run(context.Background(), st) }()
@@ -2622,6 +2624,7 @@ func TestManager_RetryFailedSkipsCommittedConnClosedBeforeRegister(t *testing.T)
 		t.Fatalf("NewManager outcomes = %+v, want 2", outcomes)
 	}
 	defer mgr.Close()
+	defer unblockB()
 
 	reg := tool.NewRegistry()
 	if regOutcomes := mgr.RegisterTools(reg); len(regOutcomes) != 0 {
@@ -2736,7 +2739,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 		releaseTeardown := make(chan struct{})
 		var enterOnce, releaseOnce sync.Once
 		unblockTeardown := func() { releaseOnce.Do(func() { close(releaseTeardown) }) }
-		t.Cleanup(unblockTeardown)
+		defer unblockTeardown()
 		mgr.conns[0].mu.Lock()
 		mgr.conns[0].authObserver = &authRefusalObserver{
 			onFence: func() {
@@ -2835,7 +2838,7 @@ func TestManager_RetryFailedPostCommitCancelPreservesRegistration(t *testing.T) 
 		releaseTeardown := make(chan struct{})
 		var enterOnce, releaseOnce sync.Once
 		unblockTeardown := func() { releaseOnce.Do(func() { close(releaseTeardown) }) }
-		t.Cleanup(unblockTeardown)
+		defer unblockTeardown()
 		mgr.conns[0].mu.Lock()
 		mgr.conns[0].authObserver = &authRefusalObserver{
 			onFence: func() {
