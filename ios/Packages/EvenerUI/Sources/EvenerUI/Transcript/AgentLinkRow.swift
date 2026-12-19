@@ -13,7 +13,8 @@ struct AgentLinkRow: View {
     var body: some View {
         let agent = link.agent
         DestinationRow(
-            kind: .agent, event: event, name: link.name, symbol: symbol, standsAlone: true,
+            kind: .agent, event: event, name: link.name, symbol: symbol, inFlight: link.isRunning,
+            standsAlone: true,
             identifier: DestinationKind.agent.identifier("transcript", agent?.id),
             go: agent.map { agent in { open(agent) } }
         ) {

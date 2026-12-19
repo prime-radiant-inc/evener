@@ -18,6 +18,9 @@ public struct AgentLink: Equatable, Sendable {
     public let name: String?
     /// What a message said, as written.
     public let message: String?
+    /// The call has not returned: a launch until its receipt, a message
+    /// until the agent answers.
+    public let isRunning: Bool
 
     init?(_ activity: Activity, agents: [InlineAgent]) {
         let agent = agents.first
@@ -40,6 +43,7 @@ public struct AgentLink: Equatable, Sendable {
             return nil
         }
         self.agent = agent
+        isRunning = activity.state == .running
     }
 }
 
