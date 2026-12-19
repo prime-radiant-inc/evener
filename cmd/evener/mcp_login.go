@@ -60,6 +60,9 @@ func runMCPLogin(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 	if err != nil {
 		return sanitizeMCPError(err)
 	}
+	if err := opts.validateExplicitDir(); err != nil {
+		return sanitizeMCPError(err)
+	}
 	runtimeState, err := openMCPCLIRuntime(&opts)
 	if err != nil {
 		return sanitizeMCPError(err)

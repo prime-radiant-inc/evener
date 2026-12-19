@@ -2961,7 +2961,7 @@ func TestMCPStateRootResolution(t *testing.T) {
 
 		var stdout, stderr bytes.Buffer
 		if err := runMCP([]string{
-			"logout", "--all", "--state-dir", "  " + overrideDir + "  ",
+			"logout", "--all", "--state-dir", overrideDir,
 		}, strings.NewReader(""), &stdout, &stderr); err != nil {
 			t.Fatalf("mcp logout --all error = %v (stderr=%s)", err, stderr.String())
 		}
@@ -3031,13 +3031,44 @@ func TestMCPStateRootResolution(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit --state-dir preserves trailing space", func(t *testing.T) {
+		t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
+		parent := t.TempDir()
+		exactDir := filepath.Join(parent, "state ")
+		siblingDir := filepath.Join(parent, "state")
+		exactRoot := filepath.Join(exactDir, "mcp-oauth")
+		siblingRoot := filepath.Join(siblingDir, "mcp-oauth")
+		exactEndpoint := mcpCanonicalEndpoint(t, "https://exact-space.example.test/mcp")
+		siblingEndpoint := mcpCanonicalEndpoint(t, "https://sibling.example.test/mcp")
+		seedMCPTokenRecord(t, exactRoot, mcpTestTokenRecord(issuer, exactEndpoint))
+		seedMCPTokenRecord(t, siblingRoot, mcpTestTokenRecord(issuer, siblingEndpoint))
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{"logout", "--all", "--state-dir", exactDir}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp logout --all error = %v (stderr=%s)", err, stderr.String())
+		}
+		exactStore, err := mcpauth.OpenStore(exactRoot)
+		if err != nil {
+			t.Fatalf("OpenStore(exact): %v", err)
+		}
+		if tokens, err := exactStore.ListTokens(exactEndpoint); err != nil || len(tokens) != 0 {
+			t.Fatalf("exact-root tokens after logout = %+v, err = %v; want none", tokens, err)
+		}
+		siblingStore, err := mcpauth.OpenStore(siblingRoot)
+		if err != nil {
+			t.Fatalf("OpenStore(sibling): %v", err)
+		}
+		if tokens, err := siblingStore.ListTokens(siblingEndpoint); err != nil || len(tokens) != 1 {
+			t.Fatalf("sibling-root tokens after logout = %+v, err = %v; want preserved", tokens, err)
+		}
+	})
+
 	for _, tc := range []struct {
 		name  string
 		chdir bool
 		args  []string
 	}{
 		{name: "without --state-dir uses default host root", args: []string{"logout", "--all"}},
-		{name: "whitespace-only --state-dir falls back to default host root", chdir: true, args: []string{"logout", "--all", "--state-dir", "   "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.chdir {

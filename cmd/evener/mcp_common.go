@@ -198,6 +198,9 @@ func mcpOAuthConfig(cfg mcpconfig.ServerConfig) mcpauth.Config {
 // resolveServer resolves one named server to its canonical endpoint and OAuth
 // configuration.
 func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
+	if err := o.validateExplicitDir(); err != nil {
+		return mcpauth.ResolvedServer{}, err
+	}
 	result, err := o.resolveConfigs(ctx, dir)
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)

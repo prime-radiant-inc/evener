@@ -664,14 +664,12 @@ func resolveMCPOAuthStoreRootWithCarriedAuthority(stateDir string, stateDirOverr
 	if hubCarriedAuthoritative && envvars.EVENERHubSpawned.Getenv() == "1" && carried != "" {
 		return carried, nil
 	}
-	if stateDirOverride {
-		if trimmed := strings.TrimSpace(stateDir); trimmed != "" {
-			absoluteStateDir, err := filepath.Abs(trimmed)
-			if err != nil {
-				return "", err
-			}
-			return mcpauth.StoreRootForStateDir(absoluteStateDir), nil
+	if stateDirOverride && stateDir != "" {
+		absoluteStateDir, err := filepath.Abs(stateDir)
+		if err != nil {
+			return "", err
 		}
+		return mcpauth.StoreRootForStateDir(absoluteStateDir), nil
 	}
 	if carried != "" {
 		return carried, nil
