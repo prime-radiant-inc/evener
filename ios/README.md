@@ -256,12 +256,32 @@ draft. For a full block, choose **Quote in reply** directly from the message men
 Notes, link changes and compaction requests have native evidence views showing
 the recorded text, additional arguments and diagnostics.
 
-Expanded tool steps show changed lines for edits, submitted source for writes,
-and recorded diagnostics for failures. Patch previews keep file headers for
-new files, moves and changes to multiple files. An edit shows the old and new
-text under the file named in the call, even when a line looks like a patch
-header. Counts cover only that text. An empty replacement adds no lines; a
-blank line counts once. Tap the tool title for its complete recorded evidence.
+An expanded tool step is one inset block. Its first line names the call: the
+kind, what it acted on, and for an edit that completed the lines added and
+removed. Under it is a glance at what the call did. Code, diffs and machine
+text are lines in the code style: changed lines for edits, submitted source
+for writes, numbered lines for reads, output for commands, matches and
+entries for searches. Each line is cut at the block's edge. It holds the first
+320 characters of its line, which can be selected and copied; the full
+details hold the whole line. VoiceOver reads a line's number before its
+words. An added or removed line sits on a tint that runs the block's whole
+width. A file or a diff shows its first six lines. A command's output shows
+its last three, where its result is. Any other machine text shows its first
+three. Prose, such as a fetched answer or a skill's instructions, shows a few
+wrapped lines of rendered text. What a failed call said went wrong is in the
+code style: shown whole up to six lines, and as its last three when it is
+longer, with the whole of it in the full details. A watch call shows its
+watches. The block's last
+row, **Full details**, opens the complete recorded evidence, and says how many
+lines the glance left out, how a command ended and how long it ran, or that
+the call failed. At accessibility text sizes the call's kind, target and
+counts each take a line of their own. At the Tools level a folded step shows
+the call's first line as a row under its intent. A patch that changes several
+files, or adds, deletes or moves one, names each file by its path on a line
+of its own, which counts among the six. An edit shows the old and new text
+under the file named in the call, even when a line looks like a patch header.
+Counts cover only that text. An empty replacement adds no lines; a blank line
+counts once.
 If both sides contain text and only one ends in a newline, the full diff marks
 the line missing the newline. A linked file path opens the current working file.
 
@@ -542,10 +562,10 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
-| `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, its input summary and the button for complete evidence |
+| `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, the call's own line and the row to complete evidence |
 | `transcript.timestamp`, `markdown.codeLines` | A row's time during a left pull and the horizontally scrollable lines of a code block |
 | `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
-| `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource` | The current working file link, changed lines and submitted source in expanded tool steps |
+| `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource`, `transcript.toolOutput`, `transcript.preview.line` | The current working file link, changed lines, submitted source and other results in expanded tool steps, and one line of such a glance |
 | `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
 | `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |

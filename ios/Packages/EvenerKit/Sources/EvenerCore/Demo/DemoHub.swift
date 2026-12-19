@@ -100,12 +100,20 @@ public actor DemoHub {
         guard request.headers["Authorization"] == "Bearer \(Self.token)" else {
             return HubHTTPResponse(status: 401, body: Data())
         }
-        if request.url.path == "/doc/file" {
+        if request.url.path == "/doc/file" || request.url.path == "/doc/image" {
             let query = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { query.first(where: { $0.name == name })?.value }
-            guard let ref = value("session"), let session = try? world.session(ref: ref),
-                  let path = value("path"), let data = world.workingFile(path, in: session)
+            guard let ref = value("session"), let session = try? world.session(ref: ref), let path = value("path")
             else { return HubHTTPResponse(status: 404, body: Data()) }
+            // A working-tree image is registered under its absolute path.
+            if request.url.path == "/doc/image" {
+                guard path.hasPrefix(session.cwd + "/"), let bytes = world.image(at: path) else {
+                    return HubHTTPResponse(status: 404, body: Data())
+                }
+                guard bytes.count <= responseLimit else { throw .responseTooLarge }
+                return HubHTTPResponse(status: 200, body: bytes)
+            }
+            guard let data = world.workingFile(path, in: session) else { return HubHTTPResponse(status: 404, body: Data()) }
             guard data.count <= responseLimit else { throw .responseTooLarge }
             return HubHTTPResponse(status: 200, body: data, mediaType: "text/plain")
         }

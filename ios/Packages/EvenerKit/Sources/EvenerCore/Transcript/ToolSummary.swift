@@ -23,6 +23,7 @@ private let toolFamilies: [String: ToolFamily] = [
     "grep_files": .search,
     "grep_search": .search,
     "glob": .search,
+    "find_files": .search,
     "list_dir": .search,
     "list_directory": .search,
     "web_fetch": .fetch,
@@ -129,7 +130,9 @@ public enum ToolSummary: Hashable, Sendable {
     /// `diff` is nil when the arguments carry no readable edit.
     case editFile(path: String?, diff: DiffStats?)
     case writeFile(path: String?)
-    case applyPatch(files: [String], diff: DiffStats)
+    /// `diff` is nil when the arguments carry no patch, as when the history
+    /// outline left out a large call's arguments.
+    case applyPatch(files: [String], diff: DiffStats?)
     /// The command without a redundant leading cd, trimmed; nil when blank.
     case shell(command: String?)
     /// `bytes` is web_fetch's size_bytes, else the output's length; nil
@@ -189,8 +192,8 @@ extension ToolSummary {
         case "write_file":
             self = .writeFile(path: filePath(args))
         case "apply_patch":
-            let patch = args.string("patch") ?? ""
-            self = .applyPatch(files: patchFiles(patch), diff: diffStats(patch))
+            let patch = args.string("patch")
+            self = .applyPatch(files: patch.map(patchFiles) ?? [], diff: patch.map(diffStats))
         case "grep", "grep_files", "grep_search":
             let pattern = args.string("pattern")?.nonEmpty
             self = .grep(
@@ -199,7 +202,7 @@ extension ToolSummary {
                 globFilter: args.string("glob_filter")?.nonEmpty,
                 hits: pattern == nil ? nil : searchResultCount(item.output)
             )
-        case "glob":
+        case "glob", "find_files":
             let pattern = args.string("pattern")?.nonEmpty ?? args.string("glob")?.nonEmpty
             self = .glob(pattern: pattern, matches: pattern == nil ? nil : searchResultCount(item.output))
         case "list_dir", "list_directory":

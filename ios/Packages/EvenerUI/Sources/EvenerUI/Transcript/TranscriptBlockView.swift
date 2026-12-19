@@ -51,7 +51,7 @@ struct TranscriptBlockView: View, Equatable {
     // Gaps are set in points at the default text size and grow with the text.
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @ScaledMetric(relativeTo: .body) private var unit: CGFloat = 1
-    /// The images an opened step produced stand under its words.
+    /// A group's members that take no slot of their own stand under its words.
     private let column = MarkColumn()
 
     nonisolated static func == (lhs: TranscriptBlockView, rhs: TranscriptBlockView) -> Bool {
@@ -207,20 +207,12 @@ struct TranscriptBlockView: View, Equatable {
             StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen,
                      toggle: { toggleDisclosure(isOpen: isOpen) },
                      file: isOpen ? workingFile(in: step) : nil, openFile: { app.router.push(.document($0)) },
-                     openAgent: openAgent) {
+                     openAgent: openAgent, shelf: shelf, openImage: openImage) {
                 app.router.push(.evidence(ref: scope.ref, rowKey: step.key))
             }
             .equatable()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("transcript.call.\(activity.toolName ?? activity.item.type).\(step.key)")
-            if isOpen, !activity.images.isEmpty {
-                ImageStrip(
-                    images: activity.images, fromSender: false, shelf: shelf,
-                    read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
-                )
-                .padding(.leading, column.width)
-                .padding(.bottom, Space.s)
-            }
         }
     }
 
