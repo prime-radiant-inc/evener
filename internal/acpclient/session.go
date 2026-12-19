@@ -301,11 +301,16 @@ func (s *Session) Ended() *LaunchError {
 		return nil
 	}
 	s.awaitStderrEnd()
+	s.mu.Lock()
+	name, version := s.trace.agentName, s.trace.agentVersion
+	s.mu.Unlock()
 	le := &LaunchError{
-		Step:    StepRunning,
-		Elapsed: time.Since(s.begin),
-		Exit:    s.exit,
-		Stderr:  s.stderrTail.String(),
+		Step:              StepRunning,
+		Elapsed:           time.Since(s.begin),
+		Exit:              s.exit,
+		Stderr:            s.stderrTail.String(),
+		InitializeName:    name,
+		InitializeVersion: version,
 	}
 	le.Exit.Confirmed = true
 	le.scrub(s.secrets, s.stderrTail.Wrapped())

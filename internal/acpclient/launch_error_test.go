@@ -511,6 +511,9 @@ func TestEndedReportsAHarnessThatExitedAfterBind(t *testing.T) {
 	if !strings.Contains(le.Stderr, "ended-canary") {
 		t.Fatalf("stderr %q", le.Stderr)
 	}
+	if le.InitializeName != "peer-agent" || le.InitializeVersion != "1.2" {
+		t.Fatalf("initialize identity %q %q", le.InitializeName, le.InitializeVersion)
+	}
 }
 
 func TestEndedScrubsHandedSecrets(t *testing.T) {
