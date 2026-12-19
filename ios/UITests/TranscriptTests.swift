@@ -948,12 +948,11 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
     }
 
-    /// Whether `mark` stands on `header`'s line, in the column ahead of its
-    /// words.
-    private func mark(_ mark: XCUIElement, isOn header: XCUIElement) -> Bool {
-        let line = header.frame
-        return mark.frame.midY > line.minY && mark.frame.midY < line.maxY
-            && mark.frame.minX >= line.minX - 0.5 && mark.frame.maxX <= line.minX + Self.markColumn + 0.5
+    /// Whether a mark framed `mark` stands on the line of a count line
+    /// framed `line`, in the column ahead of its words.
+    private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
+        mark.midY > line.minY && mark.midY < line.maxY
+            && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
     }
 
     func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
@@ -963,18 +962,47 @@ final class TranscriptTests: EvenerUITestCase {
         // The stretch with a failed call and a failed hook shows the failure
         // on its count line; a count line over no failure shows none.
         let failed = try XCTUnwrap(onScreen("transcript.actionGroup.failed"), "the closed count line hides its failure")
-        XCTAssertTrue(mark(failed, isOn: header))
+        XCTAssertTrue(mark(failed.frame, isOn: header.frame))
         let marks = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup.failed'"))
         let others = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'"))
             .filter { $0.frame != header.frame }
         XCTAssertFalse(others.isEmpty, "the stretch with no failure is not on screen")
         for other in others {
-            XCTAssertFalse(marks.contains { mark($0, isOn: other) }, "a count line over no failure shows one")
+            XCTAssertFalse(marks.contains { mark($0.frame, isOn: other.frame) }, "a count line over no failure shows one")
         }
         // Opened, the count line keeps its mark where it was.
         header.tap()
         waitFor(first("transcript.call.memory_write."))
-        XCTAssertTrue(mark(failed, isOn: header))
+        XCTAssertTrue(mark(failed.frame, isOn: header.frame))
+    }
+
+    func testARunningCallIsListedUnderItsCountLineWhileItRuns() {
+        // The working session's turn plays on the demo's clock, each call
+        // running for a moment, and its next turn starts soon after.
+        launch("-demo", "-session", "working")
+        let transcript = waitFor("transcript")
+        // Each look reads the whole transcript at one moment, since a call
+        // stops running between two questions about it. By frame and not on
+        // screen: the live end sits close over the dock.
+        waitUntil("a count line shows the working mark over a call listed under it") {
+            guard let tree = try? transcript.snapshot() else { return false }
+            var frames: [(identifier: String, frame: CGRect)] = []
+            var unread = [tree]
+            while let node = unread.popLast() {
+                frames.append((node.identifier, node.frame))
+                unread += node.children
+            }
+            let marks = frames.filter { $0.identifier == "transcript.actionGroup.working" }.map(\.frame)
+            let calls = frames.filter { $0.identifier.hasPrefix("transcript.call.") }.map(\.frame)
+            return frames.contains { header in
+                header.identifier == "transcript.actionGroup"
+                    && marks.contains { self.mark($0, isOn: header.frame) }
+                    && calls.contains {
+                        abs($0.minY - header.frame.maxY) <= 0.5 && abs($0.minX - header.frame.minX) <= 0.5
+                    }
+            }
+        }
+        shot("running-call-in-its-stretch")
     }
 
     /// The space between `upper` and the block under it on screen, and that
