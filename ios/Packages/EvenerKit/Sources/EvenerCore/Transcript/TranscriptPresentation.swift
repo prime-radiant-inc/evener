@@ -102,9 +102,10 @@ public final class TranscriptPresentation {
     @ObservationIgnored private var replies: [String: Reply] = [:]
     /// Disclosures the person toggled away from `foldsLevel`'s defaults.
     @ObservationIgnored private var opened: Set<String> = []
-    /// How many times the person asked an opened call's preview for more,
-    /// by `TranscriptBlock.id`. It is kept and reset as folds are.
-    public private(set) var previewGrowth: [String: Int] = [:]
+    /// How many times the person tapped each Show more of an opened call's
+    /// preview: by `TranscriptBlock.id`, then by the control's place in the
+    /// preview. It is kept and reset as folds are.
+    public private(set) var previewGrowth: [String: [String: Int]] = [:]
     /// The level whose defaults `opened` departs from.
     @ObservationIgnored private var foldsLevel: TranscriptVerbosity?
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
@@ -181,9 +182,16 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// The person asked the opened call's preview for more.
-    public func growPreview(_ blockID: String) {
-        previewGrowth[blockID, default: 0] += 1
+    /// How many times the Show more at `place` in the opened call's preview
+    /// was tapped.
+    public func previewGrowth(of blockID: String, at place: String) -> Int {
+        previewGrowth[blockID]?[place] ?? 0
+    }
+
+    /// The person tapped the Show more at `place` in the opened call's
+    /// preview.
+    public func growPreview(_ blockID: String, at place: String) {
+        previewGrowth[blockID, default: [:]][place, default: 0] += 1
         saveFolds()
     }
 

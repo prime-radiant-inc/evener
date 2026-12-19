@@ -307,16 +307,20 @@ struct FoldStateTests {
         let groups = scope.presentation.blocks.filter(isActionGroup)
         let call = try #require(scope.presentation.blocks.first { $0.memberOf == groups[0].id })
         scope.presentation.toggle(call.id)
-        #expect(scope.presentation.previewGrowth[call.id] == nil)
-        scope.presentation.growPreview(call.id)
-        scope.presentation.growPreview(call.id)
-        #expect(scope.presentation.previewGrowth[call.id] == 2)
+        #expect(scope.presentation.previewGrowth(of: call.id, at: "result/0") == 0)
+        // Each Show more in the preview grows on its own, by its place.
+        scope.presentation.growPreview(call.id, at: "result/0")
+        scope.presentation.growPreview(call.id, at: "result/0")
+        scope.presentation.growPreview(call.id, at: "result/1")
+        #expect(scope.presentation.previewGrowth(of: call.id, at: "result/0") == 2)
+        #expect(scope.presentation.previewGrowth(of: call.id, at: "result/1") == 1)
         hub.shutDown()
         await wire.close()
 
         let (again, relaunched, reopened) = try await readConversation(on: storage, hub: wire.session.hub)
         defer { relaunched.shutDown() }
-        #expect(reopened.presentation.previewGrowth[call.id] == 2)
+        #expect(reopened.presentation.previewGrowth(of: call.id, at: "result/0") == 2)
+        #expect(reopened.presentation.previewGrowth(of: call.id, at: "result/1") == 1)
 
         relaunched.transcriptDisplay.setLocal(.activity)
         try await settled("the phone's level applies") { reopened.presentation.arrangedVerbosity == .activity }

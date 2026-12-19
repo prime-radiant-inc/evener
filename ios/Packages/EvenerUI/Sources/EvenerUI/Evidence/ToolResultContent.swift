@@ -18,33 +18,86 @@ extension ToolPayload {
     }
 }
 
-/// The opened call whose preview the content inside it belongs to. The
-/// transcript keeps how far Show more grew that preview, so scrolling the
-/// call away, leaving the conversation or a relaunch keeps it grown.
+/// The opened call whose preview the content inside it belongs to, and the
+/// content's place in that preview. The transcript keeps how far each Show
+/// more of the preview grew, so scrolling the call away, leaving the
+/// conversation or a relaunch keeps it grown. Content anywhere else, such
+/// as Full details, has none and keeps its own counts.
 struct PreviewGrowth {
     let presentation: TranscriptPresentation
     let blockID: String
+    let place: String
+
+    init(presentation: TranscriptPresentation, blockID: String, place: String = "") {
+        self.presentation = presentation
+        self.blockID = blockID
+        self.place = place
+    }
+
+    func at(_ part: String) -> PreviewGrowth {
+        PreviewGrowth(presentation: presentation, blockID: blockID, place: place.isEmpty ? part : place + "/" + part)
+    }
 }
 
 extension EnvironmentValues {
     @Entry var previewGrowth: PreviewGrowth?
 }
 
-/// How many times Show more was tapped in the content around it: the
-/// transcript's count for an opened call's preview, else the view's own.
-/// Every Show more of one preview shares the count.
+extension View {
+    /// Puts what this view holds at `part` of an opened call's preview, so
+    /// each Show more inside it grows on its own.
+    func previewPlace(_ part: String) -> some View {
+        transformEnvironment(\.previewGrowth) { $0 = $0?.at(part) }
+    }
+}
+
+/// How many times one Show more was tapped: the transcript's count for its
+/// place in an opened call's preview, else the view's own.
 private struct ShowMoreSteps: DynamicProperty {
+    /// Which of a view's controls this is, where a view holds more than one.
+    let control: String
     @Environment(\.previewGrowth) private var growth
     @State private var own = 0
 
+    init(_ control: String = "more") { self.control = control }
+
     @MainActor var count: Int {
         guard let growth else { return own }
-        return growth.presentation.previewGrowth[growth.blockID] ?? 0
+        let place = growth.at(control)
+        return growth.presentation.previewGrowth(of: place.blockID, at: place.place)
     }
 
     @MainActor func grow() {
-        if let growth { growth.presentation.growPreview(growth.blockID) } else { own += 1 }
+        guard let growth else { own += 1; return }
+        let place = growth.at(control)
+        growth.presentation.growPreview(place.blockID, at: place.place)
     }
+}
+
+/// How much of a tool's content a view shows before and after Show more.
+enum ShowMoreWindow {
+    /// The parts of a result shown after `taps` of its Show more.
+    static func parts(after taps: Int) -> Int { 20 + 20 * taps }
+    /// The characters of a tool's prose shown after `taps` of its Show more.
+    static func characters(after taps: Int) -> Int { 8_000 * (taps + 1) }
+}
+
+/// What a structured value lists of a collection. Showing a nested
+/// collection's items and showing more of them are two controls, each with
+/// its own count.
+struct EntryWindow {
+    let compact: Bool
+    let depth: Int
+    /// "Show N items" was tapped.
+    let expanded: Bool
+    /// How many times "Show more" was tapped.
+    let more: Int
+
+    /// A nested collection stands as its count until its items are shown.
+    var collapsed: Bool { depth >= (compact ? 2 : 3) && !expanded }
+
+    /// How many of `count` entries are listed.
+    func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : 12 + 20 * more) }
 }
 
 /// Recorded messages, structured values and resources from a tool. Each
@@ -57,12 +110,12 @@ struct ToolResultContent: View {
     private var showMore = ShowMoreSteps()
 
     var body: some View {
-        let count = min(parts.count, compact ? 2 : 20 * (showMore.count + 1))
+        let count = min(parts.count, compact ? 2 : ShowMoreWindow.parts(after: showMore.count))
         VStack(alignment: .leading, spacing: compact ? 4 : 12) {
             ForEach(0..<count, id: \.self) { index in
                 switch parts[index] {
                 case .text(let text):
-                    ToolProse(source: text, compact: compact)
+                    ToolProse(source: text, compact: compact).previewPlace(String(index))
                 case .completionReceipt(let text):
                     if compact {
                         Text(verbatim: String(text.prefix(320))).textStyle(.supporting).lineLimit(3)
@@ -86,8 +139,9 @@ struct ToolResultContent: View {
                         Text(verbatim: role.capitalized).textStyle(.state).foregroundStyle(Theme.inkSecondary)
                         ToolProse(source: text, compact: compact)
                     }
+                    .previewPlace(String(index))
                 case .value(let value):
-                    ToolValueContent(value: value, compact: compact)
+                    ToolValueContent(value: value, compact: compact).previewPlace(String(index))
                 case .image(let image):
                     EvidenceImages(scope: scope, images: [image])
                 case .attachment(let kind, let mimeType, let uri, let name):
@@ -118,7 +172,8 @@ struct ToolValueContent: View {
     var compact = false
     var depth = 0
     var field: String?
-    private var showMore = ShowMoreSteps()
+    private var showMore = ShowMoreSteps("more")
+    private var showAll = ShowMoreSteps("all")
 
     var body: some View {
         switch value {
@@ -154,9 +209,9 @@ struct ToolValueContent: View {
                     if case .object(let fields) = items[index],
                        let heading = Self.titleKeys.first(where: { fields[$0]?.stringValue?.isEmpty == false }),
                        let title = fields[heading]?.stringValue {
-                        record(title: title, heading: heading, fields: fields)
+                        record(title: title, heading: heading, fields: fields).previewPlace(String(index))
                     } else {
-                        ToolValueContent(value: items[index], compact: compact, depth: depth + 1)
+                        ToolValueContent(value: items[index], compact: compact, depth: depth + 1).previewPlace(String(index))
                     }
                 }
             } }
@@ -179,7 +234,11 @@ struct ToolValueContent: View {
         }
     }
 
-    private func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : 12 + 20 * showMore.count) }
+    private var window: EntryWindow {
+        EntryWindow(compact: compact, depth: depth, expanded: showAll.count > 0, more: showMore.count)
+    }
+
+    private func visible(_ count: Int) -> Int { window.visible(count) }
 
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
     private static let identityKeys: Set<String> = ["id", "job_id", "delegate_id", "work_id", "session_id", "watch_id", "transcript_ref"]
@@ -187,7 +246,7 @@ struct ToolValueContent: View {
     private func property(_ key: String, _ child: JSONValue) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: Self.label(key)).textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-            ToolValueContent(value: child, compact: compact, depth: depth + 1, field: key)
+            ToolValueContent(value: child, compact: compact, depth: depth + 1, field: key).previewPlace(key)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tool.field." + key)
@@ -218,9 +277,9 @@ struct ToolValueContent: View {
     }
 
     @ViewBuilder private func collection(count: Int, @ViewBuilder rows: () -> some View) -> some View {
-        if depth >= (compact ? 2 : 3) && showMore.count == 0 {
+        if window.collapsed {
             if compact { Text("\(count) items").textStyle(.caption) }
-            else { Button("Show \(count) items") { showMore.grow() }.accessibilityIdentifier("tool.showMore") }
+            else { Button("Show \(count) items") { showAll.grow() }.accessibilityIdentifier("tool.showMore") }
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
                 rows()
@@ -249,7 +308,7 @@ struct ToolProse: View {
     private var showMore = ShowMoreSteps()
 
     var body: some View {
-        let window = source.prefix(compact ? 320 : 8_000 * (showMore.count + 1))
+        let window = source.prefix(compact ? 320 : ShowMoreWindow.characters(after: showMore.count))
         if compact {
             SessionMarkdownText(String(window), style: .supporting).lineLimit(3)
         } else {

@@ -19,6 +19,7 @@ struct InlineToolPreview: View {
         if !details.payload.outgoingMessage.isEmpty {
             ToolPreviewSection(title: nil, identifier: "transcript.outgoingMessage") {
                 ToolResultContent(parts: details.payload.outgoingMessage, scope: scope)
+                    .previewPlace("message")
             }
             .contentShape(.accessibility, Rectangle())
         }
@@ -27,7 +28,7 @@ struct InlineToolPreview: View {
                 if let progress = WhiteboardProgress(note) {
                     WhiteboardRows(progress: progress, compact: true)
                 } else {
-                    ToolProse(source: note, compact: false)
+                    ToolProse(source: note, compact: false).previewPlace("note")
                 }
             }
         }
@@ -54,6 +55,7 @@ struct InlineToolPreview: View {
             ToolPreviewSection(title: nil, identifier: "transcript.toolOutput") {
                 ToolResultContent(parts: details.result, compact: !details.isError && activity.toolName != "delegate_send",
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
+                    .previewPlace("result")
             }
         }
     }

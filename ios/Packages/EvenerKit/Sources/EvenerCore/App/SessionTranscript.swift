@@ -100,8 +100,9 @@ public final class SessionTranscript {
         /// The disclosures toggled away from the level's default, by
         /// `TranscriptBlock.id`.
         var toggled: Set<String> = []
-        /// How far the person grew each opened call's preview.
-        var grown: [String: Int] = [:]
+        /// How far the person grew each Show more of an opened call's
+        /// preview, by `TranscriptBlock.id`, then by its place there.
+        var grown: [String: [String: Int]] = [:]
     }
 
     init(
