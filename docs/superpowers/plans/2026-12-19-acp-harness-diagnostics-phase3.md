@@ -25,6 +25,12 @@
   - makes `Diagnostic.Exit`/`Peer` acpdiag-owned types with the same field names;
   - gives the hub's per-launch diagnostic file one owner type in `spawn.go`.
 
+## Controller rulings (binding over the task text below)
+
+- **Execution order:** 2, 6, 7, 8 run first, on this branch as rebased onto phase 2. Tasks 1, 3, 4 and 5 run after the follow-ups PR and phase 2 land on `origin/main` and this branch is rebased onto it. That PR moves `classify`/`Build` (Task 1) and replaces `consumeLaunchDiagnostic` with a launch-file owner type (Tasks 3 and 4). Then tasks 1, 3, 4 and 5 use the moved code directly instead of the **[follow-ups]** adaptations.
+- **Headline:** phase 2 already carries a Go-rendered `headline` on `appwire.HarnessDiagnostic` (`acpdiag.Headline`, set by `harnessDiagnosticWire`). Task 2's headline steps are skipped. `acpdiag.Diagnostic` gains no `Headline` field, and the record JSON does not change.
+- **Detail is rendered text, the same as Settings:** clients never build per-field Detail rows. `HarnessMissingErrorData` gains `DiagnosticText string "diagnosticText,omitempty"`, set by the hub to `acpdiag.Render(d)` whenever it sets `Diagnostic`. It is the same text Settings' `evener/harness/diagnostic` returns. Every client shows `headline` and `nextStep`, with the Detail behind a disclosure as one monospace, selectable, copyable block of `diagnosticText`. Wording then lives in one place (`acpdiag.Render`) instead of three clients. Tasks 2, 3, 6, 7 and 8 below are amended to match.
+
 ## Global Constraints
 
 - Branch `feat/harness-diag-phase3`, rebased onto phase 2. Do not change what resolution chooses, `Lookup`'s errors, the Settings action set, or the refused/uncertain rule (`LaunchError.Refused`, exit codes 80 and 81 = `cmdutil.ExitACPStartRefused`).
@@ -108,6 +114,8 @@ Ruling: each client shows the headline Go renders, the same way it already shows
   - `acpdiag.Diagnostic.Headline string` with json tag `headline,omitempty`, equal to `headline(d)` once class, step, elapsed time and exit are set.
   - `appwire.HarnessDiagnostic.Headline string` with json tag `headline,omitempty`.
   - `appwire.HarnessMissingErrorData.Diagnostic *HarnessDiagnostic` with json tag `diagnostic,omitempty`, documented as "the failed launch's diagnostic at the Detail tier; absent from an older hub and when the failure built none".
+  - `appwire.HarnessMissingErrorData.DiagnosticText string` with json tag `diagnosticText,omitempty`, documented as "the diagnostic rendered for reading and copying; present exactly when `diagnostic` is".
+- **Amended by the controller rulings:** only the `HarnessMissingErrorData` fields are in this task. Skip the `Diagnostic.Headline`, `HarnessDiagnostic.Headline`, `Summary` and `ConsumeTimedOutLaunchFile` steps and their three tests. `TestHarnessMissingErrorDataDiagnosticIsOptional` also asserts that `diagnosticText` is absent when unset and round-trips when set.
 
 - [ ] **Step 1: Write the failing tests:**
   - `TestBuildHeadlineLeadsRender`: for a `harness_error` launch, `d.Headline != ""` and `strings.HasPrefix(Render(d), d.Headline)`.
@@ -151,7 +159,7 @@ Ruling: each client shows the headline Go renders, the same way it already shows
   - `func withWireDiagnostic(wire appwire.WireError, d acpdiag.Diagnostic, ok bool) appwire.WireError`. When `ok`, it replaces `wire.Data` with a `HarnessMissingErrorData` built as follows:
     - its `ErrorData` is `appwire.ErrorDataOf(wire.Data)`;
     - it keeps `Program` and `Install` when `wire.Data` already was a `HarnessMissingErrorData`;
-    - it sets `Diagnostic` to `harnessDiagnosticWire(d)`.
+    - it sets `Diagnostic` to `harnessDiagnosticWire(d)` and `DiagnosticText` to `acpdiag.Render(d)`.
 
     Code and message stay. Otherwise it returns `wire` unchanged.
   - `consumeLaunchDiagnostic(hubLog io.Writer, path string, consume func(root, path string) (acpdiag.Diagnostic, bool, error)) (acpdiag.Diagnostic, bool)`. **[follow-ups]** This becomes a method on the launch-file owner type.
@@ -284,14 +292,10 @@ Spec correction: a child's start failure does not refuse `delegate_start`. `dele
 **Interfaces:**
 - Consumes: the generated `HarnessDiagnostic` type (phase 2, with `headline` from Task 2).
 - Produces:
-  - `export function harnessDiagnosticOf(error: unknown): HarnessDiagnostic | undefined`. It applies only to a `WireError` whose `data.diagnostic` is an object with a string `class`.
-  - `export function HarnessDiagnosticNotice(props: { diagnostic: HarnessDiagnostic; "data-testid"?: string }): JSX.Element`:
+  - `export function harnessDiagnosticOf(error: unknown): { diagnostic: HarnessDiagnostic; text: string } | undefined`. It applies only to a `WireError` whose `data.diagnostic` is an object with a string `class`. `text` is `data.diagnosticText`, or `""` when that is absent.
+  - `export function HarnessDiagnosticNotice(props: { diagnostic: HarnessDiagnostic; text: string; "data-testid"?: string }): JSX.Element`:
     - an `InlineNotice` with `tone="danger"`, `live="alert"`, `title={diagnostic.headline}`, and `diagnostic.nextStep` as its body;
-    - a controlled, initially closed `Disclosure` holding:
-      - a `PropertyList` row for each present resolution fact and Detail field (connector, agent path, shadowed copies, Node, launcher, working directory, `PATH`, account, declared env names set/unset, peer error code, message and data, Evener's `error`), with `mono` and `wrap` on paths;
-      - a `CodeBlock` of `stderr` when present.
-
-    Labels are yours. If phase 2 left a Detail renderer in `src/panes/settings/sections/externalHarnesses.tsx` or nearby, extract it into this component and use it from both places.
+    - when `text` is non-empty, a controlled, initially closed `Disclosure` holding one `<CodeBlock text={text} copyLabel="Copy diagnostics" fold={false} />`. This matches phase 2's Settings expand (`src/panes/settings/sections/harnessLastFailure.tsx`). No per-field rows.
 - `Spawn.tsx` keeps a `startDiagnostic` state:
   - `reportStartFailure` sets it from `harnessDiagnosticOf(err)`, alongside the existing toast;
   - `handleSpawn` clears it when it dispatches;
@@ -305,7 +309,8 @@ Spec correction: a child's start failure does not refuse `delegate_start`. `dele
     - returns `undefined` for no data, non-object `diagnostic`, a missing `class`, and a non-`WireError`.
   - `HarnessDiagnosticNotice.test.tsx`:
     - `shows the headline and next step it is given`: the fixture uses the markers `HEADLINE-MARKER` and `NEXT-STEP-MARKER`.
-    - `keeps harness output behind the disclosure`: `STDERR-MARKER` is not in the document until the disclosure summary is clicked, then it is.
+    - `keeps harness output behind the disclosure`: `text` holds `STDERR-MARKER`. The marker is not in the document until the disclosure summary is clicked, and then it is. Clicking the copy control writes `text` to the clipboard (install `navigator.clipboard` as phase 2's Settings test does).
+    - `renders no disclosure without text`: with `text: ""`, the headline and next step render and there is no `summary` element.
   - `Spawn.submit.test.tsx`:
     - `a refused harness start shows its diagnostic and keeps the draft retryable`: the fake `thread/start` throws a `WireError` with `{mutationOutcome: "notAccepted", clientMutationId, diagnostic}`. Expect:
       - `findByTestId("spawn-harness-diagnostic")` contains `HEADLINE-MARKER`;
@@ -339,10 +344,13 @@ Spec correction: a child's start failure does not refuse `delegate_start`. `dele
 - Produces:
   - `public var harnessDiagnostic: HarnessDiagnostic?` on `WireCallError`, which decodes `HarnessMissingErrorData` from `data`.
   - `LaunchProblem.notStarted(hubMessage: String, diagnostic: HarnessDiagnostic? = nil)` and `.uncertain(hubMessage: String?, retrySafe: Bool, diagnostic: HarnessDiagnostic? = nil)`. Both branches of the catch pass `wire?.harnessDiagnostic`.
-  - `struct HarnessDiagnosticView: View { let diagnostic: HarnessDiagnostic }`:
-    - shows `headline` and `nextStep` in `.textStyle(.supporting)`, then a `DisclosureGroup` holding the Detail rows, with `stderr` in `.textStyle(.code)` and `.textSelection(.enabled)`;
+  - `public var harnessDiagnosticText: String?` on `WireCallError`, which is `diagnosticText` from the same decode.
+  - `struct HarnessDiagnosticView: View { let diagnostic: HarnessDiagnostic; let text: String? }`:
+    - shows `headline` and `nextStep` in `.textStyle(.supporting)`;
+    - when `text` is non-empty, it then shows a `DisclosureGroup` holding `Text(text)` in `.textStyle(.code)` with `.textSelection(.enabled)`;
+    - no per-field rows;
     - identifiers `harness.diagnostic` and `harness.diagnostic.details`.
-  - `static func detailRows(_ d: HarnessDiagnostic) -> [(label: Text, value: String)]` lists only the fields present.
+  - `LaunchProblem` carries the text alongside the diagnostic (`diagnosticText: String? = nil` on both cases).
   - `NewSessionSheet` shows the view under the problem's `StatusLine` when the problem has a diagnostic.
   - `HarnessReconnectBar` keeps `@State var diagnostic: HarnessDiagnostic?` from `(error as? WireCallError)?.harnessDiagnostic` and shows the view below the existing failed line.
 
@@ -353,7 +361,7 @@ Spec correction: a child's start failure does not refuse `delegate_start`. `dele
   - `LaunchStoreTests`, beside the `notAccepted` test at `:1394`:
     - `aRefusedStartKeepsTheHarnessDiagnostic`: `store.problem == .notStarted(hubMessage: …, diagnostic: expected)`.
     - `anUncertainStartKeepsTheHarnessDiagnostic`.
-  - `HarnessDiagnosticViewTests`: `detailRowsListOnlyWhatTheDiagnosticHolds`. A diagnostic with only `path` and `stderr` gives exactly two rows, and one row's value contains the fixture's stderr marker.
+  - `WireCallErrorTests`: `aHarnessRefusalCarriesItsDiagnosticText`. With data `{"diagnostic":{"class":"exited"},"diagnosticText":"T-MARKER"}`, `.harnessDiagnosticText == "T-MARKER"`. Drop `HarnessDiagnosticViewTests`, because the view has no logic beyond its inputs. If `ios/Packages/EvenerUI` has a snapshot or view-inspection pattern already in use, use it instead to assert that the details identifier is absent when `text` is nil.
 - [ ] **Step 2: Implement** the property, the enum change (update every pattern match), the view and the two call sites.
 - [ ] **Step 3: Verify on macOS CI:** push and confirm the `ios-swift.yml` job passes. On a Mac, run `ios/scripts/test-kit.sh --filter WireCallErrorTests`, `--filter LaunchStoreTests`, and `swift test --package-path ios/Packages/EvenerUI --filter HarnessDiagnosticViewTests` → PASS.
 - [ ] **Step 4: Commit** `feat(ios): show the harness diagnostic on New Session and Resume failures`.
@@ -374,11 +382,12 @@ Android has no disclosure component. The Detail block is a local toggle built fr
 **Interfaces:**
 - Consumes: `harnessDiagnosticOf` (Task 6), `HarnessDiagnostic` from `@evener/appwire-client`.
 - Produces:
-  - `NewSessionForm.diagnostic: HarnessDiagnostic | null`. Both failure branches set it from `harnessDiagnosticOf(error)`, and a new submit clears it.
-  - `ControlsState.harnessDiagnostic: HarnessDiagnostic | null`. The catch sets it when `kind === "resume"`. The `run` publish that starts an action clears it.
-  - `export function HarnessDiagnosticDetails(props: { diagnostic: HarnessDiagnostic; testID?: string }): JSX.Element`:
+  - `NewSessionForm.diagnostic: { diagnostic: HarnessDiagnostic; text: string } | null`. Both failure branches set it from `harnessDiagnosticOf(error)`, and a new submit clears it.
+  - `ControlsState.harnessDiagnostic: { diagnostic: HarnessDiagnostic; text: string } | null`. The catch sets it when `kind === "resume"`. The `run` publish that starts an action clears it.
+  - `export function HarnessDiagnosticDetails(props: { diagnostic: HarnessDiagnostic; text: string; testID?: string }): JSX.Element`:
     - shows the headline and next step as `Text`;
-    - a compact `Button` toggles the Detail rows and the `stderr` text, in the `machine` mono style from `design/tokens.ts:138`.
+    - when `text` is non-empty, a compact `Button` toggles one selectable `Text` of `text` in the `machine` mono style from `design/tokens.ts:138`;
+    - no per-field rows.
 - `NewSessionForm.tsx` renders it with `testID="start-harness-diagnostic"`. `screens.tsx` renders it under the `reconnectHarness` notice with `testID="resume-harness-diagnostic"` when `controlsState.lastAction === "resume"`.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -386,7 +395,7 @@ Android has no disclosure component. The Detail block is a local toggle built fr
     - `a refused start keeps the harness diagnostic`: a `notAccepted` `WireError` with `diagnostic` gives `form.diagnostic.class` equal to the fixture's class, and the input is kept.
     - `a start failure without a diagnostic has none`.
   - `sessionControls.test.ts`: `a refused resume keeps the harness diagnostic`.
-  - `HarnessDiagnosticDetails.test.tsx`: `keeps harness output behind its toggle`. `STDERR-MARKER` is absent until the toggle is pressed, then present. Render with `renderNative.testkit.tsx`.
+  - `HarnessDiagnosticDetails.test.tsx`: `keeps harness output behind its toggle`. `text` holds `STDERR-MARKER`, which is absent until the toggle is pressed and then present. With `text: ""` there is no toggle. Render with `renderNative.testkit.tsx`.
 - [ ] **Step 2: Run** `cd mobile-native && npx vitest run src/newSession.test.ts src/sessionControls.test.ts src/session/HarnessDiagnosticDetails.test.tsx` → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the Step 2 command, then `cd mobile-native && npm run check && npm run lint` → PASS.
