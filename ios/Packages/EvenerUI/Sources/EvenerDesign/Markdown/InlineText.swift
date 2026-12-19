@@ -31,6 +31,10 @@ extension EnvironmentValues {
     @Entry public var markdownLinks: @MainActor @Sendable (AttributedString) -> AttributedString = MarkdownLinks.externalOnly
     /// The ink Markdown prose is set in. A block quote sets its own.
     @Entry public var markdownInk: Color = Theme.ink
+    /// The ink of Markdown's first three heading levels; deeper headings
+    /// and quiet Markdown's are always in secondary ink. Text set wholly in
+    /// one ink sets this to it too.
+    @Entry public var markdownHeadingInk: Color = Theme.ink
 }
 
 enum InlineStyling {

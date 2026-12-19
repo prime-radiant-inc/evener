@@ -75,6 +75,7 @@ private struct QuietNote: View {
             if commentary != nil {
                 MarkdownView(content)
                     .environment(\.markdownInk, Self.ink)
+                    .environment(\.markdownHeadingInk, Self.ink)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
