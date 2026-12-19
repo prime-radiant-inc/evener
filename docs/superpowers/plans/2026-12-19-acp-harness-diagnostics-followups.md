@@ -174,14 +174,14 @@
   - Fold `TestConsumeLaunchFileKeepsFileWhenRecordingFails` into it: an invalid id gives `ok == true`, a non-nil error, and the file still present.
   - `TestRecordTimedOutLaunchFileKeepsLaunchFacts`: the renamed timed-out test, asserting the file is still present.
   - `TestOverlappingLaunchFilesEachReachHistory`: calls `RecordLaunchFile` and drops its "file remains" check.
-  - `FuzzConsumeLaunchFile` becomes `FuzzRecordLaunchFile` with this property: either no diagnostic with a nil error, or one that `Load` returns byte-identical; the file exists afterwards in every case. Update the `fuzz-targets.txt` row to `native:.:./internal/acpdiag:FuzzRecordLaunchFile`.
+  - `FuzzConsumeLaunchFile` becomes `FuzzRecordLaunchFile` with this property: either no diagnostic with a nil error, or one that `Load` returns equal to the recorded diagnostic with its `NextStep` regenerated (`Load` derives `NextStep`); the file exists afterwards in every case. Update the `fuzz-targets.txt` row to `native:.:./internal/acpdiag:FuzzRecordLaunchFile`.
 - [ ] **Step 2: Run** `go test -count=1 ./internal/acpdiag/`. Expected: FAIL (`RecordLaunchFile` undefined).
 - [ ] **Step 3: Implement** the rename in `record.go`. `consumeLaunchFile` loses its `fsatomic.Remove`. Each doc comment says the caller owns the file.
-- [ ] **Step 4: Write `TestSpawnACPStartFailureLeavesNoLaunchFile`** in `spawn_test.go`. Call `spawnDaemonWithProviderConfig` with a missing `evener` binary and `hubcore.SpawnRequest{ACPHarness: "pi"}`. It returns an error, `launchDiagnosticFiles(t, runDir)` is empty, and `acpdiag.Load(root, "pi")` finds nothing. It passes before and after the refactor; it pins the early return that the deferred remove now covers.
+- [ ] **Step 4: Write `TestRecordLaunchDiagnostic`** in `spawn_test.go`. It pre-creates a real launch file with `acpdiag.WriteLaunchFile` and calls `recordLaunchDiagnostic` with `acpdiag.RecordLaunchFile` and with `acpdiag.RecordTimedOutLaunchFile`. It asserts the recorded class (`harness_error`, `timed_out`) and that the file is still present afterwards, because the helper never removes it. A spawn-level test cannot pre-create the file, because its name is minted inside the spawn; the existing spawn lifecycle tests (`TestSpawnACPFailureConsumesLaunchDiagnostic`, `TestSpawnACPRemovesUnrecordableLaunchFile`, `TestSpawnACPSuccessLeavesNoLaunchFile`, `TestSpawnACPStartupTimeoutRecordsTimedOut`, `TestSpawnACPCallerCancelRecordsNothing`) pin that the one deferred remove leaves no launch file on every path.
 - [ ] **Step 5: Implement** `recordLaunchDiagnostic` and the inline naming, env and removal in `spawn.go` as above, deleting `consumeLaunchDiagnostic` and the two direct `os.Remove(diagnosticFile)` calls.
 - [ ] **Step 6: Run**
   - `go test -count=1 ./internal/acpdiag/` (runs the fuzz seeds)
-  - `go test -count=1 ./cmd/evener-hub/ -run 'SpawnACP|HubLogLine|SpawnClassifies|DaemonLog'`
+  - `go test -count=1 ./cmd/evener-hub/ -run 'SpawnACP|RecordLaunchDiagnostic|HubLogLine|SpawnClassifies|DaemonLog'`
   - `make fuzz-registry-check`
 
   Expected: PASS. Existing coverage per path:

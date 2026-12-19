@@ -112,7 +112,7 @@ func TestNextStepHasNoMarkdownBackticks(t *testing.T) {
 
 func TestHeadlineOmitsElapsedThatRoundsToZero(t *testing.T) {
 	at := func(ms int64) string {
-		return headline(Diagnostic{Class: ClassTimedOut, Step: "initialize", ElapsedMS: ms})
+		return Headline(Diagnostic{Class: ClassTimedOut, Step: "initialize", ElapsedMS: ms})
 	}
 	if at(3) != at(0) {
 		t.Errorf("sub-resolution elapsed changed the headline: %q vs %q", at(3), at(0))

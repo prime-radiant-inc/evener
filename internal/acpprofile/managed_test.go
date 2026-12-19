@@ -456,16 +456,11 @@ func TestInventoryNamesTheCommandOfAManualEntryThatDoesNotResolve(t *testing.T) 
 }
 
 func TestRegistryReadErrorNamesTheFileOnce(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads files regardless of mode")
-	}
 	for _, file := range []string{"acp-harnesses.toml", managedFile} {
 		root := t.TempDir()
 		path := filepath.Join(root, file)
-		if err := os.WriteFile(path, []byte(""), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, 0); err != nil {
+		// A directory at the file path fails to read regardless of privilege.
+		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		_, _, err := registry(root)
