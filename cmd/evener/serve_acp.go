@@ -30,6 +30,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/reviewmcp"
@@ -239,7 +240,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		// the cache refresh so overridden currentValues never replace defaults
 		// shown on the next New Session draft.
 		if resume == "" && len(initial) == 0 {
-			advertised := acpprofile.FromSessionConfigOptions(child.ConfigOptions())
+			advertised := acplaunch.AdvertisedOptions(child.ConfigOptions())
 			if saveErr := acpprofile.SaveAdvertisedOptions(root, profile.ID, profile.Fingerprint(), advertised); saveErr != nil {
 				_, _ = fmt.Fprintln(deps.diagnosticOut(), "evener serve: could not record harness config options")
 			}
