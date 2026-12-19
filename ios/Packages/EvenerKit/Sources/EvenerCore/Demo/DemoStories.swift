@@ -897,12 +897,13 @@ extension DemoWorld {
 
     /// An MCP link check that failed with a report of every broken link and
     /// a link to the report's file, as the MCP client records a tool error
-    /// (`[MCP Error]` and the result's content). Its words run longer than
-    /// an opened call's preview shows before Show more.
+    /// (`[MCP Error]` and the result's content). Its words run a few lines
+    /// past what an opened call's preview shows before Show more, so one
+    /// Show more shows all of them and the call grows by little.
     private var linkCheck: DemoTool {
         let pages = ["quickstart", "signing", "retries", "delivery", "backoff", "events", "receivers", "errors", "limits"]
         let broken = pages.flatMap { page in
-            (1...10).map { index in
+            (1...7).map { index in
                 "- `docs/\(page).md` line \(index * 7): the link to `../guides/\(pages[(index + page.count) % pages.count]).md` "
                     + "points into the old guides folder, so the docs build stops there."
             }

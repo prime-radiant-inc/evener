@@ -95,9 +95,10 @@ import Testing
         let payload = ToolPayload(check.item)
         #expect(check.state == .failed)
         // A failure that is not all words opens as recorded parts, whose
-        // prose shows its first 8,000 characters before Show more.
+        // prose shows its first 8,000 characters before Show more and the
+        // next 8,000 after it. The report fits in one Show more.
         #expect(payload.isError)
-        #expect(payload.result.contains { if case .text(let text) = $0 { text.count > 8_000 } else { false } })
+        #expect(payload.result.contains { if case .text(let text) = $0 { (8_001...16_000).contains(text.count) } else { false } })
         #expect(payload.result.contains { if case .attachment = $0 { true } else { false } })
     }
 
