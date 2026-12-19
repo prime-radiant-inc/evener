@@ -196,7 +196,8 @@ struct InlineToolDetails {
         }
         // A result that is one run of machine text reads as lines of it, and
         // so does a search's, whose text is lines of matches or entries. Any
-        // other text is prose, which keeps its own preview.
+        // other text is prose, which keeps its own preview. A search's full
+        // details set its lines as terminal output, and so does its preview.
         let family = toolFamily(item.toolName ?? "")
         if lines == nil, !isError, parts.count == 1 {
             let lineText: String? =
@@ -206,7 +207,8 @@ struct InlineToolDetails {
                 default: nil
                 }
             if let lineText {
-                lines = CallPreviewLines(text: lineText, of: .result, rendersTerminalOutput: family == .shell)
+                lines = CallPreviewLines(
+                    text: lineText, of: .result, rendersTerminalOutput: family == .shell || family == .search)
                 parts = []
             }
         }
