@@ -1019,10 +1019,12 @@ final class TranscriptTests: EvenerUITestCase {
         // running for a moment, and its next turn starts soon after.
         launch("-demo", "-session", "working")
         let transcript = waitFor("transcript")
-        // Each look reads the whole transcript at one moment, since a call
-        // stops running between two questions about it. By frame and not on
-        // screen: the live end sits close over the dock.
-        waitUntil("a count line shows the working mark over a call listed under it") {
+        // Each look reads the whole transcript and then the screen at one
+        // moment, since a call stops running between two questions about it.
+        // By frame and not on screen: the live end sits close over the dock.
+        // The running call's mark is drawn inside its row's button, so it is
+        // not an element of its own; its pixels say which mark it is.
+        waitUntil("a count line shows the working mark over a member that shows it in place of its glyph") {
             guard let tree = try? transcript.snapshot() else { return false }
             var frames: [(identifier: String, frame: CGRect)] = []
             var unread = [tree]
@@ -1031,16 +1033,62 @@ final class TranscriptTests: EvenerUITestCase {
                 unread += node.children
             }
             let marks = frames.filter { $0.identifier == "transcript.actionGroup.working" }.map(\.frame)
+            let headers = frames.filter { $0.identifier == "transcript.actionGroup" }.map(\.frame)
             let calls = frames.filter { $0.identifier.hasPrefix("transcript.call.") }.map(\.frame)
-            return frames.contains { header in
-                header.identifier == "transcript.actionGroup"
-                    && marks.contains { self.mark($0, isOn: header.frame) }
-                    && calls.contains {
-                        abs($0.minY - header.frame.maxY) <= 0.5 && abs($0.minX - header.frame.minX) <= 0.5
-                    }
+            guard let header = headers.first(where: { header in marks.contains { self.mark($0, isOn: header) } })
+            else { return false }
+            let nextHeader = headers.filter { $0.minY > header.minY }.map(\.minY).min() ?? .infinity
+            let members = calls.filter {
+                abs($0.minX - header.minX) <= 0.5 && $0.minY >= header.maxY - 0.5 && $0.minY < nextHeader
+            }
+            guard !members.isEmpty, let screen = XCUIScreen.main.screenshot().image.cgImage else { return false }
+            return members.contains { member in
+                guard let ink = self.markInk(ofCallAt: member, in: screen) else { return false }
+                return ink.green >= 20 && ink.neutral == 0
             }
         }
         shot("running-call-in-its-stretch")
+    }
+
+    /// What the mark box on a call's first line shows in `screen`: how many
+    /// pixels are the working ring's green, and how many are a neutral ink
+    /// set off from the page, as a tool glyph's are. The ring's faint track
+    /// and the soft edges of either mark fall in neither count. Nil when the
+    /// box is off the screen.
+    private func markInk(ofCallAt call: CGRect, in screen: CGImage) -> (green: Int, neutral: Int)? {
+        let scale = CGFloat(screen.width) / app.frame.width
+        let firstLine = Self.rowSlot - 2 * Self.rowLineInset
+        let box = CGRect(x: call.minX, y: call.minY + Self.rowLineInset, width: Self.markSide, height: firstLine)
+        guard let crop = screen.cropping(to: CGRect(
+            x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale).integral),
+            crop.width > 0, crop.height > 0
+        else { return nil }
+        let pixels = rgba(crop)
+        let lumas = stride(from: 0, to: pixels.count, by: 4).map {
+            (Int(pixels[$0]) + Int(pixels[$0 + 1]) + Int(pixels[$0 + 2])) / 3
+        }
+        let page = lumas.sorted()[lumas.count / 2]
+        var green = 0
+        var neutral = 0
+        for (index, start) in stride(from: 0, to: pixels.count, by: 4).enumerated() {
+            let (r, g, b) = (Int(pixels[start]), Int(pixels[start + 1]), Int(pixels[start + 2]))
+            if g - max(r, b) > 40 { green += 1 }
+            if max(r, g, b) - min(r, g, b) <= 20 && abs(lumas[index] - page) > 60 { neutral += 1 }
+        }
+        return (green, neutral)
+    }
+
+    /// The pixels of `image` as red, green, blue and alpha bytes.
+    private func rgba(_ image: CGImage) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        pixels.withUnsafeMutableBytes { buffer in
+            let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                                    bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return pixels
     }
 
     /// The space between `upper` and the block under it on screen, and that
@@ -1955,10 +2003,11 @@ final class TranscriptTests: EvenerUITestCase {
 
     /// Pins that the rail joining a group's members is drawn down the middle
     /// of the mark column at every height of `frame`: on each sampled line
-    /// across the column, the darkest pixel is darker than the column's
-    /// background by about the hairline's contrast, and it stands at the
-    /// mark box's middle. Light appearance only, where the hairline is a
-    /// gray darker than the page.
+    /// across the column, the pixel that stands furthest from the page behind
+    /// it (the line's median, since the hairline covers only a few pixels)
+    /// differs from the page by about the hairline's contrast, lighter or
+    /// darker, so the check holds in either appearance, and it stands at the
+    /// mark box's middle.
     private func assertRailRunsDown(columnFrom minX: CGFloat, beside frame: CGRect,
                                     file: StaticString = #filePath, line: UInt = #line) {
         guard let image = XCUIScreen.main.screenshot().image.cgImage else { return XCTFail("no screenshot", file: file, line: line) }
@@ -1968,12 +2017,14 @@ final class TranscriptTests: EvenerUITestCase {
             let across = CGRect(x: minX * scale, y: y * scale, width: Self.markColumn * scale, height: 1).integral
             guard let strip = image.cropping(to: across) else { return XCTFail("off screen", file: file, line: line) }
             let gray = grayscale(strip)
-            guard let darkest = gray.indices.min(by: { gray[$0] < gray[$1] }), let page = gray.max() else {
+            let page = gray.isEmpty ? 0 : Int(gray.sorted()[gray.count / 2])
+            let contrast = gray.map { abs(Int($0) - page) }
+            guard let rail = contrast.indices.max(by: { contrast[$0] < contrast[$1] }) else {
                 return XCTFail("empty strip", file: file, line: line)
             }
-            XCTAssertGreaterThan(Int(page) - Int(gray[darkest]), 12, "no rail at y \(y)", file: file, line: line)
-            let x = minX + CGFloat(darkest) / scale
-            XCTAssertEqual(x, middle, accuracy: 1.5, "the darkest line at y \(y) is off the column's middle", file: file, line: line)
+            XCTAssertGreaterThan(contrast[rail], 12, "no rail at y \(y)", file: file, line: line)
+            let x = minX + CGFloat(rail) / scale
+            XCTAssertEqual(x, middle, accuracy: 1.5, "the line that stands out at y \(y) is off the column's middle", file: file, line: line)
         }
     }
 
