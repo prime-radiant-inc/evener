@@ -121,3 +121,4 @@ schemes:
       targets:
         - EvenerUITests
         - EvenerShareTests
+        - package: EvenerUI/EvenerViewTests
