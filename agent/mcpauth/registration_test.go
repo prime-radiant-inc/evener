@@ -46,8 +46,8 @@ func registrationTestDCRResponse(redirectURI, clientID string) map[string]any {
 	}
 }
 
-func registrationTestClientRecord(issuer, redirectURI string, source ClientSource, clientID string) ClientRecord {
-	return ClientRecord{
+func registrationTestClientRecord(issuer, endpoint, redirectURI string, source ClientSource, clientID string) ClientRecord {
+	record := ClientRecord{
 		Version:                 recordVersion,
 		Issuer:                  issuer,
 		Source:                  source,
@@ -57,6 +57,10 @@ func registrationTestClientRecord(issuer, redirectURI string, source ClientSourc
 		GrantTypes:              []string{"authorization_code", "refresh_token"},
 		ResponseTypes:           []string{"code"},
 	}
+	if source == ClientSourceManual {
+		record.Endpoint = endpoint
+	}
+	return record
 }
 
 type registrationRequestJSON struct {
@@ -368,7 +372,7 @@ func TestCIMDLocalFetchDoesNotBlockLogin(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		store := newTestStore(t)
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
 		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if paths := server.RequestPaths(); !slices.Equal(paths, []string{"/client.json"}) {
 			t.Fatalf("request paths = %v, want [/client.json]", paths)
@@ -418,7 +422,7 @@ func TestResolveClient_PerIssuerLockAndErrPublished(t *testing.T) {
 		ch1 := make(chan res, 1)
 		ch2 := make(chan res, 1)
 		go func() {
-			rec, err := ResolveClient(context.Background(), srv.Client(), store, meta, Config{}, DefaultRedirectURI)
+			rec, err := ResolveClient(context.Background(), srv.Client(), store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 			ch1 <- res{rec: rec, err: err}
 		}()
 		<-started
@@ -426,7 +430,7 @@ func TestResolveClient_PerIssuerLockAndErrPublished(t *testing.T) {
 		var contendOnce sync.Once
 		store.onLockContention = func() { contendOnce.Do(func() { close(contended) }) }
 		go func() {
-			rec, err := ResolveClient(context.Background(), srv.Client(), store, meta, Config{}, DefaultRedirectURI)
+			rec, err := ResolveClient(context.Background(), srv.Client(), store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 			ch2 <- res{rec: rec, err: err}
 		}()
 		select {
@@ -470,7 +474,7 @@ func TestResolveClient_PerIssuerLockAndErrPublished(t *testing.T) {
 			RegistrationEndpoint: srv.URL + "/register",
 			AuthorizationResponseISSParameterSupported: true,
 		}
-		rec, err := ResolveClient(context.Background(), srv.Client(), store, meta, Config{}, DefaultRedirectURI)
+		rec, err := ResolveClient(context.Background(), srv.Client(), store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient failed on fsatomic.ErrPublished: %v", err)
 		}
@@ -602,7 +606,7 @@ func TestCIMDDocumentValidation(t *testing.T) {
 		meta.ClientIDMetadataDocumentSupported = true
 		cfg := Config{ClientMetadataURL: server.URL + metadataPath}
 		store := newTestStore(t)
-		rec, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		rec, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -646,7 +650,7 @@ func TestCIMDDocumentValidation(t *testing.T) {
 		meta.ClientIDMetadataDocumentSupported = true
 		cfg := Config{ClientMetadataURL: closedURL}
 		store := newTestStore(t)
-		rec, err := ResolveClient(context.Background(), closedClient, store, meta, cfg, DefaultRedirectURI)
+		rec, err := ResolveClient(context.Background(), closedClient, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient with unreachable local document: %v", err)
 		}
@@ -679,13 +683,13 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
 		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
 		cfg := Config{ClientID: "config-client", ClientSecret: "config-secret"}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -696,7 +700,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if paths := server.RequestPaths(); len(paths) != 0 {
 			t.Fatalf("request paths = %v, want none", paths)
 		}
-		if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || !found || !reflect.DeepEqual(stored, manual) {
+		if stored, found, err := store.LoadManualClient(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI); err != nil || !found || !reflect.DeepEqual(stored, manual) {
 			t.Fatalf("stored client = (%+v, found=%v, err=%v), want only manual record %+v", stored, found, err, manual)
 		}
 	})
@@ -706,7 +710,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		server := startTLSOAuthTestServer(t, newOAuthScript())
 		meta := registrationTestMeta(server)
 		store := newTestStore(t)
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{ClientID: "public-config-client"}, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{ClientID: "public-config-client"}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -726,13 +730,13 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
 		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -756,7 +760,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
@@ -780,7 +784,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 				caseMeta := meta
 				caseMeta.ClientIDMetadataDocumentSupported = tc.supported
 				server.ResetRequests()
-				got, err := ResolveClient(context.Background(), server.Client, store, caseMeta, Config{ClientMetadataURL: tc.cimdURL}, DefaultRedirectURI)
+				got, err := ResolveClient(context.Background(), server.Client, store, caseMeta, caseMeta.Issuer+"/mcp", Config{ClientMetadataURL: tc.cimdURL}, DefaultRedirectURI)
 				if err != nil {
 					t.Fatalf("ResolveClient: %v", err)
 				}
@@ -802,11 +806,11 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta.ClientIDMetadataDocumentSupported = true
 		meta.AuthorizationResponseISSParameterSupported = false
 		store := newTestStore(t)
-		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{ClientMetadataURL: server.URL + "/client.json"}, DefaultRedirectURI)
 		requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if paths := server.RequestPaths(); len(paths) != 0 {
 			t.Fatalf("request paths = %v, want none", paths)
@@ -821,14 +825,14 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.ClientIDMetadataDocumentSupported = true
 		store := newTestStore(t)
-		cached := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
+		cached := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
 		expiry := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 		cached.ClientSecretExpiresAt = &expiry
 		if err := store.SaveClient(cached); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
 		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -856,7 +860,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta.ClientIDMetadataDocumentSupported = false
 		store := newTestStore(t)
 		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if authErr.Issuer != meta.Issuer {
 			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
@@ -879,7 +883,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta.ClientIDMetadataDocumentSupported = true
 		store := newTestStore(t)
 		cfg := Config{ClientMetadataURL: server.URL + "/client.json"}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, cfg, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", cfg, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if authErr.Issuer != meta.Issuer {
 			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
@@ -895,7 +899,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 			handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "unused-dcr-client")))
 		meta := registrationTestMeta(server)
 		store := newTestStore(t)
-		cached := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
+		cached := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "cached-dcr-client")
 		cached.ClientSecret = "cached-secret"
 		cached.RegistrationAccessToken = "cached-registration-token"
 		cached.RegistrationClientURI = meta.Issuer + "/register/cached-dcr-client"
@@ -904,7 +908,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if err := store.SaveClient(cached); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -925,12 +929,12 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		server.script.handleJSON("/register", fresh)
 		store := newTestStore(t)
 		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		expired := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "old-client")
+		expired := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "old-client")
 		expired.ClientSecretExpiresAt = &past
 		if err := store.SaveClient(expired); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -959,12 +963,12 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta.RegistrationEndpoint = ""
 		store := newTestStore(t)
 		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		expired := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceDCR, "old-client")
+		expired := registrationTestClientRecord(meta.Issuer, "", DefaultRedirectURI, ClientSourceDCR, "old-client")
 		expired.ClientSecretExpiresAt = &past
 		if err := store.SaveClient(expired); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
 		if authErr.Issuer != meta.Issuer {
 			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
@@ -984,13 +988,13 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		store := newTestStore(t)
 		past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-		manual := registrationTestClientRecord(meta.Issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+		manual := registrationTestClientRecord(meta.Issuer, meta.Issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
 		manual.ClientSecret = "manual-secret"
 		manual.ClientSecretExpiresAt = &past
 		if err := store.SaveClient(manual); err != nil {
 			t.Fatalf("SaveClient: %v", err)
 		}
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -1013,7 +1017,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		}
 		server.script.handleJSON("/register", registrationTestDCRResponse(derived, "dcr-derived-client"))
 		store := newTestStore(t)
-		got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("ResolveClient: %v", err)
 		}
@@ -1028,7 +1032,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if !slices.Equal(body.RedirectURIs, []string{derived}) {
 			t.Fatalf("request redirect_uris = %v, want [%s]", body.RedirectURIs, derived)
 		}
-		again, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		again, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		if err != nil {
 			t.Fatalf("second ResolveClient: %v", err)
 		}
@@ -1046,7 +1050,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta := registrationTestMeta(server)
 		meta.RegistrationEndpoint = ""
 		store := newTestStore(t)
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindClientRequired)
 		if authErr.Issuer != meta.Issuer {
 			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
@@ -1063,7 +1067,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		meta.RegistrationEndpoint = ""
 		meta.AuthorizationResponseISSParameterSupported = false
 		store := newTestStore(t)
-		_, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+		_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 		authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
 		if authErr.Issuer != meta.Issuer {
 			t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
@@ -1093,7 +1097,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 				},
 				seed: func(t *testing.T, store *Store, issuer string) {
 					t.Helper()
-					manual := registrationTestClientRecord(issuer, DefaultRedirectURI, ClientSourceManual, "manual-client")
+					manual := registrationTestClientRecord(issuer, issuer+"/mcp", DefaultRedirectURI, ClientSourceManual, "manual-client")
 					if err := store.SaveClient(manual); err != nil {
 						t.Fatalf("SaveClient: %v", err)
 					}
@@ -1119,7 +1123,7 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 				if tc.seed != nil {
 					tc.seed(t, store, meta.Issuer)
 				}
-				_, err := ResolveClient(context.Background(), server.Client, store, meta, tc.cfg(server), DefaultRedirectURI)
+				_, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", tc.cfg(server), DefaultRedirectURI)
 				authErr := requireAuthErrorKind(t, err, ErrKindConfiguration)
 				if authErr.Issuer != meta.Issuer {
 					t.Fatalf("AuthError issuer = %q, want %q", authErr.Issuer, meta.Issuer)
@@ -1508,7 +1512,7 @@ func TestDCRRequestAndResponseValidation(t *testing.T) {
 			if err := store.SaveClient(rec); err != nil {
 				t.Fatalf("SaveClient: %v", err)
 			}
-			got, err := ResolveClient(context.Background(), server.Client, store, meta, Config{}, DefaultRedirectURI)
+			got, err := ResolveClient(context.Background(), server.Client, store, meta, meta.Issuer+"/mcp", Config{}, DefaultRedirectURI)
 			if err != nil {
 				t.Fatalf("ResolveClient: %v", err)
 			}
@@ -1714,5 +1718,34 @@ func TestClientAuthMethodNegotiation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestResolveClient_DCRRegistrationReusedAcrossEndpoints(t *testing.T) {
+	t.Parallel()
+	server := startTLSOAuthTestServer(t, newOAuthScript().
+		handleJSON("/register", registrationTestDCRResponse(DefaultRedirectURI, "shared-dcr-client")))
+	meta := registrationTestMeta(server)
+	store := newTestStore(t)
+
+	first, err := ResolveClient(context.Background(), server.Client, store, meta, "https://mcp1.example.test/mcp", Config{}, DefaultRedirectURI)
+	if err != nil {
+		t.Fatalf("ResolveClient(first endpoint): %v", err)
+	}
+	second, err := ResolveClient(context.Background(), server.Client, store, meta, "https://mcp2.example.test/mcp", Config{}, DefaultRedirectURI)
+	if err != nil {
+		t.Fatalf("ResolveClient(second endpoint): %v", err)
+	}
+	if first.Source != ClientSourceDCR || first.ClientID != "shared-dcr-client" || first.Endpoint != "" {
+		t.Fatalf("first client = %+v, want shared DCR client without endpoint", first)
+	}
+	if !reflect.DeepEqual(second, first) {
+		t.Fatalf("second client = %+v, want reused %+v", second, first)
+	}
+	if registrations := server.RequestsAt("/register"); len(registrations) != 1 {
+		t.Fatalf("registration requests = %d, want 1", len(registrations))
+	}
+	if cached, found, loadErr := store.LoadClient(meta.Issuer, DefaultRedirectURI); loadErr != nil || !found || cached.ClientID != "shared-dcr-client" {
+		t.Fatalf("LoadClient = (%+v, found=%v, err=%v), want shared DCR client", cached, found, loadErr)
 	}
 }

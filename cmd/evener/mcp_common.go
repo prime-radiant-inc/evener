@@ -31,9 +31,11 @@ const (
 	// requests made by the CLI commands.
 	mcpOAuthHTTPTimeout = 30 * time.Second
 	// unsetMCPEnvPlaceholder stands in for an unresolved variable during
-	// logout resolution. Its control bytes make an unresolved endpoint fail
-	// canonicalization while allowing unrelated config entries to parse.
-	unsetMCPEnvPlaceholder = "\x00unset-mcp-env\x00"
+	// logout resolution. It is a valid HTTPS URL and scope token so unrelated
+	// sign-in OAuth fields still parse; logout clears placeholder-bearing
+	// sign-in fields and rejects an endpoint containing the placeholder rather
+	// than deleting credentials for a fake endpoint.
+	unsetMCPEnvPlaceholder = "https://unset-mcp-env.invalid/__evener_unset_mcp_env__"
 )
 
 // mcpCommonOptions holds the flags shared by status, login, and logout.
@@ -177,12 +179,13 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 	return resolvedServerFromConfigs(result.Configs, name)
 }
 
-// resolveServerForLogout resolves a server for local deletion even when its
-// configured client-secret variable is absent: unresolved expansion variables
-// are substituted with a placeholder so unrelated config entries can parse and
-// local records can still be removed. A placeholder in the endpoint does not
-// canonicalize, and a placeholder in the client secret is cleared before
-// revocation reports a warning that the secret is unavailable.
+// resolveServerForLogout resolves a server for local deletion even when
+// sign-in-only OAuth fields reference absent variables: unresolved expansion
+// variables are substituted with a placeholder so unrelated config entries can
+// parse and local records can still be removed. Placeholder-bearing sign-in
+// OAuth fields are cleared before best-effort revocation, while a placeholder
+// in the endpoint itself is rejected so a fake endpoint never deletes another
+// server's credentials.
 func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
 	extra := make(map[string]string)
 	for {
@@ -193,17 +196,49 @@ func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name
 			}
 			return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 		}
+		if raw, ok := mcpresolve.Find(result.Configs, strings.TrimSpace(name)); ok &&
+			strings.Contains(raw.URL, unsetMCPEnvPlaceholder) {
+			return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
+				Kind:    mcpauth.ErrKindConfiguration,
+				Message: "MCP endpoint is invalid for OAuth",
+			}
+		}
 		server, findErr := resolvedServerFromConfigs(result.Configs, name)
 		if findErr == nil {
-			if strings.Contains(server.OAuth.ClientSecret, unsetMCPEnvPlaceholder) {
-				server.OAuth.ClientSecret = ""
-			}
+			sanitizeLogoutOAuthConfig(&server.OAuth)
 			return server, nil
 		}
 		if addMissingMCPEnv(extra, result.Warnings...) {
 			continue
 		}
 		return mcpauth.ResolvedServer{}, findErr
+	}
+}
+
+func sanitizeLogoutOAuthConfig(cfg *mcpauth.Config) {
+	if cfg == nil {
+		return
+	}
+	if strings.Contains(cfg.ClientID, unsetMCPEnvPlaceholder) {
+		cfg.ClientID = ""
+		cfg.ClientSecret = ""
+	} else if strings.Contains(cfg.ClientSecret, unsetMCPEnvPlaceholder) {
+		cfg.ClientSecret = ""
+	}
+	if strings.Contains(cfg.ClientMetadataURL, unsetMCPEnvPlaceholder) {
+		cfg.ClientMetadataURL = ""
+	}
+	if strings.Contains(cfg.RedirectURI, unsetMCPEnvPlaceholder) {
+		cfg.RedirectURI = ""
+	}
+	if len(cfg.Scopes) > 0 {
+		scopes := cfg.Scopes[:0]
+		for _, scope := range cfg.Scopes {
+			if !strings.Contains(scope, unsetMCPEnvPlaceholder) {
+				scopes = append(scopes, scope)
+			}
+		}
+		cfg.Scopes = scopes
 	}
 }
 

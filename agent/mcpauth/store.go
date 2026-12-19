@@ -310,9 +310,16 @@ func CredentialKey(issuer, canonicalEndpoint string) string {
 }
 
 // ClientKey returns the SHA-256 hex digest of the length-delimited issuer and
-// redirect URI, naming one cached client registration.
+// redirect URI, naming one cached dynamic client registration.
 func ClientKey(issuer, redirectURI string) string {
 	return hashLengthDelimited(issuer, redirectURI)
+}
+
+// ManualClientKey returns the SHA-256 hex digest of the length-delimited
+// issuer, canonical MCP endpoint, and redirect URI, naming one cached manual
+// client registration.
+func ManualClientKey(issuer, canonicalEndpoint, redirectURI string) string {
+	return hashLengthDelimited(issuer, canonicalEndpoint, redirectURI)
 }
 
 func hashLengthDelimited(values ...string) string {
@@ -342,6 +349,10 @@ func (s *Store) clientPath(issuer, redirectURI string) string {
 	return filepath.Join(s.root, "clients", ClientKey(issuer, redirectURI)+".json")
 }
 
+func (s *Store) manualClientPath(issuer, canonicalEndpoint, redirectURI string) string {
+	return filepath.Join(s.root, "clients", ManualClientKey(issuer, canonicalEndpoint, redirectURI)+".json")
+}
+
 func (s *Store) tokenLockPath(issuer, canonicalEndpoint string) (dir, path string) {
 	dir = filepath.Join(s.root, "locks")
 	path = filepath.Join(dir, "token-"+CredentialKey(issuer, canonicalEndpoint)+".lock")
@@ -356,6 +367,10 @@ func (s *Store) tokenLockPathForKey(credentialKey string) (dir, path string) {
 
 func (s *Store) clientLockPath(issuer, redirectURI string) (dir, path string) {
 	return s.clientLockPathForKey(ClientKey(issuer, redirectURI))
+}
+
+func (s *Store) manualClientLockPath(issuer, canonicalEndpoint, redirectURI string) (dir, path string) {
+	return s.clientLockPathForKey(ManualClientKey(issuer, canonicalEndpoint, redirectURI))
 }
 
 func (s *Store) clientLockPathForKey(clientKey string) (dir, path string) {
@@ -749,11 +764,14 @@ func (s *Store) acquireLockPath(ctx context.Context, dir, path string) (func(), 
 }
 
 // ClientLock serializes cache lookups, expiry evictions, dynamic registration,
-// and writes for one (issuer, redirectURI) client registration.
+// and writes for one cached client registration. Dynamic registration locks are
+// keyed by (issuer, redirectURI); manual registration locks also include the
+// canonical MCP endpoint.
 type ClientLock struct {
 	store       *Store
 	issuer      string
 	redirectURI string
+	endpoint    string
 	once        sync.Once
 	release     func()
 }
@@ -769,6 +787,18 @@ func (s *Store) AcquireClientLock(ctx context.Context, issuer, redirectURI strin
 	return &ClientLock{store: s, issuer: issuer, redirectURI: redirectURI, release: release}, nil
 }
 
+// AcquireManualClientLock waits for the per-endpoint manual client
+// registration lock keyed by (issuer, canonicalEndpoint, redirectURI), honoring
+// ctx cancellation and a finite wait deadline.
+func (s *Store) AcquireManualClientLock(ctx context.Context, issuer, canonicalEndpoint, redirectURI string) (*ClientLock, error) {
+	dir, path := s.manualClientLockPath(issuer, canonicalEndpoint, redirectURI)
+	release, err := s.acquireLockPath(ctx, dir, path)
+	if err != nil {
+		return nil, err
+	}
+	return &ClientLock{store: s, issuer: issuer, redirectURI: redirectURI, endpoint: canonicalEndpoint, release: release}, nil
+}
+
 func (s *Store) acquireClientLockByKey(ctx context.Context, clientKey string) (func(), error) {
 	dir, path := s.clientLockPathForKey(clientKey)
 	return s.acquireLockPath(ctx, dir, path)
@@ -776,6 +806,9 @@ func (s *Store) acquireClientLockByKey(ctx context.Context, clientKey string) (f
 
 // Load reads the locked client registration record.
 func (l *ClientLock) Load() (ClientRecord, bool, error) {
+	if l.endpoint != "" {
+		return l.store.LoadManualClient(l.issuer, l.endpoint, l.redirectURI)
+	}
 	return l.store.LoadClient(l.issuer, l.redirectURI)
 }
 
@@ -784,11 +817,21 @@ func (l *ClientLock) Save(record ClientRecord) error {
 	if record.Issuer != l.issuer || record.RedirectURI != l.redirectURI {
 		return errors.New("mcpauth: client record identity does not match its lock")
 	}
+	if l.endpoint != "" {
+		if record.Source != ClientSourceManual || record.Endpoint != l.endpoint {
+			return errors.New("mcpauth: manual client record identity does not match its lock")
+		}
+	} else if record.Source != ClientSourceDCR {
+		return errors.New("mcpauth: dynamic client record identity does not match its lock")
+	}
 	return l.store.SaveClient(record)
 }
 
 // Delete removes the locked client registration record; absence is success.
 func (l *ClientLock) Delete() error {
+	if l.endpoint != "" {
+		return l.store.DeleteManualClient(l.issuer, l.endpoint, l.redirectURI)
+	}
 	return l.store.DeleteClient(l.issuer, l.redirectURI)
 }
 
@@ -1167,7 +1210,8 @@ func (s *Store) DeleteChallenge(canonicalEndpoint string) error {
 	return deleteRecord(s.challengePath(canonicalEndpoint))
 }
 
-// LoadClient returns the cached client registration for (issuer, redirectURI).
+// LoadClient returns the cached dynamic client registration for (issuer,
+// redirectURI).
 func (s *Store) LoadClient(issuer, redirectURI string) (ClientRecord, bool, error) {
 	path := s.clientPath(issuer, redirectURI)
 	var record ClientRecord
@@ -1178,7 +1222,26 @@ func (s *Store) LoadClient(issuer, redirectURI string) (ClientRecord, bool, erro
 	if err := validateClientRecord(record); err != nil {
 		return ClientRecord{}, false, fmt.Errorf("mcpauth: invalid client record %s: %w", path, err)
 	}
-	if record.Issuer != issuer || record.RedirectURI != redirectURI {
+	if record.Source != ClientSourceDCR || record.Issuer != issuer || record.RedirectURI != redirectURI {
+		return ClientRecord{}, false, fmt.Errorf("mcpauth: client record %s identity does not match its index", path)
+	}
+	return record, true, nil
+}
+
+// LoadManualClient returns the cached manual client registration for (issuer,
+// canonicalEndpoint, redirectURI).
+func (s *Store) LoadManualClient(issuer, canonicalEndpoint, redirectURI string) (ClientRecord, bool, error) {
+	path := s.manualClientPath(issuer, canonicalEndpoint, redirectURI)
+	var record ClientRecord
+	found, err := loadRecordFile(path, &record)
+	if err != nil || !found {
+		return ClientRecord{}, false, err
+	}
+	if err := validateClientRecord(record); err != nil {
+		return ClientRecord{}, false, fmt.Errorf("mcpauth: invalid client record %s: %w", path, err)
+	}
+	if record.Source != ClientSourceManual || record.Issuer != issuer ||
+		record.Endpoint != canonicalEndpoint || record.RedirectURI != redirectURI {
 		return ClientRecord{}, false, fmt.Errorf("mcpauth: client record %s identity does not match its index", path)
 	}
 	return record, true, nil
@@ -1192,13 +1255,22 @@ func (s *Store) SaveClient(record ClientRecord) error {
 	if err := validateClientRecord(record); err != nil {
 		return fmt.Errorf("mcpauth: invalid client record: %w", err)
 	}
+	if record.Source == ClientSourceManual {
+		return s.saveRecord(s.manualClientPath(record.Issuer, record.Endpoint, record.RedirectURI), record)
+	}
 	return s.saveRecord(s.clientPath(record.Issuer, record.RedirectURI), record)
 }
 
-// DeleteClient removes the cached client registration for (issuer,
+// DeleteClient removes the cached dynamic client registration for (issuer,
 // redirectURI); absence is success.
 func (s *Store) DeleteClient(issuer, redirectURI string) error {
 	return deleteRecord(s.clientPath(issuer, redirectURI))
+}
+
+// DeleteManualClient removes the cached manual client registration for
+// (issuer, canonicalEndpoint, redirectURI); absence is success.
+func (s *Store) DeleteManualClient(issuer, canonicalEndpoint, redirectURI string) error {
+	return deleteRecord(s.manualClientPath(issuer, canonicalEndpoint, redirectURI))
 }
 
 // CredentialFingerprint hashes sorted (relative path, SHA-256 content) entries

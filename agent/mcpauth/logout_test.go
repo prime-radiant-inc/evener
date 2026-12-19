@@ -845,6 +845,7 @@ func TestTokenManager_LogoutWaitsForClientLockDuringSecretRotation(t *testing.T)
 			ClientID:                clientID,
 			ClientSecret:            staleSecret,
 			RedirectURI:             tokenManagerTestRedirect,
+			Endpoint:                tokenManagerTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}
@@ -858,7 +859,7 @@ func TestTokenManager_LogoutWaitsForClientLockDuringSecretRotation(t *testing.T)
 		record.RevocationAuthMethod = authMethodClientSecretBasic
 		saveStoreTestToken(t, store, record)
 
-		holder, err := store.AcquireClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestRedirect)
+		holder, err := store.AcquireManualClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestEndpoint, tokenManagerTestRedirect)
 		if err != nil {
 			t.Fatalf("AcquireClientLock: %v", err)
 		}
@@ -920,6 +921,7 @@ func TestTokenManager_LogoutWaitsForClientLockDuringSecretRotation(t *testing.T)
 			ClientID:                "manual-logout-timeout-client",
 			ClientSecret:            "manual-logout-timeout-secret-marker",
 			RedirectURI:             tokenManagerTestRedirect,
+			Endpoint:                tokenManagerTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}
@@ -933,7 +935,7 @@ func TestTokenManager_LogoutWaitsForClientLockDuringSecretRotation(t *testing.T)
 		record.RevocationAuthMethod = authMethodClientSecretBasic
 		saveStoreTestToken(t, store, record)
 
-		holder, err := store.AcquireClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestRedirect)
+		holder, err := store.AcquireManualClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestEndpoint, tokenManagerTestRedirect)
 		if err != nil {
 			t.Fatalf("AcquireClientLock: %v", err)
 		}

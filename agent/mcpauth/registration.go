@@ -472,17 +472,18 @@ func postRegistration(ctx context.Context, client *http.Client, endpoint string,
 	return body, response.StatusCode, nil
 }
 
-// ResolveClient selects the OAuth client for meta and redirectURI in the MCP
-// priority order: configured pre-registered credentials or a cached manual
-// registration, then a configured Client ID Metadata Document when advertised,
-// then a cached DCR registration or dynamic registration. It returns a typed
-// clientRequired error when no client is available and a configuration error
-// for invalid or unsupported client configuration.
-func ResolveClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, redirectURI string) (ClientRecord, error) {
-	return resolveClientAt(ctx, client, store, meta, cfg, redirectURI, time.Now())
+// ResolveClient selects the OAuth client for meta, canonicalEndpoint, and
+// redirectURI in the MCP priority order: configured pre-registered credentials
+// or a cached manual registration for the endpoint, then a configured Client
+// ID Metadata Document when advertised, then a cached DCR registration or
+// dynamic registration. It returns a typed clientRequired error when no client
+// is available and a configuration error for invalid or unsupported client
+// configuration.
+func ResolveClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, canonicalEndpoint string, cfg Config, redirectURI string) (ClientRecord, error) {
+	return resolveClientAt(ctx, client, store, meta, canonicalEndpoint, cfg, redirectURI, time.Now())
 }
 
-func resolveClientAt(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, redirectURI string, now time.Time) (ClientRecord, error) {
+func resolveClientAt(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, canonicalEndpoint string, cfg Config, redirectURI string, now time.Time) (ClientRecord, error) {
 	if err := ValidateConfig(&cfg); err != nil {
 		return ClientRecord{}, &AuthError{
 			Kind:    ErrKindConfiguration,
@@ -503,6 +504,13 @@ func resolveClientAt(ctx context.Context, client *http.Client, store *Store, met
 		return ClientRecord{}, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization server issuer is required",
+		}
+	}
+	if strings.TrimSpace(canonicalEndpoint) == "" {
+		return ClientRecord{}, &AuthError{
+			Kind:    ErrKindConfiguration,
+			Issuer:  meta.Issuer,
+			Message: "MCP endpoint is required",
 		}
 	}
 
@@ -528,13 +536,13 @@ func resolveClientAt(ctx context.Context, client *http.Client, store *Store, met
 	}()
 
 	if store != nil {
-		manualLock, err := store.AcquireClientLock(ctx, meta.Issuer, redirectURI)
+		manualLock, err := store.AcquireManualClientLock(ctx, meta.Issuer, canonicalEndpoint, redirectURI)
 		if err != nil {
 			return ClientRecord{}, lockWaitAuthError(meta.Issuer, "", err)
 		}
-		heldLock = manualLock
 		manual, found, err := manualLock.Load()
 		if err != nil {
+			manualLock.Unlock()
 			return ClientRecord{}, &AuthError{
 				Kind:    ErrKindConfiguration,
 				Issuer:  meta.Issuer,
@@ -544,14 +552,13 @@ func resolveClientAt(ctx context.Context, client *http.Client, store *Store, met
 		}
 		if found && manual.Source == ClientSourceManual {
 			if !meta.AuthorizationResponseISSParameterSupported {
+				manualLock.Unlock()
 				return ClientRecord{}, issuerIdentificationRequiredError(meta.Issuer)
 			}
+			manualLock.Unlock()
 			return manual, nil
 		}
-		if cfg.ClientMetadataURL != "" {
-			heldLock.Unlock()
-			heldLock = nil
-		}
+		manualLock.Unlock()
 	}
 
 	if cfg.ClientMetadataURL != "" {
@@ -589,15 +596,11 @@ func resolveClientAt(ctx context.Context, client *http.Client, store *Store, met
 	}
 
 	if store != nil {
-		if effectiveRedirect != redirectURI {
-			heldLock.Unlock()
-			heldLock = nil
-			dcrLock, err := store.AcquireClientLock(ctx, meta.Issuer, effectiveRedirect)
-			if err != nil {
-				return ClientRecord{}, lockWaitAuthError(meta.Issuer, "", err)
-			}
-			heldLock = dcrLock
+		dcrLock, err := store.AcquireClientLock(ctx, meta.Issuer, effectiveRedirect)
+		if err != nil {
+			return ClientRecord{}, lockWaitAuthError(meta.Issuer, "", err)
 		}
+		heldLock = dcrLock
 		cached, found, err := heldLock.Load()
 		if err != nil {
 			return ClientRecord{}, &AuthError{

@@ -65,9 +65,11 @@ type TokenRecord struct {
 	State                   TokenState   `json:"state"`
 }
 
-// ClientRecord is a cached dynamic or user-entered client registration. It is
-// keyed by (issuer, redirect URI); pre-registered config clients are never
-// stored here.
+// ClientRecord is a cached dynamic or user-entered client registration. Dynamic
+// registrations are keyed by (issuer, redirect URI); manual registrations add
+// the canonical MCP endpoint so two endpoints sharing an issuer and redirect
+// URI keep their own client credentials. Pre-registered config clients are
+// never stored here.
 type ClientRecord struct {
 	Version                 int          `json:"version"`
 	Issuer                  string       `json:"issuer"`
@@ -75,6 +77,7 @@ type ClientRecord struct {
 	ClientID                string       `json:"client_id"`
 	ClientSecret            string       `json:"client_secret,omitempty"`
 	RedirectURI             string       `json:"redirect_uri"`
+	Endpoint                string       `json:"endpoint,omitempty"`
 	TokenEndpointAuthMethod string       `json:"token_endpoint_auth_method,omitempty"`
 	RevocationAuthMethod    string       `json:"revocation_auth_method,omitempty"`
 	GrantTypes              []string     `json:"grant_types,omitempty"`
@@ -173,6 +176,8 @@ func validateClientRecord(record ClientRecord) error {
 		return errors.New("client record client id is required")
 	case record.RedirectURI == "":
 		return errors.New("client record redirect uri is required")
+	case record.Source == ClientSourceManual && record.Endpoint == "":
+		return errors.New("manual client record endpoint is required")
 	}
 	return nil
 }

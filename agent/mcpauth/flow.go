@@ -491,7 +491,7 @@ func (s *Service) BeginLogin(ctx context.Context, req BeginLoginRequest) (LoginR
 			failures = append(failures, flowConfigurationError(issuer, endpoint, "requested scopes are invalid", err))
 			continue
 		}
-		clientRecord, err := s.resolveFlowClient(ctx, s.httpClient(), store, meta, resolved.OAuth, req, redirectBase)
+		clientRecord, err := s.resolveFlowClient(ctx, s.httpClient(), store, meta, resolved.OAuth, req, endpoint, redirectBase)
 		if err != nil {
 			if authErr, ok := errors.AsType[*AuthError](err); ok && authErr.Kind == ErrKindClientRequired {
 				prmURL := ""
@@ -866,7 +866,7 @@ func validateManualClientInput(cfg Config, req BeginLoginRequest, endpoint strin
 	return nil
 }
 
-func (s *Service) resolveFlowClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, req BeginLoginRequest, redirectBase string) (ClientRecord, error) {
+func (s *Service) resolveFlowClient(ctx context.Context, client *http.Client, store *Store, meta AuthServerMeta, cfg Config, req BeginLoginRequest, endpoint, redirectBase string) (ClientRecord, error) {
 	if err := validateManualClientInput(cfg, req, ""); err != nil {
 		return ClientRecord{}, err
 	}
@@ -878,18 +878,19 @@ func (s *Service) resolveFlowClient(ctx context.Context, client *http.Client, st
 		effective.ClientMetadataURL = ""
 		manual = true
 	}
-	record, err := resolveClientAt(ctx, client, store, meta, effective, redirectBase, s.nowTime())
+	record, err := resolveClientAt(ctx, client, store, meta, endpoint, effective, redirectBase, s.nowTime())
 	if err != nil {
 		return ClientRecord{}, err
 	}
 	if manual {
 		record.Source = ClientSourceManual
+		record.Endpoint = endpoint
 	}
 	return record, nil
 }
 
 func (s *Service) snapshotCachedClient(ctx context.Context, issuer, endpoint, redirectURI string) (*ClientRecord, error) {
-	lock, err := s.acquireClientLock(ctx, issuer, redirectURI)
+	lock, err := s.acquireManualClientLock(ctx, issuer, endpoint, redirectURI)
 	if err != nil {
 		return nil, err
 	}
@@ -1115,6 +1116,24 @@ func (s *Service) acquireClientLock(ctx context.Context, issuer, redirectURI str
 	return lock, nil
 }
 
+func (s *Service) acquireManualClientLock(ctx context.Context, issuer, endpoint, redirectURI string) (*ClientLock, error) {
+	store, err := s.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	if s.Manager != nil {
+		return s.Manager.acquireManualClientLock(ctx, store, issuer, endpoint, redirectURI)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, lockWaitAuthError(issuer, endpoint, err)
+	}
+	lock, err := store.AcquireManualClientLock(ctx, issuer, endpoint, redirectURI)
+	if err != nil {
+		return nil, lockWaitAuthError(issuer, endpoint, err)
+	}
+	return lock, nil
+}
+
 func (s *Service) acquireChallengeLock(ctx context.Context, store *Store, endpoint string) (*ChallengeLock, error) {
 	if s.Manager != nil {
 		return s.Manager.acquireChallengeLock(ctx, store, endpoint)
@@ -1237,6 +1256,7 @@ func sameCachedClientRecord(cached, candidate ClientRecord) bool {
 	return cached.Source == candidate.Source &&
 		cached.ClientID == candidate.ClientID &&
 		cached.ClientSecret == candidate.ClientSecret &&
+		cached.Endpoint == candidate.Endpoint &&
 		cached.RegistrationAccessToken == candidate.RegistrationAccessToken &&
 		cached.RegistrationClientURI == candidate.RegistrationClientURI &&
 		equalOptionalTime(cached.ClientSecretExpiresAt, candidate.ClientSecretExpiresAt)
@@ -1254,7 +1274,15 @@ func equalOptionalTime(a, b *time.Time) bool {
 }
 
 func (s *Service) deleteCachedClient(ctx context.Context, issuer, endpoint, redirectURI string, rejected ClientRecord) error {
-	lock, err := s.acquireClientLock(ctx, issuer, redirectURI)
+	var (
+		lock *ClientLock
+		err  error
+	)
+	if rejected.Source == ClientSourceManual {
+		lock, err = s.acquireManualClientLock(ctx, issuer, endpoint, redirectURI)
+	} else {
+		lock, err = s.acquireClientLock(ctx, issuer, redirectURI)
+	}
 	if err != nil {
 		return err
 	}
@@ -1328,12 +1356,36 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 		cacheRecord.RedirectURI = flow.redirectURI
 		cacheRecord.TokenEndpointAuthMethod = auth.TokenEndpointAuthMethod
 		cacheRecord.RevocationAuthMethod = auth.RevocationAuthMethod
+		var (
+			clientLock *ClientLock
+			lockErr    error
+		)
 		if cacheRecord.Source == ClientSourceManual {
 			cacheRecord.ClientSecret = clientRecord.ClientSecret
+			cacheRecord.Endpoint = flow.endpoint
+			clientLock, lockErr = s.acquireManualClientLock(ctx, flow.issuer, flow.endpoint, flow.redirectURI)
+		} else {
+			clientLock, lockErr = s.acquireClientLock(ctx, flow.issuer, flow.redirectURI)
 		}
-		clientLock, err := s.acquireClientLock(ctx, flow.issuer, flow.redirectURI)
-		if err != nil {
-			return CompleteResponse{}, err
+		if lockErr != nil {
+			return CompleteResponse{}, lockErr
+		}
+		if cacheRecord.Source == ClientSourceDCR {
+			manualLock, manualLockErr := s.acquireManualClientLock(ctx, flow.issuer, flow.endpoint, flow.redirectURI)
+			if manualLockErr != nil {
+				clientLock.Unlock()
+				return CompleteResponse{}, manualLockErr
+			}
+			_, manualFound, manualLoadErr := manualLock.Load()
+			manualLock.Unlock()
+			if manualLoadErr != nil {
+				clientLock.Unlock()
+				return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "cached client registration could not be read", manualLoadErr)
+			}
+			if manualFound {
+				clientLock.Unlock()
+				return CompleteResponse{Name: flow.name, Restart: true}, nil
+			}
 		}
 		cached, cacheFound, cacheLoadErr := clientLock.Load()
 		if cacheLoadErr != nil {

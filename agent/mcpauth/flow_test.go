@@ -524,8 +524,8 @@ func TestServiceContinuationPreservesIssuer(t *testing.T) {
 		if !slices.Equal(first.Scopes, []string{"docs:read"}) {
 			t.Fatalf("clientRequired Scopes = %v, want [docs:read]", first.Scopes)
 		}
-		if _, found, err := store.LoadClient(issuerB, DefaultRedirectURI); err != nil || found {
-			t.Fatalf("client cache before completion: found=%v err=%v, want absent", found, err)
+		if _, found, err := store.LoadManualClient(issuerB, flowTestEndpoint, DefaultRedirectURI); err != nil || found {
+			t.Fatalf("manual client cached before completion: found=%v err=%v, want absent", found, err)
 		}
 
 		retry, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
@@ -557,7 +557,7 @@ func TestServiceContinuationPreservesIssuer(t *testing.T) {
 		if got := authURL.Query().Get("scope"); got != "docs:read" {
 			t.Fatalf("authorize scope = %q, want docs:read", got)
 		}
-		if _, found, err := store.LoadClient(issuerB, DefaultRedirectURI); err != nil || found {
+		if _, found, err := store.LoadManualClient(issuerB, flowTestEndpoint, DefaultRedirectURI); err != nil || found {
 			t.Fatalf("manual client cached before exchange: found=%v err=%v, want absent", found, err)
 		}
 
@@ -604,9 +604,9 @@ func TestServiceContinuationPreservesIssuer(t *testing.T) {
 			record.SignInGeneration != 1 {
 			t.Fatalf("stored token record = %+v", record)
 		}
-		cached, found, err := store.LoadClient(issuerB, DefaultRedirectURI)
+		cached, found, err := store.LoadManualClient(issuerB, flowTestEndpoint, DefaultRedirectURI)
 		if err != nil || !found {
-			t.Fatalf("LoadClient(manual): found=%v err=%v", found, err)
+			t.Fatalf("LoadManualClient(manual): found=%v err=%v", found, err)
 		}
 		if cached.Source != ClientSourceManual ||
 			cached.ClientID != "manual-b" ||
@@ -2086,7 +2086,7 @@ func TestService_ConcurrentDifferentConfidentialClientsDoNotPersistUnrefreshable
 		}
 	})
 
-	t.Run("distinct endpoints same issuer concurrent different confidential clients does not persist unrefreshable record", func(t *testing.T) {
+	t.Run("distinct endpoints same issuer retain separate confidential clients for refresh and revocation", func(t *testing.T) {
 		t.Parallel()
 		const (
 			ep1 = "https://mcp1.example.test/mcp"
@@ -2099,10 +2099,18 @@ func TestService_ConcurrentDifferentConfidentialClientsDoNotPersistUnrefreshable
 			handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
 				meta["authorization_response_iss_parameter_supported"] = true
 				meta["token_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
+				meta["revocation_endpoint"] = "{{base}}/revoke"
+				meta["revocation_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
 			})).
 			handle("/token",
 				oauthScriptResponse{JSON: flowTestTokenSuccess("access-ep1", "refresh-ep1", "docs:read")},
 				oauthScriptResponse{JSON: flowTestTokenSuccess("access-ep2", "refresh-ep2", "docs:read")},
+				oauthScriptResponse{JSON: flowTestTokenSuccess("access-ep1-refreshed", "refresh-ep1-rotated", "docs:read")},
+				oauthScriptResponse{JSON: flowTestTokenSuccess("access-ep2-refreshed", "refresh-ep2-rotated", "docs:read")},
+			).
+			handle("/revoke",
+				oauthScriptResponse{Status: http.StatusOK},
+				oauthScriptResponse{Status: http.StatusOK},
 			)
 		server := startTLSOAuthTestServer(t, script)
 		resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
@@ -2137,11 +2145,75 @@ func TestService_ConcurrentDifferentConfidentialClientsDoNotPersistUnrefreshable
 			FlowID:      login2.FlowID,
 			RedirectURL: flowTestCodeRedirect(t, login2.RedirectURI, "code-2", flow2.state, server.URL),
 		})
-		if err != nil || !complete2.Restart {
-			t.Fatalf("CompleteLogin(srv2) = (%+v, %v), want Restart=true", complete2, err)
+		if err != nil || complete2.Restart {
+			t.Fatalf("CompleteLogin(srv2) = (%+v, %v), want restart=false", complete2, err)
 		}
-		if _, found, loadErr := store.LoadToken(server.URL, ep2); loadErr != nil || found {
-			t.Fatalf("ep2 TokenRecord persisted without cached secret: found=%v err=%v, want absent", found, loadErr)
+		for _, want := range []struct {
+			endpoint, clientID, secret string
+		}{
+			{ep1, "client-1", "secret-1"},
+			{ep2, "client-2", "secret-2"},
+		} {
+			cached, found, loadErr := store.LoadManualClient(server.URL, want.endpoint, DefaultRedirectURI)
+			if loadErr != nil || !found {
+				t.Fatalf("LoadManualClient(%s): found=%v err=%v", want.endpoint, found, loadErr)
+			}
+			if cached.ClientID != want.clientID || cached.ClientSecret != want.secret || cached.Endpoint != want.endpoint {
+				t.Fatalf("cached manual client for %s = %+v, want %s/%s", want.endpoint, cached, want.clientID, want.secret)
+			}
+		}
+		refreshed1, err := svc.Manager.Refresh(context.Background(), ep1, server.URL, "access-ep1", cfg)
+		if err != nil || refreshed1.AccessToken != "access-ep1-refreshed" {
+			t.Fatalf("Refresh(ep1) = (%+v, %v), want access-ep1-refreshed", refreshed1, err)
+		}
+		refreshed2, err := svc.Manager.Refresh(context.Background(), ep2, server.URL, "access-ep2", cfg)
+		if err != nil || refreshed2.AccessToken != "access-ep2-refreshed" {
+			t.Fatalf("Refresh(ep2) = (%+v, %v), want access-ep2-refreshed", refreshed2, err)
+		}
+		tokenRequests := server.RequestsAt("/token")
+		if len(tokenRequests) != 4 {
+			t.Fatalf("token requests = %d, want 4", len(tokenRequests))
+		}
+		for i, want := range []struct {
+			clientID, secret string
+		}{
+			{"client-1", "secret-1"},
+			{"client-2", "secret-2"},
+			{"client-1", "secret-1"},
+			{"client-2", "secret-2"},
+		} {
+			clientID, secret := tokenTestBasicCredentials(t, tokenRequests[i].Header.Get("Authorization"))
+			if clientID != want.clientID || secret != want.secret {
+				t.Fatalf("token request %d credentials = %q/%q, want %s/%s", i, clientID, secret, want.clientID, want.secret)
+			}
+		}
+		for _, ep := range []string{ep1, ep2} {
+			result, err := svc.Manager.LogoutWithConfig(context.Background(), ep, Config{})
+			if err != nil || !result.Removed {
+				t.Fatalf("Logout(%s) = (%+v, %v), want removed", ep, result, err)
+			}
+			if result.Warning != "" {
+				t.Fatalf("Logout(%s) warning = %q, want empty", ep, result.Warning)
+			}
+		}
+		revokeRequests := server.RequestsAt("/revoke")
+		if len(revokeRequests) != 2 {
+			t.Fatalf("revocation requests = %d, want 2", len(revokeRequests))
+		}
+		for i, want := range []struct {
+			clientID, secret, token string
+		}{
+			{"client-1", "secret-1", "refresh-ep1-rotated"},
+			{"client-2", "secret-2", "refresh-ep2-rotated"},
+		} {
+			clientID, secret := tokenTestBasicCredentials(t, revokeRequests[i].Header.Get("Authorization"))
+			if clientID != want.clientID || secret != want.secret {
+				t.Fatalf("revocation request %d credentials = %q/%q, want %s/%s", i, clientID, secret, want.clientID, want.secret)
+			}
+			form, parseErr := url.ParseQuery(string(revokeRequests[i].Body))
+			if parseErr != nil || form.Get("token") != want.token {
+				t.Fatalf("revocation request %d token = %q, err = %v, want %q", i, form.Get("token"), parseErr, want.token)
+			}
 		}
 	})
 }
@@ -2372,7 +2444,7 @@ func TestService_OverlappingInvalidClientDoesNotDeleteNewerCachedClient(t *testi
 		if err != nil || !completeOld.Restart || !completeOld.ClientRequired {
 			t.Fatalf("CompleteLogin(old) = (%+v, %v), want restart+clientRequired", completeOld, err)
 		}
-		cached, found, loadErr := store.LoadClient(server.URL, DefaultRedirectURI)
+		cached, found, loadErr := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI)
 		if loadErr != nil || !found {
 			t.Fatalf("newer cached manual client was deleted by stale invalid_client: found=%v err=%v", found, loadErr)
 		}
@@ -2509,9 +2581,9 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 			}); err != nil || !complete.Restart {
 				t.Fatalf("CompleteLogin(old) = (%+v, %v), want Restart=true", complete, err)
 			}
-			cached, found, loadErr := store.LoadClient(server.URL, DefaultRedirectURI)
+			cached, found, loadErr := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI)
 			if loadErr != nil || !found || cached.Source != ClientSourceManual || cached.ClientID != "manual-new" || cached.ClientSecret != "manual-new-secret" {
-				t.Fatalf("LoadClient = (%+v, %v, %v), want manual-new", cached, found, loadErr)
+				t.Fatalf("LoadManualClient = (%+v, %v, %v), want manual-new", cached, found, loadErr)
 			}
 			tokenRec, tokenFound, tokenErr := store.LoadToken(server.URL, flowTestEndpoint)
 			if tokenErr != nil || !tokenFound || tokenRec.ClientID != "manual-new" {
@@ -2581,9 +2653,9 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 			t.Fatalf("CompleteLogin(manual-b) = (%+v, %v)", complete, err)
 		}
 
-		cached, found, loadErr := store.LoadClient(server.URL, DefaultRedirectURI)
+		cached, found, loadErr := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI)
 		if loadErr != nil || !found {
-			t.Fatalf("LoadClient = (%+v, %v, %v)", cached, found, loadErr)
+			t.Fatalf("LoadManualClient = (%+v, %v, %v)", cached, found, loadErr)
 		}
 		if cached.Source != ClientSourceManual || cached.ClientID != "manual-b" || cached.ClientSecret != "secret-b" {
 			t.Fatalf("cached client after manual switch A->B = %+v, want manual-b/secret-b", cached)
@@ -2643,6 +2715,7 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 			ClientID:     "manual-same",
 			ClientSecret: "secret-v0",
 			RedirectURI:  DefaultRedirectURI,
+			Endpoint:     flowTestEndpoint,
 		}); err != nil {
 			t.Fatalf("SaveClient(v0): %v", err)
 		}
@@ -2681,9 +2754,9 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 		}); err != nil || complete.Restart {
 			t.Fatalf("CompleteLogin(v1) = (%+v, %v)", complete, err)
 		}
-		cached, found, loadErr := store.LoadClient(server.URL, DefaultRedirectURI)
+		cached, found, loadErr := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI)
 		if loadErr != nil || !found {
-			t.Fatalf("LoadClient = (%+v, %v, %v)", cached, found, loadErr)
+			t.Fatalf("LoadManualClient = (%+v, %v, %v)", cached, found, loadErr)
 		}
 		if cached.Source != ClientSourceManual || cached.ClientID != "manual-same" || cached.ClientSecret != "secret-v2" {
 			t.Fatalf("older same-client manual flow clobbered newer secret: got %+v, want secret-v2", cached)
@@ -3583,6 +3656,7 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 			ClientID:                "manual-1",
 			ClientSecret:            "manual-secret-1",
 			RedirectURI:             DefaultRedirectURI,
+			Endpoint:                flowTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}); err != nil {
@@ -3611,7 +3685,7 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 		if !complete.Restart || !complete.ClientRequired || complete.Continuation == "" || complete.Name != flowTestName {
 			t.Fatalf("complete response = %+v, want restart+clientRequired+continuation", complete)
 		}
-		if _, found, err := store.LoadClient(server.URL, DefaultRedirectURI); err != nil || found {
+		if _, found, err := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI); err != nil || found {
 			t.Fatalf("rejected cached manual client still present: found=%v err=%v", found, err)
 		}
 		tokenRequests := server.RequestsAt("/token")
@@ -3644,7 +3718,7 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 		if !slices.Equal(retry.Scopes, []string{"docs:read"}) {
 			t.Fatalf("retry Scopes = %v, want [docs:read]", retry.Scopes)
 		}
-		if _, found, err := store.LoadClient(server.URL, DefaultRedirectURI); err != nil || found {
+		if _, found, err := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI); err != nil || found {
 			t.Fatalf("retry manual client cached before exchange: found=%v err=%v", found, err)
 		}
 		flow2 := flowTestFlow(t, svc, retry.FlowID)
@@ -3682,9 +3756,9 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 		if record.Expiry == nil || !record.Expiry.Equal(clock.Now().Add(time.Hour)) {
 			t.Fatalf("stored token expiry = %v, want %v", record.Expiry, clock.Now().Add(time.Hour))
 		}
-		cached, found, err := store.LoadClient(server.URL, DefaultRedirectURI)
+		cached, found, err := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI)
 		if err != nil || !found {
-			t.Fatalf("LoadClient: found=%v err=%v", found, err)
+			t.Fatalf("LoadManualClient: found=%v err=%v", found, err)
 		}
 		if cached.Source != ClientSourceManual ||
 			cached.ClientID != "manual-2" ||
@@ -3728,6 +3802,7 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 			ClientID:                "manual-old",
 			ClientSecret:            "manual-old-secret",
 			RedirectURI:             DefaultRedirectURI,
+			Endpoint:                flowTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}); err != nil {
@@ -3772,8 +3847,8 @@ func TestServiceClientRejectionOutcomes(t *testing.T) {
 		if err != nil || complete2 != (CompleteResponse{Name: flowTestName}) {
 			t.Fatalf("CompleteLogin retry = (%+v, %v), want success", complete2, err)
 		}
-		if err := store.DeleteClient(server.URL, DefaultRedirectURI); err != nil {
-			t.Fatalf("DeleteClient: %v", err)
+		if err := store.DeleteManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI); err != nil {
+			t.Fatalf("DeleteManualClient: %v", err)
 		}
 		cimdLogin, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace/docs"})
 		if err != nil || flowTestAuthQuery(t, cimdLogin.AuthURL).Get("client_id") != cfg.ClientMetadataURL {

@@ -137,6 +137,23 @@ func (m *TokenManager) acquireClientLock(ctx context.Context, store *Store, issu
 	return lock, nil
 }
 
+func (m *TokenManager) acquireManualClientLock(ctx context.Context, store *Store, issuer, endpoint, redirectURI string) (*ClientLock, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, lockWaitAuthError(issuer, endpoint, err)
+	}
+	waitCtx := ctx
+	if timeout := m.lockTimeout(); timeout > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	lock, err := store.AcquireManualClientLock(waitCtx, issuer, endpoint, redirectURI)
+	if err != nil {
+		return nil, lockWaitAuthError(issuer, endpoint, err)
+	}
+	return lock, nil
+}
+
 func lockWaitAuthError(issuer, resource string, cause error) *AuthError {
 	if errors.Is(cause, context.DeadlineExceeded) || errors.Is(cause, context.Canceled) {
 		return &AuthError{
@@ -562,7 +579,12 @@ func (m *TokenManager) evictCachedClient(ctx context.Context, resource string, r
 	if err != nil {
 		return err
 	}
-	clientLock, err := m.acquireClientLock(ctx, store, rejected.Issuer, resource, rejected.RedirectURI)
+	var clientLock *ClientLock
+	if rejected.Source == ClientSourceManual {
+		clientLock, err = m.acquireManualClientLock(ctx, store, rejected.Issuer, rejected.Endpoint, rejected.RedirectURI)
+	} else {
+		clientLock, err = m.acquireClientLock(ctx, store, rejected.Issuer, resource, rejected.RedirectURI)
+	}
 	if err != nil {
 		return err
 	}
@@ -685,6 +707,9 @@ func (m *TokenManager) storedClientRecord(ctx context.Context, record TokenRecor
 		TokenEndpointAuthMethod: record.TokenEndpointAuthMethod,
 		RevocationAuthMethod:    record.RevocationAuthMethod,
 	}
+	if record.ClientSource == ClientSourceManual {
+		clientRecord.Endpoint = record.Endpoint
+	}
 	if cfg != nil && record.ClientSource == ClientSourceConfig && cfg.ClientID != "" && cfg.ClientID == record.ClientID {
 		clientRecord.ClientSecret = cfg.ClientSecret
 	}
@@ -695,7 +720,12 @@ func (m *TokenManager) storedClientRecord(ctx context.Context, record TokenRecor
 	if err != nil {
 		return ClientRecord{}, nil, false, err
 	}
-	clientLock, err := m.acquireClientLock(ctx, store, record.Issuer, record.Resource, record.RedirectURI)
+	var clientLock *ClientLock
+	if record.ClientSource == ClientSourceManual {
+		clientLock, err = m.acquireManualClientLock(ctx, store, record.Issuer, record.Endpoint, record.RedirectURI)
+	} else {
+		clientLock, err = m.acquireClientLock(ctx, store, record.Issuer, record.Resource, record.RedirectURI)
+	}
 	if err != nil {
 		return ClientRecord{}, nil, false, err
 	}

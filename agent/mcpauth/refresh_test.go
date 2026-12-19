@@ -666,6 +666,7 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 			ClientID:                deadClientID,
 			ClientSecret:            deadClientSecret,
 			RedirectURI:             DefaultRedirectURI,
+			Endpoint:                endpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}
@@ -1694,6 +1695,7 @@ func TestTokenManager_ManualCredentialCompatibleWithConfiguredCIMD(t *testing.T)
 			ClientID:                "manual-client-1",
 			ClientSecret:            "manual-secret-1",
 			RedirectURI:             tokenManagerTestRedirect,
+			Endpoint:                tokenManagerTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}
@@ -2165,6 +2167,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 			ClientID:                clientID,
 			ClientSecret:            staleSecret,
 			RedirectURI:             tokenManagerTestRedirect,
+			Endpoint:                tokenManagerTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}
@@ -2177,7 +2180,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
 		saveStoreTestToken(t, store, record)
 
-		holder, err := store.AcquireClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestRedirect)
+		holder, err := store.AcquireManualClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestEndpoint, tokenManagerTestRedirect)
 		if err != nil {
 			t.Fatalf("AcquireClientLock: %v", err)
 		}
@@ -2246,6 +2249,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 			ClientID:                "manual-timeout-client",
 			ClientSecret:            "manual-timeout-secret-marker",
 			RedirectURI:             tokenManagerTestRedirect,
+			Endpoint:                tokenManagerTestEndpoint,
 			TokenEndpointAuthMethod: authMethodClientSecretBasic,
 			RevocationAuthMethod:    authMethodClientSecretBasic,
 		}
@@ -2258,7 +2262,7 @@ func TestTokenManager_RefreshWaitsForClientLockDuringSecretRotation(t *testing.T
 		record.TokenEndpointAuthMethod = authMethodClientSecretBasic
 		saveStoreTestToken(t, store, record)
 
-		holder, err := store.AcquireClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestRedirect)
+		holder, err := store.AcquireManualClientLock(context.Background(), tokenManagerTestIssuer, tokenManagerTestEndpoint, tokenManagerTestRedirect)
 		if err != nil {
 			t.Fatalf("AcquireClientLock: %v", err)
 		}
