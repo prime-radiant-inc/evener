@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpprofile"
 )
 
@@ -91,7 +90,7 @@ func headline(d Diagnostic) string {
 	}
 	// A spawn failure has no process, so its confirmed teardown holds no exit.
 	switch {
-	case d.Step == string(acpclient.StepSpawn):
+	case d.Step == string(stepSpawn):
 	case d.Exit.ByEvener:
 		text += "; Evener stopped the harness"
 	case d.Exit.Confirmed && d.Exit.Signal != "":
@@ -102,8 +101,8 @@ func headline(d Diagnostic) string {
 	return text
 }
 
-// nextStep tells the operator what to do about d's class.
-func nextStep(d Diagnostic) string {
+// NextStep tells the operator what to do about d's class.
+func NextStep(d Diagnostic) string {
 	r := d.Resolution
 	id := "<id>"
 	if acpprofile.ValidID(d.ID) {
@@ -144,3 +143,7 @@ func nextStep(d Diagnostic) string {
 func indent(text, prefix string) string {
 	return prefix + strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", "\n"+prefix)
 }
+
+// stepSpawn is the launch step recorded when the harness process could not be
+// started. It matches acpclient.StepSpawn, which acplaunch's tests pin.
+const stepSpawn = "spawn"

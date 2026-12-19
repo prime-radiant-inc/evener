@@ -41,13 +41,13 @@ const (
 // Exit describes how the harness process ended. Code and Signal are valid only
 // when Confirmed.
 type Exit struct {
-	Code   int    `json:"code"`
-	Signal string `json:"signal"`
+	Code   int
+	Signal string
 	// ByEvener means Evener killed the process: its teardown, its context, or
 	// its command's own cancellation.
-	ByEvener bool `json:"by_evener"`
+	ByEvener bool
 	// Confirmed means the process was reaped.
-	Confirmed bool `json:"confirmed"`
+	Confirmed bool
 }
 
 // maxPeerErrorData bounds the peer's error message and data kept for diagnosis.
@@ -55,10 +55,10 @@ const maxPeerErrorData = 4 << 10
 
 // PeerError is the JSON-RPC error the harness itself replied with.
 type PeerError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int
+	Message string
 	// Data is the peer's error data, omitted when larger than 4 KiB.
-	Data json.RawMessage `json:"data,omitempty"`
+	Data json.RawMessage
 }
 
 // LaunchError reports a failed launch of an ACP harness. Its Error text carries

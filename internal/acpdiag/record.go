@@ -92,7 +92,7 @@ func RecordLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
 func RecordTimedOutLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
 	return recordLaunchFile(root, path, func(d Diagnostic) Diagnostic {
 		d.Class = ClassTimedOut
-		d.NextStep = nextStep(d)
+		d.NextStep = NextStep(d)
 		return d
 	})
 }

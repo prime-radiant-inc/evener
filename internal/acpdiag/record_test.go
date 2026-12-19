@@ -11,18 +11,16 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/internal/acpclient"
 )
 
 func sampleDiagnostic() Diagnostic {
 	return Diagnostic{
 		ID: "pi", Time: time.Date(2026, 12, 17, 14, 2, 0, 0, time.UTC), Launcher: LauncherSession, WorkingDir: "/work",
 		Class: ClassHarnessError, Step: "session_new", ElapsedMS: 800,
-		Exit:       acpclient.Exit{Code: 1, Confirmed: true},
+		Exit:       Exit{Code: 1, Confirmed: true},
 		Resolution: Resolution{Source: "path", Agent: "pi", AgentPath: "/usr/bin/pi"},
 		PATH:       "/usr/bin", Account: "me", DeclaredEnv: []EnvName{{Name: "KEY", Set: true}},
-		Peer: &acpclient.PeerError{Code: -32000, Message: "peer"}, Stderr: "stderr",
+		Peer: &PeerError{Code: -32000, Message: "peer"}, Stderr: "stderr",
 		NextStep: "step", Error: "error",
 	}
 }
@@ -203,7 +201,7 @@ func TestRecordTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "launch.json")
 	saved := sampleDiagnostic()
 	saved.Class = ClassUnknown
-	saved.NextStep = nextStep(saved)
+	saved.NextStep = NextStep(saved)
 	if err := WriteLaunchFile(path, saved); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +211,7 @@ func TestRecordTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
 	}
 	want := saved
 	want.Class = ClassTimedOut
-	want.NextStep = nextStep(want)
+	want.NextStep = NextStep(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("diagnostic = %+v, want %+v", got, want)
 	}
@@ -246,5 +244,29 @@ func TestInvalidIDsNeverReachTheFilesystem(t *testing.T) {
 				t.Fatalf("root holds %v, %v; want nothing created", entries, err)
 			}
 		})
+	}
+}
+
+// A record written by an earlier release decodes and re-encodes to the same
+// bytes, so the types behind its exit and peer objects may move without
+// changing the file format.
+func TestRecordJSONIsStable(t *testing.T) {
+	const golden = `{"id":"pi","time":"2026-12-17T14:02:00Z","launcher":"session","working_dir":"/work","class":"harness_error","next_step":"step","step":"session_new","elapsed_ms":800,` +
+		`"exit":{"code":3,"signal":"killed","by_evener":true,"confirmed":true},` +
+		`"resolution":{"source":"path","registry_path":"/reg.toml","connector":"/c","connector_version":"1","agent":"pi","agent_path":"/bin/pi","command":"/cmd",` +
+		`"agent_real_path":"/real/pi","node":"/bin/node","missing":{"program":"pi","install":"npm i"},"launch_blocked":true,` +
+		`"shadowed":[{"program":"pi","path":"/old/pi","state":"shadowed"}],"registry_error":"parse"},` +
+		`"initialize_name":"peer","initialize_version":"1.2","agent_version":"9.9","path":"/bin","account":"me",` +
+		`"declared_env":[{"name":"KEY","set":true}],"peer":{"code":-32000,"message":"peer","data":{"k":"v"}},"stderr":"e","error":"err"}`
+	var d Diagnostic
+	if err := json.Unmarshal([]byte(golden), &d); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != golden {
+		t.Fatalf("record re-encoded differently:\n got %s\nwant %s", got, golden)
 	}
 }

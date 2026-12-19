@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/server"
@@ -476,7 +477,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	}
 	profile, err := acpprofile.Lookup(root, child.Harness)
 	if err != nil {
-		d.recordLaunchFailure(ctx, acpdiag.Input{Root: root, ID: child.Harness, Env: profile.Environment(os.Environ()), WorkingDir: child.WorkingDir, Err: err})
+		d.recordLaunchFailure(ctx, acplaunch.Input{Root: root, ID: child.Harness, Env: profile.Environment(os.Environ()), WorkingDir: child.WorkingDir, Err: err})
 		return fail(err)
 	}
 	// The command runs under Background: a child is resident across requests.
@@ -494,7 +495,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		if errors.Is(context.Cause(startup), context.Canceled) {
 			return nil, errSpawnCancelled
 		}
-		d.recordLaunchFailure(ctx, acpdiag.Input{Root: root, ID: child.Harness, Profile: profile, Resolved: true, Env: cmd.Env, WorkingDir: child.WorkingDir, Err: err})
+		d.recordLaunchFailure(ctx, acplaunch.Input{Root: root, ID: child.Harness, Profile: profile, Resolved: true, Env: cmd.Env, WorkingDir: child.WorkingDir, Err: err})
 		return nil, err
 	}
 	reportDiagnosticFailure(d.diagnosticOut, child.Harness, acpdiag.Clear(root, child.Harness))
@@ -966,7 +967,7 @@ func spawnReason(err error) string {
 
 // recordLaunchFailure files why a child's harness failed to launch in its
 // profile's history. A failure to file it never changes the spawn's outcome.
-func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acpdiag.Input) {
+func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acplaunch.Input) {
 	in.Launcher = acpdiag.LauncherDelegate
 	recordLaunchDiagnostic(ctx, d.diagnosticOut, in)
 }

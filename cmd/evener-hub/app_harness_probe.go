@@ -69,7 +69,7 @@ func probeResolvedHarness(ctx context.Context, cfg hubcore.WebConfig, profile ac
 	if errors.Is(err, acpclient.ErrStartAuthRequired) {
 		outcome = "loginRequired"
 	}
-	d, record = acpdiag.Build(ctx, acpdiag.Input{
+	d, record = acplaunch.Diagnose(ctx, acplaunch.Input{
 		Root: root, ID: profile.ID, Profile: profile, Resolved: true,
 		Env: cmd.Env, Launcher: acpdiag.LauncherCheck, WorkingDir: dir, Err: err, Now: time.Now(),
 	})
