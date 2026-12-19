@@ -1105,18 +1105,10 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(opened(first).exists)
         shot("notifications-both-open")
         // At the live end the opened words push the first row up, under the
-        // conversation's heading or out of view.
-        let transcript = waitFor("transcript")
-        let covers = [element("conversation.heading"), element("conversation.status")]
-        for _ in 0..<8 {
-            let top = max(readableArea().minY, covers.filter(\.exists).map(\.frame.maxY).max() ?? 0)
-            if first.buttons.firstMatch.frame.minY >= top { break }
-            drag(transcript, by: 160)
-            waitUntilStill(transcript, "the transcript is at rest")
-        }
-        first.buttons.firstMatch.tap()
-        waitUntilGone(opened(first))
-        XCTAssertTrue(opened(second).exists, "folding one notification folded the other")
+        // conversation's heading, so the second is the one folded.
+        second.buttons.firstMatch.tap()
+        waitUntilGone(opened(second))
+        XCTAssertTrue(opened(first).exists, "folding one notification folded the other")
         shot("notifications-one-folded")
     }
 
