@@ -256,7 +256,10 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 		{"jsonrpc that is not a string", `{"jsonrpc":2,"id":2,"result":{}}`, false},
 		{"error with no fields", `{"jsonrpc":"2.0","id":2,"error":{}}`, true},
 		{"empty result without jsonrpc", `{"id":2,"result":{}}`, true},
-		{"error reply after a malformed frame", `{"jsonrpc":2,"id":2,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"error reply after a malformed session id frame", `{"jsonrpc":2,"id":2,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a malformed error frame", `{"jsonrpc":"2.0","id":2,"error":"junk"}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a malformed frame under the id spelled another way", `{"jsonrpc":2,"id":2.0,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a malformed frame for another id", `{"jsonrpc":2,"id":1,"result":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}

@@ -108,7 +108,8 @@ func (e *LaunchError) Refused() bool {
 // it cannot decode) as the same error type as a peer's reply, and reports a
 // context end even for a reply it already read, so only the wire tells a
 // harness that answered from one that did not. It decodes each frame as the
-// SDK does, so a frame the SDK drops is neither counted nor judged.
+// SDK does, so a frame the SDK drops is neither counted nor judged; one that
+// names session/new's id ends judging without a verdict.
 type replyWatcher struct {
 	r       io.Reader
 	partial []byte
@@ -121,7 +122,8 @@ type replyWatcher struct {
 	requests     *promptPipe
 	errorReplies atomic.Int64
 	// sessionNewReplied is set by the first response the SDK may route to
-	// session/new; only the reader goroutine touches it.
+	// session/new, or by a frame naming its id that the SDK drops; only the
+	// reader goroutine touches it.
 	sessionNewReplied bool
 	// sessionNewDeclined means that response was an error or a result without a
 	// session id.
@@ -157,24 +159,45 @@ func (w *replyWatcher) scan(chunk []byte) {
 			}
 			return
 		}
-		var f replyFrame
-		if !w.overlong && json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) {
-			if f.Error != nil {
-				w.errorReplies.Add(1)
-			}
-			// The SDK delivers only the first response it routes to a request,
-			// so a later duplicate never changes the verdict. A response routed
-			// to session/new under an id spelled another way, such as 2.0, ends
-			// judging without a verdict, which leaves the start uncertain.
-			if !w.sessionNewReplied && w.requests.routesToSessionNew(f.ID) {
-				w.sessionNewReplied = true
-				if w.requests.isSessionNewID(f.ID) {
-					w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
-				}
-			}
+		if !w.overlong {
+			w.judge(w.partial[:end])
 		}
 		w.overlong = false
 		w.partial = w.partial[end+1:]
+	}
+}
+
+// judge reads one whole line.
+func (w *replyWatcher) judge(line []byte) {
+	var f replyFrame
+	if json.Unmarshal(line, &f) != nil {
+		// The SDK drops a frame it cannot decode. One naming session/new's id
+		// may still be the harness's real answer, perhaps carrying a session
+		// id, so no later reply proves that no session exists: judging ends
+		// without a verdict.
+		var named struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(line, &named) == nil && w.requests.routesToSessionNew(named.ID) {
+			w.sessionNewReplied = true
+		}
+		return
+	}
+	if f.Method != "" || !isJSONValue(f.ID) {
+		return
+	}
+	if f.Error != nil {
+		w.errorReplies.Add(1)
+	}
+	// The SDK delivers only the first response it routes to a request, so a
+	// later duplicate never changes the verdict. A response routed to
+	// session/new under an id spelled another way, such as 2.0, ends judging
+	// without a verdict, which leaves the start uncertain.
+	if !w.sessionNewReplied && w.requests.routesToSessionNew(f.ID) {
+		w.sessionNewReplied = true
+		if w.requests.isSessionNewID(f.ID) {
+			w.sessionNewDeclined.Store(f.Error != nil || carriesNoSessionID(f.Result))
+		}
 	}
 }
 
