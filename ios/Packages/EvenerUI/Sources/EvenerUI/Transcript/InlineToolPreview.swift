@@ -4,14 +4,18 @@ import EvenerDesign
 import EvenerMarkdown
 import SwiftUI
 
-/// The first part of an expanded call. Its row opens the complete evidence.
+/// What an opened call shows of what it did, between its own line and the
+/// row to its full details: a glance. A file's lines, a diff, command
+/// output, a search's lines and any other machine text are a few lines in
+/// the code style; prose (a fetched answer, a skill's instructions, a
+/// tool's words) is a few wrapped lines of rendered text; a message, a
+/// whiteboard and a watch call's watches are drawn as themselves.
 struct InlineToolPreview: View {
     let activity: Activity
+    let details: InlineToolDetails
     let scope: SessionScope
 
     var body: some View {
-        let details = InlineToolDetails(activity.item, summary: activity.summary,
-                                        intent: activity.intent, completed: activity.state == .completed, scope: scope)
         if !details.payload.outgoingMessage.isEmpty {
             ToolPreviewSection(title: nil, identifier: "transcript.outgoingMessage") {
                 ToolResultContent(parts: details.payload.outgoingMessage, scope: scope)
@@ -32,27 +36,13 @@ struct InlineToolPreview: View {
                 ToolValueContent(value: input, compact: true)
             }
         }
-        if let source = details.submittedSource {
-            ToolPreviewSection(title: Text("Submitted source"), identifier: "transcript.writeSource") {
-                if source.isEmpty {
-                    Text("Empty file").textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
-                } else {
-                    ToolResultContent(parts: [.literal(source)], compact: true, scope: scope)
-                }
+        if details.wroteNothing {
+            ToolPreviewSection(title: nil, identifier: details.previewIdentifier) {
+                Text("Empty file").textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
             }
         }
-        if let diff = details.diff {
-            InlineDiffPreviewView(preview: diff)
-        } else if let changes = details.changes {
-            ToolPreviewSection(title: Text("Changes"), identifier: "transcript.toolChanges") {
-                ToolResultContent(parts: [.literal(changes)], compact: true, scope: scope)
-            }
-        }
-        if let read = details.read {
-            InlineSourcePreviewView(preview: read)
-        }
-        if let command = details.command {
-            InlineCommandPreviewView(preview: command, scope: scope)
+        if let preview = details.preview {
+            CallPreviewLinesView(preview: preview, identifier: details.previewIdentifier)
         }
         if !details.isError, case .jobWatch = activity.summary,
            case let .watch(operation, state) = ToolEvidence(activity.item),
@@ -61,7 +51,7 @@ struct InlineToolPreview: View {
                 WatchToolRows(result: watches, scope: scope, compact: true)
             }
         } else if !details.result.isEmpty {
-            ToolPreviewSection(title: details.isError ? Text("Error") : (details.arguments != nil ? Text("Output") : nil), identifier: "transcript.toolOutput") {
+            ToolPreviewSection(title: nil, identifier: "transcript.toolOutput") {
                 ToolResultContent(parts: details.result, compact: !details.isError && activity.toolName != "delegate_send",
                                   rendersTerminalOutput: toolFamily(activity.toolName ?? "") == .shell, scope: scope)
             }
@@ -98,37 +88,160 @@ struct WhiteboardRows: View {
 }
 
 struct InlineToolDetails {
+    /// What a message call carried, when it recorded no message to show.
     let arguments: JSONValue?
     let payload: ToolPayload
-    let submittedSource: String?
-    private let changedLines: UnifiedDiff?
-    var changes: String? { changedLines?.patchText }
-    let read: InlineSourcePreview?
-    let diff: InlineDiffPreview?
+    /// The lines of what the call read, changed, wrote or printed.
+    let preview: CallPreviewLines?
+    /// What the preview shows, as a test finds it.
+    let previewIdentifier: String
+    /// The call wrote a file with nothing in it.
+    let wroteNothing: Bool
     let command: InlineCommandPreview?
+    /// What the call returned, when it does not read as lines.
     let result: [ToolPayload.Part]
     let isError: Bool
 
-    @MainActor init(_ item: ItemModel, summary: ToolSummary?, intent: String?, completed: Bool, scope: SessionScope? = nil) {
+    /// What the row under an opened call says beside its words.
+    enum Fact: Equatable {
+        /// How many lines the preview left out.
+        case moreLines(Int)
+        /// A command that has not finished.
+        case running
+        case timedOut
+        /// A command that outlived the wait and kept running as a job.
+        case stillRunning
+        case exit(Int)
+        case duration(TimeInterval)
+        /// The call failed.
+        case error
+    }
+
+    /// The call's facts, in the order the row says them: how much the
+    /// preview left out, how a command ended and how long it took, that the
+    /// call failed.
+    var facts: [Fact] {
+        var facts: [Fact] = []
+        if let hidden = preview?.hidden, hidden > 0 { facts.append(.moreLines(hidden)) }
+        if let command {
+            if !command.completed {
+                facts.append(.running)
+            } else if command.output.stoppedOnTimeout {
+                facts.append(.timedOut)
+            } else if command.output.stillRunning {
+                facts.append(.stillRunning)
+            } else if let code = command.exitCode {
+                facts.append(.exit(code))
+            }
+            if let duration = command.duration { facts.append(.duration(duration)) }
+        }
+        if isError { facts.append(.error) }
+        return facts
+    }
+
+    /// `intent` is the words the call's row states, which its arguments
+    /// leave out. `cwd` is the session's working directory, which a patch's
+    /// file paths are named from.
+    @MainActor init(
+        _ item: ItemModel, summary: ToolSummary?, intent: String?, completed: Bool, cwd: String? = nil,
+        scope: SessionScope? = nil
+    ) {
         payload = ToolPayload(item)
+        isError = payload.isError
         if case .message = summary, payload.outgoingMessage.isEmpty {
             arguments = payload.input
         } else {
             arguments = Self.extraInput(payload.input, summary: summary, intent: intent)
         }
         let evidence = Self.evidence(item, completed: completed, isError: payload.isError)
-        read = Self.sourcePreview(evidence)
-        (changedLines, diff) = Self.fileChanges(evidence)
         command = Self.commandPreview(evidence, item: item, completed: completed)
-        if case .written(_, let source) = evidence { submittedSource = source } else { submittedSource = nil }
-        if submittedSource != nil || changedLines != nil || read != nil || command != nil {
-            result = []
-        } else if let scope, item.toolName == "job_list" {
-            result = payload.resultsFollowingAgentRows(in: scope, item: item)
-        } else {
-            result = Self.parts(payload, item: item, summary: summary)
+        var lines: CallPreviewLines?
+        var identifier = "transcript.toolOutput"
+        var wroteNothing = false
+        switch evidence {
+        case .file(_, let content?, _):
+            // A read that numbered its lines shows them behind their
+            // numbers; one that did not is still a file's lines.
+            let body = Self.unnumberedLines(content)
+            lines = Self.sourcePreview(content) ?? (body.isEmpty ? nil : CallPreviewLines(text: body, of: .code))
+        case .edit, .patch:
+            lines = Self.changedLines(evidence, cwd: cwd)
+            identifier = "transcript.toolChanges"
+        case .written(_, let source?):
+            lines = source.isEmpty ? nil : CallPreviewLines(text: source, of: .code)
+            identifier = "transcript.writeSource"
+            wroteNothing = source.isEmpty
+        case .command:
+            if let command, !command.output.text.isEmpty {
+                lines = CallPreviewLines(text: command.output.text, of: .commandOutput, rendersTerminalOutput: true)
+            }
+        default:
+            break
         }
-        isError = payload.isError
+        self.wroteNothing = wroteNothing
+        var parts: [ToolPayload.Part]
+        // Evidence a preview shows itself leaves nothing for the result.
+        if command != nil || lines != nil || wroteNothing {
+            parts = []
+        } else if let scope, item.toolName == "job_list" {
+            parts = payload.resultsFollowingAgentRows(in: scope, item: item)
+        } else {
+            parts = Self.parts(payload, item: item, summary: summary)
+        }
+        // What a failed call said went wrong is machine text, windowed like
+        // output: a long failure keeps its last lines.
+        if isError, let error = Self.errorText(parts) {
+            lines = CallPreviewLines(text: error, of: .error, rendersTerminalOutput: true)
+            parts = []
+        }
+        // A result that is one run of machine text reads as lines of it, and
+        // so does a search's, whose text is lines of matches or entries. Any
+        // other text is prose, which keeps its own preview.
+        let family = toolFamily(item.toolName ?? "")
+        if lines == nil, !isError, parts.count == 1 {
+            let lineText: String? =
+                switch parts[0] {
+                case .literal(let text): text
+                case .text(let text) where family == .search: text
+                default: nil
+                }
+            if let lineText {
+                lines = CallPreviewLines(text: lineText, of: .result, rendersTerminalOutput: family == .shell)
+                parts = []
+            }
+        }
+        preview = lines
+        previewIdentifier = identifier
+        result = parts
+    }
+
+    /// File operations, searches and shell commands name their targets on
+    /// the call's line. Any other call shows the arguments behind the
+    /// intent its row states.
+    private static func extraInput(_ input: JSONValue?, summary: ToolSummary?, intent: String?) -> JSONValue? {
+        switch summary {
+        case .mcp, .other, .job, nil:
+            if case .object(var fields) = input {
+                if let intent, fields["intent"]?.stringValue == intent { fields.removeValue(forKey: "intent") }
+                return fields.isEmpty ? nil : .object(fields)
+            }
+            return input
+        default:
+            return nil
+        }
+    }
+
+    /// What a failed call said went wrong, when every part of it is words.
+    private static func errorText(_ parts: [ToolPayload.Part]) -> String? {
+        guard !parts.isEmpty else { return nil }
+        var texts: [String] = []
+        for part in parts {
+            switch part {
+            case .text(let text), .literal(let text): texts.append(text)
+            default: return nil
+            }
+        }
+        return texts.joined(separator: "\n")
     }
 
     /// The evidence a preview can specialize. File mutations wait until they
@@ -145,61 +258,92 @@ struct InlineToolDetails {
         }
     }
 
-    private static func sourcePreview(_ evidence: ToolEvidence?) -> InlineSourcePreview? {
-        guard case .file(_, let content?, _) = evidence else { return nil }
-        // read_file returns N<TAB>text. The first non-source line ends the excerpt.
-        var shown: [InlineSourcePreview.Line] = []
-        var count = 0
-        for line in content.utf8.lazy.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
-            guard let tab = line.firstIndex(of: UInt8(ascii: "\t")),
-                let number = readFileLineNumber(String(decoding: line[...tab], as: UTF8.self)), number > 0
+    /// A read's lines behind the numbers the tool gave them.
+    private static func sourcePreview(_ content: String) -> CallPreviewLines? {
+        // read_file returns N<TAB>text, or N:text on every line of a window
+        // that holds a tab-indented line. The first line's separator is the
+        // window's; the first line without it ends the excerpt, which leaves
+        // out the tool's note after the source.
+        var numbered: [(number: Int, text: Substring)] = []
+        var separator: Character?
+        for line in content.splitLines() {
+            guard let (number, mark, text) = numberedSourceLine(line), number > 0,
+                mark == (separator ?? mark)
             else { break }
-            if count < sourcePreviewLines {
-                let text = String(decoding: line[line.index(after: tab)...], as: UTF8.self)
-                shown.append(.init(number: number, text: compactLine(text)))
-            }
-            count += 1
+            separator = mark
+            numbered.append((number, text))
         }
-        return shown.isEmpty ? nil : InlineSourcePreview(lines: shown, hiddenCount: count - shown.count)
+        guard !numbered.isEmpty else { return nil }
+        return CallPreviewLines(numbered) { line in
+            CallPreviewLines.Line(number: line.number, text: AttributedString(CallPreviewLines.cut(String(line.text))))
+        }
     }
 
-    private static func fileChanges(_ evidence: ToolEvidence?) -> (UnifiedDiff?, InlineDiffPreview?) {
+    /// A line's number, the separator after it and the source behind it.
+    private static func numberedSourceLine(_ line: Substring) -> (Int, Character, Substring)? {
+        if let tab = line.firstIndex(of: "\t"), let number = readFileLineNumber(String(line[...tab])) {
+            return (number, "\t", line[line.index(after: tab)...])
+        }
+        let digits = line.prefix { $0.isASCII && $0.isNumber }
+        guard let number = Int(digits), digits.endIndex < line.endIndex, line[digits.endIndex] == ":" else { return nil }
+        return (number, ":", line[line.index(after: digits.endIndex)...])
+    }
+
+    /// A read without line numbers, less the notes read_file puts around the
+    /// tail of a file too big to number: a first line naming the tail, and
+    /// last lines saying how much is left, that its last line was too long,
+    /// or how many of its lines were cut.
+    private static func unnumberedLines(_ content: String) -> String {
+        var body = Substring(content)
+        if let end = body.firstIndex(of: "\n"), body.hasPrefix("[tail "), body[..<end].hasSuffix("unnumbered)]") {
+            body = body[body.index(after: end)...]
+            while let start = body.lastIndex(of: "\n"), isTailNote(body[body.index(after: start)...]) {
+                body = body[..<start]
+            }
+        }
+        return String(body)
+    }
+
+    private static func isTailNote(_ line: Substring) -> Bool {
+        guard line.hasPrefix("["), line.hasSuffix("]") else { return false }
+        return line.hasPrefix("[tail line is ") || line.contains(" more tail lines; offset=-")
+            || line.contains(" line(s) truncated at ")
+    }
+
+    /// The lines an edit or a patch added and removed. A patch that changes
+    /// several files, or adds, deletes or moves one, names each file by its
+    /// path in the workspace, as the call's line does, on a line ahead of
+    /// its changes.
+    private static func changedLines(_ evidence: ToolEvidence?, cwd: String?) -> CallPreviewLines? {
         let diff: UnifiedDiff
-        let stats: DiffStats
         let keepsPaths: Bool
         switch evidence {
-        case .edit(_, let edit, let editStats):
+        case .edit(_, let edit, _):
             diff = edit
-            stats = editStats
             keepsPaths = false
-        case .patch(let files, let patch, let patchStats):
+        case .patch(let files, let patch, _):
             diff = patch
-            stats = patchStats
             keepsPaths = files.count > 1 || patch.files.contains { $0.change != .modified }
         default:
-            return (nil, nil)
+            return nil
         }
-        let changed = diff.lines.filter { line in
-            line.kind == .added || line.kind == .removed
-                || (keepsPaths && line.kind == .fileHeader && line.text != "*** Begin Patch" && line.text != "*** End Patch")
+        var changed: [(kind: CallPreviewLines.Line.Kind, text: String)] = []
+        for file in diff.files {
+            if keepsPaths, let path = StepWords.workspacePath(file.path, cwd: cwd) { changed.append((.file, path)) }
+            for row in file.rows {
+                switch row.kind {
+                case .added: changed.append((.added, row.text))
+                case .removed: changed.append((.removed, row.text))
+                default: break
+                }
+            }
         }
-        if keepsPaths {
-            guard changed.contains(where: { $0.kind == .added || $0.kind == .removed }) else { return (nil, nil) }
-            return (UnifiedDiff(lines: changed), nil)
+        // A patch that only deletes a file has a file's line and no changed
+        // lines, and still previews that line.
+        guard !changed.isEmpty else { return nil }
+        return CallPreviewLines(changed) { line in
+            CallPreviewLines.Line(kind: line.kind, text: AttributedString(CallPreviewLines.cut(line.text)))
         }
-        guard !changed.isEmpty else { return (nil, nil) }
-        let shown = changed.prefix(diffPreviewLines).map { line in
-            var preview = line
-            preview.text = compactLine(line.text)
-            return preview
-        }
-        return (UnifiedDiff(lines: changed), InlineDiffPreview(
-            lines: shown, added: stats.added, removed: stats.removed, hiddenCount: changed.count - shown.count))
-    }
-
-    private static func compactLine(_ text: String) -> String {
-        let excerpt = text.prefix(320)
-        return excerpt.endIndex == text.endIndex ? text : String(excerpt) + "…"
     }
 
     private static func commandPreview(
@@ -216,21 +360,6 @@ struct InlineToolDetails {
             exitCode: command.exitCode, duration: duration, completed: completed, output: command.output)
     }
 
-    /// File operations, searches and shell commands already name their
-    /// targets. For other tools, show the arguments behind the stated intent.
-    private static func extraInput(_ input: JSONValue?, summary: ToolSummary?, intent: String?) -> JSONValue? {
-        switch summary {
-        case .mcp, .other, .job, nil:
-            if case .object(var fields) = input {
-                if let intent, fields["intent"]?.stringValue == intent { fields.removeValue(forKey: "intent") }
-                return fields.isEmpty ? nil : .object(fields)
-            }
-            return input
-        default:
-            return nil
-        }
-    }
-
     private static func parts(_ payload: ToolPayload, item: ItemModel, summary: ToolSummary?) -> [ToolPayload.Part] {
         guard !payload.isError, payload.result.count == 1 else { return payload.result }
         switch summary {
@@ -243,9 +372,6 @@ struct InlineToolDetails {
         return payload.result
     }
 }
-
-private let sourcePreviewLines = 8
-private let diffPreviewLines = 8
 
 /// A titled block of compact evidence. The step row draws the one inset
 /// behind the header and its preview, so sections keep the reading edge.

@@ -16,6 +16,23 @@ struct InlineToolDetailsTests {
         }.first)
     }
 
+    private func details(_ item: ItemModel, completed: Bool = true, intent: String? = nil) -> InlineToolDetails {
+        InlineToolDetails(item, summary: ToolSummary(item), intent: intent, completed: completed)
+    }
+
+    /// The words of each line a preview shows.
+    private func texts(_ preview: CallPreviewLines?) -> [String]? {
+        preview?.lines.map { String($0.text.characters) }
+    }
+
+    private func call(_ toolName: String, arguments: String? = nil, output: String? = nil) -> ItemModel {
+        var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
+        item.toolName = toolName
+        item.argumentsJSON = arguments
+        item.output = output
+        return item
+    }
+
     @Test func expandedMessagesAndNotesGrowPastTheGenericPreview() throws {
         let app = AppModel(dependencies: AppDependencies(
             credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
@@ -28,7 +45,10 @@ struct InlineToolDetailsTests {
 
         func height(_ item: ItemModel) throws -> CGFloat {
             let activity = try completedActivity(item)
-            let view = VStack { InlineToolPreview(activity: activity, scope: session.scope) }
+            let details = InlineToolDetails(
+                activity.item, summary: activity.summary, intent: activity.intent,
+                completed: activity.state == .completed, scope: session.scope)
+            let view = VStack { InlineToolPreview(activity: activity, details: details, scope: session.scope) }
                 .frame(width: 280).environment(app)
             return try #require(ImageRenderer(content: view).uiImage).size.height
         }
@@ -56,19 +76,39 @@ struct InlineToolDetailsTests {
         #expect(try height(note) > shortNote)
     }
 
-    @Test func anExpandedCallKeepsUserFieldsAndShowsTheStructuredResultOnce() {
-        var item = ItemModel(id: "call", turnId: "turn", type: "commandExecution")
-        item.toolName = "project__lookup"
-        item.argumentsJSON = #"{"intent":"Read the record","key":"a","query":{"scope":"local"}}"#
-        item.output = #"{"status":"ready","score":3}"#
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: "Read the record", completed: true)
-        #expect(details.arguments == .object(["key": "a", "query": .object(["scope": "local"])]))
-        #expect(details.result == [.value(.object(["status": "ready", "score": 3]))])
-        #expect(details.submittedSource == nil)
+    @Test func anExpandedCallShowsTheStructuredResultOnce() {
+        let item = call(
+            "project__lookup", arguments: #"{"intent":"Read the record","key":"a","query":{"scope":"local"}}"#,
+            output: #"{"status":"ready","score":3}"#)
+        let lookup = details(item, intent: "Read the record")
+        #expect(lookup.result == [.value(.object(["status": "ready", "score": 3]))])
+        #expect(lookup.preview == nil)
+    }
 
-        item.argumentsJSON = #"{"intent":{"action":"compare"}}"#
-        let unknownIntent = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(unknownIntent.arguments == .object(["intent": .object(["action": "compare"])]))
+    @Test func aCallWithNoFileOrCommandToNameKeepsTheArgumentsItsLineDoesNotGive() {
+        // An MCP tool's arguments, less the intent its row already states.
+        let mcp = call(
+            "project__lookup", arguments: #"{"intent":"Read the record","key":"a","query":{"scope":"local"}}"#,
+            output: #"{"status":"ready"}"#)
+        #expect(details(mcp, intent: "Read the record").arguments
+            == .object(["key": "a", "query": .object(["scope": "local"])]))
+        // An intent that is not the row's words is an argument like any other.
+        let structured = call("project__lookup", arguments: #"{"intent":{"action":"compare"}}"#)
+        #expect(details(structured).arguments == .object(["intent": .object(["action": "compare"])]))
+        // A job call and a tool the app does not know keep theirs too.
+        let job = call("job_signal", arguments: #"{"job_id":"job_3","signal":"TERM"}"#, output: "sent")
+        #expect(details(job).arguments == .object(["job_id": "job_3", "signal": "TERM"]))
+        let unknown = call("lookup_record", arguments: #"{"key":"a"}"#, output: "one")
+        #expect(details(unknown).arguments == .object(["key": "a"]))
+    }
+
+    @Test func aCallThatNamesAFileOrACommandShowsNoArguments() {
+        let read = call(
+            "read_file", arguments: #"{"file_path":"config/harbor.yaml"}"#, output: "1\tdeadletter:\n")
+        #expect(details(read).arguments == nil)
+        var shell = call("shell", arguments: #"{"command":"seq 3"}"#, output: "1\n2\n3\n[exit 0]")
+        shell.exitCode = 0
+        #expect(details(shell).arguments == nil)
     }
 
     @Test func workspacePathsDistinguishCallsOnDifferentFilesWithTheSameName() throws {
@@ -83,196 +123,548 @@ struct InlineToolDetailsTests {
         #expect(try readTarget("/work/app-debug/config.json") == "/work/app-debug/config.json")
     }
 
-    @Test func aWriteShowsItsExactSubmittedSourceOnlyWhenCompleted() {
-        let source = #"{"answer":[3,1]}"# + "\n"
-        var item = ItemModel(id: "write", turnId: "turn", type: "commandExecution")
-        item.toolName = "write_file"
-        item.argumentsJSON = #"{"file_path":"Fixtures/example.json","content":"{\"answer\":[3,1]}\n"}"#
-        item.output = "Wrote Fixtures/example.json."
-        let started = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: false)
-        #expect(started.submittedSource == nil)
+    @Test func aPatchOfSeveralFilesKeepsItsFirstPathApartFromTheWordsThatCountTheOthers() throws {
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** Update File: /work/app/internal/a.go\n@@\n-one\n+uno\n*** Update File: /work/app/internal/b.go\n@@\n-two\n+dos\n*** End Patch\n"}"#)
+        let words = try StepWords(completedActivity(item), cwd: "/work/app")
+        let several = try #require(words.severalFiles)
+        #expect(several.firstPath == "internal/a.go")
+        let target = try #require(words.target)
+        #expect(target.hasPrefix(several.firstPath))
+        #expect(target.hasSuffix(several.others))
+    }
+
+    @Test func aPatchOfOneFileIsTargetedByItsPathAlone() throws {
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** Update File: /work/app/internal/a.go\n@@\n-one\n+uno\n*** End Patch\n"}"#)
+        let words = try StepWords(completedActivity(item), cwd: "/work/app")
+        #expect(words.severalFiles == nil)
+        #expect(words.target == "internal/a.go")
+    }
+
+    @Test func aWriteShowsTheLinesOfItsSubmittedSourceOnlyWhenCompleted() {
+        let item = call(
+            "write_file", arguments: #"{"file_path":"Fixtures/example.json","content":"{\"answer\":[3,1]}\n"}"#,
+            output: "Wrote Fixtures/example.json.")
+        let started = details(item, completed: false)
+        #expect(started.preview == nil)
+        #expect(!started.wroteNothing)
         #expect(started.arguments == nil)
-        let finished = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(finished.submittedSource == source)
+        let finished = details(item)
+        #expect(texts(finished.preview) == [#"{"answer":[3,1]}"#])
+        #expect(finished.preview?.hidden == 0)
         #expect(finished.result.isEmpty)
     }
 
     @Test func aFileEditPreviewsTheChangedLinesOrTheDiagnostic() throws {
-        var item = ItemModel(id: "edit", turnId: "turn", type: "commandExecution")
-        item.toolName = "edit_file"
-        item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"after"}]}"#
-        item.output = "Applied 1 edit to example.json."
-        let finished = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(finished.changes == "-before\n+after")
+        var item = call(
+            "edit_file", arguments: #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"after"}]}"#,
+            output: "Applied 1 edit to example.json.")
+        let finished = details(item)
         #expect(finished.result.isEmpty)
-        let diff = try #require(finished.diff)
-        #expect(diff.lines.map { $0.kind } == [.removed, .added])
-        #expect(diff.lines.map { $0.text } == ["before", "after"])
-        #expect(diff.added == 1)
-        #expect(diff.removed == 1)
-        #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
+        let preview = try #require(finished.preview)
+        #expect(preview.lines.map(\.kind) == [.removed, .added])
+        #expect(texts(preview) == ["before", "after"])
+        #expect(preview.lines.allSatisfy { $0.number == nil })
+        #expect(preview.hidden == 0)
 
         item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"-- old\n","new_string":"++ new\n"}]}"#
         guard case .edit(let path, let evidence, _) = ToolEvidence(item) else { Issue.record("missing edit"); return }
         #expect(evidence.files.map(\.path) == [path])
         #expect(evidence.files.first?.rows.map(\.kind) == [.removed, .added])
-        let preview = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(preview.diff?.lines.map(\.text) == ["-- old", "++ new"])
+        #expect(texts(details(item).preview) == ["-- old", "++ new"])
 
+        // The preview holds a line's first 320 characters; the call's full
+        // details hold all of it.
         let longLine = String(repeating: "a", count: 4096)
         item.argumentsJSON = #"{"file_path":"example.json","edits":[{"old_string":"before","new_string":"\#(longLine)"}]}"#
-        let longEdit = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let added = try #require(longEdit.diff?.lines.last)
-        #expect(added.text.count <= 321)
-        #expect(longEdit.changes?.contains(longLine) == true)
+        let added = try #require(texts(details(item).preview)?.last)
+        #expect(added == String(longLine.prefix(320)))
 
         item.output = nil
         item.error = "The file changed before this edit."
-        let failed = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: false)
-        #expect(failed.changes == nil)
-        #expect(failed.diff == nil)
+        // A failed edit shows what went wrong, not changed lines.
+        let failed = details(item, completed: false)
+        #expect(texts(failed.preview) == ["The file changed before this edit."])
         #expect(failed.isError)
-        #expect(!failed.result.isEmpty)
+        #expect(failed.result.isEmpty)
     }
 
     @Test func aReadPreviewsTheNumberedLinesTheToolReturned() throws {
-        var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
-        item.toolName = "read_file"
-        item.argumentsJSON = #"{"file_path":"config/harbor.yaml"}"#
-        item.output = "17\tdeadletter:\n18\t  retention: 168h\n19\t  max_per_endpoint: 5000\n\n[lines 17-19/19 (EOF)]\n"
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let read = try #require(details.read)
-        #expect(read.lines.map(\.number) == [17, 18, 19])
-        #expect(read.lines.map(\.text) == ["deadletter:", "  retention: 168h", "  max_per_endpoint: 5000"])
-        #expect(read.hiddenCount == 0)
-        #expect(read.lineRange == 17...19)
-        #expect(details.result.isEmpty)
+        var item = call(
+            "read_file", arguments: #"{"file_path":"config/harbor.yaml"}"#,
+            output: "17\tdeadletter:\n18\t  retention: 168h\n19\t  max_per_endpoint: 5000\n\n[lines 17-19/19 (EOF)]\n")
+        let read = details(item)
+        let preview = try #require(read.preview)
+        #expect(preview.lines.map(\.number) == [17, 18, 19])
+        #expect(texts(preview) == ["deadletter:", "  retention: 168h", "  max_per_endpoint: 5000"])
+        #expect(preview.hidden == 0)
+        #expect(read.result.isEmpty)
 
         item.output = "17\tfirst\n17\trepeated\n19\tlast\n"
-        let irregular = try #require(InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true).read)
-        #expect(irregular.lines.map(\.number) == [17, 17, 19])
-        #expect(irregular.lineRange == nil)
+        #expect(details(item).preview?.lines.map(\.number) == [17, 17, 19])
     }
 
-    @Test func anUnnumberedReadKeepsItsRecordedResultInsteadOfInventingLineNumbers() {
-        var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
-        item.toolName = "read_file"
-        item.argumentsJSON = #"{"file_path":"notes.md"}"#
-        for output in ["alpha\nbeta\n", "+5\tnot a numbered read\n"] {
-            item.output = output
-            let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-            #expect(details.read == nil)
-            #expect(details.result == [.literal(output)])
+    /// read_file numbers a window holding a tab-indented line as `N:` on
+    /// every line (agent/execenv/read_window.go, renderPreparedRows).
+    @Test func aReadOfTabIndentedLinesPreviewsTheLinesBehindTheirColonNumbers() throws {
+        let item = call(
+            "read_file", arguments: #"{"file_path":"main.go","limit":6}"#,
+            output: "1:package main\n2:\n3:func main() {\n4:\tif ok {\n5:\t\treturn\n6:\t}\n\n[lines 1-6/40; offset=7]")
+        let read = details(item)
+        let preview = try #require(read.preview)
+        #expect(preview.lines.map(\.number) == Array(1...6))
+        #expect(texts(preview) == ["package main", "", "func main() {", "\tif ok {", "\t\treturn", "\t}"])
+        #expect(preview.hidden == 0)
+        #expect(read.result.isEmpty)
+    }
+
+    /// Every shape read_file returns, as agent/execenv/read_window.go writes
+    /// it (renderPreparedRows, finalizeReadOutput, formatTailHeader,
+    /// formatSingleLineOverflowFooter, emptyFileNotice, pastEOFNotice): the
+    /// preview shows the file's lines, behind their numbers when the tool
+    /// numbered them, and counts none of the tool's notes as lines.
+    @Test func everyShapeOfAReadPreviewsOnlyTheFilesLines() {
+        let long = String(repeating: "a", count: 2000)
+        let clamped = long + "... [line truncated: 2500 chars total]"
+        let numberedClamped = long + "... [line truncated: 2500 chars total; read with offset=1 limit=1 for full line]"
+        let cases: [(shape: String, output: String, numbers: [Int?], texts: [String])] = [
+            ("whole file, tab", "1\tdeadletter:\n2\t  retention: 168h\n", [1, 2], ["deadletter:", "  retention: 168h"]),
+            ("whole file, colon", "1:func main() {\n2:\treturn\n3:}\n", [1, 2, 3], ["func main() {", "\treturn", "}"]),
+            ("window, more follows", "7\tg\n8\th\n\n[lines 7-8/40; offset=9]", [7, 8], ["g", "h"]),
+            ("window, byte cap", "7\tg\n8\th\n\n[lines 7-8/40 (48000B cap); offset=9]", [7, 8], ["g", "h"]),
+            ("window to the end", "39\ty\n40\tz\n\n[lines 39-40/40 (EOF)]", [39, 40], ["y", "z"]),
+            ("window of a file over 2 MiB", "7\tg\n8\th\n\n[lines 7-8 (>2 MiB); offset=9]", [7, 8], ["g", "h"]),
+            ("numbered tail, stopped",
+             "39\ty\n40\tz\n\n[last 2 lines (39-40/40; 2000-line limit); earlier: offset=37 limit=2]", [39, 40], ["y", "z"]),
+            ("numbered, a line clamped",
+             "1\t\(numberedClamped)\n2\tb\n\n[1 line(s) truncated at 2000 chars; offset=N limit=1 reads uncut]",
+             [1, 2], [String(numberedClamped.prefix(320)), "b"]),
+            ("numbered, one line over the byte cap", "1\t\(long)\n\n[line 1 is 60000B (>48000B cap)]",
+             [1], [String(long.prefix(320))]),
+            ("unnumbered tail", "[tail big.log: last 2 lines (>2 MiB, unnumbered)]\ny\nz\n", [nil, nil], ["y", "z"]),
+            ("unnumbered tail, more follows",
+             "[tail big.log: 2 lines from -5 (>2 MiB, unnumbered)]\ny\nz\n\n[3 more tail lines; offset=-3]",
+             [nil, nil], ["y", "z"]),
+            ("unnumbered tail, more follows, a line clamped",
+             "[tail big.log: 2 lines from -5 (>2 MiB, unnumbered)]\n\(clamped)\nz\n\n[3 more tail lines; offset=-3]\n[1 line(s) truncated at 2000 chars]",
+             [nil, nil], [String(clamped.prefix(320)), "z"]),
+            ("unnumbered tail, a line clamped",
+             "[tail big.log: last 2 lines (>2 MiB, unnumbered)]\n\(clamped)\nz\n\n[1 line(s) truncated at 2000 chars]",
+             [nil, nil], [String(clamped.prefix(320)), "z"]),
+            ("unnumbered tail, one line over the byte cap",
+             "[tail big.log: last 1 lines (>2 MiB, 48000B cap, unnumbered)]\n\(long)\n\n[tail line is 60000B (>48000B cap)]",
+             [nil], [String(long.prefix(320))]),
+        ]
+        for (shape, output, numbers, lines) in cases {
+            let read = details(call("read_file", arguments: #"{"file_path":"big.log"}"#, output: output))
+            #expect(read.preview?.lines.map(\.number) == numbers, "\(shape)")
+            #expect(texts(read.preview) == lines, "\(shape)")
+            #expect(read.preview?.hidden == 0, "\(shape)")
+            #expect(read.result.isEmpty, "\(shape)")
+        }
+
+        // An empty file or a read past its end returns only the tool's note:
+        // no line of it is numbered and nothing is left out.
+        for output in ["[notes.md: empty (0B)]", "[notes.md: offset=50 past EOF (40 lines)]"] {
+            let read = details(call("read_file", arguments: #"{"file_path":"notes.md"}"#, output: output))
+            #expect(read.preview?.lines.allSatisfy { $0.number == nil } != false, "\(output)")
+            #expect((read.preview?.hidden ?? 0) == 0, "\(output)")
         }
     }
 
-    @Test func aLongReadPreviewKeepsItsLineNumbersAndSaysHowManyLinesItHeldBack() throws {
-        var item = ItemModel(id: "read", turnId: "turn", type: "commandExecution")
-        item.toolName = "read_file"
-        item.argumentsJSON = #"{"file_path":"long.txt"}"#
+    /// The history outline leaves out arguments over 2 KiB and output over
+    /// 512 bytes (internal/apptranscript/outline.go, stripCommandToOutline)
+    /// until the body is read. Until then a preview shows nothing it would
+    /// have to make up from what is missing.
+    @Test func aCallWhoseBodyTheOutlineLeftOutPreviewsNothingItCannotRead() {
+        for tool in ["read_file", "edit_file", "apply_patch", "write_file", "grep", "web_fetch", "some_mcp_tool"] {
+            var item = call(tool, arguments: "", output: "")
+            item.bodyOmitted = true
+            let opened = details(item)
+            #expect(opened.preview == nil, "\(tool)")
+            #expect(!opened.wroteNothing, "\(tool)")
+            #expect(opened.arguments == nil, "\(tool)")
+            #expect(opened.result.isEmpty, "\(tool)")
+            #expect(opened.facts.isEmpty, "\(tool)")
+        }
+    }
+
+    @Test func voiceOverReadsALinesNumberBeforeItsWords() {
+        let item = call(
+            "read_file", arguments: #"{"file_path":"config/harbor.yaml"}"#,
+            output: "17\tdeadletter:\n18\t  retention: 168h\n")
+        #expect(details(item).preview?.lines.map(\.spoken) == ["17 deadletter:", "18   retention: 168h"])
+
+        let changed = CallPreviewLines.Line(kind: .added, number: 3, text: "added")
+        #expect(changed.spoken.hasPrefix("3 "))
+        #expect(changed.spoken.hasSuffix(" added"))
+        #expect(changed.spoken.count > "3 added".count)
+        #expect(CallPreviewLines.Line(text: "plain").spoken == "plain")
+    }
+
+    @Test func anUnnumberedReadShowsItsLinesWithoutInventingLineNumbers() {
+        var item = call("read_file", arguments: #"{"file_path":"notes.md"}"#)
+        for (output, lines) in [("alpha\nbeta\n", ["alpha", "beta"]), ("+5\tnot a numbered read\n", ["+5\tnot a numbered read"])] {
+            item.output = output
+            let read = details(item)
+            #expect(texts(read.preview) == lines)
+            #expect(read.preview?.lines.allSatisfy { $0.number == nil } == true)
+            #expect(read.result.isEmpty)
+        }
+    }
+
+    @Test func aLongReadShowsItsFirstSixLinesBehindTheirNumbersAndCountsTheRest() throws {
+        var item = call("read_file", arguments: #"{"file_path":"long.txt"}"#)
         item.output = (1...10).map { "\($0)\tline \($0)" }.joined(separator: "\n") + "\n"
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let read = try #require(details.read)
-        #expect(read.lines.map(\.number) == Array(1...8))
-        #expect(read.hiddenCount == 2)
+        let preview = try #require(details(item).preview)
+        #expect(preview.lines.map(\.number) == Array(1...6))
+        #expect(texts(preview) == (1...6).map { "line \($0)" })
+        #expect(preview.hidden == 4)
 
         let longLine = String(repeating: "a", count: 4096)
         item.output = "1\t\(longLine)\n"
-        let longRead = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let first = try #require(longRead.read?.lines.first)
-        #expect(first.text.count <= 321)
-        #expect(first.text.hasPrefix(longLine.prefix(300)))
+        #expect(texts(details(item).preview) == [String(longLine.prefix(320))])
+    }
+
+    @Test func anUnnumberedLongReadShowsItsFirstSixLines() throws {
+        let item = call(
+            "read_file", arguments: #"{"file_path":"notes.md"}"#,
+            output: (1...10).map { "note \($0)" }.joined(separator: "\n") + "\n")
+        let preview = try #require(details(item).preview)
+        #expect(texts(preview) == (1...6).map { "note \($0)" })
+        #expect(preview.lines.allSatisfy { $0.number == nil })
+        #expect(preview.hidden == 4)
     }
 
     @Test func aPurePatchAdditionCountsAddedLinesAcrossScopes() throws {
-        var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
-        item.toolName = "apply_patch"
-        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6,2 @@\n+one\n+two\n*** End Patch\n"}"#
-        item.output = "Applied."
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let diff = try #require(details.diff)
-        #expect(diff.lines.map(\.kind) == [.added, .added])
-        #expect(diff.added == 2 && diff.removed == 0)
-        #expect(diff.lines.allSatisfy { $0.newNumber == nil })
+        var item = call(
+            "apply_patch", arguments: #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6,2 @@\n+one\n+two\n*** End Patch\n"}"#,
+            output: "Applied.")
+        let preview = try #require(details(item).preview)
+        #expect(preview.lines.map(\.kind) == [.added, .added])
+        #expect(texts(preview) == ["one", "two"])
+        #expect(ToolSummary(item) == .applyPatch(files: ["a.txt"], diff: DiffStats(added: 2, removed: 0)))
 
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5,0 +6 @@\n+first\n@@ -5,0 +6 @@\n+again\n@@ -7,0 +8 @@\n+last\n*** End Patch\n"}"#
-        let hunks = try #require(InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true).diff)
-        #expect(hunks.lines.map(\.text) == ["first", "again", "last"])
-        #expect(hunks.added == 3 && hunks.removed == 0)
-        #expect(hunks.lines.allSatisfy { $0.newNumber == nil })
+        let hunks = try #require(details(item).preview)
+        #expect(texts(hunks) == ["first", "again", "last"])
+        #expect(hunks.lines.allSatisfy { $0.kind == .added && $0.number == nil })
+        #expect(ToolSummary(item) == .applyPatch(files: ["a.txt"], diff: DiffStats(added: 3, removed: 0)))
     }
 
     @Test func aPatchReplacementKeepsAddedAndRemovedLinesDistinct() throws {
-        var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
-        item.toolName = "apply_patch"
-        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5 +6 @@\n-old\n+new\n*** End Patch\n"}"#
-        item.output = "Applied."
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let diff = try #require(details.diff)
-        #expect(diff.lines.map(\.kind) == [.removed, .added])
-        #expect(diff.added == 1 && diff.removed == 1)
-        #expect(diff.lines.map(\.text) == ["old", "new"])
-        #expect(diff.lines.allSatisfy { $0.oldNumber == nil && $0.newNumber == nil })
+        let item = call(
+            "apply_patch", arguments: #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@ -5 +6 @@\n-old\n+new\n*** End Patch\n"}"#,
+            output: "Applied.")
+        let preview = try #require(details(item).preview)
+        #expect(preview.lines.map(\.kind) == [.removed, .added])
+        #expect(texts(preview) == ["old", "new"])
+        #expect(preview.lines.allSatisfy { $0.number == nil })
+        #expect(ToolSummary(item) == .applyPatch(files: ["a.txt"], diff: DiffStats(added: 1, removed: 1)))
     }
 
-    @Test func aPatchKeepsTheHeadersThatIdentifyItsFilesAndOperations() throws {
-        var item = ItemModel(id: "patch", turnId: "turn", type: "commandExecution")
-        item.toolName = "apply_patch"
-        item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+uno\n*** Update File: b.txt\n@@\n-two\n+dos\n*** End Patch\n"}"#
-        item.output = "applied patch to:\nM a.txt\nM b.txt"
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(details.diff == nil)
-        let changes = try #require(details.changes)
-        #expect(changes.contains("a.txt"))
-        #expect(changes.contains("b.txt"))
+    @Test func aPatchNamesEachFileByItsPathInTheWorkspace() throws {
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** Update File: /work/app/internal/a.go\n@@\n-one\n+uno\n*** Update File: /elsewhere/b.go\n@@\n-two\n+dos\n*** End Patch\n"}"#,
+            output: "applied patch to:\nM /work/app/internal/a.go\nM /elsewhere/b.go")
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true, cwd: "/work/app")
+        let preview = try #require(details.preview)
+        let files: [CallPreviewLines.Line] = preview.lines.filter { $0.kind == .file }
+        let paths: [String] = files.map(\.spoken)
+        #expect(paths == ["internal/a.go", "/elsewhere/b.go"])
+    }
+
+    @Test func aPatchThatOnlyDeletesAFileNamesTheFileInItsPreview() throws {
+        let item = call(
+            "apply_patch", arguments: #"{"patch":"*** Begin Patch\n*** Delete File: /work/app/internal/old.go\n*** End Patch\n"}"#,
+            output: "applied patch to:\nD /work/app/internal/old.go")
+        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true, cwd: "/work/app")
+        let preview = try #require(details.preview)
+        let paths: [String] = preview.lines.map(\.spoken)
+        #expect(paths == ["internal/old.go"])
+        #expect(details.result.isEmpty)
+    }
+
+    @Test func theTailOfAHugeFileShowsItsLinesAndNotTheToolsNotesAboutThem() throws {
+        let log = (1...10).map { "entry \($0)" }
+        let output = "[tail big.log: last 10 lines (>2 MiB, unnumbered)]\n" + log.joined(separator: "\n")
+            + "\n[3 more tail lines; offset=-3]"
+        let preview = try #require(details(call("read_file", arguments: #"{"file_path":"big.log"}"#, output: output)).preview)
+        #expect(texts(preview) == Array(log.prefix(6)))
+        #expect(preview.hidden == 4)
+    }
+
+    @Test func aPatchOfSeveralFilesOrAnAddedOrMovedFileNamesEachFileByItsPathAlone() throws {
+        var item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+uno\n*** Update File: b.txt\n@@\n-two\n+dos\n+tres\n*** End Patch\n"}"#,
+            output: "applied patch to:\nM a.txt\nM b.txt")
+        let twoFiles = try #require(details(item).preview)
+        #expect(twoFiles.lines.map(\.kind) == [.file, .removed, .added, .file, .removed, .added])
+        #expect(texts(twoFiles) == ["a.txt", "one", "uno", "b.txt", "two", "dos"])
+        // A file's line is one of the six; the rest are counted.
+        #expect(twoFiles.hidden == 1)
+        #expect(twoFiles.lines.filter { $0.kind == .file }.map(\.spoken) == ["a.txt", "b.txt"])
 
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Add File: created.txt\n+one\n*** End Patch\n"}"#
         item.output = "applied patch to:\nA created.txt"
-        let added = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(added.diff == nil)
-        #expect(added.changes == "*** Add File: created.txt\n+one")
+        let added = try #require(details(item).preview)
+        #expect(added.lines.map(\.kind) == [.file, .added])
+        #expect(texts(added) == ["created.txt", "one"])
 
         item.argumentsJSON = #"{"patch":"*** Begin Patch\n*** Update File: before.txt\n*** Move to: after.txt\n@@\n-one\n+two\n*** End Patch\n"}"#
         item.output = "applied patch to:\nR before.txt -> after.txt"
-        let moved = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        #expect(moved.diff == nil)
-        #expect(moved.changes == "*** Update File: before.txt\n*** Move to: after.txt\n-one\n+two")
+        let moved = try #require(details(item).preview)
+        #expect(moved.lines.map(\.kind) == [.file, .removed, .added])
+        #expect(texts(moved) == ["after.txt", "one", "two"])
+
+        // No line carries the patch format's own markers.
+        for preview in [twoFiles, added, moved] {
+            #expect(texts(preview)?.contains { $0.contains("***") } == false)
+        }
+    }
+
+    @Test func anEditAndAPatchShowTheirFirstSixChangedLinesAndCountTheRest() throws {
+        let edit = call(
+            "edit_file", arguments: #"{"file_path":"a.txt","edits":[{"old_string":"a1\na2\na3","new_string":"b1\nb2\nb3\nb4"}]}"#,
+            output: "Applied 1 edit to a.txt.")
+        let patch = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-a1\n-a2\n-a3\n+b1\n+b2\n+b3\n+b4\n*** End Patch\n"}"#,
+            output: "Applied.")
+        for item in [edit, patch] {
+            let preview = try #require(details(item).preview)
+            #expect(preview.lines.map(\.kind) == [.removed, .removed, .removed, .added, .added, .added])
+            #expect(texts(preview) == ["a1", "a2", "a3", "b1", "b2", "b3"])
+            #expect(preview.hidden == 1)
+        }
+    }
+
+    @Test func aWriteShowsTheFirstSixLinesOfItsSource() throws {
+        let source = (1...10).map { "line \($0)" }.joined(separator: "\\n")
+        let item = call("write_file", arguments: #"{"file_path":"a.txt","content":"\#(source)\n"}"#, output: "Wrote a.txt.")
+        let write = details(item)
+        let preview = try #require(write.preview)
+        #expect(texts(preview) == (1...6).map { "line \($0)" })
+        #expect(preview.hidden == 4)
+        #expect(!write.wroteNothing)
+    }
+
+    @Test func aWriteOfNothingShowsNoLines() {
+        let write = details(call("write_file", arguments: #"{"file_path":"empty.txt","content":""}"#, output: "Wrote empty.txt."))
+        #expect(write.wroteNothing)
+        #expect(write.preview == nil)
+        #expect(write.result.isEmpty)
     }
 
     @Test func aShellPreviewsItsRecordedExitAndDurationWithoutTurningANonzeroExitIntoAToolFailure() throws {
-        var item = ItemModel(id: "shell", turnId: "turn", type: "commandExecution")
-        item.toolName = "shell"
-        item.argumentsJSON = #"{"command":"test -f agent/missing.go"}"#
-        item.output = "missing\n[exit 1]"
+        var item = call("shell", arguments: #"{"command":"test -f agent/missing.go"}"#, output: "missing\n[exit 1]")
         item.exitCode = 1
         item.startedAt = Date(timeIntervalSince1970: 10)
         item.completedAt = Date(timeIntervalSince1970: 10.28)
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let command = try #require(details.command)
+        let shell = details(item)
+        let command = try #require(shell.command)
         #expect(command.exitCode == 1)
         #expect(command.output.text == "missing")
         #expect(abs(try #require(command.duration) - 0.28) < 0.001)
-        #expect(!details.isError)
-        #expect(details.result.isEmpty)
+        #expect(texts(shell.preview) == ["missing"])
+        #expect(!shell.isError)
+        #expect(shell.result.isEmpty)
     }
 
     @Test func aShellPreviewKeepsItsAnsiAndLeavesAFailedCallToTheStructuredError() throws {
-        var item = ItemModel(id: "shell", turnId: "turn", type: "commandExecution")
-        item.toolName = "shell"
-        item.argumentsJSON = #"{"command":"printf boom"}"#
-        item.output = "\u{1B}[31mboom\u{1B}[0m\n[exit 0]"
+        var item = call("shell", arguments: #"{"command":"printf boom"}"#, output: "\u{1B}[31mboom\u{1B}[0m\n[exit 0]")
         item.exitCode = 0
-        let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
-        let command = try #require(details.command)
+        let shell = details(item)
+        let command = try #require(shell.command)
         #expect(command.output.text.contains("\u{1B}[31m"))
         #expect(command.duration == nil)
-        #expect(details.result.isEmpty)
+        // The preview draws the escapes; its words hold none of them.
+        #expect(texts(shell.preview) == ["boom"])
+        #expect(shell.result.isEmpty)
 
         item.error = "The command could not start."
-        let failed = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true)
+        let failed = details(item)
         #expect(failed.command == nil)
+        #expect(texts(failed.preview)?.first == "The command could not start.")
         #expect(failed.isError)
-        #expect(!failed.result.isEmpty)
+        #expect(failed.result.isEmpty)
+    }
+
+    private func shell(_ output: String, exitCode: Int? = nil, seconds: Double? = nil) -> ItemModel {
+        var item = call("shell", arguments: #"{"command":"go test ./..."}"#, output: output)
+        item.exitCode = exitCode
+        if let seconds {
+            item.startedAt = Date(timeIntervalSince1970: 10)
+            item.completedAt = Date(timeIntervalSince1970: 10 + seconds)
+        }
+        return item
+    }
+
+    @Test func aFinishedCommandsFactsAreTheLinesLeftItsExitAndItsDuration() {
+        let output = (1...10).map(String.init).joined(separator: "\n") + "\n[exit 1]"
+        #expect(details(shell(output, exitCode: 1, seconds: 3)).facts == [.moreLines(7), .exit(1), .duration(3)])
+    }
+
+    @Test func aCommandStillGoingSaysItIsRunningAndNoExit() {
+        #expect(details(shell("partial", exitCode: nil), completed: false).facts == [.running])
+    }
+
+    @Test func aCommandThatRanOutOfTimeSaysSoInsteadOfItsExit() {
+        #expect(details(shell("hello\n[exit 2 · timed out]", exitCode: 2)).facts == [.timedOut])
+    }
+
+    @Test func aCommandThatOutlivedTheWaitSaysItIsStillRunning() {
+        #expect(details(shell("partial\n[still running as job_3]")).facts == [.stillRunning])
+    }
+
+    @Test func aFailedCallsLastFactIsItsError() {
+        var item = call("lookup_record", arguments: #"{"key":"a"}"#)
+        item.error = (1...8).map { "line \($0)" }.joined(separator: "\n")
+        #expect(details(item).facts == [.moreLines(5), .error])
+    }
+
+    @Test func aCallWithNothingLeftOutHasNoFacts() {
+        #expect(details(call("lookup_record", arguments: #"{"key":"a"}"#, output: "one")).facts.isEmpty)
+    }
+
+    @Test func outputThatRedrawsALineWithCarriageReturnsIsReadAsTheTerminalReadsIt() {
+        let preview = CallPreviewLines(
+            text: "10%\r55%\r100%\ndone", of: .commandOutput, rendersTerminalOutput: true)
+        #expect(preview.lines.count == 2)
+        #expect(preview.lines.allSatisfy { !String($0.text.characters).contains("\r") })
+    }
+
+    @Test func aWrittenFilesBlankLastLineIsOneOfItsLines() throws {
+        let source = (1...6).map(String.init).joined(separator: "\n") + "\n\n"
+        let item = call(
+            "write_file", arguments: #"{"file_path":"notes.txt","content":"\#(source.replacingOccurrences(of: "\n", with: "\\n"))"}"#,
+            output: "Wrote notes.txt.")
+        let preview = try #require(details(item).preview)
+        #expect(texts(preview) == (1...6).map(String.init))
+        #expect(preview.hidden == 1)
+    }
+
+    @Test func aColorSetOnOneLineOfOutputStaysOnUntilItIsReset() throws {
+        let preview = CallPreviewLines(
+            text: "\u{1B}[31mone\ntwo\u{1B}[0m\nthree", of: .commandOutput, rendersTerminalOutput: true)
+        let colors = preview.lines.map { $0.text.runs.first?.foregroundColor }
+        #expect(colors.count == 3)
+        #expect(colors[0] != nil)
+        #expect(colors[1] == colors[0])
+        #expect(colors[2] == nil)
+    }
+
+    @Test func outputEndingInABareEscapeKeepsItsLastLinesOfText() {
+        let preview = CallPreviewLines(text: "a\nb\nc\nd\n\u{1B}[0m", of: .commandOutput, rendersTerminalOutput: true)
+        #expect(texts(preview) == ["b", "c", "d"])
+        #expect(preview.hidden == 1)
+    }
+
+    @Test func aColoredLineHoldsItsFirst320CharactersOfText() throws {
+        let long = String(repeating: "x", count: 400)
+        let preview = CallPreviewLines(
+            text: "\u{1B}[31m\(long)\u{1B}[0m", of: .commandOutput, rendersTerminalOutput: true)
+        #expect(try #require(texts(preview)?.first) == String(long.prefix(320)))
+    }
+
+    @Test func commandOutputShowsItsLastThreeLinesAndCountsTheRest() throws {
+        var item = call(
+            "shell", arguments: #"{"command":"seq 10"}"#, output: (1...10).map(String.init).joined(separator: "\n") + "\n[exit 0]")
+        item.exitCode = 0
+        let preview = try #require(details(item).preview)
+        #expect(texts(preview) == ["8", "9", "10"])
+        #expect(preview.hidden == 7)
+    }
+
+    @Test func aSearchResultShowsItsFirstThreeLinesAndCountsTheRest() throws {
+        let list = details(call("list_dir", arguments: #"{"path":"."}"#, output: "a.go\nb.go\nc.go\nd.go\ne.go\n"))
+        let preview = try #require(list.preview)
+        #expect(texts(preview) == ["a.go", "b.go", "c.go"])
+        #expect(preview.hidden == 2)
+        #expect(list.result.isEmpty)
+    }
+
+    @Test func aProseResultIsKeptWholeForItsOwnPreview() {
+        let answer = "The signature covers the timestamp.\nReceivers reject old ones.\nFive minutes.\nAt most."
+        let fetch = details(call(
+            "web_fetch", arguments: #"{"url":"https://docs.example/signing","prompt":"How old?"}"#, output: answer))
+        #expect(fetch.preview == nil)
+        #expect(fetch.result.count == 1)
+        guard case .text = fetch.result.first else { Issue.record("not prose: \(fetch.result)"); return }
+    }
+
+    @Test func machineTextFromAnyToolReadsAsItsFirstThreeLines() throws {
+        let transcript = details(call(
+            "read_transcript", arguments: #"{"transcript_ref":"local:a"}"#,
+            output: #"{"format":"jsonl","content":"{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n{\"d\":4}"}"#))
+        let preview = try #require(transcript.preview)
+        #expect(texts(preview) == [#"{"a":1}"#, #"{"b":2}"#, #"{"c":3}"#])
+        #expect(preview.hidden == 1)
+        #expect(transcript.result.isEmpty)
+    }
+
+    @Test func aLineLongerThanTheBlockKeepsItsFirst320Characters() {
+        let long = String(repeating: "x", count: 400)
+        let list = details(call("list_dir", arguments: #"{"path":"."}"#, output: "\(long)\nshort\n"))
+        #expect(texts(list.preview) == [String(long.prefix(320)), "short"])
+    }
+
+    @Test func textWithWindowsLineEndingsIsSplitAtEachOne() {
+        let text = "one\r\ntwo\r\nthree\r\n"
+        let read = details(call("read_file", arguments: #"{"file_path":"notes.txt"}"#, output: text))
+        let list = details(call("list_dir", arguments: #"{"path":"."}"#, output: text))
+        for preview in [CallPreviewLines(text: text, of: .code), read.preview, list.preview] {
+            #expect(texts(preview) == ["one", "two", "three"])
+            #expect(preview?.hidden == 0)
+        }
+    }
+
+    @Test func aNumberedReadWithWindowsLineEndingsKeepsItsNumbersAndNoCarriageReturns() throws {
+        let read = details(call(
+            "read_file", arguments: #"{"file_path":"notes.txt"}"#, output: "4\tone\r\n5\ttwo\r\n6\tthree\r\n"))
+        let preview = try #require(read.preview)
+        #expect(preview.lines.map(\.number) == [4, 5, 6])
+        #expect(texts(preview) == ["one", "two", "three"])
+    }
+
+    @Test func aMessageToADelegateIsNotTurnedIntoLines() {
+        var item = call("delegate_send", arguments: #"{"to":"dlg_w","content":"m"}"#)
+        item.raw = ["action": "completed", "output": "r1\nr2\nr3\nr4"]
+        let send = details(item)
+        #expect(send.preview == nil)
+        #expect(!send.result.isEmpty)
+    }
+
+    @Test func aWatchCallIsNotTurnedIntoLines() {
+        let watch = details(call("job_watch", arguments: #"{"operation":"list"}"#, output: "w1\nw2\nw3\nw4"))
+        #expect(watch.preview == nil)
+        #expect(watch.result == [.text("w1\nw2\nw3\nw4")])
+    }
+
+    @Test func aShortErrorIsShownWholeAsLinesOfEveryTextPart() throws {
+        var item = call("lookup_record", arguments: #"{"key":"a"}"#, output: "second")
+        item.error = "first"
+        let failed = details(item)
+        #expect(failed.isError)
+        let preview = try #require(failed.preview)
+        #expect(texts(preview) == ["first", "second"])
+        #expect(preview.hidden == 0)
+        #expect(failed.result.isEmpty)
+    }
+
+    @Test func aLongErrorKeepsItsLastLinesWithItsEscapesDrawnAndCountsTheRest() throws {
+        let lines = (1...40).map { "\u{1B}[31mline \($0)\u{1B}[0m" }
+        var item = call("shell", arguments: #"{"command":"go test ./..."}"#)
+        item.error = lines.joined(separator: "\n")
+        let preview = try #require(details(item).preview)
+        #expect(preview.lines.count <= 6)
+        #expect(texts(preview) == ["line 38", "line 39", "line 40"])
+        #expect(preview.hidden == 37)
     }
 
     @Test func aToolWithNoFriendlierTitleDoesNotRepeatItsNameAsItsTarget() throws {

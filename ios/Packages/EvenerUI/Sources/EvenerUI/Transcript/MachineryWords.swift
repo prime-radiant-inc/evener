@@ -11,6 +11,14 @@ struct StepWords: Equatable {
     /// What the call acted on, set in SF Mono: a file's name, a pattern, a
     /// command.
     var target: String?
+    /// For a patch of several files, its target's two halves: the first
+    /// file's path and the words that count the other files.
+    var severalFiles: SeveralFiles?
+    struct SeveralFiles: Equatable {
+        var firstPath: String
+        var others: String
+    }
+
     init(_ activity: Activity, cwd: String?) {
         let summary = activity.summary
         switch summary {
@@ -18,6 +26,11 @@ struct StepWords: Equatable {
             target = activity.item.outlineMeta?.summaryTarget
         case .mcp(let name) where activity.intent != nil:
             target = [name.server, name.tool].joined(separator: " · ")
+        case .applyPatch(let files, _) where files.count > 1:
+            guard let first = Self.workspacePath(files.first, cwd: cwd) else { break }
+            let others = String(localized: "and \(files.count - 1) more", comment: "After the first file's name on a patch's tool call line: how many more files the patch changed. It is said in words because counts of changed lines can follow it. The variable is the number of other files.")
+            severalFiles = SeveralFiles(firstPath: first, others: others)
+            target = String(localized: "\(first) \(others)", comment: "A patch's target on a tool call's line: the first file's name, then the words saying how many more files it changed. The first variable is the file's name, the second those words.")
         default:
             target = summary.flatMap { Self.target($0, cwd: cwd) }
         }
@@ -36,7 +49,7 @@ struct StepWords: Equatable {
     }
 
     /// Keep the parent directories that distinguish similarly named files.
-    private static func workspacePath(_ path: String?, cwd: String?) -> String? {
+    static func workspacePath(_ path: String?, cwd: String?) -> String? {
         guard let path, !path.isEmpty else { return nil }
         if let cwd, !cwd.isEmpty {
             let prefix = cwd.hasSuffix("/") ? cwd : cwd + "/"
@@ -57,8 +70,7 @@ struct StepWords: Equatable {
         case .listDir(let path, let pattern, _):
             return pattern ?? workspacePath(path, cwd: cwd)
         case .applyPatch(let files, _):
-            guard let first = workspacePath(files.first, cwd: cwd) else { return nil }
-            return files.count > 1 ? String(localized: "\(first) + \(files.count - 1)", comment: "A patch's target: the first file's name, then how many more files it changed.") : first
+            return workspacePath(files.first, cwd: cwd)
         case .shell(let command):
             return command
         case .webFetch(let url, _):

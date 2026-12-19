@@ -15,6 +15,7 @@ struct StepLine: View, Equatable {
     let openFile: (WorkingFile) -> Void
     let openAgent: (InlineAgent) -> Void
     let openEvidence: () -> Void
+    private let column = MarkColumn()
 
     nonisolated static func == (lhs: StepLine, rhs: StepLine) -> Bool {
         lhs.step == rhs.step && lhs.scope === rhs.scope && lhs.agents == rhs.agents && lhs.isOpen == rhs.isOpen && lhs.file == rhs.file
@@ -50,59 +51,69 @@ struct StepLine: View, Equatable {
                 .accessibilityValue(foldedValue(isOpen))
                 .accessibilityIdentifier("transcript.step")
 
-                if !activity.intentOnly || isOpen {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 5) {
-                            let input = StepInput(activity: activity, words: words)
-                            if isOpen, case .message = activity.summary, let agent = agents.first {
-                                DestinationRow(kind: .agent, event: Text("Message to"), name: agent.name,
-                                               identifier: DestinationKind.agent.identifier("transcript", agent.id),
-                                               go: { openAgent(agent) })
-                            } else if let file, isOpen {
-                                Button { openFile(file) } label: {
-                                    input.frame(minHeight: Metrics.minimumTarget).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Theme.accentInk)
-                                .accessibilityHint(Text("Opens the current working file"))
-                                .accessibilityIdentifier("transcript.step.file." + file.name)
-                            } else {
-                                input.foregroundStyle(Theme.inkSecondary)
-                                    .accessibilityIdentifier("transcript.step.input")
-                            }
-                            if isOpen {
-                                Spacer(minLength: 0)
-                                Button(action: openEvidence) {
-                                    Label("Full tool details", systemImage: "doc.text.magnifyingglass")
-                                        .labelStyle(.iconOnly)
-                                        .frame(minWidth: Metrics.minimumTarget, minHeight: Metrics.minimumTarget)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(Theme.inkSecondary)
-                                .accessibilityIdentifier("transcript.step.evidence")
-                            }
+                if isOpen {
+                    // The call and what it did open together, in one block:
+                    // the call's line, a glance at what it did, and the row
+                    // that goes to all of it.
+                    let details = InlineToolDetails(
+                        activity.item, summary: activity.summary, intent: activity.intent,
+                        completed: activity.state == .completed,
+                        cwd: scope.thread.model?.cwd, scope: scope)
+                    VStack(alignment: .leading, spacing: 0) {
+                        // The block starts inside the intent row's space,
+                        // and the row is in front there: a link on the
+                        // call's line keeps a whole target below that.
+                        callLine(activity, words: words)
+                            .environment(\.linkTargetShift, callBlockOverlap)
+                        // Selectable text takes touches a little beyond its
+                        // own frame. Behind the rows around it, the call's
+                        // line and the row to its details keep their whole
+                        // targets.
+                        VStack(alignment: .leading, spacing: 0) {
+                            result(activity, details: details)
                         }
-                        if isOpen { result(activity) }
+                        .zIndex(-1)
+                        FullDetailsRow(details: details, open: openEvidence)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 6)
-                    .background {
-                        if isOpen {
-                            RoundedRectangle(cornerRadius: 8).fill(Theme.inset).padding(.horizontal, -6)
-                        }
-                    }
-                    // Open, its first line holds controls.
-                    .underRow(clearOfRow: isOpen)
+                    .blockUnderRow()
+                } else if !activity.intentOnly {
+                    // Folded, the call's line is a row of its own under the
+                    // intent, on the intent's words' edge.
+                    StepInput(activity: activity, words: words, opensFile: false)
+                        .accessibilityIdentifier("transcript.step.input")
+                        .padding(.leading, column.width)
                 }
             }
         }
     }
 
-    @ViewBuilder private func result(_ activity: Activity) -> some View {
+    /// An opened call's own line. Where it names something that lives
+    /// elsewhere, the line goes there: the agent a message was sent to, the
+    /// working file.
+    @ViewBuilder private func callLine(_ activity: Activity, words: StepWords) -> some View {
+        if case .message = activity.summary, let agent = agents.first {
+            DestinationRow(kind: .agent, event: Text("Message to"), name: agent.name,
+                           identifier: DestinationKind.agent.identifier("transcript", agent.id),
+                           go: { openAgent(agent) })
+        } else if let file {
+            Button { openFile(file) } label: {
+                StepInput(activity: activity, words: words, opensFile: true)
+                    .linkTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("Opens the current working file"))
+            .accessibilityIdentifier("transcript.step.file." + file.name)
+        } else {
+            StepInput(activity: activity, words: words, opensFile: false)
+                .accessibilityIdentifier("transcript.step.input")
+        }
+    }
+
+    @ViewBuilder private func result(_ activity: Activity, details: InlineToolDetails) -> some View {
         let status = scope.recordedJobStatus(for: activity.item)
         if case .message = activity.summary {
-            InlineToolPreview(activity: activity, scope: scope)
+            InlineToolPreview(activity: activity, details: details, scope: scope)
         } else if let list = scope.recordedJobList(for: activity.item) {
             RecordedJobRows(list: list, scope: scope, showEvidence: openEvidence)
         } else if let job = status, let destination = job.destination, case .log = destination {
@@ -117,8 +128,94 @@ struct StepLine: View, Equatable {
                 AgentTranscriptRows(agents: [agent], area: "transcript", open: openAgent)
             }
             if (agents.isEmpty && statusAgent == nil) || activity.state == .failed || activity.toolName == "job_list" {
-                InlineToolPreview(activity: activity, scope: scope)
+                InlineToolPreview(activity: activity, details: details, scope: scope)
             }
+        }
+    }
+}
+
+/// The last row of an opened call's block: the way to all of the call. It
+/// carries what the glance above it leaves out and how the call ended.
+private struct FullDetailsRow: View {
+    let details: InlineToolDetails
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                // The facts follow the words on their line when the line
+                // holds them whole; otherwise they take lines of their own
+                // under the words, and the chevron stays on the first.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        label
+                        facts(afterWords: true).lineLimit(1)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        label
+                        facts(afterWords: false)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.forward")
+                    .textStyle(.mark)
+                    .foregroundStyle(Theme.inkTertiary)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("transcript.step.evidence")
+    }
+
+    private var label: some View {
+        Text("Full details", comment: "The row at the end of an opened tool call that goes to everything the call recorded.")
+            .textStyle(.row)
+            .foregroundStyle(Theme.inkSecondary)
+            .fixedSize()
+    }
+
+    /// The call's facts as one run, with a dot between each two. A run that
+    /// follows the words on their line opens with a dot too; a run on lines
+    /// of its own starts with its first fact.
+    private func facts(afterWords: Bool) -> some View {
+        let words = details.facts.map(Self.words)
+        var run = words.first ?? Text(verbatim: "")
+        for fact in words.dropFirst() {
+            run = Text("\(run) · \(fact)", comment: "Two facts on an opened tool call's details row, set off by a dot.")
+        }
+        if afterWords, !words.isEmpty {
+            run = Text("· \(run)", comment: "The facts after the words Full details on an opened tool call, set off from them by a dot.")
+        }
+        return run
+            .foregroundStyle(Theme.inkTertiary)
+            .textStyle(.caption)
+            .monospacedDigit()
+    }
+
+    private static func words(_ fact: InlineToolDetails.Fact) -> Text {
+        switch fact {
+        case .moreLines(let hidden):
+            Text("^[\(hidden) more line](inflect: true)", comment: "On an opened tool call: how many lines its preview leaves out.")
+                .foregroundStyle(Theme.inkTertiary)
+        case .running:
+            Text("running", comment: "On an opened shell call: the command has not finished.")
+                .foregroundStyle(Signal.working.ink)
+        case .timedOut:
+            Text("timed out", comment: "On an opened shell call: the command ran out of time.")
+                .foregroundStyle(Signal.failed.ink)
+        case .stillRunning:
+            Text("still running", comment: "On an opened shell call: the command outlived the wait and kept running as a job.")
+                .foregroundStyle(Theme.inkTertiary)
+        case .exit(let code):
+            Text("exit \(code)", comment: "On an opened shell call: the command's recorded exit status. The variable is the status number.")
+                .foregroundStyle(Theme.inkTertiary)
+        case .duration(let duration):
+            Text(verbatim: elapsed(duration)).foregroundStyle(Theme.inkTertiary)
+        case .error:
+            Text("error", comment: "On an opened tool call: the call failed.").foregroundStyle(Signal.failed.ink)
         }
     }
 }
@@ -156,23 +253,68 @@ struct AgentTranscriptRows: View {
     }
 }
 
-/// A request at a glance. The evidence page owns the full recorded input.
+/// A call's own line, a row tall: the kind of call, what it acted on, and
+/// how much it changed. The evidence page owns the full recorded input.
 private struct StepInput: View {
     let activity: Activity
     let words: StepWords
+    /// Whether the line goes to the file it names, which is then set as a
+    /// link.
+    let opensFile: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            title.textStyle(.caption).fontWeight(.semibold)
+        // At accessibility sizes a line holds only a few characters, so the
+        // kind, the target and the counts each take the block's width
+        // rather than squeezing the target into what the others leave.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 5))
+        layout {
+            title.textStyle(.caption).fontWeight(.semibold).foregroundStyle(Theme.inkSecondary)
             if let target = words.inputTarget(activity) {
-                Text(verbatim: target)
-                    .textStyle(literal ? .code : .caption)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                    .truncationMode(.middle)
+                if dynamicTypeSize.isAccessibilitySize, namesPath {
+                    // A path shows every one of its characters and never a
+                    // hyphen. Each part starts a line, so a path breaks after
+                    // "/" first, and inside a part only where the part is
+                    // wider than the line. The words that count a patch's
+                    // other files stand on a line of their own after the
+                    // path. VoiceOver reads the target whole.
+                    VStack(alignment: .leading, spacing: 0) {
+                        let parts = pathParts(words.severalFiles?.firstPath ?? target)
+                        ForEach(parts.indices, id: \.self) { index in
+                            Text(verbatim: breakableAnywhere(parts[index]))
+                                .accessibilityLabel(Text(verbatim: parts[index]))
+                        }
+                        if let others = words.severalFiles?.others {
+                            Text(verbatim: others)
+                        }
+                    }
+                    .textStyle(.code)
+                    .foregroundStyle(opensFile ? Theme.accentInk : Theme.ink)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: target))
+                } else {
+                    Text(verbatim: target)
+                        .textStyle(literal ? .code : .caption)
+                        .foregroundStyle(opensFile ? Theme.accentInk : Theme.ink)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .truncationMode(.middle)
+                }
+            }
+            if let changes = activity.appliedChanges {
+                Text(verbatim: "+\(changes.added) −\(changes.removed)")
+                    .textStyle(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.inkTertiary)
+                    .fixedSize()
+                    .accessibilityLabel(Text("\(changes.added) added, \(changes.removed) removed", comment: "VoiceOver: how many lines an edit adds and removes."))
             }
         }
         .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+        // VoiceOver's frame is the line's whole slot, not just its words.
+        .contentShape(.accessibility, Rectangle())
         .accessibilityElement(children: .combine)
     }
 
@@ -195,6 +337,31 @@ private struct StepInput: View {
         case .readFile, .editFile, .applyPatch, .writeFile, .grep, .glob, .listDir, .shell: true
         default: false
         }
+    }
+
+    /// Whether the target is a path, or for a patch begins with one.
+    private var namesPath: Bool {
+        switch activity.summary {
+        case .readFile, .editFile, .applyPatch, .writeFile, .listDir: true
+        default: false
+        }
+    }
+
+    /// The path's parts, each ending in the "/" after it.
+    private func pathParts(_ path: String) -> [String] {
+        var parts = [""]
+        for character in path {
+            parts[parts.count - 1].append(character)
+            if character == "/" { parts.append("") }
+        }
+        if parts.last == "" { parts.removeLast() }
+        return parts
+    }
+
+    /// The text with a zero-width space between its characters, so a line
+    /// can break after any character and has no word to hyphenate.
+    private func breakableAnywhere(_ text: String) -> String {
+        text.map(String.init).joined(separator: "\u{200B}")
     }
 }
 

@@ -3,46 +3,122 @@ import EvenerDesign
 import EvenerMarkdown
 import SwiftUI
 
-/// A read's returned lines as the tool numbered them. The line numbers are
-/// the tool's own, so a preview never has to count from an assumed first line.
-struct InlineSourcePreview: Equatable {
+/// A few lines of what a call read, changed or printed, and how many more
+/// its full details hold.
+struct CallPreviewLines: Equatable {
     struct Line: Equatable {
-        var number: Int
-        var text: String
+        enum Kind: Equatable {
+            /// A line of a file or of output.
+            case plain
+            case added, removed
+            /// The path of the file whose changed lines follow, in a patch
+            /// that changes several files or adds, deletes or moves one.
+            case file
+
+            /// The mark ahead of an added or removed line.
+            var marker: String? {
+                switch self {
+                case .added: "+"
+                case .removed: "−"
+                case .plain, .file: nil
+                }
+            }
+        }
+
+        var kind = Kind.plain
+        /// The line's number in its file, as a read returned it. The numbers
+        /// are the tool's own, so a preview never counts from an assumed
+        /// first line.
+        var number: Int?
+        var text: AttributedString
+
+        /// The line as VoiceOver reads it: its number, its marker, then its
+        /// words, each where the line has one.
+        var spoken: String {
+            [number.map { String($0) }, kind.marker, String(text.characters)].compactMap { $0 }.joined(separator: " ")
+        }
     }
 
     var lines: [Line]
-    var hiddenCount: Int
+    /// How many lines the preview leaves out.
+    var hidden: Int
 
-    var lineRange: ClosedRange<Int>? {
-        consecutiveRange(lines.map(\.number))
+    /// The lines of `source` a preview shows, each made by `line`: the
+    /// first of a file or a diff, the last of output.
+    init<Source>(_ source: [Source], of content: PreviewWindow.Content = .code, line: (Source) -> Line) {
+        let window = PreviewWindow(lines: source.count, of: content)
+        lines = source[window.shown].map(line)
+        hidden = window.hidden
+    }
+
+    /// The lines of plain text. Code keeps every line it has, blank ones
+    /// included; anything else loses the empty lines it ends in. Terminal
+    /// output with escapes or other controls in it is read whole, as its
+    /// full details read it, so a color set on one line holds on the lines
+    /// after it and a line redrawn with carriage returns reads as one.
+    init(text: String, of content: PreviewWindow.Content, rendersTerminalOutput: Bool = false) {
+        if rendersTerminalOutput, text.utf8.contains(where: Self.isTerminalControl) {
+            var rows = TerminalOutput(parsing: text).lines
+            while let last = rows.last, last.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }) { rows.removeLast() }
+            self.init(rows, of: content) { Line(text: AttributedString(terminalLines: CollectionOfOne(Self.cut($0)))) }
+        } else {
+            var rows = Self.lines(of: text)
+            if content == .code {
+                // A final newline ends the last line and starts none.
+                if rows.last?.isEmpty == true { rows.removeLast() }
+            } else {
+                while let last = rows.last, last.allSatisfy(\.isWhitespace) { rows.removeLast() }
+            }
+            self.init(rows, of: content) { Line(text: AttributedString(Self.cut(String($0)))) }
+        }
+    }
+
+    /// A byte a terminal acts on rather than shows: an escape, or a control
+    /// other than a newline or a tab. A carriage return before a newline is
+    /// one too, which costs only a parse.
+    private static func isTerminalControl(_ byte: UInt8) -> Bool {
+        (byte < 0x20 && byte != UInt8(ascii: "\n") && byte != UInt8(ascii: "\t")) || byte == 0x7F
+    }
+
+    /// The text's lines, found byte by byte so that long output is not read
+    /// character by character. A line ending in a carriage return before
+    /// its newline loses it.
+    private static func lines(of text: String) -> [Substring] {
+        text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).map { bytes in
+            let line = Substring(bytes)
+            return line.utf8.last == UInt8(ascii: "\r") ? line.dropLast() : line
+        }
+    }
+
+    /// How much of a line a preview holds: more than the block shows before
+    /// its edge. The call's full details hold the whole line.
+    private static let keptCharacters = 320
+
+    /// What a preview holds of a line: its first 320 characters.
+    static func cut(_ text: String) -> String {
+        cut(text, to: keptCharacters)
+    }
+
+    /// What a preview holds of a line of terminal output: its first 320
+    /// characters of text, each in its own style.
+    private static func cut(_ runs: [TerminalOutput.Run]) -> [TerminalOutput.Run] {
+        var left = keptCharacters
+        var kept: [TerminalOutput.Run] = []
+        for run in runs where left > 0 {
+            let text = cut(run.text, to: left)
+            left -= text.count
+            kept.append(TerminalOutput.Run(text: text, style: run.style))
+        }
+        return kept
+    }
+
+    private static func cut(_ text: String, to count: Int) -> String {
+        let start = text.prefix(count)
+        return start.endIndex == text.endIndex ? text : String(start)
     }
 }
 
-/// An edit's changed lines, with the counts the diff itself recorded.
-struct InlineDiffPreview: Equatable {
-    var lines: [DiffLine]
-    var added: Int
-    var removed: Int
-    var hiddenCount: Int
-}
-
-private func consecutiveRange(_ numbers: [Int]) -> ClosedRange<Int>? {
-    guard let first = numbers.first, let last = numbers.last else { return nil }
-    for (left, right) in zip(numbers, numbers.dropFirst()) {
-        guard left < Int.max, right == left + 1 else { return nil }
-    }
-    return first...last
-}
-
-@MainActor private func rangeLabel(_ range: ClosedRange<Int>) -> some View {
-    let label = range.lowerBound == range.upperBound
-        ? Text("Line \(range.lowerBound)", comment: "A source preview: the one recorded line shown.")
-        : Text("Lines \(range.lowerBound)–\(range.upperBound)", comment: "A source preview: the range of recorded lines shown.")
-    return label.textStyle(.caption).foregroundStyle(Theme.inkSecondary)
-}
-
-/// A shell call's recorded outcome and the output the shell tool returned.
+/// A shell call's recorded outcome.
 struct InlineCommandPreview: Equatable {
     var exitCode: Int?
     var duration: TimeInterval?
@@ -50,35 +126,63 @@ struct InlineCommandPreview: Equatable {
     var output: ShellOutput
 }
 
-/// A read's source excerpt, each line behind its recorded number.
-struct InlineSourcePreviewView: View {
-    let preview: InlineSourcePreview
+/// A call's preview in the code style. A line is cut at the block's edge
+/// and never wraps. An added or removed line sits on a tint that runs the
+/// block's whole width, so its marker is not the only thing telling the two
+/// apart.
+struct CallPreviewLinesView: View {
+    let preview: CallPreviewLines
+    let identifier: String
 
     var body: some View {
-        let width = preview.lines.map { String($0.number).count }.max() ?? 0
-        ToolPreviewSection(title: nil, identifier: "transcript.toolOutput") {
-            if let range = preview.lineRange {
-                rangeLabel(range)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(preview.lines.indices, id: \.self) { index in
-                    let line = preview.lines[index]
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(verbatim: numberText(line.number, width: width))
-                            .foregroundStyle(Theme.inkTertiary)
-                        Text(verbatim: line.text.isEmpty ? " " : line.text)
-                            .foregroundStyle(Theme.ink)
+        let width = preview.lines.compactMap(\.number).map { String($0).count }.max() ?? 0
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(preview.lines.indices, id: \.self) { index in
+                let line = preview.lines[index]
+                let words = String(line.text.characters)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let number = line.number {
+                        Text(verbatim: numberText(number, width: width)).foregroundStyle(Theme.inkTertiary)
                     }
-                    .textStyle(.code)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let marker = line.kind.marker {
+                        Text(verbatim: marker).foregroundStyle(Theme.inkSecondary)
+                    }
+                    // A line can be selected to copy what the preview holds
+                    // of it, past the block's edge: its first 320
+                    // characters. The full details hold the whole line.
+                    Text(words.isEmpty ? AttributedString(" ") : line.text)
+                        .foregroundStyle(line.kind == .file ? Theme.inkSecondary : Theme.ink)
+                        .textSelection(.enabled)
                 }
+                .textStyle(.code)
+                .lineLimit(1)
+                // A file's line is cut in its middle, so the file's name at
+                // its end survives; any other line is cut at its end.
+                .truncationMode(line.kind == .file ? .middle : .tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Selectable text reaches past its line; VoiceOver's frame
+                // is the line itself.
+                .contentShape(.accessibility, Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: line.spoken))
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityIdentifier("transcript.preview.line")
+                .padding(.horizontal, callBlockInset)
+                // Square: a bare style would take the block's rounded
+                // corners on every line.
+                .background(tint(line.kind), in: Rectangle())
+                .padding(.horizontal, -callBlockInset)
             }
-            if preview.hiddenCount > 0 {
-                Text("^[\(preview.hiddenCount) more line](inflect: true)")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func tint(_ kind: CallPreviewLines.Line.Kind) -> Color {
+        switch kind {
+        case .added: Theme.diffAdded
+        case .removed: Theme.diffRemoved
+        case .plain, .file: .clear
         }
     }
 
@@ -87,100 +191,5 @@ struct InlineSourcePreviewView: View {
     private func numberText(_ number: Int, width: Int) -> String {
         let digits = String(number)
         return String(repeating: " ", count: max(0, width - digits.count)) + digits
-    }
-}
-
-/// An edit's changed lines: each marker and line sits on the added or
-/// removed tint, so the marker is not the only thing telling them apart.
-struct InlineDiffPreviewView: View {
-    let preview: InlineDiffPreview
-
-    var body: some View {
-        ToolPreviewSection(title: nil, identifier: "transcript.toolChanges") {
-            Text(verbatim: "+\(preview.added) −\(preview.removed)")
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkSecondary)
-                .accessibilityLabel(Text("\(preview.added) added, \(preview.removed) removed", comment: "VoiceOver: how many lines an edit adds and removes."))
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(preview.lines.indices, id: \.self) { index in
-                    let line = preview.lines[index]
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(verbatim: line.kind == .added ? "+" : "−")
-                            .foregroundStyle(Theme.inkSecondary)
-                            .accessibilityHidden(true)
-                        Text(verbatim: line.text.isEmpty ? " " : line.text)
-                            .foregroundStyle(Theme.ink)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .textStyle(.code)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        line.kind == .added ? Theme.diffAdded : Theme.diffRemoved,
-                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    )
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: (line.kind == .added ? "+ " : "− ") + line.text))
-                }
-            }
-            if preview.hiddenCount > 0 {
-                Text("^[\(preview.hiddenCount) more changed line](inflect: true)")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-        }
-    }
-}
-
-/// A shell call's outcome: the recorded exit status and duration, then the
-/// start of its output, bounded by the compact terminal rendering every
-/// other tool result uses.
-struct InlineCommandPreviewView: View {
-    let preview: InlineCommandPreview
-    let scope: SessionScope
-
-    var body: some View {
-        ToolPreviewSection(title: nil, identifier: "transcript.toolOutput") {
-            if outcome != nil || preview.duration != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if let outcome {
-                        outcome.word
-                            .textStyle(.caption)
-                            .fontWeight(.medium)
-                            .foregroundStyle(outcome.ink)
-                        if preview.duration != nil {
-                            Text(verbatim: "·").textStyle(.caption).foregroundStyle(Theme.inkTertiary)
-                        }
-                    }
-                    if let duration = preview.duration {
-                        Text(verbatim: elapsed(duration))
-                            .textStyle(.caption)
-                            .foregroundStyle(Theme.inkSecondary)
-                    }
-                }
-            }
-            if !preview.output.text.isEmpty {
-                ToolResultContent(
-                    parts: [.literal(preview.output.text)], compact: true, rendersTerminalOutput: true, scope: scope)
-            }
-        }
-    }
-
-    private var outcome: (word: Text, ink: Color)? {
-        if !preview.completed {
-            return (Text("Running", comment: "A command preview: the command has not finished."), Signal.working.ink)
-        }
-        if preview.output.stoppedOnTimeout {
-            return (Text("Timed out", comment: "A command preview: the command ran out of time."), Signal.failed.ink)
-        }
-        if preview.output.stillRunning {
-            return (Text("Still running", comment: "A command preview: the command outlived the wait and kept running as a job."), Theme.inkSecondary)
-        }
-        if let code = preview.exitCode {
-            return (Text("Exit \(code)", comment: "A command preview: the command's recorded exit status. The variable is the status number."), Theme.inkSecondary)
-        }
-        return nil
     }
 }
