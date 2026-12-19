@@ -266,6 +266,28 @@ describe("BodyHydrator", () => {
     expect(hydrator.bodyFor(item)?.text).toBe("BODY_7");
   });
 
+  test("keeps incomplete skeletons out of resident bodies and refetches a cached skeleton", async () => {
+    const { hydrator } = makeHydrator();
+    const skeleton = markItemIdentityOnly(markItemTextOmitted(bodyOf(wireItem(1, ""))));
+    hydrator.remember([skeleton]);
+    expect(hydrator.bodyFor(skeleton)).toBeUndefined();
+    const cached: CachedItemBody = {
+      transcriptKey: "tk7",
+      version: 8,
+      item: { ...bodyOf(wireItem(7, "")), text: "", bodyOmitted: true },
+      encodedBytes: 12,
+      accessedAt: 0,
+    };
+    const getBodies = vi.fn(async () => new Map([[cached.transcriptKey, cached]]));
+    const second = makeHydrator({ port: fakePort({ getBodies }) });
+    const item = bodyOf(wireItem(7, ""));
+    second.hydrator.requestItems([item], "visible");
+    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.calls).toHaveLength(1);
+    expect(second.hydrator.bodyFor(item)?.text).toBe("BODY_7");
+  });
+
   test("fetches on a cache miss, persists the result, and hydrates even when the write is refused", async () => {
     const putBodies = vi.fn(async (): Promise<CacheWriteOutcome> => "session-missing");
     const { hydrator } = makeHydrator({ port: fakePort({ putBodies }) });

@@ -250,6 +250,10 @@ function outlineDelegate(output: string | undefined): ThreadItemOutlineMeta["del
   };
 }
 
+export function hasCompleteBody(item: ItemModel): boolean {
+  return item.bodyOmitted !== true && !itemIsIdentityOnly(item);
+}
+
 /**
  * Applies the wire's display thresholds or omits tool payloads for storage.
  * The result is a shallow copy; nested values are replaced rather than
@@ -726,7 +730,7 @@ export class BodyHydrator {
   evictUnpinned(): void {
     let changed = false;
     for (const [key, resident] of [...this.#bodies]) {
-      if (this.#pinnedKey(key)) continue;
+      if (this.pinnedKey(key)) continue;
       this.#bytes -= resident.bytes;
       this.#bodies.delete(key);
       changed = true;
@@ -815,6 +819,7 @@ export class BodyHydrator {
             const cached = found.get(pending.transcriptKey);
             if (cached === undefined) continue;
             if ((cached.item.version ?? 0) < (pending.version ?? 0)) continue;
+            if (!hasCompleteBody(cached.item)) continue;
             if (this.#admit(cached.item)) residentChanged.add(cached.item);
             this.#offered.add(cached.item);
             resolved.add(positionKey(pending.position));
@@ -906,6 +911,7 @@ export class BodyHydrator {
   #admit(item: ItemModel): boolean {
     const transcriptKey = item.transcriptKey;
     if (transcriptKey === undefined) return false;
+    if (!hasCompleteBody(item)) return false;
     const existing = this.#bodies.get(transcriptKey);
     if (existing !== undefined && (existing.item.version ?? 0) > (item.version ?? 0)) return false;
     let bytes = this.#bodyBytes.get(item);
@@ -928,7 +934,7 @@ export class BodyHydrator {
     while (this.#bodies.size > this.#maxItems || this.#bytes > this.#maxBytes) {
       let victim: string | undefined;
       for (const key of this.#bodies.keys()) {
-        if (!this.#pinnedKey(key)) {
+        if (!this.pinnedKey(key)) {
           victim = key;
           break;
         }
@@ -940,7 +946,7 @@ export class BodyHydrator {
     }
   }
 
-  #pinnedKey(transcriptKey: string): boolean {
+  pinnedKey(transcriptKey: string): boolean {
     for (const keys of this.#pins.values()) {
       if (keys.has(transcriptKey)) return true;
     }

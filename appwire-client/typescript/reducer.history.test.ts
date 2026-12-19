@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from "vitest";
 import { displayTurnStatus } from "./itemFailure";
-import { SYSTEM_PRELUDE_TURN_ID, type ThreadModel } from "./model";
+import { type ItemModel, SYSTEM_PRELUDE_TURN_ID, type ThreadModel } from "./model";
 import { applyNotification } from "./reducer";
 import { parseArgs } from "./toolCallText";
 import { currentTranscriptState, decodeCurrentTranscriptState } from "./transcriptCache";
@@ -246,6 +246,20 @@ function textOf(model: ThreadModel, id: string): string | undefined {
   return undefined;
 }
 
+function countEphemeralFlushReads(turns: readonly { items: ItemModel[] }[], onRead: () => void): void {
+  for (const turn of turns) {
+    for (const item of turn.items) {
+      Object.defineProperty(item, "ephemeralFlush", {
+        configurable: true,
+        get() {
+          onRead();
+          return undefined;
+        },
+      });
+    }
+  }
+}
+
 function hydrate(turns: Turn[], options: Parameters<typeof read>[1] = {}): ThreadModel {
   return hydrateThread(read(turns, options), REF, NOW);
 }
@@ -307,6 +321,100 @@ describe("merging history by version", () => {
       ["t2", [itemKey("t2", 10)]],
     ]);
     expect(textOf(next, itemKey("t2", 10))).toBe("live");
+  });
+});
+
+describe("cleaning up temporary rows", () => {
+  test("advances do not re-inspect unchanged item lists", () => {
+    const initial = hydrate(
+      [turn("t1", 2, [item("t1", 0), item("t1", 1)]), turn("t2", 3, [item("t2", 2)]), turn("t3", 5, [item("t3", 4)])],
+      { length: 10 },
+    );
+    const untouched = initial.history?.turns ?? [];
+    let cleanItemChecks = 0;
+    countEphemeralFlushReads(untouched, () => {
+      cleanItemChecks += 1;
+    });
+
+    // The first advancing append scans the unknown item lists and remembers them.
+    let model = applyNotification(
+      initial,
+      updated([item("t4", 6)], [turn("t4", 7, [], "inProgress")], { length: 11 }),
+      NOW,
+    );
+    expect(cleanItemChecks).toBe(4);
+    for (const [index, turn] of untouched.entries()) expect(model.history?.turns[index]).toBe(turn);
+
+    cleanItemChecks = 0;
+    model = applyNotification(model, updated([item("t4", 8)], [], { length: 12 }), NOW);
+    model = applyNotification(model, updated([item("t4", 10)], [], { length: 13 }), NOW);
+
+    expect(cleanItemChecks).toBe(0);
+    for (const [index, turn] of untouched.entries()) expect(model.history?.turns[index]).toBe(turn);
+    expect(model.history?.turns.map((turn) => turn.id)).toEqual(["t1", "t2", "t3", "t4"]);
+  });
+
+  test("an advance drops temporary rows and emptied turns without disturbing survivors or a running overlay", () => {
+    const model = hydrate(
+      [
+        turn("t1", 3, [item("t1", 0, { text: "a" }), item("t1", 2, { text: "b" })]),
+        turn("temporary", 2, [
+          item("temporary", 1, {
+            type: "commandExecution",
+            toolName: "communicate",
+            status: "inProgress",
+            ephemeralFlush: true,
+          }),
+        ]),
+        turn("running", 5, [item("running", 4, { text: "started" })], "inProgress"),
+      ],
+      { activeTurnId: "running", length: 10 },
+    );
+    const initialTurns = model.history?.turns ?? [];
+    const keptA = initialTurns[0]?.items[0];
+    const keptB = initialTurns[0]?.items[1];
+    const runningItem = initialTurns[2]?.items[0];
+    if (!keptA || !keptB || !runningItem) throw new Error("fixture turns missing");
+
+    const stream = streamOverlay("running", "r1", 0, "Hello");
+    const withOverlay = applyNotification(model, upserted(stream), NOW);
+    expect(shown(withOverlay)).toEqual([
+      ["t1", [keptA.id, keptB.id]],
+      ["temporary", [itemKey("temporary", 1)]],
+      ["running", [runningItem.id, stream.key]],
+    ]);
+
+    const sameLength = applyNotification(
+      withOverlay,
+      updated(
+        [
+          item("t1", 6, {
+            type: "commandExecution",
+            toolName: "communicate",
+            status: "inProgress",
+            ephemeralFlush: true,
+          }),
+        ],
+        [],
+        { length: 10 },
+      ),
+      NOW,
+    );
+    expect(shown(sameLength).map(([id]) => id)).toEqual(["t1", "temporary", "running"]);
+    expect(sameLength.history?.turns[0]?.items).not.toBe(initialTurns[0]?.items);
+    expect(sameLength.history?.turns[0]?.items.map((item) => item.id)).toEqual([keptA.id, keptB.id, itemKey("t1", 6)]);
+
+    const advanced = applyNotification(sameLength, updated([], [], { length: 11 }), NOW);
+    expect(advanced.history?.turns.map((turn) => turn.id)).toEqual(["t1", "running"]);
+    expect(advanced.history?.turns[0]?.items).toEqual([keptA, keptB]);
+    expect(advanced.history?.turns[0]?.items[0]).toBe(keptA);
+    expect(advanced.history?.turns[0]?.items[1]).toBe(keptB);
+    expect(advanced.history?.turns[1]?.items[0]).toBe(runningItem);
+    expect(advanced.overlay?.[stream.key]).toBeDefined();
+    expect(shown(advanced)).toEqual([
+      ["t1", [keptA.id, keptB.id]],
+      ["running", [runningItem.id, stream.key]],
+    ]);
   });
 });
 
