@@ -36,6 +36,8 @@ struct NoticeView: View {
                     }
                 }
             }
+        } else if case .quietYield(let note?, let commentary) = notice.event {
+            QuietNote(note: note, commentary: commentary)
         } else if notice.needsAttention {
             WarningRow(title: nil, message: NoticeWords(notice).caption, hint: notice.hint, isOpen: isOpen, toggle: toggle)
         } else {
@@ -43,6 +45,31 @@ struct NoticeView: View {
                 // A hook that failed is a counted failure of its stretch.
                 .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
         }
+    }
+}
+
+/// The agent speaking quietly, ending its turn without asking for the
+/// person: said as a reply is, on the voice edge, a step down in ink. Its
+/// commentary follows it, flat; nothing folds.
+private struct QuietNote: View {
+    let note: String
+    let commentary: String?
+
+    /// A quiet note's ink. A step down from a reply's is on trial; a reply's
+    /// own `Theme.ink` is the fallback.
+    private static let ink = Theme.inkSecondary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            SessionMarkdownText(note, style: .prose)
+            if let commentary {
+                SessionMarkdownText(commentary, style: .prose)
+            }
+        }
+        .foregroundStyle(Self.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("transcript.row.quietNote")
     }
 }
 
