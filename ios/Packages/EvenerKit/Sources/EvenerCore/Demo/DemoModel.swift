@@ -184,6 +184,10 @@ final class DemoSession {
     var askRevision: UInt = 0
     var escalations: [SandboxEscalationRequested] = []
     var failure: ThreadFailure?
+    /// A warning about a condition that outlives any turn, which the session
+    /// raises to each connection that subscribes to it. It has no item in
+    /// the history, so it has no place in a turn.
+    var standingWarning: WarningParams?
 
     /// Overlay items in flight, by key, in the order they appeared.
     var overlay: [OverlayItem] = []
