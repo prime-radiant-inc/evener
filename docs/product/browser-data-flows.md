@@ -209,6 +209,11 @@ for the background queue.
   carries launch choices and input directly. Where supported, an unchanged
   retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
+  A failed Start or Resume attaches the harness's full report to the request's
+  error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
+  draft keeps it scoped to host and harness; for Resume the [conversation view's Resume control](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+  holds it. The [notice](../../cmd/evener-hub/frontend/src/panes/harness/HarnessDiagnosticNotice.tsx)
+  shows the report, in a bounded scrolling area, when its disclosure opens.
 - **Compose.** The [session draft](../../cmd/evener-hub/frontend/src/panes/session/composer/draft.ts)
   saves text, selections and marker positions by ref in local storage. Picked,
   pasted and dropped bytes stay with the composer until submission. File

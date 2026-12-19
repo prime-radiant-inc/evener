@@ -31,6 +31,17 @@ describe("HarnessDiagnosticDetails", () => {
 		expect(detail[0].props.selectable).toBe(true);
 	});
 
+	it("holds the opened report in a bounded scroll view", () => {
+		const tree = render(<HarnessDiagnosticDetails diagnostic={diagnostic} text="STDERR-MARKER" testID="d" />);
+		act(() => tree.root.findAll((node) => String(node.type) === "Pressable")[0].props.onPress());
+		const scroller = tree.root.findAll(
+			(node) => node.props.testID === "d-scroll" && String(node.type) === "ScrollView",
+		);
+		expect(scroller).toHaveLength(1);
+		expect(scroller[0].props.style.maxHeight).toBeGreaterThan(0);
+		expect(scroller[0].findAll((node) => node.props.testID === "d-text")).not.toHaveLength(0);
+	});
+
 	it("has no toggle when there is no detail", () => {
 		const tree = render(<HarnessDiagnosticDetails diagnostic={diagnostic} text="" testID="d" />);
 		expect(tree.root.findAll((node) => String(node.type) === "Pressable")).toHaveLength(0);

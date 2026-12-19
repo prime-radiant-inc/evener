@@ -1,9 +1,11 @@
 import type { HarnessDiagnostic } from "@evener/appwire-client";
 import { useState } from "react";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { typeRoles } from "../design/tokens";
 import { Button } from "../sheet/Grouped";
 import { allowFontScaling, Copy, useColors, useTextScale } from "../ui";
+
+const REPORT_MAX_HEIGHT = 220;
 
 /** Why a harness launch failed: the headline and next step always show, and
  * the hub-rendered report (the text Settings shows) stays behind a toggle
@@ -34,19 +36,25 @@ export function HarnessDiagnosticDetails({
 						onPress={() => setOpen(!open)}
 					/>
 					{open ? (
-						<Text
-							selectable
-							allowFontScaling={allowFontScaling}
-							testID={testID ? `${testID}-text` : undefined}
-							style={{
-								...typeRoles.machine,
-								fontSize: typeRoles.machine.fontSize * scale,
-								lineHeight: typeRoles.machine.lineHeight * scale,
-								color: palette.inkMid,
-							}}
+						<ScrollView
+							testID={testID ? `${testID}-scroll` : undefined}
+							style={{ maxHeight: REPORT_MAX_HEIGHT }}
+							nestedScrollEnabled
 						>
-							{text}
-						</Text>
+							<Text
+								selectable
+								allowFontScaling={allowFontScaling}
+								testID={testID ? `${testID}-text` : undefined}
+								style={{
+									...typeRoles.machine,
+									fontSize: typeRoles.machine.fontSize * scale,
+									lineHeight: typeRoles.machine.lineHeight * scale,
+									color: palette.inkMid,
+								}}
+							>
+								{text}
+							</Text>
+						</ScrollView>
 					) : null}
 				</>
 			) : null}

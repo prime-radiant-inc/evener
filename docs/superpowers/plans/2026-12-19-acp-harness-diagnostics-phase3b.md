@@ -44,6 +44,7 @@
   - `func Wire(d acpdiag.Diagnostic) appwire.HarnessDiagnostic` is the verbatim move.
   - `func Text(d acpdiag.Diagnostic) string` equals `acpdiag.Render(d)`. It exists only if it saves a call site's import; otherwise callers use `acpdiag.Render`.
   - The hub and the worker import `diagwire`. Check that `go list -deps ./internal/acpdiag/` does not contain `appwire`.
+- **Open clients re-read when the owner publishes a thread diagnostic.** Android's conversation store and iPhone's `ThreadStore` fold `thread/status/changed` without requesting a snapshot, so that notification alone never shows the report. The existing `evener/thread/resync` notification (`appwire.NotifyEvenerThreadResync`) is the server's signal that makes clients re-read a thread. The owner sends it after setting the snapshot field. Phase 3b adds a test that opens the conversation before the failure and sees the report appear without reopening.
 - **Phase 3a's Task 9 recipes apply.** Screenshots are web only on this host, which has no iPhone simulator or Android emulator.
 
 ## Global Constraints

@@ -1,10 +1,8 @@
 import type { HarnessDiagnostic } from "@evener/appwire-client";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { HarnessDiagnosticNotice } from "./HarnessDiagnosticNotice";
-
-afterEach(cleanup);
 
 const diagnostic = {
   id: "diag-1",
@@ -40,4 +38,13 @@ test("keeps harness output behind the disclosure", async () => {
 test("renders no disclosure without text", () => {
   const { container } = render(<HarnessDiagnosticNotice diagnostic={diagnostic} text="" />);
   expect(container.querySelector("summary")).toBeNull();
+});
+
+test("holds the opened report in a bounded scroll area", async () => {
+  const user = userEvent.setup();
+  const { container } = render(<HarnessDiagnosticNotice diagnostic={diagnostic} text="STDERR-MARKER" />);
+  await user.click(container.querySelector("summary") as Element);
+  const scroller = screen.getByTestId("harness-diagnostic-report");
+  expect(scroller.textContent).toContain("STDERR-MARKER");
+  expect(within(scroller).getByRole("button")).not.toBeNull();
 });
