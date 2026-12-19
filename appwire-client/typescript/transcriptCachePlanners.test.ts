@@ -92,6 +92,26 @@ test("a real row at equal version replaces a stored identity-only row on a delta
   expect(plan.items[0]?.item.text).toBe("real body");
 });
 
+test("a same-version ask-evidence fill updates the stored row", () => {
+  const existing = row("body", false);
+  const evidence = { ...existing, item: { ...existing.item, resolvedAskLegacyCount: 2 } };
+  const plan = planOutlineWrite({
+    write: { ...replaceWrite([evidence]), mode: "delta", baseSnapshotLength: 10 },
+    stored: meta(),
+    storedItems: [outlineRow("key", existing)],
+    storedTurns: [],
+    clearEpoch: 0,
+    generations: {},
+    now: 1,
+  });
+  expect(plan.outcome).toBe("applied");
+  if (plan.outcome !== "applied") throw new Error("expected an applied plan");
+  expect({ text: plan.items[0]?.item.text, evidence: plan.items[0]?.item.resolvedAskLegacyCount }).toEqual({
+    text: "body",
+    evidence: 2,
+  });
+});
+
 test("an identity-only row never replaces a real row at equal version", () => {
   const plan = planOutlineWrite({
     write: replaceWrite([row("real body", false), row("", true)]),

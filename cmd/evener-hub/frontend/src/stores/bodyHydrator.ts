@@ -815,6 +815,7 @@ export class BodyHydrator {
             const cached = found.get(pending.transcriptKey);
             if (cached === undefined) continue;
             if ((cached.item.version ?? 0) < (pending.version ?? 0)) continue;
+            if (cached.item.bodyOmitted === true || itemIsIdentityOnly(cached.item)) continue;
             if (this.#admit(cached.item)) residentChanged.add(cached.item);
             this.#offered.add(cached.item);
             resolved.add(positionKey(pending.position));
@@ -906,6 +907,7 @@ export class BodyHydrator {
   #admit(item: ItemModel): boolean {
     const transcriptKey = item.transcriptKey;
     if (transcriptKey === undefined) return false;
+    if (item.bodyOmitted === true || itemIsIdentityOnly(item)) return false;
     const existing = this.#bodies.get(transcriptKey);
     if (existing !== undefined && (existing.item.version ?? 0) > (item.version ?? 0)) return false;
     let bytes = this.#bodyBytes.get(item);

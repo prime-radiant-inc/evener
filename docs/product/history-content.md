@@ -560,7 +560,16 @@ an open disclosure, a live write or Find's current match, and eviction skips
 pinned bodies and otherwise takes the least recently used one. A failed fetch
 leaves the outline row readable and retries on the next demand. Fetched bodies
 are offered to the cache opportunistically; a refused disk write changes
-nothing the reader sees.
+nothing the reader sees. Outline capture compares the accepted model with the
+previous accepted model, skipping shared turns and item arrays and queueing
+only changed rows; unchanged cold bodies are not re-admitted. Complete inline
+chat renders directly from its outline row, so the hydrator keeps tool detail,
+previewed long messages, and bodies already resident or pinned for a viewport,
+disclosure, live write or Find match current instead of filling with offscreen
+copies. An explicit request reads the exact key and version from the cache
+before the hub, and incomplete skeletons never become resident bodies.
+Same-version fills and ask-resolution evidence update a stored row through the
+shared planner; a preview replay cannot shorten complete text.
 
 As a reply streams, the [shared client](../../appwire-client/typescript/transcriptHistory.ts)
 checks which recorded rows to show once per item list. Merging new items or

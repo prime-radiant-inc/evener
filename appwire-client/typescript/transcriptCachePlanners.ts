@@ -153,6 +153,21 @@ function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: Transcri
         (isCompleteChat(row) && !isCompleteChat(existing))))
   ) {
     rows.set(key, row);
+    return;
+  }
+  if (existing !== undefined && row.version === existing.version && row.transcriptKey === existing.transcriptKey) {
+    const calls = existing.item.resolvedAskCalls === undefined && row.item.resolvedAskCalls !== undefined;
+    const count = existing.item.resolvedAskLegacyCount === undefined && row.item.resolvedAskLegacyCount !== undefined;
+    if (calls || count) {
+      rows.set(key, {
+        ...existing,
+        item: {
+          ...existing.item,
+          ...(calls ? { resolvedAskCalls: row.item.resolvedAskCalls } : {}),
+          ...(count ? { resolvedAskLegacyCount: row.item.resolvedAskLegacyCount } : {}),
+        },
+      });
+    }
   }
 }
 
