@@ -15,48 +15,36 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/rendezvous"
 )
 
-// wireDiagnosticData is the part of a refusal's data a client reads.
-type wireDiagnosticData struct {
-	appwire.ErrorData
-	Program        string                     `json:"program"`
-	Diagnostic     *appwire.HarnessDiagnostic `json:"diagnostic"`
-	DiagnosticText string                     `json:"diagnosticText"` //nolint:tagliatelle // the appwire error data's camelCase key
-}
-
-func decodeWireDiagnosticData(t *testing.T, err error) wireDiagnosticData {
+// decodeHarnessData reads wire data back the way a client decodes it.
+func decodeHarnessData(t *testing.T, data any) appwire.HarnessMissingErrorData {
 	t.Helper()
-	wire, _ := wireErrorData(t, err)
-	raw, marshalErr := json.Marshal(wire.Data)
-	if marshalErr != nil {
-		t.Fatal(marshalErr)
+	raw, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var data wireDiagnosticData
-	if err := json.Unmarshal(raw, &data); err != nil {
+	var decoded appwire.HarnessMissingErrorData
+	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("refusal data %s: %v", raw, err)
 	}
-	return data
+	return decoded
+}
+
+func decodeWireDiagnosticData(t *testing.T, err error) appwire.HarnessMissingErrorData {
+	t.Helper()
+	wire, _ := wireErrorData(t, err)
+	return decodeHarnessData(t, wire.Data)
 }
 
 func TestWithWireDiagnosticKeepsErrorDataAndMissingFact(t *testing.T) {
 	d := acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassExited, Stderr: diagnosticMarker}
-	roundTrip := func(w appwire.WireError) wireDiagnosticData {
-		raw, err := json.Marshal(w.Data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var data wireDiagnosticData
-		if err := json.Unmarshal(raw, &data); err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
 
 	missing := appwire.HarnessUnavailable("msg", "node", "https://nodejs.org/").NotAccepted("m1")
-	got := roundTrip(withWireDiagnostic(missing, d, true))
+	got := decodeHarnessData(t, withWireDiagnostic(missing, d, true).Data)
 	if got.Program != "node" || got.MutationOutcome != appwire.MutationOutcomeNotAccepted || got.ClientMutationID != "m1" {
 		t.Fatalf("kept fields = %+v", got)
 	}
@@ -65,7 +53,7 @@ func TestWithWireDiagnosticKeepsErrorDataAndMissingFact(t *testing.T) {
 	}
 
 	unknown := appwire.MutationUnknown("m2", "msg")
-	got = roundTrip(withWireDiagnostic(unknown, d, true))
+	got = decodeHarnessData(t, withWireDiagnostic(unknown, d, true).Data)
 	if got.RetryDisposition != appwire.RetryDispositionBlocked || got.Diagnostic == nil {
 		t.Fatalf("uncertain = %+v", got)
 	}
@@ -85,8 +73,8 @@ func equalWire(t *testing.T, a, b appwire.WireError) bool {
 func TestLaunchDiagnosticErrorKeepsTheChain(t *testing.T) {
 	d := acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError}
 	base := wrapPreExecSpawnError(errors.New("boom"))
-	err := withLaunchDiagnostic(base, d, true)
-	if got, ok := launchDiagnosticOf(err); !ok || got.ID != "pi" {
+	err := acplaunch.WithDiagnostic(base, d, true)
+	if got, ok := acplaunch.DiagnosticOf(err); !ok || got.ID != "pi" {
 		t.Fatalf("launchDiagnosticOf = %+v, %t", got, ok)
 	}
 	if !spawnRefusedBeforeCreation(err, "") {
@@ -95,7 +83,7 @@ func TestLaunchDiagnosticErrorKeepsTheChain(t *testing.T) {
 	if err.Error() != base.Error() {
 		t.Fatalf("message changed: %q", err.Error())
 	}
-	if same := withLaunchDiagnostic(base, d, false); !errors.Is(same, base) {
+	if same := acplaunch.WithDiagnostic(base, d, false); !errors.Is(same, base) {
 		t.Fatal("not ok must return the error unchanged")
 	}
 }
@@ -124,7 +112,7 @@ func startRPCWithSpawnError(t *testing.T, mutationID string, spawnErr error) err
 
 func markedLaunchError(t *testing.T, base error) error {
 	t.Helper()
-	return withLaunchDiagnostic(base, acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError, Stderr: diagnosticMarker}, true)
+	return acplaunch.WithDiagnostic(base, acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError, Stderr: diagnosticMarker}, true)
 }
 
 func TestThreadStartRefusedCarriesDiagnostic(t *testing.T) {
