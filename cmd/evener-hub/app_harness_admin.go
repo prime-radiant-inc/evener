@@ -85,7 +85,7 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	for _, entry := range entries {
 		r := harnessEntry(entry)
 		// An unreadable record leaves the row without a failure and logs
-		// nothing: this runs on every poll, and the diagnostic request reports it.
+		// nothing: this runs on every poll, and `evener doctor harnesses` reports it.
 		if d, found, err := acpdiag.Load(root, entry.ID); found && err == nil {
 			w := harnessDiagnosticWire(d.Summary())
 			r.LastFailure = &w
