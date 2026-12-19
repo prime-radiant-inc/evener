@@ -17,6 +17,20 @@ extension DemoWorld {
             }
 
             """,
+        "internal/deadletter/replay.go": """
+            package deadletter
+
+            func (r *Replayer) Replay(letter Letter) error {
+            \treq, err := letter.Request()
+            \tif err != nil {
+            \t\treturn err
+            \t}
+            \treq.Header = letter.Header.Clone()
+            \tr.signer.Sign(req, letter.Body, r.now())
+            \treturn r.client.Do(req)
+            }
+
+            """,
         "README.md": "# Harbor\n\nHarbor dispatches outbound webhooks and retries failed deliveries.\n",
         "docs/retry-budget.md": "# Retry budget\n\nA receiver may retry up to 20 times per ten-minute window.\n",
         "go.mod": "module harbor\n",

@@ -297,14 +297,15 @@ extension DemoWorld {
         guard let round = session.playback?.round, let key = toolOverlayKey(index, in: session) else { return }
         let tool = round.round.tools[index]
         let failed = tool.error != nil
+        var item = ThreadItem(type: DemoValue.commandExecution, id: key, turnId: session.activeTurnID ?? "",
+                              toolName: tool.name, callId: callID(round, index), argumentsJson: tool.arguments,
+                              description: tool.intent, output: failed ? "" : round.toolOutput[index], error: tool.error ?? "",
+                              status: failed ? DemoValue.failed : DemoValue.completed, exitCode: tool.exitCode,
+                              roundId: round.roundID)
+        item.outputImages = failed || tool.outputImages.isEmpty ? nil : tool.outputImages
         upsertOverlay(OverlayItem(
             key: key, kind: .tool, turnId: session.activeTurnID ?? "", roundId: round.roundID,
-            callId: callID(round, index), historyKey: round.toolKeys[index],
-            item: ThreadItem(type: DemoValue.commandExecution, id: key, turnId: session.activeTurnID ?? "",
-                             toolName: tool.name, callId: callID(round, index), argumentsJson: tool.arguments,
-                             description: tool.intent, output: failed ? "" : round.toolOutput[index], error: tool.error ?? "",
-                             status: failed ? DemoValue.failed : DemoValue.completed, exitCode: tool.exitCode,
-                             roundId: round.roundID)), in: session)
+            callId: callID(round, index), historyKey: round.toolKeys[index], item: item), in: session)
         if !failed, let job = tool.job { startJob(job, in: session, at: ms) }
     }
 
@@ -321,6 +322,7 @@ extension DemoWorld {
             updated += updateItem(key, in: session) { item in
                 item.status = skipped ? DemoValue.interrupted : failed ? DemoValue.failed : DemoValue.completed
                 item.output = succeeded ? tool.output : ""
+                item.outputImages = succeeded && !tool.outputImages.isEmpty ? tool.outputImages : nil
                 item.raw = succeeded ? tool.raw : .null
                 item.error = skipped ? "" : denied ? tool.deniedError : tool.error ?? ""
                 item.exitCode = denied || skipped ? nil : tool.exitCode

@@ -288,6 +288,80 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(unknown?.summary == nil)
     }
 
+    @Test func onlyACompletedEditOrPatchHasAppliedChanges() {
+        func step(_ toolName: String, _ arguments: String, status: String = "completed", error: String? = nil)
+            -> Activity?
+        {
+            let item = makeItem("e", "commandExecution", status: status) {
+                $0.toolName = toolName
+                $0.argumentsJSON = arguments
+                $0.error = error
+            }
+            return activity(timeline([item], status: status).first)
+        }
+        let edit = #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree"}]}"#
+        let patch = #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch\n"}"#
+
+        #expect(step("edit_file", edit)?.appliedChanges == DiffStats(added: 2, removed: 1))
+        #expect(step("apply_patch", patch)?.appliedChanges == DiffStats(added: 1, removed: 1))
+
+        let failed = step("edit_file", edit, error: "The file changed before this edit.")
+        #expect(failed?.state == .failed)
+        #expect(failed?.appliedChanges == nil)
+        #expect(step("apply_patch", patch, error: "The patch did not apply.")?.appliedChanges == nil)
+
+        let running = step("edit_file", edit, status: "inProgress")
+        #expect(running?.state == .running)
+        #expect(running?.appliedChanges == nil)
+        #expect(step("apply_patch", patch, status: "inProgress")?.appliedChanges == nil)
+    }
+
+    @Test func aPatchWhoseArgumentsTheOutlineLeftOutHasNoAppliedChanges() {
+        func patchStep(_ arguments: String?) -> Activity? {
+            let item = makeItem("p", "commandExecution", status: "completed") {
+                $0.toolName = "apply_patch"
+                $0.argumentsJSON = arguments
+                $0.bodyOmitted = true
+            }
+            return activity(timeline([item], status: "completed").first)
+        }
+        #expect(patchStep("")?.appliedChanges == nil)
+        #expect(patchStep(nil)?.appliedChanges == nil)
+
+        let deletion = #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#
+        #expect(patchStep(deletion)?.appliedChanges == DiffStats(added: 0, removed: 0))
+    }
+
+    /// Each shape of a completed edit or patch's arguments, the folded row's
+    /// counts from it, and none where the arguments are not there to count.
+    @Test func everyShapeOfAnEditOrPatchCountsOnlyWhatItsArgumentsCarry() {
+        let cases: [(shape: String, tool: String, arguments: String?, counts: DiffStats?)] = [
+            ("edit, one replacement", "edit_file",
+             #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree"}]}"#, DiffStats(added: 2, removed: 1)),
+            ("edit, arguments left out", "edit_file", "", nil),
+            ("edit, no arguments", "edit_file", nil, nil),
+            ("patch, add", "apply_patch",
+             #"{"patch":"*** Begin Patch\n*** Add File: b.txt\n+one\n+two\n*** End Patch\n"}"#, DiffStats(added: 2, removed: 0)),
+            ("patch, update", "apply_patch",
+             #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch\n"}"#, DiffStats(added: 1, removed: 1)),
+            ("patch, update and move", "apply_patch",
+             #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n*** Move to: c.txt\n@@\n-one\n+two\n*** End Patch\n"}"#,
+             DiffStats(added: 1, removed: 1)),
+            ("patch, delete", "apply_patch",
+             #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#, DiffStats(added: 0, removed: 0)),
+            ("patch, arguments left out", "apply_patch", "", nil),
+            ("patch, no arguments", "apply_patch", nil, nil),
+        ]
+        for (shape, tool, arguments, counts) in cases {
+            let item = makeItem("s", "commandExecution", status: "completed") {
+                $0.toolName = tool
+                $0.argumentsJSON = arguments
+                $0.bodyOmitted = arguments?.isEmpty == true ? true : nil
+            }
+            #expect(activity(timeline([item], status: "completed").first)?.appliedChanges == counts, "\(shape)")
+        }
+    }
+
     @Test func everyRowCarriesItsItemsIdentity() {
         let rows = timeline([
             makeItem("u", "userMessage", text: "hi") {

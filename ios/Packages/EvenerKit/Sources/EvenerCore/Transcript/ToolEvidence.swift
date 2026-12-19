@@ -122,7 +122,7 @@ extension ToolEvidence {
                     tool: .grep, pattern: args.string("pattern"), path: args.string("path"),
                     globFilter: args.string("glob_filter"), lines: outputLines(item.output)))
             return
-        case "glob":
+        case "glob", "find_files":
             self = .search(
                 SearchEvidence(
                     tool: .glob, pattern: args.string("pattern")?.nonEmpty ?? args.string("glob"), path: args.string("path"),

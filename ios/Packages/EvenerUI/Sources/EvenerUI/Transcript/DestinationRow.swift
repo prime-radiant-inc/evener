@@ -75,7 +75,7 @@ struct DestinationRow<Evidence: View>: View {
             line(goes: goes)
                 .padding(.vertical, Self.nestedInset)
                 .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
-                .contentShape(Rectangle())
+                .linkTarget()
         }
     }
 

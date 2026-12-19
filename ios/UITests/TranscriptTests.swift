@@ -213,6 +213,28 @@ final class TranscriptTests: EvenerUITestCase {
         shot("evidence-agent-message")
     }
 
+    func testAMessagesAgentLinkKeepsAWholeTargetUnderTheIntentRow() {
+        openFullWorkingTranscript()
+        let transcript = waitFor("transcript")
+        let recorded = first("transcript.call.delegate_send.")
+        for _ in 0..<6 where !recorded.exists || recorded.frame.minY < readableArea().minY {
+            dragBack(transcript)
+        }
+        let send = revealRecordedCall("delegate_send")
+        let link = waitFor(first("transcript.go.agent.", in: send))
+        waitUntilStill(link, "the opened message is in place")
+        // The block starts inside the intent row's own space, and the row
+        // takes the touches at the top of the link. The link's target runs
+        // on below its frame by as much, so a touch just under the link
+        // still goes to the agent, and leaves the step open.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: link.frame.midX, dy: link.frame.maxY + 2)).tap()
+        waitFor("conversation.agentIdentity")
+        tap("BackButton")
+        waitFor(first("transcript.go.agent.", in: element(send.identifier)))
+        XCTAssertTrue(first("transcript.step.evidence", in: element(send.identifier)).exists)
+    }
+
     func testRecordedWriteFitsTheTranscriptAndOpensItsCompleteEvidence() {
         openFullWorkingTranscript()
 
@@ -646,6 +668,99 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertFalse(element("transcript.step.input").exists)
     }
 
+    func testAnOpenedCallEndsInARowToItsFullDetails() {
+        openRoundingConversation("intent")
+        waitFor("transcript.step").tap()
+        let input = waitFor("transcript.step.input")
+        let output = waitFor("transcript.toolOutput")
+        let details = waitFor("transcript.step.evidence")
+        waitUntilStill(details, "the opened call is in place")
+        // The call's line, then what it returned, then the way to all of it.
+        XCTAssertLessThanOrEqual(input.frame.maxY, output.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(details.frame.minY, output.frame.maxY - 1)
+        shot("opened-call-block")
+        // The way to the details is a whole row: a touch at the start of
+        // its words opens them, as one at its trailing edge does.
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: input.frame.minX + 10, dy: details.frame.midY)).tap()
+        waitFor("evidence")
+        tap("BackButton")
+        let transcript = waitFor("transcript")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: transcript.frame.maxX - 30, dy: waitFor(details).frame.midY)).tap()
+        waitFor("evidence")
+    }
+
+    func testAnOpenedImageReadShowsItsImageInsideTheBlockAboveItsDetailsRow() {
+        // The launch-time session opens with a read of an image.
+        launch("-demo", "-session", "local:56cebc86a2563f2e8ba968", "-sheet", "settings")
+        setTranscriptVerbosity("intent")
+        waitFor("transcript.row.assistant")
+        let step = waitFor("transcript.step")
+        step.tap()
+        let image = waitFor("transcript.image")
+        let details = waitFor("transcript.step.evidence")
+        waitUntilStill(details, "the opened call is in place")
+        // Under the call's row, then the way to all of it, on the block's
+        // own edge.
+        XCTAssertGreaterThanOrEqual(image.frame.minY, step.frame.maxY - 1)
+        XCTAssertLessThanOrEqual(image.frame.maxY, details.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(image.frame.minX, details.frame.minX - 1)
+        shot("opened-image-read")
+        image.tap()
+        waitFor("imageViewer.done")
+        tap("imageViewer.done")
+        waitUntilGone(element("imageViewer.done"))
+    }
+
+    func testToolsShowsTheCallsLineAsARowUnderItsIntent() {
+        openRoundingConversation("tools")
+        let step = waitFor("transcript.step")
+        let input = waitFor("transcript.step.input")
+        // Rows in a run touch: the call's line takes its own slot right
+        // under the intent's, on the edge the intent's words keep.
+        XCTAssertEqual(input.frame.minY, step.frame.maxY, accuracy: 1)
+        XCTAssertEqual(input.frame.height, Self.rowSlot, accuracy: 0.5)
+        XCTAssertEqual(input.frame.minX - step.frame.minX, Self.markColumn, accuracy: 0.5)
+    }
+
+    func testAnOpenedEditShowsSixChangedLinesEachOnOneLine() {
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("full")
+        let changes = scrollBack(to: "transcript.toolChanges")
+        let lines = changes.descendants(matching: .any).matching(identifier: "transcript.preview.line")
+        waitFor(lines.firstMatch)
+        shot("opened-edit-six-lines")
+        // A preview is a glance: six lines of a longer change.
+        XCTAssertEqual(lines.count, 6)
+        // Code is cut at the block's edge and never wraps, so a line that
+        // is longer than the screen is as tall as a short one.
+        let heights = lines.allElementsBoundByIndex.map(\.frame.height)
+        for height in heights {
+            XCTAssertEqual(height, heights[0], accuracy: 0.5)
+        }
+    }
+
+    func testAnOpenedEditsFileLinkKeepsItsTargetBesideItsChangedLines() {
+        launch("-demo", "-session", "long", "-sheet", "settings")
+        setTranscriptVerbosity("full")
+        // Scrolled back to the edit's own link: the call nearest the end may
+        // be a patch, whose line names no single file.
+        let link = scrollBack(to: "transcript.step.file.replay.go")
+        let call = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.edit_file."))
+            .containing(.any, identifier: link.identifier).firstMatch
+        let changed = waitFor(first("transcript.preview.line", in: call))
+        waitUntilStill(link, "the opened edit is in place")
+        // The changed lines start right under the call's line and can be
+        // selected. A touch low in the link's target, just above them,
+        // still opens the file.
+        XCTAssertLessThan(changed.frame.minY - link.frame.midY, 30)
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 0, dy: 18)).tap()
+        waitFor("file.contents")
+    }
+
     func testAFailedCallIsOneRowThatItsMarkOpens() {
         launch("-demo", "transcript-rows", "-session", "transcript-rows")
         readOnFromTheFirstMessage(until: "transcript.actionGroup")
@@ -664,11 +779,21 @@ final class TranscriptTests: EvenerUITestCase {
         step.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
             .withOffset(CGVector(dx: Self.markColumn / 3, dy: 0)).tap()
         waitFor(details)
-        let errorEnd = call.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "when (string)")).firstMatch
+        // The two-line schema error is short, so it is shown whole: both of
+        // its lines, as code, each cut at the block's edge and a line tall.
+        let lines = call.descendants(matching: .any).matching(identifier: "transcript.preview.line")
+        let errorEnd = lines.matching(NSPredicate(format: "label CONTAINS %@", "when (string)")).firstMatch
         XCTAssertTrue(errorEnd.waitForExistence(timeout: Self.patience), "the full error is cut short")
-        // The two-line schema error wraps to four supporting lines at phone
-        // width; a three-line cap clips it to about 58 points.
-        XCTAssertGreaterThan(errorEnd.frame.height, 68, "the opened error is clipped")
+        XCTAssertEqual(lines.count, 2)
+        let heights = lines.allElementsBoundByIndex.map(\.frame.height)
+        XCTAssertEqual(heights[0], heights[1], accuracy: 0.5, "an error's line wraps")
+        // The tool names no file or command, so the block shows the
+        // arguments it was called with, above what went wrong.
+        let arguments = first("transcript.toolInput", in: call)
+        XCTAssertTrue(arguments.exists, "the opened call does not show its arguments")
+        XCTAssertTrue(arguments.descendants(matching: .any)["tool.field.scope"].firstMatch.exists)
+        shot("failed-call-open-with-arguments")
+        XCTAssertLessThan(arguments.frame.minY, lines.firstMatch.frame.minY)
     }
 
     /// Opens the idle working session at `preset` with its first turn's
@@ -792,6 +917,69 @@ final class TranscriptTests: EvenerUITestCase {
         return 0
     }
 
+    func testAtTheLargestSizeADetailsRowsFactsTakeLinesOfTheirOwn() {
+        launch("-demo", "-session", "long", "-sheet", "settings",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.accessibilityExtraExtraExtraLarge.rawValue)
+        setTranscriptVerbosity("activity")
+        // The conversation opens at its end; the page fetched just before the
+        // edit is far back in it.
+        let fetch = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.web_fetch."))
+            .containing(NSPredicate(format: "identifier == 'transcript.step' AND label CONTAINS %@",
+                                    "Read the signature verification docs")).firstMatch
+        let transcript = waitFor("transcript")
+        for _ in 0..<90 where !fetch.exists { transcript.swipeDown() }
+        // The page is prose, so its row has no facts; the edit's preview
+        // leaves a line out, which its row counts.
+        let bare = detailsRowHeight(of: fetch)
+        let edit = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.edit_file."))
+            .containing(.any, identifier: "transcript.step.file.replay.go").firstMatch
+        let withFacts = detailsRowHeight(of: edit)
+        // The words fill the row's first line at this size, so facts that
+        // stood beside them would be cut; under them, they add a line.
+        XCTAssertGreaterThan(withFacts, bare + 10, "the facts share the words' line at the largest size")
+    }
+
+    func testADetailsRowsFactsGoUnderItsWordsWhenOneLineCannotHoldThem() {
+        // The largest size short of the accessibility sizes, where the
+        // command's three facts do not fit beside the words.
+        launch("-demo", "-session", "long", "-sheet", "settings",
+               "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue)
+        setTranscriptVerbosity("activity")
+        let fetch = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.web_fetch."))
+            .containing(NSPredicate(format: "identifier == 'transcript.step' AND label CONTAINS %@",
+                                    "Read the signature verification docs")).firstMatch
+        let transcript = waitFor("transcript")
+        for _ in 0..<90 where !fetch.exists { transcript.swipeDown() }
+        _ = detailsRowHeight(of: fetch)
+        // The edit's one fact fits beside the words, so its row is one line.
+        let edit = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.edit_file."))
+            .containing(.any, identifier: "transcript.step.file.replay.go").firstMatch
+        let bare = detailsRowHeight(of: edit)
+        let command = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.shell."))
+            .containing(NSPredicate(format: "identifier == 'transcript.step' AND label CONTAINS %@",
+                                    "Run the replay tests")).firstMatch
+        let withFacts = detailsRowHeight(of: command)
+        shot("details-row-facts-largest-standard-size")
+        // Under the words, the facts add a caption's line to the row.
+        XCTAssertGreaterThan(withFacts, bare + 5, "facts too long for the words' line stay on it, cut")
+    }
+
+    /// The height of the details row of an opened call at or below the
+    /// transcript's reading position, reading on to it.
+    private func detailsRowHeight(of call: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+        let transcript = waitFor("transcript", file: file, line: line)
+        for _ in 0..<12 where !call.exists { drag(transcript, by: -300) }
+        let opened = element(waitFor(call, file: file, line: line).identifier)
+        let details = first("transcript.step.evidence", in: opened)
+        for _ in 0..<12 where !details.exists { drag(transcript, by: -300) }
+        return waitFor(details, file: file, line: line).frame.height
+    }
+
     func testSmallThingsInARowSitCloserThanTheConversation() {
         // The working session has a time marker over the agent's own turn,
         // which opens with a notice, and one over the person's message.
@@ -887,9 +1075,14 @@ final class TranscriptTests: EvenerUITestCase {
         let top = max(area.minY, element("conversation.heading").frame.maxY)
         XCTAssertGreaterThanOrEqual(title.frame.midY, top)
         XCTAssertEqual(title.frame.midY, initialCenter, accuracy: 1)
-        XCTAssertGreaterThanOrEqual(evidence.frame.midY, top)
-        XCTAssertLessThan(evidence.frame.midY, area.maxY)
-        evidence.tap()
+        // What the read opened starts in view, under its title. The row to
+        // its full details ends the block, below what the read shows, and
+        // takes one tap once it is scrolled to.
+        let shown = waitFor(first("transcript.preview.line"))
+        XCTAssertGreaterThan(shown.frame.minY, title.frame.maxY)
+        XCTAssertLessThan(shown.frame.minY, area.maxY)
+        XCTAssertGreaterThan(evidence.frame.minY, shown.frame.maxY)
+        visibleTranscriptAction("transcript.step.evidence").tap()
         waitFor("evidence")
     }
 
@@ -897,18 +1090,32 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "long", "-sheet", "settings")
         setTranscriptVerbosity("full")
 
-        let failedOutput = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@",
-                                       "TestReplayCopiesHeaders", "X-Harbor-Signature")
+        // The failed test run's output ends in lines its runner printed in
+        // red, and an opened command shows the last lines of its output.
+        // Only that run's own lines are read: a later run that passed prints
+        // the same package path, and no red.
+        let failedRun = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.shell."))
+            .containing(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                    "transcript.step", "Run the dead-letter tests"))
+            .firstMatch
+        let lines = failedRun.descendants(matching: .any).matching(identifier: "transcript.preview.line")
+        let area = readableArea()
         let transcript = waitFor("transcript")
-        var output = onScreen(failedOutput).first
         for _ in 0..<30 {
-            if output != nil { break }
+            let shown = lines.allElementsBoundByIndex.filter { $0.exists && area.contains($0.frame) }
+            if shown.count == lines.count, !shown.isEmpty { break }
             dragBack(transcript)
-            output = onScreen(failedOutput).first
         }
-        let preview = try XCTUnwrap(output)
-        XCTAssertFalse(preview.label.contains("[31m"))
-        XCTAssertFalse(preview.label.contains("[0m"))
+        let output = lines.allElementsBoundByIndex
+        XCTAssertFalse(output.isEmpty, "the failed run's output never came into view")
+        // The run's last line is its package's result, with the time the
+        // demo recorded for the failed run.
+        XCTAssertTrue(output.contains { $0.label.contains("0.311s") })
+        for line in output {
+            XCTAssertFalse(line.label.contains("[31m"))
+            XCTAssertFalse(line.label.contains("[0m"))
+        }
         shot("transcript-inline-terminal")
     }
 

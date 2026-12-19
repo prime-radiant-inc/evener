@@ -99,27 +99,85 @@ extension View {
     /// Places what a row opened: under the row's words, starting close under
     /// its line and ending a row's own space above the next one, so it
     /// belongs to its line and not to the row that follows.
-    ///
-    /// Words start inside the row's own space. What holds controls on its
-    /// first line starts `clearOfRow`, under that space, so each control
-    /// keeps its whole tap target.
-    func underRow(clearOfRow: Bool = false) -> some View {
-        modifier(UnderRow(clearOfRow: clearOfRow))
+    func underRow() -> some View {
+        modifier(UnderRow())
+    }
+
+    /// Places what a call opened: one inset block that starts close under
+    /// the call's row and ends a row's own space above the next one. The
+    /// text inside it keeps the edge the row's words are on.
+    func blockUnderRow() -> some View {
+        modifier(BlockUnderRow())
+    }
+}
+
+/// The space between the edge of the block a call opens and the text
+/// inside it.
+let callBlockInset = Space.m
+
+/// How far the block a call opens starts inside the call's row's own space.
+/// The row stays in front there, so it takes every touch on that strip.
+let callBlockOverlap = Space.xs
+
+extension EnvironmentValues {
+    /// How far below its frame a link's touch target sits. A link on an
+    /// opened call's line has the row in front of its top `callBlockOverlap`,
+    /// so its target moves down by as much: it stays a whole row tall, and
+    /// every touch it gets is one the row does not take.
+    @Entry var linkTargetShift: CGFloat = 0
+}
+
+extension View {
+    /// Makes this link's whole frame its touch target, moved down by
+    /// `linkTargetShift`. Apply it to a button's label.
+    func linkTarget() -> some View {
+        modifier(LinkTarget())
+    }
+}
+
+private struct LinkTarget: ViewModifier {
+    @Environment(\.linkTargetShift) private var shift
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle().offset(y: shift))
+            // Only the touch target moves; VoiceOver's frame is the link's
+            // own.
+            .contentShape(.accessibility, Rectangle())
     }
 }
 
 private struct UnderRow: ViewModifier {
-    let clearOfRow: Bool
     private let column = MarkColumn()
 
     func body(content: Content) -> some View {
         content
             .padding(.leading, column.width)
-            .padding(.top, clearOfRow ? 0 : Space.xs - Metrics.rowLineInset)
+            .padding(.top, Space.xs - Metrics.rowLineInset)
             .padding(.bottom, Metrics.rowLineInset)
             // Text that can be selected takes touches a little beyond
             // itself. Behind the row, what starts inside the row's own space
             // leaves the row's whole slot to the row.
+            .zIndex(-1)
+    }
+}
+
+private struct BlockUnderRow: ViewModifier {
+    private let column = MarkColumn()
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        content
+            .padding(.horizontal, callBlockInset)
+            .background(Theme.inset, in: shape)
+            // A changed line's tint runs to the block's edges and stops at
+            // its corners.
+            .clipShape(shape)
+            .padding(.leading, column.width - callBlockInset)
+            .padding(.top, -callBlockOverlap)
+            .padding(.bottom, Metrics.rowLineInset)
+            // The block starts inside the row's own space, which stays the
+            // row's to the touch.
             .zIndex(-1)
     }
 }

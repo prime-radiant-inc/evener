@@ -181,6 +181,27 @@ import Testing
         #expect(toolFamily("delegate") == .tool)
     }
 
+    /// Each provider wire name in agent/internal/tool/wirenames/wirenames.go
+    /// reads exactly as its canonical tool does.
+    @Test func wireNamesReadAsTheirCanonicalTools() {
+        let canonicalByWire = [
+            "exec_command": "shell", "run_shell_command": "shell", "grep_files": "grep", "grep_search": "grep",
+            "find_files": "glob", "list_directory": "list_dir",
+        ]
+        func step(_ tool: String) -> ItemModel {
+            makeItem("x", "commandExecution") {
+                $0.toolName = tool
+                $0.argumentsJSON = #"{"command":"ls","pattern":"*.go","path":"a"}"#
+                $0.output = "a/b.go\na/c.go\na/d.go\na/e.go\n"
+            }
+        }
+        for (wire, canonical) in canonicalByWire {
+            #expect(toolFamily(wire) == toolFamily(canonical), "\(wire)")
+            #expect(ToolSummary(step(wire), cwd: "/w") == ToolSummary(step(canonical), cwd: "/w"), "\(wire)")
+            #expect(ToolEvidence(step(wire), cwd: "/w") == ToolEvidence(step(canonical), cwd: "/w"), "\(wire)")
+        }
+    }
+
     @Test func mcpNamesSplitAtTheFirstDoubleUnderscore() {
         #expect(MCPToolName("github__create_issue")?.server == "github")
         #expect(MCPToolName("github__create_issue")?.tool == "create issue")

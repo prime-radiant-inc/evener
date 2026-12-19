@@ -2,7 +2,7 @@ extension StringProtocol {
     /// The text's lines without their terminators. "\r\n" is a single
     /// Character in Swift, so splitting on "\n" alone would miss it.
     /// A text ending in a terminator yields a final empty line.
-    func splitLines() -> [SubSequence] {
+    public func splitLines() -> [SubSequence] {
         split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
     }
 

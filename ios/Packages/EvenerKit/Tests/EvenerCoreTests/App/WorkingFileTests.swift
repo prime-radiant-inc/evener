@@ -122,6 +122,18 @@ struct WorkingFileTests {
         await #expect(throws: WorkingFileError.sessionChanged) { try await other.scope.preview(file) }
     }
 
+    @Test func theDemosReadImageOpensFromItsWorkingFileLink() async throws {
+        let (harness, hub) = try await AppHarness.exploring()
+        let session = DemoWorld.sessionID(title: "Profile launch time on older devices", in: DemoProjects.tidewater)
+        harness.app.router.open("\(DemoValue.localSource):\(session)")
+        let scope = try #require(hub.conversation)
+        try await settled("the thread's roots load") { scope.thread.model != nil }
+        let model = try #require(scope.thread.model)
+        let file = try #require(WorkingFile(path: "Tidewater/Docs/launch-trace.png", model: model))
+        guard case .image(let data) = try await scope.preview(file) else { Issue.record("Expected an image"); return }
+        #expect(!data.isEmpty)
+    }
+
     @Test(arguments: [
         ("worker-east", 501, "remote session not supported\n", WorkingFileError.exportNeedsHostUpdate("Test hub")),
         ("worker-east", 501, "remote document unavailable\n", .exportNeedsHostUpdate("worker-east")),

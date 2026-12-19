@@ -34,6 +34,8 @@ struct DemoTool {
     /// The model's stated intent, shown as the call's `description`.
     var intent: String
     var output: String = ""
+    /// The images the call returned, as a hub records them once it ends.
+    var outputImages: [OutputImage] = []
     var raw: JSONValue = .null
     var exitCode: Int?
     /// Set when the call fails; the item then carries `error` and no output.
