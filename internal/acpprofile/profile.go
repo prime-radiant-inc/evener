@@ -66,10 +66,7 @@ func Load(stateDir string) ([]Profile, error) {
 	return out, nil
 }
 
-func manualProfiles(stateDir string) (profiles []Profile, policies map[string]mcpPolicy, err error) {
-	if !filepath.IsAbs(stateDir) {
-		return nil, nil, errors.New("ACP profile registry requires an absolute host state directory")
-	}
+func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 	var config struct {
 		MCP     toml.Primitive `toml:"mcp"`
 		Harness []struct {
@@ -77,12 +74,6 @@ func manualProfiles(stateDir string) (profiles []Profile, policies map[string]mc
 			Args, Env          []string
 		}
 	}
-	path := filepath.Join(stateDir, "acp-harnesses.toml")
-	defer func() {
-		if err != nil {
-			err = registryFileError(path, err)
-		}
-	}()
 	md, err := toml.DecodeFile(path, &config)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
@@ -98,7 +89,7 @@ func manualProfiles(stateDir string) (profiles []Profile, policies map[string]mc
 	if len(keys) > 0 {
 		return nil, nil, fmt.Errorf("unknown ACP registry key %q", keys[0])
 	}
-	policies = map[string]mcpPolicy{}
+	policies := map[string]mcpPolicy{}
 	if md.IsDefined("mcp") {
 		var blocks map[string]toml.Primitive
 		if err := md.PrimitiveDecode(config.MCP, &blocks); err == nil {
