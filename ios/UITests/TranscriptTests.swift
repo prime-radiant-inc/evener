@@ -2438,7 +2438,7 @@ final class TranscriptTests: EvenerUITestCase {
         tap("sheet.settings.done")
     }
 
-    func testAFailedTurnEndsInACapThatRetries() {
+    func testAFailedTurnEndsInACardThatRetries() {
         launch("-demo", "-session", "failed")
         waitFor("transcript")
         let retry = waitFor("transcript.retry")
