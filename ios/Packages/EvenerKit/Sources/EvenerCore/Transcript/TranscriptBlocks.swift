@@ -736,6 +736,8 @@ extension TranscriptRow {
                 case .quietYield(_, let commentary): fields.append(commentary)
                 case .pluginLoaded(let name, _): fields.append(name)
                 case .approvalDecision(let decision): fields += [decision.tool, decision.deniedPath]
+                // A warning's title is its row's line.
+                case .attentionWarning(let warning): fields.insert(warning.title, at: 0)
                 default: break
                 }
                 return fields.compactMap { $0 }.joined(separator: "\n")

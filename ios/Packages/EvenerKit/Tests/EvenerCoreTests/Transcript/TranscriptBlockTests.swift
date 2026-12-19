@@ -713,6 +713,16 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(failures[2].lead == .followsRow)
     }
 
+    @Test func aWarningNoticeIsFoundByTheTitleItsLineShows() async throws {
+        let warning = makeItem("n", "systemMessage", text: "MCP server down") {
+            $0.eventKind = .warning
+            $0.raw = ["warning": ["title": "Lost the tools", "hint": "Restart it"]]
+        }
+        let blocks = await arrange([makeTurn([user("u"), warning])], verbosity: .intent)
+        let row = try #require(blocks.first { $0.rowKey == "n" })
+        #expect(!TranscriptMatch.occurrences(of: "lost the tools", in: row).isEmpty)
+    }
+
     @Test func aWarningWithNoPlaceOpensLikeARow() async throws {
         let turns = [makeTurn([user("u"), reply("r", "Done.")])]
         let placed = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "u")
