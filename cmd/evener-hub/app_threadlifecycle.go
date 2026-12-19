@@ -1318,7 +1318,8 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if resumeReq.ACPHarness != "" {
 		if _, err := admitACPLaunch(cfg, resumeReq.WorkingDir); err != nil {
-			return appwire.ThreadResumeResponse{}, err
+			d, ok := hubRefusalDiagnostic(ctx, resumeReq.ACPHarness, acpdiag.LauncherResume, resumeReq.WorkingDir, err, true)
+			return appwire.ThreadResumeResponse{}, withWireDiagnostic(appserver.WireError(err), d, ok)
 		}
 	}
 	resumeReq.CompletionOwned = launch.reason != automaticResume
@@ -1360,10 +1361,12 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		if supersededReadErr != nil {
 			launchErr = errors.Join(fmt.Errorf("registered owner could not serve the session: %w", supersededReadErr), launchErr)
 		}
-		if wire, ok := missingHarnessWire(launchErr); ok {
-			return appwire.ThreadResumeResponse{}, wire
+		wire := appwire.HubLaunchError(launchErr.Error())
+		if typed, ok := missingHarnessWire(launchErr); ok {
+			wire = typed
 		}
-		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(launchErr.Error())
+		d, ok := launchDiagnosticOf(launchErr)
+		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
 	if supersededOwner != nil && cfg.ResumeLocks != nil {
 		// The replacement reached rendezvous, but its post-launch confirmation
@@ -1388,7 +1391,9 @@ func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if ctx.Err() != nil {
 			return appwire.ThreadResumeResponse{}, err
 		}
-		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(launchFailureError(launchFailurePrefix("resume", err), err, "").Error())
+		wire := appwire.HubLaunchError(launchFailureError(launchFailurePrefix("resume", err), err, "").Error())
+		d, ok := launchDiagnosticOf(err)
+		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
 	return confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil)
 }

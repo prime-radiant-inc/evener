@@ -452,11 +452,13 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	if req.ACPHarness != "" {
 		profile, err := lookupACPProfile(req.ACPHarness)
 		if err != nil {
-			return rendezvous.Entry{}, err
+			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherResume, req.WorkingDir, err, false)
+			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
 		}
 		children, err := h.acpResumeChildren(profile, req)
 		if err != nil {
-			return rendezvous.Entry{}, err
+			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherResume, req.WorkingDir, err, false)
+			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)

@@ -115,6 +115,8 @@ A diagnostic holds the failure class and next step, the launch step, elapsed tim
 
 A fresh start that provably created no session is refused: the worker exits 80 for an authentication requirement and 81 for any other cause, and the draft stays retryable after you repair the harness. A `session/new` write that failed before the whole request reached the harness counts as never sent. A start where `session/new` was sent and never answered, or whose exit could not be confirmed, is uncertain, because a session may exist.
 
+A failed New Session or Resume returns the diagnostic at the Detail tier in the error's data, with the headline, the next step and the rendered Detail text that Settings shows. The hub's own refusals carry one too: `sandbox_refused` when sandbox admission refuses the launch, and the resolution classes (`not_enabled`, `program_missing`, `connector_unavailable`, `spawn_failed`, `registry_unreadable`) when the harness no longer resolves. Those refusals run neither the agent nor its version probe and write no record. A Resume the hub refused leaves the thread resumable: it stays readable, and **Resume harness** works again once the cause is repaired. A worker that fails while restoring its session after it registered does not fail the Resume; it serves the saved history read-only.
+
 ## Qualify one installation
 
 From an Evener source checkout, run the [transport test](../../internal/acpclient/live_profile_test.go) with the selected host's registry and executable path:

@@ -19,8 +19,10 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm"
@@ -242,21 +244,34 @@ func requireArchiveRefusal(t *testing.T, operation string, err error, intact boo
 	}
 }
 
-func TestSavedACPReplacementSandboxAdmission(t *testing.T) {
+func TestResumeRefusalCarriesDiagnosticAndStaysResumable(t *testing.T) {
 	acpTestHost(t)
 	netOff := false
 	for _, tc := range []struct {
 		name          string
 		host, project launchconfig.Layer
 		allow         bool
+		missingPath   bool
+		wantClass     acpdiag.Class
 	}{
-		{"host confinement", launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{Sandbox: "off"}, false},
-		{"saved workspace confinement", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{Sandbox: "read-only"}, false},
-		{"network preference only", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{SandboxNet: &netOff}, true},
+		{"host confinement", launchconfig.Layer{Sandbox: "restricted"}, launchconfig.Layer{Sandbox: "off"}, false, false, acpdiag.ClassSandboxRefused},
+		{"saved workspace confinement", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{Sandbox: "read-only"}, false, false, acpdiag.ClassSandboxRefused},
+		{"network preference only", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{SandboxNet: &netOff}, true, false, ""},
+		{"harness no longer resolves", launchconfig.Layer{Sandbox: "off"}, launchconfig.Layer{}, false, true, acpdiag.ClassSpawnFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, id, cwd := savedACPThread(t)
 			setSavedACPLaunchLayers(t, &cfg, cwd, tc.host, tc.project)
+			root, err := userdirs.DefaultStateRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.missingPath {
+				missing := filepath.Join(t.TempDir(), "no-such-agent")
+				if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(fmt.Sprintf("[[harness]]\nid='fixture'\ncommand=%q\n", missing)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "no-executable"), RunDir: cfg.RunDir}
 			// Observe admission without starting a process, even if the policy regresses.
 			var admitted atomic.Bool
@@ -268,14 +283,32 @@ func TestSavedACPReplacementSandboxAdmission(t *testing.T) {
 			}
 			hub := newHubRPCTestServer(t, cfg)
 			defer hub.Close()
-			err := dialHubRPCInitialized(t, hub).Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &appwire.ThreadResumeResponse{})
-			if tc.allow {
+			client := dialHubRPCInitialized(t, hub)
+			ref := localAppRef(id)
+			err = client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: ref}, &appwire.ThreadResumeResponse{})
+			switch {
+			case tc.allow:
 				assertWireCode(t, err, appwire.CodeUnavailable)
-			} else {
+			case tc.missingPath:
+				assertWireCode(t, err, appwire.CodeUnavailable)
+			default:
 				assertWireCode(t, err, appwire.CodeInvalidParams)
 			}
 			if admitted.Load() != tc.allow {
 				t.Errorf("replacement admitted = %t, want %t", admitted.Load(), tc.allow)
+			}
+			if tc.wantClass != "" {
+				data := decodeWireDiagnosticData(t, err)
+				if data.Diagnostic == nil || data.Diagnostic.Class != string(tc.wantClass) || data.DiagnosticText == "" {
+					t.Fatalf("refusal data = %+v, want class %q", data, tc.wantClass)
+				}
+			}
+			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
+			if err != nil || !read.Thread.Evener.ResumeRequired {
+				t.Errorf("thread after refused resume: resumeRequired=%t err=%v", read.Thread.Evener.ResumeRequired, err)
+			}
+			if _, found, loadErr := acpdiag.Load(root, "fixture"); loadErr != nil || found {
+				t.Errorf("a hub-side refusal recorded history: found=%t err=%v", found, loadErr)
 			}
 		})
 	}
