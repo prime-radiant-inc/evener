@@ -391,6 +391,20 @@ struct InlineToolDetailsTests {
         #expect(details.result.isEmpty)
     }
 
+    @Test func aDeletedFilesLineCarriesAMarkAnEditedFilesLineDoesNot() throws {
+        let item = call(
+            "apply_patch",
+            arguments: #"{"patch":"*** Begin Patch\n*** Delete File: old.go\n*** Update File: kept.go\n@@\n-one\n+uno\n*** End Patch\n"}"#,
+            output: "applied patch to:\nD old.go\nM kept.go")
+        let preview = try #require(details(item).preview)
+        let fileLines = preview.lines.filter { $0.kind != .added && $0.kind != .removed && $0.kind != .plain }
+        let deleted = try #require(fileLines.first { String($0.text.characters) == "old.go" })
+        let edited = try #require(fileLines.first { String($0.text.characters) == "kept.go" })
+        #expect(deleted.kind != edited.kind)
+        #expect(deleted.kind.marker != nil)
+        #expect(edited.kind.marker == nil)
+    }
+
     @Test func theTailOfAHugeFileShowsItsLinesAndNotTheToolsNotesAboutThem() throws {
         let log = (1...10).map { "entry \($0)" }
         let output = "[tail big.log: last 10 lines (>2 MiB, unnumbered)]\n" + log.joined(separator: "\n")
@@ -559,16 +573,55 @@ struct InlineToolDetailsTests {
         #expect(texts(shell)?.allSatisfy { !$0.contains("\t") } == true)
     }
 
-    /// A tabbed line previews as its call's full details set it: command
-    /// and search results through the terminal reader (`CommandOutputView`),
-    /// a file's source and a diff's lines verbatim (`CodeBlockView`,
-    /// `DiffView`).
-    @Test func aTabbedLinePreviewsAsItsFullDetailsSetIt() throws {
+    /// A command's or a search's preview is a window on the lines its full
+    /// details show (`CommandOutputView` over `TerminalOutput`): the same
+    /// lines, styled the same, whatever controls the text holds.
+    @Test func aTerminalPreviewIsAWindowOnTheLinesItsFullDetailsShow() throws {
+        // list_dir ends its entries with a blank line and their count.
+        let tools: [(name: String, arguments: String, footer: String)] = [
+            ("shell", #"{"command":"make"}"#, ""),
+            ("grep", #"{"pattern":"one"}"#, ""),
+            ("glob", #"{"pattern":"*.go"}"#, ""),
+            ("list_dir", #"{"path":"a"}"#, "\n5 entries"),
+        ]
+        let controls: [(name: String, line: (Int) -> String)] = [
+            ("carriage return", { "10%\r55%\r\($0)00%" }),
+            ("tab", { "ok  \tagent/skill\($0)\t0.176s" }),
+            ("escape sequence", { "\u{1B}[31mred \($0)\u{1B}[0m plain" }),
+            ("C1 control sequence", { "\u{9B}31mred \($0)\u{9B}0m plain" }),
+            ("backspace", { "abc\u{8}\($0)" }),
+        ]
+        for tool in tools {
+            for control in controls {
+                let output = (1...5).map(control.line).joined(separator: "\n") + "\n" + tool.footer
+                let item = call(tool.name, arguments: tool.arguments, output: output)
+                let fullText: String
+                let content: PreviewWindow.Content
+                switch ToolEvidence(item) {
+                case .command(let command):
+                    fullText = command.output.text
+                    content = .commandOutput
+                case .search(let search):
+                    fullText = search.lines.joined(separator: "\n")
+                    content = .result
+                default:
+                    Issue.record("\(tool.name) is not a command or a search")
+                    continue
+                }
+                let full = TerminalOutput(parsing: fullText).lines
+                let window = PreviewWindow(lines: full.count, of: content)
+                let shown = full[window.shown].map { AttributedString(terminalLines: CollectionOfOne($0)) }
+                let preview = try #require(details(item).preview, "\(tool.name), \(control.name)")
+                #expect(preview.lines.map(\.text) == shown, "\(tool.name), \(control.name)")
+                #expect(preview.hidden == window.hidden, "\(tool.name), \(control.name)")
+            }
+        }
+    }
+
+    /// A file's source and a diff's lines preview verbatim, as their full
+    /// details set them (`CodeBlockView`, `DiffView`): a tab stays a tab.
+    @Test func aTabbedLineOfSourcePreviewsVerbatim() throws {
         let cases: [(tool: String, arguments: String, output: String, line: String)] = [
-            ("shell", #"{"command":"go test ./..."}"#, "ok  \tagent/skill\t0.176s\n", "ok  \tagent/skill\t0.176s"),
-            ("grep", #"{"pattern":"one"}"#, "a.go:3:\tone()\n", "a.go:3:\tone()"),
-            ("glob", #"{"pattern":"*.go"}"#, "a\tb.go\n", "a\tb.go"),
-            ("list_dir", #"{"path":"a"}"#, "b.go\t3\n\n1 entries", "b.go\t3"),
             ("read_file", #"{"file_path":"a.go"}"#, "1\tfunc a() {\n2\t\treturn\n", "\treturn"),
             ("write_file", #"{"file_path":"a.go","content":"func a() {\n\treturn\n"}"#, "Wrote a.go.", "\treturn"),
             ("apply_patch", #"{"patch":"*** Begin Patch\n*** Update File: a.go\n@@\n-one\n+\tuno\n*** End Patch\n"}"#,
@@ -576,14 +629,7 @@ struct InlineToolDetailsTests {
         ]
         for fixture in cases {
             let item = call(fixture.tool, arguments: fixture.arguments, output: fixture.output)
-            let set: String
-            switch ToolEvidence(item) {
-            case .command, .search:
-                set = String(AttributedString(terminalLines: TerminalOutput(parsing: fixture.line).lines).characters)
-            default:
-                set = fixture.line
-            }
-            #expect(texts(details(item).preview)?.contains(set) == true, "\(fixture.tool)")
+            #expect(texts(details(item).preview)?.contains(fixture.line) == true, "\(fixture.tool)")
         }
     }
 
