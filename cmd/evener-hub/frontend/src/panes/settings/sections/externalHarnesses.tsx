@@ -292,6 +292,8 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   {entry.lastFailure && (
                     <HarnessLastFailure
                       key={`${entry.id}:${entry.lastFailure.time ?? ""}`}
+                      client={client}
+                      host={host}
                       hostName={inventory.host}
                       id={entry.id}
                       failure={entry.lastFailure}

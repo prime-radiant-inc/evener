@@ -55,6 +55,7 @@ afterEach(() => {
   hostsStore.getState().resetForTests();
   resetSettingsHostForTests();
   Reflect.deleteProperty(document, "visibilityState");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
   vi.unstubAllGlobals();
   window.history.pushState({}, "", "/");
 });
@@ -634,4 +635,111 @@ test("a failure without a time renders no time", async () => {
   await screen.findByText(pi.label);
   expect(row().querySelector("[data-last-failure]")).toBeTruthy();
   expect(row().querySelector("[data-last-failure-time]")).toBeNull();
+});
+
+type DiagnosticCall = { host: string; params: unknown };
+function serveDiagnostic(
+  reply: (call: number) => unknown,
+  listed: () => unknown = () => ({ ...pi, lastFailure: failure }),
+) {
+  const fake = start(false);
+  const calls: DiagnosticCall[] = [];
+  fake.on("evener/host/request", (p) => {
+    if (p.method === "evener/harness/diagnostic") {
+      calls.push({ host: p.host, params: p.params });
+      return reply(calls.length) as never;
+    }
+    return { host: "beta", account, entries: [listed()] } as never;
+  });
+  return calls;
+}
+function installClipboard() {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  return writeText;
+}
+function toggleOutput() {
+  fireEvent.click(screen.getByTestId(`harness-output-${id}`).querySelector("summary")!);
+}
+function diagnosticState(state: string) {
+  return document.querySelector<HTMLElement>(`[data-diagnostic-state="${state}"]`);
+}
+function revisit() {
+  for (const state of ["hidden", "visible"]) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    fireEvent(document, new Event("visibilitychange"));
+  }
+}
+const diagnosticText = "DIAGNOSTIC-TEXT-SENTINEL\nsecond line";
+
+test("expanding the harness output reads the selected host's diagnostic once and copies its text", async () => {
+  const writeText = installClipboard();
+  const calls = serveDiagnostic(() => ({ diagnostic: failure, text: diagnosticText }));
+  mount();
+  await screen.findByText(pi.label);
+  revisit();
+  await waitFor(() => expect(row().querySelector("[data-last-failure]")).toBeTruthy());
+  expect(calls).toEqual([]);
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("ready")).toBeTruthy());
+  expect(calls).toEqual([{ host: "beta", params: { id } }]);
+  const buttons = diagnosticState("ready")!.querySelectorAll("button");
+  expect(buttons).toHaveLength(1);
+  fireEvent.click(buttons[0]!);
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText).toHaveBeenCalledWith(diagnosticText);
+  toggleOutput();
+  expect(diagnosticState("ready")).toBeNull();
+  toggleOutput();
+  expect(diagnosticState("ready")).toBeTruthy();
+  expect(calls).toHaveLength(1);
+});
+
+test("a failed diagnostic read reports in place and retries on the next expand", async () => {
+  installClipboard();
+  const calls = serveDiagnostic((call) => {
+    if (call === 1) throw new Error(secret);
+    return { diagnostic: failure, text: diagnosticText };
+  });
+  mount();
+  await screen.findByText(pi.label);
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("unavailable")).toBeTruthy());
+  expect(diagnosticState("unavailable")!.querySelector("button")).toBeNull();
+  expect(row().querySelector("[data-last-failure]")).toBeTruthy();
+  expect(document.body.textContent).not.toContain(secret);
+  toggleOutput();
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("ready")).toBeTruthy());
+  expect(calls).toHaveLength(2);
+});
+
+test("a cleared record reads as cleared, with nothing to copy", async () => {
+  const writeText = installClipboard();
+  serveDiagnostic(() => ({}));
+  mount();
+  await screen.findByText(pi.label);
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("cleared")).toBeTruthy());
+  expect(diagnosticState("cleared")!.querySelector("button")).toBeNull();
+  expect(writeText).not.toHaveBeenCalled();
+});
+
+test("a new failure replaces the expanded output with its own", async () => {
+  installClipboard();
+  let later = false;
+  const calls = serveDiagnostic(
+    () => ({ diagnostic: failure, text: later ? "TEXT-B-SENTINEL" : "TEXT-A-SENTINEL" }),
+    () => ({ ...pi, lastFailure: { ...failure, time: failure.time + (later ? 60_000 : 0) } }),
+  );
+  mount();
+  await screen.findByText(pi.label);
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("ready")?.textContent).toContain("TEXT-A-SENTINEL"));
+  later = true;
+  revisit();
+  await waitFor(() => expect(document.querySelector("[data-diagnostic-state]")).toBeNull());
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("ready")?.textContent).toContain("TEXT-B-SENTINEL"));
+  expect(calls).toHaveLength(2);
 });
