@@ -464,10 +464,10 @@ enum ArrangedRow {
     }
 }
 
-/// The id an action group stands under, from its first action: a call's run
-/// key while that call leads the run, else the call's own key, or a hook
-/// result's or handed-over notes' key. Each stays put as more work arrives,
-/// and nothing uncounted before the first action changes it.
+/// The id an action group stands under: the key of its first counted member,
+/// a call, a hook's result or handed-over notes. It stays put as more work
+/// arrives, and nothing uncounted before that member changes it, even an
+/// item that led the call's run while it ran and settles as a row apart.
 func actionGroupID(_ key: String) -> String {
     "action-group:\(key)"
 }
@@ -508,13 +508,13 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
             arranged.append(.row(row))
             continue
         }
-        for (index, step) in run.steps.enumerated() {
+        for step in run.steps {
             guard step.isOrdinaryAction else {
                 close()
                 arranged.append(.step(step))
                 continue
             }
-            if id == nil { id = actionGroupID(index == 0 ? run.key : step.key) }
+            if id == nil { id = actionGroupID(step.key) }
             stretch.append(step)
         }
     }

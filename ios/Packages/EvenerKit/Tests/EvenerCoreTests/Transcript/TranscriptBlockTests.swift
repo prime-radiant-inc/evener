@@ -846,6 +846,21 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(shape(closed) == ["user", "actions:6:closed", "prose0"])
     }
 
+    @Test func aGroupKeepsItsIdWhenAnUnknownItemBeforeItsFirstCallSettles() async throws {
+        // An item of a type this build does not know waits in the liveness
+        // line while it runs, then settles ahead of the call.
+        let running = makeItem("future", "futureItem", status: "inProgress") { $0.callId = "call-future" }
+        var settled = running
+        settled.status = "completed"
+        for level in TranscriptVerbosity.allCases {
+            let live = await arrange([makeTurn([user("u"), running, tool("b")], status: "inProgress")], verbosity: level)
+            let done = await arrange([makeTurn([user("u"), settled, tool("b")])], verbosity: level)
+            let before = try #require(actionGroup(live), "at \(level.rawValue)")
+            let after = try #require(actionGroup(done), "at \(level.rawValue)")
+            #expect(before.block.id == after.block.id, "at \(level.rawValue)")
+        }
+    }
+
     @Test func hookResultsAloneMakeAStretch() async throws {
         let turn = makeTurn([
             user("u"),
