@@ -2317,6 +2317,41 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(retry)
     }
 
+    /// The failed session failed twice. The latest failure, which Retry can
+    /// still act on, is a card on the replies' edge with Retry on it. The
+    /// older one is a row: the failed mark in the column ahead of its words,
+    /// nothing to retry, and its details open in place.
+    func testARetryableFailedTurnIsACardAndAnOlderOneIsARow() throws {
+        launch("-demo", "-session", "failed")
+        let card = waitFor("transcript.row.failure")
+        let retry = waitFor(card.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch)
+        XCTAssertTrue(retry.isEnabled)
+        XCTAssertGreaterThan(card.frame.height, Self.rowSlot * 2, "the retryable failure is not a card")
+        let reply = try XCTUnwrap(onScreen("transcript.row.assistant"), "no reply is on screen beside the card")
+        XCTAssertEqual(card.frame.minX, reply.frame.minX, accuracy: 0.5, "the card is not on the replies' edge")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "transcript.row.failure").count, 1,
+            "more than one failure is a card")
+        shot("failed-turn-card")
+
+        let row = scrollBack(to: "transcript.row.failedTurn")
+        shot("failed-turn-row")
+        XCTAssertEqual(row.frame.height, Self.rowSlot, accuracy: 0.5, "the older failure is not one row")
+        XCTAssertFalse(row.descendants(matching: .any)["transcript.retry"].exists, "the older failure offers Retry")
+        let failed = row.descendants(matching: .any)["transcript.mark.failed"]
+        XCTAssertTrue(failed.exists, "the older failure has no failed mark")
+        XCTAssertTrue(mark(failed.frame, isOn: row.frame), "the failed mark is not in the row's mark column")
+        // The older turn's reply is on screen above its row.
+        let olderReply = try XCTUnwrap(onScreen("transcript.row.assistant"), "the older turn's reply is not on screen")
+        XCTAssertEqual(row.frame.minX, olderReply.frame.minX, accuracy: 0.5,
+                       "the row's mark column does not start at the replies' edge")
+
+        row.buttons.firstMatch.tap()
+        let opened = waitFor(row.descendants(matching: .any)["transcript.opened"].firstMatch)
+        XCTAssertGreaterThan(opened.frame.minY, row.buttons.firstMatch.frame.minY, "the details are not under the row")
+        XCTAssertFalse(row.descendants(matching: .any)["transcript.retry"].exists, "the opened older failure offers Retry")
+    }
+
     // MARK: A delegate's transcript
 
     func testAuthoredMarkdownLinksOpenTheTaskAndConversation() {
