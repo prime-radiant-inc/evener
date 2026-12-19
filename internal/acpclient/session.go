@@ -90,18 +90,37 @@ const stderrWait = 500 * time.Millisecond
 type promptPipe struct {
 	io.Writer
 	pending atomic.Pointer[chan struct{}]
+	// sessionNewUndelivered is set when a session/new write failed before the
+	// request's whole JSON text reached the harness's stdin.
+	sessionNewUndelivered atomic.Bool
 }
 
+// Write takes one whole frame: the SDK writes each message, newline included,
+// in a single call.
 func (w *promptPipe) Write(frame []byte) (int, error) {
 	n, err := w.Writer.Write(frame)
-	if ready := w.pending.Load(); ready != nil {
-		var envelope struct{ Method string }
-		if json.Unmarshal(frame, &envelope) == nil && envelope.Method == acp.AgentMethodSessionPrompt {
-			w.pending.Store(nil)
-			close(*ready)
-		}
+	// frame[:n] is all the harness can have read. Without the request's whole
+	// JSON text no reader can decode it; a request missing only its newline may
+	// still be decoded, by a streaming reader or by a line reader at end of
+	// input, so it counts as delivered.
+	if err != nil && !json.Valid(frame[:n]) && frameMethod(frame) == acp.AgentMethodSessionNew {
+		w.sessionNewUndelivered.Store(true)
+	}
+	if ready := w.pending.Load(); ready != nil && frameMethod(frame) == acp.AgentMethodSessionPrompt {
+		w.pending.Store(nil)
+		close(*ready)
 	}
 	return n, err
+}
+
+// frameMethod is a frame's JSON-RPC method, or "" for a response or a frame
+// that does not decode.
+func frameMethod(frame []byte) string {
+	var envelope struct{ Method string }
+	if json.Unmarshal(frame, &envelope) != nil {
+		return ""
+	}
+	return envelope.Method
 }
 
 const closeLimit = 2 * time.Second
@@ -376,14 +395,18 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 		}
 		return nil
 	}
-	// Pending unless the harness answers with an error or with no session id: a
-	// request that may have created a session is never reported as refused. A
-	// failed NewSession may still follow such an answer, read just before the
-	// deadline, so the reply watcher decides.
+	// Pending unless the request never reached the harness, or the harness
+	// answers with an error or with no session id: a request that may have
+	// created a session is never reported as refused. A failed NewSession may
+	// still follow such an answer, read just before the deadline, so the reply
+	// watcher decides.
 	s.setTrace(StepSessionNew, SessionNewPending)
 	before := s.replies.counts()
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
-	if (err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession(before)) {
+	switch {
+	case err != nil && s.input.sessionNewUndelivered.Load():
+		s.setTrace(StepSessionNew, SessionNewNotSent)
+	case (err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession(before)):
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {

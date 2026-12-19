@@ -24,7 +24,9 @@ const (
 type SessionNewState int
 
 const (
-	// SessionNewNotSent means no session/new request reached the harness.
+	// SessionNewNotSent means no session/new request reached the harness: none
+	// was sent, or its write failed before the request's whole JSON text was on
+	// the harness's stdin.
 	SessionNewNotSent SessionNewState = iota
 	// SessionNewPending means the request was sent and no reply arrived, so the
 	// harness may have created a session.
