@@ -91,9 +91,7 @@ const stderrWait = 500 * time.Millisecond
 // write lock. Cancel must not overtake a prompt that is still being marshaled.
 type promptPipe struct {
 	io.Writer
-	pending atomic.Pointer[chan struct{}]
-	// sessionNewID is the id of the session/new request written, trimmed of
-	// whitespace.
+	pending      atomic.Pointer[chan struct{}]
 	sessionNewID atomic.Pointer[json.RawMessage]
 	// sessionNewUndelivered is set when a session/new write failed before the
 	// request's whole JSON text reached the harness's stdin.
