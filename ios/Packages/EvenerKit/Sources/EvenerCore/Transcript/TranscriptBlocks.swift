@@ -162,7 +162,7 @@ extension TranscriptBlock.Content {
 
     /// Whether the block is a warning: one the thread could not place in a
     /// turn, or a warning item. A notice that needs attention is a notice.
-    private var isWarning: Bool {
+    public var isWarning: Bool {
         switch self {
         case .warning: return true
         case .row(let row, _):

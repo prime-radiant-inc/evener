@@ -249,18 +249,9 @@ struct TranscriptBlockView: View, Equatable {
     /// Whether a row that is not a call has a status mark in its column: a
     /// hook that failed, or a warning.
     private var carriesMark: Bool {
-        switch block.content {
-        case .warning: return true
-        case .row(let row, _):
-            switch row.content {
-            case .notice(let notice): return notice.failedHook || notice.needsAttention
-            case .failure(let failure):
-                if case .warning = failure.kind { return true }
-                return false
-            default: return false
-            }
-        default: return false
-        }
+        if block.content.isWarning { return true }
+        guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+        return notice.failedHook || notice.needsAttention
     }
 
     private var toggle: () -> Void {
