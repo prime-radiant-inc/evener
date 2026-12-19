@@ -23,10 +23,12 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 		res        acpdiag.Resolution
 		found      bool
 		resolved   bool
+		sandbox    bool
 		inspectErr error
 		err        error
 		want       acpdiag.Class
 	}{
+		{name: "sandbox refusal beats missing program", sandbox: true, found: true, res: acpdiag.Resolution{Missing: &acpprofile.MissingFact{Program: "pi"}}, want: acpdiag.ClassSandboxRefused},
 		{name: "inspect error", inspectErr: errors.New("parse"), want: acpdiag.ClassRegistryUnreadable},
 		{name: "not found", found: false, want: acpdiag.ClassNotEnabled},
 		{name: "missing program", found: true, res: acpdiag.Resolution{Missing: &acpprofile.MissingFact{Program: "pi"}}, want: acpdiag.ClassProgramMissing},
@@ -90,7 +92,7 @@ func TestClassifyFirstMatchWins(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classify(tc.res, tc.found, tc.resolved, tc.inspectErr, tc.err); got != tc.want {
+			if got := classify(tc.res, tc.sandbox, tc.found, tc.resolved, tc.inspectErr, tc.err); got != tc.want {
 				t.Fatalf("classify = %q, want %q", got, tc.want)
 			}
 		})

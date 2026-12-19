@@ -212,3 +212,41 @@ func TestDiagnoseSpawnFailureRendersNoExit(t *testing.T) {
 		t.Fatal("control: an initialize-step render dropped the exit")
 	}
 }
+
+func TestDiagnoseSandboxRefusedNeverRunsAgent(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	marker := filepath.Join(bin, "ran")
+	agent := filepath.Join(bin, "office-agent")
+	script := "#!/bin/sh\ntouch '" + marker + "'\n"
+	if err := os.WriteFile(agent, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry := "[[harness]]\nid='office'\ncommand='" + agent + "'\nenv=['OFFICE_TOKEN']\n"
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte(registry), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := acpprofile.Lookup(root, "office")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, ok := Diagnose(context.Background(), Input{
+		Root: root, ID: "office", Profile: profile, Resolved: true, SandboxRefused: true,
+		Err: errors.New("refused"), Env: os.Environ(),
+	})
+	if !ok {
+		t.Fatal("Diagnose declined a failure")
+	}
+	if d.Class != acpdiag.ClassSandboxRefused {
+		t.Fatalf("Class = %q, want %q", d.Class, acpdiag.ClassSandboxRefused)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the agent ran (stat err %v)", err)
+	}
+	if d.AgentVersion != "" || d.DeclaredEnv != nil {
+		t.Fatalf("agent facts set for a refused launch: version %q env %v", d.AgentVersion, d.DeclaredEnv)
+	}
+	if d.NextStep == "" {
+		t.Fatal("NextStep is empty")
+	}
+}

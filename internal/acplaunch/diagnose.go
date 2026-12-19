@@ -25,6 +25,9 @@ type Input struct {
 	// KeepCancelled reports a cancelled launch too, for a caller that is
 	// stopped from outside and whose stopper decides what the stop means.
 	KeepCancelled bool
+	// SandboxRefused reports that the hub's launch admission refused the launch;
+	// no harness ran.
+	SandboxRefused bool
 }
 
 // Diagnose classifies a failed launch from the profile's inventory facts and
@@ -49,14 +52,15 @@ func Diagnose(ctx context.Context, in Input) (acpdiag.Diagnostic, bool) {
 	} else if found {
 		d.Resolution = acpdiag.ResolutionFrom(entry)
 	}
-	d.Class = classify(d.Resolution, found && entry.Registered, in.Resolved, inspectErr, in.Err)
+	resolved := in.Resolved && !in.SandboxRefused
+	d.Class = classify(d.Resolution, in.SandboxRefused, found && entry.Registered, resolved, inspectErr, in.Err)
 
 	if le, ok := errors.AsType[*acpclient.LaunchError](in.Err); ok {
 		d.Step, d.ElapsedMS, d.Exit, d.Stderr = string(le.Step), le.Elapsed.Milliseconds(), acpdiag.Exit(le.Exit), le.Stderr
 		d.Peer = (*acpdiag.PeerError)(le.Peer)
 		d.InitializeName, d.InitializeVersion = le.InitializeName, le.InitializeVersion
 	}
-	if in.Resolved {
+	if resolved {
 		secrets := in.Profile.Secrets(in.Profile.NewCommand(ctx, in.WorkingDir))
 		d.AgentVersion = acpclient.ScrubIdentity(in.Profile.Version(ctx), secrets)
 		for _, name := range in.Profile.DeclaredEnv() {
