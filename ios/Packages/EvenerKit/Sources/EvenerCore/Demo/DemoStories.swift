@@ -780,7 +780,8 @@ extension DemoWorld {
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
             (DemoProjects.tidewater, "Profile launch time on older devices", 600, true, exchange(
                 "Launch takes three seconds on older phones. Where does the time go?",
-                [DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
+                [DemoRound(preface: [quietJobsReminders], prose: "Two jobs have gone quiet; leaving them running for now."),
+                 DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
                  DemoRound(prose: "Reading the launch path.", tools: [
                     DemoTools.read("Tidewater/App/TidewaterApp.swift", "Read the app entry point", """
                     @main struct TidewaterApp: App {
@@ -876,6 +877,22 @@ extension DemoWorld {
             output: "[image: png, \(size) bytes, base64 data follows]",
             outputImages: [OutputImage(source: "read-file", name: "launch-trace.png", mediaType: "image/png", size: size,
                                        url: url, sha: sha, path: path)])
+    }
+
+    /// Two reminders about quiet shell jobs that reached the agent in one
+    /// steer, each a notification that folds on its own.
+    private var quietJobsReminders: ThreadItem {
+        Self.silentJobsReminders(
+            """
+            1 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
+            unexpected, stop it with job_stop.
+            - job_5d21a7c4e093: running 14m, last output 11m ago: xcrun simctl launch --console booted tidewater
+            """,
+            """
+            1 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
+            unexpected, stop it with job_stop.
+            - job_e8b6f1027c3a: running 26m, last output 12m ago: tail -f /tmp/tidewater-launch.log
+            """)
     }
 
     /// An MCP link check that failed with a report of every broken link and

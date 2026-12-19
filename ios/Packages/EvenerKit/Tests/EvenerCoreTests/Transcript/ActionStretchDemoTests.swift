@@ -64,7 +64,8 @@ import Testing
     }
 
     @Test func twoRemindersDeliveredTogetherEachFoldOnTheirOwn() async throws {
-        let (harness, presentation) = try await transcriptRows(at: .intent)
+        // The launch-time conversation, by the ref the UI tests launch it with.
+        let (harness, presentation) = try await transcriptRows(at: .intent, ref: "local:56cebc86a2563f2e8ba968")
         defer { withExtendedLifetime(harness) {} }
         let steer = try #require(presentation.blocks.first { block in
             guard let notifications = notice(in: block)?.notifications else { return false }

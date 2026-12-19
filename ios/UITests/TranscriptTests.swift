@@ -723,7 +723,7 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testAnOpenedImageReadShowsItsImageInsideTheBlockAboveItsDetailsRow() {
-        // The launch-time session opens with a read of an image.
+        // The launch-time session's first call is a read of an image.
         launch("-demo", "-session", "local:56cebc86a2563f2e8ba968", "-sheet", "settings")
         setTranscriptVerbosity("intent")
         waitFor("transcript.row.assistant")
@@ -1029,6 +1029,9 @@ final class TranscriptTests: EvenerUITestCase {
     private func openFromTheBoard(titled title: String) {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "board.row.", title)).firstMatch
+        // An older conversation's row is further down the Board.
+        waitFor("board")
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
         waitFor(row).tap()
         waitFor("transcript")
     }
@@ -1085,7 +1088,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testNotificationsDeliveredTogetherFoldOneByOne() throws {
-        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        // The launch-time conversation, which no other test counts.
+        launch("-demo", "transcript-rows", "-session", "local:56cebc86a2563f2e8ba968")
         let steer = try steerOfFoldingNotifications()
         let rows = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
         let (first, second) = (rows.element(boundBy: 0), rows.element(boundBy: 1))
@@ -1100,6 +1104,16 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor(opened(second))
         XCTAssertTrue(opened(first).exists)
         shot("notifications-both-open")
+        // At the live end the opened words push the first row up, under the
+        // conversation's heading or out of view.
+        let transcript = waitFor("transcript")
+        let covers = [element("conversation.heading"), element("conversation.status")]
+        for _ in 0..<8 {
+            let top = max(readableArea().minY, covers.filter(\.exists).map(\.frame.maxY).max() ?? 0)
+            if first.buttons.firstMatch.frame.minY >= top { break }
+            drag(transcript, by: 160)
+            waitUntilStill(transcript, "the transcript is at rest")
+        }
         first.buttons.firstMatch.tap()
         waitUntilGone(opened(first))
         XCTAssertTrue(opened(second).exists, "folding one notification folded the other")

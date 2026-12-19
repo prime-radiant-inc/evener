@@ -67,11 +67,9 @@ extension DemoWorld {
         ]),
         // The race run's ending reaches the agent as a turn of its own,
         // whose first row stands straight under the last turn's reply.
-        // Two reminders delivered together follow it.
         DemoTurnScript(input: .none, rounds: [
             DemoRound(preface: [Self.jobEnded(session.jobs.last!)],
                       prose: "The race run has ended; endpoint 07 is its only failure."),
-            DemoRound(preface: [quietJobsReminders], prose: "Two jobs have gone quiet; leaving them running for now."),
         ]),
         // The agent ends a turn quietly, with a note and its commentary.
         DemoTurnScript(input: .none, rounds: [DemoRound(preface: [quietNote])]),
@@ -80,22 +78,6 @@ extension DemoWorld {
         DemoTurnScript(input: .none, rounds: [DemoRound(preface: [longNotice, shortNotice, errorNotice, warningNotice])]),
         ])
         markSeen(session)
-    }
-
-    /// Two reminders about quiet shell jobs that reached the agent in one
-    /// steer, each a notification that folds on its own.
-    private var quietJobsReminders: ThreadItem {
-        Self.silentJobsReminders(
-            """
-            1 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
-            unexpected, stop it with job_stop.
-            - job_5d21a7c4e093: running 14m, last output 11m ago: go run ./tools/receiver -port 9407
-            """,
-            """
-            1 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
-            unexpected, stop it with job_stop.
-            - job_e8b6f1027c3a: running 26m, last output 12m ago: tail -f /var/log/dispatch/retries.log
-            """)
     }
 
     /// An error the session reported in a turn that did not fail, as the
