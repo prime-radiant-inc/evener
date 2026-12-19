@@ -331,6 +331,28 @@ struct FoldStateTests {
         await wire.close()
     }
 
+    @Test func editingADefaultWaitingToSaveIsAChangeMadeOnThePhone() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(
+            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let display = hub.transcriptDisplay
+        await wire.drop()
+        display.edit(.mobile, .intent)
+        display.save(.mobile)
+        try #require(display.waitingToSave(.mobile))
+        try await settled("the saved default applies at once") { presentation.arrangedVerbosity == .intent }
+        let opened = try WhatWasOpened(in: presentation)
+
+        // A new edit takes the place of the default waiting to save, so the
+        // phone shows the hub's default again.
+        display.edit(.mobile, .full)
+        try await settled("the phone's change applies at once") { presentation.arrangedVerbosity == .tools }
+        #expect(opened.isReset(in: presentation, at: .tools))
+        await wire.close()
+    }
+
     @Test func aClosedConversationResetsAfterPhoneChangesThatEndAtItsLevel() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(on: storage, turn: stretchesThenJobEndings)

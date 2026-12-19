@@ -100,9 +100,13 @@ public final class TranscriptDisplayStore {
     }
     public func edit(_ layout: TranscriptViewportClass, _ value: TranscriptDisplayConfig) {
         guard !saving.contains(layout) else { return }
+        let before = effective
         let base = saved.drafts[layout]?.base ?? confirmed(layout)
         saved.drafts[layout] = value == confirmed(layout).config ? nil : Draft(config: value, base: base)
         failed.remove(layout)
+        // An edit that takes the place of a default waiting to save changes
+        // what the phone shows.
+        if effective != before { changedOnThisPhone(from: before) }
         persist()
     }
     public func discard(_ layout: TranscriptViewportClass) {
