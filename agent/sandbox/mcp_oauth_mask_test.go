@@ -220,11 +220,6 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 			host.EvenerStateRoot = root
 			return filepath.Join(root, "mcp-oauth")
 		}},
-		{"hub state root", func(host *HostFacts, base string) string {
-			root := filepath.Join(base, "hub-state")
-			host.EvenerHubStateRoot = root
-			return filepath.Join(root, "mcp-oauth")
-		}},
 		{"carried root", func(host *HostFacts, base string) string {
 			store := filepath.Join(base, "host-state", "mcp-oauth")
 			host.EvenerMCPOAuthStoreRoot = store
@@ -259,6 +254,18 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("inactive hub state fallback is not created", func(t *testing.T) {
+		t.Parallel()
+		host := bwrapHost()
+		root := filepath.Join(canonicalTempDir(t), "hub-state")
+		host.EvenerHubStateRoot = root
+		store := filepath.Join(root, "mcp-oauth")
+		mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t))
+		if _, err := os.Lstat(store); !os.IsNotExist(err) {
+			t.Fatalf("inactive hub state MCP OAuth fallback %q was created: %v", store, err)
+		}
+	})
 
 	t.Run("non-bwrap paths leave store absent", func(t *testing.T) {
 		t.Parallel()
@@ -322,4 +329,126 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 			t.Fatal("Resolve accepted a broken symlink MCP OAuth store root")
 		}
 	})
+}
+
+func TestInactiveMCPOAuthFallbackStoreDoesNotAbortSandboxStartup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("absent fallback under read-only state home", func(t *testing.T) {
+		t.Parallel()
+		requireUnwritableDir(t)
+		base := canonicalTempDir(t)
+		stateHome := filepath.Join(base, "read-only-state-home")
+		if err := os.MkdirAll(stateHome, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stateHome, 0o700) })
+		carriedStore := filepath.Join(base, "writable-state", "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(carriedStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		carriedRecord := filepath.Join(carriedStore, "tokens", "credential.json")
+		if err := os.WriteFile(carriedRecord, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(stateHome, "evener")
+		fallbackStore := filepath.Join(stateRoot, "mcp-oauth")
+		host := bwrapHost()
+		host.EvenerStateRoot = stateRoot
+		host.EvenerMCPOAuthStoreRoot = carriedStore
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		if _, err := os.Lstat(fallbackStore); !os.IsNotExist(err) {
+			t.Fatalf("inactive fallback store %q must stay absent: %v", fallbackStore, err)
+		}
+		if rp.FileToolCanRead(carriedRecord) || !rp.Masks(carriedRecord) || !rp.MasksWrite(carriedRecord) {
+			t.Fatalf("carried store record %q must be masked: read=%v masks=%v writeMasked=%v",
+				carriedRecord, rp.FileToolCanRead(carriedRecord), rp.Masks(carriedRecord), rp.MasksWrite(carriedRecord))
+		}
+		args := buildBwrapArgv(rp, "", cwd)
+		if !hasSeq(args, "--tmpfs", carriedStore) {
+			t.Fatalf("bwrap argv must mask carried OAuth store %q: %v", carriedStore, args)
+		}
+	})
+
+	t.Run("existing fallback remains masked beside carried store", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		stateRoot := filepath.Join(base, "state")
+		fallbackStore := filepath.Join(stateRoot, "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(fallbackStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fallbackRecord := filepath.Join(fallbackStore, "tokens", "credential.json")
+		if err := os.WriteFile(fallbackRecord, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		carriedStore := filepath.Join(base, "carried", "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(carriedStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerStateRoot = stateRoot
+		host.EvenerMCPOAuthStoreRoot = carriedStore
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		if rp.FileToolCanRead(fallbackRecord) || !rp.Masks(fallbackRecord) || !rp.MasksWrite(fallbackRecord) {
+			t.Fatalf("existing fallback store record %q must be masked: read=%v masks=%v writeMasked=%v",
+				fallbackRecord, rp.FileToolCanRead(fallbackRecord), rp.Masks(fallbackRecord), rp.MasksWrite(fallbackRecord))
+		}
+		args := buildBwrapArgv(rp, "", cwd)
+		for _, store := range []string{carriedStore, fallbackStore} {
+			if !hasSeq(args, "--tmpfs", store) {
+				t.Fatalf("bwrap argv must mask OAuth store %q: %v", store, args)
+			}
+		}
+	})
+}
+
+func TestUnwritableActiveMCPOAuthStoreStillFailsSandboxStartup(t *testing.T) {
+	t.Parallel()
+	requireUnwritableDir(t)
+	base := canonicalTempDir(t)
+	stateHome := filepath.Join(base, "read-only-state-home")
+	if err := os.MkdirAll(stateHome, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stateHome, 0o700) })
+	for _, tc := range []struct {
+		name      string
+		configure func(host *HostFacts)
+	}{
+		{"active state-root store", func(host *HostFacts) {
+			host.EvenerStateRoot = filepath.Join(stateHome, "evener")
+		}},
+		{"active carried store", func(host *HostFacts) {
+			host.EvenerMCPOAuthStoreRoot = filepath.Join(stateHome, "mcp-oauth")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := bwrapHost()
+			tc.configure(&host)
+			if _, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t)); err == nil {
+				t.Fatal("Resolve accepted an uncreatable active MCP OAuth store root")
+			}
+		})
+	}
+}
+
+func requireUnwritableDir(t *testing.T) {
+	t.Helper()
+	probeDir := filepath.Join(t.TempDir(), "probe")
+	if err := os.MkdirAll(probeDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll probe: %v", err)
+	}
+	if err := os.Chmod(probeDir, 0o500); err != nil {
+		t.Fatalf("Chmod probe: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(probeDir, 0o700) })
+	f, err := os.OpenFile(filepath.Join(probeDir, "check"), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_ = f.Close()
+		_ = os.Remove(filepath.Join(probeDir, "check"))
+		t.Skipf("host allows writes into mode-0500 dir (euid=%d)", os.Geteuid())
+	}
 }

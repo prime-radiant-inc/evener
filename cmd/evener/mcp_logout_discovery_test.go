@@ -546,3 +546,155 @@ func TestMCPLogoutPluginDecodeFailuresAreScopedToRequestedServer(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPLogoutResolvesTrustedConfigURLCommandOnlyForTarget(t *testing.T) {
+	const (
+		issuer   = "https://issuer.example.test"
+		betaURL  = "https://logout-unrelated-command-url.example.test/mcp"
+		alphaURL = "https://logout-command-url.example.test/mcp"
+	)
+	endpoint := mcpCanonicalEndpoint(t, alphaURL)
+	for _, source := range []string{"explicit mcp-config", "global config"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("EVENER_NO_USER_SKILLS", "")
+			t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+			configHome := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", configHome)
+
+			targetMarker := filepath.Join(t.TempDir(), "target-command-ran")
+			unrelatedMarker := filepath.Join(t.TempDir(), "unrelated-command-ran")
+			servers := map[string]map[string]any{
+				"alpha": {
+					"type": "http",
+					"url":  "$(touch " + targetMarker + "; printf %s " + alphaURL + ")",
+				},
+				"beta": {
+					"type": "http",
+					"url":  "$(touch " + unrelatedMarker + "; printf %s " + betaURL + ")",
+				},
+			}
+			args := []string{"logout", "--dir", t.TempDir()}
+			switch source {
+			case "explicit mcp-config":
+				configPath := filepath.Join(t.TempDir(), "mcp.json")
+				writeMCPConfigFile(t, configPath, servers)
+				args = append(args, "--mcp-config", configPath)
+			case "global config":
+				writeMCPConfigFile(t, filepath.Join(configHome, "evener", "mcp.json"), servers)
+			}
+			stateDir := filepath.Join(t.TempDir(), "state")
+			storeRoot := filepath.Join(stateDir, "mcp-oauth")
+			seedMCPTokenChallengeClient(t, storeRoot, issuer, endpoint)
+			args = append(args, "--state-dir", stateDir, "alpha")
+
+			var stdout, stderr bytes.Buffer
+			if err := runMCP(args, strings.NewReader(""), &stdout, &stderr); err != nil {
+				t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+			}
+			if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+				t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+			}
+			if _, err := os.Stat(targetMarker); err != nil {
+				t.Fatalf("trusted target URL command did not run: %v", err)
+			}
+			if _, err := os.Stat(unrelatedMarker); !os.IsNotExist(err) {
+				t.Fatalf("logout executed an unrelated server URL command: marker stat err = %v", err)
+			}
+			store, err := mcpauth.OpenStore(storeRoot)
+			if err != nil {
+				t.Fatalf("OpenStore: %v", err)
+			}
+			if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+				t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+			}
+		})
+	}
+}
+
+func TestMCPLogoutRefusesUntrustedCommandURL(t *testing.T) {
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const (
+		issuer      = "https://issuer.example.test"
+		endpointURL = "https://logout-project-command-url.example.test/mcp"
+	)
+	endpoint := mcpCanonicalEndpoint(t, endpointURL)
+	marker := filepath.Join(t.TempDir(), "project-command-ran")
+	projectDir := t.TempDir()
+	gittest.Run(t, projectDir, "init", "-q")
+	writeMCPConfigFile(t, filepath.Join(projectDir, ".evener", "mcp.json"), map[string]map[string]any{
+		"alpha": {
+			"type": "http",
+			"url":  "$(touch " + marker + "; printf %s " + endpointURL + ")",
+		},
+	})
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, issuer, endpoint)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", projectDir, "--state-dir", stateDir, "alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("logout accepted untrusted project command URL: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "deleted=true") {
+		t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("logout executed an untrusted project URL command: marker stat err = %v", err)
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 1 {
+		t.Fatalf("tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(endpoint); err != nil || !found {
+		t.Fatalf("challenge after failed logout found=%t, err=%v; want preserved", found, err)
+	}
+}
+
+func TestMCPLogoutRefusesUnresolvableTrustedCommandURL(t *testing.T) {
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const (
+		issuer      = "https://issuer.example.test"
+		endpointURL = "https://logout-unresolvable-command-url.example.test/mcp"
+	)
+	endpoint := mcpCanonicalEndpoint(t, endpointURL)
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"alpha": {
+			"type": "http",
+			"url":  "$(exit 1)",
+		},
+	})
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, issuer, endpoint)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--mcp-config", configPath, "alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("logout accepted unresolvable trusted URL command: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "deleted=true") {
+		t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 1 {
+		t.Fatalf("tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(endpoint); err != nil || !found {
+		t.Fatalf("challenge after failed logout found=%t, err=%v; want preserved", found, err)
+	}
+}

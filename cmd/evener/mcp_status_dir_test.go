@@ -151,3 +151,73 @@ func TestMCPStatusUsesLaunchPathForBareStdioCommand(t *testing.T) {
 		t.Fatalf("bare row = %v, want available from launch PATH\nstdout=%s\nstderr=%s", rows["bare"], stdout.String(), stderr.String())
 	}
 }
+
+func TestMCPStatusAnchorsRelativeAndEmptyLaunchPathToSelectedDir(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir mutate process-wide state.
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	launchRoot := t.TempDir()
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
+
+	projectDir := t.TempDir()
+	gittest.Run(t, projectDir, "init", "-q")
+	invokingDir := t.TempDir()
+	absoluteDir := t.TempDir()
+
+	writeExecutable := func(dir, name string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		relSelected   = "evener-status-rel-selected"
+		relInvoking   = "evener-status-rel-invoking"
+		emptySelected = "evener-status-empty-selected"
+		emptyInvoking = "evener-status-empty-invoking"
+		absCommand    = "evener-status-abs-command"
+	)
+	writeExecutable(filepath.Join(projectDir, "bin"), relSelected)
+	writeExecutable(filepath.Join(invokingDir, "bin"), relInvoking)
+	writeExecutable(projectDir, emptySelected)
+	writeExecutable(invokingDir, emptyInvoking)
+	writeExecutable(absoluteDir, absCommand)
+
+	// PATH entries: absolute, relative "bin", and empty (the working directory).
+	launchPath := strings.Join([]string{absoluteDir, "bin", ""}, string(os.PathListSeparator))
+	launchTOML := fmt.Sprintf("[env]\nPATH = %q\n", launchPath)
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
+		t.Fatalf("writing launch.toml: %v", err)
+	}
+	writeMCPConfigFile(t, filepath.Join(projectDir, ".evener", "mcp.json"), map[string]map[string]any{
+		"rel-selected":   {"type": "stdio", "command": relSelected},
+		"rel-invoking":   {"type": "stdio", "command": relInvoking},
+		"empty-selected": {"type": "stdio", "command": emptySelected},
+		"empty-invoking": {"type": "stdio", "command": emptyInvoking},
+		"absolute":       {"type": "stdio", "command": absCommand},
+	})
+	t.Chdir(invokingDir)
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", projectDir, "--state-dir", stateDir,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ := parseMCPStatusOutput(t, stdout.String())
+	for name, want := range map[string]string{
+		"rel-selected":   "available",
+		"rel-invoking":   "missing",
+		"empty-selected": "available",
+		"empty-invoking": "missing",
+		"absolute":       "available",
+	} {
+		if rows[name]["status"] != want {
+			t.Errorf("%s row = %v, want %s\nstdout=%s\nstderr=%s", name, rows[name], want, stdout.String(), stderr.String())
+		}
+	}
+}

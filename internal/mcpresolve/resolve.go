@@ -33,10 +33,10 @@ type Inputs struct {
 	PluginDirs          []string
 	EnabledPlugins      *[]string
 	// TolerantOAuth selects logout discovery: only the endpoint plus any
-	// available client ID and secret are resolved, unrelated fields and command
-	// expressions stay unevaluated, and an unresolved endpoint stays in its
-	// layer to shadow lower-priority declarations instead of failing the server
-	// entry.
+	// available client ID and secret are resolved, unrelated fields and
+	// servers' command expressions stay unevaluated, and an unresolved endpoint
+	// stays in its layer to shadow lower-priority declarations instead of
+	// failing the server entry.
 	TolerantOAuth bool
 	// TargetServer names the server a tolerant logout is resolving. When the
 	// named server is already declared by a layer above plugins, plugin decode
@@ -117,6 +117,7 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 		// A declaration above every plugin layer already identifies the named
 		// server, and there is no required plugin selection to validate.
 		result.Configs = mcpconfig.Merge(nil, baseConfigs, overrideConfigs)
+		resolveLogoutTargetURL(in, mode, result.Configs)
 		return result, nil
 	}
 
@@ -175,7 +176,22 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	}
 
 	result.Configs = mcpconfig.Merge(pluginConfigs, baseConfigs, overrideConfigs)
+	resolveLogoutTargetURL(in, mode, result.Configs)
 	return result, nil
+}
+
+// resolveLogoutTargetURL evaluates a deferred endpoint command expression only
+// for the requested logout server, using the trusted launch expansion
+// environment its layer was parsed with.
+func resolveLogoutTargetURL(in Inputs, mode mcpconfig.DiscoveryMode, configs []mcpconfig.ServerConfig) {
+	if mode != mcpconfig.LogoutDiscovery || in.TargetServer == "" {
+		return
+	}
+	for i := range configs {
+		if configs[i].Name == in.TargetServer {
+			mcpconfig.ResolveDeferredLogoutURL(&configs[i], in.LaunchEnv)
+		}
+	}
 }
 
 // Find returns the named server config from configs.

@@ -56,6 +56,16 @@ type ServerConfig struct {
 	// higher-precedence declaration still shadows lower-precedence servers,
 	// and logout refuses it rather than falling back to another endpoint.
 	EndpointUnresolved bool `json:"-"`
+	// LogoutURLRaw holds a logout-discovery endpoint whose expansion was
+	// deferred because it contains a command expression. Only the winning
+	// declaration's URL is resolved later, through ResolveDeferredLogoutURL,
+	// so logout never runs an unrelated server's command.
+	LogoutURLRaw string `json:"-"`
+	// LogoutURLTrusted reports whether a deferred logout endpoint came from a
+	// user-authored layer (the global or an explicit config), whose command
+	// expressions are allowed. Untrusted project and plugin declarations stay
+	// unresolved.
+	LogoutURLTrusted bool `json:"-"`
 }
 
 // OAuthEligible reports whether the server can use automatic OAuth: it uses an
@@ -141,10 +151,12 @@ const (
 	// LogoutDiscovery resolves the server layers named logout inspects: only
 	// the endpoint, transport, static header names, and any available client ID
 	// and secret are resolved. Command, argument, environment, and header
-	// values are left unevaluated, and command expressions are never executed,
-	// so logout does not run configured commands. Redirect URI, metadata URL,
-	// and scope fields are ignored. An endpoint that cannot be resolved stays
-	// in its layer marked EndpointUnresolved to preserve declaration precedence.
+	// values are left unevaluated, and URL command expressions are deferred to
+	// ResolveDeferredLogoutURL so only the trusted winning declaration's
+	// command runs when the named server is resolved. Redirect URI, metadata
+	// URL, and scope fields are ignored. An endpoint that cannot be resolved
+	// stays in its layer marked EndpointUnresolved to preserve declaration
+	// precedence.
 	LogoutDiscovery
 )
 
@@ -212,7 +224,7 @@ func loadFileWithEnv(path string, env valueexpr.Env) ([]ServerConfig, error) {
 func loadFileWithEnvMode(path string, env valueexpr.Env, mode DiscoveryMode) ([]ServerConfig, error) {
 	return loadFile(path, func(s string) (string, error) {
 		return expandEnvVarsInEnv(s, env)
-	}, mode)
+	}, mode, true)
 }
 
 // LoadFileUntrusted is LoadFile for a config layer evener does not author —
@@ -234,7 +246,7 @@ func LoadFileUntrusted(path string) ([]ServerConfig, error) {
 func loadFileUntrustedWithEnv(path string, env valueexpr.Env) ([]ServerConfig, error) {
 	return loadFile(path, func(s string) (string, error) {
 		return expandEnvVarsUntrustedInEnv(s, env)
-	}, StrictDiscovery)
+	}, StrictDiscovery, false)
 }
 
 // readConfigFile is execenv.ReadFileCapped behind a package variable, so a test
@@ -272,6 +284,10 @@ type layerReadOptions struct {
 	expand func(string) (string, error)
 	// mode selects strict or logout OAuth-field resolution for this layer.
 	mode DiscoveryMode
+	// trusted reports whether this layer is user-authored, so a deferred
+	// logout endpoint may evaluate command expressions when the requested
+	// server is resolved.
+	trusted bool
 	// authorize decides per entry: which expander parses it, and whether the
 	// launch authorized it. Nil parses the layer as one trust class, which is
 	// every layer but an eligible-or-not project layer under a sandboxed
@@ -337,10 +353,10 @@ func readLayer(path string, opts layerReadOptions) (layerRead, error) {
 		evidence.ServerDigests = projectServerDigests(cf.MCPServers)
 	}
 	if opts.authorize == nil {
-		configs, err := parseServerMapMode(cf.MCPServers, path, opts.expand, opts.mode)
+		configs, err := parseServerMapMode(cf.MCPServers, path, opts.expand, opts.mode, opts.trusted)
 		return layerRead{Configs: configs, Evidence: evidence}, err
 	}
-	configs, authorized, warnings := parseServerMapAuthorized(cf.MCPServers, path, opts.authorize, opts.mode)
+	configs, authorized, warnings := parseServerMapAuthorized(cf.MCPServers, path, opts.authorize, opts.mode, opts.trusted)
 	return layerRead{Configs: configs, Evidence: evidence, Warnings: warnings, Authorized: authorized}, nil
 }
 
@@ -348,7 +364,7 @@ func readLayer(path string, opts layerReadOptions) (layerRead, error) {
 // entry that parses and warning about each one that does not. Ordering matches
 // parseServerMap, and an empty name is a warning rather than a layer refusal for
 // the same reason: it disables the one entry, not the file.
-func parseServerMapAuthorized(servers map[string]json.RawMessage, source string, authorize layerServerAuthorization, mode DiscoveryMode) ([]ServerConfig, map[string]bool, []string) {
+func parseServerMapAuthorized(servers map[string]json.RawMessage, source string, authorize layerServerAuthorization, mode DiscoveryMode, trusted bool) ([]ServerConfig, map[string]bool, []string) {
 	configs := make([]ServerConfig, 0, len(servers))
 	authorized := make(map[string]bool, len(servers))
 	var warnings []string
@@ -372,7 +388,7 @@ func parseServerMapAuthorized(servers map[string]json.RawMessage, source string,
 			}
 			continue
 		}
-		cfg, err := serverJSONToConfig(name, sj, expand, mode)
+		cfg, err := serverJSONToConfig(name, sj, expand, mode, trusted)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("MCP config %s: MCP server %q: %v", source, name, err))
 			if mode == LogoutDiscovery {
@@ -388,23 +404,23 @@ func parseServerMapAuthorized(servers map[string]json.RawMessage, source string,
 	return configs, authorized, warnings
 }
 
-func loadFile(path string, expand func(string) (string, error), mode DiscoveryMode) ([]ServerConfig, error) {
+func loadFile(path string, expand func(string) (string, error), mode DiscoveryMode, trusted bool) ([]ServerConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading MCP config %s: %w", path, err)
 	}
-	return parseConfigBytesMode(data, path, expand, mode)
+	return parseConfigBytesMode(data, path, expand, mode, trusted)
 }
 
 // parseConfigBytesMode is loadFile's parse half, split out so the project layer
 // can record evidence for exactly the bytes it parsed.
-func parseConfigBytesMode(data []byte, path string, expand func(string) (string, error), mode DiscoveryMode) ([]ServerConfig, error) {
+func parseConfigBytesMode(data []byte, path string, expand func(string) (string, error), mode DiscoveryMode, trusted bool) ([]ServerConfig, error) {
 	var cf mcpConfigFile
 	if err := json.Unmarshal(data, &cf); err != nil {
 		return nil, fmt.Errorf("parsing MCP config %s: %w", path, err)
 	}
 
-	return parseServerMapMode(cf.MCPServers, path, expand, mode)
+	return parseServerMapMode(cf.MCPServers, path, expand, mode, trusted)
 }
 
 // ConfigDigest fingerprints a config layer's bytes. It is the digest
@@ -419,13 +435,13 @@ func ConfigDigest(data []byte) string {
 // ServerConfigs, expanding ${VAR} references in each entry. The source string
 // is used only for error context (e.g. the file path or "inline").
 func ParseServerMap(servers map[string]json.RawMessage, source string) ([]ServerConfig, error) {
-	return parseServerMap(servers, source, expandEnvVars)
+	return parseServerMapMode(servers, source, expandEnvVars, StrictDiscovery, true)
 }
 
 // ParseServerMapUntrusted is ParseServerMap for a config layer evener does not
 // author; a $(command) expression is refused rather than run on the host.
 func ParseServerMapUntrusted(servers map[string]json.RawMessage, source string) ([]ServerConfig, error) {
-	return parseServerMap(servers, source, expandEnvVarsUntrusted)
+	return parseServerMapMode(servers, source, expandEnvVarsUntrusted, StrictDiscovery, false)
 }
 
 // ParseServerMapUntrustedWithLaunchEnv is ParseServerMapUntrusted for a
@@ -446,14 +462,10 @@ func ParseServerMapUntrustedWithLaunchEnvMode(servers map[string]json.RawMessage
 	env := launchOverlayOnlyEnv(launchEnv)
 	return parseServerMapMode(servers, source, func(s string) (string, error) {
 		return expandEnvVarsUntrustedInEnv(s, env)
-	}, mode)
+	}, mode, false)
 }
 
-func parseServerMap(servers map[string]json.RawMessage, source string, expand func(string) (string, error)) ([]ServerConfig, error) {
-	return parseServerMapMode(servers, source, expand, StrictDiscovery)
-}
-
-func parseServerMapMode(servers map[string]json.RawMessage, source string, expand func(string) (string, error), mode DiscoveryMode) ([]ServerConfig, error) {
+func parseServerMapMode(servers map[string]json.RawMessage, source string, expand func(string) (string, error), mode DiscoveryMode, trusted bool) ([]ServerConfig, error) {
 	var configs []ServerConfig
 	for name, raw := range servers {
 		if strings.TrimSpace(name) == "" {
@@ -470,7 +482,7 @@ func parseServerMapMode(servers map[string]json.RawMessage, source string, expan
 			return nil, fmt.Errorf("parsing MCP server %q in %s: %w", name, source, err)
 		}
 
-		cfg, err := serverJSONToConfig(name, sj, expand, mode)
+		cfg, err := serverJSONToConfig(name, sj, expand, mode, trusted)
 		if err != nil {
 			if mode == LogoutDiscovery {
 				configs = append(configs, ServerConfig{Name: name, EndpointUnresolved: true})
@@ -487,13 +499,13 @@ func parseServerMapMode(servers map[string]json.RawMessage, source string, expan
 	return configs, nil
 }
 
-func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (string, error), mode DiscoveryMode) (ServerConfig, error) {
+func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (string, error), mode DiscoveryMode, trusted bool) (ServerConfig, error) {
 	typ := strings.TrimSpace(sj.Type)
 	if typ == "" {
 		typ = "stdio"
 	}
 	if mode == LogoutDiscovery {
-		return serverJSONToLogoutConfig(name, sj, typ, expand)
+		return serverJSONToLogoutConfig(name, sj, typ, expand, trusted)
 	}
 	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, sj.URL); err != nil {
 		return ServerConfig{}, err
@@ -565,34 +577,79 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 // serverJSONToLogoutConfig converts one entry for named logout discovery. It
 // resolves only the transport, endpoint, static header names, and any
 // available client ID and secret: command, argument, environment, and header
-// values are left unevaluated, and command expressions are never executed.
-// Redirect URI, metadata URL, and scope fields are ignored. An endpoint that
-// cannot be resolved stays in the layer marked EndpointUnresolved so it keeps
-// its declaration precedence and logout refuses it.
-func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand func(string) (string, error)) (ServerConfig, error) {
-	url, err := expandLogoutValue(expand, sj.URL)
-	unresolved := err != nil
-	if unresolved {
-		url = ""
-	}
-	if !unresolved {
-		if validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, url) != nil {
+// values are left unevaluated. A URL containing a command expression is
+// deferred with its trust provenance for ResolveDeferredLogoutURL, so an
+// unrelated server's command never runs. Redirect URI, metadata URL, and scope
+// fields are ignored. An endpoint that cannot be resolved stays in the layer
+// marked EndpointUnresolved so it keeps its declaration precedence and logout
+// refuses it.
+func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand func(string) (string, error), trusted bool) (ServerConfig, error) {
+	var url string
+	deferred := false
+	unresolved := false
+	if scan, _ := valueexpr.Scan(sj.URL); len(scan.Commands) > 0 {
+		// Defer URL command expressions until logout knows which declaration
+		// won and whether it is trusted, so unrelated servers' commands never
+		// run during discovery.
+		deferred = true
+		unresolved = true
+	} else {
+		expanded, err := expandLogoutValue(expand, sj.URL)
+		if err != nil {
 			unresolved = true
-			url = ""
+		} else {
+			url = expanded
+			if validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, url) != nil {
+				unresolved = true
+				url = ""
+			}
 		}
 	}
 	oauth, err := logoutOAuthConfig(sj.OAuth, expand)
 	if err != nil {
 		return ServerConfig{}, err
 	}
-	return ServerConfig{
+	cfg := ServerConfig{
 		Name:               name,
 		Type:               typ,
 		URL:                url,
 		Headers:            sj.Headers,
 		OAuth:              oauth,
 		EndpointUnresolved: unresolved,
-	}, nil
+	}
+	if deferred {
+		cfg.LogoutURLRaw = sj.URL
+		cfg.LogoutURLTrusted = trusted
+	}
+	return cfg, nil
+}
+
+// ResolveDeferredLogoutURL evaluates a logout-discovery endpoint whose
+// expansion was deferred because it contains a command expression. Only a
+// trusted declaration (the user-authored global or explicit config) may run
+// the command; untrusted project and plugin declarations stay unresolved. A
+// failed expansion leaves the unresolved marker in place so logout refuses and
+// preserves stored credentials.
+func ResolveDeferredLogoutURL(cfg *ServerConfig, launchEnv map[string]string) {
+	if cfg == nil || cfg.LogoutURLRaw == "" {
+		return
+	}
+	raw := cfg.LogoutURLRaw
+	trusted := cfg.LogoutURLTrusted
+	cfg.LogoutURLRaw = ""
+	cfg.LogoutURLTrusted = false
+	if !trusted {
+		return
+	}
+	url, err := expandEnvVarsInEnv(raw, launchExpansionEnv(launchEnv))
+	if err != nil {
+		return
+	}
+	if validateOAuthCompatibility(cfg.OAuth, cfg.Type, cfg.Headers, url) != nil {
+		return
+	}
+	cfg.URL = url
+	cfg.EndpointUnresolved = false
 }
 
 // logoutOAuthConfig extracts only the OAuth fields revocation can use,
@@ -1515,7 +1572,8 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 			// down. That is the provisioning case: the controller copies a
 			// server whose token arrives later.
 			read, err := readLayer(globalPath, layerReadOptions{
-				mode: o.mode,
+				mode:    o.mode,
+				trusted: true,
 				authorize: func(string, json.RawMessage) (func(string) (string, error), bool) {
 					return expand, true
 				},

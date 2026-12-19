@@ -318,7 +318,7 @@ func TestLogoutDiscoveryRetainsUndecodableEntryAndValidSibling(t *testing.T) {
 
 	authorizedConfigs, authorized, warnings := parseServerMapAuthorized(servers, "global", func(string, json.RawMessage) (func(string) (string, error), bool) {
 		return expandEnvVars, true
-	}, LogoutDiscovery)
+	}, LogoutDiscovery, true)
 	if len(authorizedConfigs) != 2 || len(warnings) == 0 {
 		t.Fatalf("authorized configs = %+v, warnings = %v; want both entries and a decode warning", authorizedConfigs, warnings)
 	}
@@ -331,5 +331,61 @@ func TestLogoutDiscoveryRetainsUndecodableEntryAndValidSibling(t *testing.T) {
 	}
 	if beta, ok := byName["beta"]; !ok || beta.EndpointUnresolved || beta.URL != "https://logout-sibling.example.test/mcp" || !authorized["beta"] {
 		t.Fatalf("beta = %+v, ok=%v, authorized=%v; want valid authorized sibling", beta, ok, authorized["beta"])
+	}
+}
+
+func TestLogoutDiscoveryDefersTrustedURLCommandUntilWinnerResolution(t *testing.T) {
+	const endpointURL = "https://logout-deferred-command.example.test/mcp"
+	marker := filepath.Join(t.TempDir(), "trusted-url-command-ran")
+	data, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"alpha": map[string]any{
+				"type": "http",
+				"url":  "$(touch " + marker + "; printf %s " + endpointURL + ")",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling config: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+
+	configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
+	if err != nil {
+		t.Fatalf("logout discovery: %v", err)
+	}
+	if len(configs) != 1 || !configs[0].EndpointUnresolved || configs[0].URL != "" || configs[0].LogoutURLRaw == "" || !configs[0].LogoutURLTrusted {
+		t.Fatalf("configs = %+v, want deferred trusted endpoint", configs)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("logout discovery executed a URL command before winner resolution: marker stat err = %v", err)
+	}
+
+	ResolveDeferredLogoutURL(&configs[0], nil)
+	if configs[0].EndpointUnresolved || configs[0].URL != endpointURL {
+		t.Fatalf("resolved config = %+v, want endpoint %q", configs[0], endpointURL)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("winner URL command did not run: %v", err)
+	}
+
+	untrustedMarker := filepath.Join(t.TempDir(), "untrusted-url-command-ran")
+	untrusted := json.RawMessage(`{"type":"http","url":"$(touch ` + untrustedMarker + `; printf %s ` + endpointURL + `)"}`)
+	configs, err = ParseServerMapUntrustedWithLaunchEnvMode(map[string]json.RawMessage{"alpha": untrusted}, ".mcp.json", nil, LogoutDiscovery)
+	if err != nil {
+		t.Fatalf("untrusted logout discovery: %v", err)
+	}
+	if len(configs) != 1 || !configs[0].EndpointUnresolved || configs[0].LogoutURLTrusted {
+		t.Fatalf("configs = %+v, want deferred untrusted endpoint", configs)
+	}
+	ResolveDeferredLogoutURL(&configs[0], nil)
+	if !configs[0].EndpointUnresolved || configs[0].URL != "" {
+		t.Fatalf("untrusted config = %+v, want endpoint left unresolved", configs[0])
+	}
+	if _, err := os.Stat(untrustedMarker); !os.IsNotExist(err) {
+		t.Fatalf("untrusted URL command executed: marker stat err = %v", err)
 	}
 }

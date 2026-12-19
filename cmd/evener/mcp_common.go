@@ -215,9 +215,10 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 
 // resolveServerForLogout resolves a server for local credential deletion.
 // Logout discovery resolves each layer once: unavailable sign-in fields are
-// omitted, unrelated fields and command expressions are left unevaluated, and
-// an unresolved endpoint keeps its declaration's precedence so logout refuses
-// it instead of falling back to a lower-priority server's credentials.
+// omitted, unrelated fields and unrelated servers' command expressions are
+// left unevaluated, and only the trusted winning declaration's URL command
+// runs. An unresolved endpoint keeps its declaration's precedence so logout
+// refuses it instead of falling back to a lower-priority server's credentials.
 func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
 	if err := o.validateExplicitDir(); err != nil {
 		return mcpauth.ResolvedServer{}, err

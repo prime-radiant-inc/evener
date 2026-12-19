@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1242,20 +1243,55 @@ func withMCPOAuthStoreMask(masked []string, raw string) []string {
 	return append(slices.Clone(masked), root)
 }
 
-// prepareMCPOAuthStoreRoots makes sure every masked MCP OAuth store root has a
-// mount point before a Linux sandbox child can read the host filesystem:
-// maskInvisible skips paths that do not resolve to an existing node, and a
-// store root created later by login would be readable inside a running
-// sandbox. An absent root is created owner-only; an existing one, including a
-// symlink to an existing directory, is left to maskInvisible's resolved-path
-// mask. Credential-layout validation stays in OpenStore at OAuth entry points.
+// prepareMCPOAuthStoreRoots makes sure every MCP OAuth store root the session
+// actually uses has a mount point before a Linux sandbox child can read the
+// host filesystem: maskInvisible skips paths that do not resolve to an
+// existing node, and a store root created later by login would be readable
+// inside a running sandbox. Fallback stores the session does not use are only
+// masked when they already exist, so an inactive directory under a read-only
+// state root cannot abort startup. An absent active root is created
+// owner-only; an existing one, including a symlink to an existing directory,
+// is left to maskInvisible's resolved-path mask, while a broken symlink is
+// still refused. Credential-layout validation stays in OpenStore at OAuth
+// entry points.
 func prepareMCPOAuthStoreRoots(host HostFacts) error {
+	active := activeMCPOAuthStoreRoots(host)
 	for _, root := range maskedMCPOAuthStoreRoots(host) {
+		if !slices.Contains(active, root) {
+			if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
 		if err := mcpauth.EnsureStoreRootMountPoint(root); err != nil {
 			return fmt.Errorf("preparing MCP OAuth store root %q for sandbox masking: %w", root, err)
 		}
 	}
 	return nil
+}
+
+// activeMCPOAuthStoreRoots returns the MCP OAuth store roots the session
+// actually uses: its carried host-local roots when any are set, otherwise its
+// own state-root mcp-oauth store. The hub state root's mcp-oauth directory is
+// only a fallback mask, since provider and MCP OAuth records follow the
+// XDG-derived state root.
+func activeMCPOAuthStoreRoots(host HostFacts) []string {
+	var roots []string
+	add := func(root string) {
+		if root != "" && !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	add(mcpauth.CleanStoreRoot(host.EvenerMCPOAuthStoreRoot))
+	for _, extra := range host.EvenerAdditionalMCPOAuthStoreRoots {
+		add(mcpauth.CleanStoreRoot(extra))
+	}
+	if len(roots) > 0 {
+		return roots
+	}
+	if root := evenerStateRoot(host.EvenerStateRoot); root != "" {
+		add(filepath.Join(root, "mcp-oauth"))
+	}
+	return roots
 }
 
 func maskedMCPOAuthStoreRoots(host HostFacts) []string {

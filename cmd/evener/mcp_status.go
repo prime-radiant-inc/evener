@@ -107,7 +107,7 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	probeConfigs := resolveStatusProbeConfigs(result.Configs, dir)
 	probeOptions := mcpprobe.ProbeOptions{}
 	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
-		probeOptions.LookupPath = statusProbeLookupPath(launchPath)
+		probeOptions.LookupPath = statusProbeLookupPath(launchPath, dir)
 	}
 	if runtime != nil {
 		probeOptions.Auth = runtime.auth
@@ -207,18 +207,44 @@ func resolveStatusProbeConfigs(configs []mcpconfig.ServerConfig, dir string) []m
 }
 
 // statusProbeLookupPath resolves bare stdio command names against the launch
-// environment's PATH, keeping direct executable checks for commands expressed
-// as paths.
-func statusProbeLookupPath(launchPath string) func(string) (string, error) {
+// environment's PATH, anchoring relative and empty PATH entries to dir, the
+// selected working directory, so a project-local bin directory is checked in
+// the checkout being inspected. Absolute PATH entries stay as written and
+// direct executable checks keep the launcher's rules for commands expressed as
+// paths.
+func statusProbeLookupPath(launchPath, dir string) func(string) (string, error) {
+	anchored := anchorStatusProbePath(launchPath, dir)
 	return func(name string) (string, error) {
 		if name == "" || strings.ContainsRune(name, filepath.Separator) {
 			return exec.LookPath(name)
 		}
-		if resolved, ok := execenv.LookPathInPathValue(name, launchPath); ok {
+		if resolved, ok := execenv.LookPathInPathValue(name, anchored); ok {
 			return resolved, nil
 		}
 		return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 	}
+}
+
+// anchorStatusProbePath rewrites every relative or empty PATH entry to dir.
+// An empty entry names the launch working directory, which is dir; absolute
+// entries are unchanged.
+func anchorStatusProbePath(launchPath, dir string) string {
+	if launchPath == "" {
+		return ""
+	}
+	entries := filepath.SplitList(launchPath)
+	anchored := make([]string, len(entries))
+	for i, entry := range entries {
+		switch {
+		case entry == "":
+			anchored[i] = dir
+		case filepath.IsAbs(entry):
+			anchored[i] = entry
+		default:
+			anchored[i] = filepath.Join(dir, entry)
+		}
+	}
+	return strings.Join(anchored, string(os.PathListSeparator))
 }
 
 // mcpStatusInterrupted reports the signal-derived exit status for an

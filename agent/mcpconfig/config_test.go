@@ -1542,7 +1542,7 @@ func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
 			"REDIRECT_URI":  "https://client.example.test/callback",
 			"SCOPE_READ":    "files:read",
 			"SCOPE_WRITE":   "files:write",
-		}), StrictDiscovery)
+		}), StrictDiscovery, true)
 		if err != nil {
 			t.Fatalf("serverJSONToConfig: %v", err)
 		}
@@ -1566,7 +1566,7 @@ func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
 		}
 		cfg, err := serverJSONToConfig("srv", sj, expand(map[string]string{
 			"CLIENT_METADATA_URL": "https://client.example.test/client.json",
-		}), StrictDiscovery)
+		}), StrictDiscovery, true)
 		if err != nil {
 			t.Fatalf("serverJSONToConfig: %v", err)
 		}
@@ -1584,7 +1584,7 @@ func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"type":"http","url":"https://mcp.example.test/mcp"}`), &sj); err != nil {
 			t.Fatalf("unmarshal server JSON: %v", err)
 		}
-		cfg, err := serverJSONToConfig("srv", sj, expand(nil), StrictDiscovery)
+		cfg, err := serverJSONToConfig("srv", sj, expand(nil), StrictDiscovery, true)
 		if err != nil {
 			t.Fatalf("serverJSONToConfig: %v", err)
 		}
@@ -1599,7 +1599,7 @@ func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","scopes":[]}}`), &sj); err != nil {
 			t.Fatalf("unmarshal server JSON: %v", err)
 		}
-		cfg, err := serverJSONToConfig("srv", sj, expand(nil), StrictDiscovery)
+		cfg, err := serverJSONToConfig("srv", sj, expand(nil), StrictDiscovery, true)
 		if err != nil {
 			t.Fatalf("serverJSONToConfig: %v", err)
 		}
@@ -1622,7 +1622,7 @@ func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				sj := mcpServerJSON{Type: "http", URL: "https://mcp.example.test/mcp", OAuth: tc.oauth}
-				if _, err := serverJSONToConfig("srv", sj, expand(tc.vars), StrictDiscovery); err == nil {
+				if _, err := serverJSONToConfig("srv", sj, expand(tc.vars), StrictDiscovery, true); err == nil {
 					t.Fatal("serverJSONToConfig accepted invalid oauth configuration")
 				}
 			})
