@@ -106,15 +106,13 @@ struct DestinationRow<Evidence: View>: View {
 
     /// How many lines the row's words may take; nil is all they need.
     ///
-    /// A name can be a whole sentence, and the row stays a glance: one line
-    /// among a conversation's rows, as every row there is, and two inside
-    /// another row. At accessibility sizes a line holds only a few words, so
-    /// they wrap. A conversation's row that goes nowhere is the only place
-    /// its words can be read, so it shows them all.
+    /// A name can be a whole sentence, and the row stays a glance: a
+    /// conversation's own row that goes somewhere is one line, as every row
+    /// there is, and any other row is two. At accessibility sizes a line
+    /// holds only a few words, so they wrap.
     private func nameLines(goes: Bool) -> Int? {
         if dynamicTypeSize.isAccessibilitySize { return nil }
-        guard standsAlone else { return 2 }
-        return goes ? 1 : nil
+        return standsAlone && goes ? 1 : 2
     }
 
     private var words: Text {

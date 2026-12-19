@@ -137,7 +137,7 @@ later slice is the right place to reshape it:
   8 points of the first opened line toggle the row. An opened call, whose
   first line holds buttons, starts under the slot instead, so each button
   keeps a whole 44 point target.
-- A link row with nowhere to go is never cut either: the conversation is the
-  only place its name can be read.
+- A link row with no destination keeps today's two-line name. No hub frame
+  reaches that state, so the demo has none.
 - A row's chevron follows the app's reading text size, as its words and its
   glyph do.
