@@ -20,20 +20,21 @@ func TestSpawnFailureUnclassifiedErrorIsUnavailable(t *testing.T) {
 
 func TestSpawnFailureClassifiedLaunchCarriesClassAndSummaryText(t *testing.T) {
 	const stderrMarker = "STDERR-MARKER-9f3a"
-	launch := &childLaunchError{
-		err: errors.New("launch failed"),
-		diagnostic: acpdiag.Diagnostic{
-			ID:       "diag-1",
-			Class:    acpdiag.ClassSpawnFailed,
-			NextStep: "next-step-marker",
-			Stderr:   stderrMarker,
-		},
+	diagnostic := acpdiag.Diagnostic{
+		ID:     "diag-1",
+		Class:  acpdiag.ClassSpawnFailed,
+		Stderr: stderrMarker,
 	}
+	diagnostic.NextStep = acpdiag.NextStep(diagnostic)
+	launch := &childLaunchError{err: errors.New("launch failed"), diagnostic: diagnostic}
 	got := spawnFailure(fmt.Errorf("wrapped: %w", launch))
 	if got.Status != acpdelegate.OutcomeFailed || got.Reason != string(acpdiag.ClassSpawnFailed) {
 		t.Fatalf("spawnFailure(launch error) = %+v, want failed/%s", got, acpdiag.ClassSpawnFailed)
 	}
 	if got.Error == "" || strings.Contains(got.Error, stderrMarker) {
 		t.Fatalf("Error = %q, want non-empty text without harness output", got.Error)
+	}
+	if !strings.Contains(got.Error, acpdiag.NextStep(diagnostic)) {
+		t.Fatalf("Error = %q, want the diagnostic's next step", got.Error)
 	}
 }
