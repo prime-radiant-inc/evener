@@ -743,3 +743,33 @@ test("a new failure replaces the expanded output with its own", async () => {
   await waitFor(() => expect(diagnosticState("ready")?.textContent).toContain("TEXT-B-SENTINEL"));
   expect(calls).toHaveLength(2);
 });
+
+test("a reply for an earlier failure that lands after a newer failure never shows", async () => {
+  installClipboard();
+  let later = false;
+  let releaseA!: (reply: unknown) => void;
+  const calls = serveDiagnostic(
+    (call) =>
+      call === 1
+        ? new Promise((resolve) => {
+            releaseA = resolve;
+          })
+        : { diagnostic: failure, text: "TEXT-B-SENTINEL" },
+    () => ({ ...pi, lastFailure: { ...failure, time: failure.time + (later ? 60_000 : 0) } }),
+  );
+  mount();
+  await screen.findByText(pi.label);
+  toggleOutput();
+  await waitFor(() => expect(calls).toHaveLength(1));
+  later = true;
+  revisit();
+  await waitFor(() => expect(document.querySelector("[data-diagnostic-state]")).toBeNull());
+  await act(async () => {
+    releaseA({ diagnostic: failure, text: "TEXT-A-SENTINEL" });
+  });
+  expect(document.body.textContent).not.toContain("TEXT-A-SENTINEL");
+  toggleOutput();
+  await waitFor(() => expect(diagnosticState("ready")?.textContent).toContain("TEXT-B-SENTINEL"));
+  expect(document.body.textContent).not.toContain("TEXT-A-SENTINEL");
+  expect(calls).toHaveLength(2);
+});
