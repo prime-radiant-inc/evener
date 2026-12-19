@@ -11,7 +11,12 @@ import (
 // is true when the registry has an enabled row for the id. While the profile
 // did not resolve, only the inventory facts speak, so the class agrees with
 // the Settings row. Once it resolved, the launch error does.
-func classify(r acpdiag.Resolution, registered, resolved bool, inspectErr, err error) acpdiag.Class {
+// sandboxRefused means the hub refused the launch before any harness ran, so it
+// outranks every other fact.
+func classify(r acpdiag.Resolution, sandboxRefused, registered, resolved bool, inspectErr, err error) acpdiag.Class {
+	if sandboxRefused {
+		return acpdiag.ClassSandboxRefused
+	}
 	if !resolved {
 		switch {
 		case inspectErr != nil:

@@ -12,6 +12,8 @@ import (
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -148,4 +150,21 @@ func TestHarnessOptionsMissingProgramReachesTheWire(t *testing.T) {
 		t.Fatalf("refusal code = %d: %v", wire.Code, err)
 	}
 	assertMissingProgramData(t, wire)
+}
+
+// A resume that refuses with a diagnostic keeps the typed missing fact and adds
+// the diagnostic beside it.
+func TestResumeMissingProgramCarriesDiagnostic(t *testing.T) {
+	acpTestHost(t)
+	cfg, sessionID, _ := savedACPThread(t)
+	cfg.Roster = hubcore.NewRoster(cfg.RunDir, failedRPCProber{})
+	d := acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassProgramMissing, Stderr: diagnosticMarker}
+	cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
+		return rendezvous.Entry{}, acplaunch.WithDiagnostic(missingProgramError("node", "https://nodejs.org/"), d, true)
+	}}
+	_, err := hubThreadResume(t.Context(), cfg, newHubSourceRegistry(cfg), appwire.ThreadResumeParams{Session: sessionID})
+	data := decodeWireDiagnosticData(t, err)
+	if data.Program != "node" || data.Diagnostic == nil || data.Diagnostic.Class != string(d.Class) || !strings.Contains(data.DiagnosticText, diagnosticMarker) {
+		t.Fatalf("resume refusal data = %+v", data)
+	}
 }

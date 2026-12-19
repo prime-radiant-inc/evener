@@ -27,6 +27,14 @@ public struct WireCallError: Error, Equatable, Sendable {
     public var retryDisposition: RetryDisposition? {
         errorData.flatMap { $0.retryDisposition.rawValue.isEmpty ? nil : $0.retryDisposition }
     }
+    /// Why a harness failed to launch, as a refused or uncertain start or
+    /// resume reports it; nil when the hub sent no diagnostic.
+    public var harnessDiagnostic: HarnessDiagnostic? { harnessLaunchData?.diagnostic }
+    /// `harnessDiagnostic` as the hub rendered it for reading and copying;
+    /// nil when the hub sent no text.
+    public var harnessDiagnosticText: String? { harnessLaunchData.flatMap { nonEmpty($0.diagnosticText) } }
+
+    private var harnessLaunchData: HarnessMissingErrorData? { try? data?.decode(HarnessMissingErrorData.self) }
 
     public init(code: Int, message: String, data: JSONValue?) {
         self.code = code

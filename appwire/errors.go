@@ -1292,6 +1292,12 @@ type HarnessMissingErrorData struct {
 	ErrorData
 	Program string `json:"program,omitempty"`
 	Install string `json:"install,omitempty"`
+	// Diagnostic is the failed launch's diagnostic at the Detail tier; absent
+	// from an older hub and when the failure built none.
+	Diagnostic *HarnessDiagnostic `json:"diagnostic,omitempty"`
+	// DiagnosticText is the diagnostic rendered for reading and copying;
+	// present exactly when Diagnostic is.
+	DiagnosticText string `json:"diagnosticText,omitempty"`
 }
 
 func HarnessUnavailable(message, program, install string) WireError {

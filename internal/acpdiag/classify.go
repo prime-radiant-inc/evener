@@ -14,5 +14,6 @@ const (
 	ClassHarnessError         Class = "harness_error"
 	ClassTimedOut             Class = "timed_out"
 	ClassExited               Class = "exited"
+	ClassSandboxRefused       Class = "sandbox_refused"
 	ClassUnknown              Class = "unknown"
 )

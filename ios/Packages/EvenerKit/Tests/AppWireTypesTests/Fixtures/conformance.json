@@ -296,7 +296,7 @@
 {"type":"HarnessListResponse","variant":"empty collections","json":{"data":[]}},
 {"type":"HarnessMissing","variant":"full","json":{"program":"program","install":"install"}},
 {"type":"HarnessMissing","variant":"zero","json":{"program":""}},
-{"type":"HarnessMissingErrorData","variant":"full","json":{"evenerErrorInfo":"invalidParams","clientMutationId":"clientMutationId","mutationOutcome":"notAccepted","retryDisposition":"automatic","cause":"cause","program":"program","install":"install"}},
+{"type":"HarnessMissingErrorData","variant":"full","json":{"evenerErrorInfo":"invalidParams","clientMutationId":"clientMutationId","mutationOutcome":"notAccepted","retryDisposition":"automatic","cause":"cause","program":"program","install":"install","diagnostic":{"id":"id","time":1,"launcher":"launcher","workingDir":"workingDir","class":"class","headline":"headline","nextStep":"nextStep","step":"step","elapsedMs":2,"exit":{"code":0,"signal":"","byEvener":false,"confirmed":false},"resolution":{},"initializeName":"initializeName","initializeVersion":"initializeVersion","agentVersion":"agentVersion","path":"path","account":"account","declaredEnv":[{"name":"","set":false}],"stderr":"stderr","error":"error"},"diagnosticText":"diagnosticText"}},
 {"type":"HarnessMissingErrorData","variant":"zero","json":{"evenerErrorInfo":""}},
 {"type":"HarnessOperation","variant":"full","json":{"id":"id","action":"action","stage":"stage","failedStage":"failedStage","failureReason":"failureReason"}},
 {"type":"HarnessOperation","variant":"zero","json":{"id":"","action":"","stage":""}},

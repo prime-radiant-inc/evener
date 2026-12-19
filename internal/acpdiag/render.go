@@ -114,6 +114,8 @@ func NextStep(d Diagnostic) string {
 	doctor := "evener doctor harnesses --harness " + id
 	check := "evener harness check " + id + " or " + doctor
 	switch d.Class {
+	case ClassSandboxRefused:
+		return "this host or project requires Evener's sandbox for launches, and an ACP harness cannot run under it; change the host's or project's launch configuration to allow external harnesses, or use a native session"
 	case ClassRegistryUnreadable:
 		return "fix the harness registry file on the host (" + doctor + " shows the registry error), then check the harness again"
 	case ClassNotEnabled:

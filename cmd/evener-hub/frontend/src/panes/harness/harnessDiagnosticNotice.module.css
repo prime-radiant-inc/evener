@@ -1,0 +1,6 @@
+/* The report can be arbitrarily long; the Disclosure summary and the
+ * notice controls stay in reach because only this wrapper scrolls. */
+.report {
+  max-height: 35vh;
+  overflow-y: auto;
+}

@@ -53,6 +53,35 @@ import Testing
         #expect(try decoded(#"{"code":1,"message":"x","data":{"mutationOutcome":5}}"#).errorData == nil)
     }
 
+    @Test func aHarnessRefusalCarriesItsDiagnostic() throws {
+        let error = try decoded(
+            #"{"code":-32014,"message":"m","data":{"evenerErrorInfo":"actionUnavailable","diagnostic":{"class":"exited","headline":"H"}}}"#
+        )
+        let diagnostic = try #require(error.harnessDiagnostic)
+        let failureClass = diagnostic.`class`
+        #expect(failureClass == "exited")
+        #expect(diagnostic.headline == "H")
+    }
+
+    @Test func aHarnessRefusalCarriesItsDiagnosticText() throws {
+        let error = try decoded(
+            #"{"code":-32014,"message":"m","data":{"diagnostic":{"class":"exited"},"diagnosticText":"T-MARKER"}}"#
+        )
+        #expect(error.harnessDiagnosticText == "T-MARKER")
+    }
+
+    @Test func anErrorWithoutADiagnosticHasNone() throws {
+        for json in [
+            #"{"code":1,"message":"x"}"#,
+            #"{"code":1,"message":"x","data":"text"}"#,
+            #"{"code":-32014,"message":"x","data":{"evenerErrorInfo":"actionUnavailable","program":"p","install":"i"}}"#,
+        ] {
+            let error = try decoded(json)
+            #expect(error.harnessDiagnostic == nil)
+            #expect(error.harnessDiagnosticText == nil)
+        }
+    }
+
     @Test func anErrorBuiltInCodeReadsItsDataTheSameWay() throws {
         let data = try JSONDecoder().decode(
             JSONValue.self, from: Data(#"{"evenerErrorInfo":"upgradeRequired","retryDisposition":"blocked"}"#.utf8))

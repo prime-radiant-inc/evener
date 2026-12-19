@@ -1,3 +1,5 @@
+import AppWire
+import AppWireTypes
 import EvenerCore
 import EvenerDesign
 import SwiftUI
@@ -11,6 +13,10 @@ struct HarnessReconnectBar: View {
 
     @State private var resuming = false
     @State private var failed = false
+    /// Why the harness failed to launch on the last failed resume, when the
+    /// hub said, and the hub's rendering of it.
+    @State private var diagnostic: HarnessDiagnostic?
+    @State private var diagnosticText: String?
 
     var body: some View {
         if scope.thread.model?.needsHarnessReconnect == true {
@@ -34,6 +40,9 @@ struct HarnessReconnectBar: View {
                         comment: "In the composer's place: resuming the harness did not go through.")
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
+                    if let diagnostic {
+                        HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,13 +56,18 @@ struct HarnessReconnectBar: View {
     private func resume() {
         resuming = true
         failed = false
+        diagnostic = nil
+        diagnosticText = nil
         Task {
             do {
                 try await scope.resumeHarness()
                 resuming = false
             } catch {
+                let wire = error as? WireCallError
                 resuming = false
                 failed = true
+                diagnostic = wire?.harnessDiagnostic
+                diagnosticText = wire?.harnessDiagnosticText
             }
         }
     }

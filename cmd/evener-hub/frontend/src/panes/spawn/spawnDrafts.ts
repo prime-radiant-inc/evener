@@ -5,6 +5,7 @@
 import type {
   AdvancedValues,
   ComposerMention,
+  HarnessDiagnosticReport,
   ImageMarkerRange,
   LaunchConfigLayer,
   PluginSelectionError,
@@ -101,6 +102,10 @@ interface DraftFields {
   createDialogPath: string | null;
   createDialogHost: string | null;
   pendingStart: { clientMutationId: string; fingerprint: string } | null;
+  /** The harness failure the last refused start returned, scoped to the host
+   * and harness that attempt used so a draft that changes either stops showing
+   * a failure about a launch it no longer describes. */
+  startDiagnostic: (HarnessDiagnosticReport & { source: string; harness: string }) | null;
 }
 
 /** One unstarted iPhone share. Its staged tiles' bytes live only in this
@@ -165,6 +170,7 @@ function createDraft(cwd: string) {
       createDialogPath: null,
       createDialogHost: null,
       pendingStart: null,
+      startDiagnostic: null,
     })),
     attachments: createAttachmentStore(),
     busyRef: { current: false },

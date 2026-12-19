@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,10 +10,13 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/launchconfig"
+	"primeradiant.com/evener/rendezvous"
 )
 
 func acpTestHost(t *testing.T) string {
@@ -276,5 +280,71 @@ func TestACPHarnessDiscovery(t *testing.T) {
 	}
 	if len(list.Data) != 2 || list.Data[0].ID != "evener" || list.Data[1].ID != "fixture" || list.Data[1].Kind != "acp" || list.Data[1].FileInput {
 		t.Fatal(list)
+	}
+}
+
+// A hub-side sandbox refusal of an ACP start carries a sandbox_refused
+// diagnostic, never runs the agent, and records no history.
+func TestThreadStartSandboxRefusalCarriesDiagnostic(t *testing.T) {
+	dir := acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "agent-ran")
+	agent := filepath.Join(t.TempDir(), "agent")
+	if err := os.WriteFile(agent, []byte("#!/bin/sh\n: > '"+marker+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "acp-harnesses.toml"), []byte("[[harness]]\nid='fixture'\ncommand='"+agent+"'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	launchRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("sandbox='restricted'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	spawner := &fakeRPCSpawner{spawn: func(context.Context, hubcore.SpawnRequest) (rendezvous.Entry, error) {
+		t.Fatal("refused launch reached the spawner")
+		return rendezvous.Entry{}, nil
+	}}
+	host := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{Spawner: spawner, LaunchConfigRoot: launchRoot}))
+	defer host.Close()
+	client := dialHubRPCInitialized(t, host)
+	defer client.Close()
+	_, err = appwiretest.ThreadStart(t.Context(), client, appwire.ThreadStartParams{Harness: "fixture", CWD: dir})
+	data := decodeWireDiagnosticData(t, err)
+	if data.Diagnostic == nil || data.Diagnostic.Class != string(acpdiag.ClassSandboxRefused) {
+		t.Fatalf("sandbox refusal data = %+v", data)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("the agent ran during a hub-side refusal: %v", statErr)
+	}
+	if _, found, loadErr := acpdiag.Load(root, "fixture"); loadErr != nil || found {
+		t.Fatalf("a hub-side refusal recorded history: found=%t err=%v", found, loadErr)
+	}
+}
+
+// A launch config that cannot be read is not a harness failure: the refusal
+// keeps its own wire error and carries no harness diagnostic.
+func TestACPStartMalformedLaunchConfigCarriesNoDiagnostic(t *testing.T) {
+	dir := acpTestHost(t)
+	cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, LaunchConfigRoot: t.TempDir()}
+	paths, err := launchconfig.PathsFor(cfg.LaunchConfigRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Global, []byte("sandbox = [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareLocalSpawn(t.Context(), cfg, appwire.ThreadStartParams{Harness: "fixture", CWD: dir})
+	if err == nil {
+		t.Fatal("malformed launch config was admitted")
+	}
+	wire, _ := wireErrorData(t, err)
+	if wire.Code == appwire.CodeInvalidParams {
+		t.Fatalf("launch config failure took the sandbox refusal code: %v", err)
+	}
+	if data := decodeWireDiagnosticData(t, err); data.Diagnostic != nil || data.DiagnosticText != "" {
+		t.Fatalf("launch config failure carries a harness diagnostic: %+v", data)
 	}
 }

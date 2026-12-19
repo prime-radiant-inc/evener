@@ -22,6 +22,7 @@ import {
   friendlyErrorMessage,
   friendlyLaunchErrorMessage,
   HostMutationOutcomeError,
+  harnessDiagnosticOf,
   hostFieldError,
   isHubLaunchError,
   isInstanceRemoveApplied,
@@ -577,5 +578,26 @@ describe("method-not-found is bound to appwire/errors.go", () => {
   test("any other failure is not", () => {
     expect(isMethodNotFound(new WireError("internal", code("CodeInternalError")))).toBe(false);
     expect(isMethodNotFound(new Error("socket closed"))).toBe(false);
+  });
+});
+
+describe("harnessDiagnosticOf", () => {
+  const diagnostic = { class: "exited", headline: "HEADLINE-MARKER", nextStep: "NEXT-STEP-MARKER" };
+
+  test("returns the diagnostic and its rendered text from a wire error", () => {
+    const error = new WireError("start failed", -32014, { diagnostic, diagnosticText: "TEXT-MARKER" });
+    expect(harnessDiagnosticOf(error)).toEqual({ diagnostic, text: "TEXT-MARKER" });
+  });
+  test("uses empty text when the hub sent none", () => {
+    const error = new WireError("start failed", -32014, { diagnostic });
+    expect(harnessDiagnosticOf(error)).toEqual({ diagnostic, text: "" });
+  });
+  test.each([
+    ["no data", new WireError("start failed", -32014)],
+    ["a non-object diagnostic", new WireError("start failed", -32014, { diagnostic: "exited" })],
+    ["a diagnostic without a class", new WireError("start failed", -32014, { diagnostic: { headline: "x" } })],
+    ["a non-wire error", Object.assign(new Error("start failed"), { data: { diagnostic } })],
+  ])("returns undefined for %s", (_label, error) => {
+    expect(harnessDiagnosticOf(error)).toBeUndefined();
   });
 });
