@@ -69,8 +69,8 @@ struct TranscriptBlockView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         // An open group's members keep its header's edge. A line down
         // their marks joins them, so the eye sees where the group ends.
-        // What stands among them and is not a row, as a warning is, stands
-        // clear of that line, on their words' edge.
+        // What stands among them and is not a row stands clear of that
+        // line, on their words' edge.
         .padding(.leading, block.memberOf != nil && !block.content.takesSlot ? column.width : 0)
         .background(alignment: .topLeading) {
             if block.memberOf != nil {
@@ -113,7 +113,7 @@ struct TranscriptBlockView: View, Equatable {
         case .moreQueued(let count):
             MoreQueuedLine(count: count)
         case .warning(let warning):
-            WarningChip(title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint)
+            WarningRow(title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint)
         }
     }
 
@@ -164,7 +164,7 @@ struct TranscriptBlockView: View, Equatable {
                 TurnFailure(
                     scope: scope, error: error, retryable: block.isRetryableFailure, isOpen: isOpen, toggle: toggle)
             case .warning(let warning):
-                WarningChip(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
+                WarningRow(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
             case .thought(let text, _):
                 ThoughtLine(text: text, recordedLength: nil, duration: nil, isOpen: isOpen, toggle: toggle)
                     .equatable()

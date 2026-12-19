@@ -4,9 +4,9 @@ import EvenerDesign
 import EvenerMarkdown
 import SwiftUI
 
-// What the system says in a transcript: notices as rows, warnings as amber
-// chips, what a delegate, a job or a watch delivered as rows that go to it,
-// a failed turn's cap, time markers, and the seen divider.
+// What the system says in a transcript: notices and warnings as rows, what
+// a delegate, a job or a watch delivered as rows that go to it, a failed
+// turn as a card or a row, time markers, and the seen divider.
 
 /// A system notice or a steer: a row. One that holds text for the agent
 /// opens to it in place.
@@ -37,7 +37,7 @@ struct NoticeView: View {
                 }
             }
         } else if notice.needsAttention {
-            WarningChip(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
+            WarningRow(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
         } else {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
@@ -138,37 +138,41 @@ private struct FoldedNotice: View {
     }
 }
 
-/// A warning: amber ink on an amber tint, with what to do about it when the
-/// warning says. Amber means a person may be needed, which is what a warning
-/// is.
-struct WarningChip: View {
+/// A warning: a row with the needs-you mark in its column, its words in the
+/// needs-you ink, and what to do about it under them when the warning says.
+/// A person may be needed, which is what a warning is. It has nothing to
+/// open, so it is never cut.
+struct WarningRow: View {
     let title: String?
     let message: Text
     let hint: String?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(.footnote, design: .default, weight: .regular))
-                .accessibilityLabel(Text("Warning", comment: "VoiceOver label of the mark on a warning in the transcript."))
-            VStack(alignment: .leading, spacing: 2) {
-                if let title {
-                    Text(verbatim: title).fontWeight(.semibold)
+        RowSlot {
+            StatusMark(.needsYou).accessibilityIdentifier("transcript.mark.needsYou")
+        } words: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Group {
+                    if let title {
+                        Text("\(Text(verbatim: title)) · \(message)",
+                             comment: "A warning in the transcript: its title, then what it says.")
+                    } else {
+                        message
+                    }
                 }
-                message.fontWeight(.medium)
+                .textStyle(.row)
+                .foregroundStyle(Signal.needsYou.ink)
                 if let hint {
                     Text(verbatim: hint)
+                        .textStyle(.row)
+                        .foregroundStyle(Theme.inkSecondary)
                 }
             }
-            .textStyle(.caption)
             .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
         }
-        .foregroundStyle(Signal.needsYou.ink)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Signal.needsYou.tint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transcript.row.warning")
     }
 }
