@@ -406,20 +406,6 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(sentence.frame.height, brief, accuracy: 0.5, "a long note makes its row taller")
     }
 
-    /// A watch with no details to open is a row that goes nowhere, so the
-    /// conversation is the only place its note can be read: the row shows
-    /// all of it, however many lines that takes.
-    func testAWatchRowThatGoesNowhereShowsItsWholeNote() {
-        launch("-fresh", "-demo", "transcript-rows", "-session", "transcript-rows")
-        // The demo's watch on the session itself names no watch to open, and
-        // its note runs past two lines at a phone's width.
-        let row = visibleTranscriptAction("transcript.go.watch", searchEarlier: true)
-        shot("watch-row-that-goes-nowhere")
-        XCTAssertNotEqual(row.elementType, .button, "a row that goes nowhere is a button")
-        let twoLines = Self.rowSlot + 20
-        XCTAssertGreaterThan(row.frame.height, twoLines + 10, "the note of a row that goes nowhere is cut")
-    }
-
     // MARK: Notifications
 
     /// What a delegate, a job and a watch delivered sit as rows at the

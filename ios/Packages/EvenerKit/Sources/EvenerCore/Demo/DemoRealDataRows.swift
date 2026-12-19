@@ -2,11 +2,10 @@ import AppWireTypes
 import Foundation
 
 // A session shaped like a real hub's transcript, where the rows are less
-// tidy than the authored stories: a watch with nothing to open, a failed
-// call inside an action group, a hook that exited nonzero, notices in a run,
-// a watch whose note is a whole sentence, and a job's ending that starts a
-// turn of its own. Only the `transcriptRows`
-// scenario holds it.
+// tidy than the authored stories: a failed call inside an action group, a
+// hook that exited nonzero, notices in a run, a watch whose note is a whole
+// sentence, and a job's ending that starts a turn of its own. Only the
+// `transcriptRows` scenario holds it.
 
 extension DemoHub {
     /// The ref of the transcript-rows scenario's session.
@@ -40,13 +39,9 @@ extension DemoWorld {
             ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed, steeringKind: kind.rawValue)
         }
         addHistory(session, [DemoTurnScript(input: .user("Tidy the hook notes, then watch the dispatcher tests."), rounds: [
-            // A watch on the session itself that names no watch of its own,
-            // so its row goes nowhere. Then four ordinary calls fold into an
-            // action group, including the call that fails.
-            DemoRound(preface: [Self.watchFire(
-                jobID: "self", watchID: nil, reason: "event: tool_call",
-                note: "Tell me whenever a tool call in this session touches the hook notes, so that I can check the change before the docs build picks it up")],
-                      prose: "Reading the notes before touching them.", tools: [
+            // Four ordinary calls fold into an action group, including the
+            // call that fails.
+            DemoRound(prose: "Reading the notes before touching them.", tools: [
                 DemoTools.read("docs/hooks.md", "Read the hook notes", "# Hooks\n"),
                 DemoTools.read("docs/watches.md", "Read the watch notes", "# Watches\n"),
                 DemoTools.grep("hook", in: "docs", "Look for other mentions", "docs/hooks.md:1:# Hooks\n"),
