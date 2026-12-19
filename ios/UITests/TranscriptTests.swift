@@ -923,6 +923,31 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// The notices on screen under `header` and above the first reply
+    /// under it, which ends its group.
+    private func notices(inGroupUnder header: XCUIElement) -> [XCUIElement] {
+        let reply = onScreen(NSPredicate(format: "identifier == 'transcript.row.assistant'"))
+            .first { $0.frame.minY >= header.frame.maxY - 1 }
+        return onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).filter {
+            $0.frame.minY >= header.frame.maxY - 1 && $0.frame.maxY <= (reply?.frame.minY ?? .infinity) + 0.5
+        }
+    }
+
+    func testAFailedHookIsTheLastMemberOfItsStretch() throws {
+        let header = try openFailingActionGroup("intent")
+        shot("failed-hook-in-its-stretch")
+        // The hook that failed after the failed call is listed under the
+        // same count line, touching that call, on the members' edge.
+        let hook = try XCTUnwrap(notices(inGroupUnder: header).first, "the failed hook is not inside the group")
+        let failedCall = try XCTUnwrap(machinery(below: header).last { $0.identifier.hasPrefix("transcript.call.memory_write.") })
+        XCTAssertEqual(hook.frame.minY, failedCall.frame.maxY, accuracy: 0.5)
+        XCTAssertEqual(hook.frame.minX, header.frame.minX, accuracy: 0.5)
+        // Folding the count line folds the hook with the calls.
+        header.tap()
+        waitUntilGone(first("transcript.call.memory_write."))
+        XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
+    }
+
     /// The space between `upper` and the block under it on screen, and that
     /// block's identifier.
     private func gap(under upper: XCUIElement, below top: CGFloat = -.infinity) -> (identifier: String, points: CGFloat)? {
