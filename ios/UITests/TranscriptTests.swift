@@ -986,6 +986,45 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
     }
 
+    /// The transcript-rows conversation's last turn holds a system notice too
+    /// long for one line, then a short one. The long one is a row that folds
+    /// behind its own first words and opens in its own line, with nothing
+    /// opened under it. The short one is a plain row with nothing to open.
+    func testALongNoticeOpensInItsOwnLineAndAShortOneHasNothingToOpen() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        let notices = onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+            .filter { $0.frame.maxY <= warning.frame.minY + 0.5 }
+        XCTAssertGreaterThanOrEqual(notices.count, 2, "the last turn's notices are not on screen")
+        let long = notices[notices.count - 2]
+        let short = notices[notices.count - 1]
+        shot("notices-long-and-short")
+
+        // The short one: one plain row, no button, never cut.
+        XCTAssertEqual(short.frame.height, Self.rowSlot, accuracy: 0.5, "the short notice is not one row")
+        XCTAssertEqual(short.buttons.count, 0, "the short notice opens")
+
+        // The long one: one row folded, its line a button.
+        XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the long notice is not folded to one row")
+        let line = long.buttons.firstMatch
+        XCTAssertTrue(line.exists, "the long notice does not open")
+        let folded = try XCTUnwrap(line.value as? String)
+        let top = long.frame.minY
+        line.tap()
+        waitUntil("the long notice opens") { line.value as? String != folded }
+        shot("notice-long-open")
+        // It opens in place: the same top, taller, its line holding all it
+        // says, with nothing opened under the line.
+        XCTAssertEqual(long.frame.minY, top, accuracy: 0.5, "the notice moved as it opened")
+        XCTAssertGreaterThan(line.frame.height, Self.rowSlot, "the opened line does not show the rest of the notice")
+        XCTAssertFalse(long.descendants(matching: .any)["transcript.opened"].exists, "the notice opens to text under its line")
+
+        line.tap()
+        waitUntil("the long notice folds") { line.value as? String == folded }
+        XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
+    }
+
     /// The transcript-rows conversation ends with a warning about the host
     /// that has no place in a turn. It is a row like the notices above it:
     /// on their edge, at least a slot tall, with the needs-you mark in the
