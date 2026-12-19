@@ -259,6 +259,15 @@ type EvenerThread struct {
 	// an older daemon and for a failure that recorded no diagnostic.
 	// Snapshot-only: no notification carries it.
 	Failure *ThreadFailure `json:"failure,omitempty"`
+	// HarnessFailure is the Detail-tier diagnostic of the harness failure this
+	// ACP thread rests on: its harness exited on its own, or session/resume
+	// could not restore it. HarnessFailureText is that diagnostic's plain-text
+	// rendering; the two are set and cleared together. Served by thread/read
+	// from the live owner and from a saved thread; never on thread/list rows,
+	// which stay light. Snapshot-only: no notification carries either, so a
+	// client clears them when a read omits them.
+	HarnessFailure     *HarnessDiagnostic `json:"harnessFailure,omitempty"`
+	HarnessFailureText string             `json:"harnessFailureText,omitempty"`
 	// PendingEscalations is the M7 surface-on-entry snapshot: the redacted approval
 	// cards for any sandbox-exemption escalations currently blocked on this session,
 	// so a client entering / reconnecting to / not-having-seen-live this session

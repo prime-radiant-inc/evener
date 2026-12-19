@@ -1,4 +1,4 @@
-package hub
+package diagfixture
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"primeradiant.com/evener/internal/acpdiag"
 )
 
-const recordedDiagnosticJSON = `{
+const recordedJSON = `{
 	"id": "fixture",
 	"time": "2026-12-19T10:11:12Z",
 	"launcher": "session",
@@ -43,14 +43,15 @@ const recordedDiagnosticJSON = `{
 	"error": "ERROR-MARKER-7d1"
 }`
 
-var diagnosticMarkers = []string{"STDERR-MARKER-7d1", "PEER-MARKER-7d1", "ERROR-MARKER-7d1", "ACCOUNT-MARKER-7d1", "/marker-7d1/bin"}
+// Markers are the detail-tier values a summary must never carry.
+var Markers = []string{"STDERR-MARKER-7d1", "PEER-MARKER-7d1", "ERROR-MARKER-7d1", "ACCOUNT-MARKER-7d1", "/marker-7d1/bin"}
 
-// recordedDiagnostic returns a diagnostic with every field set, decoded from
+// Recorded returns a diagnostic with every field set, decoded from
 // the record format so tests name no type behind Exit or Peer.
-func recordedDiagnostic(t *testing.T, id string) acpdiag.Diagnostic {
+func Recorded(t *testing.T, id string) acpdiag.Diagnostic {
 	t.Helper()
 	var d acpdiag.Diagnostic
-	if err := json.Unmarshal([]byte(recordedDiagnosticJSON), &d); err != nil {
+	if err := json.Unmarshal([]byte(recordedJSON), &d); err != nil {
 		t.Fatal(err)
 	}
 	d.ID = id

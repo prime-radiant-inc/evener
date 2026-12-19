@@ -78,6 +78,21 @@ struct AcpProjectionTests {
         #expect(state.model.harnessFailedTitle == nil)
     }
 
+    @Test func aReadCarriesTheHarnessFailureAndALaterReadClearsIt() {
+        var failed = read(harness: "codex")
+        let diagnostic = HarnessDiagnostic(id: "diag-thread", headline: "HEADLINE-MARKER", nextStep: "NEXT-MARKER")
+        failed.thread.evener.harnessFailure = diagnostic
+        failed.thread.evener.harnessFailureText = "TEXT-MARKER"
+        var state = K.hydrate(failed)
+        #expect(state.model.harnessFailure == diagnostic)
+        #expect(state.model.harnessFailureText == "TEXT-MARKER")
+        // Snapshot-only: no notification carries the diagnostic, so a read
+        // without it clears both, never carried over by the merge.
+        state = state.reading(read(harness: "codex"))
+        #expect(state.model.harnessFailure == nil)
+        #expect(state.model.harnessFailureText.isEmpty)
+    }
+
     @Test func permissionsChangedReplacesTheWholeSetAndStampsLiveness() {
         let model = K.hydrate(read(permissions: [permission("req-1")]))
         let frame = ThreadNotification.acpPermissionsChanged(

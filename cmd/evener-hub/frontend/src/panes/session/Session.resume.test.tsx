@@ -778,6 +778,65 @@ test("a refused resume shows its diagnostic", async ({ onTestFinished }) => {
   expect((screen.getByTestId("reconnect-harness") as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("a refused resume's own diagnostic replaces the saved harness failure", async ({ onTestFinished }) => {
+  resetToastStoreForTests();
+  onTestFinished(stubSessionSlots);
+  vi.mocked(ComposerModule.Composer).mockRestore();
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => {
+    const response = readResponse("ref_a", {
+      status: { type: "notLoaded" },
+      turns: [turnFixture("old-turn", "Saved codex output")],
+    });
+    response.thread.evener = {
+      ref: "ref_a",
+      harness: "codex",
+      capabilities: { ...CAPABILITIES, send: false, queue: false },
+      resumeRequired: true,
+      resumeOnlyFoldable: false,
+      harnessFailure: {
+        id: "diag-saved",
+        launcher: "hub",
+        class: "exited",
+        headline: "SAVED-HEADLINE-MARKER",
+        nextStep: "NEXT-STEP-MARKER",
+        elapsedMs: 10,
+        exit: { code: 1, signal: "", byEvener: false, confirmed: true },
+        resolution: {},
+      },
+      harnessFailureText: "SAVED-TEXT-MARKER",
+      queue: { revision: 0 },
+    };
+    return response;
+  });
+  fake.on("thread/resume", () => {
+    throw new WireError("harness refused", -32014, {
+      diagnostic: {
+        id: "diag-resume",
+        launcher: "hub",
+        class: "exited",
+        headline: "RESUME-HEADLINE-MARKER",
+        nextStep: "NEXT-STEP-MARKER",
+        elapsedMs: 10,
+        exit: {},
+        resolution: {},
+      },
+    });
+  });
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
+      <Toast />
+    </ClientProvider>,
+  );
+  await screen.findByText("Saved codex output");
+  expect(screen.getByTestId("thread-harness-diagnostic").textContent).toContain("SAVED-HEADLINE-MARKER");
+  await userEvent.click(screen.getByTestId("reconnect-harness"));
+  const notice = await screen.findByTestId("resume-harness-diagnostic");
+  expect(notice.textContent).toContain("RESUME-HEADLINE-MARKER");
+  expect(screen.queryByTestId("thread-harness-diagnostic")).toBeNull();
+});
+
 test.each([false, true])("restart-required empty transcript suppresses first-send UI (pending=%s)", async (pending) => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "restartRequired" } }));

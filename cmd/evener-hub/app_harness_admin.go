@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagwire"
 	"primeradiant.com/evener/internal/acpinstall"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/appserver"
@@ -43,8 +44,8 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r.Connector, r.ConnectorVersion = e.Connector, e.ConnectorVersion
 	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
 	r.Leftover = e.Leftover
-	r.Shadowed = harnessCandidatesWire(e.Shadowed)
-	r.Missing = harnessMissingWire(e.Missing)
+	r.Shadowed = diagwire.Candidates(e.Shadowed)
+	r.Missing = diagwire.Missing(e.Missing)
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
 		r.Recipe = &appwire.HarnessRecipe{
 			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),
@@ -87,7 +88,7 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 		// An unreadable record leaves the row without a failure and logs
 		// nothing: this runs on every poll, and `evener doctor harnesses` reports it.
 		if d, found, err := acpdiag.Load(root, entry.ID); found && err == nil {
-			w := harnessDiagnosticWire(d.Summary())
+			w := diagwire.Wire(d.Summary())
 			r.LastFailure = &w
 		}
 		h.recovery(root, entry.ManagedConnector, &r)
@@ -133,7 +134,7 @@ func (h *harnessAdmin) diagnostic(_ context.Context, p appwire.HarnessDiagnostic
 	if !found {
 		return result, nil
 	}
-	w := harnessDiagnosticWire(d)
+	w := diagwire.Wire(d)
 	result.Diagnostic = &w
 	result.Text = acpdiag.Render(d)
 	return result, nil

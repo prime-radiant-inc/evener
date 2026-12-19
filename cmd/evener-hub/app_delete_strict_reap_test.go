@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/execsupport/procgroup"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpdiag"
 )
 
 // writeACPDelegateJournalBatch records the committed descriptors of the ACP
@@ -525,5 +527,20 @@ func TestSessionDeleteRetryAfterParentMetadataGone(t *testing.T) {
 		if at := slices.Index(order, childID); at < 0 || at > parentAt {
 			t.Fatalf("retry unlink order = %v, want every child before the parent", order)
 		}
+	}
+}
+
+func TestSessionDeleteRemovesHarnessFailure(t *testing.T) {
+	fixture := buildACPDeleteProject(t, 0)
+	failure := acpdiag.Diagnostic{ID: "fixture", Time: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC), Class: acpdiag.ClassTimedOut, Error: "exited"}
+	if err := acpbridge.SaveHarnessFailure(fixture.stateDir, fixture.parentID, failure); err != nil {
+		t.Fatal(err)
+	}
+	web := NewWebServer(fixture.cfg(t, fixture.past(t)))
+	if _, err := dispatchSessionDelete(t, web, appwire.SessionDeleteParams{Ref: localAppRef(fixture.parentID)}); err != nil {
+		t.Fatalf("delete ACP root: %v", err)
+	}
+	if _, found, err := acpbridge.LoadHarnessFailure(fixture.stateDir, fixture.parentID); err != nil || found {
+		t.Fatalf("harness failure after delete: found=%t err=%v", found, err)
 	}
 }

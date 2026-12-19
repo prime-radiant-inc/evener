@@ -116,6 +116,9 @@ func (s *Server) handleAppThreadList(_ context.Context, params appwire.ThreadLis
 	// Only the list carries the meter: a thread/read snapshot would hand a
 	// subscriber a value no notification ever updates.
 	data[0].Evener.Activity = s.appActivity.snapshot()
+	// A harness diagnostic carries up to 16 KiB of stderr; rows stay light.
+	data[0].Evener.HarnessFailure = nil
+	data[0].Evener.HarnessFailureText = ""
 	ids := make([]string, 0, len(s.appDescendants))
 	for id := range s.appDescendants {
 		ids = append(ids, id)

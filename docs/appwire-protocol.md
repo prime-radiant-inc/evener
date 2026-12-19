@@ -1419,6 +1419,8 @@ Underlying Go kind: `string` (no struct fields).
 | `attentionAsOf` | int64 | yes |  |
 | `pendingQuestion` | \*[appwire.PendingQuestion](#pendingquestion) | yes |  |
 | `failure` | \*[appwire.ThreadFailure](#threadfailure) | yes |  |
+| `harnessFailure` | \*[appwire.HarnessDiagnostic](#harnessdiagnostic) | yes |  |
+| `harnessFailureText` | string | yes |  |
 | `pendingEscalations` | [][appwire.SandboxEscalationRequested](#sandboxescalationrequested) | yes |  |
 | `pendingAcpPermissions` | [][appwire.ACPPermission](#acppermission) | yes |  |
 | `reasoningEffort` | string | yes |  |

@@ -2,7 +2,7 @@ import AppWireTypes
 import EvenerDesign
 import SwiftUI
 
-/// Why a harness failed to launch: the hub's headline and next step, then
+/// Why a harness failed to launch or stopped: the hub's headline and next step, then
 /// the hub's full report behind a closed disclosure, because the report can
 /// carry the harness's own output. The report is one selectable block of
 /// the hub's text; the disclosure is absent when the hub sent none.
@@ -29,7 +29,7 @@ struct HarnessDiagnosticView: View {
                             .textSelection(.enabled)
                     }
                 } label: {
-                    Text("Diagnostics", comment: "Opens the hub's full report on why a harness failed to launch.")
+                    Text("Diagnostics", comment: "Opens the hub's full report on why a harness failed to launch or stopped.")
                         .textStyle(.supporting)
                 }
                 .accessibilityIdentifier("harness.diagnostic.details")

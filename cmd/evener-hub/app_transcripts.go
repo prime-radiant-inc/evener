@@ -132,7 +132,7 @@ func hubTranscriptRoot(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		// fields the skeleton lacks are omitted.
 		return pastEntryThreadSkeleton(ctx, cfg, entry)
 	}
-	thread, pastErr := pastEntryThread(ctx, cfg, entry, meta, false)
+	thread, pastErr := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{tasks: true, diagnostics: true, projects: true})
 	if pastErr != nil {
 		return appwire.Thread{}, pastErr
 	}

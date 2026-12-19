@@ -470,3 +470,76 @@ func TestExitIsAttributedToEvenerOnlyWhenItsStopEndedTheProcess(t *testing.T) {
 		})
 	}
 }
+
+func openBound(t *testing.T, mode string, secrets map[string]string, args ...string) *Session {
+	t.Helper()
+	cmd := command(t, mode)
+	cmd.Args = append(cmd.Args, args...)
+	s, err := Open(deadline(t), cmd, cmd.Dir, "", nil, nil, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func waitDone(t *testing.T, s *Session) {
+	t.Helper()
+	select {
+	case <-s.Done():
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("harness did not end")
+	}
+}
+
+func TestEndedReportsAHarnessThatExitedAfterBind(t *testing.T) {
+	s := openBound(t, "exit-after-bind", nil)
+	waitDone(t, s)
+	le := s.Ended()
+	if le == nil {
+		t.Fatal("Ended is nil after Done")
+	}
+	if le.Step != StepRunning || le.Fresh {
+		t.Fatalf("step %q fresh %v", le.Step, le.Fresh)
+	}
+	if le.Exit.Code != 5 || !le.Exit.Confirmed || le.Exit.ByEvener {
+		t.Fatalf("exit %+v", le.Exit)
+	}
+	if le.Elapsed <= 0 {
+		t.Fatalf("elapsed %v", le.Elapsed)
+	}
+	if !strings.Contains(le.Stderr, "ended-canary") {
+		t.Fatalf("stderr %q", le.Stderr)
+	}
+	if le.InitializeName != "peer-agent" || le.InitializeVersion != "1.2" {
+		t.Fatalf("initialize identity %q %q", le.InitializeName, le.InitializeVersion)
+	}
+}
+
+func TestEndedScrubsHandedSecrets(t *testing.T) {
+	const handedArg = "handed-argument-0123"
+	s := openBound(t, "exit-after-bind", map[string]string{handedArg: "<arg 1>"}, "first", handedArg)
+	waitDone(t, s)
+	le := s.Ended()
+	if strings.Contains(le.Stderr, handedArg) || !strings.Contains(le.Stderr, "<arg 1>") {
+		t.Fatalf("stderr %q", le.Stderr)
+	}
+}
+
+func TestEndedAfterCloseIsEvenersKill(t *testing.T) {
+	s := openBound(t, "advertise", nil)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	le := s.Ended()
+	if le == nil || !le.Exit.ByEvener || !le.Exit.Confirmed {
+		t.Fatalf("ended %+v", le)
+	}
+}
+
+func TestEndedBeforeDoneIsNil(t *testing.T) {
+	s := openBound(t, "advertise", nil)
+	if le := s.Ended(); le != nil {
+		t.Fatalf("ended %+v while running", le)
+	}
+}

@@ -63,7 +63,13 @@ func Clear(root, id string) error {
 	if err != nil {
 		return err
 	}
-	// Every successful launch clears; a record that is not there needs no
+	return ClearFile(path)
+}
+
+// ClearFile removes the diagnostic file at path. A missing file is not an
+// error.
+func ClearFile(path string) error {
+	// Every successful launch clears; a file that is not there needs no
 	// directory sync.
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
