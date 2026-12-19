@@ -569,7 +569,8 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
         if let id {
             arranged.append(.group(id: id, members: stretch))
         } else {
-            arranged += stretch.map(ArrangedRow.row)
+            // No counted member: a call only Find reveals stays a call.
+            arranged += stretch.map { $0.isOrdinaryAction ? ArrangedRow.step($0) : ArrangedRow.row($0) }
         }
         stretch = []
         id = nil
@@ -595,7 +596,7 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
                 arranged.append(.step(step))
                 continue
             }
-            if id == nil { id = actionGroupID(step.key) }
+            if id == nil, step.countsAsAction { id = actionGroupID(step.key) }
             stretch.append(step)
         }
     }

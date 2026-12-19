@@ -317,6 +317,37 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.map(\.lead) == [.first, .follows, .continues, .continues])
     }
 
+    @Test func aStepOnlyFindRevealsLeavesItsStretchsIdAndCount() throws {
+        let rows = sessionRows([makeTurn([user("u"), tool("a"), tool("b")])])
+        let runIndex = try #require(rows.firstIndex { if case .run = $0.content { true } else { false } })
+        guard case .run(let run) = rows[runIndex].content else { return }
+        func arranged(firstStep: TranscriptRow?, keepingRest: Bool = true) -> [TranscriptBlock] {
+            var shown = rows
+            var steps = keepingRest ? Array(run.steps.dropFirst()) : []
+            if let firstStep { steps.insert(firstStep, at: 0) }
+            var content = run
+            content.steps = steps
+            shown[runIndex].content = .run(content)
+            return TranscriptBlock.arrange(rows: shown, verbosity: .tools, reply: { _ in nil })
+        }
+        // The level hides the first step; Find shows it because it holds
+        // the words.
+        var revealed = run.steps[0]
+        revealed.revealedByFind = true
+        let hidden = try #require(actionGroup(arranged(firstStep: nil)))
+        let found = arranged(firstStep: revealed)
+        let group = try #require(actionGroup(found))
+        // The reader's open or closed state is kept under the group's id.
+        #expect(group.block.id == hidden.block.id)
+        #expect(group.count == hidden.count)
+        #expect(found.first { $0.rowKey == revealed.key }?.memberOf == group.block.id)
+        // With nothing counted beside it, the revealed call stands as a call
+        // under no count line.
+        let alone = arranged(firstStep: revealed, keepingRest: false)
+        #expect(actionGroup(alone) == nil)
+        #expect(stepBlocks(alone).map(\.row.key) == [revealed.key])
+    }
+
     @Test func whatComesUnderMachinerySaysSo() async {
         // A machinery line brings its own space, so what follows one stands
         // closer than what follows prose.
