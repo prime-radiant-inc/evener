@@ -1362,7 +1362,7 @@ final class TranscriptTests: EvenerUITestCase {
     private static let proseToRow: CGFloat = 4
 
     func testATurnThatOpensWithARowStandsATurnsGapFromTheReplyAbove() throws {
-        // The last turn opens with the race run's ending, straight under the
+        // A turn opens with the race run's ending, straight under the
         // turn before's reply; in that turn the watch's match sits under its
         // own turn's reply.
         launch("-fresh", "-demo", "transcript-rows", "-session", "transcript-rows")
