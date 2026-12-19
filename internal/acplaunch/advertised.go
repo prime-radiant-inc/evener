@@ -29,10 +29,14 @@ func AdvertisedOptions(options []acp.SessionConfigOption) []acpprofile.Advertise
 		}
 		if o.Select.Options.Grouped != nil {
 			for _, g := range *o.Select.Options.Grouped {
+				header := g.Name
+				if header == "" {
+					header = string(g.Group)
+				}
 				for _, v := range g.Options {
 					// A grouped value keeps its header in the label so two
 					// same-named values stay distinguishable.
-					name := string(g.Group) + " / " + v.Name
+					name := header + " / " + v.Name
 					opt.Values = append(opt.Values, acpprofile.AdvertisedValue{Value: string(v.Value), Name: name})
 				}
 			}

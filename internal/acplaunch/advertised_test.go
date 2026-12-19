@@ -2,6 +2,7 @@ package acplaunch
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -40,17 +41,36 @@ func TestAdvertisedOptionsOfNoneIsEmptyNotNil(t *testing.T) {
 	}
 }
 
+// A grouped value's label carries the group's human-readable name, or its id
+// when the harness names no group, beside the value's own name.
 func TestAdvertisedOptionsLabelsGroupedValuesWithTheirGroup(t *testing.T) {
-	const fixtureGroup, fixtureName, fixtureValue = "fast-models", "Sonnet", "sonnet-4"
-	grouped := acp.SessionConfigSelectOptionsGrouped{{
-		Group:   fixtureGroup,
-		Options: []acp.SessionConfigSelectOption{{Value: fixtureValue, Name: fixtureName}},
-	}}
-	options := []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
-		Id: "model", Name: "Model", Options: acp.SessionConfigSelectOptions{Grouped: &grouped},
-	}}}
-	want := []acpprofile.AdvertisedValue{{Value: fixtureValue, Name: fixtureGroup + " / " + fixtureName}}
-	if got := AdvertisedOptions(options); len(got) != 1 || !reflect.DeepEqual(got[0].Values, want) {
-		t.Fatalf("unexpected grouped conversion: %+v", got)
+	const groupID, valueName, value = "group-id-7f2c", "value-name-41ad", "sonnet-4"
+	for _, tc := range []struct {
+		name, groupName, labelHas, labelLacks string
+	}{
+		{"named group", "group-name-c93e", "group-name-c93e", groupID},
+		{"unnamed group", "", groupID, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grouped := acp.SessionConfigSelectOptionsGrouped{{
+				Group:   groupID,
+				Name:    tc.groupName,
+				Options: []acp.SessionConfigSelectOption{{Value: value, Name: valueName}},
+			}}
+			options := []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+				Id: "model", Name: "Model", Options: acp.SessionConfigSelectOptions{Grouped: &grouped},
+			}}}
+			got := AdvertisedOptions(options)
+			if len(got) != 1 || len(got[0].Values) != 1 || got[0].Values[0].Value != value {
+				t.Fatalf("unexpected grouped conversion: %+v", got)
+			}
+			label := got[0].Values[0].Name
+			if !strings.Contains(label, tc.labelHas) || !strings.Contains(label, valueName) {
+				t.Fatalf("label %q lacks %q or %q", label, tc.labelHas, valueName)
+			}
+			if tc.labelLacks != "" && strings.Contains(label, tc.labelLacks) {
+				t.Fatalf("label %q carries %q", label, tc.labelLacks)
+			}
+		})
 	}
 }
