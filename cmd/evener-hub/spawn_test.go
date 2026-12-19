@@ -2503,23 +2503,64 @@ func TestHubLogLineCarriesNoHarnessOutput(t *testing.T) {
 	}
 }
 
-// A worker that never started wrote no diagnostic, so the launch leaves no
-// launch file and no record behind.
-func TestSpawnACPStartFailureLeavesNoLaunchFile(t *testing.T) {
+// settle records a worker's diagnostic only for the fates that report one, and
+// removes the launch file whatever the fate.
+func TestLaunchFileSettle(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fate      launchFileFate
+		recorded  bool
+		wantClass acpdiag.Class
+	}{
+		{"discard", launchFileDiscard, false, ""},
+		{"record", launchFileRecord, true, acpdiag.ClassHarnessError},
+		{"record timed out", launchFileRecordTimedOut, true, acpdiag.ClassTimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			root, err := userdirs.DefaultStateRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newACPLaunchFile(hubcore.SpawnRequest{ACPHarness: "pi"}, filepath.Join(t.TempDir(), "daemon.log"))
+			saved := acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError, Step: "session_new", Exit: acpdiag.Exit{Code: 3, Confirmed: true}}
+			if err := acpdiag.WriteLaunchFile(f.path, saved); err != nil {
+				t.Fatal(err)
+			}
+			f.settle(io.Discard, tc.fate)
+			if _, err := os.Stat(f.path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("launch file after settle: %v, want it removed", err)
+			}
+			d, found, err := acpdiag.Load(root, "pi")
+			if err != nil || found != tc.recorded {
+				t.Fatalf("Load = %v, %v; want found %v", found, err, tc.recorded)
+			}
+			if found && (d.Class != tc.wantClass || d.Step != saved.Step || d.Exit != saved.Exit) {
+				t.Fatalf("recorded diagnostic = %+v, want class %q and the worker's step and exit", d, tc.wantClass)
+			}
+		})
+	}
+}
+
+// A launch with no launch file has nothing to settle under any fate.
+func TestZeroLaunchFileSettleIsANoOp(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	runDir := filepath.Join(dir, "run")
-	if err := spawnACPFresh(filepath.Join(dir, "missing-evener"), runDir, io.Discard); err == nil {
-		t.Fatal("spawn with a missing binary succeeded")
+	var hubLog bytes.Buffer
+	for _, fate := range []launchFileFate{launchFileDiscard, launchFileRecord, launchFileRecordTimedOut} {
+		acpLaunchFile{}.settle(&hubLog, fate)
 	}
-	if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
-		t.Fatalf("launch files left behind: %v", files)
+	if hubLog.Len() != 0 {
+		t.Fatalf("hub log written for a launch with no file:\n%s", hubLog.String())
 	}
-	if _, found, loadErr := acpdiag.Load(root, "pi"); loadErr != nil || found {
-		t.Fatalf("Load = %v, %v; want nothing recorded", found, loadErr)
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("state root holds %d entries after settling no file", len(entries))
 	}
 }
