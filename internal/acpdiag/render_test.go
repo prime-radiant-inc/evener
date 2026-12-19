@@ -88,3 +88,14 @@ func TestRenderEveryClassHasANextStep(t *testing.T) {
 		}
 	}
 }
+
+func TestNextStepNamesTheProfile(t *testing.T) {
+	for _, class := range []Class{ClassRegistryUnreadable, ClassHarnessError, ClassExited, ClassUnknown} {
+		if step := nextStep(Diagnostic{ID: "office-7", Class: class}); !strings.Contains(step, "office-7") {
+			t.Errorf("%s next step does not name the profile: %q", class, step)
+		}
+		if step := nextStep(Diagnostic{ID: "Bad;ID", Class: class}); strings.Contains(step, "Bad;ID") {
+			t.Errorf("%s next step carries an invalid id: %q", class, step)
+		}
+	}
+}
