@@ -243,14 +243,22 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 		{"notification", `{"jsonrpc":"2.0","method":"session/update","params":{}}`, false},
 		{"null id", `{"jsonrpc":"2.0","id":null,"result":{}}`, false},
 		{"request from the harness", `{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}`, false},
+		{"empty result for another id", `{"jsonrpc":"2.0","id":1,"result":{}}`, false},
+		{"error reply for another id", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"m"}}`, false},
+		{"empty result for a string id", `{"jsonrpc":"2.0","id":"2","result":{}}`, false},
+		{"empty result for the id spelled another way", `{"jsonrpc":"2.0","id":2.0,"result":{}}`, false},
+		{"duplicate after a session id", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"result":{}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := newReplyWatcher(strings.NewReader(tc.frame + "\n"))
-			before := w.counts()
+			requests := &promptPipe{Writer: io.Discard}
+			if _, err := requests.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			w := newReplyWatcher(strings.NewReader(tc.frame+"\n"), requests)
 			if _, err := io.Copy(io.Discard, w); err != nil {
 				t.Fatal(err)
 			}
-			if got := w.answeredWithoutSession(before); got != tc.want {
+			if got := w.answeredWithoutSession(); got != tc.want {
 				t.Fatalf("answeredWithoutSession = %v, want %v", got, tc.want)
 			}
 		})

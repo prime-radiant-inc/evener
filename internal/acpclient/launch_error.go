@@ -96,33 +96,38 @@ func (e *LaunchError) Error() string {
 func (e *LaunchError) Unwrap() error { return e.cause }
 
 // Refused reports that no session can have been created: a fresh binding whose
-// harness is confirmed gone and whose session/new, if sent, was answered.
+// harness is confirmed gone and whose session/new either never reached it or
+// was answered with an error or without a session id.
 func (e *LaunchError) Refused() bool {
 	return e.Fresh && e.Exit.Confirmed && e.SessionNew != SessionNewPending
 }
 
-// replyWatcher counts the responses the harness sends while a binding is in
-// flight that create no session: error replies, and results without a session
-// id. The SDK reports its own local failures (a disconnect, a context end, a
-// result it cannot decode) as the same error type as a peer's reply, and
-// reports a context end even for a reply it already read, so only the wire
-// tells a harness that answered from one that did not.
+// replyWatcher reads the harness's responses while a binding is in flight. It
+// counts error replies to any request, and judges the response to session/new.
+// The SDK reports its own local failures (a disconnect, a context end, a result
+// it cannot decode) as the same error type as a peer's reply, and reports a
+// context end even for a reply it already read, so only the wire tells a
+// harness that answered from one that did not.
 type replyWatcher struct {
-	r                  io.Reader
-	partial            []byte
-	active             atomic.Bool
-	errorReplies       atomic.Int64
-	sessionlessResults atomic.Int64
+	r       io.Reader
+	partial []byte
+	active  atomic.Bool
+	// requests names the session/new request whose response is judged.
+	requests     *promptPipe
+	errorReplies atomic.Int64
+	// sessionNewReplied is set by the first response to session/new; only the
+	// reader goroutine touches it.
+	sessionNewReplied bool
+	// sessionNewDeclined means that response was an error or a result without a
+	// session id.
+	sessionNewDeclined atomic.Bool
 }
-
-// replyCounts is a snapshot of a replyWatcher's counters.
-type replyCounts struct{ errors, sessionless int64 }
 
 // maxWatchedLine bounds the bytes kept while waiting for a newline.
 const maxWatchedLine = 1 << 20
 
-func newReplyWatcher(r io.Reader) *replyWatcher {
-	w := &replyWatcher{r: r}
+func newReplyWatcher(r io.Reader, requests *promptPipe) *replyWatcher {
+	w := &replyWatcher{r: r, requests: requests}
 	w.active.Store(true)
 	return w
 }
@@ -153,11 +158,14 @@ func (w *replyWatcher) scan(chunk []byte) {
 			Result json.RawMessage
 		}
 		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) {
-			switch {
-			case isJSONValue(f.Error):
+			if isJSONValue(f.Error) {
 				w.errorReplies.Add(1)
-			case carriesNoSessionID(f.Result):
-				w.sessionlessResults.Add(1)
+			}
+			// The SDK delivers only the first response to a request, so a later
+			// duplicate never changes the verdict.
+			if !w.sessionNewReplied && w.requests.isSessionNewID(f.ID) {
+				w.sessionNewReplied = true
+				w.sessionNewDeclined.Store(isJSONValue(f.Error) || carriesNoSessionID(f.Result))
 			}
 		}
 		w.partial = w.partial[end+1:]
@@ -176,14 +184,10 @@ func carriesNoSessionID(result json.RawMessage) bool {
 	return r.SessionId == ""
 }
 
-func (w *replyWatcher) counts() replyCounts {
-	return replyCounts{errors: w.errorReplies.Load(), sessionless: w.sessionlessResults.Load()}
-}
-
-// answeredWithoutSession reports whether an error reply or a result without a
-// session id arrived after before was taken.
-func (w *replyWatcher) answeredWithoutSession(before replyCounts) bool {
-	return w.counts() != before
+// answeredWithoutSession reports whether the response to session/new was an
+// error reply or a result without a session id.
+func (w *replyWatcher) answeredWithoutSession() bool {
+	return w.sessionNewDeclined.Load()
 }
 
 // isJSONValue reports whether a field is present and not JSON null. The SDK
