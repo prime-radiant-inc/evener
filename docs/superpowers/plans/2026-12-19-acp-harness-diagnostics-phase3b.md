@@ -27,6 +27,25 @@
 - **Phase 2** provides `appwire.HarnessDiagnostic` and `harnessDiagnosticWire`.
 - **Follow-ups PR**: adapt the steps marked **[follow-ups]** (they call `Build` or rely on `Diagnostic.Exit`).
 
+## Controller rulings (binding over the task text below)
+
+- **Code shape after the follow-ups PR (#9048, merged):**
+  - `acpdiag.Build` is `acplaunch.Diagnose(ctx, acplaunch.Input{...})`. `classify` lives in `internal/acplaunch`.
+  - `acpdiag.Exit` and `PeerError` are acpdiag-owned types with the same fields.
+  - `acpdiag.Load` derives `NextStep`.
+  - In `cmd/evener`, `recordLaunchDiagnostic` takes `acplaunch.Input` and returns `(acpdiag.Diagnostic, bool)` (phase 3a Task 5).
+- **No `Diagnostic.Headline` field.** The wire `headline` comes from `acpdiag.Headline`, set by the converter.
+- **Detail renders as text, as in phase 3a.** `EvenerThread` gains two fields:
+  - `HarnessFailure *HarnessDiagnostic`;
+  - `HarnessFailureText string` (`harnessFailureText,omitempty`), equal to `acpdiag.Render(d)`.
+
+  Both are set together and cleared together. Clients render them with phase 3a's components, which take `{diagnostic, text}`: the web `HarnessDiagnosticNotice`, the Android `HarnessDiagnosticDetails`, and the iPhone `HarnessDiagnosticView(diagnostic:text:)`.
+- **Task 2 target: `internal/acpdiag/diagwire`, not `acpdiag`.** `appwire` pulls in websocket, jsonschema, x/image and agent-module packages. `acpdiag` stays a lean leaf that `agent/doctor` imports, so the shared converter goes in a new package, `internal/acpdiag/diagwire`.
+  - `func Wire(d acpdiag.Diagnostic) appwire.HarnessDiagnostic` is the verbatim move.
+  - `func Text(d acpdiag.Diagnostic) string` equals `acpdiag.Render(d)`. It exists only if it saves a call site's import; otherwise callers use `acpdiag.Render`.
+  - The hub and the worker import `diagwire`. Check that `go list -deps ./internal/acpdiag/` does not contain `appwire`.
+- **Phase 3a's Task 9 recipes apply.** Screenshots are web only on this host, which has no iPhone simulator or Android emulator.
+
 ## Global Constraints
 
 Phase 3a's Global Constraints apply unchanged. In addition:
