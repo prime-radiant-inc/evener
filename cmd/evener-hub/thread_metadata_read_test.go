@@ -78,13 +78,15 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 	const ref = "local:" + id
 	cfg, path := seedPastMetadataSession(t, id)
 
-	daemon := daemonserver.NewServer(daemonserver.ServerConfig{})
+	daemon := daemonserver.NewServer(daemonserver.ServerConfig{ACPHarness: "fixture"})
 	defer daemon.Close()
 	identity, err := daemonserver.PrepareAppIdentityForRef("local", id, ref, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	daemon.ReplaceAppIdentity(identity.WithBootGeneration("9"), nil)
+	daemon.SetACPHarnessFailure("fixture")
+	daemon.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
 
 	upstream := httptest.NewServer(http.HandlerFunc(daemon.AppServer().ServeWebSocket))
 	defer upstream.Close()
@@ -122,6 +124,9 @@ func TestHubRPCThreadMetadataReadLiveDoesNotSubscribe(t *testing.T) {
 	var resp appwire.ThreadReadResponse
 	if err := client.Request(ctx, appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: ref}, &resp); err != nil {
 		t.Fatalf("evener/thread/metadata/read: %v", err)
+	}
+	if resp.Thread.Evener.HarnessFailure != nil || resp.Thread.Evener.HarnessFailureText != "" {
+		t.Fatalf("metadata read carries the harness failure: %+v %q", resp.Thread.Evener.HarnessFailure, resp.Thread.Evener.HarnessFailureText)
 	}
 	if resp.Thread.ID != id {
 		t.Fatalf("thread ID = %q, want %q", resp.Thread.ID, id)

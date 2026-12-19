@@ -212,6 +212,10 @@ func peer(mode string) int {
 						`{"type":"select","id":"model","name":"Model","category":"model","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"opus","name":"Opus"}]},`+
 						`{"type":"select","id":"effort","name":"Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}`+
 						`]}`)
+				case "exit-after-bind":
+					response(f.ID, `{"sessionId":"vendor-7"}`)
+					fmt.Fprintln(os.Stderr, strings.Join(os.Args[1:], " "), "ended-canary")
+					return 5
 				default:
 					response(f.ID, `{"sessionId":"vendor-7"}`)
 				}

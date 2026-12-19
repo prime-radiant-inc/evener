@@ -168,6 +168,8 @@ func (s *Server) appThreadWithDiagnosticsLocked(diagnostics func(DetailedStatus)
 			AwaitingAnswerTurnID:   awaitingAnswerTurnID,
 			PendingQuestion:        pendingQuestion,
 			Failure:                failure,
+			HarnessFailure:         envelope.HarnessFailure,
+			HarnessFailureText:     envelope.HarnessFailureText,
 			PendingEscalations:     pendingEscalations,
 			PendingACPPermissions:  s.acpPermissions,
 			ReasoningEffort:        reasoningEffort,

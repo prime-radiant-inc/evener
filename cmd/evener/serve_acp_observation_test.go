@@ -20,6 +20,8 @@ import (
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/server"
@@ -109,6 +111,9 @@ func observationWorker(t *testing.T) (*acpWorker, acpprofile.Profile, string) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestACPObservationPeer$", "--", "observation-peer")
 	cmd.Dir = cwd
 	cmd.Env = []string{}
+	// A peer that exits on its own is diagnosed against this binding.
+	w.launch = acplaunch.Input{Root: state, ID: profile.ID, Profile: profile, Resolved: true, Env: cmd.Env, Launcher: acpdiag.LauncherSession, WorkingDir: cwd}
+	w.serveDiag = t.Output()
 	w.child, err = acpclient.Open(ctx, cmd, cwd, "", nil, w, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +231,11 @@ func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 	caps := read.Thread.Evener.Capabilities
 	if caps.Send || caps.Interrupt || !caps.WindowRead || read.Thread.Status.Type != appwire.ThreadStatusSystemError || read.Thread.Evener.Failure == nil {
 		t.Fatalf("exited harness: status=%s controls=%+v failure=%+v", read.Thread.Status.Type, caps, read.Thread.Evener.Failure)
+	}
+	// Only a harness that exits on its own is diagnosed: a forced Stop ends it.
+	_, saved, err := acpbridge.LoadHarnessFailure(w.stateDir, w.id)
+	if published := read.Thread.Evener.HarnessFailure != nil; err != nil || saved != (mode == "exit") || published != (mode == "exit") {
+		t.Fatalf("harness failure saved=%t published=%t err=%v", saved, published, err)
 	}
 	if mode == "forced-stop" {
 		replay, err := w.start(appwire.TurnStartParams{ClientMutationID: "key", Input: input})

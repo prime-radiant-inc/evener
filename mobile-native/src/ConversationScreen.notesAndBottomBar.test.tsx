@@ -348,6 +348,110 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(markers(tree, "session-notice")).toEqual(["harnessFailed"]);
 		expect(field(tree)).toBeUndefined();
 	});
+
+	it("shows a failed harness generation's diagnostic", async () => {
+		const ref = "ref-acp-harness-failed-diagnostic";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+			harnessFailure: {
+				id: "diag-thread",
+				launcher: "hub",
+				class: "exited",
+				headline: "HEADLINE-MARKER",
+				nextStep: "NEXT-STEP-MARKER",
+				elapsedMs: 10,
+				exit: {},
+				resolution: {},
+			},
+			harnessFailureText: "TEXT-MARKER",
+		});
+		const { tree } = await mount(served);
+		await settle();
+		expect(markers(tree, "session-notice")).toEqual(["harnessFailed"]);
+		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
+		expect(renderedText(tree)).toContain("HEADLINE-MARKER");
+	});
+
+	it("shows a diagnostic published after the conversation opened once the thread resyncs", async () => {
+		const ref = "ref-acp-harness-late-diagnostic";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+		});
+		const { tree, hub } = await mount(served);
+		await settle();
+		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(false);
+		Object.assign(served.evener, {
+			harnessFailure: {
+				id: "diag-late",
+				launcher: "hub",
+				class: "exited",
+				headline: "LATE-HEADLINE-MARKER",
+				nextStep: "NEXT-STEP-MARKER",
+				elapsedMs: 10,
+				exit: {},
+				resolution: {},
+			},
+			harnessFailureText: "LATE-TEXT-MARKER",
+		});
+		act(() => hub.notify({ method: "evener/thread/resync", params: { ref, threadId: served.id } } as AnyNotification));
+		await settle();
+		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
+		expect(renderedText(tree)).toContain("LATE-HEADLINE-MARKER");
+	});
+
+	describe("a saved harness failure on a thread that offers Resume harness", () => {
+		const savedFailure = {
+			id: "diag-saved",
+			launcher: "hub",
+			class: "exited",
+			headline: "SAVED-HEADLINE-MARKER",
+			nextStep: "NEXT-STEP-MARKER",
+			elapsedMs: 10,
+			exit: {},
+			resolution: {},
+		};
+		const resumableWithSavedFailure = (ref: string) => {
+			const served = thread(ref, "idle");
+			served.evener.harness = "pi";
+			Object.assign(served.evener, {
+				resumeRequired: true,
+				resumeOnlyFoldable: false,
+				capabilities: { ...CAPABILITIES, send: false, queue: false },
+				harnessFailure: savedFailure,
+				harnessFailureText: "SAVED-TEXT-MARKER",
+			});
+			return served;
+		};
+
+		it("shows beside Resume harness until a resume has its own diagnostic", async () => {
+			const { tree } = await mount(resumableWithSavedFailure("ref-acp-reconnect-saved-failure"));
+			await settle();
+			expect(markers(tree, "session-notice")).toEqual(["reconnectHarness"]);
+			expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
+			expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(false);
+		});
+
+		it("yields to the diagnostic of a refused resume", async () => {
+			const { tree, hub } = await mount(resumableWithSavedFailure("ref-acp-reconnect-refused"));
+			hub.client.resumeThread = async () => {
+				throw new WireError("refused", -32014, {
+					diagnostic: { id: "diag-resume", launcher: "hub", class: "exited", headline: "RESUME-HEADLINE-MARKER" },
+					diagnosticText: "RESUME-TEXT-MARKER",
+				});
+			};
+			await press(tree, "Resume harness");
+			expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(true);
+			expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(false);
+		});
+	});
 });
 
 it("Retry continues an image-only failed turn without reattaching it", async () => {

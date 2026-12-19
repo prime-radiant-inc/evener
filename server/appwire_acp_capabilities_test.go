@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -71,5 +72,81 @@ func TestACPThreadAdvertisesSharedNotesOnHarnessFailure(t *testing.T) {
 	s.SetACPHarnessFailure("fixture")
 	if caps := s.appCapabilities(appwire.ThreadStatusSystemError, false); !caps.SharedNotes {
 		t.Fatalf("ACP history-only capabilities %+v withhold SharedNotes after a failed resume; saved notes stay human-editable", caps)
+	}
+}
+
+func TestACPHarnessDiagnosticServesThreadRead(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	s.SetACPHarnessFailure("fixture")
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	thread := s.appThread()
+	if thread.Evener.HarnessFailure == nil || thread.Evener.HarnessFailure.Class != "exited" {
+		t.Fatalf("thread read lacks the harness failure: %+v", thread.Evener.HarnessFailure)
+	}
+	if thread.Evener.HarnessFailureText != "rendered detail" {
+		t.Fatalf("thread read lacks the harness failure text: %q", thread.Evener.HarnessFailureText)
+	}
+	if thread.Status.Type != appwire.ThreadStatusSystemError {
+		t.Fatalf("status = %q, want systemError", thread.Status.Type)
+	}
+}
+
+func TestHarnessFailureStaysOffThreadList(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	s.SetACPHarnessFailure("fixture")
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	list, err := s.handleAppThreadList(context.Background(), appwire.ThreadListParams{})
+	if err != nil || len(list.Data) == 0 {
+		t.Fatalf("thread/list: %v, %d rows", err, len(list.Data))
+	}
+	if row := list.Data[0]; row.Evener.HarnessFailure != nil || row.Evener.HarnessFailureText != "" {
+		t.Fatalf("list row carries the harness failure: %+v %q", row.Evener.HarnessFailure, row.Evener.HarnessFailureText)
+	}
+}
+
+// A diagnostic that publishes while a turn runs announces the status a read
+// serves, not the worker's stored state, which stays idle until the turn settles.
+func TestACPHarnessDiagnosticAnnouncesProjectedStatusMidTurn(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	setAppIdentity(t, s, "local", "th_1")
+	s.SetProcessingTurn("t1")
+	cursor := s.appNotifier.CurrentSequence()
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	statuses := statusNotificationsAfter(t, s, cursor, "th_1")
+	if len(statuses) != 1 {
+		t.Fatalf("diagnostic published %d status frames, want 1: %+v", len(statuses), statuses)
+	}
+	if want := s.appThread().Status.Type; statuses[0].Status.Type != want || want != appwire.ThreadStatusActive {
+		t.Fatalf("announced status %q, read status %q, want both active", statuses[0].Status.Type, want)
+	}
+	if statuses[0].ActiveTurnID != "t1" {
+		t.Fatalf("announced activeTurnId = %q, want t1", statuses[0].ActiveTurnID)
+	}
+}
+
+// A diagnostic that publishes after a client opened the thread reaches that
+// client only as a re-read: the status frame
+// carries no diagnostic fields.
+func TestACPHarnessDiagnosticAsksOpenClientsToReread(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	setAppIdentity(t, s, "local", "th_1")
+	cursor := s.appNotifier.CurrentSequence()
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	resyncs := 0
+	for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
+		if n.Notification.Method != appwire.NotifyEvenerThreadResync {
+			continue
+		}
+		if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
+			t.Fatalf("resync targets %+v", p)
+		}
+		resyncs++
+	}
+	if resyncs != 1 {
+		t.Fatalf("published %d resyncs, want 1", resyncs)
 	}
 }

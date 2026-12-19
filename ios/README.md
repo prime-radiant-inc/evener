@@ -574,7 +574,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
-| `harness.diagnostic`, `harness.diagnostic.details` | Why a harness failed to launch, under New session's problem or a failed Resume harness, and the disclosure holding the hub's full report |
+| `harness.diagnostic`, `harness.diagnostic.details` | Why a harness failed, and the disclosure holding the hub's full report: under New session's problem; in `dock.harness.reconnect`, the failed Resume's, else the thread's harness failure; in `dock.harness.failure`, the thread's harness failure |
 | `dock.decisions` | The options for a harness permission choice |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |

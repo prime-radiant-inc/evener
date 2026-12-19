@@ -3,6 +3,7 @@
 // shape; components should only ever read this model, never the wire types
 // directly.
 
+import type { HarnessDiagnosticReport } from "./errors";
 import type { HistoryServingFacts } from "./historyServing";
 import type {
   ACPPermission,
@@ -472,6 +473,11 @@ export interface ThreadModel {
   // authoritative like the harness identity: a fresh read without it clears
   // a held title.
   failureTitle?: string;
+  // The thread's last harness failure (EvenerThread.harnessFailure and its
+  // hub-rendered harnessFailureText), kept together because the clients render
+  // them as one unit. Snapshot-only and snapshot-authoritative like failureTitle:
+  // a read without it clears a held diagnostic.
+  harnessFailure?: HarnessDiagnosticReport;
   // ResumeRequired is the hub's recovery fence, carried straight from
   // appwire.EvenerThread.ResumeRequired on the snapshot: recovery stopped this
   // session and every action waits for an explicit thread/resume, while saved

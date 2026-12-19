@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagwire"
 	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/launchconfig"
@@ -38,7 +39,7 @@ func withWireDiagnostic(wire appwire.WireError, d acpdiag.Diagnostic, ok bool) a
 	}
 	data, _ := wire.Data.(appwire.HarnessMissingErrorData)
 	data.ErrorData, _ = appwire.ErrorDataOf(wire.Data)
-	diagnostic := harnessDiagnosticWire(d)
+	diagnostic := diagwire.Wire(d)
 	data.Diagnostic = &diagnostic
 	data.DiagnosticText = acpdiag.Render(d)
 	wire.Data = data

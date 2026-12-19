@@ -1,4 +1,4 @@
-import type { ThreadReadResponse } from "@evener/appwire-client";
+import type { HarnessDiagnostic, ThreadReadResponse } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -571,6 +571,70 @@ test("a conversation whose harness generation failed explains itself", async () 
   await waitFor(() => expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("systemError"));
   const notice = await screen.findByTestId("harness-failure-notice");
   expect(notice.textContent).toContain(title);
+});
+
+const THREAD_HARNESS_FAILURE: HarnessDiagnostic = {
+  id: "diag-thread",
+  launcher: "hub",
+  class: "exited",
+  headline: "HEADLINE-MARKER",
+  nextStep: "NEXT-STEP-MARKER",
+  elapsedMs: 10,
+  exit: { code: 1, signal: "", byEvener: false, confirmed: true },
+  resolution: {},
+};
+
+test("a failed harness generation shows its diagnostic", async () => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:harness-generation-failed-diagnostic";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "systemError" },
+      evener: {
+        ref,
+        capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+        failure: { title: "FAILURE-TITLE-MARKER" },
+        harnessFailure: THREAD_HARNESS_FAILURE,
+        harnessFailureText: "TEXT-MARKER",
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  const notice = await screen.findByTestId("thread-harness-diagnostic");
+  expect(notice.textContent).toContain("HEADLINE-MARKER");
+  expect(screen.getByTestId("harness-failure-notice")).toBeTruthy();
+});
+
+test("a saved thread shows its last harness failure beside Resume harness", async () => {
+  const fake = connectReadyFakeClient();
+  const ref = "local:saved-harness-failure";
+  fake.on("thread/read", () =>
+    readResponse(ref, {
+      status: { type: "notLoaded" },
+      evener: {
+        ref,
+        harness: "codex",
+        capabilities: { ...CAPABILITIES, send: false, queue: false },
+        resumeRequired: true,
+        harnessFailure: THREAD_HARNESS_FAILURE,
+        harnessFailureText: "TEXT-MARKER",
+        queue: { revision: 0 },
+      },
+    }),
+  );
+  render(
+    <ClientProvider client={fake}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+    </ClientProvider>,
+  );
+  expect(await screen.findByTestId("reconnect-harness")).toBeTruthy();
+  const notice = await screen.findByTestId("thread-harness-diagnostic");
+  expect(notice.textContent).toContain("HEADLINE-MARKER");
 });
 
 // Every descendant read carries mutationStateAuthoritative=false. The child

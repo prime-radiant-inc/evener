@@ -21,6 +21,9 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagwire"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -507,10 +510,11 @@ func pastEntryItemReadResponseOwned(
 		thread = degradedThread
 	} else {
 		projected, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
-			turns:       false,
-			tasks:       true,
-			diagnostics: fullDiagnostics,
-			projects:    true,
+			turns:          false,
+			tasks:          true,
+			diagnostics:    fullDiagnostics,
+			projects:       true,
+			harnessFailure: !isMetadataRead(ctx),
 		})
 		if err != nil {
 			return appwire.ThreadReadResponse{}, true, err
@@ -2376,7 +2380,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 }
 
 func pastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, includeTurns bool) (appwire.Thread, error) {
-	return projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true})
+	return projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true, harnessFailure: true})
 }
 
 // A live merge requests only missing fields. In particular, reconstructing
@@ -2392,6 +2396,10 @@ type pastEntryThreadProjection struct {
 	// ProjectID/ProjectPath, so resolving it there was work whose answer was
 	// discarded (#4692).
 	projects bool
+	// harnessFailure asks for the saved harness failure record. Only a caller
+	// that serves the field needs it; the live merge and transcript-target
+	// resolution discard it.
+	harnessFailure bool
 }
 
 func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, projection pastEntryThreadProjection) (appwire.Thread, error) {
@@ -2407,6 +2415,15 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	if projection.tasks {
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)
+	}
+	if projection.harnessFailure && thread.Evener.Harness != "" {
+		// An unreadable file leaves the thread without the diagnostic: the
+		// read still serves the history and offers Resume.
+		if d, found, err := acpbridge.LoadHarnessFailure(entry.StateDir, row.ID); err == nil && found {
+			wire := diagwire.Wire(d)
+			thread.Evener.HarnessFailure = &wire
+			thread.Evener.HarnessFailureText = acpdiag.Render(d)
+		}
 	}
 	if projection.diagnostics {
 		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry, meta)

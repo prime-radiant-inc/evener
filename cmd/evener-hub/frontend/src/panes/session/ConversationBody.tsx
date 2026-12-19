@@ -947,10 +947,13 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   const model = useThreadsStore((state) => state.threads.get(sessionRef));
   const reconciliationFailed = useThreadsStore((state) => state.mutationReconciliationFailures.has(sessionRef));
   if (!model) return null;
+  const reconnectHarness = needsHarnessReconnect(model);
   return (
     <>
       {model.status.type === "restartRequired" && <RestartRequiredNotice />}
-      {needsHarnessReconnect(model) && <HarnessReconnect key={sessionRef} sessionRef={sessionRef} />}
+      {reconnectHarness && (
+        <HarnessReconnect key={sessionRef} sessionRef={sessionRef} savedFailure={model.harnessFailure} />
+      )}
       {/* An owner whose harness generation failed serves a read-only transcript
           and names the reason in the envelope's failure title: the restore
           failure or vendor exit no transcript row explains. Nothing in this
@@ -961,6 +964,13 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
           {model.failureTitle}
         </InlineNotice>
       )}
+      {!reconnectHarness && model.harnessFailure && (
+        <HarnessDiagnosticNotice
+          data-testid="thread-harness-diagnostic"
+          diagnostic={model.harnessFailure.diagnostic}
+          text={model.harnessFailure.text}
+        />
+      )}
       {reconciliationFailed && (
         <InlineNotice live="alert" data-testid="message-recovery-pending">
           Message recovery has not completed. Sending will resume after recovery succeeds.
@@ -970,9 +980,17 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   );
 }
 
-function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
+function HarnessReconnect({
+  sessionRef,
+  savedFailure,
+}: {
+  sessionRef: string;
+  savedFailure: HarnessDiagnosticReport | undefined;
+}) {
   const [pending, setPending] = useState(false);
   const [diagnostic, setDiagnostic] = useState<HarnessDiagnosticReport>();
+  // A failed resume's own report replaces the saved failure it was meant to fix.
+  const shown = diagnostic ?? savedFailure;
   const toasts = useToasts();
   const reconnect = async () => {
     setPending(true);
@@ -994,11 +1012,11 @@ function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
       <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
         Resume harness
       </Button>
-      {diagnostic && (
+      {shown && (
         <HarnessDiagnosticNotice
-          data-testid="resume-harness-diagnostic"
-          diagnostic={diagnostic.diagnostic}
-          text={diagnostic.text}
+          data-testid={diagnostic ? "resume-harness-diagnostic" : "thread-harness-diagnostic"}
+          diagnostic={shown.diagnostic}
+          text={shown.text}
         />
       )}
     </>

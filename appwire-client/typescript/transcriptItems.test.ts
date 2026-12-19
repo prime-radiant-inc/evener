@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
 import type { ItemModel } from "./model";
+import { currentRead } from "./testing/currentTranscript";
 import { itemAt, turnAt } from "./testing/modelAccessors";
 import { applyHistory, testHydrateV6 } from "./testing/reducerTestKit";
 import { decodeTranscriptItem, encodeTranscriptItem } from "./transcriptCache";
+import { applyReadModel, hydrateThread } from "./transcriptHistory";
 import {
   imageSessionRouteForSession,
   itemTextPresence,
@@ -229,4 +231,32 @@ test("wireItemToModel omits an empty files array instead of erasing a cached one
   const model = wireItemToModel({ id: "item_no_files", turnId: "turn_1", type: "user", text: "", files: [] });
 
   expect(model.files).toBeUndefined();
+});
+
+test("a read carries the thread's harness failure and a later read without it clears it", () => {
+  const ref = "local:harness-failure";
+  const failed = currentRead(ref);
+  failed.thread = {
+    ...failed.thread,
+    evener: {
+      ...failed.thread.evener,
+      harnessFailure: {
+        id: "diag-thread",
+        launcher: "hub",
+        class: "exited",
+        headline: "HEADLINE-MARKER",
+        nextStep: "NEXT-MARKER",
+        elapsedMs: 10,
+        exit: { code: 1, signal: "", byEvener: false, confirmed: true },
+        resolution: {},
+      },
+      harnessFailureText: "TEXT-MARKER",
+    },
+  };
+  const model = hydrateThread(failed, ref, 10);
+  expect(model.harnessFailure?.diagnostic.headline).toBe("HEADLINE-MARKER");
+  expect(model.harnessFailure?.text).toBe("TEXT-MARKER");
+
+  const after = applyReadModel(model, hydrateThread(currentRead(ref), ref, 11));
+  expect(after.harnessFailure).toBeUndefined();
 });

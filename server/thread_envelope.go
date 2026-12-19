@@ -101,8 +101,13 @@ type threadEnvelope struct {
 	// supplied it by failureWaitTurnID: it serves only while that execution
 	// is still the running one, so a replacement turn cannot inherit the
 	// turn it stopped's wait.
-	Failure               *appwire.ThreadFailure
-	failureWaitTurnID     string
+	Failure           *appwire.ThreadFailure
+	failureWaitTurnID string
+	// HarnessFailure and HarnessFailureText are an ACP thread's harness
+	// diagnostic and its rendering, written together by
+	// SetACPHarnessDiagnostic and served only on thread/read.
+	HarnessFailure        *appwire.HarnessDiagnostic
+	HarnessFailureText    string
 	PendingEscalations    []appwire.SandboxEscalationRequested
 	ReasoningEffort       string
 	ReasoningEffortLevels []string
