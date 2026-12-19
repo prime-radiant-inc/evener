@@ -316,6 +316,27 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(step("apply_patch", patch, status: "inProgress")?.appliedChanges == nil)
     }
 
+    @Test func anEditThatReplacesEveryMatchHasNoAppliedChanges() {
+        func edit(_ arguments: String) -> Activity? {
+            let item = makeItem("e", "commandExecution", status: "completed") {
+                $0.toolName = "edit_file"
+                $0.argumentsJSON = arguments
+            }
+            return activity(timeline([item], status: "completed").first)
+        }
+
+        let everywhere = edit(#"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replace_all":true}]}"#)
+        #expect(everywhere?.state == .completed)
+        #expect(everywhere?.appliedChanges == nil)
+        let batch = #"{"file_path":"a.txt","edits":[{"old_string":"a","new_string":"b"},"#
+            + #"{"old_string":"c","new_string":"d","replace_all":true}]}"#
+        #expect(edit(batch)?.appliedChanges == nil)
+        #expect(edit(#"{"file_path":"a.txt","old_string":"one","new_string":"two","replace_all":true}"#)?.appliedChanges == nil)
+
+        let once = edit(#"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":false}]}"#)
+        #expect(once?.appliedChanges == DiffStats(added: 2, removed: 1))
+    }
+
     @Test func aPatchWhoseArgumentsTheOutlineLeftOutHasNoAppliedChanges() {
         func patchStep(_ arguments: String?) -> Activity? {
             let item = makeItem("p", "commandExecution", status: "completed") {

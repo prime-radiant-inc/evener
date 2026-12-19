@@ -127,7 +127,8 @@ public enum ToolSummary: Hashable, Sendable {
     case grep(pattern: String?, path: String, globFilter: String?, hits: Int?)
     case glob(pattern: String?, matches: Int?)
     case listDir(path: String?, pattern: String?, entries: Int?)
-    /// `diff` is nil when the arguments carry no readable edit.
+    /// `diff` is nil when the arguments carry no readable edit, or when an
+    /// edit replaces every match, which changes an unknown number of places.
     case editFile(path: String?, diff: DiffStats?)
     case writeFile(path: String?)
     /// `diff` is nil when the arguments carry no patch, as when the history
@@ -186,7 +187,9 @@ extension ToolSummary {
         case "edit_file":
             let path = filePath(args)
             let diff = path.flatMap { path in
-                editOperations(args).map { DiffStats(editDiff(path: path, edits: $0)) }
+                editOperations(args).flatMap { edits in
+                    edits.contains(where: \.replaceAll) ? nil : DiffStats(editDiff(path: path, edits: edits))
+                }
             }
             self = .editFile(path: path, diff: diff)
         case "write_file":

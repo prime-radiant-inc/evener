@@ -11,10 +11,14 @@ import Foundation
 public struct EditOperation: Hashable, Sendable {
     public var oldString: String
     public var newString: String
+    /// Whether the tool replaces every match, so the arguments do not say
+    /// how many places it changed.
+    public var replaceAll: Bool
 
-    public init(oldString: String, newString: String) {
+    public init(oldString: String, newString: String, replaceAll: Bool = false) {
         self.oldString = oldString
         self.newString = newString
+        self.replaceAll = replaceAll
     }
 }
 
@@ -31,14 +35,15 @@ func editOperations(_ args: [String: JSONValue]) -> [EditOperation]? {
                 let newString = fields.string("new_string")
             else { return nil }
             if let replaceAll = fields["replace_all"], replaceAll.boolValue == nil { return nil }
-            operations.append(EditOperation(oldString: oldString, newString: newString))
+            operations.append(EditOperation(
+                oldString: oldString, newString: newString, replaceAll: fields["replace_all"]?.boolValue == true))
         }
         return operations
     }
     let old = args.string("old_string")
     let new = args.string("new_string")
     if old == nil && new == nil { return nil }
-    return [EditOperation(oldString: old ?? "", newString: new ?? "")]
+    return [EditOperation(oldString: old ?? "", newString: new ?? "", replaceAll: args["replace_all"]?.boolValue == true)]
 }
 
 /// Recorded replacements identify their own sides, even when the text looks like a patch header.
