@@ -21,20 +21,28 @@ struct NoticeWords {
 
     /// Whether the folded text is a command's own output, set as code.
     var foldedIsLiteral = false
+    /// Whether the caption is the notice's whole text, too long for one
+    /// line: folded, the line shows its first words; open, the line itself
+    /// shows the rest, with nothing under it.
+    var opensInPlace = false
+
+    /// Whether the notice has anything to open.
+    var opens: Bool { folded != nil || opensInPlace }
 
     init(_ notice: Notice) {
         switch notice.origin {
         case .system: self = Self.system(notice)
         case .steering: self = Self.steering(notice)
         }
-        folded = notice.foldedText
+        if !opensInPlace { folded = notice.foldedText }
         foldedIsLiteral = notice.foldedIsLiteral
     }
 
-    private init(caption: Text, target: String? = nil, body: String? = nil) {
+    private init(caption: Text, target: String? = nil, body: String? = nil, opensInPlace: Bool = false) {
         self.caption = caption
         self.target = target
         self.body = body
+        self.opensInPlace = opensInPlace
     }
 
     private static func system(_ notice: Notice) -> NoticeWords {
@@ -77,14 +85,16 @@ struct NoticeWords {
         case .attentionWarning(let warning):
             return NoticeWords(caption: Text(verbatim: warning.message))
         case .other(let kind, let text):
-            if notice.failedHook { return NoticeWords(caption: Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")) }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !trimmed.contains("\n"), trimmed.count <= 140 {
-                return NoticeWords(caption: Text(verbatim: trimmed))
+            if notice.failedHook {
+                return NoticeWords(
+                    caption: Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")
+                        .foregroundStyle(Signal.failed.ink))
             }
-            // Long text is the agent's to read; the caption names it and
-            // the text opens behind it (`Notice.foldedText`).
-            return NoticeWords(caption: eventKind(kind))
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return NoticeWords(caption: eventKind(kind)) }
+            // A notice is its own words, whatever their length: long ones
+            // fold behind their first words (`Notice.foldedText`).
+            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: notice.foldedText != nil)
         case nil:
             // An informational warning.
             return NoticeWords(caption: Text(verbatim: notice.text))

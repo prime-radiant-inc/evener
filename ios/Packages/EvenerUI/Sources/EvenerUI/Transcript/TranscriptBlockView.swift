@@ -74,7 +74,7 @@ struct TranscriptBlockView: View, Equatable {
         .padding(.leading, block.memberOf != nil && !block.content.takesSlot ? column.width : 0)
         .background(alignment: .topLeading) {
             if block.memberOf != nil {
-                GroupRail(above: topSpace, hasMark: block.isCall, continues: !block.isLastMember)
+                GroupRail(above: topSpace, hasMark: block.isCall || carriesMark, continues: !block.isLastMember)
             }
         }
         .background {
@@ -229,6 +229,23 @@ struct TranscriptBlockView: View, Equatable {
         default: return nil
         }
         return path.flatMap { WorkingFile(path: $0, model: model) }
+    }
+
+    /// Whether a row that is not a call has a status mark in its column: a
+    /// hook that failed, or a warning.
+    private var carriesMark: Bool {
+        switch block.content {
+        case .warning: return true
+        case .row(let row, _):
+            switch row.content {
+            case .notice(let notice): return notice.failedHook || notice.needsAttention
+            case .failure(let failure):
+                if case .warning = failure.kind { return true }
+                return false
+            default: return false
+            }
+        default: return false
+        }
     }
 
     private var toggle: () -> Void {

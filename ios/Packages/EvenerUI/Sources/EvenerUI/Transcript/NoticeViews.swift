@@ -39,7 +39,7 @@ struct NoticeView: View {
         } else if notice.needsAttention {
             WarningRow(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
         } else {
-            FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
+            FoldingCaption(words: NoticeWords(notice), failed: notice.failedHook, isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
                 .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
         }
@@ -77,13 +77,17 @@ private struct PlainNotice: View {
 /// folds until tapped, behind a fold line like a thought's.
 private struct FoldingCaption: View {
     let words: NoticeWords
+    /// A hook that failed, which carries the failed mark.
+    let failed: Bool
     let isOpen: Bool
     let toggle: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let folded = words.folded {
-                FoldedNotice(caption: words.caption, folded: folded, isLiteral: words.foldedIsLiteral, isOpen: isOpen, toggle: toggle)
+            if words.opens {
+                FoldedNotice(
+                    caption: words.caption, folded: words.folded, isLiteral: words.foldedIsLiteral,
+                    failed: failed, isOpen: isOpen, toggle: toggle)
             } else {
                 PlainNotice(text: words.caption, target: words.target)
                 if let body = words.body {
@@ -101,24 +105,33 @@ private struct FoldingCaption: View {
     }
 }
 
-/// A notice's fold line, with the text it folds opening beneath it.
+/// A notice's fold line, with the text it folds opening beneath it. A line
+/// with no text folded behind it is the notice's own words, which open in
+/// the line itself.
 private struct FoldedNotice: View {
     let caption: Text
-    let folded: String
+    let folded: String?
     /// Whether the folded text is a command's own output, shown as code.
     var isLiteral = false
+    /// A hook that failed, with the failed mark in the column ahead of it.
+    var failed = false
     let isOpen: Bool
     let toggle: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button(action: toggle) {
-                RowSlot { FoldLine(words: caption, isOpen: isOpen) }
+            ZStack(alignment: .topLeading) {
+                if failed {
+                    RowSlotMark(signal: .failed, identifier: "transcript.mark.failed")
+                }
+                Button(action: toggle) {
+                    RowSlot { FoldLine(words: caption, isOpen: isOpen) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(caption)
+                .accessibilityValue(foldedValue(isOpen))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(caption)
-            .accessibilityValue(foldedValue(isOpen))
-            if isOpen {
+            if isOpen, let folded {
                 Group {
                     if isLiteral {
                         Text(verbatim: folded).textStyle(.code)
