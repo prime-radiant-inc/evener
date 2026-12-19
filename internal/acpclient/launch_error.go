@@ -18,6 +18,8 @@ const (
 	StepInitialize    Step = "initialize"
 	StepSessionNew    Step = "session_new"
 	StepSessionResume Step = "session_resume"
+	// StepRunning is a harness that bound and later ended.
+	StepRunning Step = "running"
 )
 
 // SessionNewState says whether the harness may have created a session.

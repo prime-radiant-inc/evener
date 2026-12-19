@@ -46,6 +46,9 @@ type Session struct {
 	cancelAsks context.CancelFunc
 	pgid       int
 	started    time.Time
+	// begin and secrets are what Open began with, kept for Ended.
+	begin   time.Time
+	secrets map[string]string
 
 	// replies sees the harness's response frames during binding.
 	replies *replyWatcher
@@ -219,6 +222,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 		// No process exists, so nothing is left to confirm.
 		return nil, &LaunchError{Step: StepSpawn, Fresh: resumeID == "", Elapsed: time.Since(begin), Exit: Exit{Confirmed: true}, cause: err}
 	}
+	s.begin, s.secrets = begin, mcpEnvSecrets(secrets, mcpServers)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	stopTimeout := context.AfterFunc(ctx, s.shutdown)
@@ -228,7 +232,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 		closeErr := closeSessionForOpen(s)
 		ctxErr := ctx.Err()
 		le := s.launchError(begin, err, ctxErr, closeErr, resumeID == "")
-		le.scrub(mcpEnvSecrets(secrets, mcpServers), s.stderrTail.Wrapped())
+		le.scrub(s.secrets, s.stderrTail.Wrapped())
 		if closeErr != nil {
 			// The close could not confirm exit, so the caller takes the handle
 			// only to finish the teardown it owns.
@@ -245,10 +249,7 @@ func Open(ctx context.Context, cmd *exec.Cmd, cwd, resumeID string, mcpServers [
 // binding's error, ctxErr the binding context's, and closeErr the close's; a
 // nil closeErr means the harness was reaped.
 func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fresh bool) *LaunchError {
-	select {
-	case <-s.stderrDone:
-	case <-time.After(stderrWait):
-	}
+	s.awaitStderrEnd()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	le := &LaunchError{
@@ -277,6 +278,37 @@ func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fres
 	} else {
 		le.cause = errors.Join(err, ctxErr, closeErr)
 	}
+	return le
+}
+
+// awaitStderrEnd waits, bounded, for the harness's stderr to end so the tail
+// holds its last output; a descendant holding the pipe open costs at most
+// stderrWait.
+func (s *Session) awaitStderrEnd() {
+	select {
+	case <-s.stderrDone:
+	case <-time.After(stderrWait):
+	}
+}
+
+// Ended reports how a bound harness ended, scrubbed as Open scrubs a failed
+// launch. It returns nil until Done has closed, and then waits at most
+// stderrWait for the harness's stderr.
+func (s *Session) Ended() *LaunchError {
+	select {
+	case <-s.done:
+	default:
+		return nil
+	}
+	s.awaitStderrEnd()
+	le := &LaunchError{
+		Step:    StepRunning,
+		Elapsed: time.Since(s.begin),
+		Exit:    s.exit,
+		Stderr:  s.stderrTail.String(),
+	}
+	le.Exit.Confirmed = true
+	le.scrub(s.secrets, s.stderrTail.Wrapped())
 	return le
 }
 
