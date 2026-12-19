@@ -8,14 +8,11 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
@@ -104,10 +101,10 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	}
 
 	var probeResults []mcpprobe.Result
-	probeConfigs := resolveStatusProbeConfigs(result.Configs, dir)
+	probeConfigs := mcpprobe.AnchorRelativeCommands(result.Configs, dir)
 	probeOptions := mcpprobe.ProbeOptions{}
 	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
-		probeOptions.LookupPath = statusProbeLookupPath(launchPath, dir)
+		probeOptions.LookupPath = mcpprobe.LaunchLookupPath(launchPath, dir)
 	}
 	if runtime != nil {
 		probeOptions.Auth = runtime.auth
@@ -184,62 +181,6 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		return mcpStatusInterrupted()
 	}
 	return nil
-}
-
-// resolveStatusProbeConfigs anchors relative stdio commands at dir, the
-// selected working directory, so `evener mcp status --dir <project>` probes a
-// project's ./bin/server in that checkout instead of against the invoking
-// shell's cwd. Bare command names keep PATH lookup and absolute paths stay as
-// written.
-func resolveStatusProbeConfigs(configs []mcpconfig.ServerConfig, dir string) []mcpconfig.ServerConfig {
-	probeConfigs := slices.Clone(configs)
-	for i := range probeConfigs {
-		cfg := &probeConfigs[i]
-		if cfg.Type != "" && cfg.Type != "stdio" {
-			continue
-		}
-		if cfg.Command == "" || filepath.IsAbs(cfg.Command) || !strings.ContainsRune(cfg.Command, filepath.Separator) {
-			continue
-		}
-		cfg.Command = filepath.Join(dir, cfg.Command)
-	}
-	return probeConfigs
-}
-
-// statusProbeLookupPath resolves bare stdio command names against the launch
-// environment's PATH, anchoring relative and empty PATH entries to dir, the
-// selected working directory, so a project-local bin directory is checked in
-// the checkout being inspected. Absolute PATH entries stay as written and
-// direct executable checks keep the launcher's rules for commands expressed as
-// paths. A match through a relative or empty entry is reported as exec.ErrDot,
-// matching the launcher's rejection of an executable found relative to the
-// working directory.
-func statusProbeLookupPath(launchPath, dir string) func(string) (string, error) {
-	entries := filepath.SplitList(launchPath)
-	return func(name string) (string, error) {
-		if name == "" || strings.ContainsRune(name, filepath.Separator) {
-			return exec.LookPath(name)
-		}
-		for _, entry := range entries {
-			if entry == "" {
-				entry = "."
-			}
-			relative := !filepath.IsAbs(entry)
-			lookupDir := entry
-			if relative {
-				lookupDir = filepath.Join(dir, entry)
-			}
-			resolved, ok := execenv.LookPathInPathValue(name, lookupDir)
-			if !ok {
-				continue
-			}
-			if relative {
-				return "", &exec.Error{Name: name, Err: exec.ErrDot}
-			}
-			return resolved, nil
-		}
-		return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
-	}
 }
 
 // mcpStatusInterrupted reports the signal-derived exit status for an

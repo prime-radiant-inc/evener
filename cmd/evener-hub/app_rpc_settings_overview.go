@@ -125,8 +125,9 @@ func settingsMCPOverview(ctx context.Context, mcpAuth *hubMCPAuthController) *ap
 
 // mcpOverviewResolveInputs builds the shared MCP resolver inputs for dir:
 // trusted launch-layer MCP files, inline servers, launch env, plugin dirs and
-// selection, plus an existing explicit cfg.MCPConfigPath.
-func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string) (mcpresolve.Inputs, []string) {
+// selection, plus an existing explicit cfg.MCPConfigPath. tolerantOAuth selects
+// logout discovery for targetServer.
+func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Inputs, []string) {
 	configFiles, inlineSpecs, launchEnv, pluginDirs, enabledPlugins, diagnostics := mcpOverviewLaunchSources(cfg, dir)
 	if cfg.MCPConfigPath != "" {
 		if _, err := os.Stat(cfg.MCPConfigPath); err == nil {
@@ -142,6 +143,8 @@ func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string) (mcpresolve.Inp
 		PluginManager:  cfg.PluginManager,
 		PluginDirs:     pluginDirs,
 		EnabledPlugins: enabledPlugins,
+		TolerantOAuth:  tolerantOAuth,
+		TargetServer:   targetServer,
 	}, diagnostics
 }
 
@@ -223,16 +226,23 @@ func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 // probe may treat as user authorization: ResolveTrustedOnly keeps the
 // global and trust-approved repo layers and excludes the
 // checkout-controlled launch.local.toml, which must never reach the probe
-// as trusted input (see its doc). Without a usable directory only the user
-// layers exist, which ResolveUserOnly answers.
+// as trusted input (see its doc). A non-empty directory that does not exist
+// or is not a directory is refused so a stale path cannot silently narrow the
+// launch layers to the user-global ones; only a genuinely empty directory
+// uses ResolveUserOnly.
 func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
 	overrides := mcpOverviewLaunchOverrides()
-	if dir != "" {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
-			return launchconfig.ResolveTrustedOnly(root, dir, overrides)
-		}
+	if dir == "" {
+		return launchconfig.ResolveUserOnly(root, overrides)
 	}
-	return launchconfig.ResolveUserOnly(root, overrides)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return launchconfig.Resolved{}, errors.New("MCP working directory could not be opened")
+	}
+	if !info.IsDir() {
+		return launchconfig.Resolved{}, errors.New("MCP working directory is not a directory")
+	}
+	return launchconfig.ResolveTrustedOnly(root, dir, overrides)
 }
 
 // mcpOverviewLaunchOverrides supplies the per-launch layer overrides the

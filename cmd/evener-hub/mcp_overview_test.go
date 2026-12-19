@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 )
@@ -315,8 +318,8 @@ func TestHubMCPOAuth_CorruptAndLooseRecordRecoveryViaLogout(t *testing.T) {
 			if !ok {
 				t.Fatalf("alpha row missing from overview: %+v", overview.Servers)
 			}
-			if !row.OAuthEligible || row.EndpointFingerprint == "" || !row.OAuthNeedsReset {
-				t.Fatalf("alpha row before reset = %+v, want OAuthEligible=true, EndpointFingerprint!=empty, OAuthNeedsReset=true", row)
+			if !row.OAuthEligible || row.EndpointFingerprint == "" || !row.OAuthNeedsReset || row.OAuthState == "" {
+				t.Fatalf("alpha row before reset = %+v, want OAuthEligible=true, EndpointFingerprint!=empty, OAuthNeedsReset=true, non-empty OAuthState", row)
 			}
 
 			// Login must fail while the unreadable file is present.
@@ -360,6 +363,385 @@ func TestHubMCPOAuth_CorruptAndLooseRecordRecoveryViaLogout(t *testing.T) {
 				t.Fatalf("login after logout = %+v, want non-empty AuthURL and FlowID", loginResp)
 			}
 		})
+	}
+}
+
+func newHubOAuthTestConfig(t *testing.T, storeRoot, configPath string) hubcore.WebConfig {
+	t.Helper()
+	return hubcore.WebConfig{MCPOAuthStoreRoot: storeRoot, MCPConfigPath: configPath, MCPDiscoveryDir: t.TempDir(), LaunchConfigRoot: t.TempDir()}
+}
+
+func hubStoredTokenRecord(serverURL, endpoint, clientID, accessToken string) mcpauth.TokenRecord {
+	return mcpauth.TokenRecord{
+		Version: 1, Issuer: serverURL, Endpoint: endpoint, Resource: endpoint, TokenEndpoint: serverURL + "/token",
+		TokenEndpointAuthMethod: "none", ClientID: clientID, ClientSource: mcpauth.ClientSourceConfig,
+		RedirectURI: mcpauth.DefaultRedirectURI, RequestedScopes: []string{"read"}, GrantedScopes: []string{"read"},
+		SignInGeneration: 1, AccessToken: accessToken, TokenType: "Bearer", State: mcpauth.TokenStateOK,
+	}
+}
+
+func hubTokenCount(t *testing.T, storeRoot, endpoint string) int {
+	t.Helper()
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	records, err := store.ListTokens(endpoint)
+	if err != nil {
+		t.Fatalf("ListTokens: %v", err)
+	}
+	return len(records)
+}
+
+func assertHubWireCode(t *testing.T, err error, want int) {
+	t.Helper()
+	var wire appwire.WireError
+	if !errors.As(err, &wire) || wire.Code != want {
+		t.Fatalf("error = %T %v, want appwire.WireError code %d", err, err, want)
+	}
+}
+
+func assertHubRequestCode(t *testing.T, client *appwire.Client, method string, params, result any, want int) {
+	t.Helper()
+	assertHubWireCode(t, client.Request(context.Background(), method, params, result), want)
+}
+
+func hubLogout(t *testing.T, client *appwire.Client, params appwire.MCPServerOAuthLogoutParams) (appwire.MCPServerOAuthLogoutResponse, error) {
+	t.Helper()
+	var resp appwire.MCPServerOAuthLogoutResponse
+	err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, params, &resp)
+	return resp, err
+}
+
+func TestHubMCPOAuth_LogoutTolerantDiscovery(t *testing.T) {
+	t.Run("tolerant logout scenarios", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		t.Setenv("EVENER_NO_USER_SKILLS", "")
+		const missingSecret = "EVENER_HUB_TEST_UNSET_LOGOUT_SECRET"
+		const missingRedirect = "EVENER_HUB_TEST_UNSET_LOGOUT_REDIRECT"
+		for _, name := range []string{missingSecret, missingRedirect} {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatalf("Unsetenv(%s): %v", name, err)
+			}
+		}
+		server := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+		trustHubOAuthServers(t, server.srv)
+		endpoint := hubCanonicalEndpoint(t, server.Endpoint)
+		marker := filepath.Join(t.TempDir(), "unrelated-command-ran")
+		for _, tc := range []struct {
+			name    string
+			target  string
+			servers map[string]map[string]any
+		}{
+			{
+				name:   "unresolved sign-in-only fields",
+				target: "alpha",
+				servers: map[string]map[string]any{"alpha": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{
+					"clientId": "config-client", "clientSecret": "${" + missingSecret + "}",
+					"redirectUri": "${" + missingRedirect + "}", "scopes": []string{"bad scope"},
+				}}},
+			},
+			{
+				name:   "unrelated command expression",
+				target: "alpha",
+				servers: map[string]map[string]any{
+					"alpha": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+					"beta":  {"type": "http", "url": "$(touch " + marker + "; printf %s https://unrelated.example.test/mcp)"},
+				},
+			},
+			{
+				name:   "ineligible static authorization header",
+				target: "static",
+				servers: map[string]map[string]any{
+					"static": {"type": "http", "url": server.Endpoint, "headers": map[string]string{"Authorization": "Bearer static-header-secret"}},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				storeRoot := startHubOAuthStoreRoot(t)
+				seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(server.URL, endpoint, "config-client", "stored-access"))
+				configPath := filepath.Join(t.TempDir(), "mcp.json")
+				writeHubMCPConfig(t, configPath, tc.servers)
+				client := startHubOAuthRPC(t, newHubOAuthTestConfig(t, storeRoot, configPath))
+				resp, err := hubLogout(t, client, appwire.MCPServerOAuthLogoutParams{Name: tc.target})
+				if err != nil {
+					t.Fatalf("logout error = %v", err)
+				}
+				if !resp.Removed || hubTokenCount(t, storeRoot, endpoint) != 0 {
+					t.Fatalf("logout = %+v, want removed and no tokens", resp)
+				}
+				if tc.target == "static" {
+					var login appwire.MCPServerOAuthLoginResponse
+					assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "static"}, &login, appwire.CodeInvalidParams)
+				}
+			})
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unrelated command marker stat err = %v, want not exist", err)
+		}
+	})
+
+	t.Run("preserves exact server name with trailing space", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		t.Setenv("EVENER_NO_USER_SKILLS", "")
+		server := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+		trustHubOAuthServers(t, server.srv)
+		storeRoot := startHubOAuthStoreRoot(t)
+		endpoint := hubCanonicalEndpoint(t, server.Endpoint)
+		seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(server.URL, endpoint, "config-client", "stored-access"))
+		configPath := filepath.Join(t.TempDir(), "mcp.json")
+		writeHubMCPConfig(t, configPath, map[string]map[string]any{
+			"alpha ": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+		})
+		client := startHubOAuthRPC(t, newHubOAuthTestConfig(t, storeRoot, configPath))
+		var refused appwire.MCPServerOAuthLogoutResponse
+		assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "alpha"}, &refused, appwire.CodeInvalidParams)
+		if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
+			t.Fatalf("tokens after trimmed-name logout = %d, want 1", got)
+		}
+		resp, err := hubLogout(t, client, appwire.MCPServerOAuthLogoutParams{Name: "alpha "})
+		if err != nil || !resp.Removed || hubTokenCount(t, storeRoot, endpoint) != 0 {
+			t.Fatalf("logout exact name = (%+v, %v), want removed and no tokens", resp, err)
+		}
+		var refusedLogin appwire.MCPServerOAuthLoginResponse
+		assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha"}, &refusedLogin, appwire.CodeInvalidParams)
+		var login appwire.MCPServerOAuthLoginResponse
+		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha "}, &login); err != nil {
+			t.Fatalf("login exact name error = %v", err)
+		}
+		if login.Name != "alpha " || login.AuthURL == "" {
+			t.Fatalf("login exact name = %+v, want Name %q and auth URL", login, "alpha ")
+		}
+	})
+
+	t.Run("project layer uncertainty preserves global credentials", func(t *testing.T) {
+		t.Setenv("EVENER_NO_USER_SKILLS", "")
+		const missingEndpoint = "EVENER_HUB_TEST_UNSET_SHADOW_ENDPOINT"
+		t.Setenv(missingEndpoint, "")
+		if err := os.Unsetenv(missingEndpoint); err != nil {
+			t.Fatalf("Unsetenv(%s): %v", missingEndpoint, err)
+		}
+		server := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+		trustHubOAuthServers(t, server.srv)
+		endpoint := hubCanonicalEndpoint(t, server.Endpoint)
+		configHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", configHome)
+		writeHubMCPConfig(t, filepath.Join(configHome, "evener", "mcp.json"), map[string]map[string]any{
+			"alpha": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+		})
+		newProject := func(t *testing.T) string {
+			t.Helper()
+			projectDir := t.TempDir()
+			gittest.Run(t, projectDir, "init", "-q")
+			if err := os.MkdirAll(filepath.Join(projectDir, ".evener"), 0o755); err != nil {
+				t.Fatalf("MkdirAll project config dir: %v", err)
+			}
+			return projectDir
+		}
+		for _, tc := range []struct {
+			name    string
+			prepare func(t *testing.T) string
+		}{
+			{name: "malformed project layer", prepare: func(t *testing.T) string {
+				dir := newProject(t)
+				if err := os.WriteFile(filepath.Join(dir, ".evener", "mcp.json"), []byte(`{invalid`), 0o600); err != nil {
+					t.Fatalf("writing malformed project config: %v", err)
+				}
+				return dir
+			}},
+			{name: "unreadable project layer", prepare: func(t *testing.T) string {
+				if os.Geteuid() == 0 {
+					t.Skip("root reads a mode-000 file")
+				}
+				dir := newProject(t)
+				path := filepath.Join(dir, ".evener", "mcp.json")
+				writeHubMCPConfig(t, path, map[string]map[string]any{"alpha": {"type": "http", "url": "https://project.example.test/mcp"}})
+				if err := os.Chmod(path, 0o000); err != nil {
+					t.Fatalf("Chmod project config: %v", err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+				if _, err := os.ReadFile(path); err == nil {
+					t.Skip("project config remained readable under mode 000")
+				}
+				return dir
+			}},
+			{name: "unresolved project endpoint", prepare: func(t *testing.T) string {
+				dir := newProject(t)
+				body := []byte(`{"mcpServers":{"alpha":{"type":"http","url":"https://${` + missingEndpoint + `}.example.test/mcp"}}}`)
+				if err := os.WriteFile(filepath.Join(dir, ".evener", "mcp.json"), body, 0o600); err != nil {
+					t.Fatalf("writing unresolved project config: %v", err)
+				}
+				return dir
+			}},
+			{name: "inconclusive project root", prepare: func(t *testing.T) string {
+				if os.Geteuid() == 0 {
+					t.Skip("root ignores directory permission bits")
+				}
+				dir := newProject(t)
+				writeHubMCPConfig(t, filepath.Join(dir, ".evener", "mcp.json"), map[string]map[string]any{
+					"alpha": {"type": "http", "url": "https://inconclusive.example.test/mcp"},
+				})
+				if err := os.Chmod(dir, 0); err != nil {
+					t.Fatalf("Chmod checkout: %v", err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+				if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil || errors.Is(err, os.ErrNotExist) {
+					t.Skipf("checkout remained inspectable under mode 000: %v", err)
+				}
+				return dir
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				projectDir := tc.prepare(t)
+				storeRoot := startHubOAuthStoreRoot(t)
+				seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(server.URL, endpoint, "config-client", "global-access"))
+				client := startHubOAuthRPC(t, hubcore.WebConfig{
+					MCPOAuthStoreRoot: storeRoot,
+					MCPDiscoveryDir:   t.TempDir(),
+					LaunchConfigRoot:  t.TempDir(),
+				})
+				var resp appwire.MCPServerOAuthLogoutResponse
+				assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "alpha", CWD: projectDir}, &resp, appwire.CodeInvalidParams)
+				if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
+					t.Fatalf("global tokens after refused logout = %d, want 1", got)
+				}
+			})
+		}
+	})
+}
+
+func TestHubMCPOAuth_OverviewSurvivesStoreOpenFailure(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	server := startHubOAuthTestServer(t, hubOAuthServerOptions{})
+	trustHubOAuthServers(t, server.srv)
+	stdioPath := filepath.Join(t.TempDir(), "stdio-server")
+	if err := os.WriteFile(stdioPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("writing stdio fixture: %v", err)
+	}
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"local-stdio":   {"command": stdioPath},
+		"static-http":   {"type": "http", "url": server.Endpoint, "headers": map[string]string{"Authorization": "Bearer static-header-secret"}},
+		"eligible-http": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+	})
+	storeFile := filepath.Join(t.TempDir(), "store-root-is-file")
+	if err := os.WriteFile(storeFile, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("writing store-root file: %v", err)
+	}
+	client := startHubOAuthRPC(t, hubcore.WebConfig{
+		MCPOAuthStoreRoot: storeFile,
+		MCPConfigPath:     configPath,
+		MCPDiscoveryDir:   t.TempDir(),
+		LaunchConfigRoot:  t.TempDir(),
+		Log:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	var overview appwire.SettingsMCPOverview
+	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview); err != nil {
+		t.Fatalf("evener/mcp/overview: %v", err)
+	}
+	if overview.Error == "" {
+		t.Fatal("overview.Error = empty, want store-open diagnostic")
+	}
+	stdioRow, ok := findHubMCPOverviewRow(overview, "local-stdio")
+	if !ok || stdioRow.Status != "available" || stdioRow.OAuthEligible || stdioRow.OAuthState != "" {
+		t.Fatalf("local-stdio row = (%+v, ok=%v), want available non-OAuth row", stdioRow, ok)
+	}
+	staticRow, ok := findHubMCPOverviewRow(overview, "static-http")
+	if !ok || staticRow.Status != "available" || staticRow.OAuthEligible {
+		t.Fatalf("static-http row = (%+v, ok=%v), want available non-OAuth row", staticRow, ok)
+	}
+	eligibleRow, ok := findHubMCPOverviewRow(overview, "eligible-http")
+	if !ok || !eligibleRow.OAuthEligible || eligibleRow.OAuthState == "" || !eligibleRow.OAuthNeedsReset || eligibleRow.Error == "" {
+		t.Fatalf("eligible-http row = (%+v, ok=%v), want eligible row with non-empty OAuthState, reset, and error", eligibleRow, ok)
+	}
+	var login appwire.MCPServerOAuthLoginResponse
+	assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "eligible-http"}, &login, appwire.CodeUnavailable)
+	var complete appwire.MCPServerOAuthCompleteResponse
+	assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthComplete, appwire.MCPServerOAuthCompleteParams{Name: "eligible-http", FlowID: "flow"}, &complete, appwire.CodeUnavailable)
+	var logout appwire.MCPServerOAuthLogoutResponse
+	assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "eligible-http"}, &logout, appwire.CodeUnavailable)
+}
+
+func TestHubMCPOAuth_StaleExplicitCWDRefused(t *testing.T) {
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	server := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+	trustHubOAuthServers(t, server.srv)
+	configPath := filepath.Join(t.TempDir(), "global.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"alpha": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+	})
+	launchRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("mcp_configs = [\""+configPath+"\"]\n"), 0o644); err != nil {
+		t.Fatalf("writing launch.toml: %v", err)
+	}
+	endpoint := hubCanonicalEndpoint(t, server.Endpoint)
+	staleFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(staleFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing stale file: %v", err)
+	}
+	for _, tc := range []struct{ name, path string }{
+		{"missing directory", filepath.Join(t.TempDir(), "gone")},
+		{"file instead of directory", staleFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storeRoot := startHubOAuthStoreRoot(t)
+			seedHubOAuthToken(t, storeRoot, hubStoredTokenRecord(server.URL, endpoint, "config-client", "global-access"))
+			client := startHubOAuthRPC(t, hubcore.WebConfig{MCPOAuthStoreRoot: storeRoot, MCPDiscoveryDir: t.TempDir(), LaunchConfigRoot: launchRoot})
+			stale := tc.path
+			var overview appwire.SettingsMCPOverview
+			if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{CWD: stale}, &overview); err != nil {
+				t.Fatalf("evener/mcp/overview: %v", err)
+			}
+			if overview.Error == "" || len(overview.Servers) != 0 {
+				t.Fatalf("stale CWD overview = %+v, want error and no global rows", overview)
+			}
+			var login appwire.MCPServerOAuthLoginResponse
+			assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha", CWD: stale}, &login, appwire.CodeInvalidParams)
+			var logout appwire.MCPServerOAuthLogoutResponse
+			assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{Name: "alpha", CWD: stale}, &logout, appwire.CodeInvalidParams)
+			if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
+				t.Fatalf("global tokens after stale CWD = %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestHubMCPOAuth_OverviewStdioProbeUsesSelectedCWDAndLaunchPath(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	projectDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projectDir, "bin"), 0o755); err != nil {
+		t.Fatalf("MkdirAll project bin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "bin", "project-probe"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("writing project-relative command: %v", err)
+	}
+	pathDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pathDir, "evener-hub-launch-path-probe"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("writing launch PATH command: %v", err)
+	}
+	launchRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte("[env]\nPATH = \""+pathDir+"\"\n"), 0o644); err != nil {
+		t.Fatalf("writing launch.toml: %v", err)
+	}
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"project-relative": {"command": "./bin/project-probe"},
+		"launch-path":      {"command": "evener-hub-launch-path-probe"},
+	})
+	client := startHubOAuthRPC(t, hubcore.WebConfig{MCPOAuthStoreRoot: startHubOAuthStoreRoot(t), MCPConfigPath: configPath, MCPDiscoveryDir: t.TempDir(), LaunchConfigRoot: launchRoot})
+	var overview appwire.SettingsMCPOverview
+	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{CWD: projectDir}, &overview); err != nil {
+		t.Fatalf("evener/mcp/overview: %v", err)
+	}
+	for _, name := range []string{"project-relative", "launch-path"} {
+		row, ok := findHubMCPOverviewRow(overview, name)
+		if !ok || row.Status != "available" {
+			t.Fatalf("row %q = (%+v, ok=%v), want available from selected CWD/launch PATH", name, row, ok)
+		}
 	}
 }
 

@@ -1441,7 +1441,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	cfg.PluginManager = mgr
 	mcpAuth, mcpAuthErr := newHubMCPAuthController(cfg)
 	if mcpAuthErr != nil {
-		hubLog.Warn(fmt.Sprintf("MCP OAuth controller unavailable: %v", mcpAuthErr))
+		hubLog.Warn("MCP OAuth credential store unavailable; MCP server overview runs degraded")
 	}
 	registerMCPOAuthHandlers(server, mcpAuth, func(params appwire.NotifyMCPServerOAuthLoginCompletedParams) {
 		server.BroadcastAll(appwire.NotifyMCPServerOAuthLoginCompleted, params)
