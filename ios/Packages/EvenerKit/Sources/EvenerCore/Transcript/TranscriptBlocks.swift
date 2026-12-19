@@ -497,7 +497,8 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
         // A stretch belongs to one turn, so the unread divider, which
         // stands between turns, never splits one.
         if let last = stretch.last, row.turnId != last.turnId { close() }
-        if row.isThought || row.isStretchNotice {
+        // An ordinary call is always a step of a run, below.
+        if row.joinsActionStretch {
             if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
             stretch.append(row)
             continue
@@ -545,7 +546,9 @@ public struct ActionTally: Hashable, Sendable {
 }
 
 extension TranscriptRow {
-    var joinsActionStretch: Bool { isThought || isOrdinaryAction }
+    /// Whether the row belongs in an action stretch: an ordinary call, a
+    /// hook's result, handed-over notes, a nudge, a reminder or a thought.
+    var joinsActionStretch: Bool { isOrdinaryAction || isStretchNotice || isThought }
 
     /// Whether the row is one of the actions its stretch's count line counts.
     var countsAsAction: Bool {

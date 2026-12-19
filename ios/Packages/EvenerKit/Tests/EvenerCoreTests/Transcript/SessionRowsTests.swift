@@ -188,6 +188,22 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(shape(rows) == ["time:turn_2", "run:a,b", "run:c"])
     }
 
+    @Test func aFailedHookAtTheEndOfATurnStaysInTheActionStretch() {
+        let failedHook = makeItem("h", "systemMessage", turnId: "turn_2", text: "hook output") {
+            $0.eventKind = .hookCompleted
+            $0.exitCode = 127
+        }
+        let endsWithCall = session(
+            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns,
+            verbosity: .chat)
+        let endsWithHook = session(
+            [tool("a", "read_file", turnId: "turn_2"), failedHook, tool("b", "grep", turnId: "turn_3")], turns: turns,
+            verbosity: .chat)
+        #expect(endsWithHook.contains { $0.key == "h" })
+        #expect(endsWithHook.contains { $0.key == timeMarkerKey("turn_3") }
+            == endsWithCall.contains { $0.key == timeMarkerKey("turn_3") })
+    }
+
     @Test(arguments: [(at(23, 59), 1), (at(0, 5, day: 27), 20)])
     func aNewDayBetweenActionOnlyTurnsKeepsItsClock(previousEnd: Date, minute: Int) {
         let turns = [
