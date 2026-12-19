@@ -103,17 +103,23 @@ func resolveCommand(name string, dirs []string) string {
 	return chosen
 }
 
-func managedIDs(root string) (map[string]bool, error) {
+func managedIDs(root string) (ids map[string]bool, err error) {
 	var config struct {
 		Enabled []string `toml:"enabled"`
 	}
-	md, err := toml.DecodeFile(filepath.Join(root, managedFile), &config)
-	ids := map[string]bool{}
+	path := filepath.Join(root, managedFile)
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w", path, err)
+		}
+	}()
+	md, err := toml.DecodeFile(path, &config)
+	ids = map[string]bool{}
 	if errors.Is(err, os.ErrNotExist) {
 		return ids, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(root, managedFile), err)
+		return nil, err
 	}
 	if keys := md.Undecoded(); len(keys) > 0 {
 		return nil, fmt.Errorf("unknown managed ACP registry key %q", keys[0])

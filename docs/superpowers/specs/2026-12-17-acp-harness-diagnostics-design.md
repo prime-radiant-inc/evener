@@ -82,7 +82,7 @@ One Go type and one AppWire type, `HarnessDiagnostic`, in two tiers. `Summary()`
 | Order | Class | Derived from |
 | --- | --- | --- |
 | 1 | `sandbox_refused` | `admitACPLaunch` refusal (hub) |
-| 2 | `registry_unreadable` | the registry failed to parse (path and parser position) |
+| 2 | `registry_unreadable` | the registry could not be read: a parse or validation error, reported with the file's path |
 | 3 | `not_enabled` | no manual entry and no enabled built-in has this id |
 | 4 | `program_missing` | the inventory names a missing operator program (agent, Node, or a native command); `shadowed` shows any non-executable copy |
 | 5 | `connector_unavailable` | a connector recipe whose managed connector is absent or blocked; the next step is the connector action Settings offers (Install connector, Repair, Remove) |

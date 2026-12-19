@@ -65,7 +65,7 @@ func Load(stateDir string) ([]Profile, error) {
 	return out, nil
 }
 
-func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
+func manualProfiles(stateDir string) (profiles []Profile, policies map[string]mcpPolicy, err error) {
 	if !filepath.IsAbs(stateDir) {
 		return nil, nil, errors.New("ACP profile registry requires an absolute host state directory")
 	}
@@ -77,12 +77,17 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 		}
 	}
 	path := filepath.Join(stateDir, "acp-harnesses.toml")
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w", path, err)
+		}
+	}()
 	md, err := toml.DecodeFile(path, &config)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, err
 	}
 	// The MCP overlay is decoded per block; its keys stay hidden behind the
 	// top-level Primitive and must not fail the registry as unknown keys.
@@ -92,7 +97,7 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 	if len(keys) > 0 {
 		return nil, nil, fmt.Errorf("unknown ACP registry key %q", keys[0])
 	}
-	policies := map[string]mcpPolicy{}
+	policies = map[string]mcpPolicy{}
 	if md.IsDefined("mcp") {
 		var blocks map[string]toml.Primitive
 		if err := md.PrimitiveDecode(config.MCP, &blocks); err == nil {

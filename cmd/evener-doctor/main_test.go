@@ -1878,6 +1878,25 @@ func TestRun_HarnessesMalformedRegistry(t *testing.T) {
 	}
 }
 
+func TestRun_HarnessesRegistryValidationErrorNamesFile(t *testing.T) {
+	for _, name := range []string{"acp-harnesses.toml", "acp-harnesses-managed.toml"} {
+		t.Run(name, func(t *testing.T) {
+			root := harnessesRoot(t)
+			t.Setenv("PATH", t.TempDir())
+			registry := filepath.Join(root, name)
+			writeHarnessFile(t, registry, "bogus_key = 1\n")
+
+			code, _, out := runHarnessesJSON(t)
+			if code != 1 {
+				t.Errorf("exit = %d, want 1", code)
+			}
+			if !strings.Contains(out, registry) || !strings.Contains(out, "bogus_key") {
+				t.Errorf("output does not name %s and the bad key:\n%s", registry, out)
+			}
+		})
+	}
+}
+
 func TestRun_HarnessesJSONKeysAreSnakeCase(t *testing.T) {
 	root := harnessesRoot(t)
 	// A registered pi whose agent is missing and whose PATH holds a copy the
