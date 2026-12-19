@@ -809,7 +809,16 @@ extension DemoWorld {
                              arguments: DemoToolArguments.delegate(
                                 name: "limiter-bench", prompt: "Benchmark the limiter with 10,000 keys and report its memory."),
                              intent: "Benchmark the limiter"),
-                ])],
+                ]),
+                 // A watch the hub no longer lists; only its notification
+                 // still carries its note.
+                 DemoRound(preface: [Self.watchFire(
+                    jobID: "job_\(DemoIDs.hex(of: "ratelimit-tests", count: 8))",
+                    watchID: "watch_\(DemoIDs.hex(of: "ratelimit-watch", count: 8))",
+                    reason: "output_match: --- FAIL: TestLimiterRefill (0.00s)",
+                    note: "Tell me if the limiter tests fail on the rate-limit branch, with the test that failed")],
+                           prose: "The limiter's refill test failed once, as the watch said."),
+                ],
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
             (DemoProjects.orchard, "Document the rollup schema", 1_500, true, exchange(
                 "Write up the rollup tables' schema for the analytics team.",
