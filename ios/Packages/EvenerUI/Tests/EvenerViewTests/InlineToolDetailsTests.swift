@@ -1,5 +1,7 @@
 import AppWireTypes
 import EvenerCore
+import EvenerDesign
+import EvenerMarkdown
 import Foundation
 import HubPairing
 import SwiftUI
@@ -555,6 +557,34 @@ struct InlineToolDetailsTests {
         #expect(shell.lines.count == 3)
         #expect(shell.hidden == 2)
         #expect(texts(shell)?.allSatisfy { !$0.contains("\t") } == true)
+    }
+
+    /// A tabbed line previews as its call's full details set it: command
+    /// and search results through the terminal reader (`CommandOutputView`),
+    /// a file's source and a diff's lines verbatim (`CodeBlockView`,
+    /// `DiffView`).
+    @Test func aTabbedLinePreviewsAsItsFullDetailsSetIt() throws {
+        let cases: [(tool: String, arguments: String, output: String, line: String)] = [
+            ("shell", #"{"command":"go test ./..."}"#, "ok  \tagent/skill\t0.176s\n", "ok  \tagent/skill\t0.176s"),
+            ("grep", #"{"pattern":"one"}"#, "a.go:3:\tone()\n", "a.go:3:\tone()"),
+            ("glob", #"{"pattern":"*.go"}"#, "a\tb.go\n", "a\tb.go"),
+            ("list_dir", #"{"path":"a"}"#, "b.go\t3\n\n1 entries", "b.go\t3"),
+            ("read_file", #"{"file_path":"a.go"}"#, "1\tfunc a() {\n2\t\treturn\n", "\treturn"),
+            ("write_file", #"{"file_path":"a.go","content":"func a() {\n\treturn\n"}"#, "Wrote a.go.", "\treturn"),
+            ("apply_patch", #"{"patch":"*** Begin Patch\n*** Update File: a.go\n@@\n-one\n+\tuno\n*** End Patch\n"}"#,
+             "Done.", "\tuno"),
+        ]
+        for fixture in cases {
+            let item = call(fixture.tool, arguments: fixture.arguments, output: fixture.output)
+            let set: String
+            switch ToolEvidence(item) {
+            case .command, .search:
+                set = String(AttributedString(terminalLines: TerminalOutput(parsing: fixture.line).lines).characters)
+            default:
+                set = fixture.line
+            }
+            #expect(texts(details(item).preview)?.contains(set) == true, "\(fixture.tool)")
+        }
     }
 
     @Test func aWrittenFilesBlankLastLineIsOneOfItsLines() throws {
