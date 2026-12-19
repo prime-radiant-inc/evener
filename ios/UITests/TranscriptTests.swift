@@ -2459,16 +2459,19 @@ final class TranscriptTests: EvenerUITestCase {
         for level in ["intent", "chat"] {
             launch("-demo", "idle", "-session", "working", "-sheet", "settings")
             setTranscriptVerbosity(level)
-            for (words, tool) in [("outbound request", "delegate"), ("running in background", "delegate_send"),
+            for (words, tool) in [("outbound request", "delegate"), ("steered", "delegate_send"),
                                   ("quarantine", "delegate_send")] {
                 tap("conversation.find")
                 type(words, into: "find.field")
-                let passage = waitFor("find.passage")
-                let call = passage.descendants(matching: .any)
-                    .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.\(tool).")).firstMatch
-                XCTAssertTrue(call.waitForExistence(timeout: Self.patience), "\(words) at \(level)")
-                let shown = call.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", words, words)).firstMatch
+                waitFor("find.passage")
+                // The call Find stops on is its step, open, and not a link.
+                let call = first("transcript.call.\(tool).")
+                XCTAssertTrue(call.buttons["transcript.step"].waitForExistence(timeout: Self.patience),
+                              "\(words) at \(level)")
+                XCTAssertFalse(first("transcript.go.agent", in: call).exists, "\(words) at \(level)")
+                // What matched shows.
+                let shown = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
                 XCTAssertTrue(shown.waitForExistence(timeout: Self.patience), "\(words) at \(level)")
                 shot("find-\(tool)-\(level)-\(words.split(separator: " ").first ?? "")")
                 tap("find.done")

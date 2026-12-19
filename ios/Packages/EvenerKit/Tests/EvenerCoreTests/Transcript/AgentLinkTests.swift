@@ -139,7 +139,7 @@ import Testing
             }
         }
         presentation.beginFind()
-        for (words, tool) in [("outbound request", "delegate"), ("running in background", "delegate_send"),
+        for (words, tool) in [("outbound request", "delegate"), ("steered", "delegate_send"),
                               ("quarantine", "delegate_send")] {
             presentation.setFindQuery(words, near: nil)
             #expect(held().contains(tool), "\(words) at \(level)")
