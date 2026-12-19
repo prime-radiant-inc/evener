@@ -1,3 +1,5 @@
+import type { HarnessDiagnostic } from "./types.gen";
+
 // extractEvenerErrorInfo pulls the optional data.evenerErrorInfo string out of a
 // wire error's data payload, mirroring appwire.js's errorFromWire().
 function extractEvenerErrorInfo(data: unknown): string | undefined {
@@ -493,5 +495,21 @@ export function mutationErrorData(error: unknown): MutationErrorData | undefined
         ? retryDisposition
         : undefined,
     cause: typeof data.cause === "string" ? data.cause : undefined,
+  };
+}
+
+// harnessDiagnosticOf reads the launch diagnostic a refused or uncertain
+// harness start or resume carries in its error data (HarnessMissingErrorData).
+// The error-data types are not generated, so the fields are read defensively;
+// text is the hub-rendered Detail, empty when the hub sent none.
+export function harnessDiagnosticOf(error: unknown): { diagnostic: HarnessDiagnostic; text: string } | undefined {
+  if (!(error instanceof WireError) || !error.data || typeof error.data !== "object") return undefined;
+  const data = error.data as Record<string, unknown>;
+  const diagnostic = data.diagnostic;
+  if (!diagnostic || typeof diagnostic !== "object") return undefined;
+  if (typeof (diagnostic as { class?: unknown }).class !== "string") return undefined;
+  return {
+    diagnostic: diagnostic as HarnessDiagnostic,
+    text: typeof data.diagnosticText === "string" ? data.diagnosticText : "",
   };
 }

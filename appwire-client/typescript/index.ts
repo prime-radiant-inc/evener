@@ -316,6 +316,7 @@ export {
   GENERIC_ERROR_MESSAGE,
   HostMutationOutcomeError,
   HUB_UNREACHABLE_MESSAGE,
+  harnessDiagnosticOf,
   hostFieldError,
   isHubLaunchError,
   isInstanceRemoveApplied,

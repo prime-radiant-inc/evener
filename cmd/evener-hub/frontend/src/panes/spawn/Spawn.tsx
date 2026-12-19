@@ -19,6 +19,8 @@ import {
   errorText,
   FALLBACK_EFFORT_LEVELS,
   friendlyLaunchErrorMessage,
+  type HarnessDiagnostic,
+  harnessDiagnosticOf,
   harnessSupportsPluginSelection,
   harnessUsesEvenerModels,
   hostRequest,
@@ -87,6 +89,7 @@ import {
 import { requireClass } from "../../widgets/internal/requireClass";
 import { modelListToCatalog } from "../../widgets/modelCatalog/catalogClient";
 import { mergeCatalogEntry, mergeCatalogSnapshot } from "../../widgets/modelCatalog/scopedCatalog";
+import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { ModelSwitchTrigger } from "../session/chrome/ModelSwitchTrigger";
 import { ReasoningEffortControl } from "../session/chrome/ReasoningEffortControl";
 import { AttachmentTile } from "../session/composer/AttachmentTile";
@@ -931,6 +934,7 @@ function SpawnForm({
     return cancel;
   }, [client, draft, submittedSource]);
   const [busy, setBusy] = useDraftField(draft, "busy");
+  const [startDiagnostic, setStartDiagnostic] = useState<{ diagnostic: HarnessDiagnostic; text: string } | undefined>();
   useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
     const detached = spawnDraftsStore.getState().detachedShares;
@@ -1105,6 +1109,7 @@ function SpawnForm({
   // every exit from an attempt (success, refusal, thrown error) hands Start
   // back through finishBusy.
   function startBusy(): void {
+    setStartDiagnostic(undefined);
     busyRef.current = true;
     setBusy(true);
     setBusyStartedAt(Date.now());
@@ -2477,6 +2482,7 @@ function SpawnForm({
   }
 
   function handleHarnessChange(next: string): void {
+    setStartDiagnostic(undefined);
     setHarness(next);
     if (!harnessSupportsPluginSelection(next, harnesses)) handlePluginSelectionChange({ mode: "default" });
     // Switching to a non-evener harness always blanks the model; switching to a
@@ -2967,6 +2973,7 @@ function SpawnForm({
     if (outcome.clearPendingStart) {
       draft.fields.setState({ pendingStart: null });
     }
+    setStartDiagnostic(harnessDiagnosticOf(err));
     toasts.push("error", formatStartFailureToast(outcome, err), outcome.kind);
     finishBusy();
   }
@@ -3490,6 +3497,13 @@ function SpawnForm({
           <InlineNotice tone="danger" live="off" data-testid="spawn-file-unsupported">
             This harness can't take the staged attachments. Remove them to start, or choose a harness that accepts them.
           </InlineNotice>
+        )}
+        {startDiagnostic && (
+          <HarnessDiagnosticNotice
+            data-testid="spawn-harness-diagnostic"
+            diagnostic={startDiagnostic.diagnostic}
+            text={startDiagnostic.text}
+          />
         )}
 
         {/* The same AttachmentTile the session composer draws (kata kbg7):

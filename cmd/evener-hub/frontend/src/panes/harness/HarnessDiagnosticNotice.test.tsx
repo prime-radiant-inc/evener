@@ -1,0 +1,43 @@
+import type { HarnessDiagnostic } from "@evener/appwire-client";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, test, vi } from "vitest";
+import { HarnessDiagnosticNotice } from "./HarnessDiagnosticNotice";
+
+afterEach(cleanup);
+
+const diagnostic = {
+  id: "diag-1",
+  launcher: "hub",
+  class: "exited",
+  headline: "HEADLINE-MARKER",
+  nextStep: "NEXT-STEP-MARKER",
+  elapsedMs: 10,
+  exit: {},
+  resolution: {},
+} as HarnessDiagnostic;
+
+test("shows the headline and next step it is given", () => {
+  render(<HarnessDiagnosticNotice diagnostic={diagnostic} text="" data-testid="notice" />);
+  const notice = screen.getByTestId("notice");
+  expect(notice.textContent).toContain("HEADLINE-MARKER");
+  expect(notice.textContent).toContain("NEXT-STEP-MARKER");
+});
+
+test("keeps harness output behind the disclosure", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const { container } = render(<HarnessDiagnosticNotice diagnostic={diagnostic} text="STDERR-MARKER" />);
+  expect(document.body.textContent).not.toContain("STDERR-MARKER");
+  const summary = container.querySelector("summary");
+  expect(summary).not.toBeNull();
+  await user.click(summary as Element);
+  expect(document.body.textContent).toContain("STDERR-MARKER");
+  await user.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("STDERR-MARKER");
+});
+
+test("renders no disclosure without text", () => {
+  const { container } = render(<HarnessDiagnosticNotice diagnostic={diagnostic} text="" />);
+  expect(container.querySelector("summary")).toBeNull();
+});
