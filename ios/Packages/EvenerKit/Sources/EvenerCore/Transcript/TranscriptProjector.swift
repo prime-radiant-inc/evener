@@ -127,6 +127,10 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
             guard isOrdinaryToolName(item.toolName) else { return .hidden }
             return hasItemFailure(item) ? .critical : .intent
         }
+        // No level hides a failure: a hook that failed stays in its stretch.
+        if item.type == "systemMessage", item.eventKind == .hookCompleted, isNonZeroExit(item.exitCode) {
+            return .critical
+        }
         return .hidden
     }
     if item.type == "userMessage" || item.type == "agentMessage" { return .item }

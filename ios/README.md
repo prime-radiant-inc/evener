@@ -21,7 +21,10 @@ still. The agent's work between two things it says is one action group,
 headed by its count at every level: closed at Chat and open at every other
 level. A group belongs to one turn and lists a call from its start. Hook
 results and notes handed over count as actions; thoughts, nudges and
-reminders sit among them uncounted. The count line stays in its place from
+reminders sit among them uncounted. A group counts what it opens to at the
+current level, so Chat, which hides hook context and handed-over notes,
+does not count them; a hook that failed is shown and counted at every
+level. The count line stays in its place from
 the first action and says how many of its actions failed, open or folded,
 with the failed mark ahead of its words, or the working ring while any of
 its work runs. A running call carries the ring in place of its glyph. The
