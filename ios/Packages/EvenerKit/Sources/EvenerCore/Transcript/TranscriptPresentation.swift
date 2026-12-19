@@ -955,10 +955,12 @@ public final class TranscriptPresentation {
         // arrangement on screen stands until it has; its parse arranges again.
         guard replies.values.allSatisfy({ $0.streaming || $0.parsing == 0 }) else { return }
 
+        let found = disclosuresForFind(in: rows)
         let arranged = TranscriptBlock.arrange(
             rows: rows,
             opened: opened,
-            findDisclosures: disclosuresForFind(in: rows),
+            findDisclosures: found.disclosures,
+            heldByFind: found.held,
             verbosity: transcript.verbosity,
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
@@ -1042,14 +1044,18 @@ public final class TranscriptPresentation {
         }
     }
 
-    /// Find reveals downloaded matches until the person toggles the call for this query.
-    private func disclosuresForFind(in rows: [TranscriptRow]) -> [String: Bool] {
-        guard let find else { return [:] }
+    /// Find reveals downloaded matches until the person toggles the call for
+    /// this query. `held` is every row whose words match, toggled or not:
+    /// Find holds it for as long as it matches.
+    private func disclosuresForFind(in rows: [TranscriptRow]) -> (disclosures: [String: Bool], held: Set<String>) {
+        guard let find else { return ([:], []) }
         let query = find.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return [:] }
+        guard !query.isEmpty else { return ([:], []) }
         var result: [String: Bool] = [:]
+        var held: Set<String> = []
         func reveal(_ row: TranscriptRow, group: String? = nil) {
             guard TranscriptMatch.exists(for: query, in: row) else { return }
+            held.insert(row.key)
             // A row only Find reveals opens no stretch.
             if let group, !row.revealedByFind { result[group] = true }
             guard !find.manuallyToggledCalls.contains(row.key) else { return }
@@ -1091,7 +1097,7 @@ public final class TranscriptPresentation {
         where warning.facts?.opens == true && TranscriptMatch.exists(for: query, in: warning.searchText) {
             result[warning.blockID] = true
         }
-        return result
+        return (result, held)
     }
 
     /// Counts a message of this phone's own that just began to wait: the

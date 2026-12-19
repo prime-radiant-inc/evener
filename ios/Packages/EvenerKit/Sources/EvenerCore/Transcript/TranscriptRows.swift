@@ -21,7 +21,8 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
     /// A row the level hides that Find shows because it holds the words.
     /// Its stretch lists it and never counts it.
     public var revealedByFind = false
-    /// Find holds the row's fold, open or closed, to show the words in it.
+    /// Find is on and the row holds its words: the row's fold stays its own,
+    /// open or closed as Find and the reader set it.
     public var heldByFind = false
 
     public enum Content: Hashable, Sendable {

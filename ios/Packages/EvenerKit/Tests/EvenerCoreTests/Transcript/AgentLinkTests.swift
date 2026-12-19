@@ -148,6 +148,44 @@ import Testing
         #expect(held().isEmpty)
     }
 
+    /// A tap on a launch or message Find holds toggles it like any step,
+    /// and it stays a step while it matches.
+    @Test(arguments: ["delegate", "delegate_send"])
+    @MainActor func aTapOnALaunchOrMessageFindHoldsKeepsItAStep(_ tool: String) async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        harness.app.router.open(DemoHub.ref(of: .working))
+        let presentation = try #require(hub.conversation).presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(.intent)
+        try await settled("the transcript uses the level") { presentation.arrangedVerbosity == .intent }
+        func call() -> (id: String, row: TranscriptRow, isOpen: Bool)? {
+            for block in presentation.blocks {
+                switch block.content {
+                case .step(let row, let open), .row(let row, let open):
+                    if case .activity(let activity) = row.content, activity.toolName == tool {
+                        return (block.id, row, open)
+                    }
+                default: continue
+                }
+            }
+            return nil
+        }
+        presentation.beginFind()
+        presentation.setFindQuery(tool == "delegate" ? "outbound request" : "background", near: nil)
+        let found = try #require(call())
+        try #require(found.row.heldByFind)
+        presentation.toggle(found.id)
+        let tapped = try #require(call())
+        #expect(tapped.row.heldByFind)
+        #expect(tapped.isOpen != found.isOpen)
+        presentation.toggle(found.id)
+        let again = try #require(call())
+        #expect(again.row.heldByFind)
+        #expect(again.isOpen == found.isOpen)
+        presentation.endFind()
+        #expect(call()?.row.heldByFind == false)
+    }
+
     @Test @MainActor func onlyALaunchOrAMessageReadsTheLiveAgents() async throws {
         let (harness, scope) = try await conversation(DemoHub.ref(of: .working))
         defer { withExtendedLifetime(harness) {} }
