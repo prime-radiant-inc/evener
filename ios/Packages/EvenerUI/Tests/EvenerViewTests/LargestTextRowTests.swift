@@ -50,6 +50,18 @@ struct LargestTextRowTests {
             == rendered(FoldLine.text(wrapped, isOpen: false)))
     }
 
+    @Test func aLinkRowsNameWrapsToThreeLinesThenCuts() {
+        func row(_ count: Int) -> some View {
+            DestinationRow(
+                kind: .job, name: Array(repeating: "word", count: count).joined(separator: " "), standsAlone: true,
+                identifier: "row", go: {}) { EmptyView() }
+        }
+        let one = height(row(1))
+        let long = height(row(40))
+        #expect(long == height(row(80)))
+        #expect(long > one)
+    }
+
     @Test func aCountLineThatWrapsStartsItsSecondPartWithNoDot() throws {
         let tally = ActionTally(count: 5, failed: 2, isRunning: false)
         let line = CountLineWords(tally: tally, isOpen: false)
