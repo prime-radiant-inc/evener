@@ -844,6 +844,11 @@ private struct TranscriptList: View {
             // Find needs a distinct identity here or the lazy stack can reuse
             // the folded row from the ordinary list instead of showing the match.
             row(block, words: words, anchor: finding ? match.sourceAnchor : nil, showsTime: !navigating)
+            // The two branches stay apart because `time` sits in a different
+            // place in each. A member's passage takes it after its padding and
+            // rail, so a time-reveal pull slides the rail with the words.
+            // Any other passage takes it before its padding, so its clock
+            // stands level with its first line.
             if block.memberOf != nil {
                 // Under a member of an open action group, the passage stands
                 // on the members' words' edge, and the line that joins them
