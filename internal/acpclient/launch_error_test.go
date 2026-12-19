@@ -3,6 +3,7 @@ package acpclient
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,6 +220,40 @@ func TestNullErrorOnSuccessReplyIsNotAnErrorReply(t *testing.T) {
 	le, _ := openFailure(deadline(t), t, command(t, "undecodable-session-id-null-error"), "")
 	if le.Refused() || le.Peer != nil || le.SessionNew != SessionNewPending {
 		t.Fatalf("session/new %v refused %v peer %+v: \"error\":null is a success reply", le.SessionNew, le.Refused(), le.Peer)
+	}
+}
+
+// The watcher's verdict on a frame matches the one bind reaches when the SDK
+// delivers that frame as the session/new reply, so a reply read just before the
+// deadline counts the same as one delivered.
+func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		frame string
+		want  bool
+	}{
+		{"error reply", `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"empty result", `{"jsonrpc":"2.0","id":2,"result":{}}`, true},
+		{"empty session id", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":""}}`, true},
+		{"null result", `{"jsonrpc":"2.0","id":2,"result":null}`, true},
+		{"absent result", `{"jsonrpc":"2.0","id":2}`, true},
+		{"empty result with null error", `{"jsonrpc":"2.0","id":2,"result":{},"error":null}`, true},
+		{"session id", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":"vendor-7"}}`, false},
+		{"undecodable session id", `{"jsonrpc":"2.0","id":2,"result":{"sessionId":5}}`, false},
+		{"notification", `{"jsonrpc":"2.0","method":"session/update","params":{}}`, false},
+		{"null id", `{"jsonrpc":"2.0","id":null,"result":{}}`, false},
+		{"request from the harness", `{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newReplyWatcher(strings.NewReader(tc.frame + "\n"))
+			before := w.counts()
+			if _, err := io.Copy(io.Discard, w); err != nil {
+				t.Fatal(err)
+			}
+			if got := w.answeredWithoutSession(before); got != tc.want {
+				t.Fatalf("answeredWithoutSession = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

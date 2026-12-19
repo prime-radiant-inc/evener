@@ -377,15 +377,17 @@ func (s *Session) bind(ctx context.Context, cwd, resumeID string, mcpServers []a
 		return nil
 	}
 	// Pending unless the harness answers with an error or with no session id: a
-	// request that may have created a session is never reported as refused.
+	// request that may have created a session is never reported as refused. A
+	// failed NewSession may still follow such an answer, read just before the
+	// deadline, so the reply watcher decides.
 	s.setTrace(StepSessionNew, SessionNewPending)
-	before := s.replies.errorReplies.Load()
+	before := s.replies.counts()
 	r, err := s.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: mcpServers, ConfigOptions: initialConfig})
-	if (err == nil && r.SessionId == "") || (err != nil && s.errorReplied(before)) {
+	if (err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession(before)) {
 		s.setTrace(StepSessionNew, SessionNewAnswered)
 	}
 	if err != nil {
-		s.notePeerError(err, before)
+		s.notePeerError(err, before.errors)
 	}
 	if err != nil || r.SessionId == "" {
 		return rpcError(err, "ACP new session failed")

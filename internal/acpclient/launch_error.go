@@ -6,6 +6,8 @@ import (
 	"io"
 	"sync/atomic"
 	"time"
+
+	acp "github.com/coder/acp-go-sdk"
 )
 
 // Step is how far a launch got.
@@ -28,8 +30,9 @@ const (
 	// harness may have created a session.
 	SessionNewPending
 	// SessionNewAnswered means the harness replied with an error, or with a
-	// result that carries no session id. A result followed by a local failure
-	// stays Pending: the harness may have created the session.
+	// result that carries no session id, whether the SDK delivered that reply
+	// or it was read just before the binding's deadline. A result followed by a
+	// local failure stays Pending: the harness may have created the session.
 	SessionNewAnswered
 )
 
@@ -96,17 +99,22 @@ func (e *LaunchError) Refused() bool {
 	return e.Fresh && e.Exit.Confirmed && e.SessionNew != SessionNewPending
 }
 
-// replyWatcher counts the error responses the harness sends while a binding is
-// in flight. The SDK reports its own local failures (a disconnect, a context
-// end, a result it cannot decode) as the same error type as a peer's reply, so
-// only the wire tells a harness that answered with an error from one that did
-// not.
+// replyWatcher counts the responses the harness sends while a binding is in
+// flight that create no session: error replies, and results without a session
+// id. The SDK reports its own local failures (a disconnect, a context end, a
+// result it cannot decode) as the same error type as a peer's reply, and
+// reports a context end even for a reply it already read, so only the wire
+// tells a harness that answered from one that did not.
 type replyWatcher struct {
-	r            io.Reader
-	partial      []byte
-	active       atomic.Bool
-	errorReplies atomic.Int64
+	r                  io.Reader
+	partial            []byte
+	active             atomic.Bool
+	errorReplies       atomic.Int64
+	sessionlessResults atomic.Int64
 }
+
+// replyCounts is a snapshot of a replyWatcher's counters.
+type replyCounts struct{ errors, sessionless int64 }
 
 // maxWatchedLine bounds the bytes kept while waiting for a newline.
 const maxWatchedLine = 1 << 20
@@ -140,12 +148,40 @@ func (w *replyWatcher) scan(chunk []byte) {
 			Method string
 			ID     json.RawMessage `json:"id"`
 			Error  json.RawMessage
+			Result json.RawMessage
 		}
-		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) && isJSONValue(f.Error) {
-			w.errorReplies.Add(1)
+		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) {
+			switch {
+			case isJSONValue(f.Error):
+				w.errorReplies.Add(1)
+			case carriesNoSessionID(f.Result):
+				w.sessionlessResults.Add(1)
+			}
 		}
 		w.partial = w.partial[end+1:]
 	}
+}
+
+// carriesNoSessionID reports whether a success reply's result, decoded as
+// SendRequest decodes a session/new result, has no session id. An absent result
+// decodes as the zero response. An undecodable result is not counted: delivered,
+// it leaves the binding uncertain, and read before the deadline it must too.
+func carriesNoSessionID(result json.RawMessage) bool {
+	var r acp.NewSessionResponse
+	if len(result) > 0 && json.Unmarshal(result, &r) != nil {
+		return false
+	}
+	return r.SessionId == ""
+}
+
+func (w *replyWatcher) counts() replyCounts {
+	return replyCounts{errors: w.errorReplies.Load(), sessionless: w.sessionlessResults.Load()}
+}
+
+// answeredWithoutSession reports whether an error reply or a result without a
+// session id arrived after before was taken.
+func (w *replyWatcher) answeredWithoutSession(before replyCounts) bool {
+	return w.counts() != before
 }
 
 // isJSONValue reports whether a field is present and not JSON null. The SDK
