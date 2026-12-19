@@ -986,6 +986,28 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
     }
 
+    /// The transcript-rows conversation ends with a warning about the host
+    /// that has no place in a turn. It is a row like the notices above it:
+    /// on their edge, at least a slot tall, with the needs-you mark in the
+    /// column ahead of its words.
+    func testAWarningWithNoPlaceInATurnIsARowWithTheNeedsYouMark() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        shot("warning-with-no-place")
+        let notice = try XCTUnwrap(
+            onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).last { $0.frame.maxY <= warning.frame.minY + 0.5 },
+            "no notice is on screen above the warning")
+        XCTAssertEqual(warning.frame.minX, notice.frame.minX, accuracy: 0.5, "the warning is not on the notices' edge")
+        XCTAssertGreaterThanOrEqual(warning.frame.height, Self.rowSlot - 0.5, "the warning is not a row")
+        let needsYou = warning.descendants(matching: .any)["transcript.mark.needsYou"]
+        XCTAssertTrue(needsYou.exists, "the warning has no needs-you mark")
+        XCTAssertTrue(
+            mark(needsYou.frame, isOn: CGRect(x: warning.frame.minX, y: warning.frame.minY,
+                                              width: warning.frame.width, height: Self.rowSlot)),
+            "the needs-you mark is not in the column ahead of the warning's first line")
+    }
+
     /// Whether a mark framed `mark` stands on the line of a count line
     /// framed `line`, in the column ahead of its words.
     private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
