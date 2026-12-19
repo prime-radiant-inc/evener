@@ -803,12 +803,18 @@ extension DemoWorld {
                      2 files changed, 212 insertions(+)
 
                     """),
-                    // A launch whose receipt names no agent: its row goes
-                    // nowhere.
+                    // A launch that finished without naming its agent: a
+                    // step, as any call.
                     DemoTool(name: "delegate",
                              arguments: DemoToolArguments.delegate(
                                 name: "limiter-bench", prompt: "Benchmark the limiter with 10,000 keys and report its memory."),
                              intent: "Benchmark the limiter"),
+                    // A launch still waiting for its agent: its row goes
+                    // nowhere yet.
+                    DemoTool(name: "delegate",
+                             arguments: DemoToolArguments.delegate(
+                                name: "limiter-soak", prompt: "Run the limiter under steady load for an hour and report any drift."),
+                             intent: "Soak test the limiter", stillRunning: true),
                 ]),
                  // A watch the hub no longer lists; only its notification
                  // still carries its note.

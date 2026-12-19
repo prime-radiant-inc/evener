@@ -1,9 +1,12 @@
 import Foundation
 
 /// A call that starts an agent or sends one a message, drawn as one row that
-/// goes to the agent. A call that failed is not one: it stays a step, which
-/// opens to its error.
+/// goes to the agent. Only a call still running may wait for its agent with
+/// nowhere to go yet. A call that failed, or one that finished without
+/// naming its agent, is not one: it stays a step, which opens to what it did.
 public struct AgentLink: Equatable, Sendable {
+    static let tools: Set<String> = ["delegate", "delegate_send"]
+
     public enum Kind: Equatable, Sendable {
         case started, message
     }
@@ -17,8 +20,8 @@ public struct AgentLink: Equatable, Sendable {
     public let message: String?
 
     init?(_ activity: Activity, agents: [InlineAgent]) {
-        guard activity.state != .failed else { return nil }
         let agent = agents.first
+        guard activity.state != .failed, agent != nil || activity.state == .running else { return nil }
         switch activity.toolName {
         case "delegate":
             kind = .started
@@ -42,8 +45,12 @@ public struct AgentLink: Equatable, Sendable {
 
 extension SessionScope {
     /// The link a row is drawn as, when it starts an agent or messages one.
+    /// Only such a call reads the live agents, so no other step changes
+    /// when they do.
     public func agentLink(for row: TranscriptRow) -> AgentLink? {
-        guard case .activity(let activity) = row.content else { return nil }
+        guard case .activity(let activity) = row.content, AgentLink.tools.contains(activity.toolName ?? ""),
+              activity.state != .failed
+        else { return nil }
         return AgentLink(activity, agents: inlineAgents(for: activity.item))
     }
 }

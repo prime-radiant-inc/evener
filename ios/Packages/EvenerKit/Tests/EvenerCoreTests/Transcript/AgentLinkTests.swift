@@ -1,6 +1,8 @@
 import AppWireTypes
 @testable import EvenerCore
 import Foundation
+import Observation
+import Synchronization
 import Testing
 
 /// Starting an agent and sending one a message are each one row that goes
@@ -41,6 +43,31 @@ import Testing
         #expect(link.name == "settle-race")
     }
 
+    @Test func aFinishedLaunchThatNamesNoAgentStaysAStep() throws {
+        let launch = makeItem("finished", "commandExecution", status: "completed") {
+            $0.toolName = "delegate"
+            $0.callId = "call_finished"
+            $0.argumentsJSON = #"{"name":"settle-race","prompt":"Find the race."}"#
+        }
+        #expect(try link(launch) == nil)
+    }
+
+    @Test func aLaunchGainsItsAgentWhenItsReceiptArrives() throws {
+        let calls = try ToolWire.load(path: "agent/testdata/subagentwire/calls.json")
+        var item = try calls.step("call_delegate_1")
+        let receipted = try #require(try link(item)?.agent)
+        item.status = "inProgress"
+        item.output = ""
+        item.raw = nil
+        item.outlineMeta = nil
+        let waiting = try #require(TranscriptRows.timeline(turns: [makeTurn([item])]).first)
+        #expect(try link(item)?.agent == nil)
+        let arrived = try #require(TranscriptRows.timeline(turns: [makeTurn([try calls.step("call_delegate_1")])]).first)
+        // The same row, now with somewhere to go.
+        #expect(arrived.key == waiting.key)
+        #expect(try link(calls.step("call_delegate_1"))?.agent == receipted)
+    }
+
     @Test func aFailedLaunchOrSendStaysAStep() throws {
         for tool in ["delegate", "delegate_send"] {
             let item = makeItem("failed-\(tool)", "commandExecution", status: "failed") {
@@ -78,26 +105,88 @@ import Testing
         let links = calls.compactMap(scope.agentLink(for:))
         let launch = try #require(links.first { $0.kind == .started })
         let send = try #require(links.first { $0.kind == .message })
-        #expect(launch.agent != nil)
-        #expect(send.agent != nil)
-        // The launch and the message go to the two agents the turn used.
-        #expect(launch.agent?.id != send.agent?.id)
+        // Each goes to the agent its own call used: the turn launched the
+        // survey into its child conversation, and messaged the load test by
+        // its delegate id.
+        let survey = "local:" + DemoWorld.sessionID(title: "Survey retry call sites", in: DemoProjects.harbor)
+        let parent = DemoHub.ref(of: .working).split(separator: ":").last.map(String.init) ?? ""
+        let loadTest = "dlg_" + DemoIDs.hex(of: "delegate:\(parent):backoff-load-test", count: 12)
+        #expect(launch.agent?.target == .transcript(survey))
+        #expect(send.agent?.target == .delegateID(loadTest))
         #expect(send.message?.isEmpty == false)
     }
 
-    @Test @MainActor func theRateLimiterReviewsLaunchGoesNowhere() async throws {
+    @Test @MainActor func onlyALaunchOrAMessageReadsTheLiveAgents() async throws {
+        let (harness, scope) = try await conversation(DemoHub.ref(of: .working))
+        defer { withExtendedLifetime(harness) {} }
+        let others = Self.calls(in: scope.transcript.rows).filter { row in
+            guard case .activity(let activity) = row.content else { return false }
+            return !["delegate", "delegate_send"].contains(activity.toolName)
+        }
+        let job = try #require(others.first { row in
+            guard case .activity(let activity) = row.content else { return false }
+            return activity.toolName?.hasPrefix("job_") == true
+        })
+        let othersChanged = Mutex(false)
+        let jobsAgentsChanged = Mutex(false)
+        withObservationTracking {
+            for row in others { _ = scope.agentLink(for: row) }
+        } onChange: {
+            othersChanged.withLock { $0 = true }
+        }
+        withObservationTracking { _ = scope.inlineAgents(for: job) } onChange: {
+            jobsAgentsChanged.withLock { $0 = true }
+        }
+        try scope.composer.setText("Then update the changelog.")
+        try scope.composer.send()
+        try await settled("the conversation changes") { jobsAgentsChanged.withLock { $0 } }
+        #expect(!othersChanged.withLock { $0 })
+    }
+
+    @Test @MainActor func theRateLimiterReviewsLaunchesGoNowhere() async throws {
+        let (harness, scope) = try await conversation(Self.rateLimiterReviewRef)
+        defer { withExtendedLifetime(harness) {} }
+        let launches = Self.calls(in: scope.transcript.rows).filter { row in
+            guard case .activity(let activity) = row.content else { return false }
+            return activity.toolName == "delegate"
+        }
+        try #require(launches.count == 2)
+        // One finished without naming its agent: a step, as any call.
+        let finished = try #require(launches.first { row in
+            if case .activity(let activity) = row.content { return activity.state == .completed }
+            return false
+        })
+        #expect(scope.agentLink(for: finished) == nil)
+        // One still runs: a row with no destination yet.
+        let running = try #require(launches.first { row in
+            if case .activity(let activity) = row.content { return activity.state == .running }
+            return false
+        })
+        let link = try #require(scope.agentLink(for: running))
+        #expect(link.kind == .started)
+        #expect(link.agent == nil)
+        #expect(link.name != nil)
+    }
+
+    @MainActor private func conversation(_ ref: String) async throws -> (AppHarness, SessionScope) {
         let (harness, hub) = try await AppHarness.exploring(.idle)
-        harness.app.router.open(Self.rateLimiterReviewRef)
+        harness.app.router.open(ref)
         let scope = try #require(hub.conversation)
         await eventually {
             scope.thread.model != nil && !scope.thread.isReading && scope.transcript.loaded
                 && !scope.transcript.showingSavedHistory
         }
-        let links = scope.transcript.rows.compactMap(scope.agentLink(for:))
-        let launch = try #require(links.first)
-        #expect(launch.kind == .started)
-        #expect(launch.agent == nil)
-        #expect(launch.name != nil)
+        return (harness, scope)
+    }
+
+    private static func calls(in rows: [TranscriptRow]) -> [TranscriptRow] {
+        rows.flatMap { row -> [TranscriptRow] in
+            switch row.content {
+            case .activity(let activity): [row] + (activity.members ?? [])
+            case .run(let run): run.steps
+            default: []
+            }
+        }
     }
 
     private static let rateLimiterReviewRef = "local:" + DemoWorld.sessionID(

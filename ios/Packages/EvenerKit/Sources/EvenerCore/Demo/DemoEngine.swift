@@ -315,6 +315,7 @@ extension DemoWorld {
         var updated: [ThreadItem] = []
         for (index, key) in round.toolKeys.enumerated() {
             let tool = round.round.tools[index]
+            if tool.stillRunning { continue }
             let denied = index == deniedToolIndex
             let skipped = deniedToolIndex.map { index > $0 } ?? false
             let failed = tool.error != nil || denied
