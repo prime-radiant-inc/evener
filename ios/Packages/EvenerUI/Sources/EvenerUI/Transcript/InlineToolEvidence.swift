@@ -53,14 +53,11 @@ struct CallPreviewLines: Equatable {
 
     /// The lines of plain text. Code keeps every line it has, blank ones
     /// included; anything else loses the empty lines it ends in. Terminal
-    /// output with escapes, tabs or other controls in it is read whole, as
-    /// its full details read it, so a color set on one line holds on the
-    /// lines after it, a line redrawn with carriage returns reads as one,
-    /// and a tab reaches the terminal's next eight-column stop.
+    /// output is read whole by the reader its full details use, before its
+    /// lines are windowed, so the preview's lines are the full details'
+    /// lines whatever controls the text holds.
     init(text: String, of content: PreviewWindow.Content, rendersTerminalOutput: Bool = false) {
-        if rendersTerminalOutput,
-            text.utf8.contains(where: { Self.isTerminalControl($0) || $0 == UInt8(ascii: "\t") })
-        {
+        if rendersTerminalOutput {
             var rows = TerminalOutput(parsing: text).lines
             while let last = rows.last, last.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }) { rows.removeLast() }
             self.init(rows, of: content) { Line(text: AttributedString(terminalLines: CollectionOfOne(Self.cut($0)))) }
@@ -74,13 +71,6 @@ struct CallPreviewLines: Equatable {
             }
             self.init(rows, of: content) { Line(text: AttributedString(Self.cut(String($0)))) }
         }
-    }
-
-    /// A byte a terminal acts on rather than shows: an escape, or a control
-    /// other than a newline or a tab. A carriage return before a newline is
-    /// one too, which costs only a parse.
-    private static func isTerminalControl(_ byte: UInt8) -> Bool {
-        (byte < 0x20 && byte != UInt8(ascii: "\n") && byte != UInt8(ascii: "\t")) || byte == 0x7F
     }
 
     /// The text's lines, found byte by byte so that long output is not read
