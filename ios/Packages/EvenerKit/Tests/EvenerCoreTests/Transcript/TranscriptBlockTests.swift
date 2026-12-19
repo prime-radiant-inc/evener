@@ -459,8 +459,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             .followsRow, .follows, .follows,
         ])
 
-        // An amber chip is not a small thing, and neither is a warning the
-        // thread could not place: what follows either stands apart.
+        // A warning is a row like any notice, and so is a warning the thread
+        // could not place: each sits close beside the small things around it.
         var chip = notice
         chip.id = "chip"
         if case .notice(var words) = chip.content {
@@ -473,32 +473,49 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
                    small("metrics", .metrics(durationMs: 1_000, usage: nil, cost: nil), turnId: "turn-1")],
             verbosity: .intent, warnings: [unplaced], reply: { _ in nil })
         #expect(shape(chips) == ["row", "row", "row", "warning", "row"])
-        // The chip stands under a notice's row, whose slot is part of the
-        // space between them.
-        #expect(chips.map(\.lead) == [.first, .followsRow, .follows, .follows, .follows])
+        #expect(chips.map(\.lead) == [.first, .besideRow, .besideRow, .besideRow, .besideRow])
+        // The warning notice and the placed warning each take a row's slot.
+        #expect(chips[1].content.takesSlot)
+        #expect(chips[3].content.takesSlot)
     }
 
-    @Test func aWarningUnderARowCountsTheRowsOwnSpace() async throws {
+    @Test func aWarningItemIsARowAsAWarningNoticeIs() async throws {
+        let warning = makeItem("w", "warning", text: "Rate limited")
+        let blocks = await arrange([makeTurn([user("u"), tool("a"), warning])], verbosity: .intent)
+        let row = try #require(blocks.first { $0.rowKey == "w" })
+        guard case .row(let content, _) = row.content, case .failure(let failure) = content.content,
+              case .warning = failure.kind else {
+            Issue.record("the warning item is not a warning failure")
+            return
+        }
+        #expect(row.content.takesSlot)
+        // Under the call's row it sits close beside it, as notices do.
+        #expect(row.lead == .besideRow)
+    }
+
+    @Test func aWarningWithNoPlaceIsARowBesideTheRowsAroundIt() async throws {
         func lead(ofWarningIn blocks: [TranscriptBlock]) -> TranscriptBlock.Lead? {
             blocks.first { if case .warning = $0.content { true } else { false } }?.lead
         }
         let nowhere = UnplacedWarning(id: 1, text: "Rate limited", warning: ItemWarning(), afterItem: "gone")
 
-        // With no place of its own it closes the transcript, under a call.
+        // With no place of its own it closes the transcript, a row touching
+        // the call above it.
         let underCall = await arrange([makeTurn([user("u"), tool("a")])], warnings: [nowhere])
         #expect(shape(underCall) == ["user", "actions:1:open", "step:a:closed", "warning"])
-        #expect(lead(ofWarningIn: underCall) == .followsRow)
+        #expect(lead(ofWarningIn: underCall) == .besideRow)
 
-        // Under a reply it stands a full gap away.
+        // Under a reply it stands as a row under prose does.
         let underReply = await arrange([makeTurn([user("u"), reply("r", "Done.")])], warnings: [nowhere])
         #expect(lead(ofWarningIn: underReply) == .follows)
 
-        // Placed between two of an open group's members, it stands under
-        // the first one's row.
+        // Placed between two of an open group's members, it is a row among
+        // them, touching the rows on either side.
         let between = UnplacedWarning(id: 2, text: "Rate limited", warning: ItemWarning(), afterItem: "a")
         let amongMembers = await arrange([makeTurn([tool("a"), tool("b")])], verbosity: .intent, warnings: [between])
         #expect(shape(amongMembers) == ["actions:2:open", "step:a:closed", "warning", "step:b:closed"])
-        #expect(lead(ofWarningIn: amongMembers) == .followsRow)
+        #expect(amongMembers.map(\.lead) == [.first, .continues, .besideRow, .besideRow])
+        #expect(amongMembers[2].content.takesSlot)
     }
 
     @Test func aQuietNoteShowsAtEveryLevelAndStandsAsAReplyDoes() async throws {

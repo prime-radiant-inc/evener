@@ -126,26 +126,37 @@ extension TranscriptBlock.Content {
     /// Whether the block is a row: one line of the conversation's work in a
     /// slot a tap target tall, which brings the space above and below its
     /// words. A machinery line is one, and so is a notice, whether or not
-    /// it folds. A notice that needs attention is an amber chip, and a quiet
+    /// it folds, and a warning, whether or not the thread placed it. A quiet
     /// note is the agent speaking, set as a reply is.
     public var takesSlot: Bool {
-        if isMachinery { return true }
+        if isMachinery || isWarning { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
-        return !notice.needsAttention && !notice.isQuietNote
+        return !notice.isQuietNote
     }
 
     /// Whether the block is a small thing beside the conversation: a
-    /// thought, a call or an action group, a notice or notification, the
-    /// person's note, a turn's metrics, a time marker. A notice that needs
-    /// attention is an amber chip, which stands apart as a warning does; a
-    /// quiet note stands apart as a reply does.
+    /// thought, a call or an action group, a notice or notification, a
+    /// warning, the person's note, a turn's metrics, a time marker. A quiet
+    /// note stands apart as a reply does.
     var isAside: Bool {
-        if isMachinery { return true }
+        if isMachinery || isWarning { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
-        case .notice(let notice): return !notice.needsAttention && !notice.isQuietNote
+        case .notice(let notice): return !notice.isQuietNote
         case .note, .metrics, .time: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
+        }
+    }
+
+    /// Whether the block is a warning: one the thread could not place in a
+    /// turn, or a warning item. A notice that needs attention is a notice.
+    private var isWarning: Bool {
+        switch self {
+        case .warning: return true
+        case .row(let row, _):
+            guard case .failure(let failure) = row.content, case .warning = failure.kind else { return false }
+            return true
+        default: return false
         }
     }
 }
@@ -222,10 +233,8 @@ extension TranscriptBlock {
         func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false) -> Lead {
             guard let above = blocks.last?.content else { return .first }
             if let joins, joins.continues(group) { return .continues }
-            if !startsStretch, content.isAside, above.isAside {
-                return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
-            }
-            return Self.apart(under: above)
+            if startsStretch { return Self.apart(under: above) }
+            return Self.lead(of: content, under: above)
         }
 
         func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
@@ -371,7 +380,7 @@ extension TranscriptBlock {
             }
             // What stood under the item now stands under a warning.
             if index < blocks.count {
-                blocks[index].lead = .follows
+                blocks[index].lead = Self.lead(of: blocks[index].content, under: placedWarning.content)
             }
             blocks.insert(placedWarning, at: index)
         }
@@ -392,9 +401,20 @@ extension TranscriptBlock {
     }
 
     private static func warning(_ warning: UnplacedWarning, under above: Content?) -> TranscriptBlock {
-        TranscriptBlock(
-            id: "warning:\(warning.id)", rowKey: nil, turnId: nil, content: .warning(warning),
-            lead: above.map(apart(under:)) ?? .first)
+        let content = Content.warning(warning)
+        return TranscriptBlock(
+            id: "warning:\(warning.id)", rowKey: nil, turnId: nil, content: content,
+            lead: above.map { lead(of: content, under: $0) } ?? .first)
+    }
+
+    /// How a block that does not continue the one above it leads: small
+    /// things sit close under each other, closer still beside a row, and
+    /// anything else stands apart.
+    private static func lead(of content: Content, under above: Content) -> Lead {
+        if content.isAside, above.isAside {
+            return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
+        }
+        return apart(under: above)
     }
 
     /// How a block that stands apart from `above` leads: a row above it
