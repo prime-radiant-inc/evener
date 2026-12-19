@@ -2,7 +2,8 @@ import EvenerCore
 import EvenerDesign
 import SwiftUI
 
-/// The dock holds messages waiting to reach the agent, a harness permission
+/// The dock holds a failure's Retry when the transcript on screen holds no
+/// card for it, messages waiting to reach the agent, a harness permission
 /// choice, and the composer. A question replaces
 /// the composer with one form in the transcript. The Needs you button floats
 /// over the first row or lives in the system rail. A sandbox approval's card
@@ -59,6 +60,12 @@ struct ConversationDock: View {
                 // part and a field in a card keeps the keyboard.
                 HuggingScroll(mostHeight: aboveDecisionsRoom) {
                     VStack(alignment: .leading, spacing: Self.gap) {
+                        // The failure's Retry, when the transcript on screen
+                        // holds no card for it.
+                        if showsComposer, scope.presentation.dockOffersRetry,
+                           let error = scope.thread.model?.turns.last?.error {
+                            FailedTurnCard(error: error, retry: scope.retryEligibility) { scope.retry() }
+                        }
                         WaitingMessages(scope: scope, revealDraft: revealDraft)
                         AcpPermissionDock(scope: scope)
                     }
@@ -163,9 +170,9 @@ struct ConversationDock: View {
 
     /// Whether the scrolling part of the dock has anything to show. Reserving
     /// a few lines for it keeps a taller composer from squeezing a waiting
-    /// message out of sight.
+    /// message or a failure's Retry out of sight.
     private var hasScrollingContent: Bool {
-        WaitingMessages.hasEntries(in: scope) || showsAcpPermission
+        WaitingMessages.hasEntries(in: scope) || showsAcpPermission || scope.presentation.dockOffersRetry
     }
 
     /// Where the dock owns a half of its own below a fold, the transcript is
