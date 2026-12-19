@@ -5468,6 +5468,7 @@ Underlying Go kind: `string` (no struct fields).
 | `requiredScopes` | []string | yes |  |
 | `deniedScopeSets` | [][]string | yes |  |
 | `endpointFingerprint` | string | yes |  |
+| `logoutEndpointFingerprint` | string | yes |  |
 
 
 ### `SettingsOperationStoreQuarantine`

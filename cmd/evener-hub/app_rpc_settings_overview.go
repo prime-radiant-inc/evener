@@ -124,11 +124,11 @@ func settingsMCPOverview(ctx context.Context, mcpAuth *hubMCPAuthController) *ap
 }
 
 // mcpOverviewResolveInputs builds the shared MCP resolver inputs for dir:
-// trusted launch-layer MCP files, inline servers, launch env, plugin dirs and
-// selection, plus an existing explicit cfg.MCPConfigPath. tolerantOAuth selects
+// trusted launch-layer MCP files, inline servers, launch env, and plugin
+// dirs, plus an existing explicit cfg.MCPConfigPath. tolerantOAuth selects
 // logout discovery for targetServer.
 func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Inputs, []string) {
-	configFiles, inlineSpecs, launchEnv, pluginDirs, enabledPlugins, diagnostics := mcpOverviewLaunchSources(cfg, dir)
+	configFiles, inlineSpecs, launchEnv, pluginDirs, diagnostics := mcpOverviewLaunchSources(cfg, dir)
 	if cfg.MCPConfigPath != "" {
 		if _, err := os.Stat(cfg.MCPConfigPath); err == nil {
 			configFiles = append(configFiles, cfg.MCPConfigPath)
@@ -142,7 +142,6 @@ func mcpOverviewResolveInputs(cfg hubcore.WebConfig, dir string, tolerantOAuth b
 		MCPInline:      inlineSpecs,
 		PluginManager:  cfg.PluginManager,
 		PluginDirs:     pluginDirs,
-		EnabledPlugins: enabledPlugins,
 		TolerantOAuth:  tolerantOAuth,
 		TargetServer:   targetServer,
 	}, diagnostics
@@ -170,27 +169,27 @@ func mcpOverviewDiscoveryEnv(dir string) execenv.ExecutionEnvironment {
 }
 
 // mcpOverviewLaunchSources resolves the launch configuration for dir and
-// returns the MCP file list, inline servers, effective env, plugin dirs and
-// selection, and diagnostics a session spawned there receives
+// returns the MCP file list, inline servers, effective env, plugin dirs, and
+// diagnostics a session spawned there receives
 // (launchconfig.ToArgs and ToEnv render the same values). A resolution failure
 // is a diagnostic, not a failed overview: the user-global and project layers
 // are still discovered and reported.
-func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, enabledPlugins *[]string, diagnostics []string) {
+func mcpOverviewLaunchSources(cfg hubcore.WebConfig, dir string) (configFiles, inlineSpecs []string, launchEnv map[string]string, pluginDirs []string, diagnostics []string) {
 	root := hubLaunchConfigRoot(cfg)
 	if root == "" {
-		return nil, nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil
 	}
 
 	resolved, err := mcpOverviewResolveLaunch(root, dir)
 	if err != nil {
-		return nil, nil, nil, nil, nil, []string{fmt.Sprintf("launch config: %v", err)}
+		return nil, nil, nil, nil, []string{fmt.Sprintf("launch config: %v", err)}
 	}
 
 	configFiles = slices.Clone(resolved.Effective.MCPConfigs)
 	for _, server := range resolved.Effective.MCPs {
 		inlineSpecs = append(inlineSpecs, launchconfig.MCPSpecArg(server))
 	}
-	return configFiles, inlineSpecs, resolved.Effective.Env, slices.Clone(resolved.Effective.PluginDirs), resolved.Effective.EnabledPlugins, launchMCPDiagnostics(resolved.Diagnostics)
+	return configFiles, inlineSpecs, resolved.Effective.Env, slices.Clone(resolved.Effective.PluginDirs), launchMCPDiagnostics(resolved.Diagnostics)
 }
 
 // launchMCPDiagnostics renders the launch-resolution diagnostics that concern
@@ -231,9 +230,8 @@ func launchMCPDiagnostics(diags []launchconfig.Diagnostic) []string {
 // launch layers to the user-global ones; only a genuinely empty directory
 // uses ResolveUserOnly.
 func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
-	overrides := mcpOverviewLaunchOverrides()
 	if dir == "" {
-		return launchconfig.ResolveUserOnly(root, overrides)
+		return launchconfig.ResolveUserOnly(root, launchconfig.Layer{})
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -242,12 +240,5 @@ func mcpOverviewResolveLaunch(root, dir string) (launchconfig.Resolved, error) {
 	if !info.IsDir() {
 		return launchconfig.Resolved{}, errors.New("MCP working directory is not a directory")
 	}
-	return launchconfig.ResolveTrustedOnly(root, dir, overrides)
+	return launchconfig.ResolveTrustedOnly(root, dir, launchconfig.Layer{})
 }
-
-// mcpOverviewLaunchOverrides supplies the per-launch layer overrides the
-// host/directory resolver applies. Hub overview has no per-launch request, so
-// production resolves the trusted layers alone. Tests replace it to exercise
-// enabled_plugins selection, which no persisted launch file can carry because
-// enabled_plugins is per-launch only.
-var mcpOverviewLaunchOverrides = func() launchconfig.Layer { return launchconfig.Layer{} }

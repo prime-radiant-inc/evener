@@ -20,7 +20,6 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/gittest"
-	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/plugins"
 )
 
@@ -318,8 +317,8 @@ func TestHubMCPOAuth_CorruptAndLooseRecordRecoveryViaLogout(t *testing.T) {
 			if !ok {
 				t.Fatalf("alpha row missing from overview: %+v", overview.Servers)
 			}
-			if !row.OAuthEligible || row.EndpointFingerprint == "" || !row.OAuthNeedsReset || row.OAuthState == "" {
-				t.Fatalf("alpha row before reset = %+v, want OAuthEligible=true, EndpointFingerprint!=empty, OAuthNeedsReset=true, non-empty OAuthState", row)
+			if !row.OAuthEligible || row.EndpointFingerprint == "" || row.LogoutEndpointFingerprint == "" || !row.OAuthNeedsReset || row.OAuthState == "" {
+				t.Fatalf("alpha row before reset = %+v, want OAuthEligible=true, non-empty fingerprints, OAuthNeedsReset=true, non-empty OAuthState", row)
 			}
 
 			// Login must fail while the unreadable file is present.
@@ -335,7 +334,7 @@ func TestHubMCPOAuth_CorruptAndLooseRecordRecoveryViaLogout(t *testing.T) {
 			var logoutResp appwire.MCPServerOAuthLogoutResponse
 			if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{
 				Name:                        "alpha",
-				ExpectedEndpointFingerprint: row.EndpointFingerprint,
+				ExpectedEndpointFingerprint: row.LogoutEndpointFingerprint,
 			}, &logoutResp); err != nil {
 				t.Fatalf("mcpServer/oauth/logout: %v", err)
 			}
@@ -611,6 +610,83 @@ func TestHubMCPOAuth_LogoutTolerantDiscovery(t *testing.T) {
 	})
 }
 
+func TestHubMCPOAuth_LogoutFingerprintMatchesConfiguredServer(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	server := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
+	trustHubOAuthServers(t, server.srv)
+	storeRoot := startHubOAuthStoreRoot(t)
+	endpoint := hubCanonicalEndpoint(t, server.Endpoint)
+	metadataURL := server.URL + "/client-metadata.json"
+	redirectURI := "http://127.0.0.1:18901/mcp-oauth/callback-custom"
+	scopes := []string{"read", "files:write"}
+	record := hubStoredTokenRecord(server.URL, endpoint, metadataURL, "configured-access")
+	record.ClientSource = mcpauth.ClientSourceDCR
+	seedHubOAuthToken(t, storeRoot, record)
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeHubMCPConfig(t, configPath, map[string]map[string]any{
+		"alpha": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{
+			"clientMetadataUrl": metadataURL,
+			"redirectUri":       redirectURI,
+			"scopes":            scopes,
+		}},
+	})
+	client := startHubOAuthRPC(t, hubcore.WebConfig{
+		MCPOAuthStoreRoot: storeRoot,
+		MCPConfigPath:     configPath,
+		MCPDiscoveryDir:   t.TempDir(),
+		LaunchConfigRoot:  t.TempDir(),
+	})
+
+	var overview appwire.SettingsMCPOverview
+	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview); err != nil {
+		t.Fatalf("evener/mcp/overview: %v", err)
+	}
+	row, ok := findHubMCPOverviewRow(overview, "alpha")
+	if !ok {
+		t.Fatalf("overview missing alpha: %+v", overview.Servers)
+	}
+	fullFingerprint := mcpauth.EndpointFingerprint(endpoint, &mcpauth.Config{
+		ClientMetadataURL: metadataURL,
+		RedirectURI:       redirectURI,
+		Scopes:            scopes,
+	})
+	logoutFingerprint := mcpauth.EndpointFingerprint(endpoint, nil)
+	if row.EndpointFingerprint != fullFingerprint {
+		t.Fatalf("EndpointFingerprint = %q, want %q", row.EndpointFingerprint, fullFingerprint)
+	}
+	if row.LogoutEndpointFingerprint != logoutFingerprint {
+		t.Fatalf("LogoutEndpointFingerprint = %q, want %q", row.LogoutEndpointFingerprint, logoutFingerprint)
+	}
+	if row.EndpointFingerprint == row.LogoutEndpointFingerprint {
+		t.Fatalf("configured and logout fingerprints unexpectedly match: %q", row.EndpointFingerprint)
+	}
+
+	var refused appwire.MCPServerOAuthLogoutResponse
+	err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{
+		Name:                        "alpha",
+		ExpectedEndpointFingerprint: row.EndpointFingerprint,
+	}, &refused)
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("different-fingerprint logout error = %T %v, want appwire.WireError", err, err)
+	}
+	if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
+		t.Fatalf("tokens after refused logout = %d, want 1", got)
+	}
+
+	var logout appwire.MCPServerOAuthLogoutResponse
+	if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{
+		Name:                        "alpha",
+		ExpectedEndpointFingerprint: row.LogoutEndpointFingerprint,
+	}, &logout); err != nil {
+		t.Fatalf("mcpServer/oauth/logout: %v", err)
+	}
+	if !logout.Removed || hubTokenCount(t, storeRoot, endpoint) != 0 {
+		t.Fatalf("logout = %+v, tokens=%d, want removed and no tokens", logout, hubTokenCount(t, storeRoot, endpoint))
+	}
+}
+
 func TestHubMCPOAuth_OverviewSurvivesStoreOpenFailure(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("EVENER_NO_USER_SKILLS", "")
@@ -622,9 +698,10 @@ func TestHubMCPOAuth_OverviewSurvivesStoreOpenFailure(t *testing.T) {
 	}
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	writeHubMCPConfig(t, configPath, map[string]map[string]any{
-		"local-stdio":   {"command": stdioPath},
-		"static-http":   {"type": "http", "url": server.Endpoint, "headers": map[string]string{"Authorization": "Bearer static-header-secret"}},
-		"eligible-http": {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
+		"local-stdio":    {"command": stdioPath},
+		"static-http":    {"type": "http", "url": server.Endpoint, "headers": map[string]string{"Authorization": "Bearer static-header-secret"}},
+		"anonymous-http": {"type": "http", "url": server.Endpoint},
+		"eligible-http":  {"type": "http", "url": server.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
 	})
 	storeFile := filepath.Join(t.TempDir(), "store-root-is-file")
 	if err := os.WriteFile(storeFile, []byte("not a directory"), 0o600); err != nil {
@@ -652,9 +729,13 @@ func TestHubMCPOAuth_OverviewSurvivesStoreOpenFailure(t *testing.T) {
 	if !ok || staticRow.Status != "available" || staticRow.OAuthEligible {
 		t.Fatalf("static-http row = (%+v, ok=%v), want available non-OAuth row", staticRow, ok)
 	}
+	anonymousRow, ok := findHubMCPOverviewRow(overview, "anonymous-http")
+	if !ok || anonymousRow.Status != "available" || !anonymousRow.OAuthEligible || anonymousRow.OAuthNeedsReset || anonymousRow.OAuthState == "" || anonymousRow.Error == "" {
+		t.Fatalf("anonymous-http row = (%+v, ok=%v), want available eligible row with non-empty OAuthState, no reset, and store diagnostic", anonymousRow, ok)
+	}
 	eligibleRow, ok := findHubMCPOverviewRow(overview, "eligible-http")
-	if !ok || !eligibleRow.OAuthEligible || eligibleRow.OAuthState == "" || !eligibleRow.OAuthNeedsReset || eligibleRow.Error == "" {
-		t.Fatalf("eligible-http row = (%+v, ok=%v), want eligible row with non-empty OAuthState, reset, and error", eligibleRow, ok)
+	if !ok || !eligibleRow.OAuthEligible || eligibleRow.OAuthState == "" || eligibleRow.OAuthNeedsReset || eligibleRow.Error == "" {
+		t.Fatalf("eligible-http row = (%+v, ok=%v), want eligible row with non-empty OAuthState, no reset, and store diagnostic", eligibleRow, ok)
 	}
 	var login appwire.MCPServerOAuthLoginResponse
 	assertHubRequestCode(t, client, appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "eligible-http"}, &login, appwire.CodeUnavailable)
@@ -1044,24 +1125,13 @@ func TestHubMCPOAuth_ResolverScope(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(pluginMCP), 0o644); err != nil {
 		t.Fatalf("writing plugin MCP config: %v", err)
 	}
-	skipPluginDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(skipPluginDir, ".claude-plugin"), 0o755); err != nil {
-		t.Fatalf("creating skipped plugin dir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(skipPluginDir, ".claude-plugin", "plugin.json"), []byte(`{"name":"skipfixture","version":"1.0.0"}`), 0o644); err != nil {
-		t.Fatalf("writing skipped plugin manifest: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(skipPluginDir, ".mcp.json"), []byte(`{"mcpServers":{"hidden":{"type":"http","url":"`+oauth.Endpoint+`"}}}`), 0o644); err != nil {
-		t.Fatalf("writing skipped plugin MCP config: %v", err)
-	}
-
 	launchMCPFile := filepath.Join(t.TempDir(), "launch-mcp.json")
 	writeHubMCPConfig(t, launchMCPFile, map[string]map[string]any{
 		"file-server": {"type": "http", "url": oauth.Endpoint, "oauth": map[string]any{"clientId": "config-client"}},
 		"stdio-file":  {"command": "true"},
 	})
 	launchRoot := t.TempDir()
-	launchTOML := "plugin_dirs = [\"" + pluginDir + "\", \"" + skipPluginDir + "\"]\n" +
+	launchTOML := "plugin_dirs = [\"" + pluginDir + "\"]\n" +
 		"mcp_configs = [\"" + launchMCPFile + "\"]\n" +
 		"[[mcps]]\nname = \"inline-server\"\ncommand = \"true\"\n" +
 		"[env]\nEVENER_PLUGIN_URL = \"" + oauth.Endpoint + "\"\n"
@@ -1076,7 +1146,6 @@ func TestHubMCPOAuth_ResolverScope(t *testing.T) {
 
 	pluginRoot := t.TempDir()
 	mgr := plugins.NewManager(pluginRoot)
-	selected := []string{"launchfixture", "evener-feedback", "coordinator-workflow"}
 	var bundledDestinations []string
 	for _, name := range []string{"evener-feedback", "coordinator-workflow"} {
 		preview, err := mgr.PreviewForLaunch(context.Background(), nil, &[]string{name})
@@ -1093,11 +1162,12 @@ func TestHubMCPOAuth_ResolverScope(t *testing.T) {
 			t.Fatalf("bundled destination %s exists before resolution (err=%v)", dest, err)
 		}
 	}
-	previousOverrides := mcpOverviewLaunchOverrides
-	mcpOverviewLaunchOverrides = func() launchconfig.Layer {
-		return launchconfig.Layer{EnabledPlugins: &selected}
-	}
-	t.Cleanup(func() { mcpOverviewLaunchOverrides = previousOverrides })
+	installHubTestPlugin(t, mgr, "defaultfixture", true, map[string]map[string]any{
+		"installed": {"type": "http", "url": oauth.Endpoint},
+	})
+	installHubTestPlugin(t, mgr, "disabledfixture", false, map[string]map[string]any{
+		"hidden": {"type": "http", "url": oauth.Endpoint},
+	})
 
 	client := startHubOAuthRPC(t, hubcore.WebConfig{
 		MCPOAuthStoreRoot: startHubOAuthStoreRoot(t),
@@ -1119,7 +1189,7 @@ func TestHubMCPOAuth_ResolverScope(t *testing.T) {
 	for _, row := range overview.Servers {
 		rows[row.Name] = row
 	}
-	for _, name := range []string{"file-server", "stdio-file", "inline-server", "plugin_launchfixture_remote"} {
+	for _, name := range []string{"file-server", "stdio-file", "inline-server", "plugin_launchfixture_remote", "plugin_defaultfixture_installed"} {
 		if _, ok := rows[name]; !ok {
 			t.Fatalf("overview rows = %+v, want %q", overview.Servers, name)
 		}
@@ -1127,8 +1197,8 @@ func TestHubMCPOAuth_ResolverScope(t *testing.T) {
 	if _, ok := rows["cli-only"]; ok {
 		t.Fatalf("overview resolved a server only present in an unreferenced CLI-only file: %+v", overview.Servers)
 	}
-	if _, ok := rows["plugin_skipfixture_hidden"]; ok {
-		t.Fatalf("overview resolved an explicit-dir plugin excluded by enabled_plugins selection: %+v", overview.Servers)
+	if _, ok := rows["plugin_disabledfixture_hidden"]; ok {
+		t.Fatalf("overview resolved an installed default-off plugin: %+v", overview.Servers)
 	}
 	pluginRow := rows["plugin_launchfixture_remote"]
 	if pluginRow.Status != "available" || !pluginRow.OAuthEligible || pluginRow.EndpointFingerprint == "" {
@@ -1167,7 +1237,7 @@ func TestHubMCPOAuth_ResolverScope(t *testing.T) {
 	if fileLogin.AuthURL == "" {
 		t.Fatalf("file-server login = %+v, want auth URL", fileLogin)
 	}
-	for _, name := range []string{"inline-server", "stdio-file", "cli-only", "plugin_skipfixture_hidden"} {
+	for _, name := range []string{"inline-server", "stdio-file", "cli-only", "plugin_disabledfixture_hidden"} {
 		var refused appwire.MCPServerOAuthLoginResponse
 		err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: name}, &refused)
 		var wire appwire.WireError

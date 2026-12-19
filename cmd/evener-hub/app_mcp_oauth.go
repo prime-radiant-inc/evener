@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/mcpresolve"
+	"primeradiant.com/evener/internal/mcpstatus"
 )
 
 const hubMCPAuthHTTPTimeout = 30 * time.Second
@@ -139,12 +139,13 @@ func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPO
 	if c.storeErr != nil {
 		diagnostics = append(diagnostics, c.storeUnavailableDiagnostic())
 	}
-	probeOptions := mcpprobe.ProbeOptions{
-		Auth:       c.auth,
-		HTTPClient: c.httpClient,
-	}
+	probeOptions := mcpprobe.ProbeOptions{}
 	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
 		probeOptions.LookupPath = mcpprobe.LaunchLookupPath(launchPath, dir)
+	}
+	if c.auth != nil {
+		probeOptions.Auth = c.auth
+		probeOptions.HTTPClient = c.httpClient
 	}
 	results := mcpprobe.Probe(ctx, mcpprobe.AnchorRelativeCommands(result.Configs, dir), probeOptions)
 	now := time.Now()
@@ -176,12 +177,12 @@ func (c *hubMCPAuthController) fillOverviewOAuth(ctx context.Context, entry *app
 		return
 	}
 	entry.OAuthEligible = true
-	oauthCfg := mcpOAuthConfig(cfg)
+	oauthCfg := mcpresolve.OAuthConfig(cfg)
 	fingerprint := mcpauth.EndpointFingerprint(endpoint, &oauthCfg)
 	entry.EndpointFingerprint = fingerprint
+	entry.LogoutEndpointFingerprint = mcpauth.EndpointFingerprint(endpoint, nil)
 	if c.store == nil {
 		entry.Error = appendEntryError(entry.Error, c.storeUnavailableDiagnostic())
-		entry.OAuthNeedsReset = true
 		entry.OAuthState = string(mcpauth.AuthStateNeedsAuth)
 		if probe.AuthIssuer != "" {
 			entry.Issuer = probe.AuthIssuer
@@ -189,153 +190,33 @@ func (c *hubMCPAuthController) fillOverviewOAuth(ctx context.Context, entry *app
 		return
 	}
 
-	status, statusErr := c.tokens.StatusForConfig(ctx, endpoint, oauthCfg)
-	if statusErr != nil {
+	challenge, challengeErr := c.store.LoadLiveChallenge(endpoint, fingerprint, now)
+	selection := mcpstatus.Select(ctx, c.tokens, endpoint, oauthCfg, mcpstatus.ProbeResult{
+		Status:        probe.Status,
+		AuthErrorKind: probe.AuthErrorKind,
+		AuthIssuer:    probe.AuthIssuer,
+	}, challenge)
+	if selection.StatusErr != nil {
 		entry.Error = appendEntryError(entry.Error, "MCP OAuth status could not be read")
-		if mcpauth.ValidateConfig(&oauthCfg) == nil &&
-			!errors.Is(statusErr, context.Canceled) &&
-			!errors.Is(statusErr, context.DeadlineExceeded) {
-			entry.OAuthNeedsReset = true
-		}
 	}
-	challenge, challengeErr := c.liveChallenge(endpoint, fingerprint, now)
 	if challengeErr != nil {
 		entry.Error = appendEntryError(entry.Error, "MCP OAuth challenge record could not be read")
 		entry.OAuthNeedsReset = true
 	}
-	if statusErr == nil {
-		state := status.State
-		effectiveStatus := status
-		probeNeedsAuth := entry.Status == "needs_auth" && probe.AuthErrorKind != mcpauth.ErrKindInsufficientScope
-		issuerChanged := entry.Status == "needs_auth" && probe.AuthIssuer != "" && status.Issuer != "" && probe.AuthIssuer != status.Issuer
-		insufficientScopeIssuerChanged := issuerChanged && probe.AuthErrorKind == mcpauth.ErrKindInsufficientScope
-		staleStatus := probeNeedsAuth && (issuerChanged || (status.State != mcpauth.AuthStateUnsigned && probe.AuthErrorKind == mcpauth.ErrKindNeedsAuth))
-		switch {
-		case insufficientScopeIssuerChanged:
-			issuerStatus, issuerErr := c.tokens.StatusForIssuer(ctx, endpoint, probe.AuthIssuer, oauthCfg)
-			if issuerErr != nil {
-				entry.Error = appendEntryError(entry.Error, "MCP OAuth status could not be read")
-				if mcpauth.ValidateConfig(&oauthCfg) == nil &&
-					!errors.Is(issuerErr, context.Canceled) &&
-					!errors.Is(issuerErr, context.DeadlineExceeded) {
-					entry.OAuthNeedsReset = true
-				}
-				state = mcpauth.AuthStateNeedsAuth
-				effectiveStatus = mcpauth.Status{
-					State:  state,
-					Issuer: probe.AuthIssuer,
-				}
-			} else if issuerStatus.Issuer == probe.AuthIssuer {
-				effectiveStatus = issuerStatus
-				state = issuerStatus.State
-			} else {
-				state = mcpauth.AuthStateNeedsAuth
-				effectiveStatus = mcpauth.Status{
-					State:  state,
-					Issuer: probe.AuthIssuer,
-				}
-			}
-		case staleStatus:
-			if issuerChanged && probe.AuthErrorKind == mcpauth.ErrKindReauthRequired {
-				state = mcpauth.AuthStateReauthRequired
-				issuerStatus, issuerErr := c.tokens.StatusForIssuer(ctx, endpoint, probe.AuthIssuer, oauthCfg)
-				if issuerErr != nil {
-					entry.Error = appendEntryError(entry.Error, "MCP OAuth status could not be read")
-					if mcpauth.ValidateConfig(&oauthCfg) == nil &&
-						!errors.Is(issuerErr, context.Canceled) &&
-						!errors.Is(issuerErr, context.DeadlineExceeded) {
-						entry.OAuthNeedsReset = true
-					}
-					effectiveStatus = mcpauth.Status{
-						State:  state,
-						Issuer: probe.AuthIssuer,
-					}
-				} else if issuerStatus.Issuer == probe.AuthIssuer {
-					effectiveStatus = issuerStatus
-					effectiveStatus.State = state
-				} else {
-					effectiveStatus = mcpauth.Status{
-						State:  state,
-						Issuer: probe.AuthIssuer,
-					}
-				}
-			} else {
-				state = mcpauth.AuthStateNeedsAuth
-				effectiveStatus = mcpauth.Status{
-					State:  state,
-					Issuer: probe.AuthIssuer,
-				}
-			}
-		case state == mcpauth.AuthStateSignedIn && probeNeedsAuth && probe.AuthErrorKind == mcpauth.ErrKindReauthRequired:
-			state = mcpauth.AuthStateReauthRequired
-		case state == mcpauth.AuthStateUnsigned && (entry.Status == "needs_auth" || challenge != nil):
-			state = mcpauth.AuthStateNeedsAuth
-			if effectiveStatus.Issuer == "" && probe.AuthIssuer != "" {
-				effectiveStatus.Issuer = probe.AuthIssuer
-			}
-		}
-		entry.OAuthState = string(state)
-		entry.Issuer = effectiveStatus.Issuer
-		entry.GrantedScopes = slices.Clone(effectiveStatus.GrantedScopes)
-		entry.DeniedScopeSets = cloneScopeSets(effectiveStatus.DeniedScopeSets)
-		entry.RequiredScopes = mcpOverviewRequiredScopes(effectiveStatus, state, challenge)
-		return
+	if selection.IssuerErr != nil {
+		entry.Error = appendEntryError(entry.Error, "MCP OAuth status could not be read")
 	}
-	entry.OAuthState = string(mcpauth.AuthStateNeedsAuth)
-	if probe.AuthIssuer != "" {
-		entry.Issuer = probe.AuthIssuer
+	if statusErr := selection.Err(); statusErr != nil &&
+		mcpauth.ValidateConfig(&oauthCfg) == nil &&
+		!errors.Is(statusErr, context.Canceled) &&
+		!errors.Is(statusErr, context.DeadlineExceeded) {
+		entry.OAuthNeedsReset = true
 	}
-	entry.RequiredScopes = mcpOverviewRequiredScopes(mcpauth.Status{}, mcpauth.AuthStateNeedsAuth, challenge)
-}
-
-func (c *hubMCPAuthController) liveChallenge(endpoint, fingerprint string, now time.Time) (*mcpauth.ChallengeRecord, error) {
-	record, found, err := c.store.LoadChallenge(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	if !found || record.Endpoint != endpoint || record.ConfigFingerprint != fingerprint {
-		return nil, nil
-	}
-	if now.Sub(record.ObservedAt) >= hubAuthFlowTTL {
-		return nil, nil
-	}
-	return record, nil
-}
-
-func mcpOverviewRequiredScopes(status mcpauth.Status, state mcpauth.ServerAuthState, challenge *mcpauth.ChallengeRecord) []string {
-	granted := make(map[string]bool, len(status.GrantedScopes))
-	for _, scope := range status.GrantedScopes {
-		granted[scope] = true
-	}
-	denied := make(map[string]bool)
-	for _, set := range status.DeniedScopeSets {
-		for _, scope := range set {
-			denied[scope] = true
-		}
-	}
-	seen := make(map[string]bool)
-	var required []string
-	add := func(scope string) {
-		if scope == "" || granted[scope] || denied[scope] || seen[scope] {
-			return
-		}
-		seen[scope] = true
-		required = append(required, scope)
-	}
-	for _, scope := range status.PendingRequiredScopes {
-		add(scope)
-	}
-	if challenge != nil {
-		if state != mcpauth.AuthStateSignedIn {
-			for _, scope := range challenge.Scopes {
-				add(scope)
-			}
-		}
-		for _, scope := range challenge.RequiredScopes {
-			add(scope)
-		}
-	}
-	return required
+	entry.OAuthState = string(selection.State)
+	entry.Issuer = selection.Status.Issuer
+	entry.GrantedScopes = slices.Clone(selection.Status.GrantedScopes)
+	entry.DeniedScopeSets = cloneScopeSets(selection.Status.DeniedScopeSets)
+	entry.RequiredScopes = mcpstatus.RequiredScopes(selection.Status, selection.State, challenge)
 }
 
 func cloneScopeSets(sets [][]string) [][]string {
@@ -358,13 +239,6 @@ func appendEntryError(existing, detail string) string {
 	default:
 		return existing + "; " + detail
 	}
-}
-
-func mcpOAuthConfig(cfg mcpconfig.ServerConfig) mcpauth.Config {
-	if cfg.OAuth == nil {
-		return mcpauth.Config{}
-	}
-	return *cfg.OAuth
 }
 
 // Login starts or retries an interactive login flow for one resolved server.
@@ -442,7 +316,7 @@ func (c *hubMCPAuthController) Logout(ctx context.Context, params appwire.MCPSer
 	if err != nil {
 		return appwire.MCPServerOAuthLogoutResponse{}, mcpOAuthRequestRefusal(err)
 	}
-	if params.ExpectedEndpointFingerprint != "" && params.ExpectedEndpointFingerprint != resolved.Fingerprint {
+	if params.ExpectedEndpointFingerprint != "" && params.ExpectedEndpointFingerprint != mcpauth.EndpointFingerprint(resolved.Endpoint, nil) {
 		return appwire.MCPServerOAuthLogoutResponse{}, endpointConflict("%s no longer resolves to the endpoint this sign-out was confirmed for: refresh the server list and try again", name)
 	}
 	result, err := c.tokens.LogoutWithConfig(ctx, resolved.Endpoint, resolved.OAuth)
@@ -474,14 +348,7 @@ func (c *hubMCPAuthController) resolveServer(ctx context.Context, name, cwd stri
 			Err:     err,
 		}
 	}
-	server, ok := mcpresolve.Find(result.Configs, name)
-	if !ok {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not configured",
-		}
-	}
-	return resolvedServerForOAuth(server)
+	return mcpresolve.ResolveServer(result.Configs, name, true)
 }
 
 // resolveLogoutServer resolves a server for credential deletion through
@@ -506,60 +373,7 @@ func (c *hubMCPAuthController) resolveLogoutServer(ctx context.Context, name, di
 			Err:     err,
 		}
 	}
-	server, ok := mcpresolve.Find(result.Configs, name)
-	if !ok {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not configured",
-		}
-	}
-	return resolvedServerFromConfig(server, false)
-}
-
-func resolvedServerForOAuth(cfg mcpconfig.ServerConfig) (mcpauth.ResolvedServer, error) {
-	return resolvedServerFromConfig(cfg, true)
-}
-
-// resolvedServerFromConfig canonicalizes a winning server endpoint. Login and
-// completion require OAuth eligibility; logout requires only an HTTP/SSE
-// transport so credentials for a server that gained a static Authorization
-// header can still be removed.
-func resolvedServerFromConfig(cfg mcpconfig.ServerConfig, requireOAuthEligible bool) (mcpauth.ResolvedServer, error) {
-	if cfg.EndpointUnresolved {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP endpoint is invalid for OAuth",
-		}
-	}
-	if requireOAuthEligible && !cfg.OAuthEligible() {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not eligible for OAuth",
-		}
-	}
-	if !requireOAuthEligible && cfg.Type != "http" && cfg.Type != "sse" {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not eligible for OAuth",
-		}
-	}
-	endpoint, err := mcpauth.CanonicalEndpoint(cfg.URL)
-	if err != nil {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP endpoint is invalid for OAuth",
-			Err:     err,
-		}
-	}
-	oauthCfg := mcpOAuthConfig(cfg)
-	return mcpauth.ResolvedServer{
-		Name:        cfg.Name,
-		Endpoint:    endpoint,
-		Transport:   cfg.Type,
-		Headers:     maps.Clone(cfg.Headers),
-		Fingerprint: mcpauth.EndpointFingerprint(endpoint, &oauthCfg),
-		OAuth:       oauthCfg,
-	}, nil
+	return mcpresolve.ResolveServer(result.Configs, name, false)
 }
 
 func mcpOAuthRequestRefusal(err error) error {

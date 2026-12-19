@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -193,13 +192,6 @@ func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, di
 	})
 }
 
-func mcpOAuthConfig(cfg mcpconfig.ServerConfig) mcpauth.Config {
-	if cfg.OAuth == nil {
-		return mcpauth.Config{}
-	}
-	return *cfg.OAuth
-}
-
 // resolveServer resolves one named server to its canonical endpoint and OAuth
 // configuration.
 func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
@@ -210,7 +202,7 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
-	return resolvedServerFromConfigs(result.Configs, name, true)
+	return mcpresolve.ResolveServer(result.Configs, name, true)
 }
 
 // resolveServerForLogout resolves a server for local credential deletion.
@@ -237,52 +229,7 @@ func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
-	return resolvedServerFromConfigs(result.Configs, name, false)
-}
-
-func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string, requireOAuthEligible bool) (mcpauth.ResolvedServer, error) {
-	server, ok := mcpresolve.Find(configs, name)
-	if !ok {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not configured",
-		}
-	}
-	if server.EndpointUnresolved {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP endpoint is invalid for OAuth",
-		}
-	}
-	if requireOAuthEligible && !server.OAuthEligible() {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not eligible for OAuth",
-		}
-	}
-	if !requireOAuthEligible && server.Type != "http" && server.Type != "sse" {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP server is not eligible for OAuth",
-		}
-	}
-	endpoint, err := mcpauth.CanonicalEndpoint(server.URL)
-	if err != nil {
-		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-			Kind:    mcpauth.ErrKindConfiguration,
-			Message: "MCP endpoint is invalid for OAuth",
-			Err:     err,
-		}
-	}
-	oauthCfg := mcpOAuthConfig(server)
-	return mcpauth.ResolvedServer{
-		Name:        server.Name,
-		Endpoint:    endpoint,
-		Transport:   server.Type,
-		Headers:     maps.Clone(server.Headers),
-		Fingerprint: mcpauth.EndpointFingerprint(endpoint, &oauthCfg),
-		OAuth:       oauthCfg,
-	}, nil
+	return mcpresolve.ResolveServer(result.Configs, name, false)
 }
 
 // mcpCLIRuntime holds the host-local store, token manager, and authenticator

@@ -72,8 +72,9 @@ type MCPServerOAuthCompleteResponse struct {
 }
 
 // MCPServerOAuthLogoutParams signs out one MCP server on the serving host.
-// ExpectedEndpointFingerprint is the overview row's endpointFingerprint, and a
-// stale value is refused before revocation or local deletion.
+// ExpectedEndpointFingerprint is the overview row's
+// logoutEndpointFingerprint, and a stale value is refused before revocation
+// or local deletion.
 type MCPServerOAuthLogoutParams struct {
 	Name                        string `json:"name"`
 	CWD                         string `json:"cwd,omitempty"`

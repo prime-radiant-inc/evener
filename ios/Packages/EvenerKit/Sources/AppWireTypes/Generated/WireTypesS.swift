@@ -5771,10 +5771,16 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
     /// sign-in generation.
     public var deniedScopeSets: [[String]]
     /// EndpointFingerprint is an opaque host-computed digest of the resolved
-    /// canonical endpoint and configuration. Login and logout mutations echo
-    /// it back as their expectedEndpointFingerprint, and the host refuses a
-    /// stale row whose name now resolves to a different endpoint.
+    /// canonical endpoint and its OAuth configuration. Login echoes it back as
+    /// expectedEndpointFingerprint, and the host refuses a stale row whose name
+    /// now resolves to a different endpoint or configuration.
     public var endpointFingerprint: String
+    /// LogoutEndpointFingerprint is an opaque host-computed digest of the
+    /// resolved canonical endpoint alone, independent of OAuth configuration.
+    /// Logout discovery retains only the revocation fields, so logout echoes
+    /// this value back as expectedEndpointFingerprint; the host still refuses a
+    /// stale row whose name now resolves to a different endpoint.
+    public var logoutEndpointFingerprint: String
 
     public init(
         name: String = "",
@@ -5788,7 +5794,8 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         grantedScopes: [String] = [],
         requiredScopes: [String] = [],
         deniedScopeSets: [[String]] = [],
-        endpointFingerprint: String = ""
+        endpointFingerprint: String = "",
+        logoutEndpointFingerprint: String = ""
     ) {
         self.name = name
         self.transport = transport
@@ -5802,6 +5809,7 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         self.requiredScopes = requiredScopes
         self.deniedScopeSets = deniedScopeSets
         self.endpointFingerprint = endpointFingerprint
+        self.logoutEndpointFingerprint = logoutEndpointFingerprint
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -5817,6 +5825,7 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         case requiredScopes
         case deniedScopeSets
         case endpointFingerprint
+        case logoutEndpointFingerprint
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5837,6 +5846,7 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         self.requiredScopes = try container.decodeIfPresent([String].self, forKey: .requiredScopes) ?? []
         self.deniedScopeSets = try container.decodeIfPresent([[String]?].self, forKey: .deniedScopeSets)?.map { $0 ?? [] } ?? []
         self.endpointFingerprint = try container.decodeIfPresent(String.self, forKey: .endpointFingerprint) ?? ""
+        self.logoutEndpointFingerprint = try container.decodeIfPresent(String.self, forKey: .logoutEndpointFingerprint) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -5874,6 +5884,9 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         }
         if !self.endpointFingerprint.isEmpty {
             try container.encode(self.endpointFingerprint, forKey: .endpointFingerprint)
+        }
+        if !self.logoutEndpointFingerprint.isEmpty {
+            try container.encode(self.logoutEndpointFingerprint, forKey: .logoutEndpointFingerprint)
         }
     }
 }

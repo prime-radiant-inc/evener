@@ -845,7 +845,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			MCPDiscoveryDir:   t.TempDir(),
 			LaunchConfigRoot:  t.TempDir(),
 		})
-		fingerprint := mcpauth.EndpointFingerprint(oauth.Endpoint, &mcpauth.Config{ClientID: "config-client"})
+		fingerprint := mcpauth.EndpointFingerprint(oauth.Endpoint, nil)
 		var logout appwire.MCPServerOAuthLogoutResponse
 		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{
 			Name:                        "alpha",
@@ -1886,8 +1886,8 @@ func TestHubMCPOAuth_LogoutRefusesStaleFingerprint(t *testing.T) {
 		t.Fatalf("evener/mcp/overview: %v", err)
 	}
 	rowA, ok := findHubMCPOverviewRow(overview, "alpha")
-	if !ok || rowA.EndpointFingerprint == "" {
-		t.Fatalf("overview rows = %+v, want alpha with endpoint fingerprint", overview.Servers)
+	if !ok || rowA.EndpointFingerprint == "" || rowA.LogoutEndpointFingerprint == "" {
+		t.Fatalf("overview rows = %+v, want alpha with endpoint fingerprints", overview.Servers)
 	}
 
 	// Repoint the name to endpoint B; endpoint A's row is now stale.
@@ -1895,7 +1895,7 @@ func TestHubMCPOAuth_LogoutRefusesStaleFingerprint(t *testing.T) {
 	var refused appwire.MCPServerOAuthLogoutResponse
 	err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{
 		Name:                        "alpha",
-		ExpectedEndpointFingerprint: rowA.EndpointFingerprint,
+		ExpectedEndpointFingerprint: rowA.LogoutEndpointFingerprint,
 	}, &refused)
 	var wire appwire.WireError
 	if !errors.As(err, &wire) {
@@ -1923,13 +1923,13 @@ func TestHubMCPOAuth_LogoutRefusesStaleFingerprint(t *testing.T) {
 		t.Fatalf("refreshed evener/mcp/overview: %v", err)
 	}
 	rowB, ok := findHubMCPOverviewRow(refreshed, "alpha")
-	if !ok || rowB.EndpointFingerprint == "" || rowB.EndpointFingerprint == rowA.EndpointFingerprint {
+	if !ok || rowB.EndpointFingerprint == "" || rowB.LogoutEndpointFingerprint == "" || rowB.LogoutEndpointFingerprint == rowA.LogoutEndpointFingerprint {
 		t.Fatalf("refreshed overview alpha row = %+v, want a new endpoint fingerprint", rowB)
 	}
 	var logout appwire.MCPServerOAuthLogoutResponse
 	if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogout, appwire.MCPServerOAuthLogoutParams{
 		Name:                        "alpha",
-		ExpectedEndpointFingerprint: rowB.EndpointFingerprint,
+		ExpectedEndpointFingerprint: rowB.LogoutEndpointFingerprint,
 	}, &logout); err != nil {
 		t.Fatalf("matching logout: %v", err)
 	}

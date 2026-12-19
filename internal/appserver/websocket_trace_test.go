@@ -146,6 +146,118 @@ func TestWebSocketTraceRecordsConnectionLifecycle(t *testing.T) {
 	}
 }
 
+func TestWebSocketTraceRedactsMCPOAuthCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trace.jsonl")
+	trace, err := NewWebSocketTrace(path)
+	if err != nil {
+		t.Fatalf("NewWebSocketTrace: %v", err)
+	}
+	observer := trace.Observer("conn-redact")
+	const (
+		directSecret   = "direct-client-secret"
+		wrappedSecret  = "wrapped-client-secret"
+		arraySecret    = "array-client-secret"
+		redirectCode   = "wrapped-auth-code"
+		redirectState  = "wrapped-auth-state"
+		redirectURLVal = "http://127.0.0.1:18901/mcp-oauth/callback?code=" + redirectCode + "&state=" + redirectState
+	)
+	directLogin := []byte(`{"id":1,"method":"mcpServer/oauth/login","params":{"name":"alpha","clientId":"client-id","clientSecret":"` + directSecret + `"}}`)
+	wrappedLogin := []byte(`{"id":2,"method":"evener/host/request","params":{"host":"m4","method":"mcpServer/oauth/login","params":{"name":"alpha","clientId":"client-id","clientSecret":"` + wrappedSecret + `"}}}`)
+	wrappedComplete := []byte(`{"id":3,"method":"evener/host/request","params":{"host":"m4","method":"mcpServer/oauth/complete","params":{"name":"alpha","flowId":"flow-1","redirectUrl":"` + redirectURLVal + `"}}}`)
+	nestedArray := []byte(`{"id":4,"method":"evener/host/request","params":{"host":"m4","method":"mcpServer/oauth/login","params":{"items":[{"clientSecret":"` + arraySecret + `","name":"nested"}]}}}`)
+	unrelated := []byte(`{"id":5,"method":"ping","params":{"nested":[1,2]}}`)
+	malformed := []byte(`{not-json`)
+	frames := [][]byte{directLogin, wrappedLogin, wrappedComplete, nestedArray, unrelated, malformed}
+	for _, frame := range frames {
+		observer.RecordRecv(frame)
+	}
+	if err := trace.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read trace: %v", err)
+	}
+	for _, secret := range []string{directSecret, wrappedSecret, arraySecret, redirectCode, redirectState} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("trace leaked %q: %s", secret, raw)
+		}
+	}
+	records := readWebSocketTraceRecords(t, path)
+	if len(records) != len(frames) {
+		t.Fatalf("record count = %d, want %d: %+v", len(records), len(frames), records)
+	}
+	for i, record := range records {
+		if record.Bytes == nil || *record.Bytes != len(frames[i]) {
+			t.Fatalf("record %d bytes = %v, want original length %d", i, record.Bytes, len(frames[i]))
+		}
+		if record.Frame == nil {
+			t.Fatalf("record %d frame = nil", i)
+		}
+	}
+
+	var direct struct {
+		Method string `json:"method"`
+		Params struct {
+			Name         string `json:"name"`
+			ClientID     string `json:"clientId"`
+			ClientSecret string `json:"clientSecret"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(*records[0].Frame), &direct); err != nil {
+		t.Fatalf("decode direct frame: %v", err)
+	}
+	if direct.Method != "mcpServer/oauth/login" || direct.Params.Name != "alpha" || direct.Params.ClientID != "client-id" || direct.Params.ClientSecret == directSecret {
+		t.Fatalf("direct frame = %+v, want non-sensitive fields preserved and secret removed", direct)
+	}
+
+	var wrapped struct {
+		Method string `json:"method"`
+		Params struct {
+			Host   string `json:"host"`
+			Method string `json:"method"`
+			Params struct {
+				Name        string `json:"name"`
+				ClientID    string `json:"clientId"`
+				FlowID      string `json:"flowId"`
+				RedirectURL string `json:"redirectUrl"`
+				Items       []struct {
+					Name         string `json:"name"`
+					ClientSecret string `json:"clientSecret"`
+				} `json:"items"`
+			} `json:"params"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(*records[1].Frame), &wrapped); err != nil {
+		t.Fatalf("decode wrapped login frame: %v", err)
+	}
+	if wrapped.Method != "evener/host/request" || wrapped.Params.Host != "m4" || wrapped.Params.Method != "mcpServer/oauth/login" ||
+		wrapped.Params.Params.Name != "alpha" || wrapped.Params.Params.ClientID != "client-id" {
+		t.Fatalf("wrapped login frame = %+v, want non-sensitive fields preserved", wrapped)
+	}
+	if err := json.Unmarshal([]byte(*records[2].Frame), &wrapped); err != nil {
+		t.Fatalf("decode wrapped complete frame: %v", err)
+	}
+	if wrapped.Params.Host != "m4" || wrapped.Params.Method != "mcpServer/oauth/complete" ||
+		wrapped.Params.Params.Name != "alpha" || wrapped.Params.Params.FlowID != "flow-1" ||
+		wrapped.Params.Params.RedirectURL == redirectURLVal {
+		t.Fatalf("wrapped complete frame = %+v, want non-sensitive fields preserved and redirect removed", wrapped)
+	}
+	if err := json.Unmarshal([]byte(*records[3].Frame), &wrapped); err != nil {
+		t.Fatalf("decode nested array frame: %v", err)
+	}
+	if len(wrapped.Params.Params.Items) != 1 || wrapped.Params.Params.Items[0].Name != "nested" || wrapped.Params.Params.Items[0].ClientSecret == arraySecret {
+		t.Fatalf("nested array frame = %+v, want item preserved and secret removed", wrapped.Params.Params.Items)
+	}
+	if got := *records[4].Frame; got != string(unrelated) {
+		t.Fatalf("unrelated frame = %q, want unchanged %q", got, unrelated)
+	}
+	if got := *records[5].Frame; got != string(malformed) {
+		t.Fatalf("malformed frame = %q, want unchanged %q", got, malformed)
+	}
+}
+
 func TestWebSocketTraceCloseReportsWriteFailure(t *testing.T) {
 	want := errors.New("disk full")
 	trace := &WebSocketTrace{

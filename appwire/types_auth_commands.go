@@ -1198,10 +1198,16 @@ type SettingsMCPServerEntry struct {
 	// sign-in generation.
 	DeniedScopeSets [][]string `json:"deniedScopeSets,omitempty"`
 	// EndpointFingerprint is an opaque host-computed digest of the resolved
-	// canonical endpoint and configuration. Login and logout mutations echo
-	// it back as their expectedEndpointFingerprint, and the host refuses a
-	// stale row whose name now resolves to a different endpoint.
+	// canonical endpoint and its OAuth configuration. Login echoes it back as
+	// expectedEndpointFingerprint, and the host refuses a stale row whose name
+	// now resolves to a different endpoint or configuration.
 	EndpointFingerprint string `json:"endpointFingerprint,omitempty"`
+	// LogoutEndpointFingerprint is an opaque host-computed digest of the
+	// resolved canonical endpoint alone, independent of OAuth configuration.
+	// Logout discovery retains only the revocation fields, so logout echoes
+	// this value back as expectedEndpointFingerprint; the host still refuses a
+	// stale row whose name now resolves to a different endpoint.
+	LogoutEndpointFingerprint string `json:"logoutEndpointFingerprint,omitempty"`
 }
 
 // SettingsMCPOverview is the Settings → MCP servers section's probed half.
