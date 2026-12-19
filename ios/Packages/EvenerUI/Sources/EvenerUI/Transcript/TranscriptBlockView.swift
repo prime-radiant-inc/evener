@@ -97,7 +97,9 @@ struct TranscriptBlockView: View, Equatable {
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
         case .actionGroup(let count, let isOpen):
-            ActionGroupLine(count: count, isOpen: isOpen) { toggleDisclosure(isOpen: isOpen) }
+            ActionGroupLine(
+                tally: block.actionTally ?? ActionTally(count: count, failed: 0, isRunning: false), isOpen: isOpen
+            ) { toggleDisclosure(isOpen: isOpen) }
         case .step(let step, let isOpen):
             stepLine(step, isOpen: isOpen)
         case .seenDivider:
