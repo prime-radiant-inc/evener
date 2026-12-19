@@ -40,7 +40,10 @@ type hubMCPAuthController struct {
 // credential store cannot be opened, so non-OAuth overview rows still resolve
 // and probe; the controller reports the store failure sanitized instead.
 func newHubMCPAuthController(cfg hubcore.WebConfig) (*hubMCPAuthController, error) {
-	httpClient := &http.Client{Timeout: hubMCPAuthHTTPTimeout}
+	httpClient := cfg.MCPOAuthHTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: hubMCPAuthHTTPTimeout}
+	}
 	root := mcpauth.CleanStoreRoot(cfg.MCPOAuthStoreRoot)
 	if root == "" {
 		resolved, err := mcpauth.DefaultStoreRoot()
@@ -147,6 +150,7 @@ func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPO
 	if c.storeErr != nil {
 		diagnostics = append(diagnostics, c.storeUnavailableDiagnostic())
 	}
+	probeConfigs := mcpprobe.AnchorRelativeCommands(result.Configs, dir)
 	probeOptions := mcpprobe.ProbeOptions{}
 	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
 		probeOptions.LookupPath = mcpprobe.LaunchLookupPath(launchPath, dir)
@@ -154,8 +158,16 @@ func (c *hubMCPAuthController) Overview(ctx context.Context, params appwire.MCPO
 	if c.auth != nil {
 		probeOptions.Auth = c.auth
 		probeOptions.HTTPClient = c.httpClient
+	} else if c.cfg.MCPOAuthHTTPClient != nil {
+		// The OAuth-aware probe path rejects OAuth-eligible servers without an
+		// authenticator, so an anonymous probe with an injected client masks
+		// eligibility on its own copy of the configs.
+		probeOptions.HTTPClient = c.httpClient
+		for i := range probeConfigs {
+			probeConfigs[i].DisableOAuth = true
+		}
 	}
-	results := mcpprobe.Probe(ctx, mcpprobe.AnchorRelativeCommands(result.Configs, dir), probeOptions)
+	results := mcpprobe.Probe(ctx, probeConfigs, probeOptions)
 	now := time.Now()
 	servers := make([]appwire.SettingsMCPServerEntry, 0, len(result.Configs))
 	for i, cfg := range result.Configs {

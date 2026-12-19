@@ -231,10 +231,9 @@ func (s *hubOAuthTestServer) ResetRequests() {
 	s.requests = nil
 }
 
-// trustHubOAuthServers installs a default transport trusting the supplied TLS
-// test servers for the duration of the test. Tests using it must not run in
-// parallel because http.DefaultTransport is process-wide.
-func trustHubOAuthServers(t *testing.T, servers ...*httptest.Server) {
+// trustHubOAuthServers returns a client whose transport trusts the supplied
+// TLS test servers without mutating process-wide http.DefaultTransport.
+func trustHubOAuthServers(t *testing.T, servers ...*httptest.Server) *http.Client {
 	t.Helper()
 	pool := x509.NewCertPool()
 	for _, srv := range servers {
@@ -250,12 +249,8 @@ func trustHubOAuthServers(t *testing.T, servers ...*httptest.Server) {
 	}
 	transport := base.Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	previous := http.DefaultTransport
-	http.DefaultTransport = transport
-	t.Cleanup(func() {
-		http.DefaultTransport = previous
-		transport.CloseIdleConnections()
-	})
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Timeout: hubMCPAuthHTTPTimeout, Transport: transport}
 }
 
 func writeHubMCPConfig(t *testing.T, path string, servers map[string]map[string]any) {
@@ -471,7 +466,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			allowToken: "issued-access-token-value",
 			prmScopes:  []string{"read"},
 		})
-		trustHubOAuthServers(t, oauth.srv)
+		httpClient := trustHubOAuthServers(t, oauth.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -482,10 +477,11 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			},
 		})
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
-			MCPOAuthStoreRoot: storeRoot,
-			MCPConfigPath:     configPath,
-			MCPDiscoveryDir:   t.TempDir(),
-			LaunchConfigRoot:  t.TempDir(),
+			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
+			MCPConfigPath:      configPath,
+			MCPDiscoveryDir:    t.TempDir(),
+			LaunchConfigRoot:   t.TempDir(),
 		})
 		expectedFingerprint := mcpauth.EndpointFingerprint(oauth.Endpoint, &mcpauth.Config{
 			ClientID: "config-client",
@@ -565,7 +561,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			tokenStatus: http.StatusBadRequest,
 			tokenBody:   rawErrorBody,
 		})
-		trustHubOAuthServers(t, oauth.srv)
+		httpClient := trustHubOAuthServers(t, oauth.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -576,10 +572,11 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			},
 		})
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
-			MCPOAuthStoreRoot: storeRoot,
-			MCPConfigPath:     configPath,
-			MCPDiscoveryDir:   t.TempDir(),
-			LaunchConfigRoot:  t.TempDir(),
+			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
+			MCPConfigPath:      configPath,
+			MCPDiscoveryDir:    t.TempDir(),
+			LaunchConfigRoot:   t.TempDir(),
 		})
 		var login appwire.MCPServerOAuthLoginResponse
 		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha"}, &login); err != nil {
@@ -623,17 +620,18 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("EVENER_NO_USER_SKILLS", "")
 		oauth := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
-		trustHubOAuthServers(t, oauth.srv)
+		httpClient := trustHubOAuthServers(t, oauth.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeHubMCPConfig(t, configPath, map[string]map[string]any{
 			"alpha": {"type": "http", "url": oauth.Endpoint},
 		})
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
-			MCPOAuthStoreRoot: storeRoot,
-			MCPConfigPath:     configPath,
-			MCPDiscoveryDir:   t.TempDir(),
-			LaunchConfigRoot:  t.TempDir(),
+			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
+			MCPConfigPath:      configPath,
+			MCPDiscoveryDir:    t.TempDir(),
+			LaunchConfigRoot:   t.TempDir(),
 		})
 		var first appwire.MCPServerOAuthLoginResponse
 		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{Name: "alpha"}, &first); err != nil {
@@ -696,7 +694,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("EVENER_NO_USER_SKILLS", "")
 		oauth := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
-		trustHubOAuthServers(t, oauth.srv)
+		httpClient := trustHubOAuthServers(t, oauth.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		projectDir := t.TempDir()
 		if err := os.Mkdir(filepath.Join(projectDir, ".git"), 0o755); err != nil {
@@ -711,9 +709,10 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			},
 		})
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
-			MCPOAuthStoreRoot: storeRoot,
-			MCPDiscoveryDir:   t.TempDir(),
-			LaunchConfigRoot:  t.TempDir(),
+			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
+			MCPDiscoveryDir:    t.TempDir(),
+			LaunchConfigRoot:   t.TempDir(),
 		})
 		var login appwire.MCPServerOAuthLoginResponse
 		if err := client.Request(context.Background(), appwire.MethodMCPServerOAuthLogin, appwire.MCPServerOAuthLoginParams{
@@ -766,7 +765,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("EVENER_NO_USER_SKILLS", "")
 		oauth := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
-		trustHubOAuthServers(t, oauth.srv)
+		httpClient := trustHubOAuthServers(t, oauth.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -777,10 +776,11 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			},
 		})
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
-			MCPOAuthStoreRoot: storeRoot,
-			MCPConfigPath:     configPath,
-			MCPDiscoveryDir:   t.TempDir(),
-			LaunchConfigRoot:  t.TempDir(),
+			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
+			MCPConfigPath:      configPath,
+			MCPDiscoveryDir:    t.TempDir(),
+			LaunchConfigRoot:   t.TempDir(),
 		})
 		before := snapshotHubTree(t, storeRoot)
 		var login appwire.MCPServerOAuthLoginResponse
@@ -809,7 +809,7 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 			revocationStatus: http.StatusInternalServerError,
 			revocationBody:   "RAW-REVOCATION-BODY-secret",
 		})
-		trustHubOAuthServers(t, oauth.srv)
+		httpClient := trustHubOAuthServers(t, oauth.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -840,10 +840,11 @@ func TestHubMCPOAuth_LoginComplete(t *testing.T) {
 		}
 		seedHubOAuthToken(t, storeRoot, record)
 		client := startHubOAuthRPC(t, hubcore.WebConfig{
-			MCPOAuthStoreRoot: storeRoot,
-			MCPConfigPath:     configPath,
-			MCPDiscoveryDir:   t.TempDir(),
-			LaunchConfigRoot:  t.TempDir(),
+			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
+			MCPConfigPath:      configPath,
+			MCPDiscoveryDir:    t.TempDir(),
+			LaunchConfigRoot:   t.TempDir(),
 		})
 		fingerprint := mcpauth.EndpointFingerprint(oauth.Endpoint, nil)
 		var logout appwire.MCPServerOAuthLogoutResponse
@@ -1224,7 +1225,7 @@ func TestHubMCPOAuth_CompleteLoginPostCommitChallengeCleanupFailureEmitsSuccess(
 		prmScopes:  []string{"read"},
 		tokenScope: "read",
 	})
-	trustHubOAuthServers(t, oauth.srv)
+	httpClient := trustHubOAuthServers(t, oauth.srv)
 	storeRoot := startHubOAuthStoreRoot(t)
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -1235,10 +1236,11 @@ func TestHubMCPOAuth_CompleteLoginPostCommitChallengeCleanupFailureEmitsSuccess(
 		},
 	})
 	client := startHubOAuthRPC(t, hubcore.WebConfig{
-		MCPOAuthStoreRoot: storeRoot,
-		MCPConfigPath:     configPath,
-		MCPDiscoveryDir:   t.TempDir(),
-		LaunchConfigRoot:  t.TempDir(),
+		MCPOAuthStoreRoot:  storeRoot,
+		MCPOAuthHTTPClient: httpClient,
+		MCPConfigPath:      configPath,
+		MCPDiscoveryDir:    t.TempDir(),
+		LaunchConfigRoot:   t.TempDir(),
 	})
 
 	var login appwire.MCPServerOAuthLoginResponse
@@ -1668,7 +1670,7 @@ func TestHubMCPOAuth_CompleteLoginClearsStaleChallengeScopes(t *testing.T) {
 		prmScopes:      []string{"files:read"},
 		tokenScope:     "files:read",
 	})
-	trustHubOAuthServers(t, oauth.srv)
+	httpClient := trustHubOAuthServers(t, oauth.srv)
 	storeRoot := startHubOAuthStoreRoot(t)
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -1679,10 +1681,11 @@ func TestHubMCPOAuth_CompleteLoginClearsStaleChallengeScopes(t *testing.T) {
 		},
 	})
 	client := startHubOAuthRPC(t, hubcore.WebConfig{
-		MCPOAuthStoreRoot: storeRoot,
-		MCPConfigPath:     configPath,
-		MCPDiscoveryDir:   t.TempDir(),
-		LaunchConfigRoot:  t.TempDir(),
+		MCPOAuthStoreRoot:  storeRoot,
+		MCPOAuthHTTPClient: httpClient,
+		MCPConfigPath:      configPath,
+		MCPDiscoveryDir:    t.TempDir(),
+		LaunchConfigRoot:   t.TempDir(),
 	})
 
 	// Initial overview probes anonymously, sees 401 with challenge scope "alias:read files:read",
@@ -1730,7 +1733,7 @@ func TestHubMCPOAuth_ChallengeRecordHandoff(t *testing.T) {
 		customPRMPath: "/challenge/prm",
 		prmScopes:     []string{"read"},
 	})
-	trustHubOAuthServers(t, oauth.srv)
+	httpClient := trustHubOAuthServers(t, oauth.srv)
 	storeRoot := startHubOAuthStoreRoot(t)
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -1741,10 +1744,11 @@ func TestHubMCPOAuth_ChallengeRecordHandoff(t *testing.T) {
 		},
 	})
 	client := startHubOAuthRPC(t, hubcore.WebConfig{
-		MCPOAuthStoreRoot: storeRoot,
-		MCPConfigPath:     configPath,
-		MCPDiscoveryDir:   t.TempDir(),
-		LaunchConfigRoot:  t.TempDir(),
+		MCPOAuthStoreRoot:  storeRoot,
+		MCPOAuthHTTPClient: httpClient,
+		MCPConfigPath:      configPath,
+		MCPDiscoveryDir:    t.TempDir(),
+		LaunchConfigRoot:   t.TempDir(),
 	})
 	oauthConfig := &mcpauth.Config{ClientID: "config-client"}
 	configFingerprint := mcpauth.EndpointFingerprint(oauth.Endpoint, oauthConfig)
@@ -1842,7 +1846,7 @@ func TestHubMCPOAuth_LogoutRefusesStaleFingerprint(t *testing.T) {
 	t.Setenv("EVENER_NO_USER_SKILLS", "")
 	serverA := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
 	serverB := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
-	trustHubOAuthServers(t, serverA.srv, serverB.srv)
+	httpClient := trustHubOAuthServers(t, serverA.srv, serverB.srv)
 	storeRoot := startHubOAuthStoreRoot(t)
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	serverConfig := func(endpoint string) map[string]map[string]any {
@@ -1876,10 +1880,11 @@ func TestHubMCPOAuth_LogoutRefusesStaleFingerprint(t *testing.T) {
 	seedHubOAuthToken(t, storeRoot, tokenFor(serverA, "endpoint-a-access-token"))
 	seedHubOAuthToken(t, storeRoot, tokenFor(serverB, "endpoint-b-access-token"))
 	client := startHubOAuthRPC(t, hubcore.WebConfig{
-		MCPOAuthStoreRoot: storeRoot,
-		MCPConfigPath:     configPath,
-		MCPDiscoveryDir:   t.TempDir(),
-		LaunchConfigRoot:  t.TempDir(),
+		MCPOAuthStoreRoot:  storeRoot,
+		MCPOAuthHTTPClient: httpClient,
+		MCPConfigPath:      configPath,
+		MCPDiscoveryDir:    t.TempDir(),
+		LaunchConfigRoot:   t.TempDir(),
 	})
 	var overview appwire.SettingsMCPOverview
 	if err := client.Request(context.Background(), appwire.MethodEvenerMCPOverview, appwire.MCPOverviewParams{}, &overview); err != nil {
@@ -1958,7 +1963,7 @@ func TestHubMCPOAuth_RemoteForwarding(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 		t.Setenv("EVENER_NO_USER_SKILLS", "")
 		local := startHubOAuthTestServer(t, hubOAuthServerOptions{prmScopes: []string{"read"}})
-		trustHubOAuthServers(t, local.srv)
+		httpClient := trustHubOAuthServers(t, local.srv)
 		storeRoot := startHubOAuthStoreRoot(t)
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeHubMCPConfig(t, configPath, map[string]map[string]any{
@@ -1991,6 +1996,7 @@ func TestHubMCPOAuth_RemoteForwarding(t *testing.T) {
 		sources, hosts := scriptedRemoteHost(t, remote, true)
 		server := newHubAppServer(testWebConfig(t, hubcore.WebConfig{
 			MCPOAuthStoreRoot:  storeRoot,
+			MCPOAuthHTTPClient: httpClient,
 			MCPConfigPath:      configPath,
 			MCPDiscoveryDir:    t.TempDir(),
 			LaunchConfigRoot:   t.TempDir(),
