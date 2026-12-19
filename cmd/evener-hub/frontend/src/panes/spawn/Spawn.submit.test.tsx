@@ -1998,3 +1998,74 @@ test("the next start clears the harness diagnostic", async () => {
   expect(screen.queryByTestId("spawn-harness-diagnostic")).toBeNull();
   await act(async () => second.resolve(startResponse("local:after-diagnostic")));
 });
+
+function refuseStartWithDiagnostic(): WireError {
+  return new WireError("harness refused", -32014, {
+    mutationOutcome: "notAccepted",
+    diagnostic: HARNESS_DIAGNOSTIC,
+    diagnosticText: "TEXT-MARKER",
+  });
+}
+
+test("a refused start's diagnostic stays on the draft that started it", async () => {
+  const user = setupUser();
+  const fake = capableClient((f) => {
+    f.on("thread/start", () => {
+      throw refuseStartWithDiagnostic();
+    });
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/diag-a");
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "draft a");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await screen.findByTestId("spawn-harness-diagnostic");
+  await visitSpawnURL("/new?dir=/tmp/diag-b");
+  expect(screen.queryByTestId("spawn-harness-diagnostic")).toBeNull();
+  await visitSpawnURL("/new?dir=/tmp/diag-a");
+  expect(screen.getByTestId("spawn-harness-diagnostic")).toBeTruthy();
+});
+
+test("changing the harness or the host hides the start diagnostic", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = capableClient((f) => {
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    }));
+    f.on("thread/start", () => {
+      throw refuseStartWithDiagnostic();
+    });
+  });
+  const cwd = "/tmp/diag-scope";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "scoped");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await screen.findByTestId("spawn-harness-diagnostic");
+  await act(async () => draft.fields.setState({ harness: acp.id }));
+  expect(screen.queryByTestId("spawn-harness-diagnostic")).toBeNull();
+  await act(async () => draft.fields.setState({ harness: "" }));
+  expect(screen.getByTestId("spawn-harness-diagnostic")).toBeTruthy();
+  await act(async () => draft.fields.setState({ source: "elsewhere" }));
+  expect(screen.queryByTestId("spawn-harness-diagnostic")).toBeNull();
+});
+
+test("a start that fails after the person switched drafts lands on the draft that started it", async () => {
+  const user = setupUser();
+  const started = deferred<ThreadStartResponse>();
+  const fake = capableClient((f) => f.on("thread/start", () => started.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/diag-late-a");
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "late failure");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.some((call) => call.method === "thread/start")).toBe(true));
+  await visitSpawnURL("/new?dir=/tmp/diag-late-b");
+  await act(async () => started.reject(refuseStartWithDiagnostic()));
+  expect(screen.queryByTestId("spawn-harness-diagnostic")).toBeNull();
+  await visitSpawnURL("/new?dir=/tmp/diag-late-a");
+  expect(screen.getByTestId("spawn-harness-diagnostic")).toBeTruthy();
+});

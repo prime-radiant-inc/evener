@@ -19,7 +19,6 @@ import {
   errorText,
   FALLBACK_EFFORT_LEVELS,
   friendlyLaunchErrorMessage,
-  type HarnessDiagnostic,
   harnessDiagnosticOf,
   harnessSupportsPluginSelection,
   harnessUsesEvenerModels,
@@ -529,6 +528,13 @@ function SpawnForm({
   // the retry fingerprint and clientMutationId stable.
   const [storedOptionChoices, setStoredOptionChoices] = useDraftField(draft, "harnessOptionChoices");
   const activeHarnessId = harness || "evener";
+  const [storedStartDiagnostic] = useDraftField(draft, "startDiagnostic");
+  const startDiagnostic =
+    storedStartDiagnostic &&
+    storedStartDiagnostic.source === submittedSource &&
+    storedStartDiagnostic.harness === activeHarnessId
+      ? storedStartDiagnostic
+      : undefined;
   const harnessOptionChoices =
     storedOptionChoices &&
     storedOptionChoices.source === submittedSource &&
@@ -934,7 +940,6 @@ function SpawnForm({
     return cancel;
   }, [client, draft, submittedSource]);
   const [busy, setBusy] = useDraftField(draft, "busy");
-  const [startDiagnostic, setStartDiagnostic] = useState<{ diagnostic: HarnessDiagnostic; text: string } | undefined>();
   useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
     const detached = spawnDraftsStore.getState().detachedShares;
@@ -1109,7 +1114,7 @@ function SpawnForm({
   // every exit from an attempt (success, refusal, thrown error) hands Start
   // back through finishBusy.
   function startBusy(): void {
-    setStartDiagnostic(undefined);
+    draft.fields.setState({ startDiagnostic: null });
     busyRef.current = true;
     setBusy(true);
     setBusyStartedAt(Date.now());
@@ -2482,7 +2487,6 @@ function SpawnForm({
   }
 
   function handleHarnessChange(next: string): void {
-    setStartDiagnostic(undefined);
     setHarness(next);
     if (!harnessSupportsPluginSelection(next, harnesses)) handlePluginSelectionChange({ mode: "default" });
     // Switching to a non-evener harness always blanks the model; switching to a
@@ -2973,7 +2977,10 @@ function SpawnForm({
     if (outcome.clearPendingStart) {
       draft.fields.setState({ pendingStart: null });
     }
-    setStartDiagnostic(harnessDiagnosticOf(err));
+    const failure = harnessDiagnosticOf(err);
+    draft.fields.setState({
+      startDiagnostic: failure ? { source: submittedSource, harness: activeHarnessId, ...failure } : null,
+    });
     toasts.push("error", formatStartFailureToast(outcome, err), outcome.kind);
     finishBusy();
   }
