@@ -33,6 +33,7 @@ import {
 	projectName,
 	schemaOffersMemory,
 } from "./launchSetup";
+import { HarnessDiagnosticDetails } from "../session/HarnessDiagnosticDetails";
 import { formFront, showForm } from "./formFront";
 import { type NewSessionRoutes, useNewSession } from "./newSessionContext";
 import { pluginChoice } from "./sheetPlugins";
@@ -280,6 +281,13 @@ export function NewSessionForm({ navigation }: NativeStackScreenProps<NewSession
 				<GroupFooter tone="danger" testID="start-error">
 					{form.error}
 				</GroupFooter>
+			) : null}
+			{form.diagnostic ? (
+				<HarnessDiagnosticDetails
+					diagnostic={form.diagnostic.diagnostic}
+					text={form.diagnostic.text}
+					testID="start-harness-diagnostic"
+				/>
 			) : null}
 			{form.storageError ? (
 				<>

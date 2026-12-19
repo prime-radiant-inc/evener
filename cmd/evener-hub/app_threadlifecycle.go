@@ -21,6 +21,8 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/launchconfig"
@@ -218,15 +220,16 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		if typed, ok := missingHarnessWire(err); ok {
 			wire = typed
 		}
+		diagnostic, hasDiagnostic := acplaunch.DiagnosticOf(err)
 		if id == "" {
-			return appwire.ThreadStartResponse{}, wire
+			return appwire.ThreadStartResponse{}, withWireDiagnostic(wire, diagnostic, hasDiagnostic)
 		}
 		if spawnRefusedBeforeCreation(err, plan.acpHarness) {
 			_ = cfg.CreationStore.RollbackSpawning(id)
-			return appwire.ThreadStartResponse{}, causedWireError{wire: wire.NotAccepted(id), cause: err}
+			return appwire.ThreadStartResponse{}, causedWireError{wire: withWireDiagnostic(wire.NotAccepted(id), diagnostic, hasDiagnostic), cause: err}
 		}
 		_ = cfg.CreationStore.MarkUncertain(id)
-		return appwire.ThreadStartResponse{}, appwire.MutationUnknown(id, err.Error())
+		return appwire.ThreadStartResponse{}, withWireDiagnostic(appwire.MutationUnknown(id, err.Error()), diagnostic, hasDiagnostic)
 	}
 	rosterRefreshed := false
 	if id != "" {
@@ -743,11 +746,12 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 			return localSpawnPlan{}, err
 		}
 		if _, err := lookupACPProfile(id); err != nil {
-			return localSpawnPlan{}, harnessLaunchRefusal(err)
+			d, ok := hubRefusalDiagnostic(ctx, id, acpdiag.LauncherSession, workingDir, err, false)
+			return localSpawnPlan{}, withWireDiagnostic(harnessLaunchRefusal(err), d, ok)
 		}
 		project, err := admitACPLaunch(cfg, workingDir)
 		if err != nil {
-			return localSpawnPlan{}, err
+			return localSpawnPlan{}, admissionRefusal(ctx, id, acpdiag.LauncherSession, workingDir, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return localSpawnPlan{}, launchRefusal(err)
@@ -1314,7 +1318,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if resumeReq.ACPHarness != "" {
 		if _, err := admitACPLaunch(cfg, resumeReq.WorkingDir); err != nil {
-			return appwire.ThreadResumeResponse{}, err
+			return appwire.ThreadResumeResponse{}, admissionRefusal(ctx, resumeReq.ACPHarness, acpdiag.LauncherResume, resumeReq.WorkingDir, err)
 		}
 	}
 	resumeReq.CompletionOwned = launch.reason != automaticResume
@@ -1356,10 +1360,12 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		if supersededReadErr != nil {
 			launchErr = errors.Join(fmt.Errorf("registered owner could not serve the session: %w", supersededReadErr), launchErr)
 		}
-		if wire, ok := missingHarnessWire(launchErr); ok {
-			return appwire.ThreadResumeResponse{}, wire
+		wire := appwire.HubLaunchError(launchErr.Error())
+		if typed, ok := missingHarnessWire(launchErr); ok {
+			wire = typed
 		}
-		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(launchErr.Error())
+		d, ok := acplaunch.DiagnosticOf(launchErr)
+		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
 	if supersededOwner != nil && cfg.ResumeLocks != nil {
 		// The replacement reached rendezvous, but its post-launch confirmation
@@ -1384,7 +1390,9 @@ func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 		if ctx.Err() != nil {
 			return appwire.ThreadResumeResponse{}, err
 		}
-		return appwire.ThreadResumeResponse{}, appwire.HubLaunchError(launchFailureError(launchFailurePrefix("resume", err), err, "").Error())
+		wire := appwire.HubLaunchError(launchFailureError(launchFailurePrefix("resume", err), err, "").Error())
+		d, ok := acplaunch.DiagnosticOf(err)
+		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
 	return confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil)
 }

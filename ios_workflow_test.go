@@ -144,5 +144,6 @@ func TestIOSBoardRunsOnlyNightly(t *testing.T) {
 	checkSelectors(nightly.Jobs, "-only-testing:EvenerUITests/BoardTests")
 	swift := readWorkflow(t, ".github/workflows/ios-swift.yml")
 	checkSelectors(swift.Jobs, "-only-testing:EvenerShareTests",
+		"-only-testing:EvenerViewTests",
 		"-only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine")
 }

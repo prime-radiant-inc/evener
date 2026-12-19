@@ -209,6 +209,11 @@ for the background queue.
   carries launch choices and input directly. Where supported, an unchanged
   retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
+  A failed Start or Resume attaches the harness's full report to the request's
+  error. For Start the [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
+  draft keeps it scoped to host and harness; for Resume the [conversation view's Resume control](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
+  holds it. The [notice](../../cmd/evener-hub/frontend/src/panes/harness/HarnessDiagnosticNotice.tsx)
+  shows the report, in a bounded scrolling area, when its disclosure opens.
 - **Compose.** The [session draft](../../cmd/evener-hub/frontend/src/panes/session/composer/draft.ts)
   saves text, selections and marker positions by ref in local storage. Picked,
   pasted and dropped bytes stay with the composer until submission. File
@@ -300,7 +305,9 @@ for the background queue.
   including forwarded host events, and reconnects refresh those views.
 - **Operations.** Host pickers, provisioning, harness inventory and resident
   daemons use [visible-window polling](../../cmd/evener-hub/frontend/src/panes/settings/sections/useSettingsPoll.ts).
-  Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
+  The harness inventory poll carries only each failure's Summary; expanding a
+  harness's output reads `evener/harness/diagnostic` from the selected host on
+  demand. Credential changes refresh provider status. OAuth dialogs and [device pairing](../../cmd/evener-hub/frontend/src/panes/settings/sections/devicePairing/DeviceSetup.tsx)
   poll pending exchanges. Device invitations travel by QR code or sound. The
   Clients section reads `/manifest.webmanifest`. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.

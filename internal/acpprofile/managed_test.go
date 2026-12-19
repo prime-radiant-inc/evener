@@ -454,3 +454,21 @@ func TestInventoryNamesTheCommandOfAManualEntryThatDoesNotResolve(t *testing.T) 
 		t.Fatalf("row = %+v", row)
 	}
 }
+
+func TestRegistryReadErrorNamesTheFileOnce(t *testing.T) {
+	for _, file := range []string{"acp-harnesses.toml", managedFile} {
+		root := t.TempDir()
+		path := filepath.Join(root, file)
+		// A directory at the file path fails to read regardless of privilege.
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := registry(root)
+		if err == nil {
+			t.Fatalf("%s: unreadable registry file did not fail", file)
+		}
+		if got := strings.Count(err.Error(), path); got != 1 {
+			t.Errorf("%s: error names the path %d times: %v", file, got, err)
+		}
+	}
+}

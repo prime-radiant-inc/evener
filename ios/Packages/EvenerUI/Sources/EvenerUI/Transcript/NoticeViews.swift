@@ -4,13 +4,12 @@ import EvenerDesign
 import EvenerMarkdown
 import SwiftUI
 
-// What the system says in a transcript: notices as small captions,
-// warnings as amber chips, what a delegate, a job or a watch delivered as
-// rows that go to it, a failed turn's cap, time markers, and the seen
-// divider.
+// What the system says in a transcript: notices as rows, warnings as amber
+// chips, what a delegate, a job or a watch delivered as rows that go to it,
+// a failed turn's cap, time markers, and the seen divider.
 
-/// A system notice or a steer: a small caption. One that holds
-/// text for the agent opens to it in place.
+/// A system notice or a steer: a row. One that holds text for the agent
+/// opens to it in place.
 struct NoticeView: View {
     let notice: Notice
     let isOpen: Bool
@@ -30,11 +29,14 @@ struct NoticeView: View {
                             notification: notification, isOpen: isOpen, toggle: toggle, scope: scope,
                             openDelegate: openDelegate, openJob: openJob)
                     case .text(let text):
-                        SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .caption)
+                        RowSlot {
+                            SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
+                                .foregroundStyle(Theme.inkSecondary)
+                        }
                     }
                 }
             }
-        } else if notice.tone == .attention || notice.tone == .warning {
+        } else if notice.needsAttention {
             WarningChip(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
         } else {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
@@ -42,31 +44,34 @@ struct NoticeView: View {
     }
 }
 
-/// A small caption.
-private struct Caption: View {
+/// A notice with nothing to open: a row that is not a button, with what it
+/// is about under its words.
+private struct PlainNotice: View {
     let text: Text
     var target: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            text
-                .textStyle(.caption)
-                .foregroundStyle(Theme.inkTertiary)
+        VStack(alignment: .leading, spacing: 0) {
+            RowSlot {
+                text
+                    .textStyle(.row)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .multilineTextAlignment(.leading)
+            }
             if let target {
                 Text(verbatim: target)
                     .font(.system(.caption, design: .monospaced, weight: .regular))
                     .foregroundStyle(Theme.inkTertiary)
                     .lineLimit(2)
                     .truncationMode(.middle)
+                    .underRow()
             }
         }
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A caption that may hold more: text it shows under itself, or text it
+/// A notice that may hold more: text it shows under itself, or text it
 /// folds until tapped, behind a fold line like a thought's.
 private struct FoldingCaption: View {
     let words: NoticeWords
@@ -78,7 +83,7 @@ private struct FoldingCaption: View {
             if let folded = words.folded {
                 FoldedNotice(caption: words.caption, folded: folded, isLiteral: words.foldedIsLiteral, isOpen: isOpen, toggle: toggle)
             } else {
-                Caption(text: words.caption, target: words.target)
+                PlainNotice(text: words.caption, target: words.target)
                 if let body = words.body {
                     SessionMarkdownText(body, style: .supporting)
                         .font(.system(.subheadline, design: .serif, weight: .regular))
@@ -86,7 +91,7 @@ private struct FoldingCaption: View {
                         .foregroundStyle(Theme.inkSecondary)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 6)
+                        .underRow()
                 }
             }
         }
@@ -107,7 +112,7 @@ private struct FoldedNotice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: toggle) {
-                FoldLine(words: caption, isOpen: isOpen)
+                RowSlot { FoldLine(words: caption, isOpen: isOpen) }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(caption)
@@ -125,8 +130,8 @@ private struct FoldedNotice: View {
                 .foregroundStyle(Theme.inkSecondary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.bottom, 10)
                 .accessibilityIdentifier("transcript.opened")
+                .underRow()
             }
         }
     }
@@ -194,7 +199,7 @@ struct NotificationRow: View {
                 FoldedNotice(caption: words.event, folded: folded, isOpen: isOpen, toggle: toggle)
             } else {
                 DestinationRow(
-                    kind: kind, event: words.event, name: facts.name, signal: words.signal,
+                    kind: kind, event: words.event, name: facts.name, signal: words.signal, standsAlone: true,
                     identifier: identifier(kind), go: destination?.go
                 ) {
                     NotificationEvidence(evidence: facts.evidence, complete: destination == nil)

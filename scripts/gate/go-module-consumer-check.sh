@@ -226,7 +226,7 @@ while [ "$i" -lt "${#resolved_targets[@]}" ]; do
 		case "$new" in
 		./* | ../*) continue ;;
 		esac
-		if printf '%s\n' "${paths[@]}" | grep -qxf "$new"; then
+		if printf '%s\n' "${paths[@]}" | grep -qxF -- "$new"; then
 			continue
 		fi
 		if [ -n "$oldver" ]; then

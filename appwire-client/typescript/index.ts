@@ -297,6 +297,7 @@ export type { EntityLinkScheme, EntityLinkTarget } from "./entityLinks";
 export { ENTITY_LINK_SCHEMES, isEntityLinkScheme, parseEntityLink } from "./entityLinks";
 export type { DelegateEntityView, EntityView, JobEntityView, OpenTarget, WatchEntityView } from "./entityView";
 export { buildEntityView, entityOpenTarget, findEntityView, watchFoldKey, watchItems } from "./entityView";
+export type { HarnessDiagnosticReport } from "./errors";
 export {
   ClientNotReadyError,
   ConnectionClosedError,
@@ -316,6 +317,7 @@ export {
   GENERIC_ERROR_MESSAGE,
   HostMutationOutcomeError,
   HUB_UNREACHABLE_MESSAGE,
+  harnessDiagnosticOf,
   hostFieldError,
   isHubLaunchError,
   isInstanceRemoveApplied,

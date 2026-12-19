@@ -23,9 +23,14 @@ const (
 type Ending struct {
 	Status OutcomeStatus
 	// Reason is the terminal reason code a failed run records
-	// (acp_max_tokens, acp_max_turn_requests, refusal, unavailable, auth).
+	// (acp_max_tokens, acp_max_turn_requests, refusal, unavailable, auth, or a
+	// harness diagnostic class for a failed start).
 	Reason string
-	// Error is a one-line explanation for a failed run, empty otherwise.
+	// Error explains a failed run and is empty otherwise. For a failed start it
+	// is the diagnostic's Summary tier rendered as text: the failure class, its
+	// next step and the resolved launch facts, with no harness output. The
+	// parent model reads it through delegate_read; the text's next step is
+	// addressed to the host operator.
 	Error string
 	// Text is the child's captured trailing assistant text.
 	Text string

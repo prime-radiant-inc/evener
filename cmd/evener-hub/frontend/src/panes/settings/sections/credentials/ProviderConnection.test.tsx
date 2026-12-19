@@ -3125,8 +3125,14 @@ test("a reload reviews the moved endpoint, then the seed edits the confirmed row
     endpointFingerprint: "fp-anthropic",
   };
   const seedListing: InstanceListResponse = { instances: [seed], availableProviders: structuredClone(catalogue) };
-  scriptListing(client, seedListing);
-  scriptEdit(client, seedListing);
+  // The hub lists the seed row only once the edit has written it. The
+  // superseded create left the store's debounced re-read armed, and a read
+  // that landed the seed row before Save would be a move the editor reviews
+  // instead of writing.
+  client.on("evener/instance/edit", () => {
+    scriptListing(client, seedListing);
+    return structuredClone(seedListing);
+  });
   await user.click(screen.getByRole("button", { name: "Save" }));
 
   await waitFor(() => expect(editCalls(client)).toHaveLength(1));

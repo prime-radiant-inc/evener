@@ -4,6 +4,7 @@ package acpprofile
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,10 +66,7 @@ func Load(stateDir string) ([]Profile, error) {
 	return out, nil
 }
 
-func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
-	if !filepath.IsAbs(stateDir) {
-		return nil, nil, errors.New("ACP profile registry requires an absolute host state directory")
-	}
+func manualProfiles(path string) ([]Profile, map[string]mcpPolicy, error) {
 	var config struct {
 		MCP     toml.Primitive `toml:"mcp"`
 		Harness []struct {
@@ -76,13 +74,12 @@ func manualProfiles(stateDir string) ([]Profile, map[string]mcpPolicy, error) {
 			Args, Env          []string
 		}
 	}
-	path := filepath.Join(stateDir, "acp-harnesses.toml")
 	md, err := toml.DecodeFile(path, &config)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, err
 	}
 	// The MCP overlay is decoded per block; its keys stay hidden behind the
 	// top-level Primitive and must not fail the registry as unknown keys.
@@ -263,4 +260,14 @@ func OwnerEnvironment(hostEnv []string, parent Profile, children []Profile) []st
 	owner.env = declared
 	owner.agentPath = ""
 	return owner.Environment(hostEnv)
+}
+
+// registryFileError names path on err unless err is already a file error for
+// that path, so the path appears once.
+func registryFileError(path string, err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Path == path {
+		return err
+	}
+	return fmt.Errorf("%s: %w", path, err)
 }

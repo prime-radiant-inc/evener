@@ -17,6 +17,14 @@ import (
 var hostRequestMethods = map[string]struct{}{
 	MethodEvenerHarnessList:   {},
 	MethodEvenerHarnessAction: {},
+	// evener/harness/diagnostic is read by the Settings harness pane. It
+	// carries harness stderr and the peer's error: scrubbed of the secrets
+	// Evener handed the harness, but untrusted text that may hold secrets the
+	// harness read itself. Its readers are the audience that can open this
+	// host's Settings and already reads the harness's transcripts. The spawn
+	// form never asks for it, so it stays out of the discovery subset pinned by
+	// host_request_methods.txt.
+	MethodEvenerHarnessDiagnostic: {},
 	// Provider instances (hubInstancesController, app_instances.go). The
 	// settings panes drive these five handlers remotely; the catalog's newer
 	// evener/instance/setModelDisabled and evener/instance/refreshModels are

@@ -19,6 +19,7 @@ import {
   errorText,
   FALLBACK_EFFORT_LEVELS,
   friendlyLaunchErrorMessage,
+  harnessDiagnosticOf,
   harnessSupportsPluginSelection,
   harnessUsesEvenerModels,
   hostRequest,
@@ -87,6 +88,7 @@ import {
 import { requireClass } from "../../widgets/internal/requireClass";
 import { modelListToCatalog } from "../../widgets/modelCatalog/catalogClient";
 import { mergeCatalogEntry, mergeCatalogSnapshot } from "../../widgets/modelCatalog/scopedCatalog";
+import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { ModelSwitchTrigger } from "../session/chrome/ModelSwitchTrigger";
 import { ReasoningEffortControl } from "../session/chrome/ReasoningEffortControl";
 import { AttachmentTile } from "../session/composer/AttachmentTile";
@@ -526,6 +528,13 @@ function SpawnForm({
   // the retry fingerprint and clientMutationId stable.
   const [storedOptionChoices, setStoredOptionChoices] = useDraftField(draft, "harnessOptionChoices");
   const activeHarnessId = harness || "evener";
+  const [storedStartDiagnostic] = useDraftField(draft, "startDiagnostic");
+  const startDiagnostic =
+    storedStartDiagnostic &&
+    storedStartDiagnostic.source === submittedSource &&
+    storedStartDiagnostic.harness === activeHarnessId
+      ? storedStartDiagnostic
+      : undefined;
   const harnessOptionChoices =
     storedOptionChoices &&
     storedOptionChoices.source === submittedSource &&
@@ -1105,6 +1114,7 @@ function SpawnForm({
   // every exit from an attempt (success, refusal, thrown error) hands Start
   // back through finishBusy.
   function startBusy(): void {
+    draft.fields.setState({ startDiagnostic: null });
     busyRef.current = true;
     setBusy(true);
     setBusyStartedAt(Date.now());
@@ -2967,6 +2977,10 @@ function SpawnForm({
     if (outcome.clearPendingStart) {
       draft.fields.setState({ pendingStart: null });
     }
+    const failure = harnessDiagnosticOf(err);
+    draft.fields.setState({
+      startDiagnostic: failure ? { source: submittedSource, harness: activeHarnessId, ...failure } : null,
+    });
     toasts.push("error", formatStartFailureToast(outcome, err), outcome.kind);
     finishBusy();
   }
@@ -3490,6 +3504,13 @@ function SpawnForm({
           <InlineNotice tone="danger" live="off" data-testid="spawn-file-unsupported">
             This harness can't take the staged attachments. Remove them to start, or choose a harness that accepts them.
           </InlineNotice>
+        )}
+        {startDiagnostic && (
+          <HarnessDiagnosticNotice
+            data-testid="spawn-harness-diagnostic"
+            diagnostic={startDiagnostic.diagnostic}
+            text={startDiagnostic.text}
+          />
         )}
 
         {/* The same AttachmentTile the session composer draws (kata kbg7):

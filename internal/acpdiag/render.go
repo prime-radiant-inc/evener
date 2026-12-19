@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpprofile"
 )
 
 // Render writes a readable block for whatever d holds. A summary surface
@@ -13,7 +13,7 @@ import (
 // Evener error text, PATH, account or env names.
 func Render(d Diagnostic) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s\n", headline(d), d.NextStep)
+	fmt.Fprintf(&b, "%s: %s\n", Headline(d), d.NextStep)
 	r := d.Resolution
 	line := func(label, value string) {
 		if value != "" {
@@ -76,7 +76,9 @@ func Render(d Diagnostic) string {
 	return b.String()
 }
 
-func headline(d Diagnostic) string {
+// Headline is the line Render leads with: the failure class with its step,
+// elapsed time and exit.
+func Headline(d Diagnostic) string {
 	text := strings.ReplaceAll(string(d.Class), "_", " ")
 	if text == "" {
 		text = "launch failed"
@@ -85,12 +87,13 @@ func headline(d Diagnostic) string {
 	if d.Step != "" {
 		text += " at " + d.Step
 	}
-	if d.ElapsedMS > 0 {
-		text += " after " + (time.Duration(d.ElapsedMS) * time.Millisecond).Round(10*time.Millisecond).String()
+	// Elapsed time under the 10 ms rounding resolution is left out rather than shown as "0s".
+	if elapsed := (time.Duration(d.ElapsedMS) * time.Millisecond).Round(10 * time.Millisecond); elapsed > 0 {
+		text += " after " + elapsed.String()
 	}
 	// A spawn failure has no process, so its confirmed teardown holds no exit.
 	switch {
-	case d.Step == string(acpclient.StepSpawn):
+	case d.Step == stepSpawn:
 	case d.Exit.ByEvener:
 		text += "; Evener stopped the harness"
 	case d.Exit.Confirmed && d.Exit.Signal != "":
@@ -101,12 +104,20 @@ func headline(d Diagnostic) string {
 	return text
 }
 
-// nextStep tells the operator what to do about d's class.
-func nextStep(d Diagnostic) string {
+// NextStep tells the operator what to do about d's class.
+func NextStep(d Diagnostic) string {
 	r := d.Resolution
+	id := "<id>"
+	if acpprofile.ValidID(d.ID) {
+		id = d.ID
+	}
+	doctor := "evener doctor harnesses --harness " + id
+	check := "evener harness check " + id + " or " + doctor
 	switch d.Class {
+	case ClassSandboxRefused:
+		return "this host or project requires Evener's sandbox for launches, and an ACP harness cannot run under it; change the host's or project's launch configuration to allow external harnesses, or use a native session"
 	case ClassRegistryUnreadable:
-		return "fix the harness registry file on the host (`evener doctor harnesses --harness <id>` shows the registry error), then check the harness again"
+		return "fix the harness registry file on the host (" + doctor + " shows the registry error), then check the harness again"
 	case ClassNotEnabled:
 		return "enable the harness in Settings, External harnesses"
 	case ClassProgramMissing:
@@ -127,15 +138,19 @@ func nextStep(d Diagnostic) string {
 	case ClassProtocolMismatch:
 		return "update the harness or its connector to a version that speaks a supported ACP protocol"
 	case ClassHarnessError:
-		return "run `evener harness check <id>` or `evener doctor harnesses --harness <id>` on the host for the harness's own error"
+		return "run " + check + " on the host for the harness's own error"
 	case ClassTimedOut:
 		return "the harness did not answer in time; check its output and the host's load, then retry"
 	case ClassExited:
-		return "the harness exited on its own; run `evener harness check <id>` or `evener doctor harnesses --harness <id>` on the host for its output"
+		return "the harness exited on its own; run " + check + " on the host for its output"
 	}
-	return "run `evener harness check <id>` or `evener doctor harnesses --harness <id>` on the host for the full error, then retry"
+	return "run " + check + " on the host for the full error, then retry"
 }
 
 func indent(text, prefix string) string {
 	return prefix + strings.ReplaceAll(strings.TrimRight(text, "\n"), "\n", "\n"+prefix)
 }
+
+// stepSpawn is the launch step recorded when the harness process could not be
+// started. It matches acpclient.StepSpawn, which acplaunch's tests pin.
+const stepSpawn = "spawn"

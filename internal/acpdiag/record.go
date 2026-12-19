@@ -37,7 +37,9 @@ func Record(root string, d Diagnostic) error {
 }
 
 // Load returns the profile's latest failure. found is false, with a nil error,
-// when no record exists.
+// when no record exists. NextStep is derived from the loaded diagnostic, so a
+// record written under older text shows the current text; the file is left as
+// written.
 func Load(root, id string) (d Diagnostic, found bool, err error) {
 	path, err := recordPath(root, id)
 	if err != nil {
@@ -50,6 +52,7 @@ func Load(root, id string) (d Diagnostic, found bool, err error) {
 	if err != nil {
 		return Diagnostic{}, false, err
 	}
+	d.NextStep = NextStep(d)
 	return d, true, nil
 }
 
@@ -78,26 +81,26 @@ func WriteLaunchFile(path string, d Diagnostic) error {
 	return fsatomic.Write(path, data, 0600)
 }
 
-// ConsumeLaunchFile moves a worker's diagnostic from path into the profile's
-// history and removes the file. ok is true when a diagnostic was read. err
-// reports that it could not be recorded, in which case the launch file is
-// kept and the history is stale.
-func ConsumeLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
-	return consumeLaunchFile(root, path, func(d Diagnostic) Diagnostic { return d })
+// RecordLaunchFile reads a worker's diagnostic from path and records it into
+// the profile's history. ok is true when a diagnostic was read. err reports
+// that it could not be recorded, in which case the history is stale. The
+// caller owns the file at path and removes it; RecordLaunchFile never does.
+func RecordLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
+	return recordLaunchFile(root, path, func(d Diagnostic) Diagnostic { return d })
 }
 
-// ConsumeTimedOutLaunchFile is ConsumeLaunchFile for a launch the hub stopped
-// at its startup deadline: the recorded class is timed_out, and everything the
-// worker saw is kept.
-func ConsumeTimedOutLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
-	return consumeLaunchFile(root, path, func(d Diagnostic) Diagnostic {
+// RecordTimedOutLaunchFile is RecordLaunchFile for a launch the hub stopped at
+// its startup deadline: the recorded class is timed_out, and everything the
+// worker saw is kept. The caller owns the file at path.
+func RecordTimedOutLaunchFile(root, path string) (d Diagnostic, ok bool, err error) {
+	return recordLaunchFile(root, path, func(d Diagnostic) Diagnostic {
 		d.Class = ClassTimedOut
-		d.NextStep = nextStep(d)
+		d.NextStep = NextStep(d)
 		return d
 	})
 }
 
-func consumeLaunchFile(root, path string, adjust func(Diagnostic) Diagnostic) (d Diagnostic, ok bool, err error) {
+func recordLaunchFile(root, path string, adjust func(Diagnostic) Diagnostic) (d Diagnostic, ok bool, err error) {
 	d, err = read(path)
 	if err != nil {
 		return Diagnostic{}, false, nil //nolint:nilerr // a missing or unreadable launch file means the worker wrote no diagnostic; ok=false reports that
@@ -106,7 +109,7 @@ func consumeLaunchFile(root, path string, adjust func(Diagnostic) Diagnostic) (d
 	if err := Record(root, d); err != nil {
 		return d, true, err
 	}
-	return d, true, fsatomic.Remove(path)
+	return d, true, nil
 }
 
 func read(path string) (Diagnostic, error) {

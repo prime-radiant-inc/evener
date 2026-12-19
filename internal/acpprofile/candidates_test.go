@@ -153,19 +153,32 @@ func TestInventoryManualRowHasNoShadowed(t *testing.T) {
 }
 
 func TestRegistryErrorNamesFile(t *testing.T) {
-	for _, name := range []string{"acp-harnesses.toml", managedFile} {
-		t.Run(name, func(t *testing.T) {
+	const notTOML = "this is = = not toml"
+	for _, tc := range []struct{ name, file, body, token string }{
+		{"manual malformed", "acp-harnesses.toml", notTOML, ""},
+		{"manual unknown key", "acp-harnesses.toml", "bogus_key = 1\n", "bogus_key"},
+		{"manual invalid id", "acp-harnesses.toml", "[[harness]]\nid = \"Bad ID\"\ncommand = \"/bin/true\"\n", "Bad ID"},
+		{"manual relative command", "acp-harnesses.toml", "[[harness]]\nid = \"office\"\ncommand = \"bin/office\"\n", "office"},
+		{"manual no command", "acp-harnesses.toml", "[[harness]]\nid = \"office\"\n", "office"},
+		{"managed malformed", managedFile, notTOML, ""},
+		{"managed unknown key", managedFile, "bogus_key = 1\n", "bogus_key"},
+		{"managed unknown id", managedFile, "enabled = [\"nope\"]\n", "nope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			path := filepath.Join(root, name)
-			if err := os.WriteFile(path, []byte("this is = = not toml"), 0600); err != nil {
+			path := filepath.Join(root, tc.file)
+			if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
 				t.Fatal(err)
 			}
 			_, err := Inventory(root)
 			if err == nil {
-				t.Fatal("Inventory accepted malformed registry")
+				t.Fatal("Inventory accepted the registry")
 			}
-			if !strings.Contains(err.Error(), path) {
-				t.Fatalf("error %q does not name %s", err, path)
+			if n := strings.Count(err.Error(), path); n != 1 {
+				t.Fatalf("error %q names %s %d times", err, path, n)
+			}
+			if tc.token != "" && !strings.Contains(err.Error(), tc.token) {
+				t.Fatalf("error %q lost the reason's %q", err, tc.token)
 			}
 			if errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("error %v unwraps to os.ErrNotExist", err)

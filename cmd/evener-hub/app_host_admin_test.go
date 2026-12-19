@@ -484,6 +484,7 @@ func TestHostAdminAllowListMatchesCatalog(t *testing.T) {
 		"evener/harnesses/list":        true, // discovery: the host's own harnesses
 		"evener/harness/list":          true,
 		"evener/harness/action":        true,
+		"evener/harness/diagnostic":    true,
 		"evener/harness/options":       true, // discovery: one harness's advertised config options
 		"evener/host/request":          false,
 		// Private Manager input requires the caller's authenticated bridge
@@ -781,6 +782,7 @@ func TestHostAdminAllowListNamesEverySettingsPaneMethod(t *testing.T) {
 		appwire.MethodEvenerHarnessesList,
 		appwire.MethodEvenerHarnessList,
 		appwire.MethodEvenerHarnessAction,
+		appwire.MethodEvenerHarnessDiagnostic,
 		appwire.MethodEvenerSpawnSlashCatalog,
 		appwire.MethodEvenerGitHead,
 		appwire.MethodModelList,
@@ -1870,6 +1872,7 @@ func TestHostAdminMutationClassificationMatchesAllowList(t *testing.T) {
 		appwire.MethodEvenerProjectsRecent:       true,
 		appwire.MethodEvenerHarnessesList:        true,
 		appwire.MethodEvenerHarnessList:          true,
+		appwire.MethodEvenerHarnessDiagnostic:    true,
 		appwire.MethodEvenerHarnessOptions:       true,
 		appwire.MethodEvenerSpawnSlashCatalog:    true,
 		appwire.MethodEvenerGitHead:              true,

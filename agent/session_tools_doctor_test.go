@@ -24,7 +24,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/llm"
 )
@@ -828,7 +827,7 @@ func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
 	}
 	failure := acpdiag.Diagnostic{
 		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker", NextStep: "next-step-marker",
-		Peer: &acpclient.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker", Error: "error-marker",
+		Peer: &acpdiag.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker", Error: "error-marker",
 	}
 	if err := acpdiag.Record(root, failure); err != nil {
 		t.Fatal(err)

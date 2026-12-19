@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 )
@@ -182,7 +181,7 @@ func TestHarnessReportSummaryDropsDetail(t *testing.T) {
 	recordFailure(t, root, acpdiag.Diagnostic{
 		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker", Account: "account-marker",
 		DeclaredEnv: []acpdiag.EnvName{{Name: "env-marker", Set: true}},
-		Peer:        &acpclient.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker",
+		Peer:        &acpdiag.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker",
 	})
 	report, err := Harnesses(root, "mine")
 	if err != nil {

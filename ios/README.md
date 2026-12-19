@@ -277,16 +277,29 @@ completion list scrolls vertically. Choosing a built-in session action such as
 In **Chat**, tap the action count between messages to see what the agent did.
 **Intent** opens the group and shows each action in italic, with the agent's
 thoughts between them where it thought between calls. The group's lines
-stand in a step from its count, so you can see where it ends, and they read
+share its count's edge. A thin line joins the marks ahead of their words and
+ends at the last one, so you can see where the group ends, and they read
 a size under the agent's replies. A lone call stands
 without a count. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
-opens its recorded results. **Full** includes recorded thinking. Failed
-ordinary calls stay in the group and show their failure row when it is open.
+opens its recorded results. **Full** includes recorded thinking. A failed
+ordinary call stays in the group as one row, with a red diamond where the
+mark of its kind would be.
 Open the details button on an expanded call to read its complete evidence.
 A folded thought shows its opening words and a rough count of its tokens,
 estimated from its length; tap it to read the rest, and the line keeps
 only the word Thought and the count.
+
+What the agent did, and what the system notes about it, is a row at least a
+tap target tall. Rows share one edge for their words, a step in from the
+replies, and the column ahead of the words holds one mark: the kind of call,
+or a status mark. A row that opens or goes somewhere is one line while it is
+folded, cut at its end; opening it shows all of its words, and at
+accessibility text sizes the words wrap instead of being cut. A folded
+thought is the exception: it shows only its opening words at every size. A
+notice with nothing to open shows all of its words. A row whose job, watch or
+agent the app cannot reach keeps a two-line name, and under it an agent's
+whole report or the system's whole words. A warning is an amber chip.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a
@@ -420,7 +433,15 @@ ios/scripts/test-kit.sh
 ```
 
 This runs the `EvenerKit` unit tests on the Mac. The views in `EvenerUI` are
-checked by running the app, by eye and with the UI tests below.
+checked by running the app, by eye and with the UI tests below. View logic
+that can be tested without drawing is tested in `EvenerViewTests`. The package
+is iOS only, so the app's `Evener` scheme carries those tests and this runs
+them through it in a simulator, as Swift CI does:
+
+```sh
+ios/scripts/test-views.sh
+ios/scripts/test-views.sh --only LivenessWordsTests
+```
 
 Tests that need a hub are skipped unless they are given one. This builds a
 disposable hub from the checkout, with a HOME of its own under
@@ -449,7 +470,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run and a watch with a long note. |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, and a job's ending that starts a turn of its own. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
@@ -475,6 +496,11 @@ ios/scripts/ui-test.sh
 ios/scripts/ui-test.sh --only ShellTests/testEverySheetOpensAndCloses
 ios/scripts/ui-test.sh --simulator "Evener Native Duo" --shots ios/build/screenshots/ui
 ```
+
+`ui-test.sh` runs any test target of the `Evener` scheme: `--target` names
+it, and `--only` names a class or test inside it. Without either it runs them
+all: the UI tests, the share extension's tests and the views' unit tests.
+`test-views.sh` is `ui-test.sh --target EvenerViewTests`.
 
 A test is a subclass of `EvenerUITestCase`:
 
@@ -548,6 +574,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `dock.acp.permission`, `dock.acp.permission.option.<id>` | A harness permission choice the session waits on, and one button per offered option |
 | `dock.harness.reconnect`, `dock.harness.resume` | The bar a saved harness resumes from, and its Resume button |
 | `dock.harness.failure` | The explanation a failed harness generation leaves in place of the composer |
+| `harness.diagnostic`, `harness.diagnostic.details` | Why a harness failed to launch, under New session's problem or a failed Resume harness, and the disclosure holding the hub's full report |
 | `dock.decisions` | The options for a harness permission choice |
 | `dock.question`, `dock.question.text`, `dock.question.option.<n>`, `.note`, `.other`, `.otherField`, `.previous`, `.next`, `.count`, `.continue`, `.send` | The question form in the transcript |
 | `sheet.overview`, `sheet.overview.done`, `overview.directory.<section>` | Session details and its category destinations |

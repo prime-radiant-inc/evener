@@ -288,6 +288,48 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(mutations().map((request) => request.method)).toEqual(["thread/resume", "turn/start"]);
 	});
 
+	// Resume recycles the transport before it sends, which retires the controls
+	// that started it. The hub's refusal reaches a binding that did not send the
+	// request, and it still owes the reader the diagnostic on this conversation.
+	it("shows the harness diagnostic of a resume refused after the transport reconnected", async () => {
+		const ref = "ref-acp-reconnect-refused";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served.evener, {
+			resumeRequired: true,
+			resumeOnlyFoldable: false,
+			capabilities: { ...CAPABILITIES, send: false, queue: false },
+		});
+		const { tree, hub, route } = await mount(served);
+		const rebind = async (state: "reconnecting" | "ready") => {
+			act(() => (hub.client as unknown as FakeClient).emitStateChange(state));
+			harness.connection = { ...harness.connection, state };
+			await act(async () => tree.update(<SessionScreen route={route} navigation={navigation} />));
+			await settle();
+		};
+		let refuse!: () => void;
+		const refusal = new Promise<void>((resolve) => {
+			refuse = resolve;
+		});
+		hub.client.resumeThread = async () => {
+			await refusal;
+			throw new WireError("refused", -32603, {
+				diagnostic: { class: "executable_missing", headline: "H", nextStep: "N" },
+				diagnosticText: "DETAIL-MARKER",
+			});
+		};
+		expect(markers(tree, "session-notice")).toEqual(["reconnectHarness"]);
+		act(() => pressable(tree, "Resume harness")?.props.onPress());
+		await rebind("reconnecting");
+		await rebind("ready");
+		refuse();
+		await settle();
+		expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(true);
+		hub.client.resumeThread = async () => {};
+		await press(tree, "Resume harness");
+		expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(false);
+	});
+
 	// The failed-restore face of the same bar: the harness generation is gone
 	// (the vendor could not serve the resume), history stays readable, and the
 	// envelope's failure title explains why there is no composer instead of

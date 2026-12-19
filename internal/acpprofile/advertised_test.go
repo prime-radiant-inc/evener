@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	acp "github.com/coder/acp-go-sdk"
 )
 
 func sampleOptions() []AdvertisedOption {
@@ -15,31 +13,6 @@ func sampleOptions() []AdvertisedOption {
 		ID: "model", Name: "Model", Category: "model", CurrentValue: "default",
 		Values: []AdvertisedValue{{Value: "default", Name: "Default"}, {Value: "opus", Name: "Opus"}},
 	}}
-}
-
-func TestFromSessionConfigOptions(t *testing.T) {
-	values := make(acp.SessionConfigSelectOptionsUngrouped, 0, 2)
-	values = append(values,
-		acp.SessionConfigSelectOption{Value: "default", Name: "Default"},
-		acp.SessionConfigSelectOption{Value: "opus", Name: "Opus"},
-	)
-	category := acp.SessionConfigOptionCategory("model")
-	selects := acp.SessionConfigSelectOptions{Ungrouped: &values}
-	options := []acp.SessionConfigOption{
-		{Select: &acp.SessionConfigOptionSelect{
-			Id: "model", Name: "Model", Category: &category,
-			CurrentValue: "default", Options: selects,
-		}},
-		// Boolean options have no New Session surface yet.
-		{Boolean: &acp.SessionConfigOptionBoolean{Id: "fast", Name: "Fast"}},
-	}
-	want := []AdvertisedOption{{
-		ID: "model", Name: "Model", Category: "model", CurrentValue: "default",
-		Values: []AdvertisedValue{{Value: "default", Name: "Default"}, {Value: "opus", Name: "Opus"}},
-	}}
-	if got := FromSessionConfigOptions(options); !reflect.DeepEqual(got, want) {
-		t.Fatalf("unexpected conversion: %+v", got)
-	}
 }
 
 func TestAdvertisedOptionsRoundtrip(t *testing.T) {
@@ -76,10 +49,7 @@ func TestAdvertisedOptionsRoundtrip(t *testing.T) {
 
 func TestAdvertisedOptionsEmptySliceIsCacheHit(t *testing.T) {
 	root := t.TempDir()
-	empty := FromSessionConfigOptions(nil)
-	if empty == nil {
-		t.Fatal("FromSessionConfigOptions(nil) returned nil, want non-nil empty slice")
-	}
+	empty := []AdvertisedOption{}
 	if err := SaveAdvertisedOptions(root, "opencode", "fp-empty", empty); err != nil {
 		t.Fatal(err)
 	}
@@ -116,5 +86,31 @@ func TestAdvertisedOptionsAbsentAndMalformed(t *testing.T) {
 	}
 	if got := AdvertisedOptionsFor(root, "claude", "fp-1"); got != nil {
 		t.Fatalf("malformed cache served: %+v", got)
+	}
+}
+
+// A file saved before the current projection of advertised options was
+// introduced is discarded like a fingerprint mismatch.
+func TestAdvertisedOptionsWithoutCurrentProjectionAreACacheMiss(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "harness-options")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, stamped := range map[string]bool{"absent": false, "older": true} {
+		file := map[string]any{"fingerprint": "fp-1", "options": sampleOptions()}
+		if stamped {
+			file["projection"] = advertisedProjection - 1
+		}
+		data, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "claude.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := AdvertisedOptionsFor(root, "claude", "fp-1"); got != nil {
+			t.Fatalf("%s projection served: %+v", name, got)
+		}
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/server"
@@ -297,7 +298,7 @@ func (d *acpDelegateDriver) Spawn(ctx context.Context, child acpdelegate.Child) 
 		if errors.Is(err, errSpawnCancelled) {
 			return acpdelegate.Ending{Status: acpdelegate.OutcomeCancelled, Reason: "parent_interrupt"}, nil
 		}
-		return spawnFailed(spawnReason(err), err), err
+		return spawnFailure(err), err
 	}
 	return d.run(ctx, child, live)
 }
@@ -476,8 +477,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 	}
 	profile, err := acpprofile.Lookup(root, child.Harness)
 	if err != nil {
-		d.recordLaunchFailure(ctx, acpdiag.Input{Root: root, ID: child.Harness, Env: profile.Environment(os.Environ()), WorkingDir: child.WorkingDir, Err: err})
-		return fail(err)
+		return fail(d.launchFailure(ctx, acplaunch.Input{Root: root, ID: child.Harness, Env: profile.Environment(os.Environ()), WorkingDir: child.WorkingDir, Err: err}))
 	}
 	// The command runs under Background: a child is resident across requests.
 	cmd := profile.NewCommand(context.Background(), child.WorkingDir)
@@ -494,8 +494,7 @@ func (d *acpDelegateDriver) bindChild(ctx, watch context.Context, child acpdeleg
 		if errors.Is(context.Cause(startup), context.Canceled) {
 			return nil, errSpawnCancelled
 		}
-		d.recordLaunchFailure(ctx, acpdiag.Input{Root: root, ID: child.Harness, Profile: profile, Resolved: true, Env: cmd.Env, WorkingDir: child.WorkingDir, Err: err})
-		return nil, err
+		return nil, d.launchFailure(ctx, acplaunch.Input{Root: root, ID: child.Harness, Profile: profile, Resolved: true, Env: cmd.Env, WorkingDir: child.WorkingDir, Err: err})
 	}
 	reportDiagnosticFailure(d.diagnosticOut, child.Harness, acpdiag.Clear(root, child.Harness))
 	if pgid, started, ok := session.ProcessIdentity(); ok {
@@ -955,18 +954,32 @@ func spawnFailed(reason string, err error) acpdelegate.Ending {
 	return acpdelegate.Ending{Status: acpdelegate.OutcomeFailed, Reason: reason, Error: err.Error()}
 }
 
-// spawnReason names the environment failure a refused fresh binding reported:
-// an auth refusal is the harness's own answer, anything else is unavailable.
-func spawnReason(err error) string {
-	if errors.Is(err, acpclient.ErrStartAuthRequired) {
-		return "auth"
+// spawnFailure settles a failed start. A classified launch failure carries its
+// class as the reason and the diagnostic's Summary tier as the text, which
+// holds no harness output, PATH, account or env names; anything else is
+// unavailable.
+func spawnFailure(err error) acpdelegate.Ending {
+	diagnostic, ok := acplaunch.DiagnosticOf(err)
+	if !ok {
+		return spawnFailed("unavailable", err)
 	}
-	return "unavailable"
+	return acpdelegate.Ending{
+		Status: acpdelegate.OutcomeFailed,
+		Reason: string(diagnostic.Class),
+		Error:  acpdiag.Render(diagnostic.Summary()),
+	}
+}
+
+// launchFailure files why a child's harness failed to launch in its profile's
+// history and returns err, wrapped with the diagnostic when one was built.
+func (d *acpDelegateDriver) launchFailure(ctx context.Context, in acplaunch.Input) error {
+	diagnostic, ok := d.recordLaunchFailure(ctx, in)
+	return acplaunch.WithDiagnostic(in.Err, diagnostic, ok)
 }
 
 // recordLaunchFailure files why a child's harness failed to launch in its
 // profile's history. A failure to file it never changes the spawn's outcome.
-func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acpdiag.Input) {
+func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acplaunch.Input) (acpdiag.Diagnostic, bool) {
 	in.Launcher = acpdiag.LauncherDelegate
-	recordLaunchDiagnostic(ctx, d.diagnosticOut, in)
+	return recordLaunchDiagnostic(ctx, d.diagnosticOut, in)
 }

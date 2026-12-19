@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -129,10 +130,20 @@ func peer(mode string) int {
 				agentName = named
 			}
 			name, _ := json.Marshal(agentName)
+			if mode == "close-stdin" {
+				// Closed before the answer, so no reader is left when the client
+				// writes its next request.
+				if os.Stdin.Close() != nil {
+					return 21
+				}
+			}
 			response(f.ID, fmt.Sprintf(`{"protocolVersion":%d,"agentCapabilities":%s,"agentInfo":{"name":%s,"version":"1.2"},"authMethods":[]}`, version, caps, name))
 			if mode == "last-line" {
 				fmt.Fprint(os.Stderr, "final-canary\n")
 				return 3
+			}
+			if mode == "close-stdin" {
+				return 0
 			}
 		case "session/options":
 			if mode != "options-gate" {
@@ -398,6 +409,61 @@ func TestOpenForwardsInitialConfigOptions(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	if s.ID() != "vendor-7" {
 		t.Fatal(s.ID())
+	}
+}
+
+// A harness that closed its stdin before session/new was written cannot have
+// read the request, so the start is refused rather than left uncertain.
+func TestSessionNewWriteFailureIsRefused(t *testing.T) {
+	le, _ := openFailure(deadline(t), t, command(t, "close-stdin"), "")
+	if le.Step != StepSessionNew || le.SessionNew != SessionNewNotSent || !le.Refused() {
+		t.Fatalf("step %q, session/new %v, refused %v", le.Step, le.SessionNew, le.Refused())
+	}
+}
+
+// shortWriter accepts its first limit bytes and fails the write that would
+// pass them, as a pipe whose reader went away does.
+type shortWriter struct{ limit int }
+
+func (w *shortWriter) Write(p []byte) (int, error) {
+	n := min(len(p), w.limit)
+	w.limit -= n
+	if n < len(p) {
+		return n, syscall.EPIPE
+	}
+	return n, nil
+}
+
+// Only a session/new write that failed before the request's whole JSON text
+// reached the pipe proves the harness never got it. A request missing only its
+// newline may still be decoded by a streaming reader, or by a line reader at
+// end of input.
+func TestPromptPipeRecordsOnlyAnUndeliveredSessionNew(t *testing.T) {
+	newSession := `{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n"
+	prompt := `{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[]}}` + "\n"
+	for _, tc := range []struct {
+		name  string
+		frame string
+		limit int
+		want  bool
+	}{
+		{"new session with nothing written", newSession, 0, true},
+		{"new session cut inside its JSON", newSession, len(newSession) / 2, true},
+		{"new session cut before its closing brace", newSession, len(newSession) - 2, true},
+		{"new session missing only its newline", newSession, len(newSession) - 1, false},
+		{"new session written whole", newSession, len(newSession), false},
+		{"prompt with nothing written", prompt, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pipe := promptPipe{Writer: &shortWriter{limit: tc.limit}}
+			n, err := pipe.Write([]byte(tc.frame))
+			if wrote := min(tc.limit, len(tc.frame)); n != wrote || (err == nil) != (wrote == len(tc.frame)) {
+				t.Fatalf("Write = (%d, %v), want the writer's own result", n, err)
+			}
+			if got := pipe.sessionNewUndelivered.Load(); got != tc.want {
+				t.Fatalf("session/new undelivered = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

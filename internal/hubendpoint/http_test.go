@@ -224,7 +224,8 @@ func TestHubBearerVerifiesEveryConnectionAndRejectsPortReplacement(t *testing.T)
 }
 
 func TestHubBearerExplicitScopeAndNoToken(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the nil base transport falls back to the process-wide
+	// DefaultTransport, whose idle connections every httptest.Server.Close drops.
 	var seen atomic.Value
 	seen.Store("")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

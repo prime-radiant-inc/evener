@@ -1,3 +1,5 @@
+Rows of work in a conversation now sit on one left edge and start at one height, growing only when their text wraps or they show a preview: the action count, tool calls, thoughts, notices, and job, watch, and agent rows. A notice that needs your attention keeps its warning style. A tool call's icon sits in its own column ahead of the words. Steps inside an open group line up with the rest, joined by a thin line down that column, and a failed call is a single row marked failed. Agent, job, and skill calls have new icons, and skill completions in the composer use the new skill icon.
+
 Pull a conversation to the left and hold to see times for your messages, replies, and actions. Let go to hide the times.
 
 Archived sessions on the Board now fold by Today, Yesterday, This week, This month, Last month, and Older, using the last activity date or the creation date when activity is missing, with Date unknown when neither is recorded. Projects across hosts that share a matching recorded Git origin now appear as one project within the same Board section, and favorite, archive, and new-session actions address the right host's checkout.
@@ -18,8 +20,6 @@ Long pending questions keep their answer field and Send inside the scrolling que
 
 Unrelated archived folders stay separate on the Board, and deleted projects clear from Projects. Test runs no longer appears as its own section or in the project picker; older hubs' test-run sessions appear under Projects or Archived.
 
-The stalled retry warning wraps to keep its duration visible on narrow screens.
-
-On iPhone Duo, Send lines up with the next-session arrow beside it, even with a multiline draft.
+On iPhone Duo's cover screen, Needs you no longer floats over the conversation when the system rail is on the leading edge.
 
 Evener requires iOS 27.1 or later.

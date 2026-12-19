@@ -5,12 +5,16 @@ import { OPERATION_POLL_MS } from "../../../stores/hostOps";
 import { useHostAttachEpoch } from "../../../stores/hosts";
 import { Button, ConfirmDialog, InlineNotice, isWebHref, Loader, PropertyList } from "../../../widgets";
 import styles from "./externalHarnesses.module.css";
+import { HarnessLastFailure } from "./harnessLastFailure";
 import { HostScopedSurface } from "./hostScopedSurface";
 import { useSettingsPoll } from "./useSettingsPoll";
 
 type Inventory = MethodTypes["evener/harness/list"]["result"];
 type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
+
+// A recorded failure is display-only, so it never dismisses an open confirm.
+const withoutFailure = ({ lastFailure: _, ...rest }: Entry) => rest;
 const verbs = {
   install: "Install connector",
   enable: "Enable",
@@ -119,7 +123,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
       setConfirm((current) => {
         if (!current || current.host !== reply.host || current.account !== reply.account) return null;
         const entry = reply.entries.find((row) => row.id === current.entry.id);
-        return entry && JSON.stringify(entry) === JSON.stringify(current.entry) ? { ...current, entry } : null;
+        return entry && JSON.stringify(withoutFailure(entry)) === JSON.stringify(withoutFailure(current.entry))
+          ? { ...current, entry }
+          : null;
       });
     } catch {
       if (ticket !== seq.current) return;
@@ -232,6 +238,14 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       <code data-agent-path>{entry.agentPath}</code>
                     </div>
                   )}
+                  {entry.shadowed?.map((copy) => (
+                    <div key={`${copy.program}:${copy.path}`} data-shadowed={copy.state}>
+                      {copy.program} at <code>{copy.path}</code>:{" "}
+                      {copy.state === "not_executable"
+                        ? "present but cannot run (no execute permission, or a broken link)"
+                        : "not used, an earlier copy on the search path takes precedence"}
+                    </div>
+                  ))}
                   {entry.missing && (
                     <div data-missing>
                       Needs <code>{entry.missing.program}</code>.{" "}
@@ -283,6 +297,16 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                           ? "Connection check failed"
                           : "Connection not checked"}
                   </div>
+                  {entry.lastFailure && (
+                    <HarnessLastFailure
+                      key={`${entry.id}:${entry.lastFailure.time ?? ""}`}
+                      client={client}
+                      host={host}
+                      hostName={inventory.host}
+                      id={entry.id}
+                      failure={entry.lastFailure}
+                    />
+                  )}
                   {entry.turnLoginRequired && <div>Sign-in required during a session turn.</div>}
                   {operation && (
                     <div role="status">

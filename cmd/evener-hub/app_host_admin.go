@@ -44,8 +44,8 @@ import (
 // schema,getLayer}, marketplace/{list,browse,refresh}, plugin/{list,components,
 // preview,checkUpdates}, auth/{status,test,list}, settings/agentsDoc/get, the
 // discovery helpers (paths/complete, path/validate, projects/recent,
-// harnesses/list, spawn/slashCatalog, git/head), and model/list — stays on
-// AdminCall.
+// harnesses/list, harness/diagnostic, spawn/slashCatalog, git/head), and
+// model/list — stays on AdminCall.
 var remoteHostAdminMutationMethods = map[string]struct{}{
 	appwire.MethodEvenerHarnessAction: {},
 

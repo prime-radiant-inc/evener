@@ -754,11 +754,12 @@ func TestServeACPDelegationStartRefusalMatrix(t *testing.T) {
 // resumability with the spawn_failed reason, landing closed.
 func TestServeACPDelegationSpawnFailureClosesChild(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		mode string
+		name       string
+		mode       string
+		wantReason string
 	}{
-		{"authentication refused", "auth-refused"},
-		{"session never opens", "session-new-exit"},
+		{"authentication refused", "auth-refused", string(acpdiag.ClassLoginRequired)},
+		{"session never opens", "session-new-exit", string(acpdiag.ClassExited)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const harnessID = "child-doomed"
@@ -785,6 +786,9 @@ func TestServeACPDelegationSpawnFailureClosesChild(t *testing.T) {
 			settled := waitDelegationSettled(t, session, 20, start.Run)
 			if settled.Outcome != string(appwire.DelegateOutcomeFailed) {
 				t.Fatalf("spawn failure outcome = %q, want %q", settled.Outcome, appwire.DelegateOutcomeFailed)
+			}
+			if settled.Reason != tc.wantReason {
+				t.Fatalf("spawn failure reason = %q, want %q", settled.Reason, tc.wantReason)
 			}
 			if settled.Phase != string(appwire.DelegatePhaseClosed) {
 				t.Fatalf("spawn failure phase = %q, want %q", settled.Phase, appwire.DelegatePhaseClosed)
@@ -848,6 +852,15 @@ func TestDelegateChildFailureRecordsHistory(t *testing.T) {
 	journal, err := os.ReadFile(schema.SessionDelegateJournalPath(f.state, entry.SessionID))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if settled.Reason != string(got.Class) {
+		t.Fatalf("settled reason = %q, want the recorded class %q", settled.Reason, got.Class)
+	}
+	if settled.Text == "" {
+		t.Fatal("settled run carries no text")
+	}
+	if got.PATH != "" && strings.Contains(settled.Text, got.PATH) {
+		t.Fatalf("settled text carries the PATH detail: %q", settled.Text)
 	}
 	for name, text := range map[string]string{"reason": settled.Reason, "text": settled.Text, "journal": string(journal)} {
 		if strings.Contains(text, harnessTextMarker) {

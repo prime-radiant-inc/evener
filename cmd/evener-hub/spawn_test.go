@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
@@ -2603,5 +2604,86 @@ func TestHubLogLineCarriesNoHarnessOutput(t *testing.T) {
 	}
 	if strings.Contains(hubLog.String(), diagnosticMarker) {
 		t.Fatalf("harness output reached the hub log:\n%s", hubLog.String())
+	}
+}
+
+// recordLaunchDiagnostic records what the worker saved as the given record
+// function says, and leaves the file for the caller's single removal.
+func TestRecordLaunchDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		record    func(root, path string) (acpdiag.Diagnostic, bool, error)
+		wantClass acpdiag.Class
+	}{
+		{"record", acpdiag.RecordLaunchFile, acpdiag.ClassHarnessError},
+		{"record timed out", acpdiag.RecordTimedOutLaunchFile, acpdiag.ClassTimedOut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			root, err := userdirs.DefaultStateRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "daemon.log.diagnostic.json")
+			saved := acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError, Step: "session_new", Exit: acpdiag.Exit{Code: 3, Confirmed: true}}
+			if err := acpdiag.WriteLaunchFile(path, saved); err != nil {
+				t.Fatal(err)
+			}
+			recordLaunchDiagnostic(io.Discard, path, tc.record)
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("launch file after recording: %v, want it left for the caller", err)
+			}
+			d, found, err := acpdiag.Load(root, "pi")
+			if err != nil || !found {
+				t.Fatalf("Load = %v, %v; want a recorded diagnostic", found, err)
+			}
+			if d.Class != tc.wantClass || d.Step != saved.Step || d.Exit != saved.Exit {
+				t.Fatalf("recorded diagnostic = %+v, want class %q and the worker's step and exit", d, tc.wantClass)
+			}
+		})
+	}
+}
+
+// The error a failed ACP start returns carries the diagnostic the worker
+// saved, and still answers the refused-before-creation question.
+func TestSpawnACPFailureCarriesLaunchDiagnostic(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	err := spawnACPFresh(diagnosticWritingWorker(t, dir), filepath.Join(dir, "run"), io.Discard)
+	d, ok := acplaunch.DiagnosticOf(err)
+	if !ok || d.Class != acpdiag.ClassHarnessError || !strings.Contains(d.Stderr, diagnosticMarker) {
+		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
+	}
+	if !spawnRefusedBeforeCreation(err, "pi") {
+		t.Fatalf("the exit error was lost behind the diagnostic: %v", err)
+	}
+}
+
+func TestSpawnACPStartupTimeoutCarriesTimedOutDiagnostic(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	bin, _ := stalledACPWorker(t, dir)
+	_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{ACPHarness: "pi"}, 500*time.Millisecond, io.Discard, nil)
+	d, ok := acplaunch.DiagnosticOf(err)
+	if !ok || d.Class != acpdiag.ClassTimedOut {
+		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
+	}
+}
+
+// A diagnostic the worker saved still reaches the caller when the host's state
+// directory cannot take the record.
+func TestRecordLaunchDiagnosticKeepsDiagnosticWhenRecordFails(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", notADir)
+	path := filepath.Join(t.TempDir(), "daemon.log.diagnostic.json")
+	if err := acpdiag.WriteLaunchFile(path, acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError}); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := recordLaunchDiagnostic(io.Discard, path, acpdiag.RecordLaunchFile)
+	if !ok || d.ID != "pi" || d.Class != acpdiag.ClassHarnessError {
+		t.Fatalf("recordLaunchDiagnostic = %+v, %t; want the worker's diagnostic", d, ok)
 	}
 }

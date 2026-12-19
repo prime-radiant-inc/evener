@@ -32,7 +32,7 @@ ios/
       Settings/ Pairing/ one directory per screen
   UITests/               UI tests, driven by accessibility identifier
   scripts/               build-app.sh, test-kit.sh, test-live.sh,
-                         ui-test.sh, capture-screen.sh,
+                         ui-test.sh, test-views.sh, capture-screen.sh,
                          capture-pairing-screens.sh, render-app-icon.swift
 ```
 
@@ -49,6 +49,8 @@ writes the full log under `ios/build/logs/`.
 ios/scripts/test-kit.sh                      # EvenerKit unit tests, on macOS
 ios/scripts/test-kit.sh --filter AppWireTests
 ios/scripts/test-live.sh                     # the tests that need a hub, against a disposable one
+ios/scripts/test-views.sh                    # EvenerUI view unit tests, in "Evener Native Pro"
+ios/scripts/test-views.sh --only LivenessWordsTests
 ios/scripts/build-app.sh --launch            # build, install, launch in "Evener Native Pro"
 ios/scripts/build-app.sh --simulator "Evener Native Duo" --launch -- -demo
 ios/scripts/ui-test.sh --only ShellTests     # UI tests, in a simulator
@@ -165,7 +167,13 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 
 ## Tests
 
-- Swift Testing (`import Testing`), in `EvenerKit`.
+- Swift Testing (`import Testing`), in `EvenerKit` and, for view logic that
+  can be tested without drawing, in `EvenerViewTests`
+  (`Packages/EvenerUI/Tests`). The views package is iOS only, so the app's
+  `Evener` scheme carries those tests and `ios/scripts/test-views.sh` runs
+  them through it in a simulator, as Swift CI does. It is
+  `ios/scripts/ui-test.sh --target EvenerViewTests`: one runner serves every
+  test target of the scheme, on the pins in `ios/Package.resolved`.
 - Test behavior through the scripted transport and the recorded fixtures.
   Never assert on copy.
 - Default tests need no network and no hub. A test that needs a hub is

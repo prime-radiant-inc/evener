@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -29,6 +30,7 @@ func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
 		Agent: "codex", AgentPath: "/usr/local/bin/codex", AgentSource: "path",
 		Missing:  &acpprofile.MissingFact{Program: "node", Install: "https://nodejs.org/"},
 		Leftover: true,
+		Shadowed: []acpprofile.Candidate{{Program: "codex", Path: "/opt/homebrew/bin/codex", State: acpprofile.CandidateShadowed}, {Program: "node", Path: "/usr/bin/node", State: acpprofile.CandidateNotExecutable}},
 	})
 	if entry.Connector != "/state/harnesses/codex/bin/codex-acp" || entry.ConnectorVersion != "2.12.1" {
 		t.Fatalf("connector facts: %+v", entry)
@@ -41,6 +43,13 @@ func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
 	}
 	if !entry.Leftover {
 		t.Fatalf("leftover fact: %+v", entry)
+	}
+	want := []appwire.HarnessCandidate{{Program: "codex", Path: "/opt/homebrew/bin/codex", State: "shadowed"}, {Program: "node", Path: "/usr/bin/node", State: "not_executable"}}
+	if !slices.Equal(entry.Shadowed, want) {
+		t.Fatalf("shadowed copies: %+v", entry.Shadowed)
+	}
+	if bare := harnessEntry(acpprofile.InventoryEntry{ID: "codex"}); bare.Shadowed != nil {
+		t.Fatalf("no shadowed copies must stay nil: %+v", bare.Shadowed)
 	}
 }
 
@@ -688,4 +697,169 @@ func TestHarnessRecoveryWaitsForAnActiveOperation(t *testing.T) {
 			t.Fatalf("recovery verified a tree under an active operation")
 		}
 	})
+}
+
+func harnessListRows(t *testing.T, h *harnessAdmin) map[string]appwire.HarnessEntry {
+	t.Helper()
+	result, err := h.list(t.Context(), appwire.EmptyParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]appwire.HarnessEntry{}
+	for _, e := range result.Entries {
+		rows[e.ID] = e
+	}
+	return rows
+}
+
+func TestHarnessListCarriesTheLatestFailureSummary(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acpdiag.Record(root, recordedDiagnostic(t, "fixture")); err != nil {
+		t.Fatal(err)
+	}
+	rows := harnessListRows(t, new(harnessAdmin))
+	row := rows["fixture"]
+	f := row.LastFailure
+	if f == nil {
+		t.Fatal("fixture row has no LastFailure")
+	}
+	if f.Class != "harness_error" || f.Headline == "" {
+		t.Fatalf("LastFailure = %+v", f)
+	}
+	if f.Path != "" || f.Account != "" || f.Stderr != "" || f.Error != "" || f.Peer != nil || f.DeclaredEnv != nil {
+		t.Fatalf("LastFailure carries detail: %+v", f)
+	}
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range diagnosticMarkers {
+		if strings.Contains(string(data), m) {
+			t.Errorf("row carries marker %q", m)
+		}
+	}
+	if rows["opencode"].LastFailure != nil {
+		t.Fatal("opencode row carries another harness's failure")
+	}
+}
+
+func TestHarnessListOmitsUnreadableRecord(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "harness-diagnostics")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture.json"), []byte(`{"id":"fixture","stderr":"RECORD-MARKER`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows := harnessListRows(t, new(harnessAdmin))
+	if _, ok := rows["fixture"]; !ok {
+		t.Fatal("fixture row missing")
+	}
+	if rows["fixture"].LastFailure != nil {
+		t.Fatal("unreadable record produced a LastFailure")
+	}
+	if _, ok := rows["opencode"]; !ok {
+		t.Fatal("other rows were not listed")
+	}
+}
+
+func TestHarnessListNeverRunsTheAgent(t *testing.T) {
+	dir := acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	count := filepath.Join(dir, "runs")
+	body := fmt.Sprintf("#!/bin/sh\necho ran >> %q\n", count)
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := acpdiag.Record(root, recordedDiagnostic(t, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	for range 2 {
+		if harnessListRows(t, h)["opencode"].LastFailure == nil {
+			t.Fatal("opencode row has no LastFailure")
+		}
+	}
+	if _, err := os.Stat(count); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("agent ran during list: %v", err)
+	}
+}
+
+func TestHarnessDiagnosticRequestReturnsDetailAndText(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acpdiag.Record(root, recordedDiagnostic(t, "fixture")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Diagnostic == nil {
+		t.Fatal("no Diagnostic")
+	}
+	if !strings.Contains(got.Diagnostic.Stderr, "STDERR-MARKER-7d1") || got.Diagnostic.Peer == nil || got.Diagnostic.Peer.Message != "PEER-MARKER-7d1" {
+		t.Fatalf("Diagnostic lacks detail: %+v", got.Diagnostic)
+	}
+	loaded, found, err := acpdiag.Load(root, "fixture")
+	if err != nil || !found {
+		t.Fatalf("Load = %v, %v", found, err)
+	}
+	if got.Text != acpdiag.Render(loaded) || !strings.Contains(got.Text, "STDERR-MARKER-7d1") {
+		t.Fatalf("Text = %q", got.Text)
+	}
+}
+
+func TestHarnessDiagnosticRequestWithoutRecordIsEmpty(t *testing.T) {
+	acpTestHost(t)
+	got, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Diagnostic != nil || got.Text != "" {
+		t.Fatalf("response = %+v", got)
+	}
+}
+
+func TestHarnessDiagnosticRequestRejectsANonProfileID(t *testing.T) {
+	acpTestHost(t)
+	_, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "../escape"})
+	assertWireCode(t, err, appwire.CodeInvalidParams)
+}
+
+func TestHarnessDiagnosticRequestUnreadableRecordIsUnavailable(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "harness-diagnostics")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture.json"), []byte(`{"id":"fixture","stderr":"RECORD-MARKER`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
+	assertWireCode(t, err, appwire.CodeUnavailable)
+	if strings.Contains(err.Error(), "RECORD-MARKER") {
+		t.Fatalf("error echoes the record: %v", err)
+	}
 }

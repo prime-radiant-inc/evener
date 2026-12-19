@@ -1453,6 +1453,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	h := &harnessAdmin{cfg: cfg}
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessList, h.list)
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessAction, h.action)
+	appserver.HandleTyped(server.Router(), appwire.MethodEvenerHarnessDiagnostic, h.diagnostic)
 	// The controller is constructed whenever a registry is wired because the
 	// notices sweep needs its Copilot record observation even when no
 	// providers.toml location resolves. Registration itself decides how much of

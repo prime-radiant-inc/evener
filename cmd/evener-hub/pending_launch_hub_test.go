@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -13,6 +14,8 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -193,4 +196,31 @@ func TestPendingLaunchKeepsPastSessionReadAndListServing(t *testing.T) {
 	if !slices.ContainsFunc(list.Data, func(candidate appwire.Thread) bool { return candidate.ID == sessionID }) {
 		t.Fatal("thread/list omitted the restoring session's saved projection")
 	}
+}
+
+// A caller that joins a launch which then fails gets the diagnostic the
+// launching caller's error carried.
+func TestJoinedResumeCarriesDiagnostic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, sources, sessionID, _ := pendingLaunchFixture(t)
+		locks := hubcore.NewResumeLocks()
+		defer locks.Close()
+		cfg.ResumeLocks = locks
+		claim, created := locks.ClaimPendingLaunch(sessionID, time.Minute)
+		if !created {
+			t.Fatal("claim was not created")
+		}
+		joined := make(chan error, 1)
+		go func() {
+			_, err := hubThreadResume(t.Context(), cfg, sources, appwire.ThreadResumeParams{Ref: "local:" + sessionID})
+			joined <- err
+		}()
+		synctest.Wait()
+		d := acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassHarnessError, Stderr: diagnosticMarker}
+		claim.Settle(rendezvous.Entry{}, acplaunch.WithDiagnostic(errors.New("restore failed"), d, true))
+		data := decodeWireDiagnosticData(t, <-joined)
+		if data.Diagnostic == nil || data.Diagnostic.Class != string(d.Class) || !strings.Contains(data.DiagnosticText, diagnosticMarker) {
+			t.Fatalf("joined resume data = %+v", data)
+		}
+	})
 }

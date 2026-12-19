@@ -2,6 +2,8 @@ import {
   configFingerprint,
   createTranscriptProjector,
   formatQuoteBlock,
+  type HarnessDiagnosticReport,
+  harnessDiagnosticOf,
   needsHarnessReconnect,
   resolveEffectiveConfig,
   sessionActionError,
@@ -52,6 +54,7 @@ import {
   VisuallyHidden,
 } from "../../widgets";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
+import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { withMissingDetail } from "../spawn/startThread";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
 import { ACPPermissionCard } from "./ACPPermissionCard";
@@ -969,9 +972,11 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
 
 function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
   const [pending, setPending] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<HarnessDiagnosticReport>();
   const toasts = useToasts();
   const reconnect = async () => {
     setPending(true);
+    setDiagnostic(undefined);
     try {
       await threadsStore.getState().reconnectHarness(sessionRef);
     } catch (error) {
@@ -979,14 +984,24 @@ function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
       // fact a launch refusal does, so the operator gets the install pointer
       // here too: same URL guard, same message for every other refusal.
       toasts.push("error", withMissingDetail(sessionActionError("Could not resume harness", error), error));
+      setDiagnostic(harnessDiagnosticOf(error));
     } finally {
       setPending(false);
     }
   };
   return (
-    <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
-      Resume harness
-    </Button>
+    <>
+      <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
+        Resume harness
+      </Button>
+      {diagnostic && (
+        <HarnessDiagnosticNotice
+          data-testid="resume-harness-diagnostic"
+          diagnostic={diagnostic.diagnostic}
+          text={diagnostic.text}
+        />
+      )}
+    </>
   );
 }
 

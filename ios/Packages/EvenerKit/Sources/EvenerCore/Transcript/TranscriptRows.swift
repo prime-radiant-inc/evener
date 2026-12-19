@@ -226,6 +226,10 @@ public struct Notice: Hashable, Sendable {
     public var hint: String?
     /// When an approval decision was made.
     public var decidedAt: Date?
+
+    /// Whether the notice is one a person should see. It is drawn as a
+    /// warning, apart from the conversation's rows.
+    public var needsAttention: Bool { tone == .attention || tone == .warning }
 }
 
 /// Something that went wrong, drawn as a failure row.
