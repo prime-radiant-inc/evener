@@ -109,9 +109,11 @@ func NextStep(d Diagnostic) string {
 	if acpprofile.ValidID(d.ID) {
 		id = d.ID
 	}
+	doctor := "evener doctor harnesses --harness " + id
+	check := "evener harness check " + id + " or " + doctor
 	switch d.Class {
 	case ClassRegistryUnreadable:
-		return "fix the harness registry file on the host (evener doctor harnesses --harness " + id + " shows the registry error), then check the harness again"
+		return "fix the harness registry file on the host (" + doctor + " shows the registry error), then check the harness again"
 	case ClassNotEnabled:
 		return "enable the harness in Settings, External harnesses"
 	case ClassProgramMissing:
@@ -132,13 +134,13 @@ func NextStep(d Diagnostic) string {
 	case ClassProtocolMismatch:
 		return "update the harness or its connector to a version that speaks a supported ACP protocol"
 	case ClassHarnessError:
-		return "run evener harness check " + id + " or evener doctor harnesses --harness " + id + " on the host for the harness's own error"
+		return "run " + check + " on the host for the harness's own error"
 	case ClassTimedOut:
 		return "the harness did not answer in time; check its output and the host's load, then retry"
 	case ClassExited:
-		return "the harness exited on its own; run evener harness check " + id + " or evener doctor harnesses --harness " + id + " on the host for its output"
+		return "the harness exited on its own; run " + check + " on the host for its output"
 	}
-	return "run evener harness check " + id + " or evener doctor harnesses --harness " + id + " on the host for the full error, then retry"
+	return "run " + check + " on the host for the full error, then retry"
 }
 
 func indent(text, prefix string) string {
