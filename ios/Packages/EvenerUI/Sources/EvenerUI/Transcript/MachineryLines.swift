@@ -14,11 +14,14 @@ struct StepLine: View, Equatable {
     let file: WorkingFile?
     let openFile: (WorkingFile) -> Void
     let openAgent: (InlineAgent) -> Void
+    let shelf: TranscriptImageShelf
+    let openImage: (AttachmentImage) -> Void
     let openEvidence: () -> Void
     private let column = MarkColumn()
 
     nonisolated static func == (lhs: StepLine, rhs: StepLine) -> Bool {
         lhs.step == rhs.step && lhs.scope === rhs.scope && lhs.agents == rhs.agents && lhs.isOpen == rhs.isOpen && lhs.file == rhs.file
+            && lhs.shelf === rhs.shelf
     }
 
     var body: some View {
@@ -73,6 +76,14 @@ struct StepLine: View, Equatable {
                             result(activity, details: details)
                         }
                         .zIndex(-1)
+                        // The images the call returned are part of its glance.
+                        if !activity.images.isEmpty {
+                            ImageStrip(
+                                images: activity.images, fromSender: false, shelf: shelf,
+                                read: { [scope] in try await scope.imageData(for: $0) }, open: openImage
+                            )
+                            .padding(.bottom, Space.s)
+                        }
                         FullDetailsRow(details: details, open: openEvidence)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
