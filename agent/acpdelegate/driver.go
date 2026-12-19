@@ -29,8 +29,8 @@ type Ending struct {
 	// Error explains a failed run and is empty otherwise. For a failed start it
 	// is the diagnostic's Summary tier rendered as text: the failure class, its
 	// next step and the resolved launch facts, with no harness output. The
-	// parent model reads it through delegate_read, and the next step is
-	// addressed to the host operator, so the parent relays it to the user.
+	// parent model reads it through delegate_read; the text's next step is
+	// addressed to the host operator.
 	Error string
 	// Text is the child's captured trailing assistant text.
 	Text string
