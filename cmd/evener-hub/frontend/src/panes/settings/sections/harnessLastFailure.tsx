@@ -70,6 +70,10 @@ export function HarnessLastFailure({
       </div>
       <div data-last-failure-headline>{failure.headline}</div>
       <div data-last-failure-next-step>{failure.nextStep}</div>
+      <div data-doctor-command>
+        To see the full report, run this on {hostName}:
+        <ShellCommandBlock command={`evener doctor harnesses --harness ${id}`} />
+      </div>
       <Disclosure summary="Harness output" open={open} onOpenChange={changeOpen} data-testid={`harness-output-${id}`}>
         {output && (
           <div data-diagnostic-state={output.state}>
@@ -86,10 +90,6 @@ export function HarnessLastFailure({
           </div>
         )}
       </Disclosure>
-      <div data-doctor-command>
-        To see the full report, run this on {hostName}:
-        <ShellCommandBlock command={`evener doctor harnesses --harness ${id}`} />
-      </div>
     </div>
   );
 }
