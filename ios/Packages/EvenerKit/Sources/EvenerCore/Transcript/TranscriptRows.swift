@@ -162,6 +162,18 @@ public struct Activity: Hashable, Sendable {
         }
         return end.timeIntervalSince(start)
     }
+
+    /// The lines an edit or a patch added and removed. The counts come from
+    /// the call's arguments, which say what it asked for, so they stand for
+    /// what it changed only once it completed without failing.
+    public var appliedChanges: DiffStats? {
+        guard state == .completed else { return nil }
+        return switch summary {
+        case .editFile(_, let diff): diff
+        case .applyPatch(_, let diff): diff
+        default: nil
+        }
+    }
 }
 
 /// An immutable item behind a reference. Equal when it is the same storage,
