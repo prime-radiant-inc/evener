@@ -375,6 +375,52 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
 		expect(renderedText(tree)).toContain("HEADLINE-MARKER");
 	});
+
+	describe("a saved harness failure on a thread that offers Resume harness", () => {
+		const savedFailure = {
+			id: "diag-saved",
+			launcher: "hub",
+			class: "exited",
+			headline: "SAVED-HEADLINE-MARKER",
+			nextStep: "NEXT-STEP-MARKER",
+			elapsedMs: 10,
+			exit: {},
+			resolution: {},
+		};
+		const resumableWithSavedFailure = (ref: string) => {
+			const served = thread(ref, "idle");
+			served.evener.harness = "pi";
+			Object.assign(served.evener, {
+				resumeRequired: true,
+				resumeOnlyFoldable: false,
+				capabilities: { ...CAPABILITIES, send: false, queue: false },
+				harnessFailure: savedFailure,
+				harnessFailureText: "SAVED-TEXT-MARKER",
+			});
+			return served;
+		};
+
+		it("shows beside Resume harness until a resume has its own diagnostic", async () => {
+			const { tree } = await mount(resumableWithSavedFailure("ref-acp-reconnect-saved-failure"));
+			await settle();
+			expect(markers(tree, "session-notice")).toEqual(["reconnectHarness"]);
+			expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
+			expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(false);
+		});
+
+		it("yields to the diagnostic of a refused resume", async () => {
+			const { tree, hub } = await mount(resumableWithSavedFailure("ref-acp-reconnect-refused"));
+			hub.client.resumeThread = async () => {
+				throw new WireError("refused", -32014, {
+					diagnostic: { id: "diag-resume", launcher: "hub", class: "exited", headline: "RESUME-HEADLINE-MARKER" },
+					diagnosticText: "RESUME-TEXT-MARKER",
+				});
+			};
+			await press(tree, "Resume harness");
+			expect(hasTestID(tree, "resume-harness-diagnostic")).toBe(true);
+			expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(false);
+		});
+	});
 });
 
 it("Retry continues an image-only failed turn without reattaching it", async () => {
