@@ -810,3 +810,241 @@ func TestMCPLogoutRefusesUnresolvableTrustedCommandURL(t *testing.T) {
 		t.Fatalf("challenge after failed logout found=%t, err=%v; want preserved", found, err)
 	}
 }
+
+func TestMCPLogoutMalformedProjectConfigHonorsExplicitOverride(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+
+	newMalformedProject := func(t *testing.T) string {
+		t.Helper()
+		projectDir := t.TempDir()
+		gittest.Run(t, projectDir, "init", "-q")
+		if err := os.MkdirAll(filepath.Join(projectDir, ".evener"), 0o755); err != nil {
+			t.Fatalf("MkdirAll project config dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(projectDir, ".evener", "mcp.json"), []byte(`{invalid`), 0o600); err != nil {
+			t.Fatalf("writing malformed project mcp.json: %v", err)
+		}
+		return projectDir
+	}
+
+	t.Run("explicit mcp-config target succeeds", func(t *testing.T) {
+		const endpointURL = "https://logout-malformed-project-explicit.example.test/mcp"
+		endpoint := mcpCanonicalEndpoint(t, endpointURL)
+		configPath := filepath.Join(t.TempDir(), "mcp.json")
+		writeMCPConfigFile(t, configPath, map[string]map[string]any{
+			"alpha": {
+				"type":  "http",
+				"url":   endpointURL,
+				"oauth": map[string]any{"clientId": "explicit-client", "clientSecret": "explicit-secret"},
+			},
+		})
+		stateDir := filepath.Join(t.TempDir(), "state")
+		storeRoot := filepath.Join(stateDir, "mcp-oauth")
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", newMalformedProject(t), "--state-dir", stateDir,
+			"--mcp-config", configPath, "alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+		}
+		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+			t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+			t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+		}
+		if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
+			t.Fatalf("challenge after logout found=%t, err=%v; want none", found, err)
+		}
+	})
+
+	t.Run("global target still refuses", func(t *testing.T) {
+		const endpointURL = "https://logout-malformed-project-global-refuse.example.test/mcp"
+		endpoint := mcpCanonicalEndpoint(t, endpointURL)
+		writeMCPConfigFile(t, filepath.Join(configHome, "evener", "mcp.json"), map[string]map[string]any{
+			"alpha": {
+				"type":  "http",
+				"url":   endpointURL,
+				"oauth": map[string]any{"clientId": "global-client", "clientSecret": "global-secret"},
+			},
+		})
+		stateDir := filepath.Join(t.TempDir(), "state")
+		storeRoot := filepath.Join(stateDir, "mcp-oauth")
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", newMalformedProject(t), "--state-dir", stateDir, "alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err == nil {
+			t.Fatalf("logout accepted malformed project config shadowing global: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		if strings.Contains(stdout.String(), "deleted=true") {
+			t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 1 {
+			t.Fatalf("global tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+		}
+		if _, found, err := store.LoadChallenge(endpoint); err != nil || !found {
+			t.Fatalf("global challenge after failed logout found=%t, err=%v; want preserved", found, err)
+		}
+	})
+}
+
+func TestMCPLogoutPluginSelectionScopesDecodeFailures(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+
+	t.Run("disabled malformed duplicate does not veto selected copy", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		const endpointURL = "https://logout-duplicate-selected.example.test/mcp"
+		endpoint := mcpCanonicalEndpoint(t, endpointURL)
+
+		pluginRoot := t.TempDir()
+		mgr := plugins.NewManager(pluginRoot)
+		duplicateDir := installMCPTestPlugin(t, mgr, "plug", false, map[string]map[string]any{
+			"alpha": {"type": "http", "url": "https://logout-duplicate-shadowed.example.test/mcp"},
+		})
+		if err := os.WriteFile(filepath.Join(duplicateDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+			t.Fatalf("writing malformed duplicate plugin MCP config: %v", err)
+		}
+		selectedDir := filepath.Join(t.TempDir(), "plug")
+		if err := os.MkdirAll(filepath.Join(selectedDir, ".claude-plugin"), 0o755); err != nil {
+			t.Fatalf("creating selected plugin manifest dir: %v", err)
+		}
+		manifest, err := json.Marshal(map[string]any{"name": "plug", "version": "1.0.0"})
+		if err != nil {
+			t.Fatalf("marshaling selected plugin manifest: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(selectedDir, ".claude-plugin", "plugin.json"), manifest, 0o644); err != nil {
+			t.Fatalf("writing selected plugin manifest: %v", err)
+		}
+		writeMCPConfigFile(t, filepath.Join(selectedDir, ".mcp.json"), map[string]map[string]any{
+			"alpha": {
+				"type":  "http",
+				"url":   endpointURL,
+				"oauth": map[string]any{"clientId": "plugin-client", "clientSecret": "plugin-secret"},
+			},
+		})
+
+		stateDir := filepath.Join(t.TempDir(), "state")
+		storeRoot := filepath.Join(stateDir, "mcp-oauth")
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--plugin-root", pluginRoot, "--plugin-dir", selectedDir,
+			"--enabled-plugins=plug", "plugin_plug_alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+		}
+		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+			t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+			t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+		}
+	})
+
+	t.Run("unrelated enabled malformed plugin does not veto global server", func(t *testing.T) {
+		configHome := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", configHome)
+		const endpointURL = "https://logout-unrelated-plugin-global.example.test/mcp"
+		endpoint := mcpCanonicalEndpoint(t, endpointURL)
+		writeMCPConfigFile(t, filepath.Join(configHome, "evener", "mcp.json"), map[string]map[string]any{
+			"alpha": {
+				"type":  "http",
+				"url":   endpointURL,
+				"oauth": map[string]any{"clientId": "global-client", "clientSecret": "global-secret"},
+			},
+		})
+
+		pluginRoot := t.TempDir()
+		mgr := plugins.NewManager(pluginRoot)
+		otherDir := installMCPTestPlugin(t, mgr, "other", true, map[string]map[string]any{
+			"alpha": {"type": "http", "url": "https://logout-unrelated-shadow.example.test/mcp"},
+		})
+		if err := os.WriteFile(filepath.Join(otherDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+			t.Fatalf("writing malformed unrelated plugin MCP config: %v", err)
+		}
+
+		stateDir := filepath.Join(t.TempDir(), "state")
+		storeRoot := filepath.Join(stateDir, "mcp-oauth")
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--plugin-root", pluginRoot, "--enabled-plugins=other", "alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+		}
+		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+			t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+			t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+		}
+	})
+
+	t.Run("malformed selected plugin owning target still refuses", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		const endpointURL = "https://logout-malformed-selected-plugin.example.test/mcp"
+		endpoint := mcpCanonicalEndpoint(t, endpointURL)
+		pluginRoot := t.TempDir()
+		mgr := plugins.NewManager(pluginRoot)
+		pluginDir := installMCPTestPlugin(t, mgr, "plug", true, map[string]map[string]any{
+			"alpha": {"type": "http", "url": endpointURL},
+		})
+		if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+			t.Fatalf("writing malformed selected plugin MCP config: %v", err)
+		}
+		stateDir := filepath.Join(t.TempDir(), "state")
+		storeRoot := filepath.Join(stateDir, "mcp-oauth")
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--plugin-root", pluginRoot, "plugin_plug_alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err == nil {
+			t.Fatalf("logout accepted malformed selected plugin owning target: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		if strings.Contains(stdout.String(), "deleted=true") {
+			t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 1 {
+			t.Fatalf("tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+		}
+		if _, found, err := store.LoadChallenge(endpoint); err != nil || !found {
+			t.Fatalf("challenge after failed logout found=%t, err=%v; want preserved", found, err)
+		}
+	})
+}

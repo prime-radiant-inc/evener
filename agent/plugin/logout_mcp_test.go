@@ -72,7 +72,7 @@ func TestDiscoverPluginMCPConfigsLogoutFileDecodeFailureErrors(t *testing.T) {
 	})
 }
 
-func TestDiscoverPluginMCPConfigsLogoutMalformedLowerFileWithManifestTarget(t *testing.T) {
+func TestResolveLogoutServerMalformedLowerFileWithManifestTarget(t *testing.T) {
 	pluginDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
 		t.Fatal(err)
@@ -85,23 +85,22 @@ func TestDiscoverPluginMCPConfigsLogoutMalformedLowerFileWithManifestTarget(t *t
 		t.Fatalf("strict = (%+v, %v, %v), want manifest server and one lower-file warning", strictConfigs, warnings, err)
 	}
 
-	logoutConfigs, _, err := discoverPluginMCPConfigsWithLaunchEnvModeForTarget(
-		pluginDir, inline, "plug", nil, mcpconfig.LogoutDiscovery, "plugin_plug_alpha")
+	instance := Instance{Dir: pluginDir, Manifest: Manifest{Name: "plug", MCPServers: inline}}
+	logoutConfig, found, err := ResolveLogoutServer(instance, nil, "alpha")
 	if err != nil {
 		t.Fatalf("logout discovery for manifest target: %v", err)
 	}
-	if len(logoutConfigs) != 1 || logoutConfigs[0].Name != "plugin_plug_alpha" ||
-		logoutConfigs[0].URL != "https://plugin-manifest.example.test/mcp" || logoutConfigs[0].EndpointUnresolved {
-		t.Fatalf("logout configs = %+v, want resolved manifest target", logoutConfigs)
+	if !found || logoutConfig.Name != "plugin_plug_alpha" ||
+		logoutConfig.URL != "https://plugin-manifest.example.test/mcp" || logoutConfig.EndpointUnresolved {
+		t.Fatalf("logout config = (%+v, %v), want resolved manifest target", logoutConfig, found)
 	}
 
-	if _, _, err := discoverPluginMCPConfigsWithLaunchEnvModeForTarget(
-		pluginDir, inline, "plug", nil, mcpconfig.LogoutDiscovery, "plugin_plug_beta"); !errors.Is(err, ErrLogoutMCPConfig) {
+	if _, found, err := ResolveLogoutServer(instance, nil, "beta"); !errors.Is(err, ErrLogoutMCPConfig) || found {
 		t.Fatalf("logout discovery target missing from manifest error = %v, want ErrLogoutMCPConfig", err)
 	}
 }
 
-func TestDiscoverPluginMCPConfigsLogoutMalformedLowerFileWithUnresolvedManifestTarget(t *testing.T) {
+func TestResolveLogoutServerMalformedLowerFileWithUnresolvedManifestTarget(t *testing.T) {
 	const missingEnv = "EVENER_TEST_UNSET_MANIFEST_LOGOUT_ENDPOINT"
 	t.Setenv(missingEnv, "")
 	if err := os.Unsetenv(missingEnv); err != nil {
@@ -112,12 +111,12 @@ func TestDiscoverPluginMCPConfigsLogoutMalformedLowerFileWithUnresolvedManifestT
 		t.Fatal(err)
 	}
 	inline := json.RawMessage(`{"alpha":{"type":"http","url":"https://${` + missingEnv + `}.example.test/mcp"}}`)
-	logoutConfigs, _, err := discoverPluginMCPConfigsWithLaunchEnvModeForTarget(
-		pluginDir, inline, "plug", nil, mcpconfig.LogoutDiscovery, "plugin_plug_alpha")
+	instance := Instance{Dir: pluginDir, Manifest: Manifest{Name: "plug", MCPServers: inline}}
+	logoutConfig, found, err := ResolveLogoutServer(instance, nil, "alpha")
 	if err != nil {
 		t.Fatalf("logout discovery for unresolved manifest target: %v", err)
 	}
-	if len(logoutConfigs) != 1 || logoutConfigs[0].Name != "plugin_plug_alpha" || !logoutConfigs[0].EndpointUnresolved {
-		t.Fatalf("logout configs = %+v, want unresolved manifest target retained", logoutConfigs)
+	if !found || logoutConfig.Name != "plugin_plug_alpha" || !logoutConfig.EndpointUnresolved {
+		t.Fatalf("logout config = (%+v, %v), want unresolved manifest target retained", logoutConfig, found)
 	}
 }

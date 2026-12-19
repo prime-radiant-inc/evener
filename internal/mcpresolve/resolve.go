@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -38,11 +37,9 @@ type Inputs struct {
 	// stays in its layer to shadow lower-priority declarations instead of
 	// failing the server entry.
 	TolerantOAuth bool
-	// TargetServer names the server a tolerant logout is resolving. When the
-	// named server is already declared by a layer above plugins, plugin decode
-	// failures are not fatal unless the failing plugin was explicitly selected.
-	// Otherwise a plugin decode failure is fatal only when the failing plugin
-	// could supply that server's namespaced name.
+	// TargetServer names the server a tolerant logout is resolving. Server
+	// layers and selected plugin candidates resolve that named target in
+	// precedence order.
 	TargetServer string
 }
 
@@ -53,33 +50,6 @@ type Result struct {
 	Warnings []string
 	// LaunchEnv is the launch environment overlay used to expand layers.
 	LaunchEnv map[string]string
-}
-
-type pluginLoadFailure struct {
-	name string
-	err  error
-}
-
-// logoutPluginFailureFatal reports whether a tolerant logout must refuse
-// deletion because this plugin candidate's MCP config could not be decoded.
-func logoutPluginFailureFatal(in Inputs, pluginName string, targetInHigherLayer bool) bool {
-	if pluginName == "" {
-		// The candidate's manifest name could not be established, so it cannot
-		// be ruled out as the supplier of the target declaration.
-		return true
-	}
-	if in.EnabledPlugins != nil && slices.Contains(*in.EnabledPlugins, pluginName) {
-		// A required selection that failed to decode is still an invalid
-		// selection, even when a higher-precedence layer supplies the server.
-		return true
-	}
-	if targetInHigherLayer {
-		return false
-	}
-	if in.TargetServer == "" {
-		return true
-	}
-	return strings.HasPrefix(in.TargetServer, "plugin_"+pluginName+"_")
 }
 
 // Resolve resolves the explicit config layers, global/project discovery, and
@@ -98,6 +68,9 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	if in.TolerantOAuth {
 		mode = mcpconfig.LogoutDiscovery
 	}
+	if in.TolerantOAuth && in.TargetServer != "" {
+		return resolveLogoutTarget(ctx, env, in, mode)
+	}
 	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnvMode(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv, mode)
 	if err != nil {
 		return Result{}, err
@@ -107,44 +80,12 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 		return Result{}, err
 	}
 	result := Result{Warnings: append([]string(nil), baseWarnings...), LaunchEnv: in.LaunchEnv}
-	targetInHigherLayer := false
-	if in.TolerantOAuth && in.TargetServer != "" {
-		_, inBase := Find(baseConfigs, in.TargetServer)
-		_, inOverride := Find(overrideConfigs, in.TargetServer)
-		targetInHigherLayer = inBase || inOverride
-	}
-	if targetInHigherLayer && (in.EnabledPlugins == nil || len(*in.EnabledPlugins) == 0) {
-		// A declaration above every plugin layer already identifies the named
-		// server, and there is no required plugin selection to validate.
-		result.Configs = mcpconfig.Merge(nil, baseConfigs, overrideConfigs)
-		resolveLogoutTargetURL(in, mode, result.Configs)
-		return result, nil
-	}
 
 	var pluginConfigs []mcpconfig.ServerConfig
-	loadPlugin := func(dir string) (plugin.Instance, error) {
-		return plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
-	}
-	if in.TolerantOAuth && in.TargetServer != "" {
-		loadPlugin = func(dir string) (plugin.Instance, error) {
-			return plugin.LoadWithLaunchEnvModeForTarget(dir, in.LaunchEnv, mode, in.TargetServer)
-		}
-	}
 	if in.PluginManager != nil {
-		var logoutFailures []pluginLoadFailure
 		resolution, err := in.PluginManager.PreviewForLaunchWithLoader(ctx, in.PluginDirs, in.EnabledPlugins, func(dir string) (plugin.Instance, error) {
-			instance, loadErr := loadPlugin(dir)
-			if in.TolerantOAuth && loadErr != nil && errors.Is(loadErr, plugin.ErrLogoutMCPConfig) {
-				name, _ := plugin.ManifestName(dir)
-				logoutFailures = append(logoutFailures, pluginLoadFailure{name: name, err: loadErr})
-			}
-			return instance, loadErr
+			return plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
 		})
-		for _, failure := range logoutFailures {
-			if logoutPluginFailureFatal(in, failure.name, targetInHigherLayer) {
-				return Result{}, fmt.Errorf("resolving plugins: %w", failure.err)
-			}
-		}
 		if err != nil {
 			// A registry failure is fail-soft when nothing was explicitly
 			// selected: the resolved MCP configs and explicit plugin
@@ -167,22 +108,8 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 			result.Warnings = append(result.Warnings, instance.MCPConfigWarnings...)
 		}
 	} else {
-		var (
-			instances []plugin.Instance
-			skipped   []plugin.SkippedPlugin
-		)
-		if in.TolerantOAuth && in.TargetServer != "" {
-			instances, skipped = plugin.LoadAllFailSoftWithLaunchEnvModeForTarget(in.PluginDirs, in.LaunchEnv, mode, in.TargetServer)
-		} else {
-			instances, skipped = plugin.LoadAllFailSoftWithLaunchEnvMode(in.PluginDirs, in.LaunchEnv, mode)
-		}
+		instances, skipped := plugin.LoadAllFailSoftWithLaunchEnvMode(in.PluginDirs, in.LaunchEnv, mode)
 		for _, skip := range skipped {
-			if in.TolerantOAuth && errors.Is(skip.Cause, plugin.ErrLogoutMCPConfig) {
-				name, _ := plugin.ManifestName(skip.Dir)
-				if logoutPluginFailureFatal(in, name, targetInHigherLayer) {
-					return Result{}, fmt.Errorf("resolving plugins: %w", skip.Cause)
-				}
-			}
 			result.Warnings = append(result.Warnings, skip.Reason)
 		}
 		for _, instance := range instances {
@@ -194,6 +121,86 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	result.Configs = mcpconfig.Merge(pluginConfigs, baseConfigs, overrideConfigs)
 	resolveLogoutTargetURL(in, mode, result.Configs)
 	return result, nil
+}
+
+// resolveLogoutTarget resolves one named logout server from declarations in
+// precedence order: explicit overrides, base CLI layers, project, global,
+// then selected plugin candidates. Lower layers are not read once a higher
+// declaration wins, and plugin MCP layers are decoded only for the selected
+// candidate whose namespace can own the target.
+func resolveLogoutTarget(ctx context.Context, env execenv.ExecutionEnvironment, in Inputs, mode mcpconfig.DiscoveryMode) (Result, error) {
+	cfg, found, err := mcpconfig.FindLogoutServer(env, in.MCPConfigFiles, in.MCPInline, in.OverrideConfigFiles, in.OverrideInline, in.LaunchEnv, in.TargetServer)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{LaunchEnv: in.LaunchEnv}
+	if found {
+		result.Configs = []mcpconfig.ServerConfig{cfg}
+		resolveLogoutTargetURL(in, mode, result.Configs)
+		// An explicitly selected plugin list still has to be valid, matching
+		// strict selection. Plugin MCP layers stay undecoded, so a malformed
+		// unrelated plugin cannot veto a higher-layer server.
+		if in.EnabledPlugins != nil && len(*in.EnabledPlugins) > 0 {
+			_, warnings, err := selectLogoutPlugins(ctx, in)
+			if err != nil {
+				return Result{}, err
+			}
+			result.Warnings = append(result.Warnings, warnings...)
+		}
+		return result, nil
+	}
+	instances, warnings, err := selectLogoutPlugins(ctx, in)
+	if err != nil {
+		return Result{}, err
+	}
+	result.Warnings = append(result.Warnings, warnings...)
+	for _, instance := range instances {
+		prefix := "plugin_" + instance.Manifest.Name + "_"
+		if !strings.HasPrefix(in.TargetServer, prefix) {
+			continue
+		}
+		localName := strings.TrimPrefix(in.TargetServer, prefix)
+		cfg, ok, err := plugin.ResolveLogoutServer(instance, in.LaunchEnv, localName)
+		if err != nil {
+			return Result{}, fmt.Errorf("resolving plugins: %w", err)
+		}
+		if ok {
+			result.Configs = []mcpconfig.ServerConfig{cfg}
+			resolveLogoutTargetURL(in, mode, result.Configs)
+			return result, nil
+		}
+	}
+	return result, nil
+}
+
+// selectLogoutPlugins applies the effective plugin selection and returns only
+// selected candidates, with their MCP layers left undecoded.
+func selectLogoutPlugins(ctx context.Context, in Inputs) ([]plugin.Instance, []string, error) {
+	var instances []plugin.Instance
+	var warnings []string
+	load := plugin.LoadForSelection
+	if in.PluginManager != nil {
+		resolution, err := in.PluginManager.PreviewForLaunchWithLoader(ctx, in.PluginDirs, in.EnabledPlugins, load)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (in.EnabledPlugins != nil && len(*in.EnabledPlugins) > 0) {
+				return nil, nil, fmt.Errorf("resolving plugins: %w", err)
+			}
+			warnings = append(warnings, fmt.Sprintf("listing installed plugins: %v", err))
+		}
+		for _, diagnostic := range resolution.Diagnostics {
+			warnings = append(warnings, diagnostic.Message)
+		}
+		for _, selectionErr := range resolution.SelectionErrors {
+			warnings = append(warnings, fmt.Sprintf("plugin %q: %s", selectionErr.Name, selectionErr.Reason))
+		}
+		instances = append(instances, resolution.SelectedInstances...)
+		return instances, warnings, nil
+	}
+	instances, skipped := plugin.LoadAllFailSoftWithLoader(in.PluginDirs, load)
+	for _, skip := range skipped {
+		warnings = append(warnings, skip.Reason)
+	}
+	return instances, warnings, nil
 }
 
 // resolveLogoutTargetURL evaluates a deferred endpoint command expression only

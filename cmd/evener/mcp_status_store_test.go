@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"primeradiant.com/evener/agent/mcpauth"
 )
 
 func TestMCPStatusReportsReachabilityWhenOAuthStoreUnavailable(t *testing.T) {
@@ -67,4 +69,59 @@ func TestMCPStatusReportsReachabilityWhenOAuthStoreUnavailable(t *testing.T) {
 			t.Fatalf("static row = %v, want available with oauth=none\nstdout=%s", staticRow, stdout.String())
 		}
 	})
+}
+
+func TestMCPStatusReadOnlyInitializedStore(t *testing.T) {
+	// Not parallel: injects TLS CA into http.DefaultTransport.
+	anonymous := startMCPOAuthTestServer(t, mcpOAuthTestOptions{prmScopes: []string{"read"}})
+	authRequired := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+	trustMCPTestServers(t, anonymous, authRequired)
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a mode-0500 directory")
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	if _, err := mcpauth.OpenStore(storeRoot); err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	locksDir := filepath.Join(storeRoot, "locks")
+	if err := os.Chmod(locksDir, 0o500); err != nil {
+		t.Fatalf("Chmod locksDir 0500: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locksDir, 0o700) })
+	probe := filepath.Join(locksDir, "write-probe")
+	if f, err := os.OpenFile(probe, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		_ = f.Close()
+		_ = os.Remove(probe)
+		t.Skip("host permits writes into a mode-0500 directory")
+	}
+	if _, err := mcpauth.OpenStore(storeRoot); err != nil {
+		t.Fatalf("OpenStore on initialized read-only layout: %v", err)
+	}
+
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"anonymous":     {"type": "http", "url": anonymous.Endpoint},
+		"auth_required": {"type": "http", "url": authRequired.Endpoint},
+	})
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ := parseMCPStatusOutput(t, stdout.String())
+	if rows["anonymous"]["status"] != "available" {
+		t.Fatalf("anonymous row = %v, want available despite read-only challenge state\nstdout=%s\nstderr=%s", rows["anonymous"], stdout.String(), stderr.String())
+	}
+	if rows["auth_required"]["status"] != "unreachable" {
+		t.Fatalf("auth_required row = %v, want unreachable with surfaced store error\nstdout=%s\nstderr=%s", rows["auth_required"], stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "challenge generation could not be read") {
+		t.Fatalf("stderr = %q, want the challenge-state store error surfaced for the OAuth challenge", stderr.String())
+	}
+	if strings.Contains(stderr.String(), storeRoot) {
+		t.Fatalf("stderr leaked the credential store path: %q", stderr.String())
+	}
 }

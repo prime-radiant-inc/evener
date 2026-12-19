@@ -605,9 +605,9 @@ func (t *authenticatingTransport) RoundTrip(request *http.Request) (*http.Respon
 	if cleared {
 		return nil, t.clearedCredentialError(clearedIssuer, clearedKind)
 	}
-	preChallengeGen, err := t.auth.Store.challengeClearGeneration(request.Context(), t.endpoint)
-	if err != nil {
-		return nil, challengeGenAuthError("", t.endpoint, err)
+	preChallengeGen, challengeGenErr := t.auth.Store.challengeClearGeneration(request.Context(), t.endpoint)
+	if challengeGenErr != nil && (credential != nil || isUnsafeStoreFileError(challengeGenErr)) {
+		return nil, challengeGenAuthError("", t.endpoint, challengeGenErr)
 	}
 	if credential != nil {
 		record, found, loadErr := t.auth.Store.LoadToken(credential.issuer, t.endpoint)
@@ -672,6 +672,10 @@ func (t *authenticatingTransport) RoundTrip(request *http.Request) (*http.Respon
 			t.markAnonymousResponse()
 		}
 		return response, nil
+	}
+	if challengeGenErr != nil {
+		closeResponse(response)
+		return nil, challengeGenAuthError("", t.endpoint, challengeGenErr)
 	}
 	if credential == nil {
 		existing, cleared, clearedIssuer, clearedKind := t.credentialState()

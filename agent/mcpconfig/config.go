@@ -1261,6 +1261,78 @@ func DiscoverExplicitWithLaunchEnvMode(extraFiles, inlineSpecs []string, launchE
 	return Merge(layer), nil
 }
 
+// FindLogoutServer resolves one named server from the non-plugin MCP config
+// layers in precedence order: explicit overrides, base CLI layers, project,
+// global. A declaration in a higher layer wins before lower layers are read,
+// including a declaration whose endpoint is unresolved. A layer that cannot
+// be decoded returns an error because it could declare target; found is false
+// only when every readable layer omits target.
+func FindLogoutServer(env execenv.ExecutionEnvironment, baseFiles, baseInline, overrideFiles, overrideInline []string, launchEnv map[string]string, target string) (ServerConfig, bool, error) {
+	trustedEnv := launchExpansionEnv(launchEnv)
+	find := func(configs []ServerConfig) (ServerConfig, bool) {
+		for _, cfg := range configs {
+			if cfg.Name == target {
+				return cfg, true
+			}
+		}
+		return ServerConfig{}, false
+	}
+	for _, explicit := range []struct {
+		files, inline []string
+	}{
+		{overrideFiles, overrideInline},
+		{baseFiles, baseInline},
+	} {
+		layer, err := readExplicitLayer(trustedEnv, explicit.files, explicit.inline, LogoutDiscovery)
+		if err != nil {
+			return ServerConfig{}, false, err
+		}
+		if cfg, ok := find(Merge(layer)); ok {
+			return cfg, true, nil
+		}
+	}
+	if env != nil {
+		untrusted := launchOverlayOnlyEnv(launchEnv)
+		if projPath := ProjectConfigPath(env); projPath != "" {
+			read, err := readLayer(projPath, layerReadOptions{
+				mode: LogoutDiscovery,
+				expand: func(s string) (string, error) {
+					return expandEnvVarsUntrustedInEnv(s, untrusted)
+				},
+			})
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					return ServerConfig{}, false, fmt.Errorf("MCP config %s: %w", projPath, err)
+				}
+			} else if cfg, ok := find(read.Configs); ok {
+				return cfg, true, nil
+			}
+		}
+	}
+	if value, _ := trustedEnv.Lookup(envvars.EVENERNoUserSkills.Name); value != "1" {
+		if globalPath := globalMCPConfigPathInEnv(trustedEnv.Lookup); globalPath != "" {
+			expand := func(s string) (string, error) {
+				return expandEnvVarsInEnv(s, trustedEnv)
+			}
+			read, err := readLayer(globalPath, layerReadOptions{
+				mode:    LogoutDiscovery,
+				trusted: true,
+				authorize: func(string, json.RawMessage) (func(string) (string, error), bool) {
+					return expand, true
+				},
+			})
+			if err != nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					return ServerConfig{}, false, fmt.Errorf("MCP config %s: %w", globalPath, err)
+				}
+			} else if cfg, ok := find(read.Configs); ok {
+				return cfg, true, nil
+			}
+		}
+	}
+	return ServerConfig{}, false, nil
+}
+
 // DiscoverWithCLIOnlyAndEvidenceForProjectEnv discovers MCP configs along with
 // CLI-only server metadata and layer evidence, applying per-server launch
 // authorization for a sandboxed delegate's project layer.
