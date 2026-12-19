@@ -5,6 +5,7 @@ import { OPERATION_POLL_MS } from "../../../stores/hostOps";
 import { useHostAttachEpoch } from "../../../stores/hosts";
 import { Button, ConfirmDialog, InlineNotice, isWebHref, Loader, PropertyList } from "../../../widgets";
 import styles from "./externalHarnesses.module.css";
+import { HarnessLastFailure } from "./harnessLastFailure";
 import { HostScopedSurface } from "./hostScopedSurface";
 import { useSettingsPoll } from "./useSettingsPoll";
 
@@ -232,6 +233,11 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       <code data-agent-path>{entry.agentPath}</code>
                     </div>
                   )}
+                  {entry.shadowed?.map((copy) => (
+                    <div key={`${copy.program}:${copy.path}`} data-shadowed={copy.state}>
+                      Another {copy.program} on the search path: <code>{copy.path}</code>
+                    </div>
+                  ))}
                   {entry.missing && (
                     <div data-missing>
                       Needs <code>{entry.missing.program}</code>.{" "}
@@ -283,6 +289,14 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                           ? "Connection check failed"
                           : "Connection not checked"}
                   </div>
+                  {entry.lastFailure && (
+                    <HarnessLastFailure
+                      key={`${entry.id}:${entry.lastFailure.time ?? ""}`}
+                      hostName={inventory.host}
+                      id={entry.id}
+                      failure={entry.lastFailure}
+                    />
+                  )}
                   {entry.turnLoginRequired && <div>Sign-in required during a session turn.</div>}
                   {operation && (
                     <div role="status">

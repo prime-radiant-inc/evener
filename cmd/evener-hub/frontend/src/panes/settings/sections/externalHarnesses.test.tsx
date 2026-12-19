@@ -569,3 +569,69 @@ test("confirming Remove sends the remove action for that harness", async () => {
   fireEvent.click(confirmButton());
   await waitFor(() => expect(mutations).toEqual([{ id: leftover.id, action: "remove" }]));
 });
+
+const failure = {
+  id,
+  time: Date.UTC(2026, 11, 19, 14, 2),
+  launcher: "session",
+  workingDir: "/work/fixture-dir",
+  class: "harness_error",
+  headline: "HEADLINE-SENTINEL",
+  nextStep: "NEXT-STEP-SENTINEL",
+  elapsedMs: 800,
+  exit: { code: 1, signal: "", byEvener: false, confirmed: true },
+  resolution: {},
+};
+function serve(entries: unknown[]) {
+  const fake = start(false);
+  fake.on("evener/host/request", () => ({ host: "beta", account, entries }) as never);
+}
+
+test("a row lists the shadowed copies of its agent and Node from the wire", async () => {
+  serve([
+    {
+      ...pi,
+      shadowed: [
+        { program: "pi", path: "/shadow-fixture/pi", state: "shadowed" },
+        { program: "node", path: "/shadow-fixture/node", state: "not_executable" },
+      ],
+    },
+    { ...pi, id: "plain", label: "Plain fixture" },
+  ]);
+  mount();
+  await screen.findByText(pi.label);
+  const copies = [...row().querySelectorAll("[data-shadowed]")];
+  expect(copies.map((c) => c.querySelector("code")?.textContent)).toEqual([
+    "/shadow-fixture/pi",
+    "/shadow-fixture/node",
+  ]);
+  expect(copies.map((c) => c.getAttribute("data-shadowed"))).toEqual(["shadowed", "not_executable"]);
+  expect(row("plain").querySelector("[data-shadowed]")).toBeNull();
+  expect(row("plain").querySelector("[data-last-failure]")).toBeNull();
+});
+
+test("a row shows the latest failure and the doctor command without changing the connection result", async () => {
+  serve([{ ...pi, installed: true, registered: true, connection: "opened", lastFailure: failure }]);
+  mount();
+  await screen.findByText(pi.label);
+  const block = row().querySelector("[data-last-failure]")!;
+  expect(block.getAttribute("data-last-failure")).toBe("harness_error");
+  expect(block.querySelector("[data-last-failure-headline]")?.textContent).toBe("HEADLINE-SENTINEL");
+  expect(block.querySelector("[data-last-failure-next-step]")?.textContent).toBe("NEXT-STEP-SENTINEL");
+  expect(block.textContent).toContain("/work/fixture-dir");
+  expect(block.querySelector("[data-last-failure-time]")).toBeTruthy();
+  expect(row().querySelector("[data-doctor-command] pre")?.textContent).toBe(`evener doctor harnesses --harness ${id}`);
+  expect(row().querySelector("[data-connection]")?.getAttribute("data-connection")).toBe("opened");
+  expect([...row().querySelectorAll("[data-action]")].map((a) => a.getAttribute("data-action"))).toEqual([
+    "disable",
+    "check",
+  ]);
+});
+
+test("a failure without a time renders no time", async () => {
+  serve([{ ...pi, lastFailure: { ...failure, time: undefined } }]);
+  mount();
+  await screen.findByText(pi.label);
+  expect(row().querySelector("[data-last-failure]")).toBeTruthy();
+  expect(row().querySelector("[data-last-failure-time]")).toBeNull();
+});
