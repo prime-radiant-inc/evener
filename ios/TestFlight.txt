@@ -1,4 +1,4 @@
-Every row of work in a conversation now shares one left edge and one height: the action count, tool calls, thoughts, notices, and job, watch, and agent rows. A tool call's icon sits in its own column ahead of the words. Steps inside an open group line up with the rest, joined by a thin line down that column, and a failed call is a single row marked failed. Agent, job, and skill calls have new icons, and skill completions in the composer use the new skill icon.
+Rows of work in a conversation now sit on one left edge and start at one height, growing only when their text wraps or they show a preview: the action count, tool calls, thoughts, notices, and job, watch, and agent rows. A notice that needs your attention keeps its warning style. A tool call's icon sits in its own column ahead of the words. Steps inside an open group line up with the rest, joined by a thin line down that column, and a failed call is a single row marked failed. Agent, job, and skill calls have new icons, and skill completions in the composer use the new skill icon.
 
 Pull a conversation to the left and hold to see times for your messages, replies, and actions. Let go to hide the times.
 
