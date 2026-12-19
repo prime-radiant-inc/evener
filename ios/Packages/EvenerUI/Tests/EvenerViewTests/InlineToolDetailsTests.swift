@@ -539,6 +539,24 @@ struct InlineToolDetailsTests {
         #expect(preview.lines.allSatisfy { !String($0.text.characters).contains("\r") })
     }
 
+    /// `go test` sets its package lines with tabs (docs/superpowers/issue-3689-evidence.md).
+    @Test func tabbedOutputKeepsTheTerminalsColumnStopsWithOrWithoutColor() throws {
+        let line = "ok  \tprimeradiant.com/evener/agent/skill\t0.176s"
+        let colored = "\u{1B}[32mok\u{1B}[0m  \tprimeradiant.com/evener/agent/skill\t0.176s"
+        let plain = CallPreviewLines(text: line, of: .commandOutput, rendersTerminalOutput: true)
+        let painted = CallPreviewLines(text: colored, of: .commandOutput, rendersTerminalOutput: true)
+        let plainText = try #require(texts(plain)?.first)
+        #expect(!plainText.contains("\t"))
+        #expect(texts(plain) == texts(painted))
+
+        let shell = try #require(details(call(
+            "shell", arguments: #"{"command":"go test ./..."}"#,
+            output: Array(repeating: line, count: 5).joined(separator: "\n") + "\n")).preview)
+        #expect(shell.lines.count == 3)
+        #expect(shell.hidden == 2)
+        #expect(texts(shell)?.allSatisfy { !$0.contains("\t") } == true)
+    }
+
     @Test func aWrittenFilesBlankLastLineIsOneOfItsLines() throws {
         let source = (1...6).map(String.init).joined(separator: "\n") + "\n\n"
         let item = call(
