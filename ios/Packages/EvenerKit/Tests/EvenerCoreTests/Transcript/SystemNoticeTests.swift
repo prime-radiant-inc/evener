@@ -57,6 +57,24 @@ import Testing
         #expect(SystemEvent(repair) == .other(kind: .toolRepair, text: repair.text))
     }
 
+    @Test func aLongNoticeOpensInItsLineUnlessItIsTheAgentsToRead() {
+        func notice(_ kind: ThreadItemEventKind, _ text: String) -> Notice {
+            Notice(
+                origin: .system, family: .lifecycle, tone: .system, steeringKind: nil, labelledSteeringKind: nil,
+                fromParent: false, eventKind: kind, exitCode: nil, text: text,
+                event: .other(kind: kind, text: text), notifications: nil, hint: nil, decidedAt: nil)
+        }
+        let long = String(repeating: "word ", count: 40)
+        #expect(notice(.turnUncertain, long).opensInItsLine)
+        #expect(!notice(.turnUncertain, "short").opensInItsLine)
+        // A prompt or an environment is named by its line and opens under it.
+        for kind in [ThreadItemEventKind.systemPrompt, .promptLoaded, .environment] {
+            let prompt = notice(kind, long)
+            #expect(!prompt.opensInItsLine, "\(kind.rawValue)")
+            #expect(prompt.foldedText != nil, "\(kind.rawValue)")
+        }
+    }
+
     @Test func aHookUnfoldsToItsRawDetailLiterally() {
         func notice(text: String, exitCode: Int) -> Notice {
             Notice(

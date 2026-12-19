@@ -99,10 +99,14 @@ struct NoticeWords {
                         .foregroundStyle(Signal.failed.ink))
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { return NoticeWords(caption: eventKind(kind)) }
-            // A notice is its own words, whatever their length: long ones
-            // fold behind their first words (`Notice.foldedText`).
-            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: notice.foldedText != nil)
+            // A long prompt or environment is named, and its text opens
+            // under the name (`Notice.opensInItsLine`).
+            if trimmed.isEmpty || (notice.foldedText != nil && !notice.opensInItsLine) {
+                return NoticeWords(caption: eventKind(kind))
+            }
+            // Any other notice is its own words, whatever their length:
+            // long ones fold behind their first words.
+            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: notice.opensInItsLine)
         case nil:
             // An informational warning.
             return NoticeWords(caption: Text(verbatim: notice.text))

@@ -32,4 +32,18 @@ struct NoticeWordsTests {
         // A notice that reports no failure has no mark.
         #expect(NoticeWords(try notice(.interrupted, text: "Stopped by the person.")).mark == nil)
     }
+
+    /// A long system prompt opens its text under the line that names it; a
+    /// long notice of another kind opens in its own line.
+    @Test func aLongPromptOpensUnderItsLine() throws {
+        let long = String(repeating: "word ", count: 40)
+        let prompt = NoticeWords(try notice(.systemPrompt, text: long))
+        #expect(prompt.opens)
+        #expect(!prompt.opensInPlace)
+        #expect(prompt.folded != nil)
+
+        let other = NoticeWords(try notice(.turnUncertain, text: long))
+        #expect(other.opensInPlace)
+        #expect(other.folded == nil)
+    }
 }

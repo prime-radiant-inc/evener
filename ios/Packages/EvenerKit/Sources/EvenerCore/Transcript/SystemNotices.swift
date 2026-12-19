@@ -323,6 +323,17 @@ extension Notice {
         }
     }
 
+    /// Whether a long notice's own words are its line, folded to their first
+    /// words and opening in the line itself. A system prompt, a loaded
+    /// prompt and an environment are the agent's to read: a line names them
+    /// and their text opens under it, as do a failed hook's output and
+    /// every other folded text.
+    public var opensInItsLine: Bool {
+        guard origin == .system, case .other(let kind, _) = event, !failedHook, foldedText != nil else { return false }
+        guard let kind else { return true }
+        return ![ThreadItemEventKind.systemPrompt, .promptLoaded, .environment].contains(kind)
+    }
+
     /// A hook that exited nonzero.
     public var failedHook: Bool { eventKind == .hookCompleted && (exitCode ?? 0) != 0 }
 
