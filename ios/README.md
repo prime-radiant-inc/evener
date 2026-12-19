@@ -77,9 +77,10 @@ mobile and desktop defaults, including custom reasoning, tool and diagnostic
 visibility. Settings and Session details use Close to dismiss the sheet.
 Chat keeps user and assistant messages and authored
 steering visible. Chat hides timing, token count and cost rows while keeping
-those preferences for other presets. In Chat, the conversation dock shows the
-latest turn's failure details and offers Retry when eligible. Pending approvals
-and their recorded decisions remain visible in the transcript in Chat.
+those preferences for other presets. What is said to you, what needs you and
+what failed show at every level, Chat included: a failed turn, warnings and
+errors, a hook that failed, the agent's quiet notes, and pending approvals
+and their recorded decisions.
 **Settings → Keyboard shortcuts** edits the paired hub's
 shared bindings and the hardware keyboard's Return behavior on this phone.
 With the default bindings, press **⌘K** to switch sessions, browse the current
@@ -332,13 +333,27 @@ accessibility text sizes the words wrap instead of being cut. A folded
 thought is the exception: it shows only its opening words at every size. A
 notice with nothing to open shows all of its words. A row whose job, watch or
 agent the app cannot reach keeps a two-line name, and under it an agent's
-whole report or the system's whole words. A warning is an amber chip.
+whole report or the system's whole words.
+
+A notice is a row of its own words, however long: a short one is a plain
+row, and a long one folds to its first words and opens in its own line. A
+hook that failed is red, with the red diamond in the column, and opens to
+what its command printed. Notes handed over open in the agent's face. A
+warning, placed in a turn or not, is a row with the amber needs-you dot in
+the column and its words in amber; its line opens to the rest of what it
+says and what to do about it. A failed turn that Retry can still act on is
+a card on the replies' edge, as the Board shows it, with Retry while
+retrying would do something; an older failed turn is a row with the red
+diamond that opens to what failed. When the agent ends a turn quietly, its
+note and commentary are said as a reply is, on the replies' edge, in
+lighter ink. A turn's timing, tokens and cost, when Diagnostics shows them,
+are a small marker under the turn, like its time.
 
 What the agent thought or did unfolds in place, with a chevron after its
 words. What lives elsewhere, a job, a watch or an agent, is a row with a
 chevron at its trailing edge that goes there in one tap. When one of them
 reports back, its row says what happened and names it: an agent's report
-shows up to four lines of its words and opens its transcript, a job shows
+shows up to three lines of its words and opens its transcript, a job shows
 its last line of output and opens its log, and a watch, named by its note,
 shows the line that matched and opens its details, where its rule and the
 job it watches are. A failure keeps its red mark, and a report with concerns
@@ -503,8 +518,8 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, and a job's ending that starts a turn of its own. |
-| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed`, `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, and a warning with no place in a turn. |
+| `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed` (an older failed turn above the one Retry acts on), `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
 | `-alert` | Retries the demo's failed session. A few seconds later it asks for an approval, which raises the alert banner unless that session is the one on screen. |
@@ -574,14 +589,15 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript` | The transcript, as a container |
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
-| `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
+| `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.quietNote`, `.warning`, `.failure`, `.failedTurn`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block; `.failure` is the card of the failed turn Retry can act on, `.failedTurn` the row of an older one |
 | `transcript.row.notice.failedHook` | A notice that a hook failed, a counted failure of its stretch |
+| `transcript.mark.failed`, `transcript.mark.needsYou` | The status mark in the column of a failed hook or an older failed turn, and of a warning |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, the call's own line and the row to complete evidence |
 | `transcript.actionGroup.failed`, `transcript.actionGroup.working` | The mark on an action count's line: some of its actions failed, or its work still runs |
 | `transcript.timestamp`, `markdown.codeLines` | A row's time during a left pull and the horizontally scrollable lines of a code block |
-| `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
+| `transcript.opened` | The text a thought, a notice, a warning or an older failed turn opens to under its line; a thought's is set as Markdown and holds one element for each paragraph, list item or block. A long notice opens in its own line and has none |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource`, `transcript.toolOutput`, `transcript.preview.line` | The current working file link, changed lines, submitted source and other results in expanded tool steps, and one line of such a glance |
-| `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on a failure cap, in the dock in Chat |
+| `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on the card of a failed turn, at every level |
 | `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
 | `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
