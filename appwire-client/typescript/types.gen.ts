@@ -1575,6 +1575,12 @@ export interface HarnessActionResponse {
   operation: HarnessOperation;
 }
 
+export interface HarnessCandidate {
+  program: string;
+  path: string;
+  state: string;
+}
+
 export interface HarnessConfigOption {
   id: string;
   label: string;
@@ -1612,6 +1618,38 @@ export interface HarnessDescriptor {
   configOptions?: HarnessConfigOption[];
 }
 
+export interface HarnessDiagnostic {
+  id: string;
+  time?: number;
+  launcher: string;
+  workingDir?: string;
+  class: string;
+  headline: string;
+  nextStep: string;
+  step?: string;
+  elapsedMs: number;
+  exit: HarnessExit;
+  resolution: HarnessResolution;
+  initializeName?: string;
+  initializeVersion?: string;
+  agentVersion?: string;
+  path?: string;
+  account?: string;
+  declaredEnv?: HarnessEnvName[];
+  peer?: HarnessPeerError;
+  stderr?: string;
+  error?: string;
+}
+
+export interface HarnessDiagnosticParams {
+  id: string;
+}
+
+export interface HarnessDiagnosticResponse {
+  diagnostic?: HarnessDiagnostic;
+  text?: string;
+}
+
 export interface HarnessEntry {
   id: string;
   label: string;
@@ -1637,6 +1675,20 @@ export interface HarnessEntry {
   agentVersion?: string;
   missing?: HarnessMissing;
   leftover?: boolean;
+  shadowed?: HarnessCandidate[];
+  lastFailure?: HarnessDiagnostic;
+}
+
+export interface HarnessEnvName {
+  name: string;
+  set: boolean;
+}
+
+export interface HarnessExit {
+  code: number;
+  signal: string;
+  byEvener: boolean;
+  confirmed: boolean;
 }
 
 export interface HarnessInventoryResponse {
@@ -1676,12 +1728,34 @@ export interface HarnessOptionsResponse {
   options: HarnessConfigOption[];
 }
 
+export interface HarnessPeerError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
 export interface HarnessRecipe {
   packages: string[];
   versions: string[];
   sources: string[];
   supported: boolean;
   unsupportedReason?: string;
+}
+
+export interface HarnessResolution {
+  source?: string;
+  registryPath?: string;
+  connector?: string;
+  connectorVersion?: string;
+  agent?: string;
+  agentPath?: string;
+  command?: string;
+  agentRealPath?: string;
+  node?: string;
+  missing?: HarnessMissing;
+  launchBlocked?: boolean;
+  shadowed?: HarnessCandidate[];
+  registryError?: string;
 }
 
 export interface HistoryChanges {
@@ -7108,6 +7182,7 @@ export const METHOD_NAMES = [
   "evener/harnesses/list",
   "evener/harness/list",
   "evener/harness/action",
+  "evener/harness/diagnostic",
   "evener/harness/options",
   "evener/upgrade",
   "evener/update/check",
@@ -7221,6 +7296,7 @@ export const HOST_REQUEST_METHODS = [
   "evener/files/search",
   "evener/git/head",
   "evener/harness/action",
+  "evener/harness/diagnostic",
   "evener/harness/list",
   "evener/harness/options",
   "evener/harnesses/list",
@@ -7821,6 +7897,7 @@ export interface MethodTypes {
   "evener/harnesses/list": { params: HarnessListParams; result: HarnessListResponse };
   "evener/harness/list": { params: EmptyParams; result: HarnessInventoryResponse };
   "evener/harness/action": { params: HarnessActionParams; result: HarnessActionResponse };
+  "evener/harness/diagnostic": { params: HarnessDiagnosticParams; result: HarnessDiagnosticResponse };
   "evener/harness/options": { params: HarnessOptionsParams; result: HarnessOptionsResponse };
   "evener/upgrade": { params: UpgradeParams; result: UpgradeResponse };
   "evener/update/check": { params: UpdateCheckParams; result: UpdateCheckResponse };

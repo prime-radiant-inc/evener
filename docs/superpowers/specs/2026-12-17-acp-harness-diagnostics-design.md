@@ -131,7 +131,7 @@ Any authenticated hub client that can open Settings or New Session for a host ca
 | Surface | Tier |
 | --- | --- |
 | Settings row (`evener/harness/list`, polled every 2 s) | Summary of the profile file, read only when the file exists |
-| Settings expand, Copy diagnostics (`evener/harness/diagnostic {id}`) | Detail, plus `text` |
+| Settings harness output on expand, with its Copy diagnostics control (`evener/harness/diagnostic {id}`) | Detail, plus `text` |
 | New Session and Resume failure | Detail, from the error |
 | Thread whose harness died or could not resume | Detail, from the thread's read |
 | Delegate refusal to the parent harness | Summary |
@@ -140,7 +140,7 @@ Any authenticated hub client that can open Settings or New Session for a host ca
 
 `doctor_evener` is registered for every session (`agent/session_tool_registry.go:578`), including remote-model and sandboxed sessions, so it gets Summary; the agent reads Detail through its own shell, where whatever sandbox applies decides.
 
-**Settings → External harnesses (web).** Each row already shows #9037's connector, agent, version, source and missing-program facts. This design adds the shadowed copies and the latest failure's class and next step. Expanding fetches Detail through `evener/harness/diagnostic`, which joins the host-request catalog (`appwire/host_request.go`), is classified as a read in `app_host_admin.go`, and is answered by a remote host from its own file. Existing widgets only (property list, disclosure, code block, copy button, shell command). `Connection` keeps meaning the last Check result.
+**Settings → External harnesses (web).** Each row already shows #9037's connector, agent, version, source and missing-program facts. This design adds the shadowed copies and the latest failure's class and next step. Expanding fetches Detail through `evener/harness/diagnostic`, which joins the host-request catalog (`appwire/host_request.go`), is classified as a read in `app_host_admin.go`, and is answered by a remote host from its own file. The text arrives only on expand, so the copy control sits inside the expanded harness output, on its code block. Existing widgets only (property list, disclosure, code block, copy button, shell command). `Connection` keeps meaning the last Check result.
 
 ```
 Pi   Available in New Session                             Check connection
@@ -149,13 +149,13 @@ Pi   Available in New Session                             Check connection
      Shadows    /opt/homebrew/bin/pi
      Last failure 14:02, session in ~/work/widget:
        Harness error at session/new after 0.8s; Evener stopped the harness
-     ▸ Harness output (14 lines)
-     [Copy diagnostics]   on buildbox: evener doctor harnesses --harness pi
+     on buildbox: evener doctor harnesses --harness pi
+     ▸ Harness output   (expanded: the diagnostic text, with [Copy diagnostics])
 ```
 
 **New Session, Resume, and threads (web and phone).** The class headline and next step, with Detail behind a disclosure. A refused start leaves the draft retryable.
 
-**`evener doctor harnesses [--harness <id>] [--json]`.** Read-only and selectorless. Added to `DoctorEvenerCommands()` (`agent/internal/tool/definitions.go`), dispatched from `cmd/evener-doctor`, rendered by `doctor.RenderHarnesses` in `agent/doctor/`, the same renderer that produces `evener/harness/diagnostic`'s `text`. It resolves `userdirs.DefaultStateRoot()` itself and, like `lifecycle`, takes no `--state-dir`. It prints the records root it read ("no records at <root>" when empty), each registered profile's inventory facts with shadowed copies, and its latest failure, and reports when its own environment resolves a different connector, agent or `PATH` than the recorded failure used (the hub inherits its service's `PATH`, which can differ from the shell's). Exits non-zero when a registered profile is not launchable (inventory `Installed` false or `LaunchBlocked` true). `doctor_evener` exposes it with an optional `harness` filter argument; its definition text follows `docs/developing-evener/system-prompting.md`.
+**`evener doctor harnesses [--harness <id>] [--json]`.** Read-only and selectorless. Added to `DoctorEvenerCommands()` (`agent/internal/tool/definitions.go`), dispatched from `cmd/evener-doctor`, rendered by `doctor.RenderHarnesses`, which embeds `acpdiag.Render` (`internal/acpdiag/`) in its latest-failure block; `evener/harness/diagnostic`'s `text` is `acpdiag.Render`. It resolves `userdirs.DefaultStateRoot()` itself and, like `lifecycle`, takes no `--state-dir`. It prints the records root it read ("no records at <root>" when empty), each registered profile's inventory facts with shadowed copies, and its latest failure, and reports when its own environment resolves a different connector, agent or `PATH` than the recorded failure used (the hub inherits its service's `PATH`, which can differ from the shell's). Exits non-zero when a registered profile is not launchable (inventory `Installed` false or `LaunchBlocked` true). `doctor_evener` exposes it with an optional `harness` filter argument; its definition text follows `docs/developing-evener/system-prompting.md`.
 
 **`evener harness check <id> [--json]`.** Opens and closes an ACP session in a temporary directory from the terminal and prints the diagnostic; exit status says whether a session opened. It composes the same `acpprofile` and `acpclient` calls as the hub's Check without a shared helper (two callers; `AGENTS.md`). It skips the hub's sandbox admission, runs with the shell's environment, says both, and writes nothing. Doctor's environment comparison tells the agent whether a shell result represents the hub. Kept out of doctor so doctor stays read-only.
 

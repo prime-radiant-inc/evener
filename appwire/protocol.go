@@ -244,6 +244,7 @@ var Methods = []MethodSpec{
 	{MethodEvenerHarnessesList, HarnessListParams{}, HarnessListResponse{}, ScopeHub, "Lists available harness descriptors."},
 	{MethodEvenerHarnessList, EmptyParams{}, HarnessInventoryResponse{}, ScopeHub, "Lists external harnesses and operations on this host."},
 	{MethodEvenerHarnessAction, HarnessActionParams{}, HarnessActionResponse{}, ScopeHub, "Starts an external harness operation on this host."},
+	{MethodEvenerHarnessDiagnostic, HarnessDiagnosticParams{}, HarnessDiagnosticResponse{}, ScopeHub, "Reads one external harness's latest recorded launch failure on this host: the full diagnostic and its plain-text rendering, or an empty response when none is recorded."},
 	{MethodEvenerHarnessOptions, HarnessOptionsParams{}, HarnessOptionsResponse{}, ScopeHub, "Lists the config option selectors one external harness advertises for new sessions."},
 	{MethodEvenerUpgrade, UpgradeParams{}, UpgradeResponse{}, ScopeHub, "Performs or reports an Evener binary upgrade."},
 	{MethodEvenerUpdateCheck, UpdateCheckParams{}, UpdateCheckResponse{}, ScopeHub, "Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed."},
