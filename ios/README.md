@@ -268,8 +268,10 @@ words. An added or removed line sits on a tint that runs the block's whole
 width. A file or a diff shows its first six lines. A command's output shows
 its last three, where its result is. Any other machine text shows its first
 three. Prose, such as a fetched answer or a skill's instructions, shows a few
-wrapped lines of rendered text. What a failed call said went wrong is shown
-whole, in the code style. A watch call shows its watches. The block's last
+wrapped lines of rendered text. What a failed call said went wrong is in the
+code style: shown whole up to six lines, and as its last three when it is
+longer, with the whole of it in the full details. A watch call shows its
+watches. The block's last
 row, **Full details**, opens the complete recorded evidence, and says how many
 lines the glance left out, how a command ended and how long it ran, or that
 the call failed. At accessibility text sizes the call's kind, target and
