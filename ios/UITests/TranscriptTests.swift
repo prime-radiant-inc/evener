@@ -924,12 +924,14 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// The notices on screen under `header` and above the first reply
-    /// under it, which ends its group.
+    /// under it, which ends its group. A reply's frame reaches above its
+    /// first line into the slot of the row over it, so a reply is under the
+    /// header, and a notice above the reply, by their middles.
     private func notices(inGroupUnder header: XCUIElement) -> [XCUIElement] {
         let reply = onScreen(NSPredicate(format: "identifier == 'transcript.row.assistant'"))
-            .first { $0.frame.minY >= header.frame.maxY - 1 }
+            .first { $0.frame.midY >= header.frame.maxY }
         return onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).filter {
-            $0.frame.minY >= header.frame.maxY - 1 && $0.frame.maxY <= (reply?.frame.minY ?? .infinity) + 0.5
+            $0.frame.minY >= header.frame.maxY - 1 && $0.frame.midY <= (reply?.frame.minY ?? .infinity)
         }
     }
 
