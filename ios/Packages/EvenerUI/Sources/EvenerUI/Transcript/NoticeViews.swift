@@ -322,63 +322,6 @@ private struct NotificationEvidence: View {
     }
 }
 
-/// The cap a failed turn ends in: that it failed, what failed, and Retry
-/// when retrying would do something.
-struct FailureCap: View {
-    let error: TurnError
-    /// Whether Retry shows, and whether it can be pressed; nil hides it.
-    let retry: RetryEligibility?
-    let onRetry: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Hairline()
-            HStack(alignment: .center, spacing: 7) {
-                StatusMark(.failed)
-                Text(verbatim: title)
-                    .textStyle(.state)
-                    .foregroundStyle(Signal.failed.ink)
-            }
-            if let message {
-                Text(verbatim: message)
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.ink)
-                    .textSelection(.enabled)
-            }
-            if !error.hint.isEmpty {
-                Text(verbatim: error.hint)
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-            if retry == .allowed || retry == .pendingInputOwned || retry == .pendingNotReady {
-                Button(action: onRetry) {
-                    Text("Retry", comment: "Button under a failed turn: asks the agent to continue.")
-                }
-                // The one thing to do about a failed turn, as on its card on
-                // the Board.
-                .buttonStyle(.ink)
-                .disabled(retry != .allowed)
-                .accessibilityIdentifier("transcript.retry")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("transcript.row.failure")
-    }
-
-    private var title: String {
-        error.title.isEmpty
-            ? String(localized: "This turn failed", comment: "Heading of the cap under a failed turn that has no title of its own.")
-            : error.title
-    }
-
-    /// The failure's message, unless it only repeats the title.
-    private var message: String? {
-        let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        return message.isEmpty || message == error.title ? nil : message
-    }
-}
-
 /// What a failed turn says: its title, its message unless that only repeats
 /// the title, and what to do about it.
 private struct TurnFailureWords {
