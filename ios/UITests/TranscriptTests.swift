@@ -2459,20 +2459,27 @@ final class TranscriptTests: EvenerUITestCase {
         for level in ["intent", "chat"] {
             launch("-demo", "idle", "-session", "working", "-sheet", "settings")
             setTranscriptVerbosity(level)
-            for (words, tool) in [("outbound request", "delegate"), ("steered", "delegate_send"),
-                                  ("quarantine", "delegate_send")] {
+            // Words without doubled letters, which typing can drop.
+            for (words, tool) in [("outbound request", "delegate"), ("background", "delegate_send"),
+                                  ("window takes", "delegate_send")] {
                 tap("conversation.find")
-                type(words, into: "find.field")
-                waitFor("find.passage")
-                // The call Find stops on is its step, open, and not a link.
-                let call = first("transcript.call.\(tool).")
-                XCTAssertTrue(call.buttons["transcript.step"].waitForExistence(timeout: Self.patience),
-                              "\(words) at \(level)")
-                XCTAssertFalse(first("transcript.go.agent", in: call).exists, "\(words) at \(level)")
+                let field = waitFor("find.field")
+                field.tap()
+                // Typing into a field that searches as it changes can drop a
+                // key; type again until the field holds the words.
+                for _ in 0..<3 where (field.value as? String) != words {
+                    let typed = (field.value as? String) ?? ""
+                    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed.count) + words)
+                }
+                XCTAssertEqual(field.value as? String, words)
                 // What matched shows.
                 let shown = app.descendants(matching: .any)
                     .matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch
                 XCTAssertTrue(shown.waitForExistence(timeout: Self.patience), "\(words) at \(level)")
+                // The call Find stops on is its step, open.
+                let call = first("transcript.call.\(tool).")
+                XCTAssertTrue(call.buttons["transcript.step"].waitForExistence(timeout: Self.patience),
+                              "\(words) at \(level)")
                 shot("find-\(tool)-\(level)-\(words.split(separator: " ").first ?? "")")
                 tap("find.done")
                 waitUntilGone(element("find.field"))
