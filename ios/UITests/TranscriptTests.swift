@@ -1065,6 +1065,32 @@ final class TranscriptTests: EvenerUITestCase {
             "the needs-you mark is not in the column ahead of the warning's first line")
     }
 
+    /// The agent ends a turn of the transcript-rows conversation quietly,
+    /// with a note and commentary. At every level the note is said as a
+    /// reply is: on the replies' edge, with no mark column ahead of it and
+    /// nothing to tap, its commentary under it on the same edge.
+    func testAQuietNoteSitsOnTheRepliesEdgeAtEveryLevel() throws {
+        for preset in ["chat", "intent"] {
+            launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+            setTranscriptVerbosity(preset)
+            let note = scrollBack(to: "transcript.row.quietNote")
+            waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+            shot("quiet-note-\(preset)")
+            XCTAssertEqual(note.buttons.count, 0, "the quiet note folds at \(preset)")
+            let texts = note.staticTexts.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
+            XCTAssertGreaterThanOrEqual(texts.count, 2, "the note or its commentary is missing at \(preset)")
+            let said = try XCTUnwrap(texts.first)
+            let commentary = try XCTUnwrap(texts.last)
+            XCTAssertGreaterThanOrEqual(commentary.frame.minY, said.frame.maxY - 0.5, "the commentary is not under the note at \(preset)")
+            XCTAssertEqual(commentary.frame.minX, said.frame.minX, accuracy: 0.5, "the commentary is on another edge at \(preset)")
+            // On the replies' edge: where a reply's words start, with no
+            // column for a mark ahead of them.
+            XCTAssertEqual(said.frame.minX, note.frame.minX, accuracy: 0.5, "the note stands in from its row at \(preset)")
+            let reply = try XCTUnwrap(onScreen("transcript.row.assistant"), "no reply is on screen beside the note at \(preset)")
+            XCTAssertEqual(said.frame.minX, reply.frame.minX, accuracy: 0.5, "the note is not on the replies' edge at \(preset)")
+        }
+    }
+
     /// The host's warning has a title, what it says and what to do about
     /// it. Folded it is one row; its line opens what else it says under it,
     /// and folds it again.
