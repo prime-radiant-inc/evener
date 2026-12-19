@@ -86,7 +86,7 @@ struct TranscriptBlockView: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .modifier(TranscriptTime(timestamp: block.memberOf == nil ? block.timestamp : nil))
+        .modifier(TranscriptTime(timestamp: block.timestamp))
         .padding(.top, topSpace)
     }
 

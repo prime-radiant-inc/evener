@@ -323,7 +323,15 @@ extension TranscriptBlock {
                     }
                     let first = blocks.count
                     if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
-                    for index in first..<blocks.count { blocks[index].memberOf = id }
+                    for index in first..<blocks.count {
+                        blocks[index].memberOf = id
+                        // The count line carries its first action's clock,
+                        // which that action never repeats. Where members
+                        // share it, none has a clock of its own.
+                        if verbosity.membersShareTheCountLinesClock || blocks[index].rowKey == call.key {
+                            blocks[index].timestamp = nil
+                        }
+                    }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
             }

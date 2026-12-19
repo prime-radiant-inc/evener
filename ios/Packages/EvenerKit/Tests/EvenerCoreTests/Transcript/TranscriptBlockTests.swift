@@ -774,6 +774,50 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(undated.timestamp == nil)
     }
 
+    @Test func membersAfterTheFirstKeepTheirClocksWhereCallsStoodAlone() async throws {
+        let firstCall = Date(timeIntervalSince1970: 1_000_200)
+        let secondCall = firstCall.addingTimeInterval(60)
+        var a = tool("a")
+        a.startedAt = firstCall
+        var b = tool("b")
+        b.startedAt = secondCall
+        let turn = makeTurn([user("u"), a, b])
+
+        // Tools, Activity and Full showed every call with its own clock.
+        // The count line carries the first call's, so its line does not.
+        for level in [TranscriptVerbosity.tools, .activity, .full] {
+            let blocks = await arrange([turn], verbosity: level)
+            let group = try #require(actionGroup(blocks), "\(level.rawValue)")
+            #expect(group.block.timestamp == firstCall, "\(level.rawValue)")
+            let members = blocks.filter { $0.memberOf == group.block.id }
+            #expect(stepBlocks(members).map(\.row.id) == ["a", "b"], "\(level.rawValue)")
+            #expect(members.map(\.timestamp) == [nil, secondCall], "\(level.rawValue)")
+        }
+
+        // A thought ahead of the first call keeps its own clock at Full, and
+        // the first call still leaves its clock to the count line.
+        let thoughtAt = firstCall.addingTimeInterval(-30)
+        var ahead = thought("t")
+        ahead.startedAt = thoughtAt
+        let full = await arrange([makeTurn([user("u"), ahead, a, b])], verbosity: .full)
+        let fullGroup = try #require(actionGroup(full))
+        #expect(fullGroup.block.timestamp == firstCall)
+        let fullMembers = full.filter { $0.memberOf == fullGroup.block.id }
+        #expect(fullMembers.count == 3)
+        #expect(!fullMembers[0].isCall)
+        #expect(stepBlocks(fullMembers).map(\.row.id) == ["a", "b"])
+        #expect(fullMembers.map(\.timestamp) == [thoughtAt, nil, secondCall])
+
+        // Intent lists its calls under their count line with no clock of
+        // their own.
+        let blocks = await arrange([turn], verbosity: .intent)
+        let group = try #require(actionGroup(blocks))
+        #expect(group.block.timestamp == firstCall)
+        let members = blocks.filter { $0.memberOf == group.block.id }
+        #expect(members.count == 2)
+        #expect(members.allSatisfy { $0.timestamp == nil })
+    }
+
     @Test func aPlacedWarningKeepsTheClockOfTheRowItStandsOver() async throws {
         let sent = Date(timeIntervalSince1970: 1_000_000)
         let replied = Date(timeIntervalSince1970: 1_000_100)

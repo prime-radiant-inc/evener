@@ -814,7 +814,7 @@ private struct TranscriptList: View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor)
             .accessibilityIdentifier("find.passage")
             .frame(maxWidth: .infinity, alignment: .leading)
-        let time = TranscriptTime(timestamp: navigating && block.memberOf == nil ? block.timestamp : nil)
+        let time = TranscriptTime(timestamp: navigating ? block.timestamp : nil)
         if let inline, !useExactAnchor {
             inline
                 .equatable()

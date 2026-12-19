@@ -28,6 +28,9 @@ public extension TranscriptDisplayConfig {
     var isIntentPreset: Bool { content.kind == .preset && content.level == .intent }
     /// Chat and Intent show no clock between two turns whose work meets.
     var hidesClockBetweenWork: Bool { chatOnly || isIntentPreset }
+    /// Chat and Intent list a stretch's members with no clock of their own,
+    /// under the count line's; elsewhere each member keeps its own.
+    var membersShareTheCountLinesClock: Bool { chatOnly || isIntentPreset }
     /// An action group arrives closed at Chat and open at every other level.
     var actionGroupOpensByDefault: Bool { !chatOnly }
     /// A call's own detail starts open only where tools expand by default.
