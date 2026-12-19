@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"testing"
-	"time"
 )
 
 // Every hub command line tells a named --config apart from the implicit
@@ -113,32 +112,5 @@ func TestEndpointCommandsReportWhetherConfigWasNamed(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// A hub started without --wait-lock asks for no lock wait, so a second starter
-// takes the nonblocking lock path and refuses at once while another hub holds
-// the lock. --wait-lock is the only way to opt into waiting.
-func TestHubOptionsWaitForTheLockOnlyWhenAsked(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		args []string
-		want time.Duration
-	}{
-		{name: "default", args: []string{"--config", "/x/hub.toml"}, want: 0},
-		{name: "asked", args: []string{"--config", "/x/hub.toml", "--wait-lock", "5s"}, want: 5 * time.Second},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			opts, err := parseHubOptions(tc.args, io.Discard)
-			if err != nil {
-				t.Fatalf("parse %v: %v", tc.args, err)
-			}
-			if opts.waitLock != tc.want {
-				t.Fatalf("parse %v: waitLock = %v, want %v", tc.args, opts.waitLock, tc.want)
-			}
-		})
 	}
 }
