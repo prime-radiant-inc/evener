@@ -962,7 +962,7 @@ final class TranscriptTests: EvenerUITestCase {
         // The stretch with a failed call and a failed hook shows the failure
         // on its count line; a count line over no failure shows none.
         let failed = try XCTUnwrap(onScreen("transcript.actionGroup.failed"), "the closed count line hides its failure")
-        XCTAssertTrue(mark(failed.frame, isOn: header.frame))
+        XCTAssertTrue(mark(failed.frame, isOn: header.frame), "the mark \(failed.frame) is off the line \(header.frame)")
         let marks = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup.failed'"))
         let others = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'"))
             .filter { $0.frame != header.frame }
