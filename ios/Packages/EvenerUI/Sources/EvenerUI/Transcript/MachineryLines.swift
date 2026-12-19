@@ -438,8 +438,8 @@ struct ActionGroupLine: View {
 /// At ordinary text sizes a folded row is one line. Words too long for it
 /// are cut at their end, and what follows them stays: `kept`, then the
 /// chevron. An open row shows all of its words. So does a row at
-/// accessibility sizes, where a line holds only a few. Words that wrap carry
-/// the chevron after the last of them.
+/// accessibility sizes, where a line holds only a few, unless it sets
+/// `foldedLines`. Words that wrap carry the chevron after the last of them.
 struct FoldLine: View {
     let words: Text
     /// Words after `words` that are never cut, in the app's own voice: that
@@ -447,6 +447,9 @@ struct FoldLine: View {
     var kept: Text?
     var style = TextStyle.row
     let isOpen: Bool
+    /// At accessibility sizes, the most lines the words keep while folded,
+    /// cut at their end with the chevron after them; nil keeps them all.
+    var foldedLines: Int?
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingTextScale) private var readingScale
 
@@ -454,12 +457,12 @@ struct FoldLine: View {
     private static let spacing: CGFloat = 5
 
     var body: some View {
-        if isOpen || textSize.isAccessibilitySize {
+        if isOpen || (textSize.isAccessibilitySize && foldedLines == nil) {
             Self.text(run, style: style, isOpen: isOpen)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            HStack(alignment: .firstTextBaseline, spacing: Self.spacing) {
-                words.textStyle(style).lineLimit(1)
+            HStack(alignment: .lastTextBaseline, spacing: Self.spacing) {
+                words.textStyle(style).lineLimit(textSize.isAccessibilitySize ? foldedLines : 1)
                 kept?.textStyle(.row).fixedSize()
                 FoldMark(isOpen: isOpen).image
                     .textStyle(.mark)

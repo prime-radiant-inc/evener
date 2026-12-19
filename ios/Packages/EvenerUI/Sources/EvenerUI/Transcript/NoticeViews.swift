@@ -170,7 +170,9 @@ private struct FoldedNotice: View {
                     RowSlotMark(signal: mark, identifier: mark.markIdentifier)
                 }
                 Button(action: toggle) {
-                    RowSlot { FoldLine(words: caption, isOpen: isOpen) }
+                    // Folded at accessibility sizes, a notice keeps at most
+                    // three lines of its words.
+                    RowSlot { FoldLine(words: caption, isOpen: isOpen, foldedLines: 3) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(caption)

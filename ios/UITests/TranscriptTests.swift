@@ -1050,6 +1050,50 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
     }
 
+    /// At the largest text size the long notice, folded, keeps at most three
+    /// lines of its words; open, it shows all of them.
+    func testAtTheLargestSizeALongNoticeFoldsToThreeLines() throws {
+        let size = UIContentSizeCategory.accessibilityExtraExtraExtraLarge
+        launch("-demo", "transcript-rows", "-session", "transcript-rows",
+               "-UIPreferredContentSizeCategoryName", size.rawValue)
+        let transcript = waitFor("transcript")
+        waitUntilStill(transcript, "the transcript is at rest")
+        // Read back from the end: the first notice that opens is the long one.
+        // At this size the conversation's header covers the transcript's
+        // upper half, so the notice is taken only where its line starts
+        // below the header, high enough for a tap to reach it, and the drags
+        // start under the header.
+        let heading = element("conversation.heading")
+        let opening = { () -> XCUIElement? in
+            let top = heading.exists ? heading.frame.maxY : 0
+            let bottom = self.readableArea().maxY - 200
+            return self.onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+                .last { $0.buttons.count > 0 && $0.frame.minY >= top && $0.frame.minY <= bottom }
+        }
+        let low = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+        for _ in 0..<24 where opening() == nil {
+            low.press(forDuration: 0.05, thenDragTo: low.withOffset(CGVector(dx: 0, dy: 150)),
+                      withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        let line = try XCTUnwrap(opening(), "the long notice never came into view").buttons.firstMatch
+        waitUntilStill(transcript, "the transcript is at rest")
+        // A row's line is a third taller than its letters, with the slot's
+        // inset above and below: 20 points of line in a 44-point slot.
+        let letters = UIFont.preferredFont(
+            forTextStyle: .subheadline, compatibleWith: UITraitCollection(preferredContentSizeCategory: size)).pointSize
+        let threeLines = 3 * letters * 4 / 3 + (Self.rowSlot - 20)
+        let folded = line.frame.height
+        shot("notice-long-folded-largest-size")
+        XCTAssertLessThanOrEqual(folded, threeLines + 0.5, "the folded notice is taller than three lines")
+
+        let value = line.value as? String
+        line.tap()
+        waitUntil("the long notice opens") { line.value as? String != value }
+        waitUntilStill(transcript, "the transcript is at rest")
+        shot("notice-long-open-largest-size")
+        XCTAssertGreaterThan(line.frame.height, threeLines, "the open notice does not show all it says")
+    }
+
     /// The transcript-rows conversation's last turn reports an error, then
     /// warns about the host. Each is a row like the notices above it, on
     /// their edge and at least a slot tall. The error, which says something
