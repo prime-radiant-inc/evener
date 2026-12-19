@@ -805,6 +805,23 @@ final class TranscriptTests: EvenerUITestCase {
     private func openThoughtfulActionGroup(_ preset: String) throws -> XCUIElement {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity(preset)
+        return try firstActionGroupNearTheTop()
+    }
+
+    /// Opens the transcript-rows conversation at `preset` with its first
+    /// action group, whose calls end in one that failed and a hook that
+    /// failed, at the top of the reading area, and returns the group's
+    /// header.
+    private func openFailingActionGroup(_ preset: String) throws -> XCUIElement {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+        setTranscriptVerbosity(preset)
+        return try firstActionGroupNearTheTop()
+    }
+
+    /// Reads on from the first message to the first action group and stops
+    /// with its header near the top of the reading area, so its members are
+    /// on screen under it. Returns the header.
+    private func firstActionGroupNearTheTop() throws -> XCUIElement {
         readOnFromTheFirstMessage(until: "transcript.actionGroup")
         let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
         // Scrolling toward later messages brings the conversation's heading
@@ -819,7 +836,7 @@ final class TranscriptTests: EvenerUITestCase {
         return header
     }
 
-    /// Scrolls back to the first message of the idle working session, then
+    /// Scrolls back to the conversation's first message, then
     /// reads on a little at a time until an element with `identifier` shows:
     /// on a small screen the message fills it.
     private func readOnFromTheFirstMessage(until identifier: String) {
@@ -890,6 +907,20 @@ final class TranscriptTests: EvenerUITestCase {
         group.tap()
         waitFor(first("transcript.call.grep."))
         XCTAssertEqual(machinery(below: group).first?.identifier, "transcript.row.thought")
+    }
+
+    func testAStretchArrivesOpenUnderItsCountLineAtToolsAndFull() throws {
+        for preset in ["tools", "full"] {
+            let header = try openFailingActionGroup(preset)
+            shot("stretch-open-\(preset)")
+            // With no tap, the stretch's calls are listed under its count
+            // line: the first one right under it, on its edge.
+            let calls = machinery(below: header).filter { $0.identifier.hasPrefix("transcript.call.") }
+            XCTAssertGreaterThanOrEqual(calls.count, 2, "the stretch's calls are not listed at \(preset)")
+            let first = try XCTUnwrap(calls.first)
+            XCTAssertEqual(first.frame.minY, header.frame.maxY, accuracy: 0.5, "the first call stands apart at \(preset)")
+            XCTAssertEqual(first.frame.minX, header.frame.minX, accuracy: 0.5, "the first call stands in at \(preset)")
+        }
     }
 
     /// The space between `upper` and the block under it on screen, and that
