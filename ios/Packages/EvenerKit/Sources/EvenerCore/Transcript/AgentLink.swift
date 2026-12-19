@@ -28,16 +28,22 @@ public struct AgentLink: Equatable, Sendable {
             message = nil
         case "delegate_send":
             kind = .message
-            let words = ToolPayload(activity.item).outgoingMessage.compactMap { part -> String? in
-                if case .text(let text) = part { return text }
-                return nil
-            }
-            message = words.isEmpty ? nil : words.joined(separator: "\n\n")
+            message = activity.sentMessage
         default:
             return nil
         }
         self.agent = agent
         isRunning = activity.state == .running
+    }
+
+    /// The words a message to an agent said, its parts joined; nil when it
+    /// said none.
+    static func sentWords(_ item: ItemModel) -> String? {
+        let words = ToolPayload(item).outgoingMessage.compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }
+        return words.isEmpty ? nil : words.joined(separator: "\n\n")
     }
 }
 

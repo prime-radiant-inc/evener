@@ -31,6 +31,21 @@ import Testing
         #expect(send.message == parseArguments(sendItem.argumentsJSON).string("content"))
     }
 
+    /// A message's words are read once, when its row is built; a link only
+    /// adds the agent.
+    @Test func aMessageRowCarriesItsWordsFromWhenItIsBuilt() throws {
+        let calls = try ToolWire.load(path: "agent/testdata/subagentwire/calls.json")
+        let sendItem = try calls.step("call_send_2")
+        let row = try #require(TranscriptRows.timeline(turns: [makeTurn([sendItem])]).first)
+        guard case .activity(let send) = row.content else { Issue.record("not a call"); return }
+        #expect(send.sentMessage == parseArguments(sendItem.argumentsJSON).string("content"))
+        #expect(try link(sendItem)?.message == send.sentMessage)
+
+        let launchRow = try #require(TranscriptRows.timeline(turns: [makeTurn([try calls.step("call_delegate_1")])]).first)
+        guard case .activity(let launch) = launchRow.content else { Issue.record("not a call"); return }
+        #expect(launch.sentMessage == nil)
+    }
+
     @Test func aLaunchWithNoReceiptYetIsAStep() throws {
         let launch = makeItem("launch", "commandExecution", status: "inProgress") {
             $0.toolName = "delegate"

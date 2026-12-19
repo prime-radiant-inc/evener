@@ -132,6 +132,9 @@ public struct Activity: Hashable, Sendable {
     public var images: [AttachmentImage]
     /// The members when consecutive activities of one family were clustered.
     public var members: [TranscriptRow]?
+    /// What a message to an agent said, read from the call when the row is
+    /// built; nil for every other call.
+    public var sentMessage: String?
 
     init(
         family: Family, state: State, item: ItemModel, toolName: String?, intent: String?, summary: ToolSummary?,
@@ -337,7 +340,7 @@ private func activity(
     key: String? = nil
 ) -> Activity {
     let timed = item.startedAt != nil && item.completedAt != nil
-    return Activity(
+    var activity = Activity(
         family: family,
         state: state,
         item: item,
@@ -352,6 +355,8 @@ private func activity(
         images: [],
         members: nil
     )
+    if family == .tool, activity.toolName == "delegate_send" { activity.sentMessage = AgentLink.sentWords(item) }
+    return activity
 }
 
 private let warningEventKinds: Set<ThreadItemEventKind> = [.loopDetection, .turnLimit, .error]
