@@ -56,6 +56,16 @@ public struct WarningFacts: Hashable, Sendable {
         self.title = title.flatMap(\.nonBlank).flatMap { $0 == message ? nil : $0 }
         self.hint = hint.flatMap(\.nonBlank).flatMap { $0 == message ? nil : $0 }
     }
+
+    /// Whether the warning has more to show than its line: a title, whose
+    /// line folds the message under it, or a hint.
+    public var opens: Bool { title != nil || hint != nil }
+}
+
+extension UnplacedWarning {
+    /// What the warning says, read as every warning is read; nil when it
+    /// says nothing.
+    public var facts: WarningFacts? { WarningFacts(text: text, title: warning.title, hint: warning.hint) }
 }
 
 /// A daemon warning notice (a systemMessage with eventKind "warning") that is

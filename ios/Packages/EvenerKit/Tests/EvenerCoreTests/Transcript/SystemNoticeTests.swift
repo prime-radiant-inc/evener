@@ -166,6 +166,24 @@ import Testing
         #expect(repeatedHint?.hint == nil)
     }
 
+    @Test func aWarningWithNoPlaceSaysWhatEveryWarningSays() {
+        func unplaced(_ text: String, title: String? = nil, hint: String? = nil) -> UnplacedWarning {
+            UnplacedWarning(id: 1, text: text, warning: ItemWarning(title: title, hint: hint), afterItem: nil)
+        }
+        // Words that are only a hint or only a title are its line, with
+        // nothing more to open.
+        let hintOnly = unplaced("", hint: "Free space")
+        #expect(hintOnly.facts == WarningFacts(text: nil, title: nil, hint: "Free space"))
+        #expect(hintOnly.facts?.opens == false)
+        let titleOnly = unplaced("", title: "Storage")
+        #expect(titleOnly.facts == WarningFacts(text: nil, title: "Storage", hint: nil))
+        #expect(titleOnly.facts?.opens == false)
+        // A title or a hint beside its message opens.
+        #expect(unplaced("Disk low", title: "Storage").facts?.opens == true)
+        #expect(unplaced("Disk low", hint: "Free space").facts?.opens == true)
+        #expect(unplaced("Disk low").facts?.opens == false)
+    }
+
     @Test func anUncodedDaemonWarningIsAnAttentionWarning() {
         let notice = makeItem("n", "systemMessage", text: "MCP server down") {
             $0.eventKind = .warning

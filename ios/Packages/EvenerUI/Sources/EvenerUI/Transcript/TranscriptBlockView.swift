@@ -113,9 +113,11 @@ struct TranscriptBlockView: View, Equatable {
         case .moreQueued(let count):
             MoreQueuedLine(count: count)
         case .warning(let warning, let isOpen):
-            AlertRow(
-                signal: .needsYou, title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint,
-                isOpen: isOpen, toggle: toggle)
+            if let facts = warning.facts {
+                AlertRow(
+                    signal: .needsYou, title: facts.title, message: Text(verbatim: facts.message), hint: facts.hint,
+                    isOpen: isOpen, toggle: toggle)
+            }
         }
     }
 
