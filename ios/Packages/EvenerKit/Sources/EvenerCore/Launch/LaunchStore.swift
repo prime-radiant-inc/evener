@@ -1242,7 +1242,7 @@ public final class LaunchStore {
 
         let response: ThreadStartResponse
         do {
-            response = try await session.call(.threadStart, params)
+            response = try await session.call(.threadStart, params, timeout: .seconds(180))
         } catch {
             if generation != connection { return .obsolete }
             let wire = error as? WireCallError
