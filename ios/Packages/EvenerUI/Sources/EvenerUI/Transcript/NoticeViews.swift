@@ -39,12 +39,20 @@ struct NoticeView: View {
         } else if case .quietYield(let note?, let commentary) = notice.event {
             QuietNote(note: note, commentary: commentary)
         } else if notice.needsAttention {
-            WarningRow(title: nil, message: NoticeWords(notice).caption, hint: notice.hint, isOpen: isOpen, toggle: toggle)
+            AlertRow(
+                signal: notice.reportsFailure ? .failed : .needsYou, title: warningTitle,
+                message: NoticeWords(notice).caption, hint: notice.hint, isOpen: isOpen, toggle: toggle)
         } else {
             FoldingCaption(words: NoticeWords(notice), failed: notice.failedHook, isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
                 .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
         }
+    }
+
+    /// A daemon warning's own title, which its row's line shows.
+    private var warningTitle: String? {
+        guard case .attentionWarning(let warning) = notice.event else { return nil }
+        return warning.title
     }
 }
 
@@ -182,27 +190,38 @@ private struct FoldedNotice: View {
     }
 }
 
-/// A warning: a row with the needs-you mark in its column and its words in
-/// the needs-you ink. A person may be needed, which is what a warning is.
-/// Its line is its title, or what it says when it has none; it folds what
-/// else it says and what to do about it, opening them under the line. A
-/// warning with nothing more to say has nothing to open and is never cut.
-struct WarningRow: View {
+/// A warning or an error: a row with a mark in its column and its words in
+/// the mark's ink. A warning, where nothing has failed yet, carries the
+/// needs-you mark; an error, which reports that something failed, carries
+/// the failed mark. Its line is its title, or what it says when it has
+/// none; it folds what else it says and what to do about it, opening them
+/// under the line. One with nothing more to say has nothing to open and is
+/// never cut.
+struct AlertRow: View {
+    let signal: Signal
     let title: String?
     let message: Text
     let hint: String?
     let isOpen: Bool
     let toggle: () -> Void
 
+    private var markIdentifier: String {
+        signal == .failed ? "transcript.mark.failed" : "transcript.mark.needsYou"
+    }
+
+    private var rowIdentifier: String {
+        signal == .failed ? "transcript.row.error" : "transcript.row.warning"
+    }
+
     var body: some View {
-        let line = (title.map { Text(verbatim: $0) } ?? message).foregroundStyle(Signal.needsYou.ink)
+        let line = (title.map { Text(verbatim: $0) } ?? message).foregroundStyle(signal.ink)
         let opens = title != nil || hint != nil
         VStack(alignment: .leading, spacing: 0) {
             if opens {
                 // The mark stands beside the line's button, so it is found
                 // and read on its own.
                 ZStack(alignment: .topLeading) {
-                    RowSlotMark(signal: .needsYou, identifier: "transcript.mark.needsYou")
+                    RowSlotMark(signal: signal, identifier: markIdentifier)
                     Button(action: toggle) {
                         RowSlot { FoldLine(words: line, isOpen: isOpen) }
                     }
@@ -215,7 +234,7 @@ struct WarningRow: View {
                         if title != nil {
                             message
                                 .textStyle(.supporting)
-                                .foregroundStyle(Signal.needsYou.ink)
+                                .foregroundStyle(signal.ink)
                         }
                         if let hint {
                             Text(verbatim: hint)
@@ -231,7 +250,7 @@ struct WarningRow: View {
                 }
             } else {
                 RowSlot {
-                    StatusMark(.needsYou).accessibilityIdentifier("transcript.mark.needsYou")
+                    StatusMark(signal).accessibilityIdentifier(markIdentifier)
                 } words: {
                     FoldLine.text(line, isOpen: false, folds: false)
                         .accessibilityElement(children: .combine)
@@ -239,7 +258,7 @@ struct WarningRow: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("transcript.row.warning")
+        .accessibilityIdentifier(rowIdentifier)
     }
 }
 
