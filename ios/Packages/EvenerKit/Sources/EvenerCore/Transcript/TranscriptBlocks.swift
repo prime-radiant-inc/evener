@@ -307,7 +307,8 @@ extension TranscriptBlock {
                 appendRow(row)
             case .step(let step):
                 appendStep(step)
-            case .group(let id, let members, let tally):
+            case .group(let id, let members):
+                let tally = ActionTally(members: members)
                 let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
                 // The header stands for its first action, as it does at
                 // levels and in Find states that show no thought before it.
@@ -422,8 +423,10 @@ extension Notice {
 
     /// A nudge or a reminder the daemon gave the agent mid-turn.
     fileprivate var isNudgeOrReminder: Bool {
-        guard let kind = daemonSteerKind else { return false }
-        return [.compactNudge, .noToolCalls, .delegateNudge, .tasksDone, .taskInactive].contains(kind)
+        switch daemonSteerKind {
+        case .compactNudge, .noToolCalls, .delegateNudge, .tasksDone, .taskInactive: return true
+        default: return false
+        }
     }
 
     /// The kind of a plain daemon steer; nil for a parent's message and for
@@ -454,12 +457,12 @@ enum ArrangedRow {
     case step(TranscriptRow)
     /// An action group: a stretch of one turn's work, in order, with what
     /// its count line reports.
-    case group(id: String, members: [TranscriptRow], tally: ActionTally)
+    case group(id: String, members: [TranscriptRow])
 
     var firstRow: TranscriptRow {
         switch self {
         case .row(let row), .step(let row): row
-        case .group(_, let members, _): members[0]
+        case .group(_, let members): members[0]
         }
     }
 }
@@ -486,7 +489,7 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var id: String?
     func close() {
         if let id {
-            arranged.append(.group(id: id, members: stretch, tally: ActionTally(members: stretch)))
+            arranged.append(.group(id: id, members: stretch))
         } else {
             arranged += stretch.map(ArrangedRow.row)
         }
@@ -530,13 +533,9 @@ public struct ActionTally: Hashable, Sendable {
     public var failed: Int
     /// Whether any member's work is still running.
     public var isRunning: Bool
+}
 
-    init(count: Int, failed: Int, isRunning: Bool) {
-        self.count = count
-        self.failed = failed
-        self.isRunning = isRunning
-    }
-
+extension ActionTally {
     init(members: [TranscriptRow]) {
         let counted = members.filter(\.countsAsAction)
         self.init(
@@ -557,17 +556,18 @@ extension TranscriptRow {
         return notice.isHookResult || notice.isNotesHandOver
     }
 
-    /// A counted action that failed: a call, or a hook that exited nonzero.
+    /// Of a counted action, whether it failed: a call that failed, or a hook
+    /// that exited nonzero.
     fileprivate var isFailedAction: Bool {
         if case .notice(let notice) = content { return notice.failedHook }
-        return countsAsAction && isFailedStep
+        return isFailedStep
     }
 
-    /// A notice its stretch lists among its calls: a hook's result, notes
-    /// handed over, a nudge or a reminder.
+    /// A notice its stretch lists among its calls: a counted one, or a
+    /// nudge or a reminder.
     fileprivate var isStretchNotice: Bool {
         guard case .notice(let notice) = content else { return false }
-        return notice.isHookResult || notice.isNotesHandOver || notice.isNudgeOrReminder
+        return countsAsAction || notice.isNudgeOrReminder
     }
 
     /// A call or thought still at work.
