@@ -70,6 +70,12 @@ xcodegen generate --quiet --spec project.yml >"$log" 2>&1 || {
   exit 1
 }
 
+# Seed the generated project with the committed pins, as Swift CI does. A
+# project without them resolves on its own and writes the result into
+# Packages/EvenerKit/Package.resolved, a tracked file.
+mkdir -p Evener.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+cp Package.resolved Evener.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
 udid="$(resolve_simulator_udid ui-test.sh "$simulator")" || exit 1
 
 # Each run gets its own result bundle; xcodebuild refuses to overwrite one.
@@ -85,6 +91,7 @@ TEST_RUNNER_EVENER_SHOTS_DIR="$shots" xcodebuild \
   -configuration Debug \
   -destination "platform=iOS Simulator,id=$udid" \
   -derivedDataPath build/DerivedData \
+  -onlyUsePackageVersionsFromResolvedFile \
   -resultBundlePath "$results" \
   -skipPackagePluginValidation \
   -parallel-testing-enabled NO \
