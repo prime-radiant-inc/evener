@@ -251,6 +251,9 @@ private struct LaunchStatusSection: View {
                 if let problem = launch.problem {
                     StatusLine(text: Self.words(for: problem), detail: Self.hubMessage(problem))
                         .accessibilityIdentifier("newSession.problem")
+                    if let diagnosticView = Self.harnessDiagnosticView(problem) {
+                        diagnosticView
+                    }
                 }
                 if let storage = launch.storageProblem {
                     StatusLine(text: Self.words(for: storage), detail: nil)
@@ -275,10 +278,10 @@ private struct LaunchStatusSection: View {
         case .notStarted:
             Text("The hub didn't start the session. Everything you typed is still here.",
                  comment: "Shown when the hub refused a start before any session existed.")
-        case .uncertain(_, retrySafe: true):
+        case .uncertain(_, retrySafe: true, _, _):
             Text("The hub didn't confirm the start. Starting again can't make a second session.",
                  comment: "Shown when a start's outcome is unknown and pressing Start again is safe.")
-        case .uncertain(_, retrySafe: false):
+        case .uncertain(_, retrySafe: false, _, _):
             Text("The hub didn't confirm the start, so it may have run. Check the Board before starting again; any change to this draft makes it a new start.",
                  comment: "Shown when a start's outcome is unknown and starting it again could make a second session.")
         case .earlierUnconfirmed:
@@ -292,8 +295,17 @@ private struct LaunchStatusSection: View {
 
     private static func hubMessage(_ problem: LaunchProblem) -> String? {
         switch problem {
-        case .notStarted(let message): message.isEmpty ? nil : message
-        case .uncertain(let message, _): message.flatMap { $0.isEmpty ? nil : $0 }
+        case .notStarted(let message, _, _): message.isEmpty ? nil : message
+        case .uncertain(let message, _, _, _): message.flatMap { $0.isEmpty ? nil : $0 }
+        case .earlierUnconfirmed, .createdButDraftKept: nil
+        }
+    }
+
+    /// Why the harness the start needed failed to launch, when the hub said.
+    private static func harnessDiagnosticView(_ problem: LaunchProblem) -> HarnessDiagnosticView? {
+        switch problem {
+        case .notStarted(_, let diagnostic, let text), .uncertain(_, _, let diagnostic, let text):
+            diagnostic.map { HarnessDiagnosticView(diagnostic: $0, text: text) }
         case .earlierUnconfirmed, .createdButDraftKept: nil
         }
     }

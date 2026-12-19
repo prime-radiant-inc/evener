@@ -32,6 +32,11 @@ let quietRun = [
     "evener/git/head": "{}",
 ]
 
+/// A failed harness launch's diagnostic, as the hub sends it in a start's
+/// error data.
+private let harnessDiagnosticJSON =
+    #"{"id":"diag-1","class":"exited","headline":"HEADLINE-MARKER","nextStep":"NEXT-STEP-MARKER"}"#
+
 func createdRef(_ outcome: LaunchOutcome) -> String? {
     if case .created(let thread) = outcome { return thread.evener.ref }
     return nil
@@ -1403,6 +1408,44 @@ struct LaunchStoreTests {
         let again = Task { await store.start() }
         hub.fail(await hub.request("thread/start"), data: #"{"mutationOutcome":"notAccepted"}"#)
         #expect(await again.value == .failed)
+        await hub.shutDown()
+    }
+
+    @Test func aRefusedStartKeepsTheHarnessDiagnostic() async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let store = makeStore(hub)
+        await store.setCwd("/project", refresh: false)
+        store.setPrompt("go")
+        let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
+        let starting = Task { await store.start() }
+        hub.fail(
+            await hub.request("thread/start"),
+            code: -32014,
+            message: "harness refused",
+            data: #"{"evenerErrorInfo":"actionUnavailable","mutationOutcome":"notAccepted","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        )
+        #expect(await starting.value == .failed)
+        #expect(store.problem == .notStarted(hubMessage: "harness refused", diagnostic: expected, diagnosticText: "TEXT-MARKER"))
+        await hub.shutDown()
+    }
+
+    @Test func anUncertainStartKeepsTheHarnessDiagnostic() async throws {
+        let hub = try LaunchHub()
+        await hub.connect()
+        let store = makeStore(hub)
+        await store.setCwd("/project", refresh: false)
+        store.setPrompt("go")
+        let expected = try JSONDecoder().decode(HarnessDiagnostic.self, from: Data(harnessDiagnosticJSON.utf8))
+        let starting = Task { await store.start() }
+        hub.fail(
+            await hub.request("thread/start"),
+            message: "harness uncertain",
+            data: #"{"mutationOutcome":"unknown","retryDisposition":"blocked","diagnostic":\#(harnessDiagnosticJSON),"diagnosticText":"TEXT-MARKER"}"#
+        )
+        #expect(await starting.value == .failed)
+        #expect(store.problem == .uncertain(
+            hubMessage: "harness uncertain", retrySafe: false, diagnostic: expected, diagnosticText: "TEXT-MARKER"))
         await hub.shutDown()
     }
 

@@ -48,16 +48,19 @@ struct SavedLaunchAttachments: Codable, Hashable, Sendable {
 }
 
 /// Why the form's last start, or the draft it reopened with, needs the
-/// person's attention. The hub's own message rides along where it sent one.
+/// person's attention. The hub's own message rides along where it sent one,
+/// and so does its diagnostic of a harness that failed to launch, with the
+/// hub's rendering of it.
 public enum LaunchProblem: Hashable, Sendable {
     /// The hub refused the start before any session existed. The input is
     /// kept and Start works again.
-    case notStarted(hubMessage: String)
+    case notStarted(hubMessage: String, diagnostic: HarnessDiagnostic? = nil, diagnosticText: String? = nil)
     /// The start went out and nobody knows whether it ran. When `retrySafe`,
     /// Start sends it again under the same key, which the hub recognizes, so
     /// it cannot make a second session. Otherwise Start holds this draft
     /// until it changes.
-    case uncertain(hubMessage: String?, retrySafe: Bool)
+    case uncertain(
+        hubMessage: String?, retrySafe: Bool, diagnostic: HarnessDiagnostic? = nil, diagnosticText: String? = nil)
     /// The draft reopened with a start from an earlier run that was never
     /// confirmed and cannot be retried safely.
     case earlierUnconfirmed
@@ -1251,7 +1254,9 @@ public final class LaunchStore {
                 lastStartBlocked = false
                 update {
                     unconfirmedCreation = false
-                    problem = .notStarted(hubMessage: wire.message)
+                    problem = .notStarted(
+                        hubMessage: wire.message, diagnostic: wire.harnessDiagnostic,
+                        diagnosticText: wire.harnessDiagnosticText)
                 }
                 return .failed
             }
@@ -1261,7 +1266,11 @@ public final class LaunchStore {
             }
             // Any other failure leaves the start uncertain: the hub can refuse
             // one after its session exists, and an older hub never says.
-            update { problem = .uncertain(hubMessage: wire?.message, retrySafe: clientMutationId != nil && !lastStartBlocked) }
+            update {
+                problem = .uncertain(
+                    hubMessage: wire?.message, retrySafe: clientMutationId != nil && !lastStartBlocked,
+                    diagnostic: wire?.harnessDiagnostic, diagnosticText: wire?.harnessDiagnosticText)
+            }
             return .failed
         }
         if generation != connection { return .obsolete }
