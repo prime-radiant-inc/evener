@@ -2018,6 +2018,13 @@ function ConversationScreenView({
 	// composer's place because no input can reach that generation.
 	const harnessFailed =
 		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
+	const savedHarnessFailure = conversation?.harnessFailure ? (
+		<HarnessDiagnosticDetails
+			diagnostic={conversation.harnessFailure.diagnostic}
+			text={conversation.harnessFailure.text}
+			testID="thread-harness-diagnostic"
+		/>
+	) : null;
 	const canCompose =
 		!reconnectHarness &&
 		(!conversation || conversation.status.type !== "restartRequired") &&
@@ -4172,24 +4179,14 @@ function ConversationScreenView({
 										text={controlsState.harnessDiagnostic.text}
 										testID="resume-harness-diagnostic"
 									/>
-								) : conversation?.harnessFailure ? (
-									<HarnessDiagnosticDetails
-										diagnostic={conversation.harnessFailure.diagnostic}
-										text={conversation.harnessFailure.text}
-										testID="thread-harness-diagnostic"
-									/>
-								) : null}
+								) : (
+									savedHarnessFailure
+								)}
 							</>
 						) : harnessFailed ? (
 							<>
 								<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
-								{conversation.harnessFailure ? (
-									<HarnessDiagnosticDetails
-										diagnostic={conversation.harnessFailure.diagnostic}
-										text={conversation.harnessFailure.text}
-										testID="thread-harness-diagnostic"
-									/>
-								) : null}
+								{savedHarnessFailure}
 							</>
 						) : null}
 					</BarFrame>

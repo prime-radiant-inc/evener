@@ -29,7 +29,7 @@ struct HarnessDiagnosticView: View {
                             .textSelection(.enabled)
                     }
                 } label: {
-                    Text("Diagnostics", comment: "Opens the hub's full report on why a harness failed to launch.")
+                    Text("Diagnostics", comment: "Opens the hub's full report on why a harness failed to launch or stopped.")
                         .textStyle(.supporting)
                 }
                 .accessibilityIdentifier("harness.diagnostic.details")

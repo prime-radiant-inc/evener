@@ -947,10 +947,11 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
   const model = useThreadsStore((state) => state.threads.get(sessionRef));
   const reconciliationFailed = useThreadsStore((state) => state.mutationReconciliationFailures.has(sessionRef));
   if (!model) return null;
+  const reconnectHarness = needsHarnessReconnect(model);
   return (
     <>
       {model.status.type === "restartRequired" && <RestartRequiredNotice />}
-      {needsHarnessReconnect(model) && (
+      {reconnectHarness && (
         <HarnessReconnect key={sessionRef} sessionRef={sessionRef} savedFailure={model.harnessFailure} />
       )}
       {/* An owner whose harness generation failed serves a read-only transcript
@@ -963,7 +964,7 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
           {model.failureTitle}
         </InlineNotice>
       )}
-      {!needsHarnessReconnect(model) && model.harnessFailure && (
+      {!reconnectHarness && model.harnessFailure && (
         <HarnessDiagnosticNotice
           data-testid="thread-harness-diagnostic"
           diagnostic={model.harnessFailure.diagnostic}
@@ -988,6 +989,8 @@ function HarnessReconnect({
 }) {
   const [pending, setPending] = useState(false);
   const [diagnostic, setDiagnostic] = useState<HarnessDiagnosticReport>();
+  // A failed resume's own report replaces the saved failure it was meant to fix.
+  const shown = diagnostic ?? savedFailure;
   const toasts = useToasts();
   const reconnect = async () => {
     setPending(true);
@@ -1009,18 +1012,11 @@ function HarnessReconnect({
       <Button data-testid="reconnect-harness" disabled={pending} onClick={() => void reconnect()}>
         Resume harness
       </Button>
-      {diagnostic && (
+      {shown && (
         <HarnessDiagnosticNotice
-          data-testid="resume-harness-diagnostic"
-          diagnostic={diagnostic.diagnostic}
-          text={diagnostic.text}
-        />
-      )}
-      {!diagnostic && savedFailure && (
-        <HarnessDiagnosticNotice
-          data-testid="thread-harness-diagnostic"
-          diagnostic={savedFailure.diagnostic}
-          text={savedFailure.text}
+          data-testid={diagnostic ? "resume-harness-diagnostic" : "thread-harness-diagnostic"}
+          diagnostic={shown.diagnostic}
+          text={shown.text}
         />
       )}
     </>
