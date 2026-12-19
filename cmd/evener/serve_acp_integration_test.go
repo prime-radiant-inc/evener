@@ -1349,13 +1349,15 @@ func TestACPHarnessDeathDuringTurnStoresThreadDiagnostic(t *testing.T) {
 		t.Fatal(err)
 	}
 	var row appwire.Thread
-	testwait.Until(t, "the thread to carry the harness failure and the crashed turn to settle", func() bool {
+	// The exit observer's diagnostic and settlement's failure title publish in
+	// either order, so the wait holds out for both.
+	testwait.Until(t, "the thread to carry the harness failure and title and the crashed turn to settle", func() bool {
 		row = readOwnerThread(t, client, entry)
 		settled := false
 		for _, turn := range row.Turns {
 			settled = settled || turn.ID == crashed.Turn.ID && turn.Status == appwire.TurnStatusInterrupted
 		}
-		return row.Evener.HarnessFailure != nil && settled
+		return row.Evener.HarnessFailure != nil && row.Evener.Failure != nil && settled
 	})
 	if !strings.Contains(row.Evener.HarnessFailure.Stderr, harnessTextMarker) {
 		t.Fatal("the diagnostic does not carry the harness's stderr, so the checks below prove nothing")
@@ -1377,6 +1379,41 @@ func TestACPHarnessDeathDuringTurnStoresThreadDiagnostic(t *testing.T) {
 	}
 	if _, found, err := acpbridge.LoadHarnessFailure(r.state, entry.SessionID); err != nil || !found {
 		t.Fatalf("saved harness failure: found=%t err=%v", found, err)
+	}
+	stopWorker(t, done, stop)
+}
+
+// A diagnostic that cannot be saved beside the thread is still recorded and
+// still served by the live owner, and the worker's outcome is unchanged.
+func TestACPUnsavableHarnessFailureStillServesThreadDiagnostic(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	entry, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	client := connectOwner(t, entry)
+	dir, err := schema.SessionDir(r.state, entry.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty directory at the destination rejects the save's rename.
+	if err := os.Mkdir(filepath.Join(dir, "acp-harness-failure.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(readProcessIDFile(t, r.wd, "peer-pid"), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	var row appwire.Thread
+	testwait.Until(t, "the thread to carry the harness failure and title", func() bool {
+		row = readOwnerThread(t, client, entry)
+		return row.Evener.HarnessFailure != nil && row.Evener.Failure != nil
+	})
+	if row.Evener.HarnessFailure.Class != string(acpdiag.ClassExited) || row.Status.Type != appwire.ThreadStatusSystemError {
+		t.Fatalf("thread: status %s, harness failure class %q", row.Status.Type, row.Evener.HarnessFailure.Class)
+	}
+	if _, found, err := acpbridge.LoadHarnessFailure(r.state, entry.SessionID); err == nil || found {
+		t.Fatalf("saved harness failure: found=%t err=%v, want the blocked save unreadable", found, err)
+	}
+	if recorded, found, err := acpdiag.Load(r.root, "fixture"); err != nil || !found || recorded.Class != acpdiag.ClassExited {
+		t.Fatalf("profile history: class %q found=%t err=%v", recorded.Class, found, err)
 	}
 	stopWorker(t, done, stop)
 }
