@@ -17,6 +17,8 @@ extension ThreadModel {
         kind = evener.kind.nonEmpty
         harness = evener.harness
         failureTitle = evener.failure?.title ?? ""
+        harnessFailure = evener.harnessFailure
+        harnessFailureText = evener.harnessFailureText
         imageSessionId = EvenerCore.imageSessionId(of: thread)
         instanceId = evener.instanceId.nonEmpty
         name = thread.name

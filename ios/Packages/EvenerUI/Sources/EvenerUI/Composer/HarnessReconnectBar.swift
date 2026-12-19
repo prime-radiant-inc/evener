@@ -7,7 +7,9 @@ import SwiftUI
 /// The composer's-place notice for a saved foreign harness: its transcript is
 /// read-only until the person resumes the harness, and the parked draft
 /// waits. Resume is its own action; it sends nothing, so a draft held here is
-/// never dispatched by the recovery itself.
+/// never dispatched by the recovery itself. It shows why the last failed
+/// Resume could not launch the harness when the hub said, and otherwise the
+/// thread's own harness failure.
 struct HarnessReconnectBar: View {
     let scope: SessionScope
 
@@ -40,9 +42,11 @@ struct HarnessReconnectBar: View {
                         comment: "In the composer's place: resuming the harness did not go through.")
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
-                    if let diagnostic {
-                        HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
-                    }
+                }
+                if let diagnostic {
+                    HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
+                } else if let model = scope.thread.model, let threadFailure = model.harnessFailure {
+                    HarnessDiagnosticView(diagnostic: threadFailure, text: model.harnessFailureText)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

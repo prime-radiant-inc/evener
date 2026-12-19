@@ -28,6 +28,14 @@ public struct ThreadModel: Hashable, Sendable {
     /// model. Fresh-authoritative with the harness identity: a read without
     /// the title clears a held one.
     public var failureTitle: String
+    /// The envelope's harness failure (EvenerThread.HarnessFailure): the
+    /// Detail-tier diagnostic of the harness exit or failed restore this ACP
+    /// thread rests on. Only reads carry it, so it is fresh-authoritative
+    /// like `failureTitle`: a read without it clears a held one.
+    public var harnessFailure: HarnessDiagnostic?
+    /// The hub's plain-text rendering of `harnessFailure`
+    /// (EvenerThread.HarnessFailureText), set and cleared with it.
+    public var harnessFailureText: String
     /// The session that serves this thread's image bytes: the wire
     /// Thread.sessionId trimmed, else the thread id trimmed. Never the ref.
     public var imageSessionId: String
@@ -154,6 +162,7 @@ public struct ThreadModel: Hashable, Sendable {
         self.status = ThreadStatus()
         self.harness = ""
         self.failureTitle = ""
+        self.harnessFailureText = ""
         self.resumeRequired = false
         self.resumeOnlyFoldable = false
         self.manager = false

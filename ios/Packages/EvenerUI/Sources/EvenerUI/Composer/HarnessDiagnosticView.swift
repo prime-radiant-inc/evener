@@ -2,7 +2,7 @@ import AppWireTypes
 import EvenerDesign
 import SwiftUI
 
-/// Why a harness failed to launch: the hub's headline and next step, then
+/// Why a harness failed to launch or stopped: the hub's headline and next step, then
 /// the hub's full report behind a closed disclosure, because the report can
 /// carry the harness's own output. The report is one selectable block of
 /// the hub's text; the disclosure is absent when the hub sent none.
