@@ -986,6 +986,24 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
     }
 
+    /// A hook that failed carries the failed mark in the column ahead of its
+    /// words, as the failed call above it does, and still opens to what its
+    /// command printed.
+    func testAFailedHookCarriesTheFailedMark() throws {
+        let header = try openFailingActionGroup("intent")
+        let hook = try XCTUnwrap(notices(inGroupUnder: header).first, "the failed hook is not inside the group")
+        shot("failed-hook-mark")
+        let failed = hook.descendants(matching: .any)["transcript.mark.failed"]
+        XCTAssertTrue(failed.exists, "the failed hook has no failed mark")
+        XCTAssertTrue(mark(failed.frame, isOn: hook.frame), "the failed mark is not in the hook's mark column")
+        XCTAssertEqual(hook.frame.height, Self.rowSlot, accuracy: 0.5, "the failed hook is not one row")
+
+        hook.buttons.firstMatch.tap()
+        waitFor(hook.descendants(matching: .any)["transcript.opened"].firstMatch)
+        // The mark stays on the hook's line as it opens.
+        XCTAssertLessThan(failed.frame.midY, hook.frame.minY + Self.rowSlot, "the failed mark left the hook's line")
+    }
+
     /// The transcript-rows conversation's last turn holds a system notice too
     /// long for one line, then a short one. The long one is a row that folds
     /// behind its own first words and opens in its own line, with nothing
