@@ -39,3 +39,18 @@ func TestAdvertisedOptionsOfNoneIsEmptyNotNil(t *testing.T) {
 		t.Fatalf("AdvertisedOptions(nil) = %#v, want non-nil empty slice", got)
 	}
 }
+
+func TestAdvertisedOptionsLabelsGroupedValuesWithTheirGroup(t *testing.T) {
+	const fixtureGroup, fixtureName, fixtureValue = "fast-models", "Sonnet", "sonnet-4"
+	grouped := acp.SessionConfigSelectOptionsGrouped{{
+		Group:   fixtureGroup,
+		Options: []acp.SessionConfigSelectOption{{Value: fixtureValue, Name: fixtureName}},
+	}}
+	options := []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+		Id: "model", Name: "Model", Options: acp.SessionConfigSelectOptions{Grouped: &grouped},
+	}}}
+	want := []acpprofile.AdvertisedValue{{Value: fixtureValue, Name: fixtureGroup + " / " + fixtureName}}
+	if got := AdvertisedOptions(options); len(got) != 1 || !reflect.DeepEqual(got[0].Values, want) {
+		t.Fatalf("unexpected grouped conversion: %+v", got)
+	}
+}
