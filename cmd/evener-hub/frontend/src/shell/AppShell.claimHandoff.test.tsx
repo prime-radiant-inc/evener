@@ -104,7 +104,7 @@ async function mountHost(mobile: boolean, configure?: (client: FakeClient, pane:
   });
   const publications: ReturnType<typeof snapshot>[] = [];
   const unsubscribe = threadsStore.subscribe(() => publications.push(snapshot()));
-  const localRead = vi.spyOn(cache, "getSessionByRef");
+  const localRead = vi.spyOn(cache, "readOutlineWindow");
   const reads = client.calls.filter((call) => call.method === "thread/read").length;
   return {
     setMobile,

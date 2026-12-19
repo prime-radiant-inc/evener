@@ -2,11 +2,27 @@
 // inactive panes. SessionPane owns ensureThread/releaseThread; this hook's
 // active readers own only the paging schedule.
 
-import type { ThreadModel } from "@evener/appwire-client";
-import { sessionActionError } from "@evener/appwire-client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { ItemModel, ThreadItemPosition, ThreadModel, TurnModel } from "@evener/appwire-client";
+import {
+  comparePositions,
+  historyFallback,
+  mergeHistory,
+  mergeTranscriptReaderWindow,
+  positionKey,
+  sessionActionError,
+  withDisplay,
+} from "@evener/appwire-client";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useConnectionStore } from "../../../stores/connection";
 import { olderTranscriptPageKey } from "../../../stores/entryTranscriptRoutes";
+import {
+  limitOutlineTurns,
+  localOutlineSession,
+  OUTLINE_ITEM_LIMIT,
+  type OutlineSession,
+  readLocalOutlinePage,
+  shouldPrefetchOlderOutline,
+} from "../../../stores/outlineTranscriptSync";
 import { useThreadsStore } from "../../../stores/threads";
 import type { TranscriptReadView } from "./transcriptReadView";
 
@@ -48,6 +64,22 @@ export interface UseTranscriptResult {
   // changes nothing.
   findOlder(): void;
   cancelFindOlder(): void;
+  // An explicit search step may cross the reader's entire window. Only a
+  // match promotes the window it searched to the one on screen.
+  findWindow?: {
+    model?: ThreadModel;
+    olderPageKey: string | null | undefined;
+    hasNewer: boolean;
+    step(direction: "older" | "newer"): void;
+    land(): void;
+  };
+  // Report the first and last positioned items in the reader's viewport so a
+  // bounded view can page its local window.
+  onVisiblePosition?(first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined): void;
+  // Return this view's bounded window to the warm live tail.
+  returnToLive?(): void;
+  // Newer history exists beyond this view's bounded window.
+  hasNewer?: boolean;
 }
 
 import {
@@ -64,6 +96,52 @@ import { adoptRemovedConsumers, cancelRemovedConsumers } from "./workspaceTransc
 
 export type { TranscriptReader } from "./transcriptPaging";
 export { resetTranscriptPagingForTests };
+
+function firstPosition(turns: TurnModel[]) {
+  return turns.find((turn) => turn.items[0]?.position)?.items[0]?.position;
+}
+
+interface ReaderPage {
+  session: OutlineSession;
+  viewId: string;
+  turns: TurnModel[];
+  hasNewer: boolean;
+  offEnd: boolean;
+}
+
+// A detached page accepts edits to its own rows. A page joined to the tail
+// also takes appends before the shared tail rolls past them.
+function mergeReaderChanges(page: ReaderPage, changes: { items: ItemModel[]; turns: TurnModel[] }, saved = false) {
+  const start = firstPosition(page.turns);
+  // A saved page extends the shared history directly, without a local page read.
+  const prepend = saved && comparePositions(firstPosition(changes.turns), start) < 0;
+  const items = prepend ? changes.items : changes.items.filter((item) => comparePositions(item.position, start) >= 0);
+  const merged = mergeHistory(page.turns, { items, turns: changes.turns }, page.hasNewer && !prepend, false);
+  if (merged === page.turns) return page;
+  const turns = limitOutlineTurns(merged, 2 * OUTLINE_ITEM_LIMIT, page.offEnd ? "oldest" : "newest");
+  return { ...page, turns, hasNewer: page.hasNewer || (page.offEnd && turns !== merged) };
+}
+
+function useReaderWindow(tail: ThreadModel | undefined, oldest: ThreadItemPosition | undefined, page?: ReaderPage) {
+  const turns = tail?.history?.turns;
+  const saved = historyFallback(tail?.servingFacts);
+  const visible = useMemo(() => {
+    if (!turns || !page) return;
+    return mergeReaderChanges(page, { items: turns.flatMap((turn) => turn.items), turns }, saved);
+  }, [turns, page, saved]);
+  return useMemo(() => {
+    const hasNewer = visible?.hasNewer ?? false;
+    const model =
+      tail?.history && visible
+        ? withDisplay(tail, { ...tail.history, turns: visible.turns }, hasNewer ? {} : (tail.overlay ?? {}))
+        : tail;
+    const first = firstPosition(model?.history?.turns ?? []);
+    let last: ThreadItemPosition | undefined;
+    for (const turn of model?.history?.turns ?? []) last = turn.items.at(-1)?.position ?? last;
+    const localKey = first && oldest && comparePositions(oldest, first) < 0 ? `local:${positionKey(first)}` : undefined;
+    return { model, hasNewer, first, last, localKey };
+  }, [tail, oldest, visible]);
+}
 
 export function useTranscript(
   ref: string,
@@ -87,8 +165,39 @@ function useTranscriptInternal(
   const view =
     typeof reader === "object" && reader !== null && !typedReader ? (reader as TranscriptReadView) : undefined;
   const viewId = typeof reader === "string" ? reader : (reader?.id ?? ref);
-  const model = useThreadsStore((s) => s.threads.get(ref));
-  const olderPageKey = useThreadsStore(() => olderTranscriptPageKey(ref));
+  const tail = useThreadsStore((s) => s.threads.get(ref));
+  const hubPageKey = useThreadsStore(() => olderTranscriptPageKey(ref));
+  const session = localOutlineSession(ref);
+  const [page, setPage] = useState<ReaderPage>();
+  const [probe, setProbe] = useState<ReaderPage>();
+  const forThisView = useCallback(
+    (current?: ReaderPage) => (current?.session === session && current?.viewId === viewId ? current : undefined),
+    [session, viewId],
+  );
+  const held = forThisView(page);
+  const searching = forThisView(probe);
+  const holdsRows = !!held || !!searching;
+  useLayoutEffect(() => {
+    if (!session || !holdsRows) return;
+    const update = (changes?: { items: ItemModel[]; turns: TurnModel[] }) => {
+      const merge = (current: ReaderPage | undefined) => {
+        if (current?.session !== session || !changes) return undefined;
+        return mergeReaderChanges(current, changes);
+      };
+      setPage(merge);
+      setProbe(merge);
+    };
+    session.readers.add(update);
+    return () => {
+      session.readers.delete(update);
+    };
+  }, [session, holdsRows]);
+  const tailTurns = tail?.history?.turns;
+  const display = useReaderWindow(tail, session?.oldest, held);
+  const probeWindow = useReaderWindow(searching && tail, session?.oldest, searching);
+  const search = searching ? probeWindow : display;
+  const { model, hasNewer, first, last, localKey } = display;
+  const olderPageKey = localKey ?? hubPageKey;
   const { state: connection } = useConnectionStore();
   const binding = model?.instanceId ?? model?.threadId;
   const [entry, setEntry] = useState(() => {
@@ -123,7 +232,8 @@ function useTranscriptInternal(
   const paging = entry.paging;
   const state = useSyncExternalStore(paging.subscribe, paging.getSnapshot);
   // Wait for hydration when a pane returns before resuming its demand.
-  const ready = reader !== null && model !== undefined && connection === "ready";
+  const online = connection === "ready";
+  const ready = reader !== null && model !== undefined && (online || !!session);
   const findConsumer = `${viewId}:find`;
   useLayoutEffect(() => {
     view?.setReadable(true);
@@ -153,7 +263,7 @@ function useTranscriptInternal(
       if (inactive) {
         release?.();
         release = undefined;
-      } else if (!release) {
+      } else if (online && !release) {
         const releaseReader = paging.activate(viewId);
         const releaseFind = paging.activate(findConsumer);
         release = () => {
@@ -176,7 +286,7 @@ function useTranscriptInternal(
       unsubscribe?.();
       release?.();
     };
-  }, [paging, ready, ref, entry, binding, viewId, findConsumer, view, typedReader, ownerDocument]);
+  }, [paging, ready, online, ref, entry, binding, viewId, findConsumer, view, typedReader, ownerDocument]);
 
   useEffect(() => {
     if (!standalone) return;
@@ -191,39 +301,128 @@ function useTranscriptInternal(
   // A layout commit can adopt another pane's owner before the state update
   // renders. Automatic effects must already route to the committed ref.
   const committedEntry = useCallback(() => pagingByRef.get(ref) ?? entry, [ref, entry]);
+  // The pane and Find can be reading from different positions or in opposite directions.
+  const pending = useRef(new Map<string, Promise<void>>());
+  const [reading, setReading] = useState(false);
+  useLayoutEffect(() => {
+    setReading(false);
+    setPage(forThisView);
+    setProbe(forThisView);
+    if (!session || !readerActive) return;
+    const demand = pending.current;
+    return () => {
+      demand.clear();
+    };
+  }, [session, forThisView, readerActive]);
+  const cancelLocal = useCallback((id: string) => {
+    if (pending.current.delete(id)) setReading(pending.current.size > 0);
+  }, []);
+  const readPage = useCallback(
+    (id: string, direction: "older" | "newer" = "older", sweep = false) => {
+      const forward = direction === "newer";
+      const { model, first, last, localKey, hasNewer } = sweep ? search : display;
+      if ((!forward && !localKey) || !session || !first || !last) return;
+      if (!readerActive) return Promise.resolve();
+      const active = pending.current.get(id);
+      if (active) return active;
+      if (sweep && !searching && held) setProbe(held);
+      setReading(true);
+      const request = readLocalOutlinePage(session, forward ? { after: last } : { before: first })
+        .then((result) => {
+          const history = model?.history;
+          if (pending.current.get(id) !== request || !result || !history) return;
+          const publish = sweep ? setProbe : setPage;
+          publish((current) => {
+            // Live edits can reach the held rows while the adjacent range is reading.
+            const latest = forThisView(current);
+            const base = latest ? { ...model, history: { ...history, turns: latest.turns } } : model;
+            const merged = mergeTranscriptReaderWindow(base, result.turns).history?.turns;
+            if (!merged) return current;
+            const turns = limitOutlineTurns(merged, 2 * OUTLINE_ITEM_LIMIT, forward ? "newest" : "oldest");
+            return {
+              session,
+              viewId,
+              turns,
+              offEnd: true,
+              hasNewer: forward ? result.more : (latest?.hasNewer ?? hasNewer) || turns !== merged,
+            };
+          });
+        })
+        .finally(() => {
+          if (pending.current.get(id) === request) cancelLocal(id);
+        });
+      pending.current.set(id, request);
+      return request;
+    },
+    [session, readerActive, viewId, search, display, searching, held, forThisView, cancelLocal],
+  );
   const loadOlder = useCallback(
     () =>
       reader === null || view?.alive === false || typedReader?.alive === false
         ? Promise.resolve()
-        : rememberConsumer(committedEntry(), viewId, view, standalone).request(viewId),
-    [committedEntry, viewId, view, reader, standalone, typedReader],
+        : (readPage(viewId) ?? rememberConsumer(committedEntry(), viewId, view, standalone).request(viewId)),
+    [committedEntry, viewId, view, reader, standalone, typedReader, readPage],
   );
   const cancelOlder = useCallback(() => {
+    cancelLocal(viewId);
     const selected = committedEntry();
     selected.paging.cancel(viewId);
     forgetConsumer(selected, viewId);
     if (!standalone) cancelRemovedConsumers(selected, ref);
-  }, [committedEntry, viewId, ref, standalone]);
+  }, [committedEntry, viewId, ref, standalone, cancelLocal]);
   const findOlder = useCallback(() => {
     if (reader === null || view?.alive === false || typedReader?.alive === false) return;
-    void committedEntry()
-      .paging.request(findConsumer)
-      .catch(() => {});
-  }, [committedEntry, findConsumer, reader, view, typedReader]);
+    void (readPage(findConsumer) ?? committedEntry().paging.request(findConsumer)).catch(() => {});
+  }, [committedEntry, findConsumer, reader, view, typedReader, readPage]);
   const cancelFindOlder = useCallback(() => {
+    setProbe(undefined);
+    cancelLocal(findConsumer);
     committedEntry().paging.cancel(findConsumer);
-  }, [committedEntry, findConsumer]);
+  }, [committedEntry, findConsumer, cancelLocal]);
   return {
     model,
+    hasNewer,
+    returnToLive: () => {
+      cancelLocal(viewId);
+      setPage(undefined);
+    },
+    onVisiblePosition:
+      session && tailTurns
+        ? (visibleStart, visibleEnd) => {
+            // Keep the first viewport even if a single live batch rolls past
+            // the entire shared tail before the reader asks for another page.
+            const offEnd = visibleStart !== undefined;
+            if (offEnd !== (held?.offEnd ?? false)) {
+              setPage(held ? { ...held, offEnd } : { session, viewId, turns: tailTurns, offEnd, hasNewer: false });
+            }
+            if (
+              hasNewer &&
+              visibleEnd &&
+              !shouldPrefetchOlderOutline({
+                oldest: first,
+                newest: last,
+                firstVisible: visibleEnd,
+                outlineComplete: false,
+              })
+            ) {
+              void readPage(viewId, "newer")?.catch(() => {});
+            }
+          }
+        : undefined,
     olderPageKey,
     hasOlder: olderPageKey != null,
     readerActive,
     loadOlder,
     cancelOlder,
-    loadingOlder: state.loading || (state.pending && state.error === null),
-    olderReadInFlight: state.loading,
+    loadingOlder: localKey ? reading : state.loading || (state.pending && state.error === null),
+    olderReadInFlight: localKey ? reading : state.loading,
     loadOlderReportingError: () => {
       if (reader === null || view?.alive === false || typedReader?.alive === false) return;
+      const local = readPage(viewId);
+      if (local) {
+        void local.catch(() => {});
+        return;
+      }
       const owner = rememberConsumer(committedEntry(), viewId, view, standalone);
       // Geometry can repeat quiet demand; only the error row's explicit Retry
       // should bypass pacing after a rejected read.
@@ -234,5 +433,23 @@ function useTranscriptInternal(
     olderPermanent: state.permanent,
     findOlder,
     cancelFindOlder,
+    findWindow: session && {
+      model: searching && search.model,
+      olderPageKey: search.localKey ?? hubPageKey,
+      hasNewer: search.hasNewer,
+      step(direction) {
+        if (!readerActive) return;
+        const local = readPage(findConsumer, direction, true);
+        if (local) void local.catch(() => {});
+        else if (direction === "older")
+          void committedEntry()
+            .paging.request(findConsumer)
+            .catch(() => {});
+      },
+      land() {
+        if (searching) setPage(searching);
+        setProbe(undefined);
+      },
+    },
   };
 }

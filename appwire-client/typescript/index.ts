@@ -1073,6 +1073,7 @@ export {
   ITEM_OMISSION_TOLERANT_FIELDS,
   invalidateHistory,
   issueLatestWindowRead,
+  mergeHistory,
   mergeOlderItemPage,
   mergeSavedViewPage,
   mergeTailTurns,

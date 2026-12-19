@@ -145,8 +145,9 @@ for the background queue.
 1. **Choose the history to confirm.** `readThreadHydration` prefers usable
    history in memory. On a cold open it shares one outline lookup with the
    offline preview. Once connected it allows up to 50 ms for that lookup and
-   validation, including time spent waiting before a pane joins. A hit supplies
-   both the rows to display and their `heldSnapshot`. The source can confirm
+   validation, including time spent waiting before a pane joins. IndexedDB
+   reads the newest 40 outline items. Only a validated range with a matching
+   tail supplies a `heldSnapshot`. The source can confirm
    those rows, send changes or replace the window. A miss, error or timeout
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
@@ -184,16 +185,19 @@ for the background queue.
    applies stream changes in memory. The browser groups display notifications
    for deltas and derives background display turns on first access. The
    [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts)
-   applies display choices, folds rows and renders a window around the reader.
+   bounds each reader's outline before hydration, row folding and layout.
 4. **Save confirmed rows.** [Outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
-   in memory. A missed write can require another read from the committed cut.
+   in memory. After commit the shared model keeps the latest 40 items; open
+   panes keep their own scrollback. A missed write can require another read
+   from the committed cut.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
    and deletion fences reject late writes. See [cache recovery](history-content.md#browser-transcript-cache).
-5. **Extend or expand.** Visible scroll demand, short pages and explicit older
-   reads use [HistoryPaging](../../appwire-client/typescript/historyPaging.ts).
-   Outline prefetch can satisfy the next page locally. Missing ranges use
+5. **Extend or expand.** Each pane pages through IndexedDB first, including
+   offline, keeping up to two adjacent 1,000-item chunks. Missing ranges share
+   [HistoryPaging](../../appwire-client/typescript/historyPaging.ts). A stored
+   hub page advances the shared cursor without moving other panes. Reads use
    a cursor or supported position read. A stale cursor refreshes the latest
    window. [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.

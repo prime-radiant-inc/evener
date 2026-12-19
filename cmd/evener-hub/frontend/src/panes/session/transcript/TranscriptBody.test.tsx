@@ -1,6 +1,7 @@
 import type {
   ItemModel,
   ThreadItem,
+  ThreadItemPosition,
   ThreadModel,
   ThreadReadResponse,
   ThreadTurnsListResponse,
@@ -3785,6 +3786,105 @@ describe("outline midpoint prefetch", () => {
       await waitFor(() => expect(reads.some((read) => read.cursor === "cursor-1")).toBe(true));
     } finally {
       cleanup();
+      external.restore();
+    }
+  });
+});
+
+describe("TranscriptBody viewport bindings", () => {
+  function positionedWindow(start: number): ThreadModel {
+    const items = Array.from({ length: 20 }, (_, index) => {
+      const entry = start + index;
+      return {
+        id: `item_${entry}`,
+        turnId: "turn_viewport",
+        type: "userMessage",
+        text: `message ${entry}`,
+        status: "completed",
+        position: entry === 4 || entry === 7 ? undefined : { entry, item: 0 },
+        version: 1,
+        transcriptKey: `tk_${entry}`,
+      } as ItemModel;
+    });
+    return {
+      ref: "preview:viewport",
+      threadId: "thread_viewport",
+      name: "Viewport",
+      status: { type: "idle" },
+      modelProvider: "anthropic",
+      model: "claude",
+      askPending: false,
+      pendingEscalations: [],
+      turns: [{ id: "turn_viewport", status: "completed", items }],
+    } as unknown as ThreadModel;
+  }
+
+  test("reports the visible positioned range once and keeps the anchored row across a rolling-window replacement", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 30 }, () => 100),
+    }));
+    try {
+      const firstWindow = positionedWindow(1);
+      const secondWindow = positionedWindow(3);
+      const listRef = createRef<VirtualListHandle>();
+      const onVisiblePosition =
+        vi.fn<(first: ThreadItemPosition | undefined, last: ThreadItemPosition | undefined) => void>();
+      let following = false;
+      const followingBottom = () => following;
+      const renderWindow = (model: ThreadModel) => (
+        <TranscriptBody
+          model={model}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="viewport:bindings"
+          listRef={listRef}
+          followingBottom={followingBottom}
+          onVisiblePosition={onVisiblePosition}
+        />
+      );
+      const view = render(renderWindow(firstWindow));
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+      const topVisibleAnchor = () => {
+        const portTop = port.getBoundingClientRect().top;
+        const intersecting = Array.from(port.querySelectorAll<HTMLElement>('[data-testid="transcript-row"]'))
+          .map((row) => ({ id: row.dataset.rowId ?? "", rect: row.getBoundingClientRect() }))
+          .filter((row) => row.rect.bottom > portTop && row.rect.top <= portTop)
+          .sort((a, b) => b.rect.top - a.rect.top);
+        const top = intersecting[0];
+        if (top === undefined) throw new Error("no transcript row intersects the viewport top");
+        return { id: top.id, offset: top.rect.top - portTop };
+      };
+
+      await act(async () => {
+        port.scrollTop = 350;
+        fireEvent.scroll(port);
+      });
+      await act(async () => external.notify());
+      // The visible window edges (entries 4 and 7) carry no position; the
+      // reported range names the real positioned items inside the window.
+      await waitFor(() =>
+        expect(onVisiblePosition).toHaveBeenLastCalledWith({ entry: 5, item: 0 }, { entry: 6, item: 0 }),
+      );
+      const calls = onVisiblePosition.mock.calls.length;
+      const anchorBefore = topVisibleAnchor();
+
+      view.rerender(renderWindow(firstWindow));
+      await act(async () => external.notify());
+      expect(onVisiblePosition.mock.calls.length).toBe(calls);
+
+      view.rerender(renderWindow(secondWindow));
+      await act(async () => external.notify());
+      await act(async () => external.notify());
+      expect(topVisibleAnchor()).toEqual(anchorBefore);
+      following = true;
+      view.rerender(renderWindow(secondWindow));
+      await act(async () => external.notify());
+      expect(onVisiblePosition).toHaveBeenLastCalledWith(undefined, undefined);
+    } finally {
       external.restore();
     }
   });

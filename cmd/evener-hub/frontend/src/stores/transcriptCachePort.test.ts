@@ -18,6 +18,7 @@ import {
   TRANSCRIPT_CACHE_DATABASE_VERSION,
   upgradeTranscriptCache,
 } from "./indexedDBTranscriptCache";
+import { cachedModel } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import {
   bumpCacheEpochRow,
@@ -222,6 +223,23 @@ function outlineItem(entry: number, overrides: Partial<CachedOutlineItem> = {}):
   };
 }
 
+function rowAt(pos: ThreadItemPosition, key: string, turnId: string, version = 1, text = key): CachedOutlineItem {
+  const base = outlineItem(pos.entry);
+  return { ...base, transcriptKey: key, position: pos, version, item: { ...base.item, id: key, turnId, text } };
+}
+
+type OrderedRow = [number, number, number, string, number];
+
+function outlineOrder(items: readonly CachedOutlineItem[] | undefined): OrderedRow[] {
+  return (items ?? []).map((row) => [
+    row.position.entry,
+    row.position.item,
+    row.position.sub ?? 0,
+    row.transcriptKey,
+    row.version,
+  ]);
+}
+
 function turn(turnId: string, version = 1): CachedTurnScalars {
   return { turnId, version, metadata: { status: "completed", startedAt: undefined } };
 }
@@ -272,6 +290,36 @@ function abortBodyWritesWithQuota(
   });
 }
 
+/** Counts outline rows delivered and any request touching a body store on real IndexedDB. */
+function countIndexedDBReads() {
+  const counts = { outlineRows: 0, bodyReads: 0 };
+  type ReadSource = IDBObjectStore | IDBIndex;
+  type ReadMethod = (this: ReadSource, ...args: unknown[]) => IDBRequest;
+  const spyOn = vi.spyOn as unknown as (target: object, method: string) => { mockImplementation(fn: ReadMethod): void };
+  for (const method of ["openCursor", "get", "getKey", "getAll", "getAllKeys"] as const) {
+    for (const proto of [IDBObjectStore.prototype, IDBIndex.prototype]) {
+      const original = proto[method] as ReadMethod;
+      spyOn(proto, method).mockImplementation(function (this: ReadSource, ...args: unknown[]) {
+        const request = Reflect.apply(original, this, args) as IDBRequest;
+        const store = "objectStore" in this ? this.objectStore.name : this.name;
+        request.addEventListener("success", () => {
+          const value = request.result as unknown;
+          const rows = Array.isArray(value) ? value.length : value == null ? 0 : 1;
+          if (store === "outlineItems") counts.outlineRows += rows;
+          else if (store === "itemBodies" || store === "messageText") counts.bodyReads += rows || 1;
+        });
+        return request;
+      });
+    }
+  }
+  return {
+    outlineRows: () => counts.outlineRows,
+    bodyReads: () => counts.bodyReads,
+    reset: () => Object.assign(counts, { outlineRows: 0, bodyReads: 0 }),
+    restore: () => vi.restoreAllMocks(),
+  };
+}
+
 function outlineWrite(overrides: Partial<OutlineCacheWrite> = {}): OutlineCacheWrite {
   const incarnation = overrides.sourceAuthority?.incarnation ?? INCARNATION;
   return {
@@ -285,6 +333,12 @@ function outlineWrite(overrides: Partial<OutlineCacheWrite> = {}): OutlineCacheW
     turns: [],
     ...overrides,
   };
+}
+
+function windowReader(port: CachePortWithSessionLookup) {
+  const read = port.readOutlineWindow?.bind(port);
+  if (read === undefined) throw new Error("IndexedDB port must implement readOutlineWindow");
+  return read;
 }
 
 function writeFor(incarnation: string, overrides: Partial<OutlineCacheWrite> = {}): OutlineCacheWrite {
@@ -2058,6 +2112,280 @@ describe("incremental browser transcript storage", () => {
       expect(puts).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
+      await dispose();
+    }
+  });
+});
+
+describe("windowed IndexedDB outline reads", () => {
+  const LIMIT = 3;
+  const header = { ref: REF, threadId: SESSION, name: "n", modelProvider: "p", model: "m", savedAt: NOW };
+  const longText = "界".repeat(9_000);
+  type Edge = { before: ThreadItemPosition } | { after: ThreadItemPosition };
+  const metaAt = (oldest: ThreadItemPosition) =>
+    sessionMeta(INCARNATION, {
+      outlineComplete: false,
+      oldestOutlinePosition: oldest,
+      cachedHeader: header,
+    });
+
+  it("reads bounded ordered windows both ways and keeps scalar-only turns until their first item", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const rows = [
+      rowAt(position(1, 0, 0), "split-0", "turn-split", 1, "first part"),
+      rowAt(position(1, 0, 1), "split-1", "turn-split", 2, "second part"),
+      outlineItem(2),
+      rowAt(position(3), "transcript-3", "turn-late", 3),
+      outlineItem(4),
+      outlineItem(5),
+      rowAt(position(6), "transcript-6", "turn-long", 1, longText),
+      outlineItem(7, { version: 2 }),
+      outlineItem(8),
+      outlineItem(9, { version: 4 }),
+      outlineItem(10),
+      outlineItem(11, { version: 3 }),
+    ];
+    const scalarTurns = [
+      ...new Map(
+        rows
+          .filter((row) => row.item.turnId !== "turn-late")
+          .map((row) => [row.item.turnId, turn(row.item.turnId, row.version)]),
+      ).values(),
+    ];
+    const emptyTurn: CachedTurnScalars = {
+      turnId: "turn-empty",
+      version: 1,
+      metadata: { status: "inProgress", startedAt: undefined },
+    };
+    try {
+      expect(
+        await port.putOutline(
+          outlineWrite({
+            sourceAuthority: authority({ snapshotLength: 20 }),
+            meta: metaAt(position(1, 0, 0)),
+            items: rows,
+            turns: [...scalarTurns, emptyTurn],
+          }),
+        ),
+      ).toBe("applied");
+      const readWindow = windowReader(port);
+      const reads = countIndexedDBReads();
+      try {
+        const read = async (edge?: Edge) => {
+          reads.reset();
+          const result = await readWindow(HUB, REF, LIMIT, edge);
+          expect(reads.outlineRows()).toBeLessThanOrEqual(LIMIT + 1);
+          expect(reads.bodyReads()).toBe(0);
+          return result;
+        };
+
+        const tail = await read();
+        expect(tail.more).toBe(true);
+        expect(tail.window?.meta.outlineValidated).toBe(true);
+        expect(outlineOrder(tail.window?.items)).toEqual(outlineOrder(rows.slice(-3)));
+        expect(tail.window?.turns.map((row) => row.turnId).sort()).toEqual(
+          [...rows.slice(-3).map((row) => row.item.turnId), emptyTurn.turnId].sort(),
+        );
+        if (tail.window === undefined) throw new Error("expected a tail window");
+        const tailModel = cachedModel(tail.window, NOW);
+        const empty = tailModel.history?.turns.find((candidate) => candidate.id === emptyTurn.turnId);
+        expect(empty?.status).toBe("inProgress");
+        expect(empty?.items).toEqual([]);
+
+        const pages = [];
+        for (const [edge, order, more] of [
+          [{ before: position(9) }, rows.slice(6, 9), true],
+          [{ before: position(6) }, rows.slice(3, 6), true],
+          [{ before: position(3) }, rows.slice(0, 3), false],
+        ] as [Edge, CachedOutlineItem[], boolean][]) {
+          const page = await read(edge);
+          expect(outlineOrder(page.window?.items)).toEqual(outlineOrder(order));
+          expect(page.more).toBe(more);
+          pages.push(page);
+        }
+        const [page2, page3, page4] = pages;
+        expect(page2?.window?.items[0]?.item.bodyOmitted).toBe(true);
+        expect(page2?.window?.items[0]?.item.text.length).toBeLessThan(longText.length);
+        if (page3?.window === undefined) throw new Error("expected a middle window");
+        const page3Model = cachedModel(page3.window, NOW);
+        const late = page3Model.history?.turns.find((candidate) => candidate.id === "turn-late");
+        expect(late?.status).toBe("inProgress");
+        expect(late?.items.map((item) => item.id)).toEqual(["transcript-3"]);
+        if (page4?.window === undefined) throw new Error("expected an oldest window");
+        const page4Model = cachedModel(page4.window, NOW);
+        const split = page4Model.history?.turns.find((candidate) => candidate.id === "turn-split");
+        expect(split?.version).toBe(2);
+        expect(split?.items.map((item) => item.id)).toEqual(["split-0", "split-1"]);
+
+        for (const [edge, order, more] of [
+          [{ after: position(2) }, rows.slice(3, 6), true],
+          [{ after: position(5) }, rows.slice(6, 9), true],
+          [{ after: position(8) }, rows.slice(9, 12), false],
+          [{ after: position(1, 0, 0) }, rows.slice(1, 4), true],
+        ] as [Edge, CachedOutlineItem[], boolean][]) {
+          const page = await read(edge);
+          expect(outlineOrder(page.window?.items)).toEqual(outlineOrder(order));
+          expect(page.more).toBe(more);
+        }
+        const beforeSplit = await read({ before: position(1, 0, 1) });
+        expect(outlineOrder(beforeSplit.window?.items)).toEqual(outlineOrder(rows.slice(0, 1)));
+        expect(beforeSplit.more).toBe(false);
+
+        const arrivedRow = rowAt(position(12), "transcript-12", "turn-empty", 2, "arrived");
+        expect(
+          await port.putOutline(
+            outlineWrite({
+              mode: "delta",
+              fence: await port.readFence(HUB, [REF]),
+              sourceAuthority: authority({ snapshotLength: 21 }),
+              baseSnapshotLength: 20,
+              meta: metaAt(position(1, 0, 0)),
+              items: [arrivedRow],
+              turns: [{ turnId: "turn-empty", version: 2, metadata: { status: "completed", startedAt: undefined } }],
+            }),
+          ),
+        ).toBe("applied");
+        const arrived = await read();
+        expect(outlineOrder(arrived.window?.items)).toEqual(outlineOrder([...rows.slice(-2), arrivedRow]));
+        expect(arrived.window?.turns.find((row) => row.turnId === "turn-empty")?.version).toBe(2);
+
+        reads.reset();
+        const full = await port.getSessionByRef(HUB, REF);
+        expect(full.session?.items).toHaveLength(rows.length + 1);
+        expect(reads.outlineRows()).toBe(rows.length + 1);
+        expect(full.session?.meta.outlineValidated).toBe(true);
+      } finally {
+        reads.restore();
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("does not certify a tail window from an identity-only row outside it", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const realRows = [6, 7, 8].map((entry) => outlineItem(entry));
+    const realTurns = realRows.map((row) => turn(row.item.turnId));
+    const identityOnly = outlineItem(1, {
+      textOmitted: true,
+      identityOnly: true,
+      item: { ...outlineItem(1).item, text: "" },
+    });
+    try {
+      expect(
+        await port.putOutline(
+          outlineWrite({
+            sourceAuthority: authority({ snapshotLength: 10 }),
+            meta: metaAt(position(1)),
+            items: [identityOnly, ...realRows],
+            turns: [turn(identityOnly.item.turnId), ...realTurns],
+          }),
+        ),
+      ).toBe("applied");
+      const replaced = await windowReader(port)(HUB, REF, 3);
+      expect(outlineOrder(replaced.window?.items)).toEqual(outlineOrder(realRows));
+      expect(replaced.window?.meta.outlineValidated).not.toBe(true);
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("remembers a provisional scalar for an item before its turn metadata", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const stores = (spy: { mock: { contexts: unknown[] } }) =>
+      spy.mock.contexts.map((context) => (context as IDBObjectStore).name).sort();
+    try {
+      expect(
+        await port.putOutline(
+          outlineWrite({
+            sourceAuthority: authority({ snapshotLength: 10 }),
+            meta: metaAt(position(1)),
+            items: [outlineItem(1), outlineItem(3)],
+            turns: [turn("turn-1"), turn("turn-3")],
+          }),
+        ),
+      ).toBe("applied");
+      const fence = await port.readFence(HUB, [REF]);
+      const itemFirst = outlineWrite({
+        mode: "delta",
+        fence,
+        sourceAuthority: authority({ snapshotLength: 11 }),
+        baseSnapshotLength: 10,
+        meta: metaAt(position(1)),
+        items: [outlineItem(2)],
+        turns: [],
+      });
+      const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+      expect(await port.putOutline(itemFirst)).toBe("applied");
+      expect(stores(puts)).toEqual(["outlineItems", "sessionMeta"]);
+      const readWindow = windowReader(port);
+      const provisional = await readWindow(HUB, REF, 1, { before: position(2) });
+      expect(provisional.window?.meta.provisionalTurnIds).toEqual(["turn-2"]);
+      puts.mockClear();
+      expect(await port.putOutline(itemFirst)).toBe("applied");
+      expect(stores(puts)).toEqual(["sessionMeta"]);
+      puts.mockClear();
+      const reads = countIndexedDBReads();
+      try {
+        expect(
+          await port.putOutline(
+            outlineWrite({
+              mode: "delta",
+              fence,
+              sourceAuthority: authority({ snapshotLength: 11 }),
+              baseSnapshotLength: 11,
+              meta: metaAt(position(1)),
+              items: [],
+              turns: [turn("turn-2")],
+            }),
+          ),
+        ).toBe("applied");
+        expect(stores(puts)).toEqual(["sessionMeta", "turns"]);
+        expect(reads.outlineRows()).toBe(0);
+        expect(reads.bodyReads()).toBe(0);
+        const older = await readWindow(HUB, REF, 1, { before: position(2) });
+        expect(outlineOrder(older.window?.items)).toEqual(outlineOrder([outlineItem(1)]));
+        expect(older.window?.turns.map((row) => row.turnId)).toEqual(["turn-1"]);
+        const late = await readWindow(HUB, REF, 1, { before: position(3) });
+        expect(late.window?.turns.find((row) => row.turnId === "turn-2")).toMatchObject({
+          cacheKey: itemFirst.cacheKey,
+          turnId: "turn-2",
+          version: 1,
+          metadata: { status: "completed" },
+        });
+        expect(late.window?.meta.provisionalTurnIds ?? []).not.toContain("turn-2");
+        expect(late.window?.meta.scalarOnlyTurnIds ?? []).not.toContain("turn-2");
+      } finally {
+        reads.restore();
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  it("returns the requested refs' fence from a window lookup", async () => {
+    const { port, dispose } = indexedDBHarness();
+    const alias = "ref-alias";
+    try {
+      expect(
+        await port.putOutline(
+          outlineWrite({
+            meta: sessionMeta(INCARNATION, { requestedRefs: [REF, alias] }),
+            items: [outlineItem(1)],
+          }),
+        ),
+      ).toBe("applied");
+      const readWindow = windowReader(port);
+      const opened = await readWindow(HUB, alias, 10);
+      expect(opened.window?.items).toHaveLength(1);
+      expect(opened.more).toBe(false);
+      expect(opened.fence.refGenerations).toEqual({ [REF]: 0, [alias]: 0 });
+      await port.deleteSessionsByRefs(HUB, [alias]);
+      const deleted = await readWindow(HUB, alias, 10);
+      expect(deleted.window).toBeUndefined();
+      expect(deleted.more).toBe(false);
+      expect(deleted.fence.refGenerations[alias]).toBe(1);
+    } finally {
       await dispose();
     }
   });

@@ -323,6 +323,7 @@ function LiveConversationBody({
 }) {
   const virtualListRef = useRef<VirtualListHandle>(null);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
+  const paneVisible = usePaneVisible();
   // A dormant conversation renders the empty surface instead of the transcript
   // subtree, so the transcript container never mounts and its ref stays null -
   // which resolves to the opener's document. Find would then install its
@@ -345,7 +346,11 @@ function LiveConversationBody({
     olderPermanent,
     cancelOlder,
     findOlder,
+    findWindow,
     cancelFindOlder,
+    onVisiblePosition,
+    returnToLive,
+    hasNewer,
   } = useTranscript(ref, seat.readView, ownerDocument);
   const deletedRef = useThreadsStore((s) => s.deletedRefs.has(ref));
   const restartPending = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
@@ -589,6 +594,8 @@ function LiveConversationBody({
     askDockActivationEpoch: askEpoch,
     pendingRowsVisible,
     heldEpoch,
+    hasNewer,
+    returnToLive,
   });
   // Find shares the transcript's rows, its scroll owner and its paging owner.
   // The chord reaches only the conversation the keyboard is in, read at keydown.
@@ -646,6 +653,7 @@ function LiveConversationBody({
     olderError,
     olderPermanent,
     findOlder,
+    findWindow,
     cancelFindOlder,
     ownsKeyboard,
     itemLoaded,
@@ -822,6 +830,7 @@ function LiveConversationBody({
         attentionOverlay={attentionOverlay}
         onOverlayHeightChange={handleOverlayHeightChange}
         listRef={virtualListRef}
+        onVisiblePosition={paneVisible ? onVisiblePosition : undefined}
         onMeasurementsChange={flow.restoreViewAnchorAfterMeasurement}
         trailingContent={showColdStartSkeleton && <ColdStartSkeleton />}
         trailingRow={trailingRow}

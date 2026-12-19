@@ -6321,3 +6321,77 @@ describe("prepend detection across the first item's identity", () => {
     expect(scrollToIndex).not.toHaveBeenCalled();
   });
 });
+
+describe("bounded reader window bindings", () => {
+  test("a bounded window stays off-tail and jump to latest waits for the warm view", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure, set } = makeMeasure({ scrollTop: 700, scrollHeight: 1000, clientHeight: 300 });
+    const returnToLive = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ hasNewer }: { hasNewer: boolean }) =>
+        useTranscriptScroll({
+          ref: "ref_a",
+          model: model([turn("t1", ["i1", "i2", "i3"])], { olderCursor: "cursor" }),
+          listRef: ref,
+          loadOlder: vi.fn(() => Promise.resolve()),
+          measure,
+          hasNewer,
+          returnToLive,
+          renderedRowCount: 3,
+        }),
+      { initialProps: { hasNewer: false } },
+    );
+    expect(result.current.isFollowingBottom()).toBe(true);
+    expect(result.current.pillVisible).toBe(false);
+
+    rerender({ hasNewer: true });
+    expect(result.current.isFollowingBottom()).toBe(false);
+    expect(result.current.pillVisible).toBe(true);
+
+    set({ scrollTop: 700 });
+    act(() => {
+      ref.current?.getScrollElement()?.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(result.current.isFollowingBottom()).toBe(false);
+    expect(result.current.pillVisible).toBe(true);
+    set({ scrollTop: 100 });
+    act(() => {
+      ref.current?.getScrollElement()?.dispatchEvent(new Event("scroll"));
+    });
+    scrollToIndex.mockClear();
+
+    act(() => result.current.jumpToBottom());
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+
+    rerender({ hasNewer: false });
+    expect(returnToLive).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
+  });
+
+  test("a row jump still lands on its row while newer history exists", () => {
+    const { ref, scrollToIndex } = makeListHandle();
+    const { measure } = makeMeasure({ scrollTop: 100, scrollHeight: 1000, clientHeight: 300 });
+    const returnToLive = vi.fn();
+    const { result } = renderHook(() =>
+      useTranscriptScroll({
+        ref: "ref_a",
+        model: model([turn("t1", ["i1", "i2", "i3"])]),
+        listRef: ref,
+        loadOlder: vi.fn(() => Promise.resolve()),
+        measure,
+        hasNewer: true,
+        returnToLive,
+      }),
+    );
+    scrollToIndex.mockClear();
+
+    act(() => result.current.jumpToRow(1));
+
+    expect(scrollToIndex).toHaveBeenCalledWith(1, { align: "start" });
+    expect(returnToLive).not.toHaveBeenCalled();
+    expect(result.current.holdsPlace).toBe(true);
+    expect(result.current.pillVisible).toBe(true);
+  });
+});

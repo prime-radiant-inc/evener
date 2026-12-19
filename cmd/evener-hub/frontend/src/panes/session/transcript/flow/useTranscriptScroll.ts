@@ -131,6 +131,11 @@ export interface UseTranscriptScrollOptions {
   /** Whether a pending trailing row (held steering, queued, sending, or a
    * durable failure family) mounts an otherwise dormant transcript. */
   pendingRowsVisible?: boolean;
+  /** Newer history exists beyond this view's bounded window, so touching the
+   * window bottom is not the live tail. */
+  hasNewer?: boolean;
+  /** Returns this view's bounded window to the warm live tail. */
+  returnToLive?: () => void;
   /**
    * The held-steering ghost stack's arrival counter (Session's
    * usePendingArrivalEpoch). Same role as askDockActivationEpoch: a held steer
@@ -328,6 +333,8 @@ export function useTranscriptScroll({
   heldEpoch = 0,
   onReaderIntent,
   onReaderMovement,
+  hasNewer = false,
+  returnToLive,
 }: UseTranscriptScrollOptions): UseTranscriptScrollResult {
   const keepViewRemountRef = useRef(keepViewRemount);
   keepViewRemountRef.current = keepViewRemount;
@@ -372,6 +379,11 @@ export function useTranscriptScroll({
   }, []);
 
   const wasAtBottomRef = useRef(true);
+  const hasNewerRef = useRef(hasNewer);
+  hasNewerRef.current = hasNewer;
+  const returnToLiveRef = useRef(returnToLive);
+  returnToLiveRef.current = returnToLive;
+  const pendingLiveJumpRef = useRef(false);
   // The long-lived following-bottom intent behind wasAtBottomRef: it survives
   // passive measurement corrections that leave a following reader a few pixels
   // short (docs/superpowers/specs/2026-10-04-shared-transcript-reader-reflow-design.md,
@@ -379,7 +391,10 @@ export function useTranscriptScroll({
   const endFollowIntentRef = useRef(true);
   // One predicate for every following-bottom decision: reflow captures, the
   // re-anchor, and appended content must agree on whether the reader follows.
-  const isFollowingBottom = useCallback(() => endFollowIntentRef.current || wasAtBottomRef.current, []);
+  const isFollowingBottom = useCallback(
+    () => !hasNewerRef.current && (endFollowIntentRef.current || wasAtBottomRef.current),
+    [],
+  );
   // The offset an upward wheel started from, until the re-anchor reads it, the
   // reader returns to the end, or the session changes. A wheel's own scroll can
   // land a frame or more after the input under load; the marker's one-frame
@@ -748,7 +763,7 @@ export function useTranscriptScroll({
     if (!heldRef.current) return;
     setHeld(false);
     const el = listRef.current?.getScrollElement();
-    if (!el || !isAtBottom(measure(el))) return;
+    if (!el || hasNewerRef.current || !isAtBottom(measure(el))) return;
     wasAtBottomRef.current = true;
     endFollowIntentRef.current = true;
     setAwayFromBottom(false);
@@ -770,6 +785,12 @@ export function useTranscriptScroll({
     readerCallbacksRef.current.onReaderIntent?.();
     const anchor = errorAnchorIndexRef.current;
     if (anchor === null) cancelOlder?.();
+    if (hasNewerRef.current && anchor === null && returnToLiveRef.current !== undefined) {
+      pendingLiveJumpRef.current = true;
+      returnToLiveRef.current();
+      return;
+    }
+    pendingLiveJumpRef.current = false;
     if (anchor !== null) {
       // Jumps INTO the transcript, not to the bottom - wasAtBottomRef must
       // stay false, or the very next mutation's stick-to-bottom check would
@@ -941,7 +962,7 @@ export function useTranscriptScroll({
         layout?.cancelPendingScroll();
         // A reply short enough to fit leaves the reader at the true end with
         // no scroll event to say so; the geometry in hand does.
-        if (isAtBottom(measure(el))) {
+        if (!hasNewerRef.current && isAtBottom(measure(el))) {
           wasAtBottomRef.current = true;
           endFollowIntentRef.current = true;
           queueMicrotask(() => setAwayFromBottom(false));
@@ -1033,6 +1054,7 @@ export function useTranscriptScroll({
       pendingInitialEndRef.current = null;
       setPendingViewAnchor(null);
       pendingBottomJumpRef.current = null;
+      pendingLiveJumpRef.current = false;
       wheelAwayOffsetRef.current = null;
       resolvedFailedTurnIdsRef.current = new Set();
       setErrorAnchorIndex(null);
@@ -1091,9 +1113,10 @@ export function useTranscriptScroll({
       // An open at the unseen reply is away from the end until its landing
       // measures otherwise: unmeasured geometry that happens to fit the port
       // must not start following the end and undo the landing.
-      wasAtBottomRef.current = opensAtUnseen
-        ? false
-        : ((captured ?? initialViewCapture)?.followingBottom ?? isAtBottom(m));
+      wasAtBottomRef.current =
+        opensAtUnseen || hasNewerRef.current
+          ? false
+          : ((captured ?? initialViewCapture)?.followingBottom ?? isAtBottom(m));
       endFollowIntentRef.current = wasAtBottomRef.current;
       setAwayFromBottom(!wasAtBottomRef.current);
       firstTurnIdRef.current = firstTurnId;
@@ -1184,8 +1207,9 @@ export function useTranscriptScroll({
       // trigger - to that same pin event. It always arrives: this branch is only
       // taken when the gap is already past the at-bottom threshold, so the
       // assignment genuinely moves scrollTop and the browser dispatches for it.
-      const atBottom = isAtBottom(m);
-      if (atBottom) wheelAwayOffsetRef.current = null;
+      const geometryAtBottom = isAtBottom(m);
+      const atBottom = geometryAtBottom && !hasNewerRef.current;
+      if (geometryAtBottom) wheelAwayOffsetRef.current = null;
       // A wheel that started at the end can have its own scroll arrive after
       // the marker's frame. If that movement has landed before any re-anchor
       // consumed the record, retire follow here too: a content growth below may
@@ -1625,6 +1649,20 @@ export function useTranscriptScroll({
     setOpeningAtRow((current) => (current === opening ? current : opening));
   });
 
+  // A view whose newer history sits beyond its bounded window is not at the
+  // live tail even when its port touches the window bottom. Once the warm
+  // tail arrives, a pending jump-to-latest completes against it.
+  useLayoutEffect(() => {
+    if (hasNewer) {
+      wasAtBottomRef.current = false;
+      endFollowIntentRef.current = false;
+      setAwayFromBottom(true);
+    } else if (pendingLiveJumpRef.current) {
+      pendingLiveJumpRef.current = false;
+      jumpToBottom();
+    }
+  }, [hasNewer, jumpToBottom]);
+
   // The ask dock's activation edge (see the options' own doc comments): new
   // answerable content appeared below without any transcript shape change.
   // Keyed on the activation EPOCH, not the pending boolean, so an atomic
@@ -1829,7 +1867,7 @@ export function useTranscriptScroll({
   // ever set while wasAtBottomRef is false, which handleScroll had already
   // mirrored into awayFromBottom) - listing them just keeps the value right
   // even in the gap between a content change and the next scroll event.
-  const pillVisible = awayFromBottom || pillCount > 0 || errorAnchorIndex !== null;
+  const pillVisible = hasNewer || awayFromBottom || pillCount > 0 || errorAnchorIndex !== null;
 
   const markReaderScrolledUp = useCallback(() => {
     readerScrolledUpRef.current = true;

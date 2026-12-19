@@ -130,8 +130,8 @@ describe("background thread claims", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const ref = "local:slow-open";
     const gate = deferred<void>();
-    const lookup = cache.getSessionByRef.bind(cache);
-    const lookups = vi.spyOn(cache, "getSessionByRef").mockImplementation(async (...args) => {
+    const lookup = cache.readOutlineWindow.bind(cache);
+    const lookups = vi.spyOn(cache, "readOutlineWindow").mockImplementation(async (...args) => {
       await gate.promise;
       return lookup(...args);
     });
