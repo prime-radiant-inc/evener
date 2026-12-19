@@ -31,11 +31,11 @@ const (
 	// requests made by the CLI commands.
 	mcpOAuthHTTPTimeout = 30 * time.Second
 	// unsetMCPEnvPlaceholder stands in for an unresolved variable during
-	// logout resolution. It is a valid HTTPS URL and scope token so unrelated
-	// sign-in OAuth fields still parse; logout clears placeholder-bearing
-	// sign-in fields and rejects an endpoint containing the placeholder rather
-	// than deleting credentials for a fake endpoint.
-	unsetMCPEnvPlaceholder = "https://unset-mcp-env.invalid/__evener_unset_mcp_env__"
+	// logout resolution of non-OAuth fields. Tolerant OAuth discovery omits
+	// sign-in fields that reference unavailable variables, and logout rejects
+	// an endpoint containing the placeholder rather than deleting credentials
+	// for a fake endpoint.
+	unsetMCPEnvPlaceholder = mcpconfig.UnavailableEnvPlaceholder
 )
 
 // mcpCommonOptions holds the flags shared by status, login, and logout.
@@ -89,10 +89,10 @@ func (o *mcpCommonOptions) workingDir() (string, error) {
 // resolveConfigs resolves the shared CLI server set: trusted host and
 // directory launch layers, then CLI flags as the highest-precedence layer.
 func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpresolve.Result, error) {
-	return o.resolveConfigsWithExtraEnv(ctx, dir, nil)
+	return o.resolveConfigsWithExtraEnv(ctx, dir, nil, false)
 }
 
-func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir string, extraEnv map[string]string) (mcpresolve.Result, error) {
+func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir string, extraEnv map[string]string, tolerantOAuth bool) (mcpresolve.Result, error) {
 	if dir == "" {
 		workingDir, err := o.workingDir()
 		if err != nil {
@@ -159,6 +159,7 @@ func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir s
 		PluginManager:       plugins.NewManager(o.pluginRoot),
 		PluginDirs:          pluginDirs,
 		EnabledPlugins:      enabledPlugins,
+		TolerantOAuth:       tolerantOAuth,
 	})
 }
 
@@ -180,16 +181,15 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 }
 
 // resolveServerForLogout resolves a server for local deletion even when
-// sign-in-only OAuth fields reference absent variables: unresolved expansion
-// variables are substituted with a placeholder so unrelated config entries can
-// parse and local records can still be removed. Placeholder-bearing sign-in
-// OAuth fields are cleared before best-effort revocation, while a placeholder
-// in the endpoint itself is rejected so a fake endpoint never deletes another
-// server's credentials.
+// sign-in-only OAuth fields reference absent variables: tolerant discovery
+// omits those OAuth fields, while unresolved non-OAuth variables are retried
+// with a placeholder so unrelated config entries can parse and local records
+// can still be removed. A placeholder in the endpoint itself is rejected so a
+// fake endpoint never deletes another server's credentials.
 func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
 	extra := make(map[string]string)
 	for {
-		result, err := o.resolveConfigsWithExtraEnv(ctx, dir, extra)
+		result, err := o.resolveConfigsWithExtraEnv(ctx, dir, extra, true)
 		if err != nil {
 			if addMissingMCPEnv(extra, err.Error()) {
 				continue

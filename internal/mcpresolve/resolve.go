@@ -29,6 +29,9 @@ type Inputs struct {
 	PluginManager       *plugins.Manager
 	PluginDirs          []string
 	EnabledPlugins      *[]string
+	// TolerantOAuth omits OAuth sign-in fields whose expansion references an
+	// unavailable environment variable instead of failing the server entry.
+	TolerantOAuth bool
 }
 
 // Result is the resolved server set and every non-fatal warning raised by its
@@ -50,11 +53,15 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 		env = execenv.NewLocalExecutionEnvironment(in.CWD)
 	}
 
-	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnv(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv)
+	mode := mcpconfig.StrictDiscovery
+	if in.TolerantOAuth {
+		mode = mcpconfig.TolerantOAuthDiscovery
+	}
+	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnvMode(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv, mode)
 	if err != nil {
 		return Result{}, err
 	}
-	overrideConfigs, err := mcpconfig.DiscoverExplicitWithLaunchEnv(in.OverrideConfigFiles, in.OverrideInline, in.LaunchEnv)
+	overrideConfigs, err := mcpconfig.DiscoverExplicitWithLaunchEnvMode(in.OverrideConfigFiles, in.OverrideInline, in.LaunchEnv, mode)
 	if err != nil {
 		return Result{}, err
 	}
