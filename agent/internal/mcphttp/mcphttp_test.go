@@ -1275,6 +1275,11 @@ func startMCPHTTPTimeoutServer(t *testing.T, authorize bool) (*httptest.Server, 
 				_, _ = io.Copy(io.Discard, r.Body)
 				select {
 				case <-r.Context().Done():
+					// The client cancelling is what ends this context, and
+					// net/http's client keeps a response that arrives while it
+					// cancels, so a held request is never answered: abort the
+					// connection without a response.
+					panic(http.ErrAbortHandler)
 				case <-release:
 				}
 			default:
