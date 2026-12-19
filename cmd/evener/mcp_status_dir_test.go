@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,7 +153,7 @@ func TestMCPStatusUsesLaunchPathForBareStdioCommand(t *testing.T) {
 	}
 }
 
-func TestMCPStatusAnchorsRelativeAndEmptyLaunchPathToSelectedDir(t *testing.T) {
+func TestMCPStatusRejectsRelativeAndEmptyLaunchPathEntryMatches(t *testing.T) {
 	// Not parallel: t.Setenv and t.Chdir mutate process-wide state.
 	t.Setenv("EVENER_NO_USER_SKILLS", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -210,14 +211,85 @@ func TestMCPStatusAnchorsRelativeAndEmptyLaunchPathToSelectedDir(t *testing.T) {
 	}
 	rows, _ := parseMCPStatusOutput(t, stdout.String())
 	for name, want := range map[string]string{
-		"rel-selected":   "available",
+		"rel-selected":   "missing",
 		"rel-invoking":   "missing",
-		"empty-selected": "available",
+		"empty-selected": "missing",
 		"empty-invoking": "missing",
 		"absolute":       "available",
 	} {
 		if rows[name]["status"] != want {
 			t.Errorf("%s row = %v, want %s\nstdout=%s\nstderr=%s", name, rows[name], want, stdout.String(), stderr.String())
 		}
+	}
+	for _, name := range []string{"rel-selected", "empty-selected"} {
+		lineHasErrDot := false
+		for line := range strings.SplitSeq(stderr.String(), "\n") {
+			if strings.HasPrefix(line, "warning="+name+": ") && strings.Contains(line, exec.ErrDot.Error()) {
+				lineHasErrDot = true
+			}
+		}
+		if !lineHasErrDot {
+			t.Errorf("stderr missing ErrDot lookup failure for %s:\n%s", name, stderr.String())
+		}
+	}
+}
+
+func TestMCPStatusRelativeLaunchPathMatchIsLookupFailure(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir mutate process-wide state.
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	launchRoot := t.TempDir()
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
+
+	projectDir := t.TempDir()
+	gittest.Run(t, projectDir, "init", "-q")
+	binDir := filepath.Join(projectDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const serverName = "evener-status-relative-path-server"
+	if err := os.WriteFile(filepath.Join(binDir, serverName), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeMCPConfigFile(t, filepath.Join(projectDir, ".evener", "mcp.json"), map[string]map[string]any{
+		"relative-path": {"type": "stdio", "command": serverName},
+	})
+	t.Chdir(t.TempDir())
+
+	writeLaunchPath := func(pathValue string) {
+		t.Helper()
+		launchTOML := fmt.Sprintf("[env]\nPATH = %q\n", pathValue)
+		if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
+			t.Fatalf("writing launch.toml: %v", err)
+		}
+	}
+
+	writeLaunchPath("bin")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", projectDir, "--state-dir", stateDir,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ := parseMCPStatusOutput(t, stdout.String())
+	if got := rows["relative-path"]["status"]; got != "missing" {
+		t.Fatalf("relative launch PATH row = %v, want lookup failure (missing)\nstdout=%s\nstderr=%s", rows["relative-path"], stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), exec.ErrDot.Error()) {
+		t.Fatalf("relative launch PATH warning = %q, want %q", stderr.String(), exec.ErrDot.Error())
+	}
+
+	writeLaunchPath(binDir)
+	stdout.Reset()
+	stderr.Reset()
+	if err := runMCP([]string{
+		"status", "--dir", projectDir, "--state-dir", stateDir,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error with absolute launch PATH = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ = parseMCPStatusOutput(t, stdout.String())
+	if got := rows["relative-path"]["status"]; got != "available" {
+		t.Fatalf("absolute launch PATH row = %v, want available\nstdout=%s\nstderr=%s", rows["relative-path"], stdout.String(), stderr.String())
 	}
 }

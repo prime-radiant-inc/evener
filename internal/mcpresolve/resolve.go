@@ -122,10 +122,18 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	}
 
 	var pluginConfigs []mcpconfig.ServerConfig
+	loadPlugin := func(dir string) (plugin.Instance, error) {
+		return plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
+	}
+	if in.TolerantOAuth && in.TargetServer != "" {
+		loadPlugin = func(dir string) (plugin.Instance, error) {
+			return plugin.LoadWithLaunchEnvModeForTarget(dir, in.LaunchEnv, mode, in.TargetServer)
+		}
+	}
 	if in.PluginManager != nil {
 		var logoutFailures []pluginLoadFailure
 		resolution, err := in.PluginManager.PreviewForLaunchWithLoader(ctx, in.PluginDirs, in.EnabledPlugins, func(dir string) (plugin.Instance, error) {
-			instance, loadErr := plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
+			instance, loadErr := loadPlugin(dir)
 			if in.TolerantOAuth && loadErr != nil && errors.Is(loadErr, plugin.ErrLogoutMCPConfig) {
 				name, _ := plugin.ManifestName(dir)
 				logoutFailures = append(logoutFailures, pluginLoadFailure{name: name, err: loadErr})
@@ -159,7 +167,15 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 			result.Warnings = append(result.Warnings, instance.MCPConfigWarnings...)
 		}
 	} else {
-		instances, skipped := plugin.LoadAllFailSoftWithLaunchEnvMode(in.PluginDirs, in.LaunchEnv, mode)
+		var (
+			instances []plugin.Instance
+			skipped   []plugin.SkippedPlugin
+		)
+		if in.TolerantOAuth && in.TargetServer != "" {
+			instances, skipped = plugin.LoadAllFailSoftWithLaunchEnvModeForTarget(in.PluginDirs, in.LaunchEnv, mode, in.TargetServer)
+		} else {
+			instances, skipped = plugin.LoadAllFailSoftWithLaunchEnvMode(in.PluginDirs, in.LaunchEnv, mode)
+		}
 		for _, skip := range skipped {
 			if in.TolerantOAuth && errors.Is(skip.Cause, plugin.ErrLogoutMCPConfig) {
 				name, _ := plugin.ManifestName(skip.Dir)

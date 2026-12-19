@@ -1247,26 +1247,50 @@ func withMCPOAuthStoreMask(masked []string, raw string) []string {
 // actually uses has a mount point before a Linux sandbox child can read the
 // host filesystem: maskInvisible skips paths that do not resolve to an
 // existing node, and a store root created later by login would be readable
-// inside a running sandbox. Fallback stores the session does not use are only
-// masked when they already exist, so an inactive directory under a read-only
-// state root cannot abort startup. An absent active root is created
-// owner-only; an existing one, including a symlink to an existing directory,
-// is left to maskInvisible's resolved-path mask, while a broken symlink is
-// still refused. Credential-layout validation stays in OpenStore at OAuth
-// entry points.
+// inside a running sandbox. Active roots are required: an absent active root
+// is created owner-only; an existing one, including a symlink to an existing
+// directory, is left to maskInvisible's resolved-path mask, while a broken
+// symlink is still refused. Fallback stores the session does not use are
+// prepared best-effort so an inactive directory under a read-only or
+// otherwise unwritable state root cannot abort startup: an absent fallback is
+// created owner-only when possible so login cannot make it readable through
+// the running sandbox, existing fallback directories stay masked, and an
+// existing broken symlink is still refused. Credential-layout validation
+// stays in OpenStore at OAuth entry points.
 func prepareMCPOAuthStoreRoots(host HostFacts) error {
 	active := activeMCPOAuthStoreRoots(host)
 	for _, root := range maskedMCPOAuthStoreRoots(host) {
-		if !slices.Contains(active, root) {
-			if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
-				continue
+		if slices.Contains(active, root) {
+			if err := mcpauth.EnsureStoreRootMountPoint(root); err != nil {
+				return fmt.Errorf("preparing MCP OAuth store root %q for sandbox masking: %w", root, err)
 			}
+			continue
 		}
-		if err := mcpauth.EnsureStoreRootMountPoint(root); err != nil {
-			return fmt.Errorf("preparing MCP OAuth store root %q for sandbox masking: %w", root, err)
+		if err := prepareFallbackMCPOAuthStoreRoot(root); err != nil {
+			return fmt.Errorf("preparing inactive MCP OAuth store root %q for sandbox masking: %w", root, err)
 		}
 	}
 	return nil
+}
+
+// prepareFallbackMCPOAuthStoreRoot creates an absent inactive store root
+// owner-only, tolerating an unwritable parent, while refusing an existing
+// broken symlink or other existing node that cannot be resolved.
+func prepareFallbackMCPOAuthStoreRoot(root string) error {
+	_, err := os.Lstat(root)
+	switch {
+	case err == nil:
+		return mcpauth.EnsureStoreRootMountPoint(root)
+	case errors.Is(err, os.ErrNotExist):
+		// Best effort: a read-only or otherwise unwritable state root leaves
+		// the inactive fallback absent without aborting sandbox startup.
+		_ = mcpauth.EnsureStoreRootMountPoint(root)
+		return nil
+	default:
+		// An inactive fallback under an unreadable parent cannot be created
+		// or masked, and must not abort startup.
+		return nil
+	}
 }
 
 // activeMCPOAuthStoreRoots returns the MCP OAuth store roots the session

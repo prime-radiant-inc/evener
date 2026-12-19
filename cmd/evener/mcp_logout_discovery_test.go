@@ -375,6 +375,118 @@ func TestMCPLogoutPluginInlineMalformedManifestFails(t *testing.T) {
 	}
 }
 
+func TestMCPLogoutPluginManifestServerSkipsMalformedLowerConfig(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", t.TempDir())
+	const endpointURL = "https://logout-plugin-manifest-server.example.test/mcp"
+	endpoint := mcpCanonicalEndpoint(t, endpointURL)
+	issuer := "https://issuer.example.test"
+	pluginDir := filepath.Join(t.TempDir(), "plug")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatalf("creating plugin manifest directory: %v", err)
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"name":    "plug",
+		"version": "1.0.0",
+		"mcpServers": map[string]any{
+			"alpha": map[string]any{
+				"type":  "http",
+				"url":   endpointURL,
+				"oauth": map[string]any{"clientId": "plugin-client", "clientSecret": "plugin-secret"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), manifest, 0o644); err != nil {
+		t.Fatalf("writing plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+		t.Fatalf("writing malformed plugin .mcp.json: %v", err)
+	}
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, issuer, endpoint)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--plugin-root", t.TempDir(), "--plugin-dir", pluginDir,
+		"--enabled-plugins=plug", "plugin_plug_alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+	}
+	if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+		t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+		t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
+		t.Fatalf("challenge after logout found=%t, err=%v; want none", found, err)
+	}
+}
+
+func TestMCPLogoutPluginMalformedLowerConfigRefusesTargetMissingFromManifest(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", t.TempDir())
+	const lowerEndpointURL = "https://logout-malformed-lower-plugin.example.test/mcp"
+	lowerEndpoint := mcpCanonicalEndpoint(t, lowerEndpointURL)
+	issuer := "https://issuer.example.test"
+	pluginDir := filepath.Join(t.TempDir(), "plug")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatalf("creating plugin manifest directory: %v", err)
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"name":    "plug",
+		"version": "1.0.0",
+		"mcpServers": map[string]any{
+			"beta": map[string]any{"type": "http", "url": "https://logout-plugin-manifest-sibling.example.test/mcp"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshaling plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), manifest, 0o644); err != nil {
+		t.Fatalf("writing plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".mcp.json"), []byte(`{invalid`), 0o644); err != nil {
+		t.Fatalf("writing malformed plugin .mcp.json: %v", err)
+	}
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, issuer, lowerEndpoint)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--plugin-root", t.TempDir(), "--plugin-dir", pluginDir,
+		"--enabled-plugins=plug", "plugin_plug_alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("logout accepted malformed lower plugin config that could define target: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "deleted=true") {
+		t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(lowerEndpoint); err != nil || len(tokens) != 1 {
+		t.Fatalf("tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(lowerEndpoint); err != nil || !found {
+		t.Fatalf("challenge after failed logout found=%t, err=%v; want preserved", found, err)
+	}
+}
+
 func TestMCPLogoutNamedServerProjectRootStates(t *testing.T) {
 	// Not parallel: t.Setenv mutates process-wide environment state.
 	t.Setenv("EVENER_NO_USER_SKILLS", "")

@@ -174,7 +174,7 @@ func discoverPluginSkills(pluginDir, pluginName string) map[string]skill.SkillMe
 // simply skipped. The error return is reserved for failures none of these
 // config-parse paths produce.
 func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
-	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, mcpconfig.ParseServerMapUntrusted, mcpconfig.StrictDiscovery)
+	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, mcpconfig.ParseServerMapUntrusted, mcpconfig.StrictDiscovery, "")
 }
 
 // discoverPluginMCPConfigsWithLaunchEnvMode resolves a plugin's MCP configs
@@ -183,13 +183,21 @@ func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessa
 // caller is resolving for (logout omits unavailable sign-in fields and leaves
 // unrelated fields unevaluated; endpoints remain strict).
 func discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) ([]mcpconfig.ServerConfig, []string, error) {
+	return discoverPluginMCPConfigsWithLaunchEnvModeForTarget(pluginDir, manifestMCPServers, pluginName, launchEnv, mode, "")
+}
+
+// discoverPluginMCPConfigsWithLaunchEnvModeForTarget is
+// discoverPluginMCPConfigsWithLaunchEnvMode for a named logout target: when
+// the manifest's inline layer declares targetServer, a malformed lower
+// .mcp.json layer cannot determine the target's endpoint and is skipped.
+func discoverPluginMCPConfigsWithLaunchEnvModeForTarget(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode, targetServer string) ([]mcpconfig.ServerConfig, []string, error) {
 	parse := func(servers map[string]json.RawMessage, source string) ([]mcpconfig.ServerConfig, error) {
 		return mcpconfig.ParseServerMapUntrustedWithLaunchEnvMode(servers, source, launchEnv, mode)
 	}
-	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, parse, mode)
+	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, parse, mode, targetServer)
 }
 
-func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error), mode mcpconfig.DiscoveryMode) ([]mcpconfig.ServerConfig, []string, error) {
+func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error), mode mcpconfig.DiscoveryMode, targetServer string) ([]mcpconfig.ServerConfig, []string, error) {
 	var layers [][]mcpconfig.ServerConfig
 	var warnings []string
 	logoutError := func(err error) error {
@@ -198,6 +206,7 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 
 	// Layer 1: .mcp.json file in the plugin directory.
 	mcpPath := filepath.Join(pluginDir, ".mcp.json")
+	var lowerErr error
 	fileConfigs, err := loadPluginMCPFileWith(mcpPath, pluginDir, parse)
 	switch {
 	case err == nil:
@@ -206,12 +215,17 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 		// Missing file is not an error.
 	default:
 		if mode == mcpconfig.LogoutDiscovery {
-			return nil, nil, logoutError(err)
+			// A named logout may ignore this error if the manifest supplies
+			// the requested server; decide after reading the higher-precedence
+			// inline layer.
+			lowerErr = err
+		} else {
+			warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 		}
-		warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 	}
 
 	// Layer 2: Inline mcpServers from the manifest.
+	var inlineConfigs []mcpconfig.ServerConfig
 	if len(manifestMCPServers) > 0 {
 		expanded := expandPluginRootExpr(string(manifestMCPServers), pluginDir)
 		var servers map[string]json.RawMessage
@@ -221,7 +235,7 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 			}
 			warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 		} else if len(servers) > 0 {
-			inlineConfigs, err := parse(servers, "inline")
+			inlineConfigs, err = parse(servers, "inline")
 			if err != nil {
 				if mode == mcpconfig.LogoutDiscovery {
 					return nil, nil, logoutError(err)
@@ -231,6 +245,10 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 				layers = append(layers, inlineConfigs)
 			}
 		}
+	}
+
+	if lowerErr != nil && !inlineSuppliesLogoutTarget(pluginName, inlineConfigs, targetServer) {
+		return nil, nil, logoutError(lowerErr)
 	}
 
 	merged := mcpconfig.Merge(layers...)
@@ -244,6 +262,19 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 		merged[i].Name = prefix + merged[i].Name
 	}
 	return merged, warnings, nil
+}
+
+// inlineSuppliesLogoutTarget reports whether the plugin manifest's inline
+// layer declares the namespaced server being logged out.
+func inlineSuppliesLogoutTarget(pluginName string, inlineConfigs []mcpconfig.ServerConfig, targetServer string) bool {
+	prefix := "plugin_" + pluginName + "_"
+	if targetServer == "" || !strings.HasPrefix(targetServer, prefix) {
+		return false
+	}
+	localName := strings.TrimPrefix(targetServer, prefix)
+	return slices.ContainsFunc(inlineConfigs, func(cfg mcpconfig.ServerConfig) bool {
+		return cfg.Name == localName
+	})
 }
 
 func loadPluginMCPFileWith(path, pluginDir string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error)) ([]mcpconfig.ServerConfig, error) {
@@ -294,6 +325,16 @@ func LoadWithLaunchEnv(dir string, launchEnv map[string]string) (Instance, error
 func LoadWithLaunchEnvMode(dir string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) (Instance, error) {
 	return loadWithMCPDiscovery(dir, func(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
 		return discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, manifestMCPServers, pluginName, launchEnv, mode)
+	})
+}
+
+// LoadWithLaunchEnvModeForTarget is LoadWithLaunchEnvMode for a named logout
+// target: targetServer names the server being logged out, so a plugin whose
+// manifest inline layer declares that server can skip a malformed lower
+// .mcp.json layer that cannot determine the target's endpoint.
+func LoadWithLaunchEnvModeForTarget(dir string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode, targetServer string) (Instance, error) {
+	return loadWithMCPDiscovery(dir, func(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
+		return discoverPluginMCPConfigsWithLaunchEnvModeForTarget(pluginDir, manifestMCPServers, pluginName, launchEnv, mode, targetServer)
 	})
 }
 
@@ -430,6 +471,15 @@ func LoadAllFailSoftWithLaunchEnv(dirs []string, launchEnv map[string]string) ([
 func LoadAllFailSoftWithLaunchEnvMode(dirs []string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) ([]Instance, []SkippedPlugin) {
 	return loadAllFailSoft(dirs, func(dir string) (Instance, error) {
 		return LoadWithLaunchEnvMode(dir, launchEnv, mode)
+	})
+}
+
+// LoadAllFailSoftWithLaunchEnvModeForTarget is LoadAllFailSoftWithLaunchEnvMode
+// with a named logout target for the same manifest-over-lower-layer rule as
+// LoadWithLaunchEnvModeForTarget.
+func LoadAllFailSoftWithLaunchEnvModeForTarget(dirs []string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode, targetServer string) ([]Instance, []SkippedPlugin) {
+	return loadAllFailSoft(dirs, func(dir string) (Instance, error) {
+		return LoadWithLaunchEnvModeForTarget(dir, launchEnv, mode, targetServer)
 	})
 }
 

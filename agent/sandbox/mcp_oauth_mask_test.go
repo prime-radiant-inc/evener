@@ -255,15 +255,78 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 		})
 	}
 
-	t.Run("inactive hub state fallback is not created", func(t *testing.T) {
+	t.Run("inactive hub state fallback is created owner-only and masked", func(t *testing.T) {
 		t.Parallel()
 		host := bwrapHost()
 		root := filepath.Join(canonicalTempDir(t), "hub-state")
 		host.EvenerHubStateRoot = root
 		store := filepath.Join(root, "mcp-oauth")
-		mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t))
-		if _, err := os.Lstat(store); !os.IsNotExist(err) {
-			t.Fatalf("inactive hub state MCP OAuth fallback %q was created: %v", store, err)
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		info, err := os.Lstat(store)
+		if err != nil {
+			t.Fatalf("inactive hub state MCP OAuth fallback %q was not created: %v", store, err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("inactive hub state MCP OAuth fallback %q mode = %v, want directory with mode 0700", store, info.Mode())
+		}
+		args := buildBwrapArgv(rp, "", cwd)
+		if !hasSeq(args, "--tmpfs", store) {
+			t.Fatalf("bwrap argv must mask created hub state fallback %q: %v", store, args)
+		}
+	})
+
+	t.Run("absent default fallback beside active custom store is created and masked", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		customStore := filepath.Join(base, "custom-state", "mcp-oauth")
+		if err := os.MkdirAll(customStore, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(base, "default-state", "evener")
+		fallbackStore := filepath.Join(stateRoot, "mcp-oauth")
+		host := bwrapHost()
+		host.EvenerStateRoot = stateRoot
+		host.EvenerMCPOAuthStoreRoot = customStore
+		cwd := mainRepo(t)
+		if _, err := os.Lstat(fallbackStore); !os.IsNotExist(err) {
+			t.Fatalf("precondition: fallback store %q exists before Resolve: %v", fallbackStore, err)
+		}
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		info, err := os.Lstat(fallbackStore)
+		if err != nil {
+			t.Fatalf("absent default fallback %q was not created: %v", fallbackStore, err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("default fallback %q mode = %v, want directory with mode 0700", fallbackStore, info.Mode())
+		}
+		args := buildBwrapArgv(rp, "", cwd)
+		for _, store := range []string{customStore, fallbackStore} {
+			if !hasSeq(args, "--tmpfs", store) {
+				t.Fatalf("bwrap argv must mask OAuth store %q: %v", store, args)
+			}
+		}
+	})
+
+	t.Run("inactive fallback broken symlink refused", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		customStore := filepath.Join(base, "custom-state", "mcp-oauth")
+		if err := os.MkdirAll(customStore, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(base, "default-state", "evener")
+		if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(base, "missing-store"), filepath.Join(stateRoot, "mcp-oauth")); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerStateRoot = stateRoot
+		host.EvenerMCPOAuthStoreRoot = customStore
+		if _, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t)); err == nil {
+			t.Fatal("Resolve accepted a broken symlink inactive MCP OAuth fallback")
 		}
 	})
 

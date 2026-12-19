@@ -211,40 +211,35 @@ func resolveStatusProbeConfigs(configs []mcpconfig.ServerConfig, dir string) []m
 // selected working directory, so a project-local bin directory is checked in
 // the checkout being inspected. Absolute PATH entries stay as written and
 // direct executable checks keep the launcher's rules for commands expressed as
-// paths.
+// paths. A match through a relative or empty entry is reported as exec.ErrDot,
+// matching the launcher's rejection of an executable found relative to the
+// working directory.
 func statusProbeLookupPath(launchPath, dir string) func(string) (string, error) {
-	anchored := anchorStatusProbePath(launchPath, dir)
+	entries := filepath.SplitList(launchPath)
 	return func(name string) (string, error) {
 		if name == "" || strings.ContainsRune(name, filepath.Separator) {
 			return exec.LookPath(name)
 		}
-		if resolved, ok := execenv.LookPathInPathValue(name, anchored); ok {
+		for _, entry := range entries {
+			if entry == "" {
+				entry = "."
+			}
+			relative := !filepath.IsAbs(entry)
+			lookupDir := entry
+			if relative {
+				lookupDir = filepath.Join(dir, entry)
+			}
+			resolved, ok := execenv.LookPathInPathValue(name, lookupDir)
+			if !ok {
+				continue
+			}
+			if relative {
+				return "", &exec.Error{Name: name, Err: exec.ErrDot}
+			}
 			return resolved, nil
 		}
 		return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
 	}
-}
-
-// anchorStatusProbePath rewrites every relative or empty PATH entry to dir.
-// An empty entry names the launch working directory, which is dir; absolute
-// entries are unchanged.
-func anchorStatusProbePath(launchPath, dir string) string {
-	if launchPath == "" {
-		return ""
-	}
-	entries := filepath.SplitList(launchPath)
-	anchored := make([]string, len(entries))
-	for i, entry := range entries {
-		switch {
-		case entry == "":
-			anchored[i] = dir
-		case filepath.IsAbs(entry):
-			anchored[i] = entry
-		default:
-			anchored[i] = filepath.Join(dir, entry)
-		}
-	}
-	return strings.Join(anchored, string(os.PathListSeparator))
 }
 
 // mcpStatusInterrupted reports the signal-derived exit status for an
