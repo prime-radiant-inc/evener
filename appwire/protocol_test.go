@@ -642,6 +642,9 @@ func TestThreadNotificationsRequireAuthoritativeRoutingIdentity(t *testing.T) {
 		NotifyEvenerSettingsTranscriptDisplayChanged: true,
 		NotifyEvenerSettingsKeybindingsChanged:       true,
 		NotifyEvenerSettingsAgentsDocChanged:         true,
+		// mcpServer/oauthLogin/completed is host-wide: sign-in completion names
+		// an MCP server on the serving host, not a thread.
+		NotifyMCPServerOAuthLoginCompleted: true,
 		// evener/host/notification is hub-wide: the controller re-emits a
 		// remote host's config notification to its browser clients, tagged by
 		// host, with no thread routing identity of its own (component 07a).

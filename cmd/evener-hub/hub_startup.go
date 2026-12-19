@@ -910,6 +910,11 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		if shutdownErr := web.appRPC.Shutdown(shutdownCtx); shutdownErr != nil {
 			r.logf("drain AppWire connections: %v", shutdownErr)
 		}
+		if web.mcpAuth != nil {
+			if drainErr := web.mcpAuth.DrainPendingRefreshes(); drainErr != nil {
+				r.logf("drain MCP OAuth refreshes: %v", drainErr)
+			}
+		}
 		// The deploy pipeline's operation workers run under the controller's
 		// lifetime, never an RPC's. On the way out they are cancelled and their
 		// records settle to `interrupted` (naming the shutdown) with their hosts'

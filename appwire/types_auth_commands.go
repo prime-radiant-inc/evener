@@ -1173,6 +1173,35 @@ type SettingsMCPServerEntry struct {
 	Transport string `json:"transport,omitempty"`
 	Status    string `json:"status,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// OAuthEligible is true for an http or sse server whose static headers do
+	// not include Authorization; only eligible rows offer sign-in.
+	OAuthEligible bool `json:"oauthEligible,omitempty"`
+	// OAuthState is the host-local authentication state for the server:
+	// unsigned, signed_in, needs_auth, reauth_required, or refreshing. Empty
+	// for an ineligible row.
+	OAuthState string `json:"oauthState,omitempty"`
+	// OAuthNeedsReset is true when a host-local token or challenge file for
+	// this server is unreadable (corrupt or loose permissions) so login cannot
+	// proceed until the user clears the stored records via mcpServer/oauth/logout.
+	OAuthNeedsReset bool `json:"oauthNeedsReset,omitempty"`
+	// Issuer is the authorization server's issuer identifier when one is
+	// selected or known for the stored credential.
+	Issuer string `json:"issuer,omitempty"`
+	// GrantedScopes are the scopes the stored grant covers.
+	GrantedScopes []string `json:"grantedScopes,omitempty"`
+	// RequiredScopes are the scopes a challenge asked for that the current
+	// grant does not cover.
+	RequiredScopes []string `json:"requiredScopes,omitempty"`
+	// DeniedScopeSets are scope sets that the server persistently refused even
+	// though they were already requested in the current sign-in generation.
+	// They are distinct from grantable RequiredScopes and clear on a new
+	// sign-in generation.
+	DeniedScopeSets [][]string `json:"deniedScopeSets,omitempty"`
+	// EndpointFingerprint is an opaque host-computed digest of the resolved
+	// canonical endpoint and configuration. Login and logout mutations echo
+	// it back as their expectedEndpointFingerprint, and the host refuses a
+	// stale row whose name now resolves to a different endpoint.
+	EndpointFingerprint string `json:"endpointFingerprint,omitempty"`
 }
 
 // SettingsMCPOverview is the Settings → MCP servers section's probed half.

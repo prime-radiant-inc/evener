@@ -543,6 +543,20 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(LifecycleClass.self, from: json)
     case "LifecycleErrorData":
         return try reencode(LifecycleErrorData.self, from: json)
+    case "MCPOverviewParams":
+        return try reencode(MCPOverviewParams.self, from: json)
+    case "MCPServerOAuthCompleteParams":
+        return try reencode(MCPServerOAuthCompleteParams.self, from: json)
+    case "MCPServerOAuthCompleteResponse":
+        return try reencode(MCPServerOAuthCompleteResponse.self, from: json)
+    case "MCPServerOAuthLoginParams":
+        return try reencode(MCPServerOAuthLoginParams.self, from: json)
+    case "MCPServerOAuthLoginResponse":
+        return try reencode(MCPServerOAuthLoginResponse.self, from: json)
+    case "MCPServerOAuthLogoutParams":
+        return try reencode(MCPServerOAuthLogoutParams.self, from: json)
+    case "MCPServerOAuthLogoutResponse":
+        return try reencode(MCPServerOAuthLogoutResponse.self, from: json)
     case "MCPServerSpec":
         return try reencode(MCPServerSpec.self, from: json)
     case "MachineKind":
@@ -681,6 +695,8 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(NotesUpdatedParams.self, from: json)
     case "NoticesListResponse":
         return try reencode(NoticesListResponse.self, from: json)
+    case "NotifyMCPServerOAuthLoginCompletedParams":
+        return try reencode(NotifyMCPServerOAuthLoginCompletedParams.self, from: json)
     case "OperationProgressEntry":
         return try reencode(OperationProgressEntry.self, from: json)
     case "OperationRecord":
@@ -1641,6 +1657,14 @@ func decodeRequestParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireMethod<NoParams, CommandListResponse>.evenerCommandList, named: method, from: json)
     case "evener/spawn/slashCatalog":
         return try decodeParams(WireMethod<SpawnSlashCatalogParams, SpawnSlashCatalogResponse>.evenerSpawnSlashCatalog, named: method, from: json)
+    case "evener/mcp/overview":
+        return try decodeParams(WireMethod<MCPOverviewParams, SettingsMCPOverview>.evenerMcpOverview, named: method, from: json)
+    case "mcpServer/oauth/login":
+        return try decodeParams(WireMethod<MCPServerOAuthLoginParams, MCPServerOAuthLoginResponse>.mcpServerOauthLogin, named: method, from: json)
+    case "mcpServer/oauth/complete":
+        return try decodeParams(WireMethod<MCPServerOAuthCompleteParams, MCPServerOAuthCompleteResponse>.mcpServerOauthComplete, named: method, from: json)
+    case "mcpServer/oauth/logout":
+        return try decodeParams(WireMethod<MCPServerOAuthLogoutParams, MCPServerOAuthLogoutResponse>.mcpServerOauthLogout, named: method, from: json)
     case "evener/settings/overview":
         return try decodeParams(WireMethod<NoParams, SettingsOverviewResponse>.evenerSettingsOverview, named: method, from: json)
     case "evener/settings/transcriptDisplay/get":
@@ -2002,6 +2026,14 @@ func decodeResponseResult(method: String, json: Data) throws -> JSONValue? {
         return try decodeResult(WireMethod<NoParams, CommandListResponse>.evenerCommandList, named: method, from: json)
     case "evener/spawn/slashCatalog":
         return try decodeResult(WireMethod<SpawnSlashCatalogParams, SpawnSlashCatalogResponse>.evenerSpawnSlashCatalog, named: method, from: json)
+    case "evener/mcp/overview":
+        return try decodeResult(WireMethod<MCPOverviewParams, SettingsMCPOverview>.evenerMcpOverview, named: method, from: json)
+    case "mcpServer/oauth/login":
+        return try decodeResult(WireMethod<MCPServerOAuthLoginParams, MCPServerOAuthLoginResponse>.mcpServerOauthLogin, named: method, from: json)
+    case "mcpServer/oauth/complete":
+        return try decodeResult(WireMethod<MCPServerOAuthCompleteParams, MCPServerOAuthCompleteResponse>.mcpServerOauthComplete, named: method, from: json)
+    case "mcpServer/oauth/logout":
+        return try decodeResult(WireMethod<MCPServerOAuthLogoutParams, MCPServerOAuthLogoutResponse>.mcpServerOauthLogout, named: method, from: json)
     case "evener/settings/overview":
         return try decodeResult(WireMethod<NoParams, SettingsOverviewResponse>.evenerSettingsOverview, named: method, from: json)
     case "evener/settings/transcriptDisplay/get":
@@ -2118,6 +2150,8 @@ func decodeNotificationParams(method: String, json: Data) throws -> JSONValue? {
         return try decodeParams(WireNotification<JobsTreeUpdatedParams>.evenerJobsTreeUpdated, named: method, from: json)
     case "evener/auth/updated":
         return try decodeParams(WireNotification<EvenerAuthUpdatedParams>.evenerAuthUpdated, named: method, from: json)
+    case "mcpServer/oauthLogin/completed":
+        return try decodeParams(WireNotification<NotifyMCPServerOAuthLoginCompletedParams>.mcpServerOauthLoginCompleted, named: method, from: json)
     case "evener/launch/updated":
         return try decodeParams(WireNotification<EvenerLaunchUpdatedParams>.evenerLaunchUpdated, named: method, from: json)
     case "evener/attention/changed":
@@ -2450,6 +2484,13 @@ func generatedTypeNamesAreUnambiguous() {
     let _: LaunchOptionSchemaResponse? = nil
     let _: LifecycleClass? = nil
     let _: LifecycleErrorData? = nil
+    let _: MCPOverviewParams? = nil
+    let _: MCPServerOAuthCompleteParams? = nil
+    let _: MCPServerOAuthCompleteResponse? = nil
+    let _: MCPServerOAuthLoginParams? = nil
+    let _: MCPServerOAuthLoginResponse? = nil
+    let _: MCPServerOAuthLogoutParams? = nil
+    let _: MCPServerOAuthLogoutResponse? = nil
     let _: MCPServerSpec? = nil
     let _: MachineKind? = nil
     let _: ManagerView? = nil
@@ -2519,6 +2560,7 @@ func generatedTypeNamesAreUnambiguous() {
     let _: NotesHumanSetResponse? = nil
     let _: NotesUpdatedParams? = nil
     let _: NoticesListResponse? = nil
+    let _: NotifyMCPServerOAuthLoginCompletedParams? = nil
     let _: OperationProgressEntry? = nil
     let _: OperationRecord? = nil
     let _: OperationResult? = nil

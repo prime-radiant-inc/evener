@@ -19,14 +19,15 @@ import type { HostRequestMethod, HostRequestParams, MethodTypes } from "./types.
 // LOCAL_HOST is the manifest's id for the controller's own hub (component 06).
 export const LOCAL_HOST = "local";
 
-// HOST_DEPENDENT_DISCOVERY_METHODS is the exact set of spawn-form calls that
-// must be issued against the selected host (component 06 §"Frontend changes",
-// acceptance criterion 10; component 07 §"Proxy method"). It names the methods
-// the remote proxy allow-lists: model discovery, harnesses and their
-// advertised options, launch resolution/schema, path completion/validation, recent
+// HOST_DEPENDENT_DISCOVERY_METHODS is the exact set of host-dependent browser
+// calls pinned to the shared forwarded-method list (component 06 §"Frontend
+// changes", acceptance criterion 10; component 07 §"Proxy method"): the spawn
+// form's discovery calls — model discovery, harnesses and their advertised
+// options, launch resolution/schema, path completion/validation, recent
 // projects, the spawn slash catalog, the branch/location git HEAD read, the
-// plugin-preview panel, and the provider-instance list. A method removed from
-// the product should be removed from both this set and the allow-list.
+// plugin-preview panel, and the provider-instance list — plus the Settings MCP
+// servers overview and OAuth sign-in calls. A method removed from the product
+// should be removed from both this set and the shared fixture.
 //
 // cmd/evener-hub/frontend/src/stores/hostRouting.test.ts compares this array
 // with cmd/evener-hub/host_request_methods.txt in both directions. The Go proxy
@@ -48,6 +49,10 @@ export const HOST_DEPENDENT_DISCOVERY_METHODS = [
   "evener/git/head",
   "evener/plugin/preview",
   "evener/instance/list",
+  "evener/mcp/overview",
+  "mcpServer/oauth/login",
+  "mcpServer/oauth/complete",
+  "mcpServer/oauth/logout",
 ] as const satisfies readonly HostRequestMethod[];
 
 export type HostDependentDiscoveryMethod = (typeof HOST_DEPENDENT_DISCOVERY_METHODS)[number];

@@ -337,6 +337,10 @@ no router (reserved).
 | `evener/plugin/checkUpdates` | hub | [EmptyParams](#emptyparams) | [PluginListResponse](#pluginlistresponse) | Refreshes each fetched git marketplace, within a time budget (a refresh it cannot make is a warning), then asks each git-backed installed plugin's remote whether it has moved past the installed commit and checks each plugin stored in its marketplace's own repo against the refreshed clone, without installing anything; returns the list with updateAvailable set. Clients call it when their plugins view opens; the hub never runs it on a timer. It waits on every plugin's remote, each with its own timeout (internal/plugins updateCheckTimeout) and the whole check within updateCheckDeadline, so a client's timeout for it must exceed that deadline. |
 | `evener/command/list` | hub | [EmptyParams](#emptyparams) | [CommandListResponse](#commandlistresponse) | Lists loaded slash commands (name, plugin, description, source: plugin, project, or user) for catalog/autocomplete display. |
 | `evener/spawn/slashCatalog` | hub | [SpawnSlashCatalogParams](#spawnslashcatalogparams) | [SpawnSlashCatalogResponse](#spawnslashcatalogresponse) | Pre-session slash catalog for the spawn form: the commands and skills a session started with this cwd, harness, and launch overrides would offer. |
+| `evener/mcp/overview` | hub | [MCPOverviewParams](#mcpoverviewparams) | [SettingsMCPOverview](#settingsmcpoverview) | Returns the host-scoped MCP server overview for a working directory (default: the host's configured discovery directory), including probe status and optional OAuth eligibility, state, scopes, issuer, and endpoint fingerprint. |
+| `mcpServer/oauth/login` | hub | [MCPServerOAuthLoginParams](#mcpserveroauthloginparams) | [MCPServerOAuthLoginResponse](#mcpserveroauthloginresponse) | Starts or retries an MCP OAuth sign-in for one resolved server, returning an authorize URL and flow ID, or clientRequired with an expiring continuation when the authorization server needs user-entered client details. |
+| `mcpServer/oauth/complete` | hub | [MCPServerOAuthCompleteParams](#mcpserveroauthcompleteparams) | [MCPServerOAuthCompleteResponse](#mcpserveroauthcompleteresponse) | Completes an MCP OAuth sign-in from the pasted redirect URL, exchanging the code on the serving host and emitting mcpServer/oauthLogin/completed; returns name, plus restart, clientRequired, and continuation when the caller must start over. |
+| `mcpServer/oauth/logout` | hub | [MCPServerOAuthLogoutParams](#mcpserveroauthlogoutparams) | [MCPServerOAuthLogoutResponse](#mcpserveroauthlogoutresponse) | Signs out an MCP OAuth server on the serving host by deleting its token and challenge records, returning whether credentials were removed and a sanitized warning when best-effort revocation failed. |
 | `evener/settings/overview` | hub | [EmptyParams](#emptyparams) | [SettingsOverviewResponse](#settingsoverviewresponse) | Returns the settings overview field bag: hub/runtime, storage, agent roster, and probed MCP servers — the five template-only settings sections' data. |
 | `evener/settings/transcriptDisplay/get` | hub | [EmptyParams](#emptyparams) | [TranscriptDisplayDefaults](#transcriptdisplaydefaults) | Reads the canonical Desktop and Mobile transcript-display defaults. |
 | `evener/settings/transcriptDisplay/patch` | hub | [TranscriptDisplayDefaultsPatchParams](#transcriptdisplaydefaultspatchparams) | [TranscriptDisplayPatchResponse](#transcriptdisplaypatchresponse) | Updates one transcript-display default using an expected revision and returns the canonical value. |
@@ -397,6 +401,7 @@ the shared [TypeScript client](../appwire-client/typescript/README.md).
 | `evener/delegate/updated` | [EvenerDelegateParams](#evenerdelegateparams) | A stable delegate projection changed. |
 | `evener/jobs/treeUpdated` | [JobsTreeUpdatedParams](#jobstreeupdatedparams) | The current-session activity tree changed; clients refresh the jobs tree. |
 | `evener/auth/updated` | [EvenerAuthUpdatedParams](#evenerauthupdatedparams) | Broadcast after a successful auth mutation or provider-instance CRUD/live-model change, including a launch model list refresh that changed what a picker showed. Clients refresh auth state, the instance list and their model list. |
+| `mcpServer/oauthLogin/completed` | [NotifyMCPServerOAuthLoginCompletedParams](#notifymcpserveroauthlogincompletedparams) | Broadcast after an MCP OAuth login completion attempt; carries the server name, success flag, and a sanitized error description when completion failed. |
 | `evener/launch/updated` | [EvenerLaunchUpdatedParams](#evenerlaunchupdatedparams) | Broadcast after a launch layer/trust mutation. Clients refresh launch config. |
 | `evener/attention/changed` | [AttentionChangedPayload](#attentionchangedpayload) | Hub-derived attention transitions for live sessions plus authoritative badge summary. Hub-originated; never sent by daemons. |
 | `evener/navigation/invalidated` | [NavigationInvalidatedPayload](#navigationinvalidatedpayload) | Hub-derived scoped navigation-resource invalidation. Clients conditionally revalidate only the named loaded resources. |
@@ -3219,6 +3224,78 @@ Underlying Go kind: `struct` (no struct fields).
 | `excluded` | map[string]string | yes |  |
 
 
+### `MCPOverviewParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `cwd` | string | yes |  |
+
+
+### `MCPServerOAuthCompleteParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `flowId` | string |  |  |
+| `redirectUrl` | string |  |  |
+
+
+### `MCPServerOAuthCompleteResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `restart` | bool | yes |  |
+| `clientRequired` | bool | yes |  |
+| `continuation` | string | yes |  |
+
+
+### `MCPServerOAuthLoginParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `cwd` | string | yes |  |
+| `clientId` | string | yes |  |
+| `clientSecret` | string | yes |  |
+| `scopes` | []string | yes |  |
+| `expectedEndpointFingerprint` | string | yes |  |
+| `issuer` | string | yes |  |
+| `continuation` | string | yes |  |
+
+
+### `MCPServerOAuthLoginResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `authUrl` | string | yes |  |
+| `flowId` | string | yes |  |
+| `redirectUri` | string | yes |  |
+| `continuation` | string | yes |  |
+| `issuer` | string | yes |  |
+| `resource` | string | yes |  |
+| `scopes` | []string | yes |  |
+| `clientRequired` | bool | yes |  |
+
+
+### `MCPServerOAuthLogoutParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `cwd` | string | yes |  |
+| `expectedEndpointFingerprint` | string | yes |  |
+
+
+### `MCPServerOAuthLogoutResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `removed` | bool |  |  |
+| `warning` | string | yes |  |
+
+
 ### `MCPServerSpec`
 
 | Field | Go type | Omitempty | Embedded |
@@ -3556,6 +3633,15 @@ Underlying Go kind: `string` (no struct fields).
 |-------|---------|-----------|----------|
 | `method` | string |  |  |
 | `params` | jsontext.Value | yes |  |
+
+
+### `NotifyMCPServerOAuthLoginCompletedParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `success` | bool |  |  |
+| `error` | string | yes |  |
 
 
 ### `OperationProgressEntry`
@@ -5374,6 +5460,14 @@ Underlying Go kind: `string` (no struct fields).
 | `transport` | string | yes |  |
 | `status` | string | yes |  |
 | `error` | string | yes |  |
+| `oauthEligible` | bool | yes |  |
+| `oauthState` | string | yes |  |
+| `oauthNeedsReset` | bool | yes |  |
+| `issuer` | string | yes |  |
+| `grantedScopes` | []string | yes |  |
+| `requiredScopes` | []string | yes |  |
+| `deniedScopeSets` | [][]string | yes |  |
+| `endpointFingerprint` | string | yes |  |
 
 
 ### `SettingsOperationStoreQuarantine`

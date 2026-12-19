@@ -5746,17 +5746,62 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
     public var transport: String
     public var status: String
     public var error: String
+    /// OAuthEligible is true for an http or sse server whose static headers do
+    /// not include Authorization; only eligible rows offer sign-in.
+    public var oauthEligible: Bool
+    /// OAuthState is the host-local authentication state for the server:
+    /// unsigned, signed_in, needs_auth, reauth_required, or refreshing. Empty
+    /// for an ineligible row.
+    public var oauthState: String
+    /// OAuthNeedsReset is true when a host-local token or challenge file for
+    /// this server is unreadable (corrupt or loose permissions) so login cannot
+    /// proceed until the user clears the stored records via mcpServer/oauth/logout.
+    public var oauthNeedsReset: Bool
+    /// Issuer is the authorization server's issuer identifier when one is
+    /// selected or known for the stored credential.
+    public var issuer: String
+    /// GrantedScopes are the scopes the stored grant covers.
+    public var grantedScopes: [String]
+    /// RequiredScopes are the scopes a challenge asked for that the current
+    /// grant does not cover.
+    public var requiredScopes: [String]
+    /// DeniedScopeSets are scope sets that the server persistently refused even
+    /// though they were already requested in the current sign-in generation.
+    /// They are distinct from grantable RequiredScopes and clear on a new
+    /// sign-in generation.
+    public var deniedScopeSets: [[String]]
+    /// EndpointFingerprint is an opaque host-computed digest of the resolved
+    /// canonical endpoint and configuration. Login and logout mutations echo
+    /// it back as their expectedEndpointFingerprint, and the host refuses a
+    /// stale row whose name now resolves to a different endpoint.
+    public var endpointFingerprint: String
 
     public init(
         name: String = "",
         transport: String = "",
         status: String = "",
-        error: String = ""
+        error: String = "",
+        oauthEligible: Bool = false,
+        oauthState: String = "",
+        oauthNeedsReset: Bool = false,
+        issuer: String = "",
+        grantedScopes: [String] = [],
+        requiredScopes: [String] = [],
+        deniedScopeSets: [[String]] = [],
+        endpointFingerprint: String = ""
     ) {
         self.name = name
         self.transport = transport
         self.status = status
         self.error = error
+        self.oauthEligible = oauthEligible
+        self.oauthState = oauthState
+        self.oauthNeedsReset = oauthNeedsReset
+        self.issuer = issuer
+        self.grantedScopes = grantedScopes
+        self.requiredScopes = requiredScopes
+        self.deniedScopeSets = deniedScopeSets
+        self.endpointFingerprint = endpointFingerprint
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -5764,6 +5809,14 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         case transport
         case status
         case error
+        case oauthEligible
+        case oauthState
+        case oauthNeedsReset
+        case issuer
+        case grantedScopes
+        case requiredScopes
+        case deniedScopeSets
+        case endpointFingerprint
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5776,6 +5829,14 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         self.transport = try container.decodeIfPresent(String.self, forKey: .transport) ?? ""
         self.status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
         self.error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
+        self.oauthEligible = try container.decodeIfPresent(Bool.self, forKey: .oauthEligible) ?? false
+        self.oauthState = try container.decodeIfPresent(String.self, forKey: .oauthState) ?? ""
+        self.oauthNeedsReset = try container.decodeIfPresent(Bool.self, forKey: .oauthNeedsReset) ?? false
+        self.issuer = try container.decodeIfPresent(String.self, forKey: .issuer) ?? ""
+        self.grantedScopes = try container.decodeIfPresent([String].self, forKey: .grantedScopes) ?? []
+        self.requiredScopes = try container.decodeIfPresent([String].self, forKey: .requiredScopes) ?? []
+        self.deniedScopeSets = try container.decodeIfPresent([[String]?].self, forKey: .deniedScopeSets)?.map { $0 ?? [] } ?? []
+        self.endpointFingerprint = try container.decodeIfPresent(String.self, forKey: .endpointFingerprint) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -5789,6 +5850,30 @@ public struct SettingsMCPServerEntry: Codable, Hashable, Sendable {
         }
         if !self.error.isEmpty {
             try container.encode(self.error, forKey: .error)
+        }
+        if self.oauthEligible {
+            try container.encode(self.oauthEligible, forKey: .oauthEligible)
+        }
+        if !self.oauthState.isEmpty {
+            try container.encode(self.oauthState, forKey: .oauthState)
+        }
+        if self.oauthNeedsReset {
+            try container.encode(self.oauthNeedsReset, forKey: .oauthNeedsReset)
+        }
+        if !self.issuer.isEmpty {
+            try container.encode(self.issuer, forKey: .issuer)
+        }
+        if !self.grantedScopes.isEmpty {
+            try container.encode(self.grantedScopes, forKey: .grantedScopes)
+        }
+        if !self.requiredScopes.isEmpty {
+            try container.encode(self.requiredScopes, forKey: .requiredScopes)
+        }
+        if !self.deniedScopeSets.isEmpty {
+            try container.encode(self.deniedScopeSets, forKey: .deniedScopeSets)
+        }
+        if !self.endpointFingerprint.isEmpty {
+            try container.encode(self.endpointFingerprint, forKey: .endpointFingerprint)
         }
     }
 }
