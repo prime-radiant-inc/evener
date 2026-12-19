@@ -36,6 +36,12 @@ private func jobEndings(at position: UInt) -> ThreadItem {
 
 private let twoJobEndings = Kit.turn("turn-1", 2, [jobEndings(at: 1)])
 
+/// `twoStretches`, then a skill's activation, which Tools hides and Find
+/// reveals.
+private let stretchesThenASkill = Kit.turn("turn-1", 16, twoStretches.items + [
+    Kit.item("turn-1", 15) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
+])
+
 /// `twoStretches`, then two jobs' endings delivered together.
 private let stretchesThenJobEndings = Kit.turn("turn-1", 16, twoStretches.items + [jobEndings(at: 15)])
 
@@ -223,7 +229,7 @@ struct FoldStateTests {
 
     @Test func nothingButTheReadingItselfMovesWhatThePersonOpened() async throws {
         let storage = InMemoryPersistence()
-        let (wire, hub, scope) = try await readConversation(on: storage, olderCursor: "previous")
+        let (wire, hub, scope) = try await readConversation(on: storage, turn: stretchesThenASkill, olderCursor: "previous")
         defer { hub.shutDown() }
         let presentation = scope.presentation
         let groups = presentation.blocks.filter(isActionGroup)
@@ -248,9 +254,12 @@ struct FoldStateTests {
         try await settled("the next turn is arranged") { presentation.blocks.contains { $0.turnId == "turn-2" } }
         #expect(unchanged())
 
-        // Find reveals and opens, then puts everything back.
+        // Find reveals the skill's activation Tools hides, then puts
+        // everything back.
+        let shown = Set(presentation.blocks.map(\.id))
         presentation.beginFind()
-        presentation.setFindQuery("read", near: nil)
+        presentation.setFindQuery("release-notes", near: nil)
+        #expect(presentation.blocks.contains { !shown.contains($0.id) }, "Find revealed nothing")
         presentation.endFind()
         #expect(unchanged())
 
@@ -267,7 +276,7 @@ struct FoldStateTests {
         let params = try reread.params(as: ThreadReadParams.self)
         var latest = Kit.turn("turn-2", 16, [next])
         latest.status = "completed"
-        wire.reply(reread, Kit.read([twoStretches, latest], requestGeneration: params.requestGeneration))
+        wire.reply(reread, Kit.read([stretchesThenASkill, latest], requestGeneration: params.requestGeneration))
         try await settled("the reread is arranged") { !scope.thread.isReading && presentation.isReady }
         #expect(unchanged())
 
