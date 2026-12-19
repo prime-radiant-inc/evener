@@ -102,6 +102,7 @@ import { navBarGlassOptions, reservedUnderGlass, useSystemGlass } from "./design
 import { listContentMinHeight, underBar, useBarHeight } from "./design/underBar";
 import { ACPPermissionDock } from "./session/ACPPermissionDock";
 import { ApprovalDock } from "./session/ApprovalDock";
+import { HarnessDiagnosticDetails } from "./session/HarnessDiagnosticDetails";
 import { shrinkingScroller } from "./session/dockCard";
 import { answerWithText } from "./session/askDockCopy";
 import { bottomStack } from "./session/bottomStack";
@@ -4157,13 +4158,22 @@ function ConversationScreenView({
 								onPress={() => void restart.restart()}
 							/>
 						) : reconnectHarness ? (
-							<SessionNotice
-								kind="reconnectHarness"
-								busy={controlsState?.pending === "resume"}
-								disabled={!controls || !connected || !!controlsState?.pending}
-								error={controlsState?.lastAction === "resume" ? controlsState.error : null}
-								onPress={() => void controls?.resume()}
-							/>
+							<>
+								<SessionNotice
+									kind="reconnectHarness"
+									busy={controlsState?.pending === "resume"}
+									disabled={!controls || !connected || !!controlsState?.pending}
+									error={controlsState?.lastAction === "resume" ? controlsState.error : null}
+									onPress={() => void controls?.resume()}
+								/>
+								{controlsState?.lastAction === "resume" && controlsState.harnessDiagnostic ? (
+									<HarnessDiagnosticDetails
+										diagnostic={controlsState.harnessDiagnostic.diagnostic}
+										text={controlsState.harnessDiagnostic.text}
+										testID="resume-harness-diagnostic"
+									/>
+								) : null}
+							</>
 						) : harnessFailed ? (
 							<SessionNotice kind="harnessFailed" busy={false} text={conversation.failureTitle} />
 						) : null}

@@ -1817,6 +1817,55 @@ describe("a start the hub answers with an error (#3104)", () => {
 		expect(await store.getState().submit()).toEqual({ status: "failed" });
 	});
 
+	it("a refused start keeps the harness diagnostic", async () => {
+		const { store } = refusing(
+			new WireError("harness could not start", -32602, {
+				mutationOutcome: "notAccepted",
+				diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+				diagnosticText: "DETAIL-MARKER",
+			}),
+		);
+		await store.getState().setCwd("/project", false);
+		store.getState().setPrompt("go");
+		expect(await store.getState().submit()).toEqual({ status: "failed" });
+		expect(store.getState().diagnostic?.diagnostic.class).toBe("initialize_failed");
+		expect(store.getState().diagnostic?.text).toBe("DETAIL-MARKER");
+		expect(store.getState().prompt).toBe("go");
+	});
+
+	it("an uncertain start keeps the harness diagnostic too", async () => {
+		const { store } = refusing(
+			new WireError("no answer", -32603, { diagnostic: { class: "initialize_timeout", headline: "H", nextStep: "N" } }),
+		);
+		await store.getState().setCwd("/project", false);
+		store.getState().setPrompt("go");
+		expect(await store.getState().submit()).toEqual({ status: "failed" });
+		expect(store.getState().diagnostic?.diagnostic.class).toBe("initialize_timeout");
+	});
+
+	it("a start failure without a diagnostic has none, and a new submit clears a stale one", async () => {
+		let failure: Error = new WireError("refused", -32602, {
+			mutationOutcome: "notAccepted",
+			diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+		});
+		const store = createNewSessionStore("hub-a");
+		store.getState().bind(
+			createNewSessionService({
+				request: async (method: string) => {
+					if (method === "thread/start") throw failure;
+					return { data: [] };
+				},
+			} as unknown as ConversationClientLike),
+		);
+		await store.getState().setCwd("/project", false);
+		store.getState().setPrompt("go");
+		await store.getState().submit();
+		expect(store.getState().diagnostic).not.toBeNull();
+		failure = new WireError("plain failure", -32603);
+		await store.getState().submit();
+		expect(store.getState().diagnostic).toBeNull();
+	});
+
 	it("is held when the hub refused it as invalid without saying no session existed, as an older hub does (#3184)", async () => {
 		const { store, saved } = refusing(new WireError("skill input is not supported", -32602));
 		await store.getState().setCwd("/project", false);

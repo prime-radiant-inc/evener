@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { WireError } from "@evener/appwire-client";
+import { harnessDiagnosticOf, WireError } from "@evener/appwire-client";
+import type { HarnessDiagnostic } from "@evener/appwire-client";
 import type { ModelListResponse } from "@evener/appwire-client";
 import { effortOptionLevels, sessionEffortLevels } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
@@ -245,6 +246,8 @@ export interface ControlsState {
 	pending: Operation | null;
 	lastAction: Operation | null;
 	error: string | null;
+	/** Why the hub refused the last resume, with its rendered detail. */
+	harnessDiagnostic: { diagnostic: HarnessDiagnostic; text: string } | null;
 	notice: string | null;
 	catalog: ModelListResponse | null;
 	loadingModels: boolean;
@@ -268,6 +271,7 @@ export class SessionControls {
 		pending: null,
 		lastAction: null,
 		error: null,
+		harnessDiagnostic: null,
 		notice: null,
 		catalog: null,
 		loadingModels: false,
@@ -535,6 +539,7 @@ export class SessionControls {
 			pending: kind,
 			lastAction: kind,
 			error: null,
+			harnessDiagnostic: null,
 			notice: null,
 			// The projection is still behind on whatever the last acknowledged set
 			// changed; only a read that lands, or the settle below, says otherwise.
@@ -750,6 +755,7 @@ export class SessionControls {
 				pending: null,
 				notice: null,
 				error: failure,
+				harnessDiagnostic: kind === "resume" ? (harnessDiagnosticOf(cause) ?? null) : null,
 			});
 			return false;
 		}

@@ -116,6 +116,7 @@ function fakeControls(calls: string[], over: Partial<ControlsState> = {}) {
 		pending: null,
 		lastAction: null,
 		error: null,
+		harnessDiagnostic: null,
 		notice: null,
 		catalog: CATALOG,
 		loadingModels: false,

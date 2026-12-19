@@ -7,11 +7,19 @@ import {
 	mutationErrorData,
 	pluginSelectionFromOverrides,
 	pluginSelectionIssues,
+	harnessDiagnosticOf,
 	resolveScalars,
 	stripMarker,
 	WireError,
 } from "@evener/appwire-client";
-import type { HarnessDescriptor, LaunchConfigLayer, ModelDescriptor, Source, Thread } from "@evener/appwire-client";
+import type {
+	HarnessDescriptor,
+	HarnessDiagnostic,
+	LaunchConfigLayer,
+	ModelDescriptor,
+	Source,
+	Thread,
+} from "@evener/appwire-client";
 import { isLocalHost, LOCAL_HOST } from "@evener/appwire-client";
 import { createSecureUUID } from "@evener/appwire-client/state/mutation";
 import type { NewSessionService } from "./conversation/services/newSession";
@@ -83,6 +91,8 @@ interface Form {
 	loadingModels: boolean;
 	submitting: boolean;
 	error: string | null;
+	/** Why the hub refused or could not confirm the harness launch, with its rendered detail. */
+	diagnostic: { diagnostic: HarnessDiagnostic; text: string } | null;
 	metadataError: string | null;
 	modelError: string | null;
 	bind(service: NewSessionService | null): void;
@@ -360,6 +370,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 		loadingModels: false,
 		submitting: false,
 		error: null,
+		diagnostic: null,
 		metadataError: null,
 		modelError: null,
 		bind(next) {
@@ -563,7 +574,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 				},
 				launchOverrides,
 			);
-			set({ submitting: true, error: null });
+			set({ submitting: true, error: null, diagnostic: null });
 			let startDispatched = false;
 			creationRequested = false;
 			try {
@@ -670,6 +681,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 					lastStartBlocked = false;
 					set({
 						unconfirmedCreation: false,
+						diagnostic: harnessDiagnosticOf(error) ?? null,
 						error: `${wireMessage}\n\nNo session was started. Your input is kept.`,
 					});
 					return { status: "failed" };
@@ -686,6 +698,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 						? RETRYABLE_START_NOTICE
 						: `Creation failed or could not be confirmed. Your input is kept. ${MAY_HAVE_STARTED}`;
 				set({
+					diagnostic: startDispatched ? (harnessDiagnosticOf(error) ?? null) : null,
 					error: startDispatched
 						? (error instanceof WireError ? `${error.message}\n\n` : "") + retryableNotice
 						: "Couldn't check the selected plugins, so no session was started. Your selection is kept.",
@@ -812,6 +825,7 @@ export function createNewSessionStore(hubId: string, storage?: DraftStorage) {
 			unconfirmedCreation: false,
 			storageError: null,
 			error: null,
+			diagnostic: null,
 		});
 	}
 	/** The draft as the person made it, whatever its unconfirmed flag says. */
