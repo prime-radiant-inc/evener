@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
@@ -312,12 +313,12 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 		profile, err := lookupACPProfile(req.ACPHarness)
 		if err != nil {
 			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherSession, req.WorkingDir, err, false)
-			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
+			return rendezvous.Entry{}, acplaunch.WithDiagnostic(err, d, ok)
 		}
 		children, err := h.acpChildProfiles(profile, profile.MCPChildren())
 		if err != nil {
 			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherSession, req.WorkingDir, err, false)
-			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
+			return rendezvous.Entry{}, acplaunch.WithDiagnostic(err, d, ok)
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
@@ -453,12 +454,12 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 		profile, err := lookupACPProfile(req.ACPHarness)
 		if err != nil {
 			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherResume, req.WorkingDir, err, false)
-			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
+			return rendezvous.Entry{}, acplaunch.WithDiagnostic(err, d, ok)
 		}
 		children, err := h.acpResumeChildren(profile, req)
 		if err != nil {
 			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherResume, req.WorkingDir, err, false)
-			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
+			return rendezvous.Entry{}, acplaunch.WithDiagnostic(err, d, ok)
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
@@ -788,7 +789,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
 			d, ok := recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordLaunchFile)
 			dlog.removeIfPending()
-			return rendezvous.Entry{}, withLaunchDiagnostic(failure, d, ok)
+			return rendezvous.Entry{}, acplaunch.WithDiagnostic(failure, d, ok)
 		}
 		// Cancel the worker instead of killing it outright: its own teardown
 		// ends the harness process group and retires the vendor claim, which a
@@ -820,7 +821,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			d, ok = recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordTimedOutLaunchFile)
 		}
 		dlog.removeIfPending()
-		return rendezvous.Entry{}, withLaunchDiagnostic(failure, d, ok)
+		return rendezvous.Entry{}, acplaunch.WithDiagnostic(failure, d, ok)
 	}
 	dlog.adopt(entry.SessionID)
 	_, _ = io.WriteString(hubLog, daemonSpawnBanner(entry.SessionID, entry.PID, dlog.path))

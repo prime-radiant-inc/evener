@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 )
 
 func TestSpawnFailureUnclassifiedErrorIsUnavailable(t *testing.T) {
@@ -26,7 +27,7 @@ func TestSpawnFailureClassifiedLaunchCarriesClassAndSummaryText(t *testing.T) {
 		Stderr: stderrMarker,
 	}
 	diagnostic.NextStep = acpdiag.NextStep(diagnostic)
-	launch := &childLaunchError{err: errors.New("launch failed"), diagnostic: diagnostic}
+	launch := acplaunch.WithDiagnostic(errors.New("launch failed"), diagnostic, true)
 	got := spawnFailure(fmt.Errorf("wrapped: %w", launch))
 	if got.Status != acpdelegate.OutcomeFailed || got.Reason != string(acpdiag.ClassSpawnFailed) {
 		t.Fatalf("spawnFailure(launch error) = %+v, want failed/%s", got, acpdiag.ClassSpawnFailed)

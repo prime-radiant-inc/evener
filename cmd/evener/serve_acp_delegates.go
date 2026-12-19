@@ -954,29 +954,19 @@ func spawnFailed(reason string, err error) acpdelegate.Ending {
 	return acpdelegate.Ending{Status: acpdelegate.OutcomeFailed, Reason: reason, Error: err.Error()}
 }
 
-// childLaunchError is a child start failure whose launch diagnostic was
-// classified, so the settled run can carry the class and its Summary tier.
-type childLaunchError struct {
-	err        error
-	diagnostic acpdiag.Diagnostic
-}
-
-func (e *childLaunchError) Error() string { return e.err.Error() }
-func (e *childLaunchError) Unwrap() error { return e.err }
-
 // spawnFailure settles a failed start. A classified launch failure carries its
 // class as the reason and the diagnostic's Summary tier as the text, which
 // holds no harness output, PATH, account or env names; anything else is
 // unavailable.
 func spawnFailure(err error) acpdelegate.Ending {
-	var launch *childLaunchError
-	if !errors.As(err, &launch) {
+	diagnostic, ok := acplaunch.DiagnosticOf(err)
+	if !ok {
 		return spawnFailed("unavailable", err)
 	}
 	return acpdelegate.Ending{
 		Status: acpdelegate.OutcomeFailed,
-		Reason: string(launch.diagnostic.Class),
-		Error:  acpdiag.Render(launch.diagnostic.Summary()),
+		Reason: string(diagnostic.Class),
+		Error:  acpdiag.Render(diagnostic.Summary()),
 	}
 }
 
@@ -984,10 +974,7 @@ func spawnFailure(err error) acpdelegate.Ending {
 // history and returns err, wrapped with the diagnostic when one was built.
 func (d *acpDelegateDriver) launchFailure(ctx context.Context, in acplaunch.Input) error {
 	diagnostic, ok := d.recordLaunchFailure(ctx, in)
-	if !ok {
-		return in.Err
-	}
-	return &childLaunchError{err: in.Err, diagnostic: diagnostic}
+	return acplaunch.WithDiagnostic(in.Err, diagnostic, ok)
 }
 
 // recordLaunchFailure files why a child's harness failed to launch in its

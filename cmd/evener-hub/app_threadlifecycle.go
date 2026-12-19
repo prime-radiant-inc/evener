@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/launchconfig"
@@ -219,7 +220,7 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		if typed, ok := missingHarnessWire(err); ok {
 			wire = typed
 		}
-		diagnostic, hasDiagnostic := launchDiagnosticOf(err)
+		diagnostic, hasDiagnostic := acplaunch.DiagnosticOf(err)
 		if id == "" {
 			return appwire.ThreadStartResponse{}, withWireDiagnostic(wire, diagnostic, hasDiagnostic)
 		}
@@ -1363,7 +1364,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 		if typed, ok := missingHarnessWire(launchErr); ok {
 			wire = typed
 		}
-		d, ok := launchDiagnosticOf(launchErr)
+		d, ok := acplaunch.DiagnosticOf(launchErr)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
 	if supersededOwner != nil && cfg.ResumeLocks != nil {
@@ -1390,7 +1391,7 @@ func joinPendingResume(ctx context.Context, cfg hubcore.WebConfig, sources *apps
 			return appwire.ThreadResumeResponse{}, err
 		}
 		wire := appwire.HubLaunchError(launchFailureError(launchFailurePrefix("resume", err), err, "").Error())
-		d, ok := launchDiagnosticOf(err)
+		d, ok := acplaunch.DiagnosticOf(err)
 		return appwire.ThreadResumeResponse{}, withWireDiagnostic(wire, d, ok)
 	}
 	return confirmResumedThread(ctx, cfg, sources, sessionID, entry, nil)

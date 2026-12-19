@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
@@ -2546,7 +2547,7 @@ func TestSpawnACPFailureCarriesLaunchDiagnostic(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	dir := t.TempDir()
 	err := spawnACPFresh(diagnosticWritingWorker(t, dir), filepath.Join(dir, "run"), io.Discard)
-	d, ok := launchDiagnosticOf(err)
+	d, ok := acplaunch.DiagnosticOf(err)
 	if !ok || d.Class != acpdiag.ClassHarnessError || !strings.Contains(d.Stderr, diagnosticMarker) {
 		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
 	}
@@ -2560,7 +2561,7 @@ func TestSpawnACPStartupTimeoutCarriesTimedOutDiagnostic(t *testing.T) {
 	dir := t.TempDir()
 	bin, _ := stalledACPWorker(t, dir)
 	_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{ACPHarness: "pi"}, 500*time.Millisecond, io.Discard, nil)
-	d, ok := launchDiagnosticOf(err)
+	d, ok := acplaunch.DiagnosticOf(err)
 	if !ok || d.Class != acpdiag.ClassTimedOut {
 		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
 	}

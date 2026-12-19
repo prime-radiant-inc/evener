@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -216,7 +217,7 @@ func TestJoinedResumeCarriesDiagnostic(t *testing.T) {
 		}()
 		synctest.Wait()
 		d := acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassHarnessError, Stderr: diagnosticMarker}
-		claim.Settle(rendezvous.Entry{}, withLaunchDiagnostic(errors.New("restore failed"), d, true))
+		claim.Settle(rendezvous.Entry{}, acplaunch.WithDiagnostic(errors.New("restore failed"), d, true))
 		data := decodeWireDiagnosticData(t, <-joined)
 		if data.Diagnostic == nil || data.Diagnostic.Class != string(d.Class) || !strings.Contains(data.DiagnosticText, diagnosticMarker) {
 			t.Fatalf("joined resume data = %+v", data)

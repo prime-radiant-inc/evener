@@ -14,34 +14,6 @@ import (
 	"primeradiant.com/evener/internal/launchconfig"
 )
 
-// launchDiagnosticError is a launch failure that carries the diagnostic built
-// for it. It adds no text to the message and keeps the error chain, so the
-// refused-before-creation and exit-code lookups see through it.
-type launchDiagnosticError struct {
-	err        error
-	diagnostic acpdiag.Diagnostic
-}
-
-func (e launchDiagnosticError) Error() string { return e.err.Error() }
-func (e launchDiagnosticError) Unwrap() error { return e.err }
-
-// withLaunchDiagnostic attaches d to err. It returns err unchanged when there
-// is no diagnostic.
-func withLaunchDiagnostic(err error, d acpdiag.Diagnostic, ok bool) error {
-	if !ok {
-		return err
-	}
-	return launchDiagnosticError{err: err, diagnostic: d}
-}
-
-func launchDiagnosticOf(err error) (acpdiag.Diagnostic, bool) {
-	e, ok := errors.AsType[launchDiagnosticError](err)
-	if !ok {
-		return acpdiag.Diagnostic{}, false
-	}
-	return e.diagnostic, true
-}
-
 // hubRefusalDiagnostic diagnoses a launch the hub refused before any worker
 // ran. The profile did not resolve, so there is nothing to probe and the agent
 // never runs. It writes no profile record: nothing was launched.

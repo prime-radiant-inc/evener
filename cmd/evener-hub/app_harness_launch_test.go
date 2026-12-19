@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/rendezvous"
 )
@@ -159,7 +160,7 @@ func TestResumeMissingProgramCarriesDiagnostic(t *testing.T) {
 	cfg.Roster = hubcore.NewRoster(cfg.RunDir, failedRPCProber{})
 	d := acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassProgramMissing, Stderr: diagnosticMarker}
 	cfg.Spawner = &fakeRPCSpawner{resume: func(context.Context, hubcore.ResumeRequest) (rendezvous.Entry, error) {
-		return rendezvous.Entry{}, withLaunchDiagnostic(missingProgramError("node", "https://nodejs.org/"), d, true)
+		return rendezvous.Entry{}, acplaunch.WithDiagnostic(missingProgramError("node", "https://nodejs.org/"), d, true)
 	}}
 	_, err := hubThreadResume(t.Context(), cfg, newHubSourceRegistry(cfg), appwire.ThreadResumeParams{Session: sessionID})
 	data := decodeWireDiagnosticData(t, err)
