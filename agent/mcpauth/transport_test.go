@@ -30,6 +30,55 @@ const (
 
 var transportTestNow = time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)
 
+// deferredDeadlineContext lets a test arm its deadline after the request has
+// passed anonymous setup, so transport timing cannot consume the lock-wait budget.
+type deferredDeadlineContext struct {
+	context.Context
+	done chan struct{}
+
+	mu       sync.Mutex
+	deadline time.Time
+	armed    bool
+	err      error
+}
+
+func newDeferredDeadlineContext() *deferredDeadlineContext {
+	return &deferredDeadlineContext{Context: context.Background(), done: make(chan struct{})}
+}
+
+func (c *deferredDeadlineContext) Deadline() (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline, c.armed
+}
+
+func (c *deferredDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *deferredDeadlineContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *deferredDeadlineContext) armDeadline(after time.Duration) {
+	c.mu.Lock()
+	if c.armed {
+		c.mu.Unlock()
+		return
+	}
+	c.armed = true
+	c.deadline = time.Now().Add(after)
+	c.mu.Unlock()
+	time.AfterFunc(after, func() {
+		c.mu.Lock()
+		if c.err == nil {
+			c.err = context.DeadlineExceeded
+		}
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
 func transportTestConfig() Config {
 	return Config{ClientID: transportTestClientID}
 }
@@ -1904,8 +1953,11 @@ func TestAuthenticator_ColdConnectRefreshPendingAndReauth(t *testing.T) {
 		}
 
 		client := transportNewClient(t, store, server.Client, endpoint, cfg)
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-		defer cancel()
+		ctx := newDeferredDeadlineContext()
+		var armOnce sync.Once
+		store.onLockContention = func() {
+			armOnce.Do(func() { ctx.armDeadline(60 * time.Millisecond) })
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
@@ -1913,6 +1965,9 @@ func TestAuthenticator_ColdConnectRefreshPendingAndReauth(t *testing.T) {
 		resp, err := client.Do(req)
 		if resp != nil {
 			closeResponse(resp)
+		}
+		if _, armed := ctx.Deadline(); !armed {
+			t.Fatalf("request failed before waiting on refresh_pending lock: %v", err)
 		}
 		requireAuthErrorKind(t, err, ErrKindTransient)
 		if !errors.Is(err, context.DeadlineExceeded) {
