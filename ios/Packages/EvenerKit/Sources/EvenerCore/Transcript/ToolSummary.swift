@@ -23,6 +23,7 @@ private let toolFamilies: [String: ToolFamily] = [
     "grep_files": .search,
     "grep_search": .search,
     "glob": .search,
+    "find_files": .search,
     "list_dir": .search,
     "list_directory": .search,
     "web_fetch": .fetch,
@@ -201,7 +202,7 @@ extension ToolSummary {
                 globFilter: args.string("glob_filter")?.nonEmpty,
                 hits: pattern == nil ? nil : searchResultCount(item.output)
             )
-        case "glob":
+        case "glob", "find_files":
             let pattern = args.string("pattern")?.nonEmpty ?? args.string("glob")?.nonEmpty
             self = .glob(pattern: pattern, matches: pattern == nil ? nil : searchResultCount(item.output))
         case "list_dir", "list_directory":
