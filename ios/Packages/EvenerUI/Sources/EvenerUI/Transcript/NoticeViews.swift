@@ -423,7 +423,9 @@ struct NotificationRow: View {
             return (.job, { openJob(job) })
         case .watch, .watchSend, .observerCallback:
             if let id = notification.watchId {
-                return (.watch, { app.router.openWatch(id, receiverRef: scope.ref, watchedJob: watchedJob) })
+                return (.watch, {
+                    app.router.openWatch(id, receiverRef: scope.ref, watchedJob: watchedJob, note: notification.watchNote)
+                })
             }
             return watchedJobLog.map { (.job, $0) }
         }

@@ -134,6 +134,12 @@ import Testing
         router.openWatch(watch, receiverRef: scope.ref, watchedJob: "job_7")
         #expect(router.inspectorPath.last == .watch(ref: scope.ref, id: watch, watchedJob: "job_7"))
         router.dismissSheet()
+        // It carries the watch's note too, which the details show once the
+        // hub no longer has it.
+        router.openWatch(watch, receiverRef: scope.ref, watchedJob: "job_7", note: "Tell me if it fails")
+        #expect(router.inspectorPath.last
+            == .watch(ref: scope.ref, id: watch, watchedJob: "job_7", note: "Tell me if it fails"))
+        router.dismissSheet()
         router.open(scope.ref)
         router.path = []
         await router.open(.session(scope.ref), from: scope)
