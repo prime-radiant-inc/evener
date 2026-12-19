@@ -182,12 +182,15 @@ struct TranscriptBlockView: View, Equatable {
         case .time(let date):
             TimeMarker(date: date)
         case .metrics(let duration, let usage, let cost):
+            // A marker, as a time is: the turn's numbers on one line, or one
+            // under another where the line will not fit.
             ViewThatFits(in: .horizontal) {
-                HStack { turnFacts(duration, usage: usage, cost: cost) }
-                VStack(alignment: .leading) { turnFacts(duration, usage: usage, cost: cost) }
+                HStack(spacing: Space.xs) { turnFacts(duration, usage: usage, cost: cost, separated: true) }
+                VStack(alignment: .leading) { turnFacts(duration, usage: usage, cost: cost, separated: false) }
             }
-            .textStyle(.supporting)
-            .foregroundStyle(Theme.inkSecondary)
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
         case .assistant, .run, .question:
             // A reply is its rows, a run its calls, and a waiting question
@@ -196,14 +199,20 @@ struct TranscriptBlockView: View, Equatable {
         }
     }
 
+    /// The turn's numbers, a dot between each two when `separated`.
     @ViewBuilder
-    private func turnFacts(_ duration: Int?, usage: EvenerUsage?, cost: String?) -> some View {
+    private func turnFacts(_ duration: Int?, usage: EvenerUsage?, cost: String?, separated: Bool) -> some View {
+        let separator = Text(verbatim: "·").accessibilityHidden(true)
         if let duration { Text(verbatim: elapsed(Double(duration) / 1000)) }
         if let usage {
+            if separated, duration != nil { separator }
             Text("↑\(usage.inputTokens.formatted()) ↓\(usage.outputTokens.formatted())")
                 .accessibilityLabel(Text("\(usage.inputTokens) input tokens, \(usage.outputTokens) output tokens"))
         }
-        if let cost { Text(verbatim: cost) }
+        if let cost {
+            if separated, duration != nil || usage != nil { separator }
+            Text(verbatim: cost)
+        }
     }
 
     @ViewBuilder
@@ -274,6 +283,15 @@ struct TranscriptBlockView: View, Equatable {
     /// turn before, even beside a reply, measured from words to words.
     private var topSpace: CGFloat {
         let scale = unit * (comfortableSpacing ? 1 : 0.65)
+        // A turn's numbers are a marker close under the turn's last line,
+        // or under the slot of a row that ends it, which already holds that
+        // space.
+        if case .row(let row, _) = block.content, case .metrics = row.content {
+            switch block.lead {
+            case .first, .besideRow, .followsRow: return 0
+            case .continues, .followsAside, .follows: return Space.s * scale
+            }
+        }
         switch block.lead {
         case .first, .besideRow:
             return 0
