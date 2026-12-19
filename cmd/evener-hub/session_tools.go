@@ -1265,6 +1265,18 @@ func (o *sessionOperations) Read(ctx context.Context, params appwire.ThreadReadP
 	return o.read(ctx, params, true)
 }
 
+type metadataReadKey struct{}
+
+// withMetadataRead marks a read as a metadata preview, which never serves the
+// saved harness failure, so the saved projection does not load it.
+func withMetadataRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, metadataReadKey{}, true)
+}
+
+func isMetadataRead(ctx context.Context) bool {
+	return ctx.Value(metadataReadKey{}) == true
+}
+
 // readMetadata answers evener/thread/metadata/read with one non-subscribing
 // metadata snapshot (without turns, overlays, or diagnostics). It reuses the
 // shared read ladder (validation, deletion fence, roster/restart recovery,
@@ -1284,16 +1296,18 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 		IncludeTurns: false,
 		Subscribe:    false,
 	}
-	resp, err := o.readCore(ctx, readParams, false, true)
+	resp, err := o.readCore(withMetadataRead(ctx), readParams, false, true)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, err
 	}
 	// Saved-history fallback and older daemons can still populate content
 	// fields; strip them here so metadata previews never carry turns, overlays,
-	// or diagnostics.
+	// diagnostics, or the harness failure report (which holds harness stderr).
 	resp.Thread.Turns = nil
 	resp.Overlay = nil
 	resp.Thread.Evener.Diagnostics = nil
+	resp.Thread.Evener.HarnessFailure = nil
+	resp.Thread.Evener.HarnessFailureText = ""
 	resp.Thread.Evener.LatestExecutionTurnID = ""
 	return resp, nil
 }

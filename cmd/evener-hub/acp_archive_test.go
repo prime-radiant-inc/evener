@@ -617,3 +617,21 @@ func TestSavedACPReadSkipsUnreadableHarnessFailure(t *testing.T) {
 		t.Fatalf("saved read = %+v", read.Thread.Evener)
 	}
 }
+
+func TestSavedACPMetadataReadOmitsHarnessFailure(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	entry, _ := cfg.Past.Find(id)
+	if err := acpbridge.SaveHarnessFailure(entry.StateDir, id, savedHarnessFailureForTest()); err != nil {
+		t.Fatal(err)
+	}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	var resp appwire.ThreadReadResponse
+	if err := client.Request(t.Context(), appwire.MethodEvenerThreadMetadataRead, appwire.ThreadMetadataReadParams{Ref: localAppRef(id)}, &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Thread.Evener.HarnessFailure != nil || resp.Thread.Evener.HarnessFailureText != "" {
+		t.Fatalf("metadata read carries the harness failure: %+v %q", resp.Thread.Evener.HarnessFailure, resp.Thread.Evener.HarnessFailureText)
+	}
+}

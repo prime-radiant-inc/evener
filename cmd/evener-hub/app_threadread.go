@@ -514,7 +514,7 @@ func pastEntryItemReadResponseOwned(
 			tasks:          true,
 			diagnostics:    fullDiagnostics,
 			projects:       true,
-			harnessFailure: true,
+			harnessFailure: !isMetadataRead(ctx),
 		})
 		if err != nil {
 			return appwire.ThreadReadResponse{}, true, err
