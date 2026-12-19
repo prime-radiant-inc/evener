@@ -13,7 +13,7 @@ import (
 // Evener error text, PATH, account or env names.
 func Render(d Diagnostic) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %s\n", headline(d), d.NextStep)
+	fmt.Fprintf(&b, "%s: %s\n", Headline(d), d.NextStep)
 	r := d.Resolution
 	line := func(label, value string) {
 		if value != "" {
@@ -76,7 +76,9 @@ func Render(d Diagnostic) string {
 	return b.String()
 }
 
-func headline(d Diagnostic) string {
+// Headline is the line Render leads with: the failure class with its step,
+// elapsed time and exit.
+func Headline(d Diagnostic) string {
 	text := strings.ReplaceAll(string(d.Class), "_", " ")
 	if text == "" {
 		text = "launch failed"

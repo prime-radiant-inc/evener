@@ -44,9 +44,7 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
 	r.Leftover = e.Leftover
 	r.Shadowed = harnessCandidatesWire(e.Shadowed)
-	if e.Missing != nil {
-		r.Missing = &appwire.HarnessMissing{Program: e.Missing.Program, Install: e.Missing.Install}
-	}
+	r.Missing = harnessMissingWire(e.Missing)
 	if recipe, ok := acpinstall.Describe(e.ID); ok && !e.Manual {
 		r.Recipe = &appwire.HarnessRecipe{
 			Packages: append([]string{}, recipe.Packages...), Versions: append([]string{}, recipe.Versions...),
@@ -86,6 +84,12 @@ func (h *harnessAdmin) list(_ context.Context, _ appwire.EmptyParams) (appwire.H
 	result.Entries = make([]appwire.HarnessEntry, 0, len(entries))
 	for _, entry := range entries {
 		r := harnessEntry(entry)
+		// An unreadable record leaves the row without a failure and logs
+		// nothing: this runs on every poll, and the diagnostic request reports it.
+		if d, found, err := acpdiag.Load(root, entry.ID); found && err == nil {
+			w := harnessDiagnosticWire(d.Summary())
+			r.LastFailure = &w
+		}
 		h.recovery(root, entry.ManagedConnector, &r)
 		h.mu.Lock()
 		op, hasOp := h.operations[r.ID]

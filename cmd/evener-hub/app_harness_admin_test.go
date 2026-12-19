@@ -698,3 +698,103 @@ func TestHarnessRecoveryWaitsForAnActiveOperation(t *testing.T) {
 		}
 	})
 }
+
+func harnessListRows(t *testing.T, h *harnessAdmin) map[string]appwire.HarnessEntry {
+	t.Helper()
+	result, err := h.list(t.Context(), appwire.EmptyParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]appwire.HarnessEntry{}
+	for _, e := range result.Entries {
+		rows[e.ID] = e
+	}
+	return rows
+}
+
+func TestHarnessListCarriesTheLatestFailureSummary(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acpdiag.Record(root, recordedDiagnostic(t, "fixture")); err != nil {
+		t.Fatal(err)
+	}
+	rows := harnessListRows(t, new(harnessAdmin))
+	row := rows["fixture"]
+	f := row.LastFailure
+	if f == nil {
+		t.Fatal("fixture row has no LastFailure")
+	}
+	if f.Class != "harness_error" || f.Headline == "" {
+		t.Fatalf("LastFailure = %+v", f)
+	}
+	if f.Path != "" || f.Account != "" || f.Stderr != "" || f.Error != "" || f.Peer != nil || f.DeclaredEnv != nil {
+		t.Fatalf("LastFailure carries detail: %+v", f)
+	}
+	data, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range diagnosticMarkers {
+		if strings.Contains(string(data), m) {
+			t.Errorf("row carries marker %q", m)
+		}
+	}
+	if rows["opencode"].LastFailure != nil {
+		t.Fatal("opencode row carries another harness's failure")
+	}
+}
+
+func TestHarnessListOmitsUnreadableRecord(t *testing.T) {
+	acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "harness-diagnostics")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture.json"), []byte(`{"id":"fixture","stderr":"RECORD-MARKER`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows := harnessListRows(t, new(harnessAdmin))
+	if _, ok := rows["fixture"]; !ok {
+		t.Fatal("fixture row missing")
+	}
+	if rows["fixture"].LastFailure != nil {
+		t.Fatal("unreadable record produced a LastFailure")
+	}
+	if _, ok := rows["opencode"]; !ok {
+		t.Fatal("other rows were not listed")
+	}
+}
+
+func TestHarnessListNeverRunsTheAgent(t *testing.T) {
+	dir := acpTestHost(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	count := filepath.Join(dir, "runs")
+	body := fmt.Sprintf("#!/bin/sh\necho ran >> %q\n", count)
+	if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if err := acpdiag.Record(root, recordedDiagnostic(t, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+	h := new(harnessAdmin)
+	for range 2 {
+		if harnessListRows(t, h)["opencode"].LastFailure == nil {
+			t.Fatal("opencode row has no LastFailure")
+		}
+	}
+	if _, err := os.Stat(count); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("agent ran during list: %v", err)
+	}
+}

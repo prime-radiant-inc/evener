@@ -267,8 +267,14 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(HarnessConfigValue.self, from: json)
     case "HarnessDescriptor":
         return try reencode(HarnessDescriptor.self, from: json)
+    case "HarnessDiagnostic":
+        return try reencode(HarnessDiagnostic.self, from: json)
     case "HarnessEntry":
         return try reencode(HarnessEntry.self, from: json)
+    case "HarnessEnvName":
+        return try reencode(HarnessEnvName.self, from: json)
+    case "HarnessExit":
+        return try reencode(HarnessExit.self, from: json)
     case "HarnessInventoryResponse":
         return try reencode(HarnessInventoryResponse.self, from: json)
     case "HarnessListParams":
@@ -285,8 +291,12 @@ func conformanceRoundTrip(typeName: String, json: Data) throws -> ConformanceRes
         return try reencode(HarnessOptionsParams.self, from: json)
     case "HarnessOptionsResponse":
         return try reencode(HarnessOptionsResponse.self, from: json)
+    case "HarnessPeerError":
+        return try reencode(HarnessPeerError.self, from: json)
     case "HarnessRecipe":
         return try reencode(HarnessRecipe.self, from: json)
+    case "HarnessResolution":
+        return try reencode(HarnessResolution.self, from: json)
     case "HealthCapabilities":
         return try reencode(HealthCapabilities.self, from: json)
     case "HealthResponse":
@@ -2294,7 +2304,10 @@ func generatedTypeNamesAreUnambiguous() {
     let _: HarnessConfigOptionChoice? = nil
     let _: HarnessConfigValue? = nil
     let _: HarnessDescriptor? = nil
+    let _: HarnessDiagnostic? = nil
     let _: HarnessEntry? = nil
+    let _: HarnessEnvName? = nil
+    let _: HarnessExit? = nil
     let _: HarnessInventoryResponse? = nil
     let _: HarnessListParams? = nil
     let _: HarnessListResponse? = nil
@@ -2303,7 +2316,9 @@ func generatedTypeNamesAreUnambiguous() {
     let _: HarnessOperation? = nil
     let _: HarnessOptionsParams? = nil
     let _: HarnessOptionsResponse? = nil
+    let _: HarnessPeerError? = nil
     let _: HarnessRecipe? = nil
+    let _: HarnessResolution? = nil
     let _: HealthCapabilities? = nil
     let _: HealthResponse? = nil
     let _: HistoryChanges? = nil

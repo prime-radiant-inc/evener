@@ -1618,6 +1618,29 @@ export interface HarnessDescriptor {
   configOptions?: HarnessConfigOption[];
 }
 
+export interface HarnessDiagnostic {
+  id: string;
+  time?: number;
+  launcher: string;
+  workingDir?: string;
+  class: string;
+  headline: string;
+  nextStep: string;
+  step?: string;
+  elapsedMs: number;
+  exit: HarnessExit;
+  resolution: HarnessResolution;
+  initializeName?: string;
+  initializeVersion?: string;
+  agentVersion?: string;
+  path?: string;
+  account?: string;
+  declaredEnv?: HarnessEnvName[];
+  peer?: HarnessPeerError;
+  stderr?: string;
+  error?: string;
+}
+
 export interface HarnessEntry {
   id: string;
   label: string;
@@ -1644,6 +1667,19 @@ export interface HarnessEntry {
   missing?: HarnessMissing;
   leftover?: boolean;
   shadowed?: HarnessCandidate[];
+  lastFailure?: HarnessDiagnostic;
+}
+
+export interface HarnessEnvName {
+  name: string;
+  set: boolean;
+}
+
+export interface HarnessExit {
+  code: number;
+  signal: string;
+  byEvener: boolean;
+  confirmed: boolean;
 }
 
 export interface HarnessInventoryResponse {
@@ -1683,12 +1719,34 @@ export interface HarnessOptionsResponse {
   options: HarnessConfigOption[];
 }
 
+export interface HarnessPeerError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
 export interface HarnessRecipe {
   packages: string[];
   versions: string[];
   sources: string[];
   supported: boolean;
   unsupportedReason?: string;
+}
+
+export interface HarnessResolution {
+  source?: string;
+  registryPath?: string;
+  connector?: string;
+  connectorVersion?: string;
+  agent?: string;
+  agentPath?: string;
+  command?: string;
+  agentRealPath?: string;
+  node?: string;
+  missing?: HarnessMissing;
+  launchBlocked?: boolean;
+  shadowed?: HarnessCandidate[];
+  registryError?: string;
 }
 
 export interface HistoryChanges {
