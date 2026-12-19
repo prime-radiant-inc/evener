@@ -87,7 +87,10 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// on: the failure of the conversation's latest turn. An older failure
     /// is false. Whether Retry can be pressed right now is the session's
     /// `retryEligibility`.
-    public internal(set) var isRetryableFailure = false
+    public var isRetryableFailure: Bool {
+        guard case .row(let row, _) = content, case .failure(let failure) = row.content else { return false }
+        return failure.isRetryable
+    }
 
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
@@ -303,7 +306,6 @@ extension TranscriptBlock {
                     shown.content = .failure(failure)
                 }
                 append(row.key, .row(shown, isOpen: isOpen(row.key)), row: shown, joins: joins)
-                blocks[blocks.count - 1].isRetryableFailure = failure.isRetryable
             case .attachments(let attachments):
                 // Images name the row they belong to by its transcript key,
                 // and a row without one by its id, which their own id holds.
