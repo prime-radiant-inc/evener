@@ -24,7 +24,7 @@ public extension TranscriptDisplayConfig {
             thinkingOpenByDefault: level == .full)
     }
     var expandsTools: Bool { vector.expandByDefault }
-    /// The named Intent preset, whose action groups start open.
+    /// The named Intent preset, not a Custom choice that matches it.
     var isIntentPreset: Bool { content.kind == .preset && content.level == .intent }
     /// Chat and Intent show no clock between two turns whose work meets.
     var hidesClockBetweenWork: Bool { chatOnly || isIntentPreset }

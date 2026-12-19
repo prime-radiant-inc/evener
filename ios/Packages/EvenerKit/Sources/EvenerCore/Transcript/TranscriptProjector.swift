@@ -126,7 +126,8 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
         if item.type == "commandExecution" {
             return isOrdinaryToolName(item.toolName) ? .intent : .hidden
         }
-        // No level hides a failure: a hook that failed stays in its stretch.
+        // A hook that failed stays in its stretch, as at every level. Chat
+        // still hides other failed items, such as a failed non-ordinary call.
         if item.type == "systemMessage", item.eventKind == .hookCompleted, isNonZeroExit(item.exitCode) {
             return .critical
         }
