@@ -289,3 +289,47 @@ func TestPluginLogoutDiscoveryRetainsUnresolvedEndpoint(t *testing.T) {
 		t.Fatalf("configs = %+v, want unavailable callback omitted and literal endpoint retained", configs)
 	}
 }
+
+func TestLogoutDiscoveryRetainsUndecodableEntryAndValidSibling(t *testing.T) {
+	servers := map[string]json.RawMessage{
+		"alpha": json.RawMessage(`{"type":"http","url":123}`),
+		"beta":  json.RawMessage(`{"type":"http","url":"https://logout-sibling.example.test/mcp"}`),
+	}
+	if _, err := ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, StrictDiscovery); err == nil {
+		t.Fatal("strict discovery accepted an entry with a non-string URL")
+	}
+	configs, err := ParseServerMapUntrustedWithLaunchEnvMode(servers, ".mcp.json", nil, LogoutDiscovery)
+	if err != nil {
+		t.Fatalf("logout discovery: %v", err)
+	}
+	if len(configs) != 2 {
+		t.Fatalf("configs = %+v, want undecodable alpha and valid beta", configs)
+	}
+	byName := map[string]ServerConfig{}
+	for _, cfg := range configs {
+		byName[cfg.Name] = cfg
+	}
+	if alpha, ok := byName["alpha"]; !ok || !alpha.EndpointUnresolved {
+		t.Fatalf("alpha = %+v, ok=%v; want unresolved declaration retained", alpha, ok)
+	}
+	if beta, ok := byName["beta"]; !ok || beta.EndpointUnresolved || beta.URL != "https://logout-sibling.example.test/mcp" {
+		t.Fatalf("beta = %+v, ok=%v; want valid sibling retained", beta, ok)
+	}
+
+	authorizedConfigs, authorized, warnings := parseServerMapAuthorized(servers, "global", func(string, json.RawMessage) (func(string) (string, error), bool) {
+		return expandEnvVars, true
+	}, LogoutDiscovery)
+	if len(authorizedConfigs) != 2 || len(warnings) == 0 {
+		t.Fatalf("authorized configs = %+v, warnings = %v; want both entries and a decode warning", authorizedConfigs, warnings)
+	}
+	byName = map[string]ServerConfig{}
+	for _, cfg := range authorizedConfigs {
+		byName[cfg.Name] = cfg
+	}
+	if alpha, ok := byName["alpha"]; !ok || !alpha.EndpointUnresolved || authorized["alpha"] {
+		t.Fatalf("alpha = %+v, ok=%v, authorized=%v; want unresolved and not authorized", alpha, ok, authorized["alpha"])
+	}
+	if beta, ok := byName["beta"]; !ok || beta.EndpointUnresolved || beta.URL != "https://logout-sibling.example.test/mcp" || !authorized["beta"] {
+		t.Fatalf("beta = %+v, ok=%v, authorized=%v; want valid authorized sibling", beta, ok, authorized["beta"])
+	}
+}

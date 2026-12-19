@@ -300,6 +300,31 @@ func OpenStore(root string) (*Store, error) {
 	return &Store{root: root}, nil
 }
 
+// EnsureStoreRootMountPoint ensures root exists as a path a sandbox mask can
+// mount over. An absent root is created as an owner-only (0700) directory; an
+// existing path, including a symlink to an existing directory, is left for the
+// caller's resolved-path mask. It does not create or validate the credential
+// layout: OpenStore owns that at OAuth entry points. A broken or unresolvable
+// existing path is an error so the mask cannot be skipped.
+func EnsureStoreRootMountPoint(root string) error {
+	if strings.TrimSpace(root) == "" {
+		return errors.New("mcpauth: store root is required")
+	}
+	root = filepath.Clean(root)
+	_, err := os.Lstat(root)
+	switch {
+	case err == nil:
+		if _, err := filepath.EvalSymlinks(root); err != nil {
+			return fmt.Errorf("mcpauth: resolve store root %s: %w", root, err)
+		}
+		return nil
+	case errors.Is(err, os.ErrNotExist):
+		return ensureOwnerOnlyDir(root)
+	default:
+		return fmt.Errorf("mcpauth: stat store root %s: %w", root, err)
+	}
+}
+
 // EndpointKey returns the SHA-256 hex digest of a canonical endpoint, used as
 // the endpoint directory/file name so URL path text never appears in a path.
 func EndpointKey(canonicalEndpoint string) string {

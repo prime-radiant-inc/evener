@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -98,13 +99,14 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	}
 
 	var probeResults []mcpprobe.Result
+	probeConfigs := resolveStatusProbeConfigs(result.Configs, dir)
 	if runtime != nil {
-		probeResults = mcpprobe.Probe(ctx, result.Configs, mcpprobe.ProbeOptions{
+		probeResults = mcpprobe.Probe(ctx, probeConfigs, mcpprobe.ProbeOptions{
 			Auth:    runtime.auth,
 			Timeout: mcpStatusProbeTimeout,
 		})
 	} else {
-		probeResults = mcpprobe.Probe(ctx, result.Configs)
+		probeResults = mcpprobe.Probe(ctx, probeConfigs)
 	}
 	if ctx.Err() != nil {
 		return mcpStatusInterrupted()
@@ -176,6 +178,26 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		return mcpStatusInterrupted()
 	}
 	return nil
+}
+
+// resolveStatusProbeConfigs anchors relative stdio commands at dir, the
+// selected working directory, so `evener mcp status --dir <project>` probes a
+// project's ./bin/server in that checkout instead of against the invoking
+// shell's cwd. Bare command names keep PATH lookup and absolute paths stay as
+// written.
+func resolveStatusProbeConfigs(configs []mcpconfig.ServerConfig, dir string) []mcpconfig.ServerConfig {
+	probeConfigs := slices.Clone(configs)
+	for i := range probeConfigs {
+		cfg := &probeConfigs[i]
+		if cfg.Type != "" && cfg.Type != "stdio" {
+			continue
+		}
+		if cfg.Command == "" || filepath.IsAbs(cfg.Command) || !strings.ContainsRune(cfg.Command, filepath.Separator) {
+			continue
+		}
+		cfg.Command = filepath.Join(dir, cfg.Command)
+	}
+	return probeConfigs
 }
 
 // mcpStatusInterrupted reports the signal-derived exit status for an

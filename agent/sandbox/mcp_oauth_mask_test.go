@@ -248,6 +248,11 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 			if !info.IsDir() || info.Mode().Perm() != 0o700 {
 				t.Fatalf("OAuth store root %q mode = %v, want directory with mode 0700", store, info.Mode())
 			}
+			for _, entry := range []string{"tokens", "locks", "clients", "challenges"} {
+				if _, err := os.Lstat(filepath.Join(store, entry)); !os.IsNotExist(err) {
+					t.Fatalf("sandbox preparation created credential layout entry %q in %q: %v", entry, store, err)
+				}
+			}
 			args := buildBwrapArgv(rp, "", cwd)
 			if !hasSeq(args, "--tmpfs", store) {
 				t.Fatalf("bwrap argv must mask created OAuth store root %q: %v", store, args)
@@ -264,6 +269,57 @@ func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
 		mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t))
 		if _, err := os.Lstat(store); !os.IsNotExist(err) {
 			t.Fatalf("non-bwrap resolution created MCP OAuth store root %q: %v", store, err)
+		}
+	})
+
+	t.Run("symlinked existing store masks resolved target", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		realStore := filepath.Join(base, "real", "mcp-oauth")
+		if err := os.MkdirAll(filepath.Join(realStore, "tokens"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		record := filepath.Join(realStore, "tokens", "credential.json")
+		if err := os.WriteFile(record, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stateRoot := filepath.Join(base, "state")
+		if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(stateRoot, "mcp-oauth")
+		if err := os.Symlink(realStore, link); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerStateRoot = stateRoot
+		cwd := mainRepo(t)
+		rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+		if rp.FileToolCanRead(record) || !rp.Masks(record) || !rp.MasksWrite(record) {
+			t.Fatalf("symlinked MCP OAuth record must be masked: read=%v masks=%v writeMasked=%v",
+				rp.FileToolCanRead(record), rp.Masks(record), rp.MasksWrite(record))
+		}
+		args := buildBwrapArgv(rp, "", cwd)
+		if !hasSeq(args, "--tmpfs", realStore) {
+			t.Fatalf("bwrap argv must mask resolved symlink target %q: %v", realStore, args)
+		}
+	})
+
+	t.Run("broken symlink store root refused", func(t *testing.T) {
+		t.Parallel()
+		base := canonicalTempDir(t)
+		stateRoot := filepath.Join(base, "state")
+		if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(stateRoot, "mcp-oauth")
+		if err := os.Symlink(filepath.Join(base, "missing-store"), link); err != nil {
+			t.Fatal(err)
+		}
+		host := bwrapHost()
+		host.EvenerStateRoot = stateRoot
+		if _, err := Resolve(SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t)); err == nil {
+			t.Fatal("Resolve accepted a broken symlink MCP OAuth store root")
 		}
 	})
 }

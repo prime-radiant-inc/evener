@@ -367,11 +367,17 @@ func parseServerMapAuthorized(servers map[string]json.RawMessage, source string,
 		var sj mcpServerJSON
 		if err := json.Unmarshal(raw, &sj); err != nil {
 			warnings = append(warnings, fmt.Sprintf("MCP config %s: parsing MCP server %q: %v", source, name, err))
+			if mode == LogoutDiscovery {
+				configs = append(configs, ServerConfig{Name: name, EndpointUnresolved: true})
+			}
 			continue
 		}
 		cfg, err := serverJSONToConfig(name, sj, expand, mode)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("MCP config %s: MCP server %q: %v", source, name, err))
+			if mode == LogoutDiscovery {
+				configs = append(configs, ServerConfig{Name: name, EndpointUnresolved: true})
+			}
 			continue
 		}
 		if isAuthorized {
@@ -455,11 +461,21 @@ func parseServerMapMode(servers map[string]json.RawMessage, source string, expan
 		}
 		var sj mcpServerJSON
 		if err := json.Unmarshal(raw, &sj); err != nil {
+			if mode == LogoutDiscovery {
+				// An undecodable declaration still shadows lower layers during
+				// named logout; keep it as unresolved so logout refuses it.
+				configs = append(configs, ServerConfig{Name: name, EndpointUnresolved: true})
+				continue
+			}
 			return nil, fmt.Errorf("parsing MCP server %q in %s: %w", name, source, err)
 		}
 
 		cfg, err := serverJSONToConfig(name, sj, expand, mode)
 		if err != nil {
+			if mode == LogoutDiscovery {
+				configs = append(configs, ServerConfig{Name: name, EndpointUnresolved: true})
+				continue
+			}
 			return nil, fmt.Errorf("MCP server %q in %s: %w", name, source, err)
 		}
 		configs = append(configs, cfg)
@@ -1507,6 +1523,11 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 			evidence.Global = read.Evidence
 			if err != nil {
 				if !errors.Is(err, os.ErrNotExist) {
+					if o.mode == LogoutDiscovery {
+						// Named logout must not skip a higher-priority layer it
+						// cannot decode and fall through to lower credentials.
+						return nil, CLIReachability{}, ConfigEvidence{}, nil, fmt.Errorf("MCP config %s: %w", globalPath, err)
+					}
 					warnings = append(warnings, fmt.Sprintf("MCP config %s: %v", globalPath, err))
 					// A global layer that failed to parse or expand is
 					// INCONCLUSIVE, not established, exactly like the project
@@ -1570,6 +1591,11 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 			evidence.Project = read.Evidence
 			if err != nil {
 				if !errors.Is(err, os.ErrNotExist) {
+					if o.mode == LogoutDiscovery {
+						// Named logout must not skip a higher-priority layer it
+						// cannot decode and fall through to lower credentials.
+						return nil, CLIReachability{}, ConfigEvidence{}, nil, fmt.Errorf("MCP config %s: %w", projPath, err)
+					}
 					warnings = append(warnings, fmt.Sprintf("MCP config %s: %v", projPath, err))
 					// A layer that failed to parse is INCONCLUSIVE, not
 					// established. This read dropped the whole layer, but a

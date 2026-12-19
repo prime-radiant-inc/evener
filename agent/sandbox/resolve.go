@@ -1242,14 +1242,16 @@ func withMCPOAuthStoreMask(masked []string, raw string) []string {
 	return append(slices.Clone(masked), root)
 }
 
-// prepareMCPOAuthStoreRoots creates and validates the owner-only MCP OAuth
-// store roots that policy masks. A Linux sandbox child reads the host
-// filesystem, and maskInvisible skips paths that do not exist at spawn time,
-// so a store root created later by login would be readable inside a running
-// sandbox. The store's own initialization enforces the 0700 layout.
+// prepareMCPOAuthStoreRoots makes sure every masked MCP OAuth store root has a
+// mount point before a Linux sandbox child can read the host filesystem:
+// maskInvisible skips paths that do not resolve to an existing node, and a
+// store root created later by login would be readable inside a running
+// sandbox. An absent root is created owner-only; an existing one, including a
+// symlink to an existing directory, is left to maskInvisible's resolved-path
+// mask. Credential-layout validation stays in OpenStore at OAuth entry points.
 func prepareMCPOAuthStoreRoots(host HostFacts) error {
 	for _, root := range maskedMCPOAuthStoreRoots(host) {
-		if _, err := mcpauth.OpenStore(root); err != nil {
+		if err := mcpauth.EnsureStoreRootMountPoint(root); err != nil {
 			return fmt.Errorf("preparing MCP OAuth store root %q for sandbox masking: %w", root, err)
 		}
 	}

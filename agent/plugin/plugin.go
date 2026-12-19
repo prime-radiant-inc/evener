@@ -34,6 +34,11 @@ var (
 	pluginDiscoverMCP      = discoverPluginMCPConfigs
 )
 
+// ErrLogoutMCPConfig marks a plugin MCP config layer that could not be decoded
+// during logout discovery. Named logout refuses deletion rather than skipping
+// the layer and resolving a lower-precedence declaration.
+var ErrLogoutMCPConfig = errors.New("plugin MCP config could not be decoded during logout discovery")
+
 // SkippedComponent names a command or agent file a plugin load skipped and why.
 type SkippedComponent struct {
 	Kind   string // "command" or "agent"
@@ -169,7 +174,7 @@ func discoverPluginSkills(pluginDir, pluginName string) map[string]skill.SkillMe
 // simply skipped. The error return is reserved for failures none of these
 // config-parse paths produce.
 func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
-	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, mcpconfig.ParseServerMapUntrusted)
+	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, mcpconfig.ParseServerMapUntrusted, mcpconfig.StrictDiscovery)
 }
 
 // discoverPluginMCPConfigsWithLaunchEnvMode resolves a plugin's MCP configs
@@ -181,12 +186,15 @@ func discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir string, manifestMCPServ
 	parse := func(servers map[string]json.RawMessage, source string) ([]mcpconfig.ServerConfig, error) {
 		return mcpconfig.ParseServerMapUntrustedWithLaunchEnvMode(servers, source, launchEnv, mode)
 	}
-	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, parse)
+	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, parse, mode)
 }
 
-func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error)) ([]mcpconfig.ServerConfig, []string, error) {
+func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, parse func(map[string]json.RawMessage, string) ([]mcpconfig.ServerConfig, error), mode mcpconfig.DiscoveryMode) ([]mcpconfig.ServerConfig, []string, error) {
 	var layers [][]mcpconfig.ServerConfig
 	var warnings []string
+	logoutError := func(err error) error {
+		return fmt.Errorf("%w: plugin %q: MCP config failed: %w", ErrLogoutMCPConfig, pluginName, err)
+	}
 
 	// Layer 1: .mcp.json file in the plugin directory.
 	mcpPath := filepath.Join(pluginDir, ".mcp.json")
@@ -197,6 +205,9 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 	case os.IsNotExist(err):
 		// Missing file is not an error.
 	default:
+		if mode == mcpconfig.LogoutDiscovery {
+			return nil, nil, logoutError(err)
+		}
 		warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 	}
 
@@ -205,10 +216,16 @@ func discoverPluginMCPConfigsWith(pluginDir string, manifestMCPServers json.RawM
 		expanded := expandPluginRootExpr(string(manifestMCPServers), pluginDir)
 		var servers map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(expanded), &servers); err != nil {
+			if mode == mcpconfig.LogoutDiscovery {
+				return nil, nil, logoutError(err)
+			}
 			warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 		} else if len(servers) > 0 {
 			inlineConfigs, err := parse(servers, "inline")
 			if err != nil {
+				if mode == mcpconfig.LogoutDiscovery {
+					return nil, nil, logoutError(err)
+				}
 				warnings = append(warnings, fmt.Sprintf("plugin %q: MCP config failed: %v", pluginName, err))
 			} else {
 				layers = append(layers, inlineConfigs)
@@ -381,6 +398,10 @@ type SkippedPlugin struct {
 	Dir    string // the directory that was skipped
 	Name   string // the manifest name, set only when the skip was a duplicate (empty when Load itself failed)
 	Reason string // human-readable reason, suitable for a user-facing warning
+	// Cause is the load error for a broken plugin directory, when one exists:
+	// callers that must not fail soft on a logout configuration decode error
+	// inspect it.
+	Cause error
 }
 
 // LoadAllFailSoft loads each directory in dirs independently and never aborts
@@ -423,6 +444,7 @@ func loadAllFailSoft(dirs []string, load func(string) (Instance, error)) ([]Inst
 			skipped = append(skipped, SkippedPlugin{
 				Dir:    dir,
 				Reason: fmt.Sprintf("skipping broken plugin at %q: %v", dir, err),
+				Cause:  err,
 			})
 			continue
 		}
@@ -440,6 +462,7 @@ func loadAllFailSoft(dirs []string, load func(string) (Instance, error)) ([]Inst
 			skipped = append(skipped, SkippedPlugin{
 				Dir:    dir,
 				Reason: fmt.Sprintf("skipping broken plugin at %q: %v", dir, err),
+				Cause:  err,
 			})
 			continue
 		}

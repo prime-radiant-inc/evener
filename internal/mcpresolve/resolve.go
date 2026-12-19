@@ -73,9 +73,17 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 
 	var pluginConfigs []mcpconfig.ServerConfig
 	if in.PluginManager != nil {
+		var logoutConfigErr error
 		resolution, err := in.PluginManager.PreviewForLaunchWithLoader(ctx, in.PluginDirs, in.EnabledPlugins, func(dir string) (plugin.Instance, error) {
-			return plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
+			instance, loadErr := plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
+			if in.TolerantOAuth && loadErr != nil && errors.Is(loadErr, plugin.ErrLogoutMCPConfig) && logoutConfigErr == nil {
+				logoutConfigErr = loadErr
+			}
+			return instance, loadErr
 		})
+		if logoutConfigErr != nil {
+			return Result{}, fmt.Errorf("resolving plugins: %w", logoutConfigErr)
+		}
 		if err != nil {
 			// A registry failure is fail-soft when nothing was explicitly
 			// selected: the resolved MCP configs and explicit plugin
@@ -100,6 +108,9 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	} else {
 		instances, skipped := plugin.LoadAllFailSoftWithLaunchEnvMode(in.PluginDirs, in.LaunchEnv, mode)
 		for _, skip := range skipped {
+			if in.TolerantOAuth && errors.Is(skip.Cause, plugin.ErrLogoutMCPConfig) {
+				return Result{}, fmt.Errorf("resolving plugins: %w", skip.Cause)
+			}
 			result.Warnings = append(result.Warnings, skip.Reason)
 		}
 		for _, instance := range instances {
