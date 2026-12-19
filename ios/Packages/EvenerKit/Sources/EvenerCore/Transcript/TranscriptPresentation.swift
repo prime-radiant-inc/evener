@@ -914,7 +914,9 @@ public final class TranscriptPresentation {
             dividerTurnId: dividerTurnId,
             pending: showingLocatedHistory ? nil : transcript.pending,
             warnings: showingLocatedHistory ? [] : thread.unplacedWarnings,
-            retryableFailureTurnId: showingLocatedHistory ? nil : retryableFailureTurnId,
+            // The live tail's failure, wherever it shows: a located window
+            // that reaches the end holds the same turn.
+            retryableFailureTurnId: retryableFailureTurnId,
             reply: { [replies] in replies[$0]?.content })
         // If the preset hides the passage itself, keep the nearest surviving
         // passage. This work is only needed when the person changes presets.

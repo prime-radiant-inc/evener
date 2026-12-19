@@ -551,6 +551,51 @@ struct TranscriptPresentationTests {
         #expect(presentation.blocks.contains { $0.position == boundary.position })
     }
 
+    /// A located window paged later to the conversation's end shows its
+    /// failed latest turn as the failure Retry acts on, so Retry stays
+    /// reachable while the window is on screen.
+    @Test(arguments: [TranscriptVerbosity.chat, .tools])
+    func aLocatedWindowAtTheEndKeepsTheRetryableFailure(_ level: TranscriptVerbosity) async throws {
+        let latest = Kit.item("latest", 30)
+        var failed = Kit.turn("latest", 31, [latest], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        let (wire, hub, handle) = try await indexedSearchConversation(
+            positioned: true, turnWindows: true, latestTurn: failed)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        func retryable() -> [TranscriptBlock] { presentation.blocks.filter(\.isRetryableFailure) }
+        try #require(retryable().count == 1, "the live transcript offers no Retry")
+
+        let target = Kit.item("target", 2)
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: try #require(target.position)),
+                                    query: "entry 2")
+        wire.reply(await wire.next(pages), Kit.page([]))
+        wire.fail(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name), code: -32601)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([Kit.turn("target", 3, [target])], incarnation: turnWindowIncarnation))
+        try await settled("the located window is open") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory)
+
+        presentation.pageLocatedHistory(earlier: false)
+        let middle = Kit.item("latest", 20)
+        var reaching = Kit.turn("latest", 31, [middle, latest], status: "failed")
+        reaching.error = failed.error
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([reaching], incarnation: turnWindowIncarnation))
+        var head = reaching
+        head.items = [middle]
+        wire.reply(await wire.next(pages), Kit.page([Kit.turn("target", 3, [target]), head]))
+        try await settled("the window reaches the end") {
+            presentation.blocks.contains { $0.position == latest.position } && !presentation.locatedHistoryHasLater
+        }
+        #expect(presentation.showingLocatedHistory)
+        #expect(retryable().count == 1)
+        #expect(retryable().first?.turnId == failed.id)
+    }
+
     private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
@@ -782,8 +827,10 @@ struct TranscriptPresentationTests {
         #expect(!presentation.showingLocatedHistory)
     }
 
-    private func indexedSearchConversation(positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false) async throws
-        -> (BoardHarness, HubScope, SessionScopeHandle) {
+    private func indexedSearchConversation(
+        positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false,
+        latestTurn: Turn = Kit.turn("latest", 31, [Kit.item("latest", 30)])
+    ) async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
@@ -792,8 +839,7 @@ struct TranscriptPresentationTests {
         let handle = hub.open(Kit.ref)
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
-        var read = Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
-                            requestGeneration: params.requestGeneration, olderCursor: "page-0")
+        var read = Kit.read([latestTurn], requestGeneration: params.requestGeneration, olderCursor: "page-0")
         read.thread.evener.capabilities.pageBefore = positioned
         read.thread.evener.capabilities.windowRead = turnWindows
         if saved {
