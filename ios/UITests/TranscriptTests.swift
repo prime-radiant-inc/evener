@@ -1065,6 +1065,31 @@ final class TranscriptTests: EvenerUITestCase {
             "the needs-you mark is not in the column ahead of the warning's first line")
     }
 
+    /// The host's warning has a title, what it says and what to do about
+    /// it. Folded it is one row; its line opens what else it says under it,
+    /// and folds it again.
+    func testAWarningOpensUnderItsLine() {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        XCTAssertEqual(warning.frame.height, Self.rowSlot, accuracy: 0.5, "the folded warning is not one row")
+        let line = warning.buttons.firstMatch
+        XCTAssertTrue(line.exists, "the warning does not open")
+
+        line.tap()
+        let opened = waitFor(warning.descendants(matching: .any)["transcript.opened"].firstMatch)
+        shot("warning-open")
+        // Under the line's words, which sit in the middle of its slot.
+        XCTAssertGreaterThan(opened.frame.minY, line.frame.minY + Self.rowSlot / 2,
+                             "what the warning opens is not under its line")
+        let mark = warning.descendants(matching: .any)["transcript.mark.needsYou"]
+        XCTAssertLessThan(mark.frame.midY, line.frame.maxY, "the needs-you mark left the warning's line")
+
+        line.tap()
+        waitUntilGone(opened)
+        XCTAssertEqual(warning.frame.height, Self.rowSlot, accuracy: 0.5, "the warning does not fold back to one row")
+    }
+
     /// Whether a mark framed `mark` stands on the line of a count line
     /// framed `line`, in the column ahead of its words.
     private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
