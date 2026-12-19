@@ -1029,13 +1029,19 @@ final class TranscriptTests: EvenerUITestCase {
         let line = long.buttons.firstMatch
         XCTAssertTrue(line.exists, "the long notice does not open")
         let folded = try XCTUnwrap(line.value as? String)
-        let top = long.frame.minY
+        // The transcript keeps its end in view, so what grows near the end
+        // moves up the screen; the notice's place is measured from the quiet
+        // note above it.
+        let above = waitFor("transcript.row.quietNote")
+        let top = long.frame.minY - above.frame.maxY
         line.tap()
         waitUntil("the long notice opens") { line.value as? String != folded }
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
         shot("notice-long-open")
         // It opens in place: the same top, taller, its line holding all it
         // says, with nothing opened under the line.
-        XCTAssertEqual(long.frame.minY, top, accuracy: 0.5, "the notice moved as it opened")
+        XCTAssertEqual(long.frame.minY - above.frame.maxY, top, accuracy: 0.5, "the notice moved as it opened")
+        XCTAssertEqual(line.frame.minY, long.frame.minY, accuracy: 0.5, "the notice opened below its line")
         XCTAssertGreaterThan(line.frame.height, Self.rowSlot, "the opened line does not show the rest of the notice")
         XCTAssertFalse(long.descendants(matching: .any)["transcript.opened"].exists, "the notice opens to text under its line")
 
@@ -1091,11 +1097,17 @@ final class TranscriptTests: EvenerUITestCase {
             let commentary = try XCTUnwrap(texts.last)
             XCTAssertGreaterThanOrEqual(commentary.frame.minY, said.frame.maxY - 0.5, "the commentary is not under the note at \(preset)")
             XCTAssertEqual(commentary.frame.minX, said.frame.minX, accuracy: 0.5, "the commentary is on another edge at \(preset)")
-            // On the replies' edge: where a reply's words start, with no
-            // column for a mark ahead of them.
-            XCTAssertEqual(said.frame.minX, note.frame.minX, accuracy: 0.5, "the note stands in from its row at \(preset)")
-            let reply = try XCTUnwrap(onScreen("transcript.row.assistant"), "no reply is on screen beside the note at \(preset)")
-            XCTAssertEqual(said.frame.minX, reply.frame.minX, accuracy: 0.5, "the note is not on the replies' edge at \(preset)")
+            // On the replies' edge, which is where a row's mark column
+            // starts, with no column for a mark ahead of the words. A reply's
+            // own frame reaches past its words, so the error row under the
+            // note, which every level keeps, gives the edge.
+            let error = waitFor("transcript.row.error")
+            let errorWords = try XCTUnwrap(
+                error.staticTexts.allElementsBoundByIndex.first { $0.exists && !$0.frame.isEmpty },
+                "the error row has no words at \(preset)")
+            XCTAssertEqual(said.frame.minX, error.frame.minX, accuracy: 0.5, "the note is not on the replies' edge at \(preset)")
+            XCTAssertLessThan(said.frame.minX, errorWords.frame.minX - Self.markColumn + 0.5,
+                              "the note stands behind a mark column at \(preset)")
         }
     }
 
@@ -1114,9 +1126,11 @@ final class TranscriptTests: EvenerUITestCase {
         line.tap()
         let opened = waitFor(warning.descendants(matching: .any)["transcript.opened"].firstMatch)
         shot("warning-open")
-        // Under the line's words, which sit in the middle of its slot.
-        XCTAssertGreaterThan(opened.frame.minY, line.frame.minY + Self.rowSlot / 2,
-                             "what the warning opens is not under its line")
+        // Text that can be selected reports a frame that starts above its
+        // first line, inside the line's own slot. So what opens is held to
+        // starting under the line's top and ending under its end.
+        XCTAssertGreaterThan(opened.frame.minY, line.frame.minY, "what the warning opens is not under its line")
+        XCTAssertGreaterThan(opened.frame.maxY, line.frame.maxY, "what the warning opens is not under its line")
         let mark = warning.descendants(matching: .any)["transcript.mark.needsYou"]
         XCTAssertLessThan(mark.frame.midY, line.frame.maxY, "the needs-you mark left the warning's line")
 
@@ -2470,8 +2484,12 @@ final class TranscriptTests: EvenerUITestCase {
         let retry = waitFor(card.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch)
         XCTAssertTrue(retry.isEnabled)
         XCTAssertGreaterThan(card.frame.height, Self.rowSlot * 2, "the retryable failure is not a card")
-        let reply = try XCTUnwrap(onScreen("transcript.row.assistant"), "no reply is on screen beside the card")
-        XCTAssertEqual(card.frame.minX, reply.frame.minX, accuracy: 0.5, "the card is not on the replies' edge")
+        // A reply's own frame reaches past its words, so the replies' edge is
+        // taken from the count line above the card, whose mark column starts
+        // on it.
+        let countLine = try XCTUnwrap(onScreen("transcript.actionGroup"), "no count line is on screen above the card")
+        let edge = countLine.frame.minX
+        XCTAssertEqual(card.frame.minX, edge, accuracy: 0.5, "the card is not on the replies' edge")
         XCTAssertEqual(
             app.descendants(matching: .any).matching(identifier: "transcript.row.failure").count, 1,
             "more than one failure is a card")
@@ -2484,10 +2502,7 @@ final class TranscriptTests: EvenerUITestCase {
         let failed = row.descendants(matching: .any)["transcript.mark.failed"]
         XCTAssertTrue(failed.exists, "the older failure has no failed mark")
         XCTAssertTrue(mark(failed.frame, isOn: row.frame), "the failed mark is not in the row's mark column")
-        // The older turn's reply is on screen above its row.
-        let olderReply = try XCTUnwrap(onScreen("transcript.row.assistant"), "the older turn's reply is not on screen")
-        XCTAssertEqual(row.frame.minX, olderReply.frame.minX, accuracy: 0.5,
-                       "the row's mark column does not start at the replies' edge")
+        XCTAssertEqual(row.frame.minX, edge, accuracy: 0.5, "the row's mark column does not start at the replies' edge")
 
         row.buttons.firstMatch.tap()
         let opened = waitFor(row.descendants(matching: .any)["transcript.opened"].firstMatch)
