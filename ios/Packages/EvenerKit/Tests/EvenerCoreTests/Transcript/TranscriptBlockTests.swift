@@ -67,17 +67,25 @@ private func arrange(
         dividerTurnId: dividerTurnId, pending: pending, warnings: warnings, reply: { replies[$0] })
 }
 
+extension TranscriptBlock {
+    /// What the block's count line reports; nil for a block that is not one.
+    var actionTally: ActionTally? {
+        if case .actionGroup(let tally, _) = content { return tally }
+        return nil
+    }
+}
+
 private func actionGroup(_ blocks: [TranscriptBlock]) -> (block: TranscriptBlock, count: Int, isOpen: Bool)? {
     for block in blocks {
-        if case .actionGroup(let count, let isOpen) = block.content { return (block, count, isOpen) }
+        if case .actionGroup(let tally, let isOpen) = block.content { return (block, tally.count, isOpen) }
     }
     return nil
 }
 
 private func groupedActions(_ blocks: [TranscriptBlock]) -> [(count: Int, isOpen: Bool)] {
     blocks.compactMap { block in
-        guard case .actionGroup(let count, let isOpen) = block.content else { return nil }
-        return (count, isOpen)
+        guard case .actionGroup(let tally, let isOpen) = block.content else { return nil }
+        return (tally.count, isOpen)
     }
 }
 
@@ -109,7 +117,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
                 if case .thought = failure.kind { "thought:\(row.id)" } else { "failure" }
             default: "row"
             }
-        case .actionGroup(let count, let isOpen): "actions:\(count):\(isOpen ? "open" : "closed")"
+        case .actionGroup(let tally, let isOpen): "actions:\(tally.count):\(isOpen ? "open" : "closed")"
         case .step(let step, let isOpen): "step:\(step.id):\(isOpen ? "open" : "closed")"
         case .seenDivider: "seen"
         case .pending: "pending"
@@ -714,8 +722,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         // The unread divider stands between two turns' stretches.
         let split = await arrange(turns, verbosity: .chat, dividerTurnId: "turn-3")
         let groups = split.compactMap { block -> (id: String, count: Int)? in
-            guard case .actionGroup(let count, _) = block.content else { return nil }
-            return (block.id, count)
+            guard let tally = block.actionTally else { return nil }
+            return (block.id, tally.count)
         }
         try #require(groups.map(\.count) == [6, 5, 3])
         #expect(Set(groups.map(\.id)).count == 3)
@@ -730,7 +738,8 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let farGroupID = groups[2].id
         #expect(farGroupID == actionGroupID("step:call-t12"))
         let found = await arrange(turns, findDisclosures: [farGroupID: true], verbosity: .chat, dividerTurnId: "turn-3")
-        #expect(found.first { $0.id == farGroupID }?.content == .actionGroup(count: 3, isOpen: true))
+        #expect(found.first { $0.id == farGroupID }?.content
+            == .actionGroup(ActionTally(count: 3, failed: 0, isRunning: false), isOpen: true))
         let farMembers = found.filter { $0.memberOf == farGroupID }
         #expect(stepBlocks(farMembers).map { $0.row.id } == ["t12", "t13", "t14"])
         #expect(farMembers.contains { $0.searchText.contains("far side needle") })

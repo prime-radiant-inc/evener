@@ -236,7 +236,7 @@ public final class TranscriptPresentation {
     /// A folded group keeps its scroll identity as new calls arrive.
     private var endKey: String? {
         guard let block = blocks.last else { return nil }
-        if case .actionGroup(let count, _) = block.content { return "\(block.id):\(count)" }
+        if case .actionGroup(let tally, _) = block.content { return "\(block.id):\(tally.count)" }
         return block.id
     }
 

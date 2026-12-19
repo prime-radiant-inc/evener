@@ -616,7 +616,7 @@ struct TranscriptPresentationTests {
         }
         scope.thread.receive(Kit.updated([call], [Kit.turn("turn-3", 15)]))
         try await settled("the last group gains the call") {
-            presentation.blocks.last?.content == .actionGroup(count: 4, isOpen: false)
+            presentation.blocks.last?.content == .actionGroup(ActionTally(count: 4, failed: 0, isRunning: false), isOpen: false)
         }
         #expect(presentation.blocks.last?.id == far.id)
         #expect(presentation.hasNewBelow)
@@ -631,9 +631,9 @@ struct TranscriptPresentationTests {
 
         func group(_ id: String) -> (count: Int, isOpen: Bool)? {
             guard let block = presentation.blocks.first(where: { $0.id == id }),
-                case .actionGroup(let count, let isOpen) = block.content
+                case .actionGroup(let tally, let isOpen) = block.content
             else { return nil }
-            return (count, isOpen)
+            return (tally.count, isOpen)
         }
         #expect(group(near.id)?.count == 6)
         #expect(group(far.id)?.count == 3)

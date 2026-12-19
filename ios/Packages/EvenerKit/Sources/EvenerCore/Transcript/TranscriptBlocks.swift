@@ -43,12 +43,11 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// failure, images, a time marker. `isOpen` is whether the person
         /// opened what it folds.
         case row(TranscriptRow, isOpen: Bool)
-        /// The count line of a stretch of one turn's work; `count` is its
-        /// actions (`actionTally` says more). While it is open, its members
-        /// follow in order: each call as a `.step` block, or a `.row` once
-        /// it failed; each hook result, handed-over notes, nudge, reminder
-        /// and thought as a `.row`.
-        case actionGroup(count: Int, isOpen: Bool)
+        /// The count line of a stretch of one turn's work, with what it
+        /// reports. While it is open, its members follow in order: each call
+        /// as a `.step` block, or a `.row` once it failed; each hook result,
+        /// handed-over notes, nudge, reminder and thought as a `.row`.
+        case actionGroup(ActionTally, isOpen: Bool)
         /// One call of a run.
         case step(TranscriptRow, isOpen: Bool)
         /// The line between what this phone has shown and what came since.
@@ -83,9 +82,6 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Whether the block is the last one its open action group lists, where
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
-    /// What an action group's count line reports, on its `.actionGroup`
-    /// block; nil on every other block.
-    public internal(set) var actionTally: ActionTally? = nil
 
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
@@ -316,9 +312,8 @@ extension TranscriptBlock {
                 // The header stands for its first action, as it does at
                 // levels and in Find states that show no thought before it.
                 let call = members.first { $0.countsAsAction } ?? head
-                append(id, .actionGroup(count: tally.count, isOpen: open), row: call, joins: .machinery(head.turnId))
+                append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
-                blocks[header].actionTally = tally
                 for member in members {
                     guard open else {
                         // A closed group stands for everything it hides.
@@ -535,7 +530,7 @@ public struct ActionTally: Hashable, Sendable {
     /// Whether any member's work is still running.
     public var isRunning: Bool
 
-    public init(count: Int, failed: Int, isRunning: Bool) {
+    init(count: Int, failed: Int, isRunning: Bool) {
         self.count = count
         self.failed = failed
         self.isRunning = isRunning
