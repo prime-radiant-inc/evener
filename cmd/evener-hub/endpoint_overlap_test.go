@@ -20,6 +20,7 @@ import (
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/hubendpoint"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // Both subprocesses run the real startup path. Only the registry's network
@@ -192,7 +193,7 @@ func TestEndpointOverlappingRealStarters(t *testing.T) {
 	case err := <-winnerDone:
 		winnerReaped = true
 		t.Fatalf("winner exited before serving: %v", err)
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("winner readiness timed out")
 	}
 
@@ -218,8 +219,11 @@ func TestEndpointOverlappingRealStarters(t *testing.T) {
 	}
 
 	// The loser is launched only after the first child's real listener answered
-	// health, and the winner remains alive until the loser has exited.
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	// health, and the winner remains alive until the loser has exited. The loser
+	// passes no --wait-lock, so it takes the nonblocking lock path and its time
+	// to the refusal is its own startup work. The shared hang guard only bounds a
+	// hang.
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	loser := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestEndpointOverlappingStarterChild$")
 	loser.Env = endpointOverlapEnv(root, "loser")
@@ -282,7 +286,7 @@ func TestEndpointOverlappingRealStarters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("winner graceful exit: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("winner shutdown timed out")
 	}
 	if _, err := os.Lstat(filepath.Join(state, "hub-endpoint.json")); !errors.Is(err, os.ErrNotExist) {
