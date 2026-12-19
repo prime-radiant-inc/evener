@@ -1,4 +1,4 @@
-package hub
+package diagwire
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagfixture"
 )
 
 func jsonKeys(t *testing.T, typ reflect.Type) map[string]bool {
@@ -108,8 +109,8 @@ func zeroLeaves(v reflect.Value, path string) []string {
 }
 
 func TestHarnessDiagnosticWireCarriesEveryField(t *testing.T) {
-	d := recordedDiagnostic(t, "fixture")
-	w := harnessDiagnosticWire(d)
+	d := diagfixture.Recorded(t, "fixture")
+	w := Wire(d)
 	if zeros := zeroLeaves(reflect.ValueOf(w), "w"); len(zeros) != 0 {
 		t.Fatalf("wire leaves left zero: %v", zeros)
 	}
@@ -132,7 +133,7 @@ func TestHarnessDiagnosticWireCarriesEveryField(t *testing.T) {
 }
 
 func TestHarnessDiagnosticWireSummaryOmitsDetail(t *testing.T) {
-	data, err := json.Marshal(harnessDiagnosticWire(recordedDiagnostic(t, "fixture").Summary()))
+	data, err := json.Marshal(Wire(diagfixture.Recorded(t, "fixture").Summary()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +151,7 @@ func TestHarnessDiagnosticWireSummaryOmitsDetail(t *testing.T) {
 			t.Errorf("summary lacks key %q", k)
 		}
 	}
-	for _, m := range diagnosticMarkers {
+	for _, m := range diagfixture.Markers {
 		if bytes.Contains(data, []byte(m)) {
 			t.Errorf("summary carries marker %q", m)
 		}
@@ -158,7 +159,7 @@ func TestHarnessDiagnosticWireSummaryOmitsDetail(t *testing.T) {
 }
 
 func TestHarnessDiagnosticWireOmitsZeroTime(t *testing.T) {
-	data, err := json.Marshal(harnessDiagnosticWire(acpdiag.Diagnostic{ID: "fixture"}))
+	data, err := json.Marshal(Wire(acpdiag.Diagnostic{ID: "fixture"}))
 	if err != nil {
 		t.Fatal(err)
 	}

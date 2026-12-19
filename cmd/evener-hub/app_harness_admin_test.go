@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagfixture"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -718,7 +719,7 @@ func TestHarnessListCarriesTheLatestFailureSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := acpdiag.Record(root, recordedDiagnostic(t, "fixture")); err != nil {
+	if err := acpdiag.Record(root, diagfixture.Recorded(t, "fixture")); err != nil {
 		t.Fatal(err)
 	}
 	rows := harnessListRows(t, new(harnessAdmin))
@@ -737,7 +738,7 @@ func TestHarnessListCarriesTheLatestFailureSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range diagnosticMarkers {
+	for _, m := range diagfixture.Markers {
 		if strings.Contains(string(data), m) {
 			t.Errorf("row carries marker %q", m)
 		}
@@ -785,7 +786,7 @@ func TestHarnessListNeverRunsTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
-	if err := acpdiag.Record(root, recordedDiagnostic(t, "opencode")); err != nil {
+	if err := acpdiag.Record(root, diagfixture.Recorded(t, "opencode")); err != nil {
 		t.Fatal(err)
 	}
 	h := new(harnessAdmin)
@@ -805,7 +806,7 @@ func TestHarnessDiagnosticRequestReturnsDetailAndText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := acpdiag.Record(root, recordedDiagnostic(t, "fixture")); err != nil {
+	if err := acpdiag.Record(root, diagfixture.Recorded(t, "fixture")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := new(harnessAdmin).diagnostic(t.Context(), appwire.HarnessDiagnosticParams{ID: "fixture"})
