@@ -1349,6 +1349,10 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 		record.Expiry = &expiry
 	}
 
+	var (
+		clientLock    *ClientLock
+		restoreClient func() error
+	)
 	if flow.client.Source == ClientSourceManual || flow.client.Source == ClientSourceDCR {
 		cacheRecord := flow.client
 		cacheRecord.Version = recordVersion
@@ -1356,10 +1360,7 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 		cacheRecord.RedirectURI = flow.redirectURI
 		cacheRecord.TokenEndpointAuthMethod = auth.TokenEndpointAuthMethod
 		cacheRecord.RevocationAuthMethod = auth.RevocationAuthMethod
-		var (
-			clientLock *ClientLock
-			lockErr    error
-		)
+		var lockErr error
 		if cacheRecord.Source == ClientSourceManual {
 			cacheRecord.ClientSecret = clientRecord.ClientSecret
 			cacheRecord.Endpoint = flow.endpoint
@@ -1370,26 +1371,23 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 		if lockErr != nil {
 			return CompleteResponse{}, lockErr
 		}
+		defer clientLock.Unlock()
 		if cacheRecord.Source == ClientSourceDCR {
 			manualLock, manualLockErr := s.acquireManualClientLock(ctx, flow.issuer, flow.endpoint, flow.redirectURI)
 			if manualLockErr != nil {
-				clientLock.Unlock()
 				return CompleteResponse{}, manualLockErr
 			}
 			_, manualFound, manualLoadErr := manualLock.Load()
 			manualLock.Unlock()
 			if manualLoadErr != nil {
-				clientLock.Unlock()
 				return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "cached client registration could not be read", manualLoadErr)
 			}
 			if manualFound {
-				clientLock.Unlock()
 				return CompleteResponse{Name: flow.name, Restart: true}, nil
 			}
 		}
 		cached, cacheFound, cacheLoadErr := clientLock.Load()
 		if cacheLoadErr != nil {
-			clientLock.Unlock()
 			return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "cached client registration could not be read", cacheLoadErr)
 		}
 		shouldSave := !cacheFound
@@ -1413,30 +1411,55 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 			clientAuthRequiresSecret(auth.RevocationAuthMethod) ||
 			cacheRecord.ClientSecret != ""
 		if !shouldSave && requiresCachedSecret && (!cacheFound || cached.ClientID != cacheRecord.ClientID || cached.ClientSecret == "") {
-			clientLock.Unlock()
 			return CompleteResponse{Name: flow.name, Restart: true}, nil
 		}
-		var saveErr error
-		if shouldSave {
-			saveErr = clientLock.Save(cacheRecord)
-		}
-		clientLock.Unlock()
-		if saveErr != nil {
-			if errors.Is(saveErr, fsatomic.ErrPublished) {
-				warnClientDurability(flow.issuer)
+		clientChanged := shouldSave && (!cacheFound || !sameCachedClientRecord(cached, cacheRecord))
+		restoreClient = func() error {
+			if !clientChanged {
+				return nil
+			}
+			var restoreErr error
+			if cacheFound {
+				restoreErr = clientLock.Save(cached)
 			} else {
-				return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "client registration could not be saved", saveErr)
+				restoreErr = clientLock.Delete()
+			}
+			if restoreErr == nil {
+				return nil
+			}
+			if errors.Is(restoreErr, fsatomic.ErrPublished) {
+				warnClientDurability(flow.issuer)
+				return nil
+			}
+			return storageAuthError(flow.issuer, flow.endpoint, "client registration could not be restored", restoreErr)
+		}
+		if shouldSave {
+			if saveErr := clientLock.Save(cacheRecord); saveErr != nil {
+				if errors.Is(saveErr, fsatomic.ErrPublished) {
+					warnClientDurability(flow.issuer)
+				} else {
+					return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "client registration could not be saved", saveErr)
+				}
 			}
 		}
 	}
+	failPrePublication := func(primary error) error {
+		if restoreClient == nil {
+			return primary
+		}
+		if restoreErr := restoreClient(); restoreErr != nil {
+			return errors.Join(primary, restoreErr)
+		}
+		return primary
+	}
 	endpointRelease, err := s.acquireEndpointLock(ctx, store, flow.endpoint)
 	if err != nil {
-		return CompleteResponse{}, err
+		return CompleteResponse{}, failPrePublication(err)
 	}
 	endpointRecords, listErr := store.ListTokens(flow.endpoint)
 	if listErr != nil {
 		endpointRelease()
-		return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "stored credentials could not be read", listErr)
+		return CompleteResponse{}, failPrePublication(storageAuthError(flow.issuer, flow.endpoint, "stored credentials could not be read", listErr))
 	}
 	var maxGen int64
 	if found {
@@ -1454,8 +1477,11 @@ func (s *Service) persistLogin(ctx context.Context, store *Store, lock *TokenLoc
 		if errors.Is(saveRecordErr, fsatomic.ErrPublished) {
 			warnRecordDurability(record)
 		} else {
-			return CompleteResponse{}, storageAuthError(flow.issuer, flow.endpoint, "stored credential could not be saved", saveRecordErr)
+			return CompleteResponse{}, failPrePublication(storageAuthError(flow.issuer, flow.endpoint, "stored credential could not be saved", saveRecordErr))
 		}
+	}
+	if clientLock != nil {
+		clientLock.Unlock()
 	}
 	if err := s.clearLoginChallenge(ctx, store, flow.endpoint, flow.fingerprint, now); err != nil {
 		warnChallengeCleanup(flow.endpoint, err)

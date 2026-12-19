@@ -1171,6 +1171,7 @@ func TestServiceScopeAssembly(t *testing.T) {
 			GrantedScopes:         []string{"old:granted"},
 			PendingRequiredScopes: []string{"pending:one"},
 			DeniedScopeSets:       [][]string{{"pending:one"}},
+			SignInID:              "signin-flow-scope-existing",
 			SignInGeneration:      4,
 		})
 		login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
@@ -1229,6 +1230,7 @@ func TestServiceScopeAssembly(t *testing.T) {
 			RequestedScopes:       []string{"files:read"},
 			GrantedScopes:         []string{"files:read"},
 			PendingRequiredScopes: []string{"step:up"},
+			SignInID:              "signin-flow-scope-stored",
 			SignInGeneration:      2,
 		})
 
@@ -1271,19 +1273,23 @@ func TestServiceScopeAssembly(t *testing.T) {
 			seedWin   func(now time.Time) TokenRecord
 		}{
 			{
-				name:      "higher SignInGeneration wins regardless of credential hash order",
-				seedLoser: func(time.Time) TokenRecord { return TokenRecord{SignInGeneration: 1, State: TokenStateOK} },
-				seedWin:   func(time.Time) TokenRecord { return TokenRecord{SignInGeneration: 3, State: TokenStateOK} },
+				name: "higher SignInGeneration wins regardless of credential hash order",
+				seedLoser: func(time.Time) TokenRecord {
+					return TokenRecord{SignInID: "signin-flow-multi-loser", SignInGeneration: 1, State: TokenStateOK}
+				},
+				seedWin: func(time.Time) TokenRecord {
+					return TokenRecord{SignInID: "signin-flow-multi-winner", SignInGeneration: 3, State: TokenStateOK}
+				},
 			},
 			{
 				name: "expired non-refreshable loses to live token of same generation",
 				seedLoser: func(now time.Time) TokenRecord {
 					past := now.Add(-time.Minute)
-					return TokenRecord{SignInGeneration: 2, Expiry: &past, State: TokenStateOK}
+					return TokenRecord{SignInID: "signin-flow-multi-expired", SignInGeneration: 2, Expiry: &past, State: TokenStateOK}
 				},
 				seedWin: func(now time.Time) TokenRecord {
 					future := now.Add(time.Hour)
-					return TokenRecord{SignInGeneration: 2, Expiry: &future, RefreshToken: "refresh-live", State: TokenStateOK}
+					return TokenRecord{SignInID: "signin-flow-multi-live", SignInGeneration: 2, Expiry: &future, RefreshToken: "refresh-live", State: TokenStateOK}
 				},
 			},
 		} {
@@ -1437,12 +1443,14 @@ func TestServiceScopeAssembly(t *testing.T) {
 				saveFlowTestChallenge(t, store, flowTestChallenge(flowTestEndpoint, fingerprint, server.URL+"/prm", nil, nil, clock.Now()))
 				if tc.seedStoredA {
 					seedFlowToken(t, store, TokenRecord{
-						Issuer:       server.URL + issuerASuffix,
-						Endpoint:     flowTestEndpoint,
-						Resource:     flowTestEndpoint,
-						ClientID:     tc.cfg.ClientID,
-						ClientSource: ClientSourceConfig,
-						RedirectURI:  DefaultRedirectURI,
+						Issuer:           server.URL + issuerASuffix,
+						Endpoint:         flowTestEndpoint,
+						Resource:         flowTestEndpoint,
+						ClientID:         tc.cfg.ClientID,
+						ClientSource:     ClientSourceConfig,
+						RedirectURI:      DefaultRedirectURI,
+						SignInID:         "signin-flow-stored-a",
+						SignInGeneration: 1,
 					})
 				}
 				login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
@@ -1503,6 +1511,7 @@ func TestServiceScopeAssembly(t *testing.T) {
 				ClientID: "scope-client", ClientSource: ClientSourceConfig, RedirectURI: DefaultRedirectURI,
 				RequestedScopes: []string{"files:read"}, GrantedScopes: []string{"files:read"},
 				PendingRequiredScopes: tc.seedPending, DeniedScopeSets: [][]string{{"files:write"}},
+				SignInID:         "signin-flow-scope-complete",
 				SignInGeneration: tc.seedGen,
 			})
 			login, err := svc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
@@ -2338,6 +2347,7 @@ func TestService_BeginLoginProbesWhenLiveChallengeHasEmptyResourceMetadataURL(t 
 		RequestedScopes:       []string{"files:read"},
 		GrantedScopes:         []string{"files:read"},
 		PendingRequiredScopes: []string{"files:write"},
+		SignInID:              "signin-flow-challenge",
 		SignInGeneration:      1,
 		AccessToken:           "old-access",
 		State:                 TokenStateOK,
@@ -2689,6 +2699,113 @@ func TestService_PersistLoginPreservesNewerCachedClientRegistration(t *testing.T
 		}
 	})
 
+	t.Run("failed manual switch token publication restores original client for refresh and revocation", func(t *testing.T) {
+		t.Parallel()
+		requireMCPAuthUnwritableDirEnforced(t)
+		cfg := Config{}
+		script := newOAuthScript().
+			handleJSON("/prm", flowTestProtectedResource(flowTestEndpoint, []string{"docs:read"}, "{{base}}")).
+			handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
+				meta["authorization_response_iss_parameter_supported"] = true
+				meta["revocation_endpoint"] = "{{base}}/revoke"
+				meta["token_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
+				meta["revocation_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
+			})).
+			handle("/token",
+				oauthScriptResponse{JSON: flowTestTokenSuccess("access-a", "refresh-a", "docs:read")},
+				oauthScriptResponse{JSON: flowTestTokenSuccess("access-b", "refresh-b", "docs:read")},
+				oauthScriptResponse{JSON: flowTestTokenSuccess("access-a-rotated", "refresh-a-rotated", "docs:read")},
+			).
+			handle("/revoke", oauthScriptResponse{Status: http.StatusOK})
+		server := startTLSOAuthTestServer(t, script)
+		resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+			return flowTestResolved(t, name, flowTestEndpoint, cfg), nil
+		}}
+		svc, store, _, clock := newFlowTestService(t, server, resolver)
+		fingerprint := EndpointFingerprint(flowTestEndpoint, &cfg)
+		saveFlowTestChallenge(t, store, flowTestChallenge(flowTestEndpoint, fingerprint, server.URL+"/prm", nil, nil, clock.Now()))
+
+		loginA, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
+			Name:         flowTestName,
+			CWD:          "/workspace",
+			ClientID:     "manual-a",
+			ClientSecret: "secret-a",
+		})
+		if err != nil {
+			t.Fatalf("BeginLogin(manual-a): %v", err)
+		}
+		flowA := flowTestFlow(t, svc, loginA.FlowID)
+		if complete, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      loginA.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, loginA.RedirectURI, "code-a", flowA.state, server.URL),
+		}); err != nil || complete.Restart {
+			t.Fatalf("CompleteLogin(manual-a) = (%+v, %v)", complete, err)
+		}
+
+		loginB, err := svc.BeginLogin(context.Background(), BeginLoginRequest{
+			Name:         flowTestName,
+			CWD:          "/workspace",
+			ClientID:     "manual-b",
+			ClientSecret: "secret-b",
+		})
+		if err != nil {
+			t.Fatalf("BeginLogin(manual-b): %v", err)
+		}
+		flowB := flowTestFlow(t, svc, loginB.FlowID)
+		tokenDir := store.tokenDir(flowTestEndpoint)
+		if err := os.Chmod(tokenDir, 0o500); err != nil {
+			t.Fatalf("Chmod tokenDir 0500: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(tokenDir, 0o700) })
+		if complete, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      loginB.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, loginB.RedirectURI, "code-b", flowB.state, server.URL),
+		}); err == nil {
+			t.Fatalf("CompleteLogin(manual-b) unexpectedly succeeded: %+v", complete)
+		}
+		if err := os.Chmod(tokenDir, 0o700); err != nil {
+			t.Fatalf("restore tokenDir 0700: %v", err)
+		}
+
+		cached, found, loadErr := store.LoadManualClient(server.URL, flowTestEndpoint, DefaultRedirectURI)
+		if loadErr != nil || !found || cached.Source != ClientSourceManual || cached.ClientID != "manual-a" || cached.ClientSecret != "secret-a" {
+			t.Fatalf("LoadManualClient after failed switch = (%+v, %v, %v), want manual-a/secret-a", cached, found, loadErr)
+		}
+		tokenRec, tokenFound, tokenErr := store.LoadToken(server.URL, flowTestEndpoint)
+		if tokenErr != nil || !tokenFound || tokenRec.ClientID != "manual-a" || tokenRec.AccessToken != "access-a" {
+			t.Fatalf("LoadToken after failed switch = (%+v, %v, %v), want original manual-a token", tokenRec, tokenFound, tokenErr)
+		}
+
+		refreshed, err := svc.Manager.Refresh(context.Background(), flowTestEndpoint, server.URL, "access-a", cfg)
+		if err != nil {
+			t.Fatalf("Refresh after failed manual switch: %v", err)
+		}
+		if refreshed.AccessToken != "access-a-rotated" {
+			t.Fatalf("refreshed AccessToken = %q, want access-a-rotated", refreshed.AccessToken)
+		}
+		tokenReqs := server.RequestsAt("/token")
+		if len(tokenReqs) != 3 {
+			t.Fatalf("/token request count = %d, want 3", len(tokenReqs))
+		}
+		wantAuthA := "Basic " + base64.StdEncoding.EncodeToString([]byte("manual-a:secret-a"))
+		if got := tokenReqs[2].Header.Get("Authorization"); got != wantAuthA {
+			t.Fatalf("refresh Authorization = %q, want Basic for manual-a", got)
+		}
+		logoutRes, err := svc.Manager.Logout(context.Background(), flowTestEndpoint)
+		if err != nil {
+			t.Fatalf("Logout after failed manual switch: %v", err)
+		}
+		if !logoutRes.Removed || logoutRes.Warning != "" {
+			t.Fatalf("Logout result = %+v, want Removed=true and empty Warning", logoutRes)
+		}
+		revokeReqs := server.RequestsAt("/revoke")
+		if len(revokeReqs) != 1 || revokeReqs[0].Header.Get("Authorization") != wantAuthA {
+			t.Fatalf("revoke requests = %+v, want 1 with Basic for manual-a", revokeReqs)
+		}
+	})
+
 	t.Run("older overlapping same-client manual flow preserves newer rotated secret", func(t *testing.T) {
 		t.Parallel()
 		cfg := Config{}
@@ -2875,6 +2992,7 @@ func TestService_ConfiguredClientMismatchFiltering(t *testing.T) {
 			RequestedScopes:       []string{"stale:scope"},
 			GrantedScopes:         []string{"stale:scope"},
 			PendingRequiredScopes: []string{"stale:pending"},
+			SignInID:              "signin-flow-old",
 			SignInGeneration:      1,
 			AccessToken:           "old-token",
 			State:                 TokenStateOK,
@@ -2886,6 +3004,7 @@ func TestService_ConfiguredClientMismatchFiltering(t *testing.T) {
 		recMatch.RequestedScopes = []string{"good:read"}
 		recMatch.GrantedScopes = []string{"good:read"}
 		recMatch.PendingRequiredScopes = nil
+		recMatch.SignInID = "signin-flow-match"
 		saveStoreTestToken(t, store, recOld)
 		saveStoreTestToken(t, store, recMatch)
 
@@ -2926,6 +3045,7 @@ func TestService_ConfiguredClientMismatchFiltering(t *testing.T) {
 			ClientID:              "client-old",
 			ClientSource:          ClientSourceConfig,
 			PendingRequiredScopes: []string{"old-client:admin"},
+			SignInID:              "signin-flow-old-client",
 			SignInGeneration:      3,
 			AccessToken:           "old-access",
 			State:                 TokenStateOK,
@@ -2986,6 +3106,7 @@ func TestService_ConfiguredClientMismatchFiltering(t *testing.T) {
 			RequestedScopes:       []string{"stale:scope"},
 			GrantedScopes:         []string{"stale:scope"},
 			PendingRequiredScopes: []string{"stale:pending"},
+			SignInID:              "signin-flow-manual-a",
 			SignInGeneration:      2,
 			AccessToken:           "old-a-token",
 			State:                 TokenStateOK,
@@ -3000,6 +3121,7 @@ func TestService_ConfiguredClientMismatchFiltering(t *testing.T) {
 			ClientSource:     ClientSourceManual,
 			RequestedScopes:  []string{"b:read"},
 			GrantedScopes:    []string{"b:read"},
+			SignInID:         "signin-flow-manual-b",
 			SignInGeneration: 1,
 			AccessToken:      "b-token",
 			State:            TokenStateOK,

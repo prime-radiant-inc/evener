@@ -1,6 +1,7 @@
 package mcphttp_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -539,6 +541,7 @@ func saveMCPHTTPToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, acce
 		RedirectURI:             mcpauth.DefaultRedirectURI,
 		RequestedScopes:         []string{"files:read"},
 		GrantedScopes:           []string{"files:read"},
+		SignInID:                "mcphttp-test-signin",
 		SignInGeneration:        1,
 		AccessToken:             accessToken,
 		RefreshToken:            "mcphttp-test-refresh",
@@ -896,6 +899,276 @@ func TestBuildServerTransport(t *testing.T) {
 			t.Errorf("empty http URL error = %v, want ErrEndpointRequired", err)
 		}
 	})
+}
+
+func TestBuildServerTransport_RequestTimeoutPolicy(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"http", "sse"} {
+		for _, oauthEnabled := range []bool{false, true} {
+			name := kind + "/static"
+			if oauthEnabled {
+				name = kind + "/oauth"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				server, endpoint, closeRelease := startMCPHTTPTimeoutServer(t, oauthEnabled)
+				observer := &mcpHTTPTimeoutObserver{
+					base:         server.Client().Transport,
+					observations: make(map[string][]bool),
+				}
+				base := &http.Client{Transport: observer}
+				var (
+					callbackMu   sync.Mutex
+					callbackSeen = make(map[string]bool)
+				)
+				cfg := mcpconfig.ServerConfig{Name: "timeout", Type: kind, URL: endpoint}
+				opts := mcphttp.TransportOptions{
+					BaseClient: base,
+					RequestTimeout: func(request *http.Request) time.Duration {
+						callbackMu.Lock()
+						callbackSeen[request.Method] = true
+						callbackMu.Unlock()
+						switch request.Method {
+						case http.MethodPost, http.MethodDelete:
+							return 80 * time.Millisecond
+						default:
+							return 0
+						}
+					},
+				}
+				if oauthEnabled {
+					store, auth := newMCPHTTPAuth(t, base)
+					saveMCPHTTPToken(t, store, server.URL, endpoint, mcpHTTPTimeoutAccessToken)
+					cfg.OAuth = &mcpauth.Config{ClientID: "mcphttp-test-client"}
+					opts.Auth = auth
+				} else {
+					cfg.Headers = map[string]string{"Authorization": "Bearer static-token"}
+				}
+				transport, err := mcphttp.BuildServerTransport(cfg, opts)
+				if err != nil {
+					t.Fatalf("BuildServerTransport: %v", err)
+				}
+				client := mcpHTTPTransportClient(t, transport)
+
+				postRequest, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{}`))
+				if err != nil {
+					t.Fatalf("NewRequest POST: %v", err)
+				}
+				postErr := mcpHTTPDoWithin(t, client, postRequest)
+				if !errors.Is(postErr, context.DeadlineExceeded) {
+					t.Fatalf("delayed POST error = %v, want context deadline exceeded", postErr)
+				}
+				deleteRequest, err := http.NewRequest(http.MethodDelete, endpoint, nil)
+				if err != nil {
+					t.Fatalf("NewRequest DELETE: %v", err)
+				}
+				deleteErr := mcpHTTPDoWithin(t, client, deleteRequest)
+				if !errors.Is(deleteErr, context.DeadlineExceeded) {
+					t.Fatalf("delayed DELETE error = %v, want context deadline exceeded", deleteErr)
+				}
+
+				streamResponse, err := client.Get(endpoint)
+				if err != nil {
+					t.Fatalf("streaming GET: %v", err)
+				}
+				defer streamResponse.Body.Close()
+				reader := bufio.NewReader(streamResponse.Body)
+				firstLine, err := reader.ReadString('\n')
+				if err != nil || firstLine != "one\n" {
+					t.Fatalf("first stream chunk = (%q, %v), want (%q, nil)", firstLine, err, "one\n")
+				}
+				closeRelease()
+				if secondLine, err := reader.ReadString('\n'); err != nil || secondLine != "two\n" {
+					t.Fatalf("second stream chunk = (%q, %v), want (%q, nil)", secondLine, err, "two\n")
+				}
+
+				deadlines := observer.deadlinesByMethod()
+				for _, method := range []string{http.MethodPost, http.MethodDelete} {
+					observed := deadlines[method]
+					if len(observed) == 0 {
+						t.Fatalf("%s observations = %v, want at least one", method, observed)
+					}
+					for _, hasDeadline := range observed {
+						if !hasDeadline {
+							t.Fatalf("%s request had no deadline, want bounded by RequestTimeout", method)
+						}
+					}
+				}
+				if oauthEnabled && len(deadlines[http.MethodPost]) < 2 {
+					t.Fatalf("OAuth POST observations = %v, want anonymous request and authenticated retry", deadlines[http.MethodPost])
+				}
+				getDeadlines := deadlines[http.MethodGet]
+				if len(getDeadlines) == 0 {
+					t.Fatal("streaming GET observations = none, want at least one")
+				}
+				for _, hasDeadline := range getDeadlines {
+					if hasDeadline {
+						t.Fatal("streaming GET received a request deadline, want none")
+					}
+				}
+
+				callbackMu.Lock()
+				seen := make(map[string]bool, len(callbackSeen))
+				for method := range callbackSeen {
+					seen[method] = true
+				}
+				callbackMu.Unlock()
+				for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+					if !seen[method] {
+						t.Fatalf("RequestTimeout callback saw %v, want %s", seen, method)
+					}
+				}
+				client.CloseIdleConnections()
+				if observer.closeCalls == 0 {
+					t.Fatal("CloseIdleConnections did not reach the wrapped transport")
+				}
+			})
+		}
+	}
+}
+
+func startMCPHTTPTimeoutServer(t *testing.T, authorize bool) (*httptest.Server, string, func()) {
+	t.Helper()
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+
+	var serverURL string
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/prm":
+			writeTestJSON(t, w, map[string]any{
+				"resource":              serverURL + "/mcp",
+				"authorization_servers": []string{serverURL},
+				"scopes_supported":      []string{"files:read"},
+			})
+		case "/.well-known/oauth-authorization-server":
+			writeTestJSON(t, w, map[string]any{
+				"issuer":                           serverURL,
+				"authorization_endpoint":           serverURL + "/authorize",
+				"token_endpoint":                   serverURL + "/token",
+				"code_challenge_methods_supported": []string{"S256"},
+			})
+		case "/mcp":
+			if authorize && r.Header.Get("Authorization") != "Bearer "+mcpHTTPTimeoutAccessToken {
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, serverURL+"/prm"))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			switch r.Method {
+			case http.MethodGet:
+				flusher, ok := w.(http.Flusher)
+				if !ok {
+					http.Error(w, "streaming not supported", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "one\n")
+				flusher.Flush()
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				_, _ = io.WriteString(w, "two\n")
+				flusher.Flush()
+			case http.MethodPost, http.MethodDelete:
+				_, _ = io.Copy(io.Discard, r.Body)
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			default:
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	t.Cleanup(closeRelease)
+	serverURL = server.URL
+	return server, server.URL + "/mcp", closeRelease
+}
+
+const mcpHTTPTimeoutAccessToken = "mcphttp-timeout-access-token"
+
+type mcpHTTPTimeoutObserver struct {
+	base         http.RoundTripper
+	mu           sync.Mutex
+	observations map[string][]bool
+	closeCalls   int
+}
+
+func (o *mcpHTTPTimeoutObserver) RoundTrip(request *http.Request) (*http.Response, error) {
+	_, hasDeadline := request.Context().Deadline()
+	o.mu.Lock()
+	if request.URL.Path == "/mcp" {
+		o.observations[request.Method] = append(o.observations[request.Method], hasDeadline)
+	}
+	o.mu.Unlock()
+	return o.base.RoundTrip(request)
+}
+
+func (o *mcpHTTPTimeoutObserver) CloseIdleConnections() {
+	o.mu.Lock()
+	o.closeCalls++
+	o.mu.Unlock()
+	if closer, ok := o.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func (o *mcpHTTPTimeoutObserver) deadlinesByMethod() map[string][]bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	deadlines := make(map[string][]bool, len(o.observations))
+	for method, list := range o.observations {
+		deadlines[method] = append([]bool(nil), list...)
+	}
+	return deadlines
+}
+
+func mcpHTTPTransportClient(t *testing.T, transport mcpsdk.Transport) *http.Client {
+	t.Helper()
+	switch typed := transport.(type) {
+	case *mcpsdk.StreamableClientTransport:
+		if typed.HTTPClient == nil {
+			t.Fatal("streamable transport HTTPClient is nil")
+		}
+		return typed.HTTPClient
+	case *mcpsdk.SSEClientTransport:
+		if typed.HTTPClient == nil {
+			t.Fatal("SSE transport HTTPClient is nil")
+		}
+		return typed.HTTPClient
+	default:
+		t.Fatalf("transport = %T, want streamable or SSE transport", transport)
+		return nil
+	}
+}
+
+func mcpHTTPDoWithin(t *testing.T, client *http.Client, request *http.Request) error {
+	t.Helper()
+	errCh := make(chan error, 1)
+	go func() {
+		response, err := client.Do(request)
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s %s did not finish", request.Method, request.URL)
+		return nil
+	}
 }
 
 func startNonLoopbackMCPServer(t *testing.T, kind string, wrap func(http.Handler) http.Handler) (*httptest.Server, *http.Client, string) {

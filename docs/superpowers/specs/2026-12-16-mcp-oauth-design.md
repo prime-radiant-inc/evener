@@ -271,10 +271,12 @@ Layout:
   OAuth `resource` parameter, separate from the endpoint index. Records
   survive server rename and configuration-layer changes that resolve to the
   same endpoint and issuer.
-- `clients/<key>.json`: dynamic or user-entered client registration per
-  `(issuer, redirect URI)`, with an explicit `source` (`manual` or `dcr`).
-  Pre-registered clients supplied by config are read from config and not
-  copied here.
+- `clients/<key>.json`: client registration with an explicit `source`
+  (`manual` or `dcr`). Dynamic registrations are keyed by `(issuer, redirect
+  URI)` and reused across endpoints at that issuer; manual registrations are
+  keyed by `(issuer, canonical MCP endpoint, redirect URI)`, so one issuer can
+  hold different manual clients per endpoint. Pre-registered clients supplied
+  by config are read from config and not copied here.
 - `challenges/<endpoint-key>.json`: an expiring, non-secret observation made
   by a daemon or probe that saw a 401/403 challenge outside a login flow,
   bound to the canonical endpoint and resolved config fingerprint. It holds
@@ -283,8 +285,8 @@ Layout:
   no token or client secret. Login reads and revalidates a live record against
   the current endpoint and configuration; it never replays a tool invocation
   to reproduce a challenge.
-- `locks/`: advisory lock files for per-credential refresh and per-issuer
-  registration.
+- `locks/`: advisory lock files for per-credential refresh and for dynamic and
+  manual client registration.
 
 All directories are `0700` and files are written `0600` through
 `execsupport/fsatomic.Write`. Reads reject records whose permissions allow
@@ -337,10 +339,12 @@ caller or probe timeout does not cancel a refresh rotation already dispatched
 on the wire or mark the record `reauth_required`; the caller may return
 `unreachable` while the refresh settles on its own timeout.
 
-`locks/` also holds a per-issuer registration lock keyed by `(issuer,
-redirect URI)`. Client cache lookups, expired registration deletion, dynamic
-client registration, and `SaveClient` run under that lock so concurrent logins
-sharing an issuer cannot double-register or clobber a confidential client
+`locks/` also holds client registration locks. Dynamic registrations use a
+per-issuer lock keyed by `(issuer, redirect URI)`, preserving issuer-and-
+callback reuse; manual registrations use a lock keyed by `(issuer, canonical
+MCP endpoint, redirect URI)`. Client cache lookups, expired registration
+deletion, client registration, and `SaveClient` run under the matching lock so
+concurrent logins cannot double-register or clobber a confidential client
 secret. Challenge-record read-modify-write and login/logout challenge clearing
 also take a per-endpoint challenge lock, so concurrent 401/403 updates cannot
 lose merged scopes or metadata.

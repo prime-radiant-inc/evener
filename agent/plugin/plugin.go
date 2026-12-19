@@ -172,13 +172,14 @@ func discoverPluginMCPConfigs(pluginDir string, manifestMCPServers json.RawMessa
 	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, mcpconfig.ParseServerMapUntrusted)
 }
 
-// discoverPluginMCPConfigsWithLaunchEnv is discoverPluginMCPConfigs for a
-// caller resolving under a launch overlay: server entries expand only from
-// launchEnv, never the process environment, while ${CLAUDE_PLUGIN_ROOT} and
-// the plugin name namespace stay the same.
-func discoverPluginMCPConfigsWithLaunchEnv(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, launchEnv map[string]string) ([]mcpconfig.ServerConfig, []string, error) {
+// discoverPluginMCPConfigsWithLaunchEnvMode resolves a plugin's MCP configs
+// under a launch overlay and a discovery mode. Plugin
+// expansion stays limited to launchEnv, and the mode only relaxes what the
+// caller is resolving for (logout omits unavailable sign-in fields and leaves
+// unrelated fields unevaluated; endpoints remain strict).
+func discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir string, manifestMCPServers json.RawMessage, pluginName string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) ([]mcpconfig.ServerConfig, []string, error) {
 	parse := func(servers map[string]json.RawMessage, source string) ([]mcpconfig.ServerConfig, error) {
-		return mcpconfig.ParseServerMapUntrustedWithLaunchEnv(servers, source, launchEnv)
+		return mcpconfig.ParseServerMapUntrustedWithLaunchEnvMode(servers, source, launchEnv, mode)
 	}
 	return discoverPluginMCPConfigsWith(pluginDir, manifestMCPServers, pluginName, parse)
 }
@@ -268,8 +269,14 @@ func Load(dir string) (Instance, error) {
 // inline manifest mcpServers layer still expand ${CLAUDE_PLUGIN_ROOT} and
 // namespace their server names with plugin_<name>_.
 func LoadWithLaunchEnv(dir string, launchEnv map[string]string) (Instance, error) {
+	return LoadWithLaunchEnvMode(dir, launchEnv, mcpconfig.StrictDiscovery)
+}
+
+// LoadWithLaunchEnvMode is LoadWithLaunchEnv under a discovery mode for plugin
+// MCP configs.
+func LoadWithLaunchEnvMode(dir string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) (Instance, error) {
 	return loadWithMCPDiscovery(dir, func(pluginDir string, manifestMCPServers json.RawMessage, pluginName string) ([]mcpconfig.ServerConfig, []string, error) {
-		return discoverPluginMCPConfigsWithLaunchEnv(pluginDir, manifestMCPServers, pluginName, launchEnv)
+		return discoverPluginMCPConfigsWithLaunchEnvMode(pluginDir, manifestMCPServers, pluginName, launchEnv, mode)
 	})
 }
 
@@ -394,8 +401,14 @@ func LoadAllFailSoft(dirs []string) ([]Instance, []SkippedPlugin) {
 // failing the batch, and a plugin whose MCP layer fails still loads with its
 // warnings.
 func LoadAllFailSoftWithLaunchEnv(dirs []string, launchEnv map[string]string) ([]Instance, []SkippedPlugin) {
+	return LoadAllFailSoftWithLaunchEnvMode(dirs, launchEnv, mcpconfig.StrictDiscovery)
+}
+
+// LoadAllFailSoftWithLaunchEnvMode is LoadAllFailSoftWithLaunchEnv under a
+// discovery mode for plugin MCP configs.
+func LoadAllFailSoftWithLaunchEnvMode(dirs []string, launchEnv map[string]string, mode mcpconfig.DiscoveryMode) ([]Instance, []SkippedPlugin) {
 	return loadAllFailSoft(dirs, func(dir string) (Instance, error) {
-		return LoadWithLaunchEnv(dir, launchEnv)
+		return LoadWithLaunchEnvMode(dir, launchEnv, mode)
 	})
 }
 

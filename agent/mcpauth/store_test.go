@@ -43,6 +43,7 @@ func storeTestTokenRecord(issuer, endpoint string) TokenRecord {
 		RequestedScopes:         []string{"files:read", "files:write"},
 		GrantedScopes:           []string{"files:read"},
 		PendingRequiredScopes:   []string{"files:write"},
+		SignInID:                "signin-store-test",
 		SignInGeneration:        2,
 		DeniedScopeSets:         [][]string{{"files:write"}},
 		AccessToken:             "access-token-1",

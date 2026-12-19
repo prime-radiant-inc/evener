@@ -31,6 +31,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -3012,7 +3013,7 @@ func TestMCPLogoutNamedServerWithUnsetEndpointVar(t *testing.T) {
 		t.Fatalf("Unsetenv(%s): %v", missingEnv, err)
 	}
 
-	placeholderEndpoint := mcpCanonicalEndpoint(t, unsetMCPEnvPlaceholder)
+	endpoint := mcpCanonicalEndpoint(t, "https://logout-unresolved-endpoint.example.test/mcp")
 	issuer := "https://issuer.example.test"
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	writeMCPConfigFile(t, configPath, map[string]map[string]any{
@@ -3023,7 +3024,7 @@ func TestMCPLogoutNamedServerWithUnsetEndpointVar(t *testing.T) {
 	})
 	stateDir := filepath.Join(t.TempDir(), "state")
 	storeRoot := filepath.Join(stateDir, "mcp-oauth")
-	seedMCPTokenChallengeClient(t, storeRoot, issuer, placeholderEndpoint)
+	seedMCPTokenChallengeClient(t, storeRoot, issuer, endpoint)
 
 	var stdout, stderr bytes.Buffer
 	if err := runMCP([]string{
@@ -3039,10 +3040,124 @@ func TestMCPLogoutNamedServerWithUnsetEndpointVar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	if tokens, err := store.ListTokens(placeholderEndpoint); err != nil || len(tokens) != 1 {
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 1 {
 		t.Fatalf("tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
 	}
-	if _, found, err := store.LoadChallenge(placeholderEndpoint); err != nil || !found {
+	if _, found, err := store.LoadChallenge(endpoint); err != nil || !found {
 		t.Fatalf("challenge after failed logout found=%t, err=%v; want preserved", found, err)
 	}
+}
+
+func TestMCPLogoutProjectServerShadowingGlobalWithUnsetEndpointVar(t *testing.T) {
+	const missingEnv = "EVENER_TEST_UNSET_SHADOWED_PROJECT_ENDPOINT"
+	t.Setenv(missingEnv, "")
+	if err := os.Unsetenv(missingEnv); err != nil {
+		t.Fatalf("Unsetenv(%s): %v", missingEnv, err)
+	}
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", "")
+
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	globalEndpointURL := "https://logout-shadowed-global.example.test/mcp"
+	globalEndpoint := mcpCanonicalEndpoint(t, globalEndpointURL)
+	globalPath := filepath.Join(configHome, "evener", "mcp.json")
+	if err := os.MkdirAll(filepath.Dir(globalPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll global config: %v", err)
+	}
+	writeMCPConfigFile(t, globalPath, map[string]map[string]any{
+		"alpha": {
+			"type": "http",
+			"url":  globalEndpointURL,
+			"oauth": map[string]any{
+				"clientId":     "global-client",
+				"clientSecret": "global-secret",
+			},
+		},
+	})
+
+	projectDir := t.TempDir()
+	gittest.Run(t, projectDir, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(projectDir, ".evener"), 0o755); err != nil {
+		t.Fatalf("MkdirAll project config dir: %v", err)
+	}
+	projectBody := []byte(`{"mcpServers":{"alpha":{"type":"http","url":"https://${` + missingEnv + `}.example.test/mcp"}}}`)
+	if err := os.WriteFile(filepath.Join(projectDir, ".evener", "mcp.json"), projectBody, 0o600); err != nil {
+		t.Fatalf("writing project mcp.json: %v", err)
+	}
+
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", globalEndpoint)
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", projectDir, "--state-dir", stateDir, "alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err == nil {
+		t.Fatalf("logout accepted shadowing project server with unresolved endpoint: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), "deleted=true") {
+		t.Fatalf("failed logout printed deleted=true: %q", stdout.String())
+	}
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if tokens, err := store.ListTokens(globalEndpoint); err != nil || len(tokens) != 1 {
+		t.Fatalf("global tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(globalEndpoint); err != nil || !found {
+		t.Fatalf("global challenge after failed logout found=%t, err=%v; want preserved", found, err)
+	}
+}
+
+func TestMCPLogoutExplicitConfigWithUnreadablePluginRegistry(t *testing.T) {
+	endpointURL := "https://logout-broken-registry.example.test/mcp"
+	endpoint := mcpCanonicalEndpoint(t, endpointURL)
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"alpha": {"type": "http", "url": endpointURL},
+	})
+	pluginRoot := filepath.Join(t.TempDir(), "plugins")
+	if err := os.MkdirAll(pluginRoot, 0o755); err != nil {
+		t.Fatalf("MkdirAll plugin root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginRoot, "installed_plugins.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("writing broken plugin registry: %v", err)
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+
+	t.Run("resolves explicit config", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--plugin-root", pluginRoot, "--mcp-config", configPath, "alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+		}
+		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+			t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+		}
+	})
+
+	t.Run("required selection fails", func(t *testing.T) {
+		seedMCPTokenChallengeClient(t, storeRoot, "https://issuer.example.test", endpoint)
+		var stdout, stderr bytes.Buffer
+		if err := runMCP([]string{
+			"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+			"--plugin-root", pluginRoot, "--mcp-config", configPath,
+			"--enabled-plugins=missing", "alpha",
+		}, strings.NewReader(""), &stdout, &stderr); err == nil {
+			t.Fatalf("logout accepted required selection with unreadable registry: stdout=%q", stdout.String())
+		}
+		store, err := mcpauth.OpenStore(storeRoot)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 1 {
+			t.Fatalf("tokens after failed logout = %+v, err = %v; want preserved", tokens, err)
+		}
+	})
 }

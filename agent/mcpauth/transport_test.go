@@ -1,7 +1,6 @@
 package mcpauth
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -50,6 +49,7 @@ func seedTransportTokenWithResource(t *testing.T, store *Store, issuer, endpoint
 		RedirectURI:             DefaultRedirectURI,
 		RequestedScopes:         []string{"files:read", "files:write"},
 		GrantedScopes:           []string{"files:read", "files:write"},
+		SignInID:                "signin-transport-test",
 		SignInGeneration:        1,
 		AccessToken:             accessToken,
 		RefreshToken:            refreshToken,
@@ -573,24 +573,16 @@ func TestAuthenticator_CloseIdleConnectionsForwarded(t *testing.T) {
 	store := newTestStore(t)
 	auth := NewAuthenticator(store, nil)
 
-	for _, withTimeout := range []bool{false, true} {
-		tracker := &closeTrackingRoundTripper{}
-		var opts ClientOptions
-		if withTimeout {
-			opts.RequestTimeout = func(*http.Request) time.Duration { return time.Second }
-		}
-		client, err := auth.NewHTTPClient(&http.Client{Transport: tracker}, transportRedirectEndpoint, transportTestConfig(), opts)
-		if err != nil {
-			t.Fatalf("NewHTTPClient(withTimeout=%v): %v", withTimeout, err)
-		}
-		client.CloseIdleConnections()
-		if tracker.closed != 1 {
-			t.Fatalf("CloseIdleConnections count (withTimeout=%v) = %d, want 1", withTimeout, tracker.closed)
-		}
+	tracker := &closeTrackingRoundTripper{}
+	client, err := auth.NewHTTPClient(&http.Client{Transport: tracker}, transportRedirectEndpoint, transportTestConfig(), ClientOptions{})
+	if err != nil {
+		t.Fatalf("NewHTTPClient: %v", err)
 	}
-	plain, err := auth.NewHTTPClient(&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })}, transportRedirectEndpoint, transportTestConfig(), ClientOptions{
-		RequestTimeout: func(*http.Request) time.Duration { return time.Second },
-	})
+	client.CloseIdleConnections()
+	if tracker.closed != 1 {
+		t.Fatalf("CloseIdleConnections count = %d, want 1", tracker.closed)
+	}
+	plain, err := auth.NewHTTPClient(&http.Client{Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) { return nil, nil })}, transportRedirectEndpoint, transportTestConfig(), ClientOptions{})
 	if err != nil {
 		t.Fatalf("NewHTTPClient(plain): %v", err)
 	}
@@ -1384,190 +1376,6 @@ func TestAuthenticator_RedirectPolicy(t *testing.T) {
 	})
 }
 
-func startStreamingTimeoutServer(t *testing.T) (string, func()) {
-	t.Helper()
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/mcp" {
-			http.NotFound(w, r)
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			flusher, ok := w.(http.Flusher)
-			if !ok {
-				http.Error(w, "streaming not supported", http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "one\n")
-			flusher.Flush()
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
-			}
-			_, _ = io.WriteString(w, "two\n")
-			flusher.Flush()
-		case http.MethodPost, http.MethodDelete:
-			select {
-			case <-r.Context().Done():
-			case <-release:
-			}
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(closeRelease)
-	return server.URL + "/mcp", closeRelease
-}
-
-func openTimeoutTestStream(t *testing.T, client *http.Client, endpoint string) (*http.Response, *bufio.Reader) {
-	t.Helper()
-	streamResponse, err := client.Get(endpoint)
-	if err != nil {
-		t.Fatalf("streaming GET: %v", err)
-	}
-	if streamResponse.StatusCode != http.StatusOK {
-		_ = streamResponse.Body.Close()
-		t.Fatalf("streaming GET status = %d, want %d", streamResponse.StatusCode, http.StatusOK)
-	}
-	reader := bufio.NewReader(streamResponse.Body)
-	firstLine, err := reader.ReadString('\n')
-	if err != nil || firstLine != "one\n" {
-		_ = streamResponse.Body.Close()
-		t.Fatalf("first stream chunk = (%q, %v), want (%q, nil)", firstLine, err, "one\n")
-	}
-	return streamResponse, reader
-}
-
-func TestAuthenticator_RequestTimeoutPolicy(t *testing.T) {
-	t.Parallel()
-
-	store := newTestStore(t)
-	endpoint, closeRelease := startStreamingTimeoutServer(t)
-	observer := &transportTimeoutObserver{base: http.DefaultTransport}
-	base := &http.Client{Transport: observer}
-	auth := NewAuthenticator(store, base)
-	var callbackMu sync.Mutex
-	callbackMethods := make([]string, 0, 3)
-	client, err := auth.NewHTTPClient(base, endpoint, Config{}, ClientOptions{
-		RequestTimeout: func(request *http.Request) time.Duration {
-			callbackMu.Lock()
-			callbackMethods = append(callbackMethods, request.Method)
-			callbackMu.Unlock()
-			switch request.Method {
-			case http.MethodPost, http.MethodDelete:
-				return 80 * time.Millisecond
-			default:
-				return 0
-			}
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewHTTPClient: %v", err)
-	}
-
-	streamResponse, reader := openTimeoutTestStream(t, client, endpoint)
-	defer streamResponse.Body.Close()
-
-	postRequest, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{}`))
-	if err != nil {
-		_ = streamResponse.Body.Close()
-		t.Fatalf("NewRequest POST: %v", err)
-	}
-	postErr := transportDoWithin(t, client, postRequest)
-	if !errors.Is(postErr, context.DeadlineExceeded) {
-		_ = streamResponse.Body.Close()
-		t.Fatalf("delayed POST error = %v, want context deadline exceeded", postErr)
-	}
-
-	deleteRequest, err := http.NewRequest(http.MethodDelete, endpoint, nil)
-	if err != nil {
-		_ = streamResponse.Body.Close()
-		t.Fatalf("NewRequest DELETE: %v", err)
-	}
-	deleteErr := transportDoWithin(t, client, deleteRequest)
-	if !errors.Is(deleteErr, context.DeadlineExceeded) {
-		_ = streamResponse.Body.Close()
-		t.Fatalf("delayed DELETE error = %v, want context deadline exceeded", deleteErr)
-	}
-
-	closeRelease()
-	if secondLine, err := reader.ReadString('\n'); err != nil || secondLine != "two\n" {
-		t.Fatalf("second stream chunk = (%q, %v), want (%q, nil)", secondLine, err, "two\n")
-	}
-
-	deadlines := observer.deadlinesByMethod()
-	getDeadlines, ok := deadlines[http.MethodGet]
-	if !ok || len(getDeadlines) != 1 {
-		t.Fatalf("GET observations = %v, want exactly one", getDeadlines)
-	}
-	if getDeadlines[0] {
-		t.Fatal("streaming GET received a request deadline, want none")
-	}
-	for _, method := range []string{http.MethodPost, http.MethodDelete} {
-		observed, ok := deadlines[method]
-		if !ok || len(observed) != 1 {
-			t.Fatalf("%s observations = %v, want exactly one", method, observed)
-		}
-		if !observed[0] {
-			t.Fatalf("%s request had no deadline, want bounded by RequestTimeout", method)
-		}
-	}
-	callbackMu.Lock()
-	callbackSnapshot := slices.Clone(callbackMethods)
-	callbackMu.Unlock()
-	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
-		if !slices.Contains(callbackSnapshot, method) {
-			t.Fatalf("RequestTimeout callback saw %v, want %s", callbackSnapshot, method)
-		}
-	}
-}
-
-func TestAuthenticator_RequestTimeoutIgnoresInheritedClientTimeout(t *testing.T) {
-	t.Parallel()
-
-	store := newTestStore(t)
-	endpoint, closeRelease := startStreamingTimeoutServer(t)
-	auth := NewAuthenticator(store, &http.Client{Timeout: 20 * time.Millisecond})
-	client, err := auth.NewHTTPClient(nil, endpoint, Config{}, ClientOptions{
-		RequestTimeout: func(request *http.Request) time.Duration {
-			if request.Method == http.MethodDelete {
-				return 80 * time.Millisecond
-			}
-			return 0
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewHTTPClient: %v", err)
-	}
-	if client.Timeout != 0 {
-		t.Fatalf("client timeout = %v, want 0 when base is omitted", client.Timeout)
-	}
-
-	streamResponse, reader := openTimeoutTestStream(t, client, endpoint)
-	defer streamResponse.Body.Close()
-
-	deleteRequest, err := http.NewRequest(http.MethodDelete, endpoint, nil)
-	if err != nil {
-		t.Fatalf("NewRequest DELETE: %v", err)
-	}
-	deleteErr := transportDoWithin(t, client, deleteRequest)
-	if !errors.Is(deleteErr, context.DeadlineExceeded) {
-		t.Fatalf("delayed DELETE error = %v, want context deadline exceeded", deleteErr)
-	}
-
-	closeRelease()
-	if secondLine, err := reader.ReadString('\n'); err != nil || secondLine != "two\n" {
-		t.Fatalf("second stream chunk = (%q, %v), want (%q, nil)", secondLine, err, "two\n")
-	}
-}
-
 func TestAuthenticator_PerTransportTokenManagerHTTPClient(t *testing.T) {
 	t.Parallel()
 
@@ -1827,19 +1635,6 @@ func TestAuthenticator_ConcurrentStale401RefreshesOnce(t *testing.T) {
 	}
 }
 
-func transportDoWithin(t *testing.T, client *http.Client, request *http.Request) error {
-	t.Helper()
-	errCh := make(chan error, 1)
-	go func() {
-		response, err := client.Do(request)
-		if response != nil {
-			_ = response.Body.Close()
-		}
-		errCh <- err
-	}()
-	return awaitValue(t, errCh, fmt.Sprintf("%s %s", request.Method, request.URL))
-}
-
 func writeTransportJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -1971,43 +1766,6 @@ func (t *transportMarkingTransport) countPath(path string) int {
 		}
 	}
 	return count
-}
-
-type transportTimeoutObserver struct {
-	base http.RoundTripper
-	mu   sync.Mutex
-	list []transportTimeoutObservation
-}
-
-type transportTimeoutObservation struct {
-	method      string
-	path        string
-	hasDeadline bool
-}
-
-func (t *transportTimeoutObserver) RoundTrip(request *http.Request) (*http.Response, error) {
-	_, hasDeadline := request.Context().Deadline()
-	t.mu.Lock()
-	t.list = append(t.list, transportTimeoutObservation{
-		method:      request.Method,
-		path:        request.URL.Path,
-		hasDeadline: hasDeadline,
-	})
-	t.mu.Unlock()
-	return t.base.RoundTrip(request)
-}
-
-func (t *transportTimeoutObserver) deadlinesByMethod() map[string][]bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	deadlines := make(map[string][]bool)
-	for _, observation := range t.list {
-		if observation.path != "/mcp" {
-			continue
-		}
-		deadlines[observation.method] = append(deadlines[observation.method], observation.hasDeadline)
-	}
-	return deadlines
 }
 
 func TestAuthenticator_ColdConnectRefreshPendingAndReauth(t *testing.T) {

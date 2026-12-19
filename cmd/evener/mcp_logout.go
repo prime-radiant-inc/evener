@@ -55,7 +55,7 @@ func runMCPLogout(args []string, stdout, stderr io.Writer) error {
 	if *all {
 		var lookup func(canonicalEndpoint, issuer, clientID string) mcpauth.Config
 		if dir, dirErr := opts.workingDir(); dirErr == nil {
-			if resolved, resolveErr := opts.resolveConfigs(ctx, dir); resolveErr == nil {
+			if resolved, resolveErr := opts.resolveConfigsInMode(ctx, dir, true); resolveErr == nil {
 				lookup = buildMCPLogoutConfigLookup(resolved.Configs)
 			}
 		}

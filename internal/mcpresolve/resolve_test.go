@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -530,5 +531,113 @@ func TestMCPResolve_TrustedConfigsUseProcessEnvWhileProjectAndPluginUseLaunchOve
 		if strings.Contains(warning, procVal) {
 			t.Fatalf("project warning leaked ambient process secret: %q", warning)
 		}
+	}
+}
+
+func writeBrokenPluginRegistry(t *testing.T, mgr *plugins.Manager) {
+	t.Helper()
+	if err := os.MkdirAll(mgr.Root, 0o755); err != nil {
+		t.Fatalf("creating plugin root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mgr.Root, "installed_plugins.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("writing broken plugin registry: %v", err)
+	}
+}
+
+func TestMCPResolve_UnreadablePluginRegistryKeepsExplicitMCPConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(envvars.EVENERNoUserSkills.Name, "")
+	mgr := plugins.NewManager(t.TempDir())
+	writeBrokenPluginRegistry(t, mgr)
+
+	configPath := filepath.Join(t.TempDir(), "explicit.json")
+	if err := os.WriteFile(configPath, []byte(`{"mcpServers":{"explicit-srv":{"type":"http","url":"https://explicit.example.test/mcp"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	result, err := Resolve(context.Background(), Inputs{
+		CWD:            workDir,
+		Env:            staticEnv{dir: workDir},
+		MCPConfigFiles: []string{configPath},
+		PluginManager:  mgr,
+	})
+	if err != nil {
+		t.Fatalf("Resolve with unreadable registry: %v", err)
+	}
+	if cfg, ok := Find(result.Configs, "explicit-srv"); !ok || cfg.URL != "https://explicit.example.test/mcp" {
+		t.Fatalf("explicit-srv = %+v, %v; want the explicit config preserved", cfg, ok)
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("unreadable plugin registry produced no warning")
+	}
+}
+
+func TestMCPResolve_UnreadablePluginRegistryKeepsExplicitPluginCandidate(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(envvars.EVENERNoUserSkills.Name, "")
+	mgr := plugins.NewManager(t.TempDir())
+	writeBrokenPluginRegistry(t, mgr)
+
+	pluginDir := writePluginFixture(t, `{"name":"fixture"}`, map[string]string{
+		".mcp.json": `{"mcpServers":{"srv":{"type":"http","url":"https://plugin.example.test/mcp"}}}`,
+	})
+	workDir := t.TempDir()
+	result, err := Resolve(context.Background(), Inputs{
+		CWD:           workDir,
+		Env:           staticEnv{dir: workDir},
+		PluginManager: mgr,
+		PluginDirs:    []string{pluginDir},
+	})
+	if err != nil {
+		t.Fatalf("Resolve with unreadable registry: %v", err)
+	}
+	if cfg, ok := Find(result.Configs, "plugin_fixture_srv"); !ok || cfg.URL != "https://plugin.example.test/mcp" {
+		t.Fatalf("plugin_fixture_srv = %+v, %v; want the explicit plugin candidate preserved", cfg, ok)
+	}
+}
+
+func TestMCPResolve_UnreadablePluginRegistryFailsRequiredSelection(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(envvars.EVENERNoUserSkills.Name, "")
+	mgr := plugins.NewManager(t.TempDir())
+	writeBrokenPluginRegistry(t, mgr)
+
+	enabled := []string{"fixture"}
+	workDir := t.TempDir()
+	if _, err := Resolve(context.Background(), Inputs{
+		CWD:            workDir,
+		Env:            staticEnv{dir: workDir},
+		PluginManager:  mgr,
+		EnabledPlugins: &enabled,
+	}); err == nil {
+		t.Fatal("Resolve accepted a required plugin selection with an unreadable registry")
+	}
+
+	empty := []string{}
+	if _, err := Resolve(context.Background(), Inputs{
+		CWD:            workDir,
+		Env:            staticEnv{dir: workDir},
+		PluginManager:  mgr,
+		EnabledPlugins: &empty,
+	}); err != nil {
+		t.Fatalf("Resolve with explicit empty selection and unreadable registry: %v", err)
+	}
+}
+
+func TestMCPResolve_UnreadablePluginRegistryPropagatesCancellation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(envvars.EVENERNoUserSkills.Name, "")
+	mgr := plugins.NewManager(t.TempDir())
+	writeBrokenPluginRegistry(t, mgr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	workDir := t.TempDir()
+	if _, err := Resolve(ctx, Inputs{
+		CWD:           workDir,
+		Env:           staticEnv{dir: workDir},
+		PluginManager: mgr,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Resolve error = %v, want cancellation", err)
 	}
 }

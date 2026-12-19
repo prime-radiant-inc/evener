@@ -770,6 +770,7 @@ func TestOAuthWarningsSanitizeURLCredentials(t *testing.T) {
 		TokenEndpoint:    "https://as.example.test/token",
 		ClientID:         "client-1",
 		AccessToken:      "tok-1",
+		SignInID:         "signin-secret-test",
 		SignInGeneration: 1,
 		State:            TokenStateOK,
 	}
@@ -790,7 +791,6 @@ func TestOAuthWarningsSanitizeURLCredentials(t *testing.T) {
 		canceledCtx,
 		cred,
 		snap.otherTokensFP(record.Issuer),
-		false,
 		Challenge{Scheme: "bearer", Params: map[string]string{"scope": "files:read"}},
 		true,
 		403,

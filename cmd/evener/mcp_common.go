@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -30,12 +29,6 @@ const (
 	// mcpOAuthHTTPTimeout bounds metadata, registration, token, and revocation
 	// requests made by the CLI commands.
 	mcpOAuthHTTPTimeout = 30 * time.Second
-	// unsetMCPEnvPlaceholder stands in for an unresolved variable during
-	// logout resolution of non-OAuth fields. Tolerant OAuth discovery omits
-	// sign-in fields that reference unavailable variables, and logout rejects
-	// an endpoint containing the placeholder rather than deleting credentials
-	// for a fake endpoint.
-	unsetMCPEnvPlaceholder = mcpconfig.UnavailableEnvPlaceholder
 )
 
 // mcpCommonOptions holds the flags shared by status, login, and logout.
@@ -89,10 +82,10 @@ func (o *mcpCommonOptions) workingDir() (string, error) {
 // resolveConfigs resolves the shared CLI server set: trusted host and
 // directory launch layers, then CLI flags as the highest-precedence layer.
 func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpresolve.Result, error) {
-	return o.resolveConfigsWithExtraEnv(ctx, dir, nil, false)
+	return o.resolveConfigsInMode(ctx, dir, false)
 }
 
-func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir string, extraEnv map[string]string, tolerantOAuth bool) (mcpresolve.Result, error) {
+func (o *mcpCommonOptions) resolveConfigsInMode(ctx context.Context, dir string, tolerantOAuth bool) (mcpresolve.Result, error) {
 	if dir == "" {
 		workingDir, err := o.workingDir()
 		if err != nil {
@@ -140,14 +133,6 @@ func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir s
 	if selected := o.enabledPlugins.Value(); selected != nil {
 		enabledPlugins = selected
 	}
-	if len(extraEnv) > 0 {
-		merged := maps.Clone(launchEnv)
-		if merged == nil {
-			merged = make(map[string]string, len(extraEnv))
-		}
-		maps.Copy(merged, extraEnv)
-		launchEnv = merged
-	}
 	return mcpresolve.Resolve(ctx, mcpresolve.Inputs{
 		CWD:                 dir,
 		Env:                 execenv.NewLocalExecutionEnvironment(dir),
@@ -180,84 +165,18 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 	return resolvedServerFromConfigs(result.Configs, name)
 }
 
-// resolveServerForLogout resolves a server for local deletion even when
-// sign-in-only OAuth fields reference absent variables: tolerant discovery
-// omits those OAuth fields, while unresolved non-OAuth variables are retried
-// with a placeholder so unrelated config entries can parse and local records
-// can still be removed. A placeholder in the endpoint itself is rejected so a
-// fake endpoint never deletes another server's credentials.
+// resolveServerForLogout resolves a server for local credential deletion.
+// Logout discovery resolves each layer once: unavailable sign-in fields are
+// omitted, unrelated fields and command expressions are left unevaluated, and
+// an unresolved endpoint keeps its declaration's precedence so logout refuses
+// it instead of falling back to a lower-priority server's credentials.
 func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
-	extra := make(map[string]string)
-	for {
-		result, err := o.resolveConfigsWithExtraEnv(ctx, dir, extra, true)
-		if err != nil {
-			if addMissingMCPEnv(extra, err.Error()) {
-				continue
-			}
-			return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
-		}
-		if raw, ok := mcpresolve.Find(result.Configs, strings.TrimSpace(name)); ok &&
-			strings.Contains(raw.URL, unsetMCPEnvPlaceholder) {
-			return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
-				Kind:    mcpauth.ErrKindConfiguration,
-				Message: "MCP endpoint is invalid for OAuth",
-			}
-		}
-		server, findErr := resolvedServerFromConfigs(result.Configs, name)
-		if findErr == nil {
-			sanitizeLogoutOAuthConfig(&server.OAuth)
-			return server, nil
-		}
-		if addMissingMCPEnv(extra, result.Warnings...) {
-			continue
-		}
-		return mcpauth.ResolvedServer{}, findErr
+	result, err := o.resolveConfigsInMode(ctx, dir, true)
+	if err != nil {
+		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
+	return resolvedServerFromConfigs(result.Configs, name)
 }
-
-func sanitizeLogoutOAuthConfig(cfg *mcpauth.Config) {
-	if cfg == nil {
-		return
-	}
-	if strings.Contains(cfg.ClientID, unsetMCPEnvPlaceholder) {
-		cfg.ClientID = ""
-		cfg.ClientSecret = ""
-	} else if strings.Contains(cfg.ClientSecret, unsetMCPEnvPlaceholder) {
-		cfg.ClientSecret = ""
-	}
-	if strings.Contains(cfg.ClientMetadataURL, unsetMCPEnvPlaceholder) {
-		cfg.ClientMetadataURL = ""
-	}
-	if strings.Contains(cfg.RedirectURI, unsetMCPEnvPlaceholder) {
-		cfg.RedirectURI = ""
-	}
-	if len(cfg.Scopes) > 0 {
-		scopes := cfg.Scopes[:0]
-		for _, scope := range cfg.Scopes {
-			if !strings.Contains(scope, unsetMCPEnvPlaceholder) {
-				scopes = append(scopes, scope)
-			}
-		}
-		cfg.Scopes = scopes
-	}
-}
-
-func addMissingMCPEnv(missing map[string]string, texts ...string) bool {
-	added := false
-	for _, text := range texts {
-		for _, match := range missingEnvInWarningPattern.FindAllStringSubmatch(text, -1) {
-			if len(match) == 2 && match[1] != "" {
-				if _, exists := missing[match[1]]; !exists {
-					missing[match[1]] = unsetMCPEnvPlaceholder
-					added = true
-				}
-			}
-		}
-	}
-	return added
-}
-
-var missingEnvInWarningPattern = regexp.MustCompile(`environment variable "([^"]+)" is not set`)
 
 func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string) (mcpauth.ResolvedServer, error) {
 	server, ok := mcpresolve.Find(configs, strings.TrimSpace(name))
@@ -265,6 +184,12 @@ func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string) (m
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
 			Message: "MCP server is not configured",
+		}
+	}
+	if server.EndpointUnresolved {
+		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP endpoint is invalid for OAuth",
 		}
 	}
 	if !server.OAuthEligible() {

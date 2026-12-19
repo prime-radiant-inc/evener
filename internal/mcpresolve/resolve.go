@@ -7,6 +7,7 @@ package mcpresolve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -29,8 +30,10 @@ type Inputs struct {
 	PluginManager       *plugins.Manager
 	PluginDirs          []string
 	EnabledPlugins      *[]string
-	// TolerantOAuth omits OAuth sign-in fields whose expansion references an
-	// unavailable environment variable instead of failing the server entry.
+	// TolerantOAuth selects logout discovery: unavailable OAuth sign-in fields
+	// are omitted, unrelated fields and command expressions stay unevaluated,
+	// and an unresolved endpoint stays in its layer to shadow lower-priority
+	// declarations instead of failing the server entry.
 	TolerantOAuth bool
 }
 
@@ -55,7 +58,7 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 
 	mode := mcpconfig.StrictDiscovery
 	if in.TolerantOAuth {
-		mode = mcpconfig.TolerantOAuthDiscovery
+		mode = mcpconfig.LogoutDiscovery
 	}
 	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnvMode(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv, mode)
 	if err != nil {
@@ -70,10 +73,18 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	var pluginConfigs []mcpconfig.ServerConfig
 	if in.PluginManager != nil {
 		resolution, err := in.PluginManager.PreviewForLaunchWithLoader(ctx, in.PluginDirs, in.EnabledPlugins, func(dir string) (plugin.Instance, error) {
-			return plugin.LoadWithLaunchEnv(dir, in.LaunchEnv)
+			return plugin.LoadWithLaunchEnvMode(dir, in.LaunchEnv, mode)
 		})
 		if err != nil {
-			return Result{}, fmt.Errorf("resolving plugins: %w", err)
+			// A registry failure is fail-soft when nothing was explicitly
+			// selected: the resolved MCP configs and explicit plugin
+			// candidates are still usable, and the incomplete inventory is a
+			// warning. A required selection or caller cancellation still has
+			// to be honored.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (in.EnabledPlugins != nil && len(*in.EnabledPlugins) > 0) {
+				return Result{}, fmt.Errorf("resolving plugins: %w", err)
+			}
+			result.Warnings = append(result.Warnings, fmt.Sprintf("listing installed plugins: %v", err))
 		}
 		for _, diagnostic := range resolution.Diagnostics {
 			result.Warnings = append(result.Warnings, diagnostic.Message)
@@ -86,7 +97,7 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 			result.Warnings = append(result.Warnings, instance.MCPConfigWarnings...)
 		}
 	} else {
-		instances, skipped := plugin.LoadAllFailSoftWithLaunchEnv(in.PluginDirs, in.LaunchEnv)
+		instances, skipped := plugin.LoadAllFailSoftWithLaunchEnvMode(in.PluginDirs, in.LaunchEnv, mode)
 		for _, skip := range skipped {
 			result.Warnings = append(result.Warnings, skip.Reason)
 		}

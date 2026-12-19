@@ -111,31 +111,23 @@ func BuildServerTransport(cfg mcpconfig.ServerConfig, opts TransportOptions) (mc
 	if cfg.URL == "" {
 		return nil, fmt.Errorf("%s %w", cfg.Type, ErrEndpointRequired)
 	}
-
-	if cfg.OAuthEligible() {
-		if opts.Auth == nil {
-			return nil, oauthConfigurationError(cfg.URL, "OAuth authenticator is required for this MCP server")
-		}
-		client := baseServerClient(opts)
-		if len(cfg.Headers) > 0 {
-			client = ClientWithHeaders(client, cfg.URL, cfg.Headers)
-		}
-		oauthConfig := mcpauth.Config{}
-		if cfg.OAuth != nil {
-			oauthConfig = *cfg.OAuth
-		}
-		authClient, err := opts.Auth.NewHTTPClient(client, cfg.URL, oauthConfig, mcpauth.ClientOptions{
-			RequestTimeout: opts.RequestTimeout,
-		})
-		if err != nil {
-			return nil, err
-		}
-		client = authClient
-		return buildServerTransport(cfg, client, opts)
+	if cfg.OAuthEligible() && opts.Auth == nil {
+		return nil, oauthConfigurationError(cfg.URL, "OAuth authenticator is required for this MCP server")
 	}
 	client := baseServerClient(opts)
 	if len(cfg.Headers) > 0 {
 		client = ClientWithHeaders(client, cfg.URL, cfg.Headers)
+	}
+	if cfg.OAuthEligible() {
+		oauthConfig := mcpauth.Config{}
+		if cfg.OAuth != nil {
+			oauthConfig = *cfg.OAuth
+		}
+		authClient, err := opts.Auth.NewHTTPClient(client, cfg.URL, oauthConfig, mcpauth.ClientOptions{})
+		if err != nil {
+			return nil, err
+		}
+		client = authClient
 	}
 	if opts.RequestTimeout != nil {
 		client = withRequestTimeout(client, opts.RequestTimeout)

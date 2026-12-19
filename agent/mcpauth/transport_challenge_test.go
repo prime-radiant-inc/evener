@@ -572,17 +572,6 @@ func TestAuthenticator_ColdChallengeHandlesConcurrentSameSignInRotation(t *testi
 			},
 			wantErrKind: ErrKindNeedsAuth,
 		},
-		{
-			name:      "refuses concurrent change on legacy empty-SignInID record during discovery",
-			initialID: "",
-			mutate: func(rec TokenRecord) TokenRecord {
-				rec.SignInID = ""
-				rec.SignInGeneration = 1
-				rec.AccessToken = "legacy-other-account-token"
-				return rec
-			},
-			wantErrKind: ErrKindNeedsAuth,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

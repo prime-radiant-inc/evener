@@ -68,12 +68,7 @@ func (a *Authenticator) RefreshDrainTimeout() time.Duration {
 }
 
 // ClientOptions configures clients returned by NewHTTPClient.
-type ClientOptions struct {
-	// RequestTimeout optionally returns a finite per-request deadline for
-	// selected requests. A zero or negative duration imposes no deadline so
-	// healthy streaming GET responses retain the caller's lifetime.
-	RequestTimeout func(*http.Request) time.Duration
-}
+type ClientOptions struct{}
 
 // NewHTTPClient returns a clone of base whose transport performs MCP OAuth
 // authentication for canonicalEndpoint's origin and whose CheckRedirect
@@ -146,24 +141,16 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 		endpointURL:     endpointURL,
 		cfg:             cfg,
 	}
-	var transport http.RoundTripper = authenticated
-	if opts.RequestTimeout != nil {
-		transport = &requestTimeoutTransport{
-			base:    transport,
-			timeout: opts.RequestTimeout,
-		}
-	}
-
 	var client http.Client
 	var inheritedCheckRedirect func(*http.Request, []*http.Request) error
 	if effectiveBase != nil {
 		client = *effectiveBase
 		inheritedCheckRedirect = effectiveBase.CheckRedirect
 	}
-	if opts.RequestTimeout != nil || base == nil {
+	if base == nil {
 		client.Timeout = 0
 	}
-	client.Transport = transport
+	client.Transport = authenticated
 	client.CheckRedirect = authRedirectPolicy(inheritedCheckRedirect)
 	return &client, nil
 }
@@ -265,23 +252,14 @@ func sameSignInRecord(presented *authCredential, record TokenRecord) bool {
 	if presented == nil {
 		return false
 	}
-	return matchesExpectedSignIn(record, presented.signInID, presented.signInGeneration, presented.accessToken)
+	return matchesExpectedSignIn(record, presented.signInID, presented.signInGeneration)
 }
 
 func sameSignInCredential(a, b *authCredential) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if a.signInID != b.signInID {
-		return false
-	}
-	if (a.signInGeneration > 0 || b.signInGeneration > 0) && b.signInGeneration != a.signInGeneration {
-		return false
-	}
-	if a.signInID == "" && a.signInGeneration <= 0 && a.accessToken != "" && b.accessToken != a.accessToken {
-		return false
-	}
-	return true
+	return a.signInID == b.signInID && a.signInGeneration == b.signInGeneration
 }
 
 func sameBoundSignIn(a, b *authCredential) bool {
@@ -822,7 +800,7 @@ func (t *authenticatingTransport) handleColdAfterBind(ctx context.Context, respo
 		t.captureBoundFingerprintFor(rotated, "", true)
 		cred = rotated
 	}
-	if saveErr := t.recordBoundChallengeBestEffort(ctx, cred, "", cred.signInID == "", challenge, hasChallenge, http.StatusUnauthorized, preChallengeGen, true, true); saveErr != nil {
+	if saveErr := t.recordBoundChallengeBestEffort(ctx, cred, "", challenge, hasChallenge, http.StatusUnauthorized, preChallengeGen, true, true); saveErr != nil {
 		return nil, saveErr
 	}
 	now := t.auth.nowTime()
@@ -940,7 +918,7 @@ func (t *authenticatingTransport) handleColdChallenge(ctx context.Context, respo
 	if active == nil {
 		active = refreshTarget
 	}
-	if saveErr := t.recordBoundChallengeBestEffort(ctx, active, expectedOtherFP, active.signInID == "", challenge, hasChallenge, status, preChallengeGen, true, false); saveErr != nil {
+	if saveErr := t.recordBoundChallengeBestEffort(ctx, active, expectedOtherFP, challenge, hasChallenge, status, preChallengeGen, true, false); saveErr != nil {
 		return nil, saveErr
 	}
 
@@ -961,7 +939,7 @@ func (t *authenticatingTransport) handleColdChallenge(ctx context.Context, respo
 	if res, existing, clearedIssuer, clearedKind := t.setCredential(credential, expectedOtherFP); res != credentialSetOK {
 		return nil, t.credentialSetError(res, existing, clearedIssuer, clearedKind, scopes)
 	}
-	t.captureBoundFingerprintFor(credential, expectedOtherFP, credential.signInID == "")
+	t.captureBoundFingerprintFor(credential, expectedOtherFP, false)
 
 	retryResponse, err := t.sendAttempt(attempt, credential)
 	if err != nil {
@@ -998,11 +976,6 @@ func (t *authenticatingTransport) reconcileColdTarget(target *authCredential, ex
 		return nil, nil, tokenLoadAuthError(target.issuer, t.endpoint, err)
 	}
 	if !found || !sameSignInRecord(target, record) {
-		return nil, nil, changedErr()
-	}
-	// A legacy record without SignInID cannot distinguish same-sign-in rotation
-	// from logout + re-login as another account at generation 1.
-	if target.signInID == "" && target.accessToken != "" && record.AccessToken != target.accessToken {
 		return nil, nil, changedErr()
 	}
 	if (expectedResource != "" && record.Resource != expectedResource) || configuredClientMismatch(t.cfg, record) != nil {
@@ -1096,7 +1069,7 @@ func (t *authenticatingTransport) handlePresentedCredentialChallenge(ctx context
 			}
 		}
 	}
-	if saveErr := t.recordBoundChallengeBestEffort(ctx, credential, "", credential.signInID == "", challenge, hasChallenge, status, preChallengeGen, updateBound, true); saveErr != nil {
+	if saveErr := t.recordBoundChallengeBestEffort(ctx, credential, "", challenge, hasChallenge, status, preChallengeGen, updateBound, true); saveErr != nil {
 		return nil, saveErr
 	}
 
@@ -1110,7 +1083,7 @@ func (t *authenticatingTransport) handlePresentedCredentialChallenge(ctx context
 		retryResponse, rejectedChallenge, rejectedHasChallenge, rejected, err := t.retryOnceWithCredential(ctx, attempt, newer, "", challenge, hasChallenge, false, true, preChallengeGen, updateBound)
 		if !rejected {
 			if err == nil {
-				if saveErr := t.recordBoundChallengeBestEffort(ctx, newer, "", newer.signInID == "", challenge, hasChallenge, status, preChallengeGen, updateBound, true); saveErr != nil {
+				if saveErr := t.recordBoundChallengeBestEffort(ctx, newer, "", challenge, hasChallenge, status, preChallengeGen, updateBound, true); saveErr != nil {
 					closeResponse(retryResponse)
 					return nil, saveErr
 				}
@@ -1170,7 +1143,7 @@ func (t *authenticatingTransport) refreshAndRetry(ctx context.Context, attempt *
 				if updateBound && !attemptedRefresh && !allowFallbackRefresh {
 					t.captureBoundFingerprintFor(updated, expectedOtherFP, true)
 				}
-				if saveErr := t.recordBoundChallengeBestEffort(ctx, updated, expectedOtherFP, updated.signInID == "", challenge, hasChallenge, status, preChallengeGen, updateBound, true); saveErr != nil {
+				if saveErr := t.recordBoundChallengeBestEffort(ctx, updated, expectedOtherFP, challenge, hasChallenge, status, preChallengeGen, updateBound, true); saveErr != nil {
 					closeResponse(retryResponse)
 					return nil, saveErr
 				}
@@ -1291,7 +1264,7 @@ func (t *authenticatingTransport) retryOnceWithCredential(ctx context.Context, a
 	retryResponse, err := t.sendAttempt(attempt, credential)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			if saveErr := t.recordBoundChallengeBestEffort(ctx, credential, expectedOtherFP, credential.signInID == "", priorChallenge, priorHasChallenge, http.StatusUnauthorized, preChallengeGen, updateBound, true); saveErr != nil {
+			if saveErr := t.recordBoundChallengeBestEffort(ctx, credential, expectedOtherFP, priorChallenge, priorHasChallenge, http.StatusUnauthorized, preChallengeGen, updateBound, true); saveErr != nil {
 				err = errors.Join(saveErr, err)
 			}
 		}
@@ -1742,14 +1715,14 @@ func mergeOptionalAuthChallenge(endpoint string, prev Challenge, prevHas bool, n
 	return mergeAuthChallenge(endpoint, prev, prevHas, next), true
 }
 
-func (t *authenticatingTransport) recordBoundChallengeBestEffort(ctx context.Context, credential *authCredential, expectedOtherFP string, requireExactToken bool, challenge Challenge, hasChallenge bool, status int, preChallengeGen challengeClearGen, updateBound, captureFP bool) error {
+func (t *authenticatingTransport) recordBoundChallengeBestEffort(ctx context.Context, credential *authCredential, expectedOtherFP string, challenge Challenge, hasChallenge bool, status int, preChallengeGen challengeClearGen, updateBound, captureFP bool) error {
 	if !updateBound || status == 0 || !challengeHasMetadataOrScopes(t.endpoint, challenge, hasChallenge) {
 		return nil
 	}
 	allowChallenge := func() bool {
 		existing := t.currentCredential()
 		return (existing == nil || sameBoundSignIn(existing, credential)) &&
-			t.storeMatchesWholeBound(credential, expectedOtherFP, requireExactToken)
+			t.storeMatchesWholeBound(credential, expectedOtherFP, false)
 	}
 	if !allowChallenge() {
 		return nil
@@ -1762,7 +1735,7 @@ func (t *authenticatingTransport) recordBoundChallengeBestEffort(ctx context.Con
 		return saveErr
 	}
 	if captureFP {
-		t.captureBoundFingerprintFor(credential, expectedOtherFP, requireExactToken)
+		t.captureBoundFingerprintFor(credential, expectedOtherFP, false)
 	}
 	return nil
 }
@@ -1774,7 +1747,7 @@ func (t *authenticatingTransport) recordBoundChallengeOnFailure(ctx context.Cont
 	allowBound := func() bool {
 		existing := t.currentCredential()
 		return (existing == nil || sameBoundSignIn(existing, credential)) &&
-			t.storeMatchesWholeBound(credential, expectedOtherFP, credential.signInID == "")
+			t.storeMatchesWholeBound(credential, expectedOtherFP, false)
 	}
 	if !allowBound() {
 		return nil
@@ -2058,55 +2031,4 @@ func (a *requestAttempt) build(credential *authCredential) (*http.Request, error
 		request.Header.Del("Authorization")
 	}
 	return request, nil
-}
-
-type requestTimeoutTransport struct {
-	base    http.RoundTripper
-	timeout func(*http.Request) time.Duration
-}
-
-func (t *requestTimeoutTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	var duration time.Duration
-	if t.timeout != nil {
-		duration = t.timeout(request)
-	}
-	if duration <= 0 {
-		return t.base.RoundTrip(request)
-	}
-	ctx, cancel := context.WithTimeout(request.Context(), duration)
-	response, err := t.base.RoundTrip(request.WithContext(ctx))
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	if response == nil || response.Body == nil {
-		cancel()
-		return response, nil
-	}
-	response.Body = &cancelOnCloseBody{
-		ReadCloser: response.Body,
-		cancel:     cancel,
-	}
-	return response, nil
-}
-
-// CloseIdleConnections forwards idle-connection cleanup to base when supported
-// so http.Client.CloseIdleConnections reaches the underlying transport.
-func (t *requestTimeoutTransport) CloseIdleConnections() {
-	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
-		closer.CloseIdleConnections()
-	}
-}
-
-func (t *requestTimeoutTransport) Unwrap() http.RoundTripper { return t.base }
-
-type cancelOnCloseBody struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (b *cancelOnCloseBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.cancel()
-	return err
 }

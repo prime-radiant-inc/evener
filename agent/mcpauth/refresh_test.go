@@ -60,6 +60,7 @@ func tokenManagerTestRecord(tokenEndpoint, issuer, endpoint string) TokenRecord 
 		RedirectURI:             tokenManagerTestRedirect,
 		RequestedScopes:         []string{"files:read", "files:write"},
 		GrantedScopes:           []string{"files:read", "files:write"},
+		SignInID:                "signin-test",
 		SignInGeneration:        1,
 		AccessToken:             "old-access-token",
 		RefreshToken:            "old-refresh-token",
@@ -321,9 +322,9 @@ func TestTokenManager_PublicRefreshValidatesSignInAcrossLock(t *testing.T) {
 		{
 			name:              "empty failedAccessToken rejects different SignInGeneration",
 			failedAccessToken: "",
-			preSignInID:       "",
+			preSignInID:       "signin-account-a",
 			preGen:            1,
-			postSignInID:      "",
+			postSignInID:      "signin-account-a",
 			postGen:           2,
 			postAccessToken:   "account-b-gen2-access",
 			postExpiry:        &futureExpiry,
@@ -787,142 +788,6 @@ func TestTokenManager_RefreshEvictsDeadCachedClientOnInvalidClient(t *testing.T)
 			t.Fatalf("cached client after concurrent replacement = (%+v, found=%v, err=%v), want %q preserved", cached, found, clientErr, newClientID)
 		}
 	})
-}
-
-func TestTokenManager_RefreshLegacySignInGuard(t *testing.T) {
-	t.Parallel()
-
-	futureExpiry := tokenManagerTestNow.Add(time.Hour)
-	pastExpiry := tokenManagerTestNow.Add(-time.Minute)
-
-	cases := []struct {
-		name              string
-		opts              refreshOptions
-		failedAccessToken string
-		diskSignInID      string
-		diskGen           int64
-		diskAccessToken   string
-		diskExpiry        *time.Time
-		wantNeedsAuth     bool
-		wantTokenReqs     int
-		wantReturnedToken string
-	}{
-		{
-			name:              "legacy zero-gen replaced by nonzero-gen empty-ID unexpired record",
-			opts:              refreshOptions{checkSignIn: true, expectedSignInID: "", expectedGen: 0},
-			failedAccessToken: "legacy-account-a-token",
-			diskSignInID:      "",
-			diskGen:           1,
-			diskAccessToken:   "account-b-empty-id-token",
-			diskExpiry:        &futureExpiry,
-			wantNeedsAuth:     true,
-			wantTokenReqs:     0,
-		},
-		{
-			name:              "legacy zero-gen replaced by nonzero-gen empty-ID expired record",
-			opts:              refreshOptions{checkSignIn: true, expectedSignInID: "", expectedGen: 0},
-			failedAccessToken: "legacy-account-a-token",
-			diskSignInID:      "",
-			diskGen:           2,
-			diskAccessToken:   "account-b-expired-token",
-			diskExpiry:        &pastExpiry,
-			wantNeedsAuth:     true,
-			wantTokenReqs:     0,
-		},
-		{
-			name:              "legacy zero-gen replaced by different zero-gen empty-ID unexpired token",
-			opts:              refreshOptions{checkSignIn: true, expectedSignInID: "", expectedGen: 0},
-			failedAccessToken: "legacy-account-a-token",
-			diskSignInID:      "",
-			diskGen:           0,
-			diskAccessToken:   "legacy-account-b-token",
-			diskExpiry:        &futureExpiry,
-			wantNeedsAuth:     true,
-			wantTokenReqs:     0,
-		},
-		{
-			name:              "legacy zero-gen replaced by different zero-gen empty-ID expired token",
-			opts:              refreshOptions{checkSignIn: true, expectedSignInID: "", expectedGen: 0},
-			failedAccessToken: "legacy-account-a-token",
-			diskSignInID:      "",
-			diskGen:           0,
-			diskAccessToken:   "legacy-account-b-expired-token",
-			diskExpiry:        &pastExpiry,
-			wantNeedsAuth:     true,
-			wantTokenReqs:     0,
-		},
-		{
-			name:              "legacy zero-gen with exact matching access token refreshes normally",
-			opts:              refreshOptions{checkSignIn: true, expectedSignInID: "", expectedGen: 0},
-			failedAccessToken: "legacy-account-a-token",
-			diskSignInID:      "",
-			diskGen:           0,
-			diskAccessToken:   "legacy-account-a-token",
-			diskExpiry:        &pastExpiry,
-			wantNeedsAuth:     false,
-			wantTokenReqs:     1,
-			wantReturnedToken: "refreshed-access-token",
-		},
-		{
-			name:              "same sign-in rotation with distinct unexpired token reuses without refresh",
-			opts:              refreshOptions{checkSignIn: true, expectedSignInID: "signin-1", expectedGen: 1},
-			failedAccessToken: "old-rotated-token",
-			diskSignInID:      "signin-1",
-			diskGen:           1,
-			diskAccessToken:   "new-rotated-token",
-			diskExpiry:        &futureExpiry,
-			wantNeedsAuth:     false,
-			wantTokenReqs:     0,
-			wantReturnedToken: "new-rotated-token",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			server := startTLSOAuthTestServer(t, newOAuthScript().handleJSON("/token", flowTestTokenSuccess("refreshed-access-token", "refreshed-refresh-token", "")))
-			store, _ := newStoreTestRoot(t)
-			record := tokenManagerTestRecord(server.URL+"/token", tokenManagerTestIssuer, tokenManagerTestEndpoint)
-			record.SignInID = tc.diskSignInID
-			record.SignInGeneration = tc.diskGen
-			record.AccessToken = tc.diskAccessToken
-			record.RefreshToken = "disk-refresh-token"
-			record.Expiry = tc.diskExpiry
-			saveStoreTestToken(t, store, record)
-
-			manager := NewTokenManager(store, ManagerOptions{
-				HTTPClient: server.Client,
-				Now:        func() time.Time { return tokenManagerTestNow },
-			})
-			got, attempted, err := manager.refresh(context.Background(), tokenManagerTestEndpoint, tokenManagerTestIssuer, tc.failedAccessToken, Config{}, tc.opts)
-			if tc.wantNeedsAuth {
-				requireAuthErrorKind(t, err, ErrKindNeedsAuth)
-				if attempted {
-					t.Fatal("refresh reported attempted=true on mismatched sign-in")
-				}
-				if gotReqs := len(server.Requests()); gotReqs != 0 {
-					t.Fatalf("token endpoint received %d requests, want 0", gotReqs)
-				}
-				stored, found, loadErr := store.LoadToken(tokenManagerTestIssuer, tokenManagerTestEndpoint)
-				if loadErr != nil || !found {
-					t.Fatalf("LoadToken = (%+v, found=%v, err=%v)", stored, found, loadErr)
-				}
-				if stored.AccessToken != tc.diskAccessToken || stored.RefreshToken != "disk-refresh-token" || stored.State != TokenStateOK {
-					t.Fatalf("disk record mutated after mismatched sign-in: %+v", stored)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("refresh: %v", err)
-			}
-			if got.AccessToken != tc.wantReturnedToken {
-				t.Fatalf("returned AccessToken = %q, want %q", got.AccessToken, tc.wantReturnedToken)
-			}
-			if gotReqs := len(server.Requests()); gotReqs != tc.wantTokenReqs {
-				t.Fatalf("token endpoint received %d requests, want %d", gotReqs, tc.wantTokenReqs)
-			}
-		})
-	}
 }
 
 func TestTokenManager_RefreshPendingSemantics(t *testing.T) {
@@ -2322,12 +2187,14 @@ func TestBuildRefreshedRecordPersistsRequestedScopesWhenResponseOmitsScope(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			manager := &TokenManager{now: func() time.Time { return tokenManagerTestNow }}
 			current := TokenRecord{
-				Version:       1,
-				Issuer:        tokenManagerTestIssuer,
-				Endpoint:      tokenManagerTestEndpoint,
-				GrantedScopes: tc.grantedScopes,
-				AccessToken:   "old-access",
-				State:         TokenStateOK,
+				Version:          1,
+				Issuer:           tokenManagerTestIssuer,
+				Endpoint:         tokenManagerTestEndpoint,
+				GrantedScopes:    tc.grantedScopes,
+				SignInID:         "signin-refresh-build",
+				SignInGeneration: 1,
+				AccessToken:      "old-access",
+				State:            TokenStateOK,
 			}
 			updated, err := manager.buildRefreshedRecord(current, TokenResponse{
 				AccessToken: "new-access",

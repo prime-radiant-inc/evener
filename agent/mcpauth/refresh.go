@@ -263,20 +263,9 @@ type refreshOptions struct {
 }
 
 // matchesExpectedSignIn reports whether record belongs to the same sign-in as
-// (expectedSignInID, expectedGen, expectedAccessToken), requiring an exact
-// access-token match for legacy records that carry neither SignInID nor
-// SignInGeneration.
-func matchesExpectedSignIn(record TokenRecord, expectedSignInID string, expectedGen int64, expectedAccessToken string) bool {
-	if record.SignInID != expectedSignInID {
-		return false
-	}
-	if (expectedGen > 0 || record.SignInGeneration > 0) && record.SignInGeneration != expectedGen {
-		return false
-	}
-	if expectedSignInID == "" && expectedGen <= 0 && expectedAccessToken != "" && record.AccessToken != expectedAccessToken {
-		return false
-	}
-	return true
+// (expectedSignInID, expectedGen).
+func matchesExpectedSignIn(record TokenRecord, expectedSignInID string, expectedGen int64) bool {
+	return record.SignInID == expectedSignInID && record.SignInGeneration == expectedGen
 }
 
 // Refresh rotates the stored credential for (issuer, canonicalEndpoint) under
@@ -355,8 +344,8 @@ func (m *TokenManager) refresh(ctx context.Context, canonicalEndpoint, issuer, f
 	}
 	signInMatches := true
 	if opts.checkSignIn {
-		signInMatches = matchesExpectedSignIn(current, opts.expectedSignInID, opts.expectedGen, failedAccessToken)
-	} else if !snapshotFound || !matchesExpectedSignIn(current, snapshot.SignInID, snapshot.SignInGeneration, snapshot.AccessToken) {
+		signInMatches = matchesExpectedSignIn(current, opts.expectedSignInID, opts.expectedGen)
+	} else if !snapshotFound || !matchesExpectedSignIn(current, snapshot.SignInID, snapshot.SignInGeneration) {
 		signInMatches = false
 	}
 	if !signInMatches {
@@ -912,7 +901,7 @@ func (m *TokenManager) addPendingScopesForCredential(ctx context.Context, canoni
 		}
 	}
 	if checkSignInID {
-		if !matchesExpectedSignIn(record, expectedSignInID, expectedGeneration, expectedAccessToken) {
+		if !matchesExpectedSignIn(record, expectedSignInID, expectedGeneration) {
 			return record, false, nil
 		}
 	} else {
