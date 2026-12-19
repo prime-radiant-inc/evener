@@ -265,6 +265,10 @@ refusal, as do a stale or unknown run receipt and a spent limit. A child that
 ended without advertising ACP `session/resume` cannot be resumed after its
 process exits, so the follow-up is refused and the child stays closed.
 
+A child that fails to start settles its run failed. The reason is the failure
+class and the text is the diagnostic's summary, which the parent reads with
+`delegate_read`. The harness's own output stays in the host record.
+
 A root whose profile id is `pi` never gains this surface, just as it never gains
 the tools: Pi's pinned connector does not forward session servers. A Pi
 installation can still be a delegated child, because a child is handed no MCP

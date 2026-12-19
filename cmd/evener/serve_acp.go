@@ -693,11 +693,13 @@ func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, pro
 
 // recordLaunchDiagnostic files why a harness failed to launch in its profile's
 // history. A failure to file it never changes the launch's outcome.
-func recordLaunchDiagnostic(ctx context.Context, out io.Writer, in acplaunch.Input) {
+func recordLaunchDiagnostic(ctx context.Context, out io.Writer, in acplaunch.Input) (acpdiag.Diagnostic, bool) {
 	in.Now = time.Now()
-	if d, ok := acplaunch.Diagnose(ctx, in); ok {
+	d, ok := acplaunch.Diagnose(ctx, in)
+	if ok {
 		reportDiagnosticFailure(out, in.ID, acpdiag.Record(in.Root, d))
 	}
+	return d, ok
 }
 
 // reportDiagnosticFailure notes that a launch diagnostic could not be saved.
