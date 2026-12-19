@@ -395,17 +395,11 @@ struct ActionGroupLine: View {
         let countLabel = Text(
             "^[\(tally.count) action](inflect: true)",
             comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
-        // The mark stands beside the row's button rather than inside it, so
-        // it is an element of its own that VoiceOver reads and a test finds.
-        // It is drawn in a mark column of its own over the button's empty
-        // one, so its frame is the mark's and not the row's.
         ZStack(alignment: .topLeading) {
             if let signal {
-                RowMarkColumn {
-                    StatusMark(signal).accessibilityIdentifier(signal == .working
-                        ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
-                }
-                .padding(.top, Metrics.rowLineInset)
+                RowSlotMark(
+                    signal: signal,
+                    identifier: signal == .working ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
             }
             Button(action: toggle) {
                 RowSlot { FoldLine(words: countLabel, kept: failedWords, isOpen: isOpen) }

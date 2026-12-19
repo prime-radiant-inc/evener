@@ -161,7 +161,8 @@ struct TranscriptBlockView: View, Equatable {
         case .failure(let failure):
             switch failure.kind {
             case .turn(let error):
-                TurnFailure(scope: scope, error: error, turnId: row.turnId)
+                TurnFailure(
+                    scope: scope, error: error, retryable: block.isRetryableFailure, isOpen: isOpen, toggle: toggle)
             case .warning(let warning):
                 WarningChip(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
             case .thought(let text, _):
@@ -334,17 +335,22 @@ private struct ReplyMenu: View {
     }
 }
 
-/// A failed turn's cap. Retry belongs to the conversation's last turn only,
-/// so only that turn's cap asks the session whether it may.
+/// A failed turn: a card while Retry can still act on it, which asks the
+/// session whether retrying would do something now; a row after that.
 private struct TurnFailure: View {
     let scope: SessionScope
     let error: TurnError
-    let turnId: String?
+    let retryable: Bool
+    let isOpen: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        let isLast = turnId != nil && scope.thread.model?.turns.last?.id == turnId
-        FailureCap(error: error, retry: isLast ? scope.retryEligibility : nil) {
-            scope.retry()
+        if retryable {
+            FailedTurnCard(error: error, retry: scope.retryEligibility) {
+                scope.retry()
+            }
+        } else {
+            FailedTurnRow(error: error, isOpen: isOpen, toggle: toggle)
         }
     }
 }

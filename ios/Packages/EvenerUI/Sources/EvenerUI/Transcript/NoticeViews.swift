@@ -379,6 +379,132 @@ struct FailureCap: View {
     }
 }
 
+/// What a failed turn says: its title, its message unless that only repeats
+/// the title, and what to do about it.
+private struct TurnFailureWords {
+    let title: String?
+    let message: String?
+    let hint: String?
+
+    init(_ error: TurnError) {
+        let title = error.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = error.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hint = error.hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.title = title.isEmpty ? nil : title
+        self.message = message.isEmpty || message == title ? nil : message
+        self.hint = hint.isEmpty ? nil : hint
+    }
+}
+
+/// The failed turn Retry can still act on: a card, because retrying is
+/// something to do, as the Board's deck shows it. Retry shows while the
+/// session says retrying would do something, and can be pressed when the
+/// session allows it now.
+struct FailedTurnCard: View {
+    let error: TurnError
+    /// Whether Retry shows, and whether it can be pressed; nil hides it.
+    let retry: RetryEligibility?
+    let onRetry: () -> Void
+
+    var body: some View {
+        let words = TurnFailureWords(error)
+        // The design system's card; EvenerCore names the Board's deck entry
+        // the same.
+        EvenerDesign.NeedsYouCard(
+            .failed,
+            state: Text("Failed", comment: "State word on the card of a failed turn in the transcript."),
+            session: words.title.map { Text(verbatim: $0) }
+                ?? Text("This turn failed", comment: "Heading of the card of a failed turn that has no title of its own.")
+        ) {
+            if let message = words.message {
+                Text(verbatim: message)
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .textSelection(.enabled)
+            }
+            if let hint = words.hint {
+                Text(verbatim: hint)
+                    .textStyle(.caption)
+                    .foregroundStyle(Theme.inkTertiary)
+            }
+        } actions: {
+            if retry == .allowed || retry == .pendingInputOwned || retry == .pendingNotReady {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    Button(action: onRetry) {
+                        Text("Retry", comment: "Button on the card of a failed turn: asks the agent to continue.")
+                    }
+                    .buttonStyle(.ink)
+                    .disabled(retry != .allowed)
+                    .accessibilityIdentifier("transcript.retry")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("transcript.row.failure")
+    }
+}
+
+/// An older failed turn, which Retry no longer acts on: a row with the
+/// failed mark in its column. It opens in place to what failed and what to
+/// do about it; one with nothing more to say opens to nothing and is never
+/// cut.
+struct FailedTurnRow: View {
+    let error: TurnError
+    let isOpen: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let words = TurnFailureWords(error)
+        let opens = words.message != nil || words.hint != nil
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                RowSlotMark(signal: .failed, identifier: "transcript.mark.failed")
+                if opens {
+                    Button(action: toggle) {
+                        RowSlot { FoldLine(words: line(words), isOpen: isOpen) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(line(words))
+                    .accessibilityValue(foldedValue(isOpen))
+                } else {
+                    RowSlot { FoldLine.text(line(words), isOpen: false, folds: false) }
+                        .accessibilityElement(children: .combine)
+                }
+            }
+            if opens, isOpen {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    if let message = words.message {
+                        Text(verbatim: message)
+                            .textStyle(.supporting)
+                            .foregroundStyle(Theme.inkSecondary)
+                            .textSelection(.enabled)
+                    }
+                    if let hint = words.hint {
+                        Text(verbatim: hint)
+                            .textStyle(.caption)
+                            .foregroundStyle(Theme.inkTertiary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("transcript.opened")
+                .underRow()
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("transcript.row.failedTurn")
+    }
+
+    /// That the turn failed, in the failure's ink, then its title.
+    private func line(_ words: TurnFailureWords) -> Text {
+        let failed = Text("Turn failed", comment: "The row of an older failed turn, before the failure's title.")
+            .foregroundStyle(Signal.failed.ink)
+        guard let title = words.title else { return failed }
+        return Text("\(failed) \(Text(verbatim: title))", comment: "The row of an older failed turn: that it failed, then the failure's title.")
+    }
+}
+
 /// When a turn began, where the transcript pauses long enough to say.
 struct TimeMarker: View {
     let date: Date
