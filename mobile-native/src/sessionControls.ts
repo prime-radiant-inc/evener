@@ -79,6 +79,11 @@ function isLostReply(cause: unknown): boolean {
 	return cause.evenerErrorInfo === "sessionUnavailable";
 }
 
+export interface ResumeRefusal {
+	error: string;
+	harnessDiagnostic: HarnessDiagnosticReport | null;
+}
+
 /** The facts about one session that outlive any one binding of it.
  *
  * A controller is built per binding and thrown away when the screen rebinds -
@@ -87,6 +92,13 @@ function isLostReply(cause: unknown): boolean {
  * it, or the replacement starts believing a projection that has not caught up.
  */
 export interface ControlsSession {
+	/** The hub's refusal of the reader's last resume, or null once they retry.
+	 * A resume recycles the transport before it sends, which retires the
+	 * controls that started it, so the refusal arrives at a binding that never
+	 * sent the request and has to outlive the one that did. */
+	resumeRefusal(): ResumeRefusal | null;
+	/** Records the last resume's refusal, or clears it. */
+	recordResumeRefusal(refusal: ResumeRefusal | null): void;
 	/** Whether the session's store has published an authoritative projection.
 	 * `refresh` resolving does not answer that: a read a newer one supersedes is
 	 * discarded without throwing, and a discarded read leaves the projection
@@ -160,7 +172,13 @@ export function sessionFacts(
 	const changed = () => {
 		for (const listener of listeners) listener();
 	};
+	let resumeRefusal: ResumeRefusal | null = null;
 	const facts: ControlsSession = {
+		resumeRefusal: () => resumeRefusal,
+		recordResumeRefusal: (refusal) => {
+			resumeRefusal = refusal;
+			changed();
+		},
 		published,
 		...(projected === undefined ? {} : { projected }),
 		unread: () => unread,
@@ -315,7 +333,14 @@ export class SessionControls {
 		// set that is being retired.
 		private session: ControlsSession = detachedSession(),
 	) {
-		this.state = { ...this.state, catalog, unread: session.unread() };
+		this.state = { ...this.state, ...this.resumeRefusalState(), catalog, unread: session.unread() };
+	}
+	/** The session's recorded resume refusal as controls state: what a binding
+	 * built after the refusal arrived still shows. Empty while there is none. */
+	private resumeRefusalState(): Partial<ControlsState> {
+		const refusal = this.session.resumeRefusal();
+		if (refusal === null) return {};
+		return { lastAction: "resume", error: refusal.error, harnessDiagnostic: refusal.harnessDiagnostic };
 	}
 	/** The controls' snapshot, with the session's record read through it. A set
 	 * this binding dispatched can settle after it is superseded, and a
@@ -344,7 +369,7 @@ export class SessionControls {
 	private watchSession() {
 		if (this.unwatch !== null || this.disposed) return;
 		this.unwatch = this.session.watch(() => {
-			if (!this.disposed) this.publish({ unread: this.session.unread() });
+			if (!this.disposed) this.publish({ unread: this.session.unread(), ...this.resumeRefusalState() });
 		});
 		const unread = this.session.unread();
 		if (unread !== this.state.unread) this.publish({ unread });
@@ -535,6 +560,7 @@ export class SessionControls {
 			this.state.pending
 		)
 			return false;
+		if (kind === "resume") this.session.recordResumeRefusal(null);
 		this.publish({
 			pending: kind,
 			lastAction: kind,
@@ -749,6 +775,12 @@ export class SessionControls {
 				// projection that write may have invalidated.
 				this.session.record(kind === "changeModel" ? "model" : "vision", { state: "unknown" });
 				if (!this.disposed) this.publish({ unread: this.session.unread() });
+			}
+			// The controls that sent a resume are retired by the transport recycle
+			// it starts, so its refusal is the session's to hold: the binding that
+			// replaced them is the one the reader is looking at when it arrives.
+			if (kind === "resume") {
+				this.session.recordResumeRefusal({ error: failure, harnessDiagnostic: harnessDiagnosticOf(cause) ?? null });
 			}
 			if (this.ends(failure, kind)) return false;
 			this.publish({
