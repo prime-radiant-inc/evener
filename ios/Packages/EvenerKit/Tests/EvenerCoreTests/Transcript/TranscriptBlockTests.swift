@@ -611,6 +611,42 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.suffix(4).map(\.lead) == [.follows, .continues, .continues, .continues])
     }
 
+    @Test func aNoticeOfSomethingThatFailedIsAFailureAndAConcernIsNot() {
+        func system(_ id: String, _ kind: ThreadItemEventKind, exitCode: Int? = nil) -> ItemModel {
+            makeItem(id, "systemMessage", text: "\(id) happened") {
+                $0.eventKind = kind
+                $0.exitCode = exitCode
+            }
+        }
+        let items = [
+            system("error", .error),
+            system("hook-failed", .hookCompleted, exitCode: 127),
+            system("attention", .warning),
+            system("loop", .loopDetection),
+            system("turn-limit", .turnLimit),
+            system("hook-ran", .hookCompleted, exitCode: 0),
+        ]
+        var everything = TranscriptVerbosity.full
+        everything.advanced.hookExits = .all
+        everything.advanced.systemEvents = true
+        let notices = Dictionary(uniqueKeysWithValues: sessionRows([makeTurn(items)], verbosity: everything).compactMap {
+            row -> (String, Notice)? in
+            guard case .notice(let notice) = row.content else { return nil }
+            return (row.id, notice)
+        })
+
+        // What failed: an error event and a hook that exited nonzero.
+        #expect(notices["error"]?.reportsFailure == true)
+        #expect(notices["hook-failed"]?.reportsFailure == true)
+        // A concern, where nothing has failed yet, needs the person and is
+        // not a failure.
+        for id in ["attention", "loop", "turn-limit"] {
+            #expect(notices[id]?.needsAttention == true, "\(id) does not need attention")
+            #expect(notices[id]?.reportsFailure == false, "\(id) reports a failure")
+        }
+        #expect(notices["hook-ran"]?.reportsFailure == false)
+    }
+
     @Test(arguments: [TranscriptVerbosity.chat, .intent, .full])
     func aFailedTurnStatesItsErrorOnce(_ level: TranscriptVerbosity) {
         func error(_ id: String, _ text: String, turnId: String) -> ItemModel {
