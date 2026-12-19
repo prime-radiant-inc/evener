@@ -6,10 +6,11 @@ type OutputRead = { state: "loading" | "unavailable" | "cleared" } | { state: "r
 
 // HarnessLastFailure shows the Summary-tier record of a harness's latest failed
 // launch. It reads the row's wire fields only and never changes the row's
-// connection result or actions. Its owner keys it by the failure, so output
-// read here always belongs to the failure shown beside it. A ready reply is
-// reused until the failure changes; any other outcome is read again on the
-// next expand.
+// connection result or actions. Its owner keys it by the failure, so the
+// component remounts when a poll delivers a different failure. Until that
+// poll, up to one poll interval, expanded output can belong to a failure newer
+// than the summary shown beside it. A ready reply is reused until the
+// component remounts; any other outcome is read again on the next expand.
 export function HarnessLastFailure({
   client,
   host,

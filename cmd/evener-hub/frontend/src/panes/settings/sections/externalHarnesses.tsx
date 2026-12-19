@@ -12,6 +12,9 @@ import { useSettingsPoll } from "./useSettingsPoll";
 type Inventory = MethodTypes["evener/harness/list"]["result"];
 type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
+
+// A recorded failure is display-only, so it never dismisses an open confirm.
+const withoutFailure = ({ lastFailure: _, ...rest }: Entry) => rest;
 const verbs = {
   install: "Install connector",
   enable: "Enable",
@@ -120,10 +123,9 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
       setConfirm((current) => {
         if (!current || current.host !== reply.host || current.account !== reply.account) return null;
         const entry = reply.entries.find((row) => row.id === current.entry.id);
-        // A failure recorded after the dialog opened does not change what the dialog confirms.
-        const { lastFailure: _latest, ...now } = entry ?? {};
-        const { lastFailure: _opened, ...opened } = current.entry;
-        return entry && JSON.stringify(now) === JSON.stringify(opened) ? { ...current, entry } : null;
+        return entry && JSON.stringify(withoutFailure(entry)) === JSON.stringify(withoutFailure(current.entry))
+          ? { ...current, entry }
+          : null;
       });
     } catch {
       if (ticket !== seq.current) return;
@@ -238,10 +240,10 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                   )}
                   {entry.shadowed?.map((copy) => (
                     <div key={`${copy.program}:${copy.path}`} data-shadowed={copy.state}>
+                      {copy.program} at <code>{copy.path}</code>:{" "}
                       {copy.state === "not_executable"
-                        ? "Present but cannot run (no execute permission, or a dangling link)"
-                        : "Not used, an earlier copy takes precedence"}{" "}
-                      ({copy.program}): <code>{copy.path}</code>
+                        ? "present but cannot run (no execute permission, or a broken link)"
+                        : "not used, an earlier copy on the search path takes precedence"}
                     </div>
                   ))}
                   {entry.missing && (

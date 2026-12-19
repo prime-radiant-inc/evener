@@ -103,9 +103,8 @@ var hostRequestMethods = map[string]struct{}{
 	// point: path validation, auto-completion, directory creation, recent
 	// projects, harnesses, and the slash catalog must describe the selected host,
 	// not the controller. They are read-mostly; the only mutation is creating the
-	// directory the user just asked for (dirs/create), and none exposes more
-	// secret material than the admin families above already carry, harness
-	// diagnostic output included. Without these rows a remote
+	// directory the user just asked for (dirs/create), and none exposes a secret
+	// the admin families above do not already carry. Without these rows a remote
 	// settings pane or spawn form fails closed with appwire.InvalidParams.
 	MethodEvenerPathsComplete:  {},
 	MethodEvenerFilesSearch:    {},
