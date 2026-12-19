@@ -203,10 +203,18 @@ class EvenerUITestCase: XCTestCase {
                                  file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let transcript = waitFor("transcript", file: file, line: line)
         let target = element(identifier)
+        // Where the target was before a drag toward later rows.
+        var rest: CGFloat?
         for _ in 0..<22 {
             let frame = transcript.frame
-            let bars = ["conversation.heading", "conversation.status", "find.field", "find.done"]
-                .map(element).filter(\.exists).map(\.frame.maxY)
+            // The session's heading scrolls away while reading earlier, and
+            // the navigation bar then covers the transcript's top. On a
+            // Duo's cover the system's vertical bar beside the content is a
+            // navigation bar too, and covers nothing.
+            let navigation = app.navigationBars.allElementsBoundByIndex
+                .filter { $0.exists && $0.frame.width > frame.width / 2 }
+            let bars = (["conversation.heading", "conversation.status", "find.field", "find.done"]
+                .map(element).filter(\.exists) + navigation).map(\.frame.maxY)
             let keyboard = app.keyboards.firstMatch
             let dock = element("dock.field")
             let top = max(frame.minY, bars.max() ?? frame.minY) + 12
@@ -216,7 +224,14 @@ class EvenerUITestCase: XCTestCase {
             bottom -= 12
             let center = target.exists ? target.frame.midY : nil
             if let center, center >= top && center <= bottom && target.isHittable { return target }
+            // The transcript's last rows rest where its end puts them, which
+            // can be a little under the reading area. One that a drag toward
+            // later rows did not move can come no higher; clear of the dock,
+            // it takes a tap where it is.
+            if let center, let rest, abs(center - rest) < 1, target.isHittable,
+               !dock.exists || target.frame.maxY < dock.frame.minY { return target }
             let earlier = center.map { $0 < top } ?? searchEarlier
+            rest = earlier ? nil : center
             let distance = min(140, (bottom - top) * 0.5)
             let midpoint = (top + bottom) / 2
             let origin = transcript.coordinate(withNormalizedOffset: .zero)

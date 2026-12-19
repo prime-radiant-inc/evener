@@ -279,6 +279,7 @@ no router (reserved).
 | `evener/harnesses/list` | hub | [HarnessListParams](#harnesslistparams) | [HarnessListResponse](#harnesslistresponse) | Lists available harness descriptors. |
 | `evener/harness/list` | hub | [EmptyParams](#emptyparams) | [HarnessInventoryResponse](#harnessinventoryresponse) | Lists external harnesses and operations on this host. |
 | `evener/harness/action` | hub | [HarnessActionParams](#harnessactionparams) | [HarnessActionResponse](#harnessactionresponse) | Starts an external harness operation on this host. |
+| `evener/harness/diagnostic` | hub | [HarnessDiagnosticParams](#harnessdiagnosticparams) | [HarnessDiagnosticResponse](#harnessdiagnosticresponse) | Reads one external harness's latest recorded launch failure on this host: the full diagnostic and its plain-text rendering, or an empty response when none is recorded. |
 | `evener/harness/options` | hub | [HarnessOptionsParams](#harnessoptionsparams) | [HarnessOptionsResponse](#harnessoptionsresponse) | Lists the config option selectors one external harness advertises for new sessions. |
 | `evener/upgrade` | hub | [UpgradeParams](#upgradeparams) | [UpgradeResponse](#upgraderesponse) | Performs or reports an Evener binary upgrade. |
 | `evener/update/check` | hub | [UpdateCheckParams](#updatecheckparams) | [UpdateCheckResponse](#updatecheckresponse) | Compares the running hub build against a release channel's current commit and reports whether that channel's build can be installed. |
@@ -1663,6 +1664,15 @@ Underlying Go kind: `string` (no struct fields).
 | `operation` | [appwire.HarnessOperation](#harnessoperation) |  |  |
 
 
+### `HarnessCandidate`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `program` | string |  |  |
+| `path` | string |  |  |
+| `state` | string |  |  |
+
+
 ### `HarnessConfigOption`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1703,6 +1713,47 @@ Underlying Go kind: `string` (no struct fields).
 | `configOptions` | [][appwire.HarnessConfigOption](#harnessconfigoption) | yes |  |
 
 
+### `HarnessDiagnostic`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+| `time` | int64 | yes |  |
+| `launcher` | string |  |  |
+| `workingDir` | string | yes |  |
+| `class` | string |  |  |
+| `headline` | string |  |  |
+| `nextStep` | string |  |  |
+| `step` | string | yes |  |
+| `elapsedMs` | int64 |  |  |
+| `exit` | [appwire.HarnessExit](#harnessexit) |  |  |
+| `resolution` | [appwire.HarnessResolution](#harnessresolution) |  |  |
+| `initializeName` | string | yes |  |
+| `initializeVersion` | string | yes |  |
+| `agentVersion` | string | yes |  |
+| `path` | string | yes |  |
+| `account` | string | yes |  |
+| `declaredEnv` | [][appwire.HarnessEnvName](#harnessenvname) | yes |  |
+| `peer` | \*[appwire.HarnessPeerError](#harnesspeererror) | yes |  |
+| `stderr` | string | yes |  |
+| `error` | string | yes |  |
+
+
+### `HarnessDiagnosticParams`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `id` | string |  |  |
+
+
+### `HarnessDiagnosticResponse`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `diagnostic` | \*[appwire.HarnessDiagnostic](#harnessdiagnostic) | yes |  |
+| `text` | string | yes |  |
+
+
 ### `HarnessEntry`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1731,6 +1782,26 @@ Underlying Go kind: `string` (no struct fields).
 | `agentVersion` | string | yes |  |
 | `missing` | \*[appwire.HarnessMissing](#harnessmissing) | yes |  |
 | `leftover` | bool | yes |  |
+| `shadowed` | [][appwire.HarnessCandidate](#harnesscandidate) | yes |  |
+| `lastFailure` | \*[appwire.HarnessDiagnostic](#harnessdiagnostic) | yes |  |
+
+
+### `HarnessEnvName`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `name` | string |  |  |
+| `set` | bool |  |  |
+
+
+### `HarnessExit`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `code` | int |  |  |
+| `signal` | string |  |  |
+| `byEvener` | bool |  |  |
+| `confirmed` | bool |  |  |
 
 
 ### `HarnessInventoryResponse`
@@ -1787,6 +1858,15 @@ Underlying Go kind: `struct` (no struct fields).
 | `options` | [][appwire.HarnessConfigOption](#harnessconfigoption) |  |  |
 
 
+### `HarnessPeerError`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `code` | int |  |  |
+| `message` | string |  |  |
+| `data` | jsontext.Value | yes |  |
+
+
 ### `HarnessRecipe`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1796,6 +1876,25 @@ Underlying Go kind: `struct` (no struct fields).
 | `sources` | []string |  |  |
 | `supported` | bool |  |  |
 | `unsupportedReason` | string | yes |  |
+
+
+### `HarnessResolution`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `source` | string | yes |  |
+| `registryPath` | string | yes |  |
+| `connector` | string | yes |  |
+| `connectorVersion` | string | yes |  |
+| `agent` | string | yes |  |
+| `agentPath` | string | yes |  |
+| `command` | string | yes |  |
+| `agentRealPath` | string | yes |  |
+| `node` | string | yes |  |
+| `missing` | \*[appwire.HarnessMissing](#harnessmissing) | yes |  |
+| `launchBlocked` | bool | yes |  |
+| `shadowed` | [][appwire.HarnessCandidate](#harnesscandidate) | yes |  |
+| `registryError` | string | yes |  |
 
 
 ### `HistoryChanges`

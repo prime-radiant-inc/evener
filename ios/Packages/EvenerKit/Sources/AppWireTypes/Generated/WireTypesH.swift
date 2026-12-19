@@ -136,6 +136,46 @@ public struct HarnessActionResponse: Codable, Hashable, Sendable {
     }
 }
 
+public struct HarnessCandidate: Codable, Hashable, Sendable {
+    public var program: String
+    public var path: String
+    public var state: String
+
+    public init(
+        program: String = "",
+        path: String = "",
+        state: String = ""
+    ) {
+        self.program = program
+        self.path = path
+        self.state = state
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case program
+        case path
+        case state
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessCandidate()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.program = try container.decodeIfPresent(String.self, forKey: .program) ?? ""
+        self.path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        self.state = try container.decodeIfPresent(String.self, forKey: .state) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.program, forKey: .program)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.state, forKey: .state)
+    }
+}
+
 public struct HarnessConfigOption: Codable, Hashable, Sendable {
     public var id: String
     public var label: String
@@ -341,6 +381,234 @@ public struct HarnessDescriptor: Codable, Hashable, Sendable {
     }
 }
 
+public struct HarnessDiagnostic: Codable, Hashable, Sendable {
+    public var id: String
+    public var time: Int
+    public var launcher: String
+    public var workingDir: String
+    public var `class`: String
+    public var headline: String
+    public var nextStep: String
+    public var step: String
+    public var elapsedMs: Int
+    public var exit: HarnessExit
+    public var resolution: HarnessResolution
+    public var initializeName: String
+    public var initializeVersion: String
+    public var agentVersion: String
+    public var path: String
+    public var account: String
+    public var declaredEnv: [HarnessEnvName]
+    public var peer: HarnessPeerError?
+    public var stderr: String
+    public var error: String
+
+    public init(
+        id: String = "",
+        time: Int = 0,
+        launcher: String = "",
+        workingDir: String = "",
+        `class`: String = "",
+        headline: String = "",
+        nextStep: String = "",
+        step: String = "",
+        elapsedMs: Int = 0,
+        exit: HarnessExit = HarnessExit(),
+        resolution: HarnessResolution = HarnessResolution(),
+        initializeName: String = "",
+        initializeVersion: String = "",
+        agentVersion: String = "",
+        path: String = "",
+        account: String = "",
+        declaredEnv: [HarnessEnvName] = [],
+        peer: HarnessPeerError? = nil,
+        stderr: String = "",
+        error: String = ""
+    ) {
+        self.id = id
+        self.time = time
+        self.launcher = launcher
+        self.workingDir = workingDir
+        self.`class` = `class`
+        self.headline = headline
+        self.nextStep = nextStep
+        self.step = step
+        self.elapsedMs = elapsedMs
+        self.exit = exit
+        self.resolution = resolution
+        self.initializeName = initializeName
+        self.initializeVersion = initializeVersion
+        self.agentVersion = agentVersion
+        self.path = path
+        self.account = account
+        self.declaredEnv = declaredEnv
+        self.peer = peer
+        self.stderr = stderr
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case time
+        case launcher
+        case workingDir
+        case `class`
+        case headline
+        case nextStep
+        case step
+        case elapsedMs
+        case exit
+        case resolution
+        case initializeName
+        case initializeVersion
+        case agentVersion
+        case path
+        case account
+        case declaredEnv
+        case peer
+        case stderr
+        case error
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessDiagnostic()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.time = try container.decodeIfPresent(Int.self, forKey: .time) ?? 0
+        self.launcher = try container.decodeIfPresent(String.self, forKey: .launcher) ?? ""
+        self.workingDir = try container.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
+        self.`class` = try container.decodeIfPresent(String.self, forKey: .`class`) ?? ""
+        self.headline = try container.decodeIfPresent(String.self, forKey: .headline) ?? ""
+        self.nextStep = try container.decodeIfPresent(String.self, forKey: .nextStep) ?? ""
+        self.step = try container.decodeIfPresent(String.self, forKey: .step) ?? ""
+        self.elapsedMs = try container.decodeIfPresent(Int.self, forKey: .elapsedMs) ?? 0
+        self.exit = try container.decodeIfPresent(HarnessExit.self, forKey: .exit) ?? HarnessExit()
+        self.resolution = try container.decodeIfPresent(HarnessResolution.self, forKey: .resolution) ?? HarnessResolution()
+        self.initializeName = try container.decodeIfPresent(String.self, forKey: .initializeName) ?? ""
+        self.initializeVersion = try container.decodeIfPresent(String.self, forKey: .initializeVersion) ?? ""
+        self.agentVersion = try container.decodeIfPresent(String.self, forKey: .agentVersion) ?? ""
+        self.path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        self.account = try container.decodeIfPresent(String.self, forKey: .account) ?? ""
+        self.declaredEnv = try container.decodeIfPresent([HarnessEnvName].self, forKey: .declaredEnv) ?? []
+        self.peer = try container.decodeIfPresent(HarnessPeerError.self, forKey: .peer)
+        self.stderr = try container.decodeIfPresent(String.self, forKey: .stderr) ?? ""
+        self.error = try container.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        if self.time != 0 {
+            try container.encode(self.time, forKey: .time)
+        }
+        try container.encode(self.launcher, forKey: .launcher)
+        if !self.workingDir.isEmpty {
+            try container.encode(self.workingDir, forKey: .workingDir)
+        }
+        try container.encode(self.`class`, forKey: .`class`)
+        try container.encode(self.headline, forKey: .headline)
+        try container.encode(self.nextStep, forKey: .nextStep)
+        if !self.step.isEmpty {
+            try container.encode(self.step, forKey: .step)
+        }
+        try container.encode(self.elapsedMs, forKey: .elapsedMs)
+        try container.encode(self.exit, forKey: .exit)
+        try container.encode(self.resolution, forKey: .resolution)
+        if !self.initializeName.isEmpty {
+            try container.encode(self.initializeName, forKey: .initializeName)
+        }
+        if !self.initializeVersion.isEmpty {
+            try container.encode(self.initializeVersion, forKey: .initializeVersion)
+        }
+        if !self.agentVersion.isEmpty {
+            try container.encode(self.agentVersion, forKey: .agentVersion)
+        }
+        if !self.path.isEmpty {
+            try container.encode(self.path, forKey: .path)
+        }
+        if !self.account.isEmpty {
+            try container.encode(self.account, forKey: .account)
+        }
+        if !self.declaredEnv.isEmpty {
+            try container.encode(self.declaredEnv, forKey: .declaredEnv)
+        }
+        try container.encodeIfPresent(self.peer, forKey: .peer)
+        if !self.stderr.isEmpty {
+            try container.encode(self.stderr, forKey: .stderr)
+        }
+        if !self.error.isEmpty {
+            try container.encode(self.error, forKey: .error)
+        }
+    }
+}
+
+public struct HarnessDiagnosticParams: Codable, Hashable, Sendable {
+    public var id: String
+
+    public init(
+        id: String = ""
+    ) {
+        self.id = id
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessDiagnosticParams()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+    }
+}
+
+public struct HarnessDiagnosticResponse: Codable, Hashable, Sendable {
+    public var diagnostic: HarnessDiagnostic?
+    public var text: String
+
+    public init(
+        diagnostic: HarnessDiagnostic? = nil,
+        text: String = ""
+    ) {
+        self.diagnostic = diagnostic
+        self.text = text
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case diagnostic
+        case text
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessDiagnosticResponse()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.diagnostic = try container.decodeIfPresent(HarnessDiagnostic.self, forKey: .diagnostic)
+        self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(self.diagnostic, forKey: .diagnostic)
+        if !self.text.isEmpty {
+            try container.encode(self.text, forKey: .text)
+        }
+    }
+}
+
 public struct HarnessEntry: Codable, Hashable, Sendable {
     public var id: String
     public var label: String
@@ -366,6 +634,8 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
     public var agentVersion: String
     public var missing: HarnessMissing?
     public var leftover: Bool
+    public var shadowed: [HarnessCandidate]
+    public var lastFailure: HarnessDiagnostic?
 
     public init(
         id: String = "",
@@ -391,7 +661,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         agentSource: String = "",
         agentVersion: String = "",
         missing: HarnessMissing? = nil,
-        leftover: Bool = false
+        leftover: Bool = false,
+        shadowed: [HarnessCandidate] = [],
+        lastFailure: HarnessDiagnostic? = nil
     ) {
         self.id = id
         self.label = label
@@ -417,6 +689,8 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.agentVersion = agentVersion
         self.missing = missing
         self.leftover = leftover
+        self.shadowed = shadowed
+        self.lastFailure = lastFailure
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -444,6 +718,8 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         case agentVersion
         case missing
         case leftover
+        case shadowed
+        case lastFailure
     }
 
     public init(from decoder: any Decoder) throws {
@@ -476,6 +752,8 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.agentVersion = try container.decodeIfPresent(String.self, forKey: .agentVersion) ?? ""
         self.missing = try container.decodeIfPresent(HarnessMissing.self, forKey: .missing)
         self.leftover = try container.decodeIfPresent(Bool.self, forKey: .leftover) ?? false
+        self.shadowed = try container.decodeIfPresent([HarnessCandidate].self, forKey: .shadowed) ?? []
+        self.lastFailure = try container.decodeIfPresent(HarnessDiagnostic.self, forKey: .lastFailure)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -534,6 +812,90 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         if self.leftover {
             try container.encode(self.leftover, forKey: .leftover)
         }
+        if !self.shadowed.isEmpty {
+            try container.encode(self.shadowed, forKey: .shadowed)
+        }
+        try container.encodeIfPresent(self.lastFailure, forKey: .lastFailure)
+    }
+}
+
+public struct HarnessEnvName: Codable, Hashable, Sendable {
+    public var name: String
+    public var set: Bool
+
+    public init(
+        name: String = "",
+        set: Bool = false
+    ) {
+        self.name = name
+        self.set = set
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case set
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessEnvName()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.set = try container.decodeIfPresent(Bool.self, forKey: .set) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.set, forKey: .set)
+    }
+}
+
+public struct HarnessExit: Codable, Hashable, Sendable {
+    public var code: Int
+    public var signal: String
+    public var byEvener: Bool
+    public var confirmed: Bool
+
+    public init(
+        code: Int = 0,
+        signal: String = "",
+        byEvener: Bool = false,
+        confirmed: Bool = false
+    ) {
+        self.code = code
+        self.signal = signal
+        self.byEvener = byEvener
+        self.confirmed = confirmed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case code
+        case signal
+        case byEvener
+        case confirmed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessExit()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.code = try container.decodeIfPresent(Int.self, forKey: .code) ?? 0
+        self.signal = try container.decodeIfPresent(String.self, forKey: .signal) ?? ""
+        self.byEvener = try container.decodeIfPresent(Bool.self, forKey: .byEvener) ?? false
+        self.confirmed = try container.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.code, forKey: .code)
+        try container.encode(self.signal, forKey: .signal)
+        try container.encode(self.byEvener, forKey: .byEvener)
+        try container.encode(self.confirmed, forKey: .confirmed)
     }
 }
 
@@ -846,6 +1208,48 @@ public struct HarnessOptionsResponse: Codable, Hashable, Sendable {
     }
 }
 
+public struct HarnessPeerError: Codable, Hashable, Sendable {
+    public var code: Int
+    public var message: String
+    public var data: JSONValue
+
+    public init(
+        code: Int = 0,
+        message: String = "",
+        data: JSONValue = .null
+    ) {
+        self.code = code
+        self.message = message
+        self.data = data
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case code
+        case message
+        case data
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessPeerError()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.code = try container.decodeIfPresent(Int.self, forKey: .code) ?? 0
+        self.message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+        self.data = try container.decodeIfPresent(JSONValue.self, forKey: .data) ?? .null
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.code, forKey: .code)
+        try container.encode(self.message, forKey: .message)
+        if self.data != .null {
+            try container.encode(self.data, forKey: .data)
+        }
+    }
+}
+
 public struct HarnessRecipe: Codable, Hashable, Sendable {
     public var packages: [String]
     public var versions: [String]
@@ -896,6 +1300,130 @@ public struct HarnessRecipe: Codable, Hashable, Sendable {
         try container.encode(self.supported, forKey: .supported)
         if !self.unsupportedReason.isEmpty {
             try container.encode(self.unsupportedReason, forKey: .unsupportedReason)
+        }
+    }
+}
+
+public struct HarnessResolution: Codable, Hashable, Sendable {
+    public var source: String
+    public var registryPath: String
+    public var connector: String
+    public var connectorVersion: String
+    public var agent: String
+    public var agentPath: String
+    public var command: String
+    public var agentRealPath: String
+    public var node: String
+    public var missing: HarnessMissing?
+    public var launchBlocked: Bool
+    public var shadowed: [HarnessCandidate]
+    public var registryError: String
+
+    public init(
+        source: String = "",
+        registryPath: String = "",
+        connector: String = "",
+        connectorVersion: String = "",
+        agent: String = "",
+        agentPath: String = "",
+        command: String = "",
+        agentRealPath: String = "",
+        node: String = "",
+        missing: HarnessMissing? = nil,
+        launchBlocked: Bool = false,
+        shadowed: [HarnessCandidate] = [],
+        registryError: String = ""
+    ) {
+        self.source = source
+        self.registryPath = registryPath
+        self.connector = connector
+        self.connectorVersion = connectorVersion
+        self.agent = agent
+        self.agentPath = agentPath
+        self.command = command
+        self.agentRealPath = agentRealPath
+        self.node = node
+        self.missing = missing
+        self.launchBlocked = launchBlocked
+        self.shadowed = shadowed
+        self.registryError = registryError
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case source
+        case registryPath
+        case connector
+        case connectorVersion
+        case agent
+        case agentPath
+        case command
+        case agentRealPath
+        case node
+        case missing
+        case launchBlocked
+        case shadowed
+        case registryError
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessResolution()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
+        self.registryPath = try container.decodeIfPresent(String.self, forKey: .registryPath) ?? ""
+        self.connector = try container.decodeIfPresent(String.self, forKey: .connector) ?? ""
+        self.connectorVersion = try container.decodeIfPresent(String.self, forKey: .connectorVersion) ?? ""
+        self.agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
+        self.agentPath = try container.decodeIfPresent(String.self, forKey: .agentPath) ?? ""
+        self.command = try container.decodeIfPresent(String.self, forKey: .command) ?? ""
+        self.agentRealPath = try container.decodeIfPresent(String.self, forKey: .agentRealPath) ?? ""
+        self.node = try container.decodeIfPresent(String.self, forKey: .node) ?? ""
+        self.missing = try container.decodeIfPresent(HarnessMissing.self, forKey: .missing)
+        self.launchBlocked = try container.decodeIfPresent(Bool.self, forKey: .launchBlocked) ?? false
+        self.shadowed = try container.decodeIfPresent([HarnessCandidate].self, forKey: .shadowed) ?? []
+        self.registryError = try container.decodeIfPresent(String.self, forKey: .registryError) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        if !self.source.isEmpty {
+            try container.encode(self.source, forKey: .source)
+        }
+        if !self.registryPath.isEmpty {
+            try container.encode(self.registryPath, forKey: .registryPath)
+        }
+        if !self.connector.isEmpty {
+            try container.encode(self.connector, forKey: .connector)
+        }
+        if !self.connectorVersion.isEmpty {
+            try container.encode(self.connectorVersion, forKey: .connectorVersion)
+        }
+        if !self.agent.isEmpty {
+            try container.encode(self.agent, forKey: .agent)
+        }
+        if !self.agentPath.isEmpty {
+            try container.encode(self.agentPath, forKey: .agentPath)
+        }
+        if !self.command.isEmpty {
+            try container.encode(self.command, forKey: .command)
+        }
+        if !self.agentRealPath.isEmpty {
+            try container.encode(self.agentRealPath, forKey: .agentRealPath)
+        }
+        if !self.node.isEmpty {
+            try container.encode(self.node, forKey: .node)
+        }
+        try container.encodeIfPresent(self.missing, forKey: .missing)
+        if self.launchBlocked {
+            try container.encode(self.launchBlocked, forKey: .launchBlocked)
+        }
+        if !self.shadowed.isEmpty {
+            try container.encode(self.shadowed, forKey: .shadowed)
+        }
+        if !self.registryError.isEmpty {
+            try container.encode(self.registryError, forKey: .registryError)
         }
     }
 }
