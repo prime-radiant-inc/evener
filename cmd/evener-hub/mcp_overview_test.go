@@ -667,8 +667,7 @@ func TestHubMCPOAuth_LogoutFingerprintMatchesConfiguredServer(t *testing.T) {
 		Name:                        "alpha",
 		ExpectedEndpointFingerprint: row.EndpointFingerprint,
 	}, &refused)
-	var wire appwire.WireError
-	if !errors.As(err, &wire) {
+	if _, ok := errors.AsType[appwire.WireError](err); !ok {
 		t.Fatalf("different-fingerprint logout error = %T %v, want appwire.WireError", err, err)
 	}
 	if got := hubTokenCount(t, storeRoot, endpoint); got != 1 {
