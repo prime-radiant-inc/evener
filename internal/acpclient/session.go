@@ -103,7 +103,15 @@ type promptPipe struct {
 // Write takes one whole frame: the SDK writes each message, newline included,
 // in a single call.
 func (w *promptPipe) Write(frame []byte) (int, error) {
-	method, id := frameEnvelope(frame)
+	// Only a frame that can matter is decoded. A prompt is sent only after
+	// pending is set, and a session/new request names its method in plain
+	// text. A session/new frame missed here is neither recorded nor judged,
+	// which can only leave the start uncertain, never refused.
+	var method string
+	var id json.RawMessage
+	if w.pending.Load() != nil || bytes.Contains(frame, []byte(acp.AgentMethodSessionNew)) {
+		method, id = frameEnvelope(frame)
+	}
 	if method == acp.AgentMethodSessionNew {
 		// Recorded before the write: the harness can answer as soon as it reads
 		// the frame.
