@@ -40,24 +40,26 @@ final class TranscriptLinkTests: EvenerUITestCase {
         waitFor(first("transcript.go.agent.", in: element(call.identifier)))
     }
 
-    func testALaunchStillWaitingForItsAgentGoesNowhereAndAFinishedOneIsAStep() {
+    func testALaunchWithNoAgentFinishedOrInFlightIsAStepThatOpens() {
         launch("-demo", "idle", "-session", rateLimiterReview)
-        // The launch that finished without naming its agent opens as a call.
-        let finished = recordedLinkRow("delegate")
-        XCTAssertTrue(finished.buttons["transcript.step"].exists)
-        XCTAssertFalse(first("transcript.go.agent", in: finished).exists)
-        // The launch still in flight goes nowhere yet.
-        let row = waitFor(element("transcript.go.agent"))
-        let call = app.descendants(matching: .any).containing(.any, identifier: "transcript.go.agent")
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.delegate.")).firstMatch
-        XCTAssertNotEqual(call.identifier, finished.identifier)
-        XCTAssertEqual(call.buttons.count, 0)
-        shot("agent-started-nowhere")
-        row.tap()
-        // Nothing opens in place and nothing goes anywhere.
-        XCTAssertFalse(element("conversation.agentIdentity").waitForExistence(timeout: 2))
-        XCTAssertEqual(element(call.identifier).buttons.count, 0)
-        XCTAssertEqual(element(call.identifier).frame.height, slot, accuracy: 1)
+        _ = recordedLinkRow("delegate")
+        let launches = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.delegate."))
+        // The launch that finished without naming its agent and the one
+        // still in flight are both steps, and neither is a link.
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertFalse(first("transcript.go.agent").exists)
+        let identifiers = launches.allElementsBoundByIndex.map(\.identifier)
+        shot("agent-inflight-step")
+        for identifier in identifiers {
+            let call = element(identifier)
+            _ = visibleTranscriptAction(identifier, searchEarlier: true)
+            let step = waitFor(call.buttons["transcript.step"])
+            XCTAssertEqual(step.frame.height, slot, accuracy: 1)
+            step.tap()
+            // It opens in place, as any step.
+            waitFor(call.descendants(matching: .any)["transcript.step.evidence"])
+        }
     }
 
     func testAWatchNoLongerListedShowsTheNoteItsNotificationCarried() {

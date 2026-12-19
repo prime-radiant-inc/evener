@@ -21,26 +21,26 @@ import Testing
         let child = "work:02wMz5TxvChildSession1"
         let launch = try #require(try link(calls.step("call_delegate_1")))
         #expect(launch.kind == .started)
-        #expect(launch.agent?.ref == child)
+        #expect(launch.agent.ref == child)
         #expect(launch.message == nil)
 
         let sendItem = try calls.step("call_send_2")
         let send = try #require(try link(sendItem))
         #expect(send.kind == .message)
-        #expect(send.agent?.ref == child)
+        #expect(send.agent.ref == child)
         #expect(send.message == parseArguments(sendItem.argumentsJSON).string("content"))
     }
 
-    @Test func aLaunchWithNoReceiptYetGoesNowhereAndCarriesTheNameItGave() throws {
+    @Test func aLaunchWithNoReceiptYetIsAStep() throws {
         let launch = makeItem("launch", "commandExecution", status: "inProgress") {
             $0.toolName = "delegate"
             $0.callId = "call_launch"
             $0.argumentsJSON = #"{"name":"settle-race","prompt":"Find the race."}"#
         }
-        let link = try #require(try link(launch))
-        #expect(link.kind == .started)
-        #expect(link.agent == nil)
-        #expect(link.name == "settle-race")
+        let row = try #require(TranscriptRows.timeline(turns: [makeTurn([launch])]).first)
+        guard case .activity(let activity) = row.content else { Issue.record("not a call"); return }
+        #expect(activity.state == .running)
+        #expect(try link(launch) == nil)
     }
 
     @Test func aFinishedLaunchThatNamesNoAgentStaysAStep() throws {
@@ -61,11 +61,13 @@ import Testing
         item.raw = nil
         item.outlineMeta = nil
         let waiting = try #require(TranscriptRows.timeline(turns: [makeTurn([item])]).first)
-        #expect(try link(item)?.agent == nil)
+        // With no agent the launch is a step.
+        #expect(try link(item) == nil)
         let arrived = try #require(TranscriptRows.timeline(turns: [makeTurn([try calls.step("call_delegate_1")])]).first)
-        // The same row, now with somewhere to go.
+        // The same row, now a link to its agent.
         #expect(arrived.key == waiting.key)
-        #expect(try link(calls.step("call_delegate_1"))?.agent == receipted)
+        let link = try #require(try link(calls.step("call_delegate_1")))
+        #expect(link.agent == receipted)
     }
 
     @Test func aFailedLaunchOrSendStaysAStep() throws {
@@ -112,8 +114,8 @@ import Testing
         let parent = DemoHub.ref(of: .working).split(separator: ":").last.map(String.init) ?? ""
         let loadTest = "dlg_" + DemoIDs.hex(of: "delegate:\(parent):backoff-load-test", count: 12)
         #expect(!launch.isRunning && !send.isRunning)
-        #expect(launch.agent?.target == .transcript(survey))
-        #expect(send.agent?.target == .delegateID(loadTest))
+        #expect(launch.agent.target == .transcript(survey))
+        #expect(send.agent.target == .delegateID(loadTest))
         #expect(send.message?.isEmpty == false)
     }
 
@@ -213,7 +215,7 @@ import Testing
         #expect(!othersChanged.withLock { $0 })
     }
 
-    @Test @MainActor func theRateLimiterReviewsLaunchesGoNowhere() async throws {
+    @Test @MainActor func theRateLimiterReviewsLaunchesWithNoAgentAreSteps() async throws {
         let (harness, scope) = try await conversation(Self.rateLimiterReviewRef)
         defer { withExtendedLifetime(harness) {} }
         let launches = Self.calls(in: scope.transcript.rows).filter { row in
@@ -221,22 +223,16 @@ import Testing
             return activity.toolName == "delegate"
         }
         try #require(launches.count == 2)
-        // One finished without naming its agent: a step, as any call.
-        let finished = try #require(launches.first { row in
-            if case .activity(let activity) = row.content { return activity.state == .completed }
-            return false
-        })
-        #expect(scope.agentLink(for: finished) == nil)
-        // One still runs: a row with no destination yet.
-        let running = try #require(launches.first { row in
-            if case .activity(let activity) = row.content { return activity.state == .running }
-            return false
-        })
-        let link = try #require(scope.agentLink(for: running))
-        #expect(link.kind == .started)
-        #expect(link.agent == nil)
-        #expect(link.name != nil)
-        #expect(link.isRunning)
+        // One finished without naming its agent, one still runs: each is a
+        // step, as any call.
+        let states = launches.compactMap { row -> Activity.State? in
+            if case .activity(let activity) = row.content { return activity.state }
+            return nil
+        }
+        #expect(Set(states) == [.completed, .running])
+        for launch in launches {
+            #expect(scope.agentLink(for: launch) == nil)
+        }
     }
 
     @MainActor private func conversation(_ ref: String) async throws -> (AppHarness, SessionScope) {

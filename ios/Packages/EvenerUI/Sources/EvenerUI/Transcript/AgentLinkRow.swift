@@ -3,23 +3,21 @@ import SwiftUI
 
 /// A call that started an agent or sent one a message: one row that goes to
 /// the agent, with the call's glyph in the mark column and, for a message,
-/// what was said under its words. Until the agent exists the row goes
-/// nowhere.
+/// what was said under its words.
 struct AgentLinkRow: View {
     let link: AgentLink
     let symbol: String
     let open: (InlineAgent) -> Void
 
     var body: some View {
-        let agent = link.agent
         DestinationRow(
-            kind: .agent, event: event, name: link.name, symbol: symbol, inFlight: link.isRunning,
+            kind: .agent, event: event, name: link.agent.name, symbol: symbol, inFlight: link.isRunning,
             standsAlone: true,
-            identifier: DestinationKind.agent.identifier("transcript", agent?.id),
-            go: agent.map { agent in { open(agent) } }
+            identifier: DestinationKind.agent.identifier("transcript", link.agent.id),
+            go: { open(link.agent) }
         ) {
             if let message = link.message {
-                NotificationEvidence(evidence: .report(message), complete: agent == nil)
+                NotificationEvidence(evidence: .report(message), complete: false)
             }
         }
     }

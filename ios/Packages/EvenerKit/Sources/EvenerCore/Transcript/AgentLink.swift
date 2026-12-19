@@ -1,9 +1,9 @@
 import Foundation
 
 /// A call that starts an agent or sends one a message, drawn as one row that
-/// goes to the agent. Only a call still running may wait for its agent with
-/// nowhere to go yet. A call that failed, or one that finished without
-/// naming its agent, is not one: it stays a step, which opens to what it did.
+/// goes to the agent. It is one only once its agent resolves. A call with no
+/// agent, in flight or not, and one that failed, is a step, which opens to
+/// what it did.
 public struct AgentLink: Equatable, Sendable {
     static let tools: Set<String> = ["delegate", "delegate_send"]
 
@@ -12,10 +12,8 @@ public struct AgentLink: Equatable, Sendable {
     }
 
     public let kind: Kind
-    /// Where the row goes; nil until the agent exists.
-    public let agent: InlineAgent?
-    /// The agent's name, or until it exists the name the call gave it.
-    public let name: String?
+    /// Where the row goes.
+    public let agent: InlineAgent
     /// What a message said, as written.
     public let message: String?
     /// The call has not returned: a launch until its receipt, a message
@@ -23,17 +21,13 @@ public struct AgentLink: Equatable, Sendable {
     public let isRunning: Bool
 
     init?(_ activity: Activity, agents: [InlineAgent]) {
-        let agent = agents.first
-        guard activity.state != .failed, agent != nil || activity.state == .running else { return nil }
+        guard activity.state != .failed, let agent = agents.first else { return nil }
         switch activity.toolName {
         case "delegate":
             kind = .started
-            name = agent?.name ?? parseArguments(activity.item.argumentsJSON).string("name")?.trimmed.nonBlank
             message = nil
         case "delegate_send":
             kind = .message
-            let recipient: String? = if case .message(let to) = activity.summary { to } else { nil }
-            name = agent?.name ?? recipient
             let words = ToolPayload(activity.item).outgoingMessage.compactMap { part -> String? in
                 if case .text(let text) = part { return text }
                 return nil
