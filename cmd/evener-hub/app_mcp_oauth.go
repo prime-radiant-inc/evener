@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -105,7 +106,14 @@ func (c *hubMCPAuthController) resolveDir(cwd string) (string, error) {
 	if cwd == "" {
 		return "", nil
 	}
-	info, err := os.Stat(cwd)
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP working directory could not be opened",
+		}
+	}
+	info, err := os.Stat(abs)
 	if err != nil {
 		return "", &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
@@ -118,7 +126,7 @@ func (c *hubMCPAuthController) resolveDir(cwd string) (string, error) {
 			Message: "MCP working directory is not a directory",
 		}
 	}
-	return cwd, nil
+	return abs, nil
 }
 
 // Overview resolves the host/directory server set, probes each server with
@@ -327,7 +335,7 @@ func (c *hubMCPAuthController) Logout(ctx context.Context, params appwire.MCPSer
 }
 
 func (c *hubMCPAuthController) resolveConfigsAt(ctx context.Context, dir string) (mcpresolve.Result, []string, error) {
-	inputs, diagnostics := mcpOverviewResolveInputs(c.cfg, dir, false, "")
+	inputs, diagnostics, _ := mcpOverviewResolveInputs(c.cfg, dir, false, "")
 	result, err := mcpresolve.Resolve(ctx, inputs)
 	if err != nil {
 		return mcpresolve.Result{}, diagnostics, err
@@ -364,7 +372,14 @@ func (c *hubMCPAuthController) resolveLogoutServer(ctx context.Context, name, di
 			}
 		}
 	}
-	inputs, _ := mcpOverviewResolveInputs(c.cfg, dir, true, name)
+	inputs, _, launchErr := mcpOverviewResolveInputs(c.cfg, dir, true, name)
+	if launchErr != nil {
+		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP server configuration could not be resolved",
+			Err:     launchErr,
+		}
+	}
 	result, err := mcpresolve.Resolve(ctx, inputs)
 	if err != nil {
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
