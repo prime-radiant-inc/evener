@@ -37,7 +37,7 @@ struct NoticeView: View {
                 }
             }
         } else if notice.needsAttention {
-            WarningRow(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
+            WarningRow(title: nil, message: NoticeWords(notice).caption, hint: notice.hint, isOpen: isOpen, toggle: toggle)
         } else {
             FoldingCaption(words: NoticeWords(notice), failed: notice.failedHook, isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
@@ -151,39 +151,61 @@ private struct FoldedNotice: View {
     }
 }
 
-/// A warning: a row with the needs-you mark in its column, its words in the
-/// needs-you ink, and what to do about it under them when the warning says.
-/// A person may be needed, which is what a warning is. It has nothing to
-/// open, so it is never cut.
+/// A warning: a row with the needs-you mark in its column and its words in
+/// the needs-you ink. A person may be needed, which is what a warning is.
+/// Its line is its title, or what it says when it has none; it folds what
+/// else it says and what to do about it, opening them under the line. A
+/// warning with nothing more to say has nothing to open and is never cut.
 struct WarningRow: View {
     let title: String?
     let message: Text
     let hint: String?
+    let isOpen: Bool
+    let toggle: () -> Void
 
     var body: some View {
-        RowSlot {
-            StatusMark(.needsYou).accessibilityIdentifier("transcript.mark.needsYou")
-        } words: {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Group {
-                    if let title {
-                        Text("\(Text(verbatim: title)) · \(message)",
-                             comment: "A warning in the transcript: its title, then what it says.")
-                    } else {
-                        message
+        let line = (title.map { Text(verbatim: $0) } ?? message).foregroundStyle(Signal.needsYou.ink)
+        let opens = title != nil || hint != nil
+        VStack(alignment: .leading, spacing: 0) {
+            if opens {
+                // The mark stands beside the line's button, so it is found
+                // and read on its own.
+                ZStack(alignment: .topLeading) {
+                    RowSlotMark(signal: .needsYou, identifier: "transcript.mark.needsYou")
+                    Button(action: toggle) {
+                        RowSlot { FoldLine(words: line, isOpen: isOpen) }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(line)
+                    .accessibilityValue(foldedValue(isOpen))
                 }
-                .textStyle(.row)
-                .foregroundStyle(Signal.needsYou.ink)
-                if let hint {
-                    Text(verbatim: hint)
-                        .textStyle(.row)
-                        .foregroundStyle(Theme.inkSecondary)
+                if isOpen {
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        if title != nil {
+                            message
+                                .textStyle(.supporting)
+                                .foregroundStyle(Signal.needsYou.ink)
+                        }
+                        if let hint {
+                            Text(verbatim: hint)
+                                .textStyle(.supporting)
+                                .foregroundStyle(Theme.inkSecondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("transcript.opened")
+                    .underRow()
+                }
+            } else {
+                RowSlot {
+                    StatusMark(.needsYou).accessibilityIdentifier("transcript.mark.needsYou")
+                } words: {
+                    FoldLine.text(line, isOpen: false, folds: false)
+                        .accessibilityElement(children: .combine)
                 }
             }
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transcript.row.warning")

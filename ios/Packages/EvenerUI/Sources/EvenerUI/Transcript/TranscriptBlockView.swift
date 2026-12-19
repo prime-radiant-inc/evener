@@ -112,8 +112,10 @@ struct TranscriptBlockView: View, Equatable {
             }
         case .moreQueued(let count):
             MoreQueuedLine(count: count)
-        case .warning(let warning, _):
-            WarningRow(title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint)
+        case .warning(let warning, let isOpen):
+            WarningRow(
+                title: warning.warning.title, message: Text(verbatim: warning.text), hint: warning.warning.hint,
+                isOpen: isOpen, toggle: toggle)
         }
     }
 
@@ -164,7 +166,9 @@ struct TranscriptBlockView: View, Equatable {
                 TurnFailure(
                     scope: scope, error: error, retryable: block.isRetryableFailure, isOpen: isOpen, toggle: toggle)
             case .warning(let warning):
-                WarningRow(title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint)
+                WarningRow(
+                    title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint,
+                    isOpen: isOpen, toggle: toggle)
             case .thought(let text, _):
                 ThoughtLine(text: text, recordedLength: nil, duration: nil, isOpen: isOpen, toggle: toggle)
                     .equatable()
