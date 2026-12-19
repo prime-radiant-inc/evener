@@ -17,6 +17,7 @@ import type {
   OutlineCacheWrite,
 } from "./model";
 import { comparePositions } from "./model";
+import { withAskEvidence } from "./transcriptHistory";
 import type { ThreadItemPosition } from "./types.gen";
 
 /** A stored outline row: the shared record plus the keys a store needs. */
@@ -144,31 +145,20 @@ function mergeOutlineItem(rows: Map<string, TranscriptOutlineRow>, row: Transcri
   const existing = rows.get(key);
   // An identity-only row is a bodyless placeholder, so any real row at the
   // same version is strictly richer and replaces it.
+  if (existing === undefined || row.version > existing.version) {
+    rows.set(key, row);
+    return;
+  }
+  if (row.version !== existing.version || row.transcriptKey !== existing.transcriptKey) return;
   if (
-    existing === undefined ||
-    row.version > existing.version ||
-    (row.version === existing.version &&
-      row.transcriptKey === existing.transcriptKey &&
-      ((existing.identityOnly === true && row.identityOnly !== true) ||
-        (isCompleteChat(row) && !isCompleteChat(existing))))
+    (existing.identityOnly === true && row.identityOnly !== true) ||
+    (isCompleteChat(row) && !isCompleteChat(existing))
   ) {
     rows.set(key, row);
     return;
   }
-  if (existing !== undefined && row.version === existing.version && row.transcriptKey === existing.transcriptKey) {
-    const calls = existing.item.resolvedAskCalls === undefined && row.item.resolvedAskCalls !== undefined;
-    const count = existing.item.resolvedAskLegacyCount === undefined && row.item.resolvedAskLegacyCount !== undefined;
-    if (calls || count) {
-      rows.set(key, {
-        ...existing,
-        item: {
-          ...existing.item,
-          ...(calls ? { resolvedAskCalls: row.item.resolvedAskCalls } : {}),
-          ...(count ? { resolvedAskLegacyCount: row.item.resolvedAskLegacyCount } : {}),
-        },
-      });
-    }
-  }
+  const item = withAskEvidence(existing.item, row.item);
+  if (item !== existing.item) rows.set(key, { ...existing, item });
 }
 
 function mergeTurn(rows: Map<string, TranscriptTurnRow>, row: TranscriptTurnRow): void {

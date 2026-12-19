@@ -34,7 +34,7 @@ import {
   withDisplay,
 } from "@evener/appwire-client";
 import { hasIPhoneSQLiteCache } from "../shell/iPhoneHost";
-import { BodyHydrator, normalizeItemToOutline } from "./bodyHydrator";
+import { BodyHydrator, hasCompleteBody, normalizeItemToOutline } from "./bodyHydrator";
 import {
   type EntryWriteAdmission,
   type EntryWriteAdmissionSnapshot,
@@ -1198,12 +1198,7 @@ function itemKeepsBody(session: OutlineSession, item: ItemModel, outline: ItemMo
   if (!isTranscriptChat(item) || outline.bodyOmitted === true) return true;
   const key = item.transcriptKey;
   if (key === undefined) return false;
-  return (
-    session.hydrator.residentCovers(key, undefined) ||
-    session.hydrator.isPinned("disclosure", key) ||
-    session.hydrator.isPinned("find", key) ||
-    session.hydrator.isPinned("liveWrite", key)
-  );
+  return session.hydrator.residentCovers(key, undefined) || session.hydrator.pinnedKey(key);
 }
 
 /**
@@ -1247,10 +1242,9 @@ export function captureOutlineHistory(
         // would pin an empty item as the authoritative body and suppress the
         // fetch that should fill it. Omitted text alone is not a skeleton: a
         // tool item routinely carries its output and arguments without text.
-        const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
         const outline = capturedOutlines.has(item) ? item : normalizeItemToOutline(item);
         if (
-          completeBody &&
+          hasCompleteBody(item) &&
           item.transcriptKey !== undefined &&
           item.ephemeralFlush !== true &&
           itemKeepsBody(session, item, outline)
@@ -1261,10 +1255,10 @@ export function captureOutlineHistory(
           capturedOutlines.add(outline);
           turnChanged = true;
         }
-        if (queueLiveWrites && item.position !== undefined && item.transcriptKey !== undefined) {
+        if (queueLiveWrites) {
           const row = outlineRowOf(item);
           if (row !== undefined) {
-            session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : row.item);
+            session.pending.items.set(row.transcriptKey, row.item);
           }
         }
         return outline;

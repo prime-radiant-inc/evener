@@ -209,10 +209,7 @@ export function mergeTranscriptItemVersioned(
     !itemIsIdentityOnly(incoming) &&
     (itemIsIdentityOnly(held) || (fullBodyView && incoming.bodyOmitted !== true && held.bodyOmitted === true));
   if (held !== undefined && !supersedes(heldVersion, incomingVersion) && !incomingFillsHeld) {
-    if (heldVersion === incomingVersion && fillsAskEvidence(held, incoming)) {
-      return withAskEvidence(held, incoming);
-    }
-    return held;
+    return heldVersion === incomingVersion ? withAskEvidence(held, incoming) : held;
   }
   return mergeReplacedItem(held, incoming);
 }
@@ -235,7 +232,8 @@ function fillsAskEvidence(held: ItemModel, incoming: ItemModel): boolean {
 // copyItemTextPresence the held row would come back reading as an
 // authoritative empty settle and block the local text reconciliation that is
 // still owed for it.
-function withAskEvidence(held: ItemModel, incoming: ItemModel): ItemModel {
+export function withAskEvidence(held: ItemModel, incoming: ItemModel): ItemModel {
+  if (!fillsAskEvidence(held, incoming)) return held;
   const filled: ItemModel = copyItemTextPresence(held, { ...held });
   if (held.resolvedAskCalls === undefined && incoming.resolvedAskCalls !== undefined) {
     filled.resolvedAskCalls = incoming.resolvedAskCalls.map((call) => ({ ...call }));
