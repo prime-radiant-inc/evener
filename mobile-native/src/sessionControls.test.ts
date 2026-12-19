@@ -250,6 +250,27 @@ describe("conversation-owned session controls", () => {
 		await controls.resume();
 		expect(controls.getSnapshot().harnessDiagnostic).toBeNull();
 	});
+
+	it("a failed action other than resume keeps no harness diagnostic", async () => {
+		const controls = new SessionControls(
+			await boundary({
+				forceStop: async () => {
+					throw new WireError("refused", -32603, {
+						diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+						diagnosticText: "DETAIL-MARKER",
+					});
+				},
+			}),
+			async () => {},
+			() => {},
+			() => true,
+			() => null,
+			() => false,
+		);
+		expect(await controls.forceStop()).toBe(false);
+		expect(controls.getSnapshot().error).not.toBeNull();
+		expect(controls.getSnapshot().harnessDiagnostic).toBeNull();
+	});
 	// The session's ref survives a reconnect, but no thread is open on the
 	// service yet. An owed resume sent into that gap reaches nobody, and the
 	// restart records it as failed and stops retrying, leaving the daemon
