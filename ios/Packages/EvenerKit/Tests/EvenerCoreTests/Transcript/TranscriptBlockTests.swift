@@ -58,13 +58,14 @@ private func parsed(_ rows: [TranscriptRow]) async -> [String: MarkdownContent] 
 private func arrange(
     _ turns: [TurnModel], opened: Set<String> = [], findDisclosures: [String: Bool] = [:],
     verbosity: TranscriptVerbosity = .tools, dividerTurnId: String? = nil, pending: PendingRows? = nil,
-    warnings: [UnplacedWarning] = []
+    warnings: [UnplacedWarning] = [], retryableFailureTurnId: String? = nil
 ) async -> [TranscriptBlock] {
     let rows = sessionRows(turns, verbosity: verbosity)
     let replies = await parsed(rows)
     return TranscriptBlock.arrange(
         rows: rows, opened: opened, findDisclosures: findDisclosures, verbosity: verbosity,
-        dividerTurnId: dividerTurnId, pending: pending, warnings: warnings, reply: { replies[$0] })
+        dividerTurnId: dividerTurnId, pending: pending, warnings: warnings,
+        retryableFailureTurnId: retryableFailureTurnId, reply: { replies[$0] })
 }
 
 extension TranscriptBlock {
@@ -608,6 +609,28 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
 
         #expect(shape(blocks) == ["user", "prose0", "pending", "pending", "pending", "more:2"])
         #expect(blocks.suffix(4).map(\.lead) == [.follows, .continues, .continues, .continues])
+    }
+
+    @Test func anOlderFailedTurnIsARowAndTheRetryableOneIsACard() async throws {
+        let error = TurnError(message: "The model provider is overloaded")
+        let afterCall = makeTurn(
+            [user("u1", turnId: "turn-1"), tool("a", turnId: "turn-1")], id: "turn-1", status: "failed", error: error)
+        let afterReply = makeTurn(
+            [user("u2", turnId: "turn-2"), reply("r2", "Trying.", turnId: "turn-2")], id: "turn-2", status: "failed",
+            error: error)
+        let latest = makeTurn(
+            [user("u3", turnId: "turn-3"), tool("c", turnId: "turn-3")], id: "turn-3", status: "failed", error: error)
+
+        let blocks = await arrange([afterCall, afterReply, latest], verbosity: .intent, retryableFailureTurnId: "turn-3")
+        let failures = blocks.filter { shape([$0]) == ["failure"] }
+        #expect(failures.map(\.turnId) == ["turn-1", "turn-2", "turn-3"])
+        // An older failure is a row: it touches a row above it and stands a
+        // row's small gap under prose.
+        #expect(failures.map(\.content.takesSlot) == [true, true, false])
+        #expect(failures[0].lead == .besideRow)
+        #expect(failures[1].lead == .follows)
+        // The card Retry acts on stands apart, as a card does.
+        #expect(failures[2].lead == .followsRow)
     }
 
     @Test func aWarningWithNoPlaceOpensLikeARow() async throws {
