@@ -44,6 +44,7 @@ func FuzzRecordLaunchFile(f *testing.F) {
 		if err != nil || !found {
 			t.Fatalf("recorded diagnostic not loadable: found=%v err=%v", found, err)
 		}
+		d.NextStep = NextStep(d)
 		want, _ := json.Marshal(d)
 		have, _ := json.Marshal(got)
 		if !bytes.Equal(want, have) {

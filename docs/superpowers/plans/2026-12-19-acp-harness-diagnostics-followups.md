@@ -4,7 +4,7 @@
 
 **Goal:** Close the follow-ups #9044 left open: registry validation errors name their file, next steps name the profile, a `session/new` answer without a session id read before the bind deadline is refused, the hub's per-launch diagnostic file has one owner, and `internal/acpdiag` (with `agent/doctor` above it) no longer depends on `internal/acpclient` or the ACP SDK.
 
-**Architecture:** Each item lands where its rule lives: registry errors in `internal/acpprofile`'s two readers, next steps in `acpdiag`'s renderer, the `session/new` verdict in `acpclient`'s reply watcher, the launch file's lifetime in one hub type. `acpdiag` keeps the diagnostic's types, tiers, rendering and records and gains its own `Exit` and `PeerError`; the builder that reads a `*acpclient.LaunchError` (`Build`, `classify`, `Input`) moves to a new `internal/acplaunch`. `acpprofile`'s one SDK use moves to `acplaunch`, so `agent/go.mod` drops the SDK.
+**Architecture:** Each item lands where its rule lives: registry errors in `internal/acpprofile`'s two readers, next steps in `acpdiag`'s renderer, the `session/new` verdict in `acpclient`'s reply watcher, the launch file's lifetime in `spawnDaemonWithProviderConfig`. `acpdiag` keeps the diagnostic's types, tiers, rendering and records and gains its own `Exit` and `PeerError`; the builder that reads a `*acpclient.LaunchError` (`Build`, `classify`, `Input`) moves to a new `internal/acplaunch`. `acpprofile`'s one SDK use moves to `acplaunch`, so `agent/go.mod` drops the SDK.
 
 **Tech Stack:** Go 1.27 (go.work workspace), `github.com/coder/acp-go-sdk` (prime-radiant fork, root module only after Task 6).
 
@@ -30,12 +30,12 @@
 - **Item 3, `session/new` read before the deadline.** `bind` marks `session/new` pending before sending (`internal/acpclient/session.go:381`) and answered when the reply is delivered without a session id, or when an error reply was seen on the wire (`session.go:384`). The SDK returns the context error when the deadline fires even if the reply was already read (`waitForResponse`, `connection.go:868-890` in the pinned fork), and the reply watcher scans every frame before the SDK sees it (`launch_error.go:120-126`) but counts only error replies (`launch_error.go:144`). So a result without a session id read in that window leaves the start uncertain, which contradicts the rule. Task 3 fixes that gap only. A result carrying a session id in the window stays uncertain, as the rule requires, and `launchError` already forces pending when binding succeeded and only the deadline came late (`session.go:196-200`). No peer can make the SDK's select between a ready reply and an expired deadline deterministic, so the watcher's verdict is pinned by a unit table rather than an end-to-end test.
 - **Item 4a, one launch entry point: left out.** The four compositions do not share a lifecycle. The worker starts its MCP service between `Lookup` and `Open` and diagnoses non-`Open` failures (MCP setup, a missing vendor id) through the same `reportOutcome` (`cmd/evener/serve_acp.go:162-230, 645-700`). The hub's Check resolves before admission and records nothing when `Lookup` fails (`cmd/evener-hub/app_harness_admin.go:292-306`). The delegate driver keeps a failed `Open`'s handle for its stop instead of closing it (`cmd/evener/serve_acp_delegates.go:486-496`). Only the hub probe and the CLI check open-and-close. A function serving all four would need an optional pre-resolved profile, MCP servers, observer, resume id, initial options, command context, a handle policy and a keep-cancelled flag. That is about 40 production lines to remove about 15 from the two callers that share a lifecycle, so it is the two-caller policy bag `AGENTS.md` forbids. Task 6 corrects the design's "two callers" sentence.
 - **Where `Build` goes without 4a.** A new `internal/acplaunch` holds `Input`, `Build` (renamed `Diagnose`) and `classify`. It is the one package that reads `acpclient`, `acpprofile` and `acpdiag` together. Putting them in `acpclient` would make the transport import the record package.
-- **Item 4b, double removal.** Today a recorded launch file is removed twice: by `acpdiag`'s consume (`internal/acpdiag/record.go:109`) and by the hub's deferred remove (`cmd/evener-hub/spawn.go:843`). Task 4 makes the hub type the only remover. `acpdiag`'s two consume functions keep their read-and-record job under names that say so.
+- **Item 4b, double removal.** Today a recorded launch file is removed twice: by `acpdiag`'s consume (`internal/acpdiag/record.go:109`) and by the hub's deferred remove (`cmd/evener-hub/spawn.go:843`). Task 4 makes `spawnDaemonWithProviderConfig` the only remover. `acpdiag`'s two consume functions keep their read-and-record job under names that say so.
 - **Item 4c, types.** `acpdiag.Exit` and `acpdiag.PeerError` copy `acpclient`'s field sets exactly, so `acplaunch` converts with Go struct conversion, and a field added to one side alone fails to compile. `acpclient.Exit` and `PeerError` lose their JSON tags because nothing encodes them outside `acpdiag`. `FromSessionConfigOptions` moves to `internal/acplaunch` as `AdvertisedOptions` (controller ruling): `acpclient` takes secrets as plain strings precisely so the transport never imports `acpprofile`, and `acplaunch` is already the one package that reads the SDK-facing client and the profile together. Task 5 creates the package; Task 6 adds `Diagnose` to it.
 - **The `session/new` write that fails (controller ruling: in scope).** The rule refuses a start whose `session/new` was never sent. `bind` marks it pending before the write, so a write that fails because the harness closed its stdin leaves the start uncertain. Task 3 also covers this, provided the harness provably never received a complete `session/new` line; see Task 3's write-path steps.
 - **Item 2, ids.** A next step names `d.ID` only when `acpprofile.ValidID(d.ID)` holds. `evener harness check` passes its argument through unvalidated (`cmd/evener/providers.go:68-83`), and a suggested command must not carry shell metacharacters back to the operator.
 - **The write-failure refusal counts only a partial frame.** A failed `session/new` write counts as never sent only when `!json.Valid(frame[:n])`, where `n` is the number of bytes written. A complete JSON request missing only its newline could still be acted on by the harness, so that start stays uncertain.
-- **The reply watcher judges one response.** It reads only frames that decode as the SDK decodes a message (`anyMessage`, `connection.go:24-31` in the pinned fork), and stops at the first response the SDK may route to `session/new` under its canonical id rule (`canonicalJSONRPCIDKey`, `connection.go:201`). It judges that response only when its id equals the recorded `session/new` request id byte for byte (trimmed); one routed under another spelling of the id, such as `2.0`, ends judging without a verdict, so the start stays uncertain. A frame the SDK drops as malformed but that names the `session/new` id also ends judging without a verdict: it may be the harness's real answer, perhaps carrying a session id, so a later valid error reply no longer proves that no session exists. This replaced the id-agnostic counters (`replyCounts`, `counts()`, `answeredWithoutSession(before)`) that Task 3's interface text names; that interface text is superseded.
+- **The reply watcher judges one response.** It reads only frames that decode as the SDK decodes a message (`anyMessage`, `connection.go:24-31` in the pinned fork), and stops at the first response the SDK may route to `session/new` under its canonical id rule (`canonicalJSONRPCIDKey`, `connection.go:201`). It judges that response only when its id equals the recorded `session/new` request id byte for byte (trimmed); one routed under another spelling of the id, such as `2.0`, ends judging without a verdict, so the start stays uncertain. A frame the SDK drops as malformed but that names the `session/new` id also ends judging without a verdict: it may be the harness's real answer, perhaps carrying a session id, so a later valid error reply no longer proves that no session exists.
 
 ## acpdiag API changes
 
@@ -51,7 +51,7 @@
 2. A registry decode error already names its file, and the new wrap must not name it a second time (Task 1: `strings.Count(err.Error(), path) == 1`).
 3. `evener harness check 'Bad;ID'` against an unreadable registry must not paste the raw argument into a suggested command (Task 2: the invalid-id rows of `TestNextStepNamesTheProfile`).
 4. A `session/new` result whose `sessionId` is not a string, read inside the deadline window, must stay uncertain (Task 3: the `undecodable session id` row).
-5. The hub's launch file settles by its launch's fate: discard removes it and records nothing, record and record timed out record it (the latter as `timed_out`) and remove it, and the zero launch file is a no-op (Task 4: `TestLaunchFileSettle` and `TestZeroLaunchFileSettleIsANoOp`, which call `settle` on a launch file holding a real diagnostic). A spawn-level test cannot pre-create the file, because its name is minted inside the spawn, so a spawn whose worker never ran has no way to fail on it.
+5. The hub records a launch file only through `recordLaunchDiagnostic`: with `RecordLaunchFile` or `RecordTimedOutLaunchFile` it records the worker's diagnostic (the latter as `timed_out`) and leaves the file for `spawnDaemonWithProviderConfig`'s single deferred remove (Task 4: `TestRecordLaunchDiagnostic`, which pre-creates a real launch file). A spawn-level test cannot pre-create the file, because its name is minted inside the spawn.
 
 ---
 
@@ -125,12 +125,12 @@
 - Modify: `internal/acpclient/launch_error.go:99-162` (`replyWatcher`), `internal/acpclient/session.go:379-391` (`bind`'s `session/new` branch)
 - Test: `internal/acpclient/launch_error_test.go`
 
-**Interfaces (unexported, `acpclient`; superseded by the Rulings "The reply watcher judges one response"):**
-- `replyWatcher` gains `sessionlessResults atomic.Int64`. It counts response frames (no method, a non-null id, no non-null error) whose `result`, decoded the way `SendRequest` decodes it, into `acp.NewSessionResponse` with an absent result as the zero response, has an empty `SessionId`. An undecodable result is not counted. With that rule the watcher reaches the same verdict as a delivered reply, including the existing `{"sessionId":5}` and `"error":null` cases.
-- `type replyCounts struct{ errors, sessionless int64 }`; `func (w *replyWatcher) counts() replyCounts`; `func (w *replyWatcher) answeredWithoutSession(before replyCounts) bool` reports whether an error reply or a sessionless result arrived after `before`.
-- `bind` snapshots `before := s.replies.counts()` before `NewSession`. It marks `SessionNewAnswered` when `(err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession(before))`, and calls `notePeerError(err, before.errors)`. Initialize and resume keep `errorReplied`.
+**Interfaces (unexported, `acpclient`):**
 
-- [ ] **Step 1: Write `TestReplyWatcherRecognizesAnswersThatCreateNoSession`.** It is a table of one frame each. Each row builds `w := newReplyWatcher(strings.NewReader(frame + "\n"))`, takes `before := w.counts()`, drains `w` with `io.Copy(io.Discard, w)`, and asserts `w.answeredWithoutSession(before) == want`:
+- `replyWatcher` judges only the first frame the SDK would deliver whose id matches the recorded `session/new` request id (see the Rulings). `answeredWithoutSession() bool` reports whether that response was an error reply or a result without a session id, decoded the way `SendRequest` decodes it (an absent result is the zero response; an undecodable result is not a verdict). A canonically equal but differently spelled id, a malformed frame naming that id, or an overlong line's tail ends judging without a verdict.
+- `bind` marks `SessionNewAnswered` when `(err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession())`. Initialize and resume keep `errorReplied`.
+
+- [ ] **Step 1: Write `TestReplyWatcherRecognizesAnswersThatCreateNoSession`.** It is a table of one frame each. Each row builds `w := newReplyWatcher(strings.NewReader(frame + "\n"), requests)`, drains `w` with `io.Copy(io.Discard, w)`, and asserts `w.answeredWithoutSession() == want`. The watcher's requests pipe has recorded a `session/new` request with id `2`:
 
   | Frame | Want |
   | --- | --- |
@@ -145,45 +145,29 @@
   | `{"jsonrpc":"2.0","method":"session/update","params":{}}` | false |
   | `{"jsonrpc":"2.0","id":null,"result":{}}` | false |
   | `{"jsonrpc":"2.0","id":9,"method":"fs/read_text_file","params":{}}` | false |
-- [ ] **Step 2: Run** `go test -count=1 ./internal/acpclient/ -run TestReplyWatcher`. Expected: FAIL (`counts` and `answeredWithoutSession` undefined).
-- [ ] **Step 3: Implement** the counter, `counts`, `answeredWithoutSession` and the `bind` condition. Update the `SessionNewAnswered` doc comment (`launch_error.go:30-33`) to say the reply may be one read before the deadline.
+- [ ] **Step 2: Run** `go test -count=1 ./internal/acpclient/ -run TestReplyWatcher`. Expected: FAIL (the watcher reaches no verdict for these frames).
+- [ ] **Step 3: Implement** the first-matching-response judging, `answeredWithoutSession()` and the `bind` condition. Update the `SessionNewAnswered` doc comment (`launch_error.go:30-33`) to say the reply may be one read before the deadline.
 - [ ] **Step 4: Run** `go test -count=1 ./internal/acpclient/`. Expected: PASS. The delivered-reply paths stay covered by `TestAnswerWithoutSessionIDIsRefused`, `TestUndecodableSuccessReplyIsUncertain`, `TestNullErrorOnSuccessReplyIsNotAnErrorReply`, `TestSessionNewHangIsUncertain`, `TestSessionNewErrorIsRefusedAndPrivate` and `TestResumeFailureIsNeverRefused`.
 - [ ] **Step 5: Commit**
   ```bash
   git add internal/acpclient/launch_error.go internal/acpclient/session.go internal/acpclient/launch_error_test.go
   git commit -m "fix(acpclient): refuse a start whose session/new answer without a session id was read before the deadline"
   ```
-- [ ] **Step 6: Check how the SDK writes a request.** Read the pinned fork's request write path (`connection.go` in the module `go list -m -f '{{.Dir}}' github.com/coder/acp-go-sdk` prints). Record in the report whether the frame and its trailing newline reach `promptPipe.Write` in one call. If they arrive in one call, a write of the `session/new` frame that returns an error with `n < len(frame)` proves the harness never received a complete line. If they arrive in separate calls, a failed write of the frame body proves it, but a failed newline write after a successful body does not. Only the provable case counts.
+- [ ] **Step 6: Check how the SDK writes a request.** Read the pinned fork's request write path (`connection.go` in the module `go list -m -f '{{.Dir}}' github.com/coder/acp-go-sdk` prints). Record in the report that the frame and its trailing newline reach `promptPipe.Write` in one call. A failed write of the `session/new` frame proves the harness never received the request only when `!json.Valid(frame[:n])`, where `n` is the number of bytes written. A complete JSON request missing only its newline may still be acted on, so that start stays uncertain.
 - [ ] **Step 7: Write the failing test** `TestSessionNewWriteFailureIsRefused` in `internal/acpclient/session_test.go`. Use the file's existing stub-peer pattern for a peer that answers `initialize` and then closes its stdin and exits, so the `session/new` write fails. Assert that `Open` fails, `errors.AsType[*LaunchError]` gives `SessionNew == SessionNewNotSent` and `Refused() == true`. If no deterministic peer can make the write fail (for example, because the pipe buffer absorbs the frame), test the recognition at the unit level instead. Use a `promptPipe` over a writer that fails after k bytes, and assert the recorded verdict for a `session/new` frame, for a `session/prompt` frame, and for a frame whose write succeeded.
-- [ ] **Step 8: Implement.** `promptPipe.Write` already decodes each frame's method. When the method is `session/new` and the write proves the line incomplete (Step 6), it sets an atomic flag on the session. In `bind`, a `NewSession` error with that flag set marks `SessionNewNotSent` instead of leaving it pending. The flag is never set for a write that completed.
+- [ ] **Step 8: Implement.** `promptPipe.Write` already decodes each frame's method. When the method is `session/new` and the write failed with `!json.Valid(frame[:n])`, it sets an atomic flag (`sessionNewUndelivered`). In `bind`, a `NewSession` error with that flag set marks `SessionNewNotSent` instead of leaving it pending. The flag is never set for a write that completed or that delivered the whole JSON text.
 - [ ] **Step 9: Run** `go test -count=1 ./internal/acpclient/` → PASS, then commit `fix(acpclient): refuse a start whose session/new never reached the harness`.
 
 ### Task 4: One owner for the hub's per-launch diagnostic file
 
 **Files:**
-- Create: `cmd/evener-hub/spawn_launchfile.go`
 - Modify: `cmd/evener-hub/spawn.go:726-739` (naming and env), `:755-760` (start failure), `:777-824` (rendezvous branches and success); delete `consumeLaunchDiagnostic` (`spawn.go:830-857`)
 - Modify: `internal/acpdiag/record.go:81-110`, `internal/acpdiag/record_test.go`, `internal/acpdiag/record_fuzz_test.go`, `scripts/fuzz/fuzz-targets.txt:34`
 - Test: `cmd/evener-hub/spawn_test.go`
 
 **Interfaces:**
 - `acpdiag`: `func RecordLaunchFile(root, path string) (d Diagnostic, ok bool, err error)` (was `ConsumeLaunchFile`) and `func RecordTimedOutLaunchFile(root, path string) (d Diagnostic, ok bool, err error)` (was `ConsumeTimedOutLaunchFile`). Both read `path` and record it, and never remove `path`. A missing or unreadable file gives `ok == false, err == nil`.
-- Hub, in `spawn_launchfile.go`:
-  ```go
-  // acpLaunchFile owns the file a fresh ACP worker saves its failure diagnostic to,
-  // from naming it to removing it. The zero value is a launch with no such file.
-  type acpLaunchFile struct{ path string }
-  func newACPLaunchFile(req hubcore.SpawnRequest, logPath string) acpLaunchFile // logPath + ".diagnostic.json" when req.ACPHarness != ""
-  func (f acpLaunchFile) environ(env []string) []string // env (os.Environ() when nil) plus EVENER_ACP_DIAGNOSTIC_FILE; env unchanged for the zero value
-  type launchFileFate int
-  const (
-  	launchFileDiscard        launchFileFate = iota // success, caller cancellation, or no worker ran
-  	launchFileRecord                               // the worker exited before rendezvous
-  	launchFileRecordTimedOut                       // the hub stopped the worker at its rendezvous deadline
-  )
-  func (f acpLaunchFile) settle(hubLog io.Writer, fate launchFileFate)
-  ```
-- `spawnDaemonWithProviderConfig` builds the value right after `openDaemonLog` and passes `environ(req.Env)` to `daemonProcessCommand`. It defers exactly one `settle` that reads a fate variable starting at `launchFileDiscard`. The exited-before-rendezvous branch sets `launchFileRecord`; the rendezvous-timeout branch sets `launchFileRecordTimedOut` when `ctx.Err() == nil`. `settle` absorbs `consumeLaunchDiagnostic`: the same hub log lines (id, class, step, exit code; no harness text), and one `os.Remove` of the file on every path, after any record attempt.
+- Hub, in `spawn.go`: `spawnDaemonWithProviderConfig` names the file `dlog.path + ".diagnostic.json"` for ACP fresh starts only (`req.ACPHarness != ""`), adds `EVENER_ACP_DIAGNOSTIC_FILE` to that worker's env only (`os.Environ()` when `req.Env` is nil), and defers exactly one `os.Remove` of the file, so the function is the only remover on every path. The exited-before-rendezvous branch and the rendezvous-timeout branch (when `ctx.Err() == nil`) call `recordLaunchDiagnostic(hubLog, path, record)` with `acpdiag.RecordLaunchFile` or `acpdiag.RecordTimedOutLaunchFile`. The helper takes a nil-safe path (empty is a no-op), writes the same hub log lines as `consumeLaunchDiagnostic` did (id, class, step, exit code; no harness text), and never removes the file.
 
 - [ ] **Step 1: Rewrite the `acpdiag` launch-file tests for the new contract.**
   - `TestRecordLaunchFileRecordsAndLeavesTheFile` (was `TestConsumeLaunchFileRecordsAndRemoves`): after `RecordLaunchFile`, `Load` finds the diagnostic and `os.Stat(path)` succeeds. A missing file gives `ok == false, err == nil` and no `harness-diagnostics` directory.
@@ -193,8 +177,8 @@
   - `FuzzConsumeLaunchFile` becomes `FuzzRecordLaunchFile` with this property: either no diagnostic with a nil error, or one that `Load` returns byte-identical; the file exists afterwards in every case. Update the `fuzz-targets.txt` row to `native:.:./internal/acpdiag:FuzzRecordLaunchFile`.
 - [ ] **Step 2: Run** `go test -count=1 ./internal/acpdiag/`. Expected: FAIL (`RecordLaunchFile` undefined).
 - [ ] **Step 3: Implement** the rename in `record.go`. `consumeLaunchFile` loses its `fsatomic.Remove`. Each doc comment says the caller owns the file.
-- [ ] **Step 4: Write `TestSpawnACPStartFailureLeavesNoLaunchFile`** in `spawn_test.go`. Call `spawnDaemonWithProviderConfig` with a missing `evener` binary and `hubcore.SpawnRequest{ACPHarness: "pi"}`. It returns an error, `launchDiagnosticFiles(t, runDir)` is empty, and `acpdiag.Load(root, "pi")` finds nothing. It passes before and after the refactor; it pins the early return that the deferred `settle` now covers.
-- [ ] **Step 5: Implement** `spawn_launchfile.go` and rewire `spawn.go` as above, deleting `consumeLaunchDiagnostic` and the two direct `os.Remove(diagnosticFile)` calls.
+- [ ] **Step 4: Write `TestSpawnACPStartFailureLeavesNoLaunchFile`** in `spawn_test.go`. Call `spawnDaemonWithProviderConfig` with a missing `evener` binary and `hubcore.SpawnRequest{ACPHarness: "pi"}`. It returns an error, `launchDiagnosticFiles(t, runDir)` is empty, and `acpdiag.Load(root, "pi")` finds nothing. It passes before and after the refactor; it pins the early return that the deferred remove now covers.
+- [ ] **Step 5: Implement** `recordLaunchDiagnostic` and the inline naming, env and removal in `spawn.go` as above, deleting `consumeLaunchDiagnostic` and the two direct `os.Remove(diagnosticFile)` calls.
 - [ ] **Step 6: Run**
   - `go test -count=1 ./internal/acpdiag/` (runs the fuzz seeds)
   - `go test -count=1 ./cmd/evener-hub/ -run 'SpawnACP|HubLogLine|SpawnClassifies|DaemonLog'`
@@ -209,7 +193,7 @@
   - Refusal exit codes: `TestSpawnClassifiesANeverStartedACPWorkerAsRefusedBeforeCreation`, `TestSpawnClassifiesAStoppedACPWorkerByItsOwnExitCode`.
 - [ ] **Step 7: Commit**
   ```bash
-  git add cmd/evener-hub/spawn_launchfile.go cmd/evener-hub/spawn.go cmd/evener-hub/spawn_test.go internal/acpdiag/record.go internal/acpdiag/record_test.go internal/acpdiag/record_fuzz_test.go scripts/fuzz/fuzz-targets.txt
+  git add cmd/evener-hub/spawn.go cmd/evener-hub/spawn_test.go internal/acpdiag/record.go internal/acpdiag/record_test.go internal/acpdiag/record_fuzz_test.go scripts/fuzz/fuzz-targets.txt
   git commit -m "refactor(hub): give the ACP launch diagnostic file one owner"
   ```
 

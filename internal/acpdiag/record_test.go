@@ -81,6 +81,7 @@ func TestRecordLoadClearRoundTrip(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("Load = %v, %v", found, err)
 	}
+	want.NextStep = NextStep(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip changed the diagnostic:\n got %+v\nwant %+v", got, want)
 	}
@@ -268,5 +269,30 @@ func TestRecordJSONIsStable(t *testing.T) {
 	}
 	if string(got) != golden {
 		t.Fatalf("record re-encoded differently:\n got %s\nwant %s", got, golden)
+	}
+}
+
+// A record written before the current next-step text keeps its stored text on
+// disk; every reader gets the text derived from the diagnostic now.
+func TestLoadDerivesNextStepFromTheDiagnostic(t *testing.T) {
+	root := t.TempDir()
+	stale := sampleDiagnostic()
+	stale.NextStep = "stale text from an earlier release"
+	if err := Record(root, stale); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := Load(root, "pi")
+	if err != nil || !found {
+		t.Fatalf("Load = %v, %v", found, err)
+	}
+	if want := NextStep(got); got.NextStep != want {
+		t.Fatalf("loaded NextStep = %q, want the derived %q", got.NextStep, want)
+	}
+	onDisk, err := read(filepath.Join(root, "harness-diagnostics", "pi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if onDisk.NextStep != stale.NextStep {
+		t.Fatalf("Load rewrote the stored next step to %q", onDisk.NextStep)
 	}
 }

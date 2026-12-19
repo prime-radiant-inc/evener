@@ -23,13 +23,20 @@ type AdvertisedValue struct {
 }
 
 // advertisedOptionsFile pins persisted options to the installation that
-// advertised them; a fingerprint change invalidates the cache.
+// advertised them; a fingerprint or projection change invalidates the cache.
 type advertisedOptionsFile struct {
+	Projection  int                `json:"projection"`
 	Fingerprint string             `json:"fingerprint"`
 	Options     []AdvertisedOption `json:"options"`
 }
 
 const advertisedOptionsDir = "harness-options"
+
+// advertisedProjection versions how AdvertisedOptions in acplaunch labels
+// values. A cached file written under another version is discarded, so a
+// change to the labels reaches a warm cache without waiting for the harness
+// to change.
+const advertisedProjection = 1
 
 // SaveAdvertisedOptions persists the options a harness advertised in a cache
 // directory outside the managed harness installation directories (creating
@@ -47,7 +54,7 @@ func SaveAdvertisedOptions(root, id, fingerprint string, options []AdvertisedOpt
 	if options == nil {
 		options = []AdvertisedOption{}
 	}
-	data, err := json.Marshal(advertisedOptionsFile{Fingerprint: fingerprint, Options: options})
+	data, err := json.Marshal(advertisedOptionsFile{Projection: advertisedProjection, Fingerprint: fingerprint, Options: options})
 	if err != nil {
 		return err
 	}
@@ -68,7 +75,7 @@ func AdvertisedOptionsFor(root, id, fingerprint string) []AdvertisedOption {
 		return nil
 	}
 	var file advertisedOptionsFile
-	if json.Unmarshal(data, &file) != nil || file.Fingerprint != fingerprint || file.Options == nil {
+	if json.Unmarshal(data, &file) != nil || file.Projection != advertisedProjection || file.Fingerprint != fingerprint || file.Options == nil {
 		return nil
 	}
 	return file.Options

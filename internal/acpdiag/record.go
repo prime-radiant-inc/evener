@@ -37,7 +37,9 @@ func Record(root string, d Diagnostic) error {
 }
 
 // Load returns the profile's latest failure. found is false, with a nil error,
-// when no record exists.
+// when no record exists. NextStep is derived from the loaded diagnostic, so a
+// record written under older text shows the current text; the file is left as
+// written.
 func Load(root, id string) (d Diagnostic, found bool, err error) {
 	path, err := recordPath(root, id)
 	if err != nil {
@@ -50,6 +52,7 @@ func Load(root, id string) (d Diagnostic, found bool, err error) {
 	if err != nil {
 		return Diagnostic{}, false, err
 	}
+	d.NextStep = NextStep(d)
 	return d, true, nil
 }
 

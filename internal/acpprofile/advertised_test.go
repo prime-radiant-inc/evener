@@ -88,3 +88,29 @@ func TestAdvertisedOptionsAbsentAndMalformed(t *testing.T) {
 		t.Fatalf("malformed cache served: %+v", got)
 	}
 }
+
+// A file saved before the current projection of advertised options was
+// introduced is discarded like a fingerprint mismatch.
+func TestAdvertisedOptionsWithoutCurrentProjectionAreACacheMiss(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "harness-options")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, stamped := range map[string]bool{"absent": false, "older": true} {
+		file := map[string]any{"fingerprint": "fp-1", "options": sampleOptions()}
+		if stamped {
+			file["projection"] = advertisedProjection - 1
+		}
+		data, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "claude.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := AdvertisedOptionsFor(root, "claude", "fp-1"); got != nil {
+			t.Fatalf("%s projection served: %+v", name, got)
+		}
+	}
+}

@@ -23,8 +23,10 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/orphanpipe"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
@@ -721,14 +723,27 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		return rendezvous.Entry{}, err
 	}
 	args := append([]string{"serve"}, buildSpawnArgs(req)...)
-	launchFile := newACPLaunchFile(req, dlog.path)
-	launchFate := launchFileDiscard
-	defer func() { launchFile.settle(hubLog, launchFate) }()
+	// A fresh ACP worker saves its failure diagnostic to a file beside the
+	// daemon log, named before the log is adopted under its session id so every
+	// failure path before rendezvous reads the same file. The path travels in
+	// the environment, which a worker from an earlier release ignores; a flag
+	// it does not know would stop it before it starts. This function removes
+	// the file on every path and is its only remover.
+	env := req.Env
+	diagnosticFile := ""
+	if req.ACPHarness != "" {
+		diagnosticFile = dlog.path + ".diagnostic.json"
+		defer func() { _ = os.Remove(diagnosticFile) }()
+		if env == nil {
+			env = os.Environ()
+		}
+		env = append(slices.Clone(env), envvars.EVENERACPDiagnosticFile.Assignment(diagnosticFile))
+	}
 
 	// NOT CommandContext: the spawned daemon must outlive this call's ctx (it
 	// runs independently until killed or sent /shutdown). ctx scopes only the
 	// rendezvous wait below; on timeout we kill the process explicitly.
-	cmd := daemonProcessCommand(evenerBinary, args, launchFile.environ(req.Env))
+	cmd := daemonProcessCommand(evenerBinary, args, env)
 	cmd.SysProcAttr = daemonSysProcAttr()
 	dlog.attach(cmd)
 
@@ -767,7 +782,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			// failure must not sit through the teardown wait.
 			tail := dlog.tail(daemonLaunchOutputLimit)
 			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
-			launchFate = launchFileRecord
+			recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordLaunchFile)
 			dlog.removeIfPending()
 			return rendezvous.Entry{}, failure
 		}
@@ -796,7 +811,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		// A caller that gave up on the launch did not see a harness failure; only
 		// the rendezvous deadline stopping a worker still negotiating is one.
 		if ctx.Err() == nil {
-			launchFate = launchFileRecordTimedOut
+			recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordTimedOutLaunchFile)
 		}
 		dlog.removeIfPending()
 		return rendezvous.Entry{}, failure
@@ -804,6 +819,30 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	dlog.adopt(entry.SessionID)
 	_, _ = io.WriteString(hubLog, daemonSpawnBanner(entry.SessionID, entry.PID, dlog.path))
 	return entry, nil
+}
+
+// recordLaunchDiagnostic records the diagnostic a failed worker left in path,
+// using record, and notes it in the hub log. It never changes the launch's
+// outcome and never removes path: the caller owns the file. A launch with no
+// file, or a worker that wrote nothing, is a no-op. The log lines carry the
+// profile id, class, step and exit code only, never harness output.
+func recordLaunchDiagnostic(hubLog io.Writer, path string, record func(root, path string) (acpdiag.Diagnostic, bool, error)) {
+	if path == "" {
+		return
+	}
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic not recorded: %v", err))
+		return
+	}
+	d, ok, err := record(root, path)
+	if err != nil {
+		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s not recorded: %v", d.ID, err))
+		return
+	}
+	if ok {
+		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s class=%s step=%s exit=%d", d.ID, d.Class, d.Step, d.Exit.Code))
+	}
 }
 
 // WaitOption configures waitForRendezvousOrExit.
