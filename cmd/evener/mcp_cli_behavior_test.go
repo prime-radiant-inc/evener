@@ -390,28 +390,31 @@ func TestMCPErrorSanitizationPreservesSafeStoreAndConfigDiagnostics(t *testing.T
 		if err := os.Chmod(looseLock, 0o644); err != nil {
 			t.Fatalf("Chmod loose.lock: %v", err)
 		}
+		closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		endpointURL := closed.URL + "/mcp"
+		closed.Close()
 		configPath := filepath.Join(t.TempDir(), "mcp.json")
 		writeMCPConfigFile(t, configPath, map[string]map[string]any{
-			"oauth": {"type": "http", "url": "https://mcp.example.test/mcp"},
+			"oauth": {"type": "http", "url": endpointURL},
 		})
 
 		var stdout, stderr bytes.Buffer
 		err := runMCP([]string{
 			"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
 		}, strings.NewReader(""), &stdout, &stderr)
-		if err == nil {
-			t.Fatal("mcp status succeeded with mode-0644 lock file")
+		if err != nil {
+			t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
 		}
-		authErr, ok := errors.AsType[*mcpauth.AuthError](err)
-		if !ok || authErr.Kind != mcpauth.ErrKindConfiguration {
-			t.Fatalf("err = %T %v, want *mcpauth.AuthError(configuration)", err, err)
+		rows, _ := parseMCPStatusOutput(t, stdout.String())
+		if rows["oauth"]["oauth"] != "error" || rows["oauth"]["error"] != "status_unreadable" {
+			t.Fatalf("oauth row = %v, want oauth=error error=status_unreadable\nstdout=%s", rows["oauth"], stdout.String())
 		}
-		got := authErr.Error()
+		got := stderr.String()
 		if !strings.Contains(got, "0644") || !strings.Contains(got, "loose.lock") {
 			t.Fatalf("sanitized OpenStore error dropped actionable mode/entry diagnostic: %q", got)
 		}
-		if strings.Contains(got, storeRoot) {
-			t.Fatalf("sanitized OpenStore error leaked store root %q: %q", storeRoot, got)
+		if strings.Contains(got+stdout.String(), storeRoot) {
+			t.Fatalf("sanitized OpenStore error leaked store root %q: stderr=%q stdout=%q", storeRoot, got, stdout.String())
 		}
 	})
 

@@ -60,12 +60,9 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		return sanitizeMCPError(resolveConfigAuthError(err))
 	}
 	hasOAuthServer := false
-	hasNonOAuthServer := false
 	for _, cfg := range result.Configs {
 		if cfg.OAuthEligible() {
 			hasOAuthServer = true
-		} else {
-			hasNonOAuthServer = true
 		}
 	}
 	var (
@@ -74,9 +71,6 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	)
 	if hasOAuthServer {
 		runtime, storeErr = openMCPCLIRuntime(&opts)
-		if storeErr != nil && !hasNonOAuthServer {
-			return sanitizeMCPError(storeErr)
-		}
 	}
 	if runtime != nil {
 		defer func() {
@@ -86,11 +80,15 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		}()
 	}
 
-	probeOptions := mcpprobe.ProbeOptions{Timeout: mcpStatusProbeTimeout}
+	var probeResults []mcpprobe.Result
 	if runtime != nil {
-		probeOptions.Auth = runtime.auth
+		probeResults = mcpprobe.Probe(ctx, result.Configs, mcpprobe.ProbeOptions{
+			Auth:    runtime.auth,
+			Timeout: mcpStatusProbeTimeout,
+		})
+	} else {
+		probeResults = mcpprobe.Probe(ctx, result.Configs)
 	}
-	probeResults := mcpprobe.Probe(ctx, result.Configs, probeOptions)
 	rows := make([]mcpStatusRow, 0, len(result.Configs))
 	for i, cfg := range result.Configs {
 		row := mcpStatusRow{
@@ -106,7 +104,6 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 				row.OAuth = "error"
 				row.ErrorCode = "status_unreadable"
 				row.ErrorDetail = sanitizeMCPError(storeErr).Error()
-				row.ProbeError = ""
 			} else {
 				fillMCPCLIOAuthRow(ctx, runtime, &row, cfg, probeResults[i])
 			}

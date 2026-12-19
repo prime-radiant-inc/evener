@@ -2535,3 +2535,21 @@ func TestPreviewForLaunchWithLoader_ReadsInstalledRegistryWithoutMigration(t *te
 		t.Fatalf("preview migrated the legacy marketplace:\n%s", marketplacesAfter)
 	}
 }
+
+func TestPreviewForLaunchDecodesLegacyMarketplaceNameContainingAtSign(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	widgetPath := plantLegacyMarketplace(t, m, "foo@bar", "widget")
+
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, nil, agentplugin.Load)
+	if err != nil {
+		t.Fatalf("PreviewForLaunchWithLoader: %v", err)
+	}
+	if len(res.Candidates) != 1 {
+		t.Fatalf("Candidates = %+v, want one installed widget", res.Candidates)
+	}
+	candidate := res.Candidates[0]
+	if candidate.Name != "widget" || candidate.Marketplace != "foo@bar" || candidate.Path != widgetPath {
+		t.Fatalf("candidate = %+v, want plugin widget from marketplace foo@bar at %s", candidate, widgetPath)
+	}
+}

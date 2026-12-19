@@ -79,6 +79,46 @@ func (o *mcpCommonOptions) workingDir() (string, error) {
 	return filepath.Clean(dir), nil
 }
 
+// validateExplicitDir rejects a non-blank --dir that does not name an existing
+// directory. Without it a stale path silently resolves the user-only launch
+// config, letting a named logout act on a server from another scope.
+func (o *mcpCommonOptions) validateExplicitDir() error {
+	if strings.TrimSpace(o.dir) == "" {
+		return nil
+	}
+	dir, err := o.workingDir()
+	if err != nil {
+		return &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP working directory could not be resolved",
+			Err:     &safeDiagnosticError{detail: "directory is unavailable", err: err},
+		}
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		detail := "directory is unavailable"
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			detail = "directory does not exist"
+		case errors.Is(err, os.ErrPermission):
+			detail = "permission denied"
+		}
+		return &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP working directory could not be opened",
+			Err:     &safeDiagnosticError{detail: detail, err: err},
+		}
+	}
+	if !info.IsDir() {
+		return &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP working directory is not a directory",
+			Err:     &safeDiagnosticError{detail: "not a directory", err: os.ErrInvalid},
+		}
+	}
+	return nil
+}
+
 // resolveConfigs resolves the shared CLI server set: trusted host and
 // directory launch layers, then CLI flags as the highest-precedence layer.
 func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpresolve.Result, error) {
@@ -171,6 +211,9 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 // an unresolved endpoint keeps its declaration's precedence so logout refuses
 // it instead of falling back to a lower-priority server's credentials.
 func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name string) (mcpauth.ResolvedServer, error) {
+	if err := o.validateExplicitDir(); err != nil {
+		return mcpauth.ResolvedServer{}, err
+	}
 	result, err := o.resolveConfigsInMode(ctx, dir, true)
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)

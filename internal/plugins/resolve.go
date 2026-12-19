@@ -157,7 +157,11 @@ func (m *Manager) previewForLaunch(ctx context.Context, explicitDirs []string, e
 		if err != nil {
 			return nil, err
 		}
-		return registryListItems(reg), nil
+		mk, err := m.loadMarketplaces()
+		if err != nil {
+			return nil, err
+		}
+		return registryListItems(reg, mk), nil
 	})
 	for _, dir := range scratch {
 		if cleanupErr := removeBundledPreview(dir); cleanupErr != nil {

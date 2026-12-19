@@ -3282,6 +3282,9 @@ func TestMCPStatusReportsStoreFailureForOAuthRowsInMixedConfig(t *testing.T) {
 	static.acceptToken("static-header-secret")
 	trustMCPTestServers(t, static)
 	stateDir := makeReadOnlyStoreStateDir(t)
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	oauthURL := closed.URL + "/mcp"
+	closed.Close()
 
 	configPath := filepath.Join(t.TempDir(), "mcp.json")
 	writeMCPConfigFile(t, configPath, map[string]map[string]any{
@@ -3290,7 +3293,7 @@ func TestMCPStatusReportsStoreFailureForOAuthRowsInMixedConfig(t *testing.T) {
 			"url":     static.Endpoint,
 			"headers": map[string]string{"Authorization": "Bearer static-header-secret"},
 		},
-		"oauth": {"type": "http", "url": "https://oauth.example.invalid/mcp"},
+		"oauth": {"type": "http", "url": oauthURL},
 	})
 
 	var stdout, stderr bytes.Buffer

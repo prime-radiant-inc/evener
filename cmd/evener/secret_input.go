@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
 
 	"golang.org/x/term"
 )
@@ -63,7 +65,7 @@ func (s *mcpStdin) readSecret(prompt string, promptOut io.Writer) (string, error
 		}
 		flushMCPWriter(promptOut)
 	}
-	value, err := term.ReadPassword(int(s.terminal.Fd()))
+	value, err := readMCPHiddenLine(int(s.terminal.Fd()))
 	if promptOut != nil {
 		_, _ = io.WriteString(promptOut, "\n")
 		flushMCPWriter(promptOut)
@@ -75,6 +77,33 @@ func (s *mcpStdin) readSecret(prompt string, promptOut io.Writer) (string, error
 		return "", err
 	}
 	return string(value), nil
+}
+
+// readMCPHiddenLine reads one hidden terminal line. term.ReadPassword restores
+// the terminal only on a normal return, so an interrupt while echo is disabled
+// restores the saved state before exiting.
+func readMCPHiddenLine(fd int) ([]byte, error) {
+	state, err := term.GetState(fd)
+	if err != nil {
+		return term.ReadPassword(fd)
+	}
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		select {
+		case sig := <-interrupts:
+			_ = term.Restore(fd, state)
+			os.Exit(exitCodeForSignal(sig))
+		case <-done:
+		}
+	})
+	value, readErr := term.ReadPassword(fd)
+	close(done)
+	signal.Stop(interrupts)
+	wg.Wait()
+	return value, readErr
 }
 
 func (s *mcpStdin) readLine() (string, error) {
