@@ -605,3 +605,55 @@ func TestRemoteThreadStartKeyedPreservesDeliveredVerdicts(t *testing.T) {
 		}
 	})
 }
+
+// A remote host's harness refusal reaches the controller's caller with its
+// diagnostic intact.
+func TestRemoteThreadStartKeepsHarnessDiagnostic(t *testing.T) {
+	owner := appserver.NewServer(appserver.ServerConfig{
+		ServerName: "owner",
+		SourceID:   "local",
+		Features:   appwire.FeatureSet{ThreadStartIdempotency: true, TurnStart: true},
+	})
+	appserver.HandleTyped(owner.Router(), appwire.MethodThreadStart, func(_ context.Context, _ appwire.ThreadStartParams) (appwire.ThreadStartResponse, error) {
+		return appwire.ThreadStartResponse{}, appwire.WireError{
+			Code:    appwire.CodeUnavailable,
+			Message: "harness refused",
+			Data: appwire.HarnessMissingErrorData{
+				ErrorData: appwire.ErrorData{
+					EvenerErrorInfo:  appwire.ErrorActionUnavailable,
+					ClientMutationID: "mut-remote-diag",
+					MutationOutcome:  appwire.MutationOutcomeNotAccepted,
+				},
+				Program:        "node",
+				Diagnostic:     &appwire.HarnessDiagnostic{Class: "exited"},
+				DiagnosticText: "rendered",
+			},
+		}
+	})
+	server := httptest.NewServer(http.HandlerFunc(owner.ServeWebSocket))
+	defer server.Close()
+	transport, err := appwire.DialWebSocket(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(t.Context())
+	defer client.Close()
+	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ProtocolVersion: appwire.ProtocolVersion}); err != nil {
+		t.Fatal(err)
+	}
+	source := NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) { return client, nil })
+	_, err = source.StartThread(t.Context(), appwire.ThreadStartParams{Source: "host", ClientMutationID: "mut-remote-diag"})
+	var wire appwire.WireError
+	if !errors.As(err, &wire) {
+		t.Fatalf("start error %T: %v", err, err)
+	}
+	raw, _ := json.Marshal(wire.Data)
+	var got appwire.HarnessMissingErrorData
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Diagnostic == nil || got.Diagnostic.Class != "exited" || got.DiagnosticText == "" || got.Program != "node" {
+		t.Fatalf("translated error data = %s", raw)
+	}
+}

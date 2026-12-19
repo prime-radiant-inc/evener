@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/execsupport/componentlog"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/daemonprocess"
 	"primeradiant.com/evener/internal/launchconfig"
@@ -218,15 +219,16 @@ func localThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appso
 		if typed, ok := missingHarnessWire(err); ok {
 			wire = typed
 		}
+		diagnostic, hasDiagnostic := launchDiagnosticOf(err)
 		if id == "" {
-			return appwire.ThreadStartResponse{}, wire
+			return appwire.ThreadStartResponse{}, withWireDiagnostic(wire, diagnostic, hasDiagnostic)
 		}
 		if spawnRefusedBeforeCreation(err, plan.acpHarness) {
 			_ = cfg.CreationStore.RollbackSpawning(id)
-			return appwire.ThreadStartResponse{}, causedWireError{wire: wire.NotAccepted(id), cause: err}
+			return appwire.ThreadStartResponse{}, causedWireError{wire: withWireDiagnostic(wire.NotAccepted(id), diagnostic, hasDiagnostic), cause: err}
 		}
 		_ = cfg.CreationStore.MarkUncertain(id)
-		return appwire.ThreadStartResponse{}, appwire.MutationUnknown(id, err.Error())
+		return appwire.ThreadStartResponse{}, withWireDiagnostic(appwire.MutationUnknown(id, err.Error()), diagnostic, hasDiagnostic)
 	}
 	rosterRefreshed := false
 	if id != "" {
@@ -743,11 +745,13 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 			return localSpawnPlan{}, err
 		}
 		if _, err := lookupACPProfile(id); err != nil {
-			return localSpawnPlan{}, harnessLaunchRefusal(err)
+			d, ok := hubRefusalDiagnostic(ctx, id, acpdiag.LauncherSession, workingDir, err, false)
+			return localSpawnPlan{}, withWireDiagnostic(harnessLaunchRefusal(err), d, ok)
 		}
 		project, err := admitACPLaunch(cfg, workingDir)
 		if err != nil {
-			return localSpawnPlan{}, err
+			d, ok := hubRefusalDiagnostic(ctx, id, acpdiag.LauncherSession, workingDir, err, true)
+			return localSpawnPlan{}, withWireDiagnostic(appserver.WireError(err), d, ok)
 		}
 		if err := ctx.Err(); err != nil {
 			return localSpawnPlan{}, launchRefusal(err)

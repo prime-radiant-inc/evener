@@ -311,11 +311,13 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	if req.ACPHarness != "" {
 		profile, err := lookupACPProfile(req.ACPHarness)
 		if err != nil {
-			return rendezvous.Entry{}, err
+			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherSession, req.WorkingDir, err, false)
+			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
 		}
 		children, err := h.acpChildProfiles(profile, profile.MCPChildren())
 		if err != nil {
-			return rendezvous.Entry{}, err
+			d, ok := hubRefusalDiagnostic(ctx, req.ACPHarness, acpdiag.LauncherSession, req.WorkingDir, err, false)
+			return rendezvous.Entry{}, withLaunchDiagnostic(err, d, ok)
 		}
 		req.RunDir = h.RunDir
 		req.Env = h.acpOwnerEnvironment(profile, children, req.StateDir)
@@ -782,9 +784,9 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 			// failure must not sit through the teardown wait.
 			tail := dlog.tail(daemonLaunchOutputLimit)
 			failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
-			recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordLaunchFile)
+			d, ok := recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordLaunchFile)
 			dlog.removeIfPending()
-			return rendezvous.Entry{}, failure
+			return rendezvous.Entry{}, withLaunchDiagnostic(failure, d, ok)
 		}
 		// Cancel the worker instead of killing it outright: its own teardown
 		// ends the harness process group and retires the vendor claim, which a
@@ -810,11 +812,13 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 		failure := launchFailureError(launchFailurePrefix("daemon spawn", err), err, tail)
 		// A caller that gave up on the launch did not see a harness failure; only
 		// the rendezvous deadline stopping a worker still negotiating is one.
+		var d acpdiag.Diagnostic
+		var ok bool
 		if ctx.Err() == nil {
-			recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordTimedOutLaunchFile)
+			d, ok = recordLaunchDiagnostic(hubLog, diagnosticFile, acpdiag.RecordTimedOutLaunchFile)
 		}
 		dlog.removeIfPending()
-		return rendezvous.Entry{}, failure
+		return rendezvous.Entry{}, withLaunchDiagnostic(failure, d, ok)
 	}
 	dlog.adopt(entry.SessionID)
 	_, _ = io.WriteString(hubLog, daemonSpawnBanner(entry.SessionID, entry.PID, dlog.path))
@@ -825,24 +829,26 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 // using record, and notes it in the hub log. It never changes the launch's
 // outcome and never removes path: the caller owns the file. A launch with no
 // file, or a worker that wrote nothing, is a no-op. The log lines carry the
-// profile id, class, step and exit code only, never harness output.
-func recordLaunchDiagnostic(hubLog io.Writer, path string, record func(root, path string) (acpdiag.Diagnostic, bool, error)) {
+// profile id, class, step and exit code only, never harness output. It returns
+// the recorded diagnostic so the caller can attach it to the launch's error.
+func recordLaunchDiagnostic(hubLog io.Writer, path string, record func(root, path string) (acpdiag.Diagnostic, bool, error)) (acpdiag.Diagnostic, bool) {
 	if path == "" {
-		return
+		return acpdiag.Diagnostic{}, false
 	}
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic not recorded: %v", err))
-		return
+		return acpdiag.Diagnostic{}, false
 	}
 	d, ok, err := record(root, path)
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s not recorded: %v", d.ID, err))
-		return
+		return acpdiag.Diagnostic{}, false
 	}
 	if ok {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s class=%s step=%s exit=%d", d.ID, d.Class, d.Step, d.Exit.Code))
 	}
+	return d, ok
 }
 
 // WaitOption configures waitForRendezvousOrExit.

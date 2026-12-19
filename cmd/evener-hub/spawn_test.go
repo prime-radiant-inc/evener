@@ -2539,3 +2539,29 @@ func TestRecordLaunchDiagnostic(t *testing.T) {
 		})
 	}
 }
+
+// The error a failed ACP start returns carries the diagnostic the worker
+// saved, and still answers the refused-before-creation question.
+func TestSpawnACPFailureCarriesLaunchDiagnostic(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	err := spawnACPFresh(diagnosticWritingWorker(t, dir), filepath.Join(dir, "run"), io.Discard)
+	d, ok := launchDiagnosticOf(err)
+	if !ok || d.Class != acpdiag.ClassHarnessError || !strings.Contains(d.Stderr, diagnosticMarker) {
+		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
+	}
+	if !spawnRefusedBeforeCreation(err, "pi") {
+		t.Fatalf("the exit error was lost behind the diagnostic: %v", err)
+	}
+}
+
+func TestSpawnACPStartupTimeoutCarriesTimedOutDiagnostic(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	bin, _ := stalledACPWorker(t, dir)
+	_, err := spawnDaemonWithProviderConfig(context.Background(), bin, filepath.Join(dir, "run"), hubcore.SpawnRequest{ACPHarness: "pi"}, 500*time.Millisecond, io.Discard, nil)
+	d, ok := launchDiagnosticOf(err)
+	if !ok || d.Class != acpdiag.ClassTimedOut {
+		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
+	}
+}
