@@ -21,7 +21,7 @@ import Testing
         // them gathers two hooks' context, the notes handed over and a thought.
         // Chat keeps the failed hook but shows no hook context or notes.
         #expect(groups.compactMap(\.actionTally) == [
-            ActionTally(count: 6, failed: 3, isRunning: false),
+            ActionTally(count: 5, failed: 2, isRunning: false),
             ActionTally(count: level == .chat ? 1 : 4, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
@@ -44,7 +44,7 @@ import Testing
         // Chat hides the second stretch's hook context and handed-over notes,
         // so only its edit is counted; a failure is never hidden.
         #expect(groups.compactMap(\.actionTally) == [
-            ActionTally(count: 6, failed: 3, isRunning: false),
+            ActionTally(count: 5, failed: 2, isRunning: false),
             ActionTally(count: 1, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
@@ -82,7 +82,8 @@ import Testing
     }
 
     @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {
-        let (harness, presentation) = try await transcriptRows(at: .intent)
+        // The docs-move conversation, by the ref the UI tests launch it with.
+        let (harness, presentation) = try await transcriptRows(at: .intent, ref: "local:03d57ca6c08a971992a95c")
         defer { withExtendedLifetime(harness) {} }
         let checks = presentation.blocks.compactMap { block -> Activity? in
             guard let row = row(in: block), case .activity(let activity) = row.content,
@@ -144,9 +145,13 @@ import Testing
 
     /// The transcript-rows conversation arranged at `level`, with the
     /// harness that keeps its app alive while the test reads it.
-    private func transcriptRows(at level: TranscriptVerbosity) async throws -> (AppHarness, TranscriptPresentation) {
+    /// The transcript-rows scenario's conversation `ref`, its own by default,
+    /// arranged at `level`.
+    private func transcriptRows(
+        at level: TranscriptVerbosity, ref: String = DemoHub.transcriptRowsRef
+    ) async throws -> (AppHarness, TranscriptPresentation) {
         let (harness, hub) = try await AppHarness.exploring(.transcriptRows)
-        harness.app.router.open(DemoHub.transcriptRowsRef)
+        harness.app.router.open(ref)
         let scope = try #require(hub.conversation)
         let presentation = scope.presentation
         try await settled("the transcript is arranged") { presentation.isReady }

@@ -1107,7 +1107,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testAGrownPreviewStaysGrownAfterLeavingAndReturning() {
-        launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+        // The docs-move conversation, which no other test counts.
+        launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c", "-sheet", "settings")
         setTranscriptVerbosity("intent")
         // The failed link check's report is longer than a preview shows.
         let call = revealRecordedCall("docs__check_links")

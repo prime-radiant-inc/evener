@@ -817,6 +817,7 @@ extension DemoWorld {
                     docs/webhooks/retries.md:7:Read [backoff](/guides/backoff) first.
 
                     """),
+                    linkCheck,
                 ])],
                 answer: "Fixed 31 links across 12 pages and added redirects for the old paths.")),
             (DemoProjects.ledgerline, "Upgrade the date library", 3_100, true, exchange(
@@ -875,6 +876,32 @@ extension DemoWorld {
             output: "[image: png, \(size) bytes, base64 data follows]",
             outputImages: [OutputImage(source: "read-file", name: "launch-trace.png", mediaType: "image/png", size: size,
                                        url: url, sha: sha, path: path)])
+    }
+
+    /// An MCP link check that failed with a report of every broken link and
+    /// a link to the report's file, as the MCP client records a tool error
+    /// (`[MCP Error]` and the result's content). Its words run longer than
+    /// an opened call's preview shows before Show more.
+    private var linkCheck: DemoTool {
+        let pages = ["quickstart", "signing", "retries", "delivery", "backoff", "events", "receivers", "errors", "limits"]
+        let broken = pages.flatMap { page in
+            (1...10).map { index in
+                "- `docs/\(page).md` line \(index * 7): the link to `../guides/\(pages[(index + page.count) % pages.count]).md` "
+                    + "points into the old guides folder, so the docs build stops there."
+            }
+        }
+        let report = (["The docs build found \(broken.count) relative links that point nowhere:"] + broken)
+            .joined(separator: "\n")
+        let result: JSONValue = [
+            "isError": true,
+            "content": [
+                ["type": "text", "text": .string(report)],
+                ["type": "resource_link", "uri": "file:///tmp/docs-links/report.txt", "mimeType": "text/plain"],
+            ],
+        ]
+        return DemoTool(
+            name: "docs__check_links", arguments: #"{"path":"docs"}"#, intent: "Check every relative link",
+            error: "[MCP Error] " + String(decoding: DemoWire.encode(result), as: UTF8.self))
     }
 
     // MARK: The long conversation

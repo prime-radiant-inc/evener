@@ -40,13 +40,12 @@ extension DemoWorld {
             ThreadItem(type: DemoValue.steering, text: text, status: DemoValue.completed, steeringKind: kind.rawValue)
         }
         addHistory(session, [DemoTurnScript(input: .user("Tidy the hook notes, then watch the dispatcher tests."), rounds: [
-            // Five ordinary calls fold into an action group, including the
-            // two calls that fail.
+            // Four ordinary calls fold into an action group, including the
+            // call that fails.
             DemoRound(prose: "Reading the notes before touching them.", tools: [
                 DemoTools.read("docs/hooks.md", "Read the hook notes", "# Hooks\n"),
                 DemoTools.read("docs/watches.md", "Read the watch notes", "# Watches\n"),
                 DemoTools.grep("hook", in: "docs", "Look for other mentions", "docs/hooks.md:1:# Hooks\n"),
-                linkCheck,
                 DemoTool(name: "memory_write", arguments: #"{"scope":"personal"}"#, intent: "Save what I learned",
                          error: "memory_write: arguments did not match the schema.\nRequired arguments: file_path (string), when (string)",
                          summaryTarget: "memory_write"),
@@ -97,32 +96,6 @@ extension DemoWorld {
             unexpected, stop it with job_stop.
             - job_e8b6f1027c3a: running 26m, last output 12m ago: tail -f /var/log/dispatch/retries.log
             """)
-    }
-
-    /// An MCP link check that failed with a report of every broken link and
-    /// a link to the report's file, as the MCP client records a tool error
-    /// (`[MCP Error]` and the result's content). Its words run longer than
-    /// an opened call's preview shows before Show more.
-    private var linkCheck: DemoTool {
-        let pages = ["hooks", "watches", "jobs", "delegates", "notes", "replay", "dispatch", "budgets", "receivers"]
-        let broken = pages.flatMap { page in
-            (1...10).map { index in
-                "- `docs/\(page).md` line \(index * 7): the link to `../\(pages[(index + page.count) % pages.count]).md` "
-                    + "names a heading that no longer exists, so the docs build stops there."
-            }
-        }
-        let report = (["The docs build found \(broken.count) relative links that point nowhere:"] + broken)
-            .joined(separator: "\n")
-        let result: JSONValue = [
-            "isError": true,
-            "content": [
-                ["type": "text", "text": .string(report)],
-                ["type": "resource_link", "uri": "file:///tmp/docs-links/report.txt", "mimeType": "text/plain"],
-            ],
-        ]
-        return DemoTool(
-            name: "docs__check_links", arguments: #"{"path":"docs"}"#, intent: "Check the links in the notes",
-            error: "[MCP Error] " + String(decoding: DemoWire.encode(result), as: UTF8.self))
     }
 
     /// An error the session reported in a turn that did not fail, as the
