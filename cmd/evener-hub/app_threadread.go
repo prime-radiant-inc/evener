@@ -510,10 +510,11 @@ func pastEntryItemReadResponseOwned(
 		thread = degradedThread
 	} else {
 		projected, err := projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{
-			turns:       false,
-			tasks:       true,
-			diagnostics: fullDiagnostics,
-			projects:    true,
+			turns:          false,
+			tasks:          true,
+			diagnostics:    fullDiagnostics,
+			projects:       true,
+			harnessFailure: true,
 		})
 		if err != nil {
 			return appwire.ThreadReadResponse{}, true, err
@@ -2379,7 +2380,7 @@ func pastEntryThreadSummary(ctx context.Context, cfg hubcore.WebConfig, entry hu
 }
 
 func pastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, includeTurns bool) (appwire.Thread, error) {
-	return projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true})
+	return projectPastEntryThread(ctx, cfg, entry, meta, pastEntryThreadProjection{turns: includeTurns, tasks: true, diagnostics: true, projects: true, harnessFailure: true})
 }
 
 // A live merge requests only missing fields. In particular, reconstructing
@@ -2395,6 +2396,10 @@ type pastEntryThreadProjection struct {
 	// ProjectID/ProjectPath, so resolving it there was work whose answer was
 	// discarded (#4692).
 	projects bool
+	// harnessFailure asks for the saved harness failure record. Only a caller
+	// that serves the field needs it; the live merge and transcript-target
+	// resolution discard it.
+	harnessFailure bool
 }
 
 func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hubcore.PastEntry, meta schema.SessionMeta, projection pastEntryThreadProjection) (appwire.Thread, error) {
@@ -2411,7 +2416,7 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	if projection.tasks {
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)
 	}
-	if thread.Evener.Harness != "" {
+	if projection.harnessFailure && thread.Evener.Harness != "" {
 		// An unreadable file leaves the thread without the diagnostic: the
 		// read still serves the history and offers Resume.
 		if d, found, err := acpbridge.LoadHarnessFailure(entry.StateDir, row.ID); err == nil && found {
