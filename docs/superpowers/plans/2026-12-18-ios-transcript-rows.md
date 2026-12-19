@@ -96,10 +96,11 @@ Each slice is one pull request against `main`, built on the one before it.
 Slice 1's cleanup review found three places where the code works and a
 later slice is the right place to reshape it:
 
-- **Slice 2:** one container owns a row and what it opens: the stack with no
-  space of its own, the pull under the row's line, the row staying in front,
-  and whether the opened content starts with controls. It replaces
-  `underRow(clearOfRow:)` and each row's own stack.
+- **Slice 2:** an opened call is one block (`blockUnderRow()`), so
+  `underRow()` no longer needs to know whether what a row opens starts with
+  controls, and its flag is gone. A container that owns a row and what it
+  opens would now wrap four callers of two modifiers and delete nothing, so
+  it is not built.
 - **Slice 4:** `DestinationRow` takes its frame (the transcript's slot, or
   the target of a row inside another row) from its caller, in place of
   `standsAlone`.
@@ -134,9 +135,22 @@ later slice is the right place to reshape it:
   to read the rest.
 - Words a row opens start 4 points under the row's line, inside the row's
   44 point slot. The row keeps its whole slot as its tap target, so the top
-  8 points of the first opened line toggle the row. An opened call, whose
-  first line holds buttons, starts under the slot instead, so each button
-  keeps a whole 44 point target.
+  8 points of the first opened line toggle the row. An opened call's block
+  starts 4 points inside the slot too, and a link on the call's line moves its
+  target down by as much, so it keeps a whole 44 point target.
+- An opened call whose call failed keeps today's tool name on its line.
+- At accessibility text sizes the call's kind, path and counts each take a
+  line of their own.
+- An opened MCP, unknown or job call shows the arguments its line does not
+  give, as main's list under an "Arguments" caption, inside the block between
+  the call's line and the result or error (Jesse's ruling).
+- A failed call's error is code: up to six lines whole, the last three of a
+  longer one, the rest counted on the details row, its escapes drawn.
+- At accessibility sizes a patch's per-file lines are cut in their middle
+  like any code line, so two long paths with the same ends can read alike;
+  open question.
+- An opened read no longer has a "Lines N–M" caption; its lines carry their
+  numbers.
 - A link row with no destination keeps today's two-line name. No hub frame
   reaches that state, so the demo has none.
 - A row's chevron follows the app's reading text size, as its words and its
