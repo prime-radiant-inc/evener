@@ -948,6 +948,35 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
     }
 
+    /// Whether `mark` stands on `header`'s line, in the column ahead of its
+    /// words.
+    private func mark(_ mark: XCUIElement, isOn header: XCUIElement) -> Bool {
+        let line = header.frame
+        return mark.frame.midY > line.minY && mark.frame.midY < line.maxY
+            && mark.frame.minX >= line.minX - 0.5 && mark.frame.maxX <= line.minX + Self.markColumn + 0.5
+    }
+
+    func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
+        let header = try openFailingActionGroup("chat")
+        shot("failure-on-closed-count-line")
+        XCTAssertFalse(first("transcript.call.").exists, "the group arrived open at Chat")
+        // The stretch with a failed call and a failed hook shows the failure
+        // on its count line; a count line over no failure shows none.
+        let failed = try XCTUnwrap(onScreen("transcript.actionGroup.failed"), "the closed count line hides its failure")
+        XCTAssertTrue(mark(failed, isOn: header))
+        let marks = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup.failed'"))
+        let others = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'"))
+            .filter { $0.frame != header.frame }
+        XCTAssertFalse(others.isEmpty, "the stretch with no failure is not on screen")
+        for other in others {
+            XCTAssertFalse(marks.contains { mark($0, isOn: other) }, "a count line over no failure shows one")
+        }
+        // Opened, the count line keeps its mark where it was.
+        header.tap()
+        waitFor(first("transcript.call.memory_write."))
+        XCTAssertTrue(mark(failed, isOn: header))
+    }
+
     /// The space between `upper` and the block under it on screen, and that
     /// block's identifier.
     private func gap(under upper: XCUIElement, below top: CGFloat = -.infinity) -> (identifier: String, points: CGFloat)? {
