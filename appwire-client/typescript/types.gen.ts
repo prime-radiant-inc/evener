@@ -1575,6 +1575,12 @@ export interface HarnessActionResponse {
   operation: HarnessOperation;
 }
 
+export interface HarnessCandidate {
+  program: string;
+  path: string;
+  state: string;
+}
+
 export interface HarnessConfigOption {
   id: string;
   label: string;
@@ -1637,6 +1643,7 @@ export interface HarnessEntry {
   agentVersion?: string;
   missing?: HarnessMissing;
   leftover?: boolean;
+  shadowed?: HarnessCandidate[];
 }
 
 export interface HarnessInventoryResponse {

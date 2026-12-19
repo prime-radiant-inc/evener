@@ -43,6 +43,7 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r.Connector, r.ConnectorVersion = e.Connector, e.ConnectorVersion
 	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
 	r.Leftover = e.Leftover
+	r.Shadowed = harnessCandidatesWire(e.Shadowed)
 	if e.Missing != nil {
 		r.Missing = &appwire.HarnessMissing{Program: e.Missing.Program, Install: e.Missing.Install}
 	}

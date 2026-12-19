@@ -1663,6 +1663,15 @@ Underlying Go kind: `string` (no struct fields).
 | `operation` | [appwire.HarnessOperation](#harnessoperation) |  |  |
 
 
+### `HarnessCandidate`
+
+| Field | Go type | Omitempty | Embedded |
+|-------|---------|-----------|----------|
+| `program` | string |  |  |
+| `path` | string |  |  |
+| `state` | string |  |  |
+
+
 ### `HarnessConfigOption`
 
 | Field | Go type | Omitempty | Embedded |
@@ -1731,6 +1740,7 @@ Underlying Go kind: `string` (no struct fields).
 | `agentVersion` | string | yes |  |
 | `missing` | \*[appwire.HarnessMissing](#harnessmissing) | yes |  |
 | `leftover` | bool | yes |  |
+| `shadowed` | [][appwire.HarnessCandidate](#harnesscandidate) | yes |  |
 
 
 ### `HarnessInventoryResponse`

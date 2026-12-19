@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -29,6 +30,7 @@ func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
 		Agent: "codex", AgentPath: "/usr/local/bin/codex", AgentSource: "path",
 		Missing:  &acpprofile.MissingFact{Program: "node", Install: "https://nodejs.org/"},
 		Leftover: true,
+		Shadowed: []acpprofile.Candidate{{Program: "codex", Path: "/opt/homebrew/bin/codex", State: acpprofile.CandidateShadowed}, {Program: "node", Path: "/usr/bin/node", State: acpprofile.CandidateNotExecutable}},
 	})
 	if entry.Connector != "/state/harnesses/codex/bin/codex-acp" || entry.ConnectorVersion != "2.12.1" {
 		t.Fatalf("connector facts: %+v", entry)
@@ -41,6 +43,13 @@ func TestHarnessEntryCarriesResolutionFacts(t *testing.T) {
 	}
 	if !entry.Leftover {
 		t.Fatalf("leftover fact: %+v", entry)
+	}
+	want := []appwire.HarnessCandidate{{Program: "codex", Path: "/opt/homebrew/bin/codex", State: "shadowed"}, {Program: "node", Path: "/usr/bin/node", State: "not_executable"}}
+	if !slices.Equal(entry.Shadowed, want) {
+		t.Fatalf("shadowed copies: %+v", entry.Shadowed)
+	}
+	if bare := harnessEntry(acpprofile.InventoryEntry{ID: "codex"}); bare.Shadowed != nil {
+		t.Fatalf("no shadowed copies must stay nil: %+v", bare.Shadowed)
 	}
 }
 

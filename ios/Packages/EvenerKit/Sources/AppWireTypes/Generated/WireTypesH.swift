@@ -136,6 +136,46 @@ public struct HarnessActionResponse: Codable, Hashable, Sendable {
     }
 }
 
+public struct HarnessCandidate: Codable, Hashable, Sendable {
+    public var program: String
+    public var path: String
+    public var state: String
+
+    public init(
+        program: String = "",
+        path: String = "",
+        state: String = ""
+    ) {
+        self.program = program
+        self.path = path
+        self.state = state
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case program
+        case path
+        case state
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if try decoder.singleValueContainer().decodeNil() {
+            self = HarnessCandidate()
+            return
+        }
+        let container: KeyedDecodingContainer<CodingKeys> = try decoder.container(keyedBy: CodingKeys.self)
+        self.program = try container.decodeIfPresent(String.self, forKey: .program) ?? ""
+        self.path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        self.state = try container.decodeIfPresent(String.self, forKey: .state) ?? ""
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container: KeyedEncodingContainer<CodingKeys> = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.program, forKey: .program)
+        try container.encode(self.path, forKey: .path)
+        try container.encode(self.state, forKey: .state)
+    }
+}
+
 public struct HarnessConfigOption: Codable, Hashable, Sendable {
     public var id: String
     public var label: String
@@ -366,6 +406,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
     public var agentVersion: String
     public var missing: HarnessMissing?
     public var leftover: Bool
+    public var shadowed: [HarnessCandidate]
 
     public init(
         id: String = "",
@@ -391,7 +432,8 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         agentSource: String = "",
         agentVersion: String = "",
         missing: HarnessMissing? = nil,
-        leftover: Bool = false
+        leftover: Bool = false,
+        shadowed: [HarnessCandidate] = []
     ) {
         self.id = id
         self.label = label
@@ -417,6 +459,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.agentVersion = agentVersion
         self.missing = missing
         self.leftover = leftover
+        self.shadowed = shadowed
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -444,6 +487,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         case agentVersion
         case missing
         case leftover
+        case shadowed
     }
 
     public init(from decoder: any Decoder) throws {
@@ -476,6 +520,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.agentVersion = try container.decodeIfPresent(String.self, forKey: .agentVersion) ?? ""
         self.missing = try container.decodeIfPresent(HarnessMissing.self, forKey: .missing)
         self.leftover = try container.decodeIfPresent(Bool.self, forKey: .leftover) ?? false
+        self.shadowed = try container.decodeIfPresent([HarnessCandidate].self, forKey: .shadowed) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -533,6 +578,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.missing, forKey: .missing)
         if self.leftover {
             try container.encode(self.leftover, forKey: .leftover)
+        }
+        if !self.shadowed.isEmpty {
+            try container.encode(self.shadowed, forKey: .shadowed)
         }
     }
 }
