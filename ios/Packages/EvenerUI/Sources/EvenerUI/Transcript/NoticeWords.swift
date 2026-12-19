@@ -25,6 +25,9 @@ struct NoticeWords {
     /// line: folded, the line shows its first words; open, the line itself
     /// shows the rest, with nothing under it.
     var opensInPlace = false
+    /// Whether the folded text is notes an agent wrote for an agent, set in
+    /// the agent's face.
+    var foldedIsAgentNotes = false
 
     /// Whether the notice has anything to open.
     var opens: Bool { folded != nil || opensInPlace }
@@ -36,6 +39,7 @@ struct NoticeWords {
         }
         if !opensInPlace { folded = notice.foldedText }
         foldedIsLiteral = notice.foldedIsLiteral
+        foldedIsAgentNotes = notice.labelledSteeringKind == .noteHandoff
     }
 
     private init(caption: Text, target: String? = nil, body: String? = nil, opensInPlace: Bool = false) {

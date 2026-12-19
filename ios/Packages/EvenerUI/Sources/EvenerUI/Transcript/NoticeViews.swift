@@ -114,7 +114,7 @@ private struct FoldingCaption: View {
             if words.opens {
                 FoldedNotice(
                     caption: words.caption, folded: words.folded, isLiteral: words.foldedIsLiteral,
-                    failed: failed, isOpen: isOpen, toggle: toggle)
+                    isAgentNotes: words.foldedIsAgentNotes, failed: failed, isOpen: isOpen, toggle: toggle)
             } else {
                 PlainNotice(text: words.caption, target: words.target)
                 if let body = words.body {
@@ -140,6 +140,8 @@ private struct FoldedNotice: View {
     let folded: String?
     /// Whether the folded text is a command's own output, shown as code.
     var isLiteral = false
+    /// Whether the folded text is notes an agent wrote, in the agent's face.
+    var isAgentNotes = false
     /// A hook that failed, with the failed mark in the column ahead of it.
     var failed = false
     let isOpen: Bool
@@ -162,6 +164,8 @@ private struct FoldedNotice: View {
                 Group {
                     if isLiteral {
                         Text(verbatim: folded).textStyle(.code)
+                    } else if isAgentNotes {
+                        SessionMarkdownText(folded, style: .aside)
                     } else {
                         SessionMarkdownText(folded, style: .supporting)
                             .font(.system(.footnote, design: .serif, weight: .regular))
@@ -364,20 +368,21 @@ private struct NotificationEvidence: View {
     var body: some View {
         switch evidence {
         case .output(let line):
+            // A machine's words, quieter than the row they hang from.
             Text(verbatim: line)
                 .textStyle(.code)
-                .foregroundStyle(Theme.inkSecondary)
+                .foregroundStyle(Theme.inkTertiary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         case .report(let words):
             // The agent's voice, so New York; its rendered Markdown, read as
-            // plain words, since the whole row is one target. A row that goes
-            // nowhere is the only place its words can be read, so it shows
-            // them all.
+            // plain words, since the whole row is one target. Three lines,
+            // the rest behind the row; a row that goes nowhere is the only
+            // place its words can be read, so it shows them all.
             Text(verbatim: String(MarkdownLinks.inline(complete ? words : String(words.prefix(1024))).characters))
                 .textStyle(.aside)
                 .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(complete ? nil : 4)
+                .lineLimit(complete ? nil : 3)
         case .words(let words):
             Text(verbatim: words)
                 .textStyle(.supporting)
