@@ -52,6 +52,19 @@ func TestFrozenDescriptorTakesTheAgentsDocPathFromTheLiveParent(t *testing.T) {
 	}
 }
 
+// A frozen-descriptor delegate shares the host-local MCP OAuth credential
+// store of the process hosting the tree now, just like StateDir: the snapshot
+// cannot carry a runtime root, and a direct CLI delegate must not fall back to
+// a different store than its parent.
+func TestFrozenDescriptorTakesMCPOAuthStoreRootFromTheLiveParent(t *testing.T) {
+	t.Parallel()
+	frozen := SessionConfig{MCPOAuthStoreRoot: "/old/mcp-oauth"}.toSnapshot()
+	got := subagentConfigFromFrozenDescriptor(frozen, SessionConfig{MCPOAuthStoreRoot: "/live/mcp-oauth"})
+	if got.MCPOAuthStoreRoot != "/live/mcp-oauth" {
+		t.Fatalf("frozen-descriptor MCPOAuthStoreRoot = %q, want the live parent's %q", got.MCPOAuthStoreRoot, "/live/mcp-oauth")
+	}
+}
+
 // The third path into a child's config, and the one the two rules above do not
 // cover: a stable delegate restarted from its committed descriptor, whose
 // snapshot names the path that was true when the delegate was frozen. A hub

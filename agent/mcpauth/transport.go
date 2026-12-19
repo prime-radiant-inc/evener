@@ -74,7 +74,7 @@ type ClientOptions struct{}
 // authentication for canonicalEndpoint's origin and whose CheckRedirect
 // enforces origin and downgrade policy. base is never mutated; when base is
 // nil, a.HTTPClient is used, falling back to a default transport clone.
-func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint string, cfg Config, opts ClientOptions) (*http.Client, error) {
+func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint string, cfg Config, _ ClientOptions) (*http.Client, error) {
 	if a == nil || a.Store == nil {
 		return nil, &AuthError{
 			Kind:    ErrKindConfiguration,
@@ -117,17 +117,19 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 	} else {
 		inner = defaultTransportClone()
 	}
-	discoveryClient := a.HTTPClient
-	if discoveryClient == nil {
-		discoveryClient = effectiveBase
-	}
+	discoveryClient := effectiveBase
 	if discoveryClient == nil {
 		discoveryClient = http.DefaultClient
+	}
+	if base != nil && discoveryClient.Timeout == 0 && a.HTTPClient != nil && a.HTTPClient.Timeout > 0 {
+		copied := *discoveryClient
+		copied.Timeout = a.HTTPClient.Timeout
+		discoveryClient = &copied
 	}
 	manager := a.Manager
 	if manager == nil {
 		manager = NewTokenManager(a.Store, ManagerOptions{
-			HTTPClient: discoveryClient,
+			HTTPClient: a.tokenHTTPClient(effectiveBase),
 			Now:        a.nowTime,
 		})
 	}
@@ -155,11 +157,92 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 	return &client, nil
 }
 
+// ObserveCredentialFingerprint attaches observe to the authenticating
+// transport inside client, if client was created by NewHTTPClient. Any already
+// bound fingerprint on that transport is delivered immediately.
+func ObserveCredentialFingerprint(client *http.Client, observe func(string)) {
+	if client == nil || observe == nil {
+		return
+	}
+	for rt := client.Transport; rt != nil; {
+		if authRT, ok := rt.(*authenticatingTransport); ok {
+			authRT.setFingerprintObserver(observe)
+			return
+		}
+		unwrapper, ok := rt.(interface{ Unwrap() http.RoundTripper })
+		if !ok {
+			return
+		}
+		rt = unwrapper.Unwrap()
+	}
+}
+
+// FenceClientTeardown marks the authenticating transport inside client (if
+// created by NewHTTPClient) as tearing down so its cleanup DELETE can never
+// cold-attach a newly signed-in credential onto a dying anonymous session.
+func FenceClientTeardown(client *http.Client) {
+	if client == nil {
+		return
+	}
+	for rt := client.Transport; rt != nil; {
+		if authRT, ok := rt.(*authenticatingTransport); ok {
+			authRT.fenceTeardown()
+			return
+		}
+		unwrapper, ok := rt.(interface{ Unwrap() http.RoundTripper })
+		if !ok {
+			return
+		}
+		rt = unwrapper.Unwrap()
+	}
+}
+
 func defaultTransportClone() http.RoundTripper {
 	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
 		return transport.Clone()
 	}
 	return http.DefaultTransport
+}
+
+// staticHeaderTransport is a caller-supplied transport that injects static MCP
+// server headers. Its headers must not apply to OAuth token requests.
+type staticHeaderTransport interface {
+	StaticHeaders() map[string]string
+	Unwrap() http.RoundTripper
+}
+
+func stripStaticHeaderTransport(transport http.RoundTripper) (http.RoundTripper, bool) {
+	stripped := false
+	for {
+		headerRT, ok := transport.(staticHeaderTransport)
+		if !ok {
+			return transport, stripped
+		}
+		transport = headerRT.Unwrap()
+		stripped = true
+	}
+}
+
+// tokenHTTPClient returns the HTTP client TokenManager uses for token endpoint
+// requests. Static MCP headers must not overwrite the form Content-Type token
+// requests set, so prefer the authenticator's own unwrapped client and
+// otherwise strip the static-header wrapper from base while keeping its TLS
+// and transport settings.
+func (a *Authenticator) tokenHTTPClient(base *http.Client) *http.Client {
+	if a != nil && a.HTTPClient != nil {
+		if _, wrapped := stripStaticHeaderTransport(a.HTTPClient.Transport); !wrapped {
+			copied := *a.HTTPClient
+			return &copied
+		}
+	}
+	if base == nil {
+		return nil
+	}
+	copied := *base
+	if stripped, wrapped := stripStaticHeaderTransport(base.Transport); wrapped {
+		copied.Transport = stripped
+	}
+	return &copied
 }
 
 func authRedirectPolicy(inherited func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
@@ -283,6 +366,8 @@ type authenticatingTransport struct {
 	boundFingerprint     string
 	boundOtherTokensFP   string
 	hadAnonymousResponse bool
+	onFingerprint        func(string)
+	teardownFenced       bool
 	prmScopes            []string
 }
 
@@ -408,6 +493,16 @@ func (t *authenticatingTransport) clearedCredentialError(issuer string, kind Aut
 	}
 }
 
+func (t *authenticatingTransport) setFingerprintObserver(observe func(string)) {
+	t.mu.Lock()
+	t.onFingerprint = observe
+	fp := t.boundFingerprint
+	t.mu.Unlock()
+	if fp != "" && observe != nil {
+		observe(fp)
+	}
+}
+
 func (t *authenticatingTransport) currentBoundFingerprint() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -420,10 +515,16 @@ func (t *authenticatingTransport) markAnonymousResponse() {
 	t.mu.Unlock()
 }
 
+func (t *authenticatingTransport) fenceTeardown() {
+	t.mu.Lock()
+	t.teardownFenced = true
+	t.mu.Unlock()
+}
+
 func (t *authenticatingTransport) deleteColdAttachBlocked() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.boundFingerprint != "" || t.hadAnonymousResponse
+	return t.boundFingerprint != "" || t.hadAnonymousResponse || t.teardownFenced
 }
 
 func (t *authenticatingTransport) currentBoundOtherTokensFP() string {
@@ -463,7 +564,11 @@ func (t *authenticatingTransport) captureBoundFingerprintFor(credential *authCre
 		return
 	}
 	t.boundFingerprint = snap.wholeFP
+	observe := t.onFingerprint
 	t.mu.Unlock()
+	if observe != nil {
+		observe(snap.wholeFP)
+	}
 }
 
 func (t *authenticatingTransport) captureColdBoundFingerprint(allow func(endpointStoreSnapshot) bool) {
@@ -480,7 +585,11 @@ func (t *authenticatingTransport) captureColdBoundFingerprint(allow func(endpoin
 		return
 	}
 	t.boundFingerprint = snap.wholeFP
+	observe := t.onFingerprint
 	t.mu.Unlock()
+	if observe != nil {
+		observe(snap.wholeFP)
+	}
 }
 
 func (t *authenticatingTransport) snapshotMatchesBound() bool {

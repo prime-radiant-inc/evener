@@ -33,6 +33,91 @@ type recordingRoundTripper struct {
 	got *http.Request
 }
 
+func TestBuildServerTransport_DiscoveryUsesBaseClientStaticHeaders(t *testing.T) {
+	t.Parallel()
+	const (
+		accessToken = "discovery-base-access"
+		tenant      = "tenant-a"
+	)
+	var srv *httptest.Server
+	var prmMu sync.Mutex
+	var prmHeaders []http.Header
+	srv = newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/prm":
+				prmMu.Lock()
+				prmHeaders = append(prmHeaders, request.Header.Clone())
+				prmMu.Unlock()
+				writeTestJSON(t, w, map[string]any{
+					"resource":              srv.URL,
+					"authorization_servers": []string{srv.URL},
+					"scopes_supported":      []string{"files:read"},
+				})
+			case "/.well-known/oauth-authorization-server":
+				writeTestJSON(t, w, map[string]any{
+					"issuer":                           srv.URL,
+					"authorization_endpoint":           srv.URL + "/authorize",
+					"token_endpoint":                   srv.URL + "/token",
+					"registration_endpoint":            srv.URL + "/register",
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+			default:
+				if request.Header.Get("Authorization") != "Bearer "+accessToken {
+					w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", srv.URL+"/prm", "files:read"))
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				next.ServeHTTP(w, request)
+			}
+		})
+	})
+	endpoint, err := mcpauth.CanonicalEndpoint(srv.URL)
+	if err != nil {
+		t.Fatalf("CanonicalEndpoint: %v", err)
+	}
+	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	authHTTP := newMCPHTTPTLSClient(t, srv)
+	authCounter := &countingRoundTripper{base: authHTTP.Transport}
+	authHTTP.Transport = authCounter
+	auth := mcpauth.NewAuthenticator(store, authHTTP)
+	saveMCPHTTPToken(t, store, srv.URL, endpoint, accessToken)
+
+	cfg := mcpconfig.ServerConfig{
+		Name:    "discovery-headers",
+		Type:    "http",
+		URL:     srv.URL,
+		Headers: map[string]string{"X-Tenant": tenant},
+		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
+	}
+	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+		BaseClient: newMCPHTTPTLSClient(t, srv),
+		Auth:       auth,
+	})
+	if err != nil {
+		t.Fatalf("BuildServerTransport: %v", err)
+	}
+	connectMCPHTTPSession(t, transport)
+
+	prmMu.Lock()
+	headers := append([]http.Header(nil), prmHeaders...)
+	prmMu.Unlock()
+	if len(headers) == 0 {
+		t.Fatal("discovery never requested protected resource metadata")
+	}
+	for _, header := range headers {
+		if got := header.Get("X-Tenant"); got != tenant {
+			t.Fatalf("discovery X-Tenant = %q, want caller base's static header %q", got, tenant)
+		}
+	}
+	if got := authCounter.requests(); got != 0 {
+		t.Fatalf("discovery used authenticator HTTPClient %d times, want caller base client", got)
+	}
+}
+
 func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.got = req
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{}}, nil
@@ -555,6 +640,118 @@ func saveMCPHTTPToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, acce
 	defer lock.Unlock()
 	if err := lock.Save(record); err != nil {
 		t.Fatalf("Save token record: %v", err)
+	}
+}
+
+func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T) {
+	t.Parallel()
+	const refreshedToken = "refreshed-access-token"
+	recorder := &mcpHTTPRecorder{}
+	var tokenMu sync.Mutex
+	var tokenContentTypes []string
+	var srv *httptest.Server
+	srv = newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/prm":
+				writeTestJSON(t, w, map[string]any{
+					"resource":              srv.URL,
+					"authorization_servers": []string{srv.URL},
+					"scopes_supported":      []string{"files:read", "files:write"},
+				})
+				return
+			case "/.well-known/oauth-authorization-server":
+				writeTestJSON(t, w, map[string]any{
+					"issuer":                           srv.URL,
+					"authorization_endpoint":           srv.URL + "/authorize",
+					"token_endpoint":                   srv.URL + "/token",
+					"registration_endpoint":            srv.URL + "/register",
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+				return
+			case "/token":
+				tokenMu.Lock()
+				tokenContentTypes = append(tokenContentTypes, request.Header.Get("Content-Type"))
+				tokenMu.Unlock()
+				writeTestJSON(t, w, map[string]any{
+					"access_token":  refreshedToken,
+					"token_type":    "Bearer",
+					"refresh_token": "mcphttp-test-refresh",
+					"expires_in":    3600,
+				})
+				return
+			}
+			recorder.record(request)
+			if request.Header.Get("Authorization") != "Bearer "+refreshedToken {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", srv.URL+"/prm", "files:read files:write"))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, request)
+		})
+	})
+	endpoint, err := mcpauth.CanonicalEndpoint(srv.URL)
+	if err != nil {
+		t.Fatalf("CanonicalEndpoint: %v", err)
+	}
+	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	saveMCPHTTPToken(t, store, srv.URL, endpoint, "expired-access-token")
+	lock, err := store.AcquireTokenLock(context.Background(), srv.URL, endpoint)
+	if err != nil {
+		t.Fatalf("AcquireTokenLock: %v", err)
+	}
+	record, found, err := lock.Load()
+	if err != nil || !found {
+		lock.Unlock()
+		t.Fatalf("Load token record = (%+v, found=%v, err=%v)", record, found, err)
+	}
+	expired := time.Now().Add(-time.Hour)
+	record.Expiry = &expired
+	err = lock.Save(record)
+	lock.Unlock()
+	if err != nil {
+		t.Fatalf("Save expired token record: %v", err)
+	}
+	tlsClient := newMCPHTTPTLSClient(t, srv)
+	auth := mcpauth.NewAuthenticator(store, tlsClient)
+	cfg := mcpconfig.ServerConfig{
+		Name:    "refresh-static-content-type",
+		Type:    "http",
+		URL:     srv.URL,
+		Headers: map[string]string{"Content-Type": "application/json", "X-Trace": "trace-value"},
+		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
+	}
+	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
+		BaseClient: newMCPHTTPTLSClient(t, srv),
+		Auth:       auth,
+	})
+	if err != nil {
+		t.Fatalf("BuildServerTransport: %v", err)
+	}
+	connectMCPHTTPSession(t, transport)
+
+	tokenMu.Lock()
+	contentTypes := append([]string(nil), tokenContentTypes...)
+	tokenMu.Unlock()
+	if len(contentTypes) == 0 {
+		t.Fatal("token refresh never reached token endpoint")
+	}
+	for _, contentType := range contentTypes {
+		if !strings.HasPrefix(contentType, "application/x-www-form-urlencoded") {
+			t.Fatalf("token refresh Content-Type = %q, want application/x-www-form-urlencoded", contentType)
+		}
+	}
+	var sawRefreshed bool
+	for _, request := range recorder.snapshot() {
+		if request.Authorization == "Bearer "+refreshedToken {
+			sawRefreshed = true
+		}
+	}
+	if !sawRefreshed {
+		t.Fatalf("MCP server saw no request with refreshed bearer; requests = %+v", recorder.snapshot())
 	}
 }
 
