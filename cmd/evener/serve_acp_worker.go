@@ -380,8 +380,14 @@ func (w *acpWorker) recordHarnessEnd(ended *acpclient.LaunchError) {
 	if !ok {
 		return
 	}
+	w.keepHarnessFailure(d, "ACP harness exit")
+}
+
+// keepHarnessFailure saves d beside the thread and publishes it on the thread's
+// read. A save that fails is logged under what and never stops the publish.
+func (w *acpWorker) keepHarnessFailure(d acpdiag.Diagnostic, what string) {
 	if err := acpbridge.SaveHarnessFailure(w.stateDir, w.id, d); err != nil {
-		serveLogf(w.serveDiag, w.id, "ACP harness exit: could not save the thread's harness failure: %v", err)
+		serveLogf(w.serveDiag, w.id, "%s: could not save the thread's harness failure: %v", what, err)
 	}
 	wire := diagwire.Wire(d)
 	w.srv.Load().SetACPHarnessDiagnostic(&wire, acpdiag.Render(d))

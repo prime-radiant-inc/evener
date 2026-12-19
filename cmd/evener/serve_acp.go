@@ -30,7 +30,6 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
-	"primeradiant.com/evener/internal/acpdiag/diagwire"
 	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/daemonprocess"
@@ -583,11 +582,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if resumeFailed {
 			// The diagnostic is in place before the failure status announces
 			// the thread read-only, so a client that re-reads finds both.
-			if err := acpbridge.SaveHarnessFailure(stateDir, id, resumeFailure); err != nil {
-				serveLogf(deps.serveDiag, id, "ACP resume: could not save the thread's harness failure: %v", err)
-			}
-			wire := diagwire.Wire(resumeFailure)
-			srv.SetACPHarnessDiagnostic(&wire, acpdiag.Render(resumeFailure))
+			w.keepHarnessFailure(resumeFailure, "ACP resume")
 		}
 		srv.SetACPHarnessFailure("Saved conversation. This harness could not restore its session. Start a new thread to continue.")
 		serveLogf(deps.serveDiag, id, "ACP history only: %v", openErr)
