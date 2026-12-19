@@ -73,14 +73,30 @@ extension DemoWorld {
         ]),
         // The agent ends a turn quietly, with a note and its commentary.
         DemoTurnScript(input: .none, rounds: [DemoRound(preface: [quietNote])]),
-        // A system notice too long for one line, then a short one.
-        DemoTurnScript(input: .none, rounds: [DemoRound(preface: [longNotice, shortNotice])]),
+        // A system notice too long for one line, then a short one, an error
+        // in a turn that went on, and a warning.
+        DemoTurnScript(input: .none, rounds: [DemoRound(preface: [longNotice, shortNotice, errorNotice, warningNotice])]),
         ])
-        // A warning about the host, which outlives every turn.
-        session.standingWarning = WarningParams(
-            threadId: session.id, ref: session.ref, message: "The host's disk is 96% full.", source: "daemon",
-            title: "Low disk space", hint: "Free space on the host before the next build.")
         markSeen(session)
+    }
+
+    /// An error the session reported in a turn that did not fail, as the
+    /// hub's overlay records one (internal/appoverlay/notices.go).
+    private var errorNotice: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage, text: "The race run's log could not be copied to the hub.",
+            description: "Log copy failed", status: DemoValue.completed, eventKind: .error)
+    }
+
+    /// A warning the session raised in a turn, as the hub's overlay records
+    /// one: its message as the text, its title and hint on raw.warning.
+    private var warningNotice: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage, text: "The host's disk is 96% full.", description: "Low disk space",
+            status: DemoValue.completed,
+            raw: ["warning": ["source": "daemon", "title": "Low disk space",
+                              "hint": "Free space on the host before the next build."]],
+            eventKind: .warning)
     }
 
     private var quietNote: ThreadItem {

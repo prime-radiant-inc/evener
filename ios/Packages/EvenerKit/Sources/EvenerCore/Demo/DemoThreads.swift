@@ -197,12 +197,7 @@ extension DemoWorld {
         let session = try session(ref: params.ref, threadID: params.threadId)
         if params.subscribe {
             if params.replaceSubscription { connections[connection]?.subscriptions = [] }
-            let subscribed = connections[connection]?.subscriptions.insert(session.id).inserted ?? false
-            // A new subscriber hears the session's standing warning once,
-            // after this read's answer.
-            if subscribed, let warning = session.standingWarning {
-                outbox.append((connection, DemoWire.notification(.warning, warning)))
-            }
+            connections[connection]?.subscriptions.insert(session.id)
         }
         var response = ThreadReadResponse(
             thread: wireThread(session), latestExecutionTurnId: session.turns.last?.id ?? "",
