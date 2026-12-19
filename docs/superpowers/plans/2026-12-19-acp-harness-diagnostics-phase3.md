@@ -6,7 +6,7 @@
 
 **Architecture:** `appwire.HarnessMissingErrorData` gains an optional `diagnostic` (phase 2's `appwire.HarnessDiagnostic`). The hub carries an `acpdiag.Diagnostic` up its error chain in a small wrapper error:
 - A worker failure's diagnostic comes from the per-launch file that `spawnDaemonWithProviderConfig` already consumes.
-- A hub refusal's diagnostic comes from `acpdiag.Build` with the profile unresolved. That covers a failed Lookup and a refusal by `admitACPLaunch`, which gets the new `sandbox_refused` class.
+- A hub refusal's diagnostic comes from `acpdiag.Build` with the profile unresolved. That covers a failed Lookup and an `admitACPLaunch` refusal because the ACP process cannot enforce the sandbox, which gets the new `sandbox_refused` class. Any other admission error keeps its own wire error with no diagnostic.
 
 `thread/start` and `thread/resume` attach that diagnostic to whichever wire error they return. The delegate driver keeps the diagnostic it already records and uses it for the child's `Ending`. Each client reads `data.diagnostic` off the error and renders it with existing components.
 
@@ -30,6 +30,7 @@
 - **Execution order:** 2, 6, 7, 8 run first, on this branch as rebased onto phase 2. Tasks 1, 3, 4 and 5 run after the follow-ups PR and phase 2 land on `origin/main` and this branch is rebased onto it. That PR moves `classify`/`Build` (Task 1) and replaces `consumeLaunchDiagnostic` with a launch-file owner type (Tasks 3 and 4). Then tasks 1, 3, 4 and 5 use the moved code directly instead of the **[follow-ups]** adaptations.
 - **Headline:** phase 2 already carries a Go-rendered `headline` on `appwire.HarnessDiagnostic` (`acpdiag.Headline`, set by `harnessDiagnosticWire`). Task 2's headline steps are skipped. `acpdiag.Diagnostic` gains no `Headline` field, and the record JSON does not change.
 - **Detail is rendered text, the same as Settings:** clients never build per-field Detail rows. `HarnessMissingErrorData` gains `DiagnosticText string "diagnosticText,omitempty"`, set by the hub to `acpdiag.Render(d)` whenever it sets `Diagnostic`. It is the same text Settings' `evener/harness/diagnostic` returns. Every client shows `headline` and `nextStep`, with the Detail behind a disclosure as one monospace, selectable, copyable block of `diagnosticText`. Wording then lives in one place (`acpdiag.Render`) instead of three clients. Tasks 2, 3, 6, 7 and 8 below are amended to match.
+- **Admission refusals:** `sandbox_refused` applies only when `errors.Is(err, launchconfig.ErrACPSandboxRequired)`. Any other `admitACPLaunch` error, such as a malformed `launch.toml`, keeps its own wire error and carries no diagnostic. Tasks 1, 3 and 4 follow this.
 
 ## Global Constraints
 
@@ -80,7 +81,7 @@
   - `Input.SandboxRefused bool`, documented as "the hub's launch admission refused the launch; no harness ran".
   - `classify(r Resolution, sandboxRefused, registered, resolved bool, inspectErr, err error) Class` returns `ClassSandboxRefused` before every other check, matching the spec's class table order 1.
 - When `in.SandboxRefused` is set, `Build` treats the launch as unresolved, whatever `in.Resolved` says. It never calls `Profile.Version`, `Profile.NewCommand` or `Profile.DeclaredEnv`. It still reads `acpprofile.Inspect` for the resolution facts.
-- Ruling: every `admitACPLaunch` refusal is `sandbox_refused`, including an unreadable launch layer, the same way `prepareACPProbeDir` treats them (`cmd/evener-hub/app_harness_probe.go:30-33`).
+- Ruling: an `admitACPLaunch` refusal is `sandbox_refused` only when `errors.Is(err, launchconfig.ErrACPSandboxRequired)`. Any other admission error, such as a malformed `launch.toml`, keeps its own wire error and carries no diagnostic, so the error names the cause. `prepareACPProbeDir` (`cmd/evener-hub/app_harness_probe.go:30-33`) is a separate path and keeps its own handling.
 
 - [ ] **Step 1: Write the failing tests.**
   - Add a `TestClassifyFirstMatchWins` row: `sandboxRefused: true` with `Missing: &MissingFact{Program: "pi"}` gives `ClassSandboxRefused`.
@@ -168,7 +169,7 @@ Ruling: each client shows the headline Go renders, the same way it already shows
   - unkeyed;
   - keyed refused: `wire.NotAccepted(id)`;
   - keyed uncertain: `appwire.MutationUnknown(id, err.Error())`.
-- `prepareLocalSpawn` wraps both refusals. The lookup refusal becomes `withWireDiagnostic(harnessLaunchRefusal(err), …)` with `LauncherSession`. The admission refusal becomes `withWireDiagnostic(appserver.WireError(err), …)` with `sandboxRefused: true`. `startRefused` then marks it `notAccepted` and keeps the data.
+- `prepareLocalSpawn` wraps both refusals. The lookup refusal becomes `withWireDiagnostic(harnessLaunchRefusal(err), …)` with `LauncherSession`. The admission refusal goes through `admissionRefusal`: `sandbox_refused` when `errors.Is(err, launchconfig.ErrACPSandboxRequired)`, otherwise `appserver.WireError(err)` unchanged with no diagnostic. `startRefused` then marks it `notAccepted` and keeps the data.
 
 - [ ] **Step 1: Write the failing tests:**
   - In `spawn_test.go`:
@@ -208,7 +209,7 @@ A worker-side restore failure never reaches the Resume error. The worker registe
 
 **Interfaces:**
 - Consumes: `hubRefusalDiagnostic`, `withLaunchDiagnostic`, `launchDiagnosticOf`, `withWireDiagnostic` (Task 3).
-- The two lookups use `LauncherResume`. The admission refusal uses `sandboxRefused: true` and keeps its code (`CodeInvalidParams`).
+- The two lookups use `LauncherResume`. The admission refusal goes through `admissionRefusal` and keeps its code (`CodeInvalidParams`); only an `ErrACPSandboxRequired` refusal carries `sandbox_refused`, and any other admission error carries no diagnostic.
 
 - [ ] **Step 1: Write the failing tests:**
   - `TestResumeRefusalCarriesDiagnosticAndStaysResumable` extends `TestSavedACPReplacementSandboxAdmission`'s table and its real `HubSpawner`:
