@@ -74,4 +74,18 @@ struct LargestTextRowTests {
         }
         #expect(try rendered(line) == rendered(stacked))
     }
+
+    @Test func aPatchsFileLineIsTheFilesNameAloneWrapped() throws {
+        func preview(_ path: String) -> some View {
+            CallPreviewLinesView(
+                preview: CallPreviewLines([path]) { CallPreviewLines.Line(kind: .file, text: AttributedString($0)) },
+                identifier: "preview")
+        }
+        // The same name under different folders reads the same.
+        #expect(try rendered(preview("internal/deadletter/replay_test.go"))
+            == rendered(preview("cmd/harbor/replay_test.go")))
+        // A name longer than a line wraps rather than being cut.
+        let name = String(repeating: "x", count: 40) + ".go"
+        #expect(height(preview("a/" + name)) > height(preview("a/x.go")))
+    }
 }

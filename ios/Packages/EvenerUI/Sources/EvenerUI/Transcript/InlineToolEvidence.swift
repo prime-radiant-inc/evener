@@ -132,6 +132,7 @@ struct InlineCommandPreview: Equatable {
 struct CallPreviewLinesView: View {
     let preview: CallPreviewLines
     let identifier: String
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let width = preview.lines.compactMap(\.number).map { String($0).count }.max() ?? 0
@@ -149,12 +150,12 @@ struct CallPreviewLinesView: View {
                     // A line can be selected to copy what the preview holds
                     // of it, past the block's edge: its first 320
                     // characters. The full details hold the whole line.
-                    Text(words.isEmpty ? AttributedString(" ") : line.text)
+                    Text(words.isEmpty ? AttributedString(" ") : shown(line))
                         .foregroundStyle(line.kind.namesFile ? Theme.inkSecondary : Theme.ink)
                         .textSelection(.enabled)
                 }
                 .textStyle(.code)
-                .lineLimit(1)
+                .lineLimit(namesFileAlone(line) ? nil : 1)
                 // A file's line is cut in its middle, so the file's name at
                 // its end survives; any other line is cut at its end.
                 .truncationMode(line.kind.namesFile ? .middle : .tail)
@@ -175,6 +176,19 @@ struct CallPreviewLinesView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
+    }
+
+    /// At accessibility sizes a path's middle would leave a few letters of
+    /// it, so a file's line is the file's name alone, wrapped wherever a
+    /// line ends.
+    private func namesFileAlone(_ line: CallPreviewLines.Line) -> Bool {
+        line.kind == .file && textSize.isAccessibilitySize
+    }
+
+    private func shown(_ line: CallPreviewLines.Line) -> AttributedString {
+        guard namesFileAlone(line) else { return line.text }
+        let name = String(line.text.characters).split(separator: "/").last.map(String.init) ?? ""
+        return AttributedString(breakableAnywhere(name))
     }
 
     private func tint(_ kind: CallPreviewLines.Line.Kind) -> Color {
