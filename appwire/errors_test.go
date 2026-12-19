@@ -408,3 +408,36 @@ func TestOutlineUnsupportedCarriesItsDistinctDiscriminant(t *testing.T) {
 		t.Fatal("IsOutlineUnsupported accepted an unknown-method error")
 	}
 }
+
+func TestHarnessMissingErrorDataDiagnosticIsOptional(t *testing.T) {
+	decode := func(data any) map[string]any {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return got
+	}
+
+	bare := decode(HarnessUnavailable("m", "prog", "install").Data)
+	for _, key := range []string{"diagnostic", "diagnosticText"} {
+		if _, present := bare[key]; present {
+			t.Fatalf("%q present on a failure that built no diagnostic: %v", key, bare)
+		}
+	}
+
+	data := HarnessUnavailable("m", "prog", "install").Data.(HarnessMissingErrorData)
+	data.Diagnostic = &HarnessDiagnostic{ID: "h", Class: "harness_error"}
+	data.DiagnosticText = "TEXT-MARKER"
+	got := decode(data)
+	diagnostic, ok := got["diagnostic"].(map[string]any)
+	if !ok || diagnostic["class"] != "harness_error" {
+		t.Fatalf("diagnostic = %v, want class harness_error", got["diagnostic"])
+	}
+	if got["diagnosticText"] != "TEXT-MARKER" {
+		t.Fatalf("diagnosticText = %v, want round trip", got["diagnosticText"])
+	}
+}

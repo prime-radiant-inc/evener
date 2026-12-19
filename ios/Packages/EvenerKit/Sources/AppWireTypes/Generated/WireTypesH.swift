@@ -1027,6 +1027,12 @@ public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
     public var cause: String
     public var program: String
     public var install: String
+    /// Diagnostic is the failed launch's diagnostic at the Detail tier; absent
+    /// from an older hub and when the failure built none.
+    public var diagnostic: HarnessDiagnostic?
+    /// DiagnosticText is the diagnostic rendered for reading and copying;
+    /// present exactly when Diagnostic is.
+    public var diagnosticText: String
 
     public init(
         evenerErrorInfo: ErrorInfo = ErrorInfo(rawValue: ""),
@@ -1035,7 +1041,9 @@ public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
         retryDisposition: RetryDisposition = RetryDisposition(rawValue: ""),
         cause: String = "",
         program: String = "",
-        install: String = ""
+        install: String = "",
+        diagnostic: HarnessDiagnostic? = nil,
+        diagnosticText: String = ""
     ) {
         self.evenerErrorInfo = evenerErrorInfo
         self.clientMutationId = clientMutationId
@@ -1044,6 +1052,8 @@ public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
         self.cause = cause
         self.program = program
         self.install = install
+        self.diagnostic = diagnostic
+        self.diagnosticText = diagnosticText
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1054,6 +1064,8 @@ public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
         case cause
         case program
         case install
+        case diagnostic
+        case diagnosticText
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1069,6 +1081,8 @@ public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
         self.cause = try container.decodeIfPresent(String.self, forKey: .cause) ?? ""
         self.program = try container.decodeIfPresent(String.self, forKey: .program) ?? ""
         self.install = try container.decodeIfPresent(String.self, forKey: .install) ?? ""
+        self.diagnostic = try container.decodeIfPresent(HarnessDiagnostic.self, forKey: .diagnostic)
+        self.diagnosticText = try container.decodeIfPresent(String.self, forKey: .diagnosticText) ?? ""
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -1091,6 +1105,10 @@ public struct HarnessMissingErrorData: Codable, Hashable, Sendable {
         }
         if !self.install.isEmpty {
             try container.encode(self.install, forKey: .install)
+        }
+        try container.encodeIfPresent(self.diagnostic, forKey: .diagnostic)
+        if !self.diagnosticText.isEmpty {
+            try container.encode(self.diagnosticText, forKey: .diagnosticText)
         }
     }
 }
