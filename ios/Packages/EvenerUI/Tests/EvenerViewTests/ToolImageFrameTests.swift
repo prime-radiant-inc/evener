@@ -1,3 +1,4 @@
+import EvenerDesign
 import SwiftUI
 import Testing
 import UIKit
@@ -17,6 +18,12 @@ struct ToolImageFrameTests {
     @Test func aWideImagesFrameIsAsShortAsTheImage() async {
         let height = await stripHeight(png(width: 400, height: 100))
         #expect(abs(height - Self.column / 4) < 1)
+    }
+
+    @Test func aVeryWideImageKeepsAWholeTarget() async {
+        // Drawn about 10 points tall; its target is still a whole one.
+        let height = await stripHeight(png(width: 3000, height: 100))
+        #expect(abs(height - Metrics.minimumTarget) < 1)
     }
 
     @Test func aTallImagesFrameIsNoTallerThanBefore() async {
