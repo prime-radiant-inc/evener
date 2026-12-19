@@ -1,8 +1,6 @@
 package hub
 
 import (
-	"encoding/json"
-
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
@@ -58,7 +56,7 @@ func harnessDiagnosticWire(d acpdiag.Diagnostic) appwire.HarnessDiagnostic {
 		w.DeclaredEnv = append(w.DeclaredEnv, appwire.HarnessEnvName{Name: e.Name, Set: e.Set})
 	}
 	if d.Peer != nil {
-		w.Peer = &appwire.HarnessPeerError{Code: d.Peer.Code, Message: d.Peer.Message, Data: json.RawMessage(d.Peer.Data)}
+		w.Peer = &appwire.HarnessPeerError{Code: d.Peer.Code, Message: d.Peer.Message, Data: d.Peer.Data}
 	}
 	return w
 }
