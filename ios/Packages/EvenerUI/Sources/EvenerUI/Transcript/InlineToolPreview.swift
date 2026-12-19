@@ -331,7 +331,9 @@ struct InlineToolDetails {
         }
         var changed: [(kind: CallPreviewLines.Line.Kind, text: String)] = []
         for file in diff.files {
-            if keepsPaths, let path = StepWords.workspacePath(file.path, cwd: cwd) { changed.append((.file, path)) }
+            if keepsPaths, let path = StepWords.workspacePath(file.path, cwd: cwd) {
+                changed.append((file.change == .deleted ? .deletedFile : .file, path))
+            }
             for row in file.rows {
                 switch row.kind {
                 case .added: changed.append((.added, row.text))

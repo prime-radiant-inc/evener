@@ -14,15 +14,21 @@ struct CallPreviewLines: Equatable {
             /// The path of the file whose changed lines follow, in a patch
             /// that changes several files or adds, deletes or moves one.
             case file
+            /// The path of a file the patch deletes.
+            case deletedFile
 
-            /// The mark ahead of an added or removed line.
+            /// The mark ahead of an added or removed line, or a deleted
+            /// file's path.
             var marker: String? {
                 switch self {
                 case .added: "+"
-                case .removed: "−"
+                case .removed, .deletedFile: "−"
                 case .plain, .file: nil
                 }
             }
+
+            /// The line names a file rather than holding a line of one.
+            var namesFile: Bool { self == .file || self == .deletedFile }
         }
 
         var kind = Kind.plain
@@ -144,14 +150,14 @@ struct CallPreviewLinesView: View {
                     // of it, past the block's edge: its first 320
                     // characters. The full details hold the whole line.
                     Text(words.isEmpty ? AttributedString(" ") : line.text)
-                        .foregroundStyle(line.kind == .file ? Theme.inkSecondary : Theme.ink)
+                        .foregroundStyle(line.kind.namesFile ? Theme.inkSecondary : Theme.ink)
                         .textSelection(.enabled)
                 }
                 .textStyle(.code)
                 .lineLimit(1)
                 // A file's line is cut in its middle, so the file's name at
                 // its end survives; any other line is cut at its end.
-                .truncationMode(line.kind == .file ? .middle : .tail)
+                .truncationMode(line.kind.namesFile ? .middle : .tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // Selectable text reaches past its line; VoiceOver's frame
                 // is the line itself.
@@ -175,7 +181,7 @@ struct CallPreviewLinesView: View {
         switch kind {
         case .added: Theme.diffAdded
         case .removed: Theme.diffRemoved
-        case .plain, .file: .clear
+        case .plain, .file, .deletedFile: .clear
         }
     }
 

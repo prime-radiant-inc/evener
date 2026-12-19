@@ -386,7 +386,7 @@ struct InlineToolDetailsTests {
             output: "applied patch to:\nD /work/app/internal/old.go")
         let details = InlineToolDetails(item, summary: ToolSummary(item), intent: nil, completed: true, cwd: "/work/app")
         let preview = try #require(details.preview)
-        let paths: [String] = preview.lines.map(\.spoken)
+        let paths: [String] = preview.lines.map { String($0.text.characters) }
         #expect(paths == ["internal/old.go"])
         #expect(details.result.isEmpty)
     }
