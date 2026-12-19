@@ -3161,3 +3161,152 @@ func TestMCPLogoutExplicitConfigWithUnreadablePluginRegistry(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPLogoutNamedServerWithStaticAuthorizationHeader(t *testing.T) {
+	// Not parallel: injects the test TLS CA into http.DefaultTransport.
+	oauth := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+	trustMCPTestServers(t, oauth)
+	endpoint := mcpCanonicalEndpoint(t, oauth.Endpoint)
+	issuer := "https://issuer.example.test"
+
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"alpha": {
+			"type":    "http",
+			"url":     oauth.Endpoint,
+			"headers": map[string]string{"Authorization": "Bearer static-header-secret"},
+		},
+	})
+	stateDir := filepath.Join(t.TempDir(), "state")
+	storeRoot := filepath.Join(stateDir, "mcp-oauth")
+	record := mcpTestTokenRecord(issuer, endpoint)
+	record.AccessToken = "stored-access-secret"
+	record.RefreshToken = "stored-refresh-secret"
+	record.RevocationEndpoint = oauth.URL + "/revoke"
+	record.RevocationAuthMethod = "none"
+	seedMCPTokenRecord(t, storeRoot, record)
+
+	store, err := mcpauth.OpenStore(storeRoot)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if err := store.SaveChallenge(mcpauth.ChallengeRecord{
+		Version:           1,
+		Endpoint:          endpoint,
+		ConfigFingerprint: mcpauth.EndpointFingerprint(endpoint, &mcpauth.Config{}),
+		ObservedAt:        time.Now(),
+		Scopes:            []string{"read"},
+	}); err != nil {
+		t.Fatalf("SaveChallenge: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"logout", "--dir", t.TempDir(), "--state-dir", stateDir,
+		"--mcp-config", configPath, "alpha",
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp logout error = %v (stderr=%s)", err, stderr.String())
+	}
+	if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
+		t.Fatalf("logout stdout = %q, want deleted=true", stdout.String())
+	}
+	if tokens, err := store.ListTokens(endpoint); err != nil || len(tokens) != 0 {
+		t.Fatalf("tokens after logout = %+v, err = %v; want none", tokens, err)
+	}
+	if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
+		t.Fatalf("challenge after logout found=%t, err=%v; want none", found, err)
+	}
+	revocations := oauth.RequestsFor("/revoke")
+	if len(revocations) != 1 {
+		t.Fatalf("revocation requests = %+v, want one POST to /revoke", revocations)
+	}
+	if got := revocations[0].Form.Get("token"); got != "stored-refresh-secret" {
+		t.Fatalf("revocation token = %q, want stored refresh token", got)
+	}
+}
+
+func makeReadOnlyStoreStateDir(t *testing.T) string {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a mode-0500 parent directory")
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatalf("Chmod read-only parent: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	stateDir := filepath.Join(parent, "state")
+	if err := os.MkdirAll(filepath.Join(stateDir, "mcp-oauth"), 0o700); err == nil {
+		t.Skip("host permits creating the store under a mode-0500 parent")
+	}
+	return stateDir
+}
+
+func TestMCPStatusSkipsStoreForNonOAuthServers(t *testing.T) {
+	// Not parallel: injects TLS CA into http.DefaultTransport.
+	static := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+	static.acceptToken("static-header-secret")
+	trustMCPTestServers(t, static)
+	stateDir := makeReadOnlyStoreStateDir(t)
+
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"static": {
+			"type":    "http",
+			"url":     static.Endpoint,
+			"headers": map[string]string{"Authorization": "Bearer static-header-secret"},
+		},
+		"stdio": {"type": "stdio", "command": "/bin/sh"},
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ := parseMCPStatusOutput(t, stdout.String())
+	for _, name := range []string{"static", "stdio"} {
+		if rows[name]["status"] != "available" || rows[name]["oauth"] != "none" {
+			t.Fatalf("%s row = %v, want status=available oauth=none\nstdout=%s", name, rows[name], stdout.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "mcp-oauth")); !os.IsNotExist(err) {
+		t.Fatalf("status created credential store %q: err=%v", filepath.Join(stateDir, "mcp-oauth"), err)
+	}
+}
+
+func TestMCPStatusReportsStoreFailureForOAuthRowsInMixedConfig(t *testing.T) {
+	// Not parallel: injects TLS CA into http.DefaultTransport.
+	static := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+	static.acceptToken("static-header-secret")
+	trustMCPTestServers(t, static)
+	stateDir := makeReadOnlyStoreStateDir(t)
+
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"static": {
+			"type":    "http",
+			"url":     static.Endpoint,
+			"headers": map[string]string{"Authorization": "Bearer static-header-secret"},
+		},
+		"oauth": {"type": "http", "url": "https://oauth.example.invalid/mcp"},
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, _ := parseMCPStatusOutput(t, stdout.String())
+	if rows["static"]["status"] != "available" || rows["static"]["oauth"] != "none" {
+		t.Fatalf("static row = %v, want status=available oauth=none\nstdout=%s", rows["static"], stdout.String())
+	}
+	if rows["oauth"]["transport"] != "http" || rows["oauth"]["oauth"] != "error" || rows["oauth"]["error"] != "status_unreadable" {
+		t.Fatalf("oauth row = %v, want transport=http oauth=error error=status_unreadable\nstdout=%s", rows["oauth"], stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "warning=oauth:") {
+		t.Fatalf("stderr = %q, want a warning reporting the oauth store failure", stderr.String())
+	}
+}

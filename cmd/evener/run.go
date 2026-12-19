@@ -277,7 +277,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		}
 	}
 	reclaimScratch(cfg.workDir)
-	mcpOAuthStoreRoot, storeRootErr := resolveMCPOAuthStoreRoot(stateDir, stateDirOverride)
+	mcpOAuthStoreRoot, storeRootErr := resolveSessionMCPOAuthStoreRoot(stateDir, stateDirOverride)
 	if storeRootErr != nil {
 		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
 	}
@@ -635,6 +635,18 @@ func run(ctx context.Context, cfg runConfig) error {
 // otherwise the carried root or host default applies.
 func resolveMCPOAuthStoreRoot(stateDir string, stateDirOverride bool) (string, error) {
 	return resolveMCPOAuthStoreRootWithCarriedAuthority(stateDir, stateDirOverride, true)
+}
+
+// resolveSessionMCPOAuthStoreRoot resolves the store root for a session
+// daemon. When the host has no default state home, the session continues
+// without an MCP OAuth store instead of aborting startup; explicit and
+// hub-carried roots still take precedence and resolve normally.
+func resolveSessionMCPOAuthStoreRoot(stateDir string, stateDirOverride bool) (string, error) {
+	root, err := resolveMCPOAuthStoreRoot(stateDir, stateDirOverride)
+	if err != nil && errors.Is(err, userdirs.ErrNoStateHome) {
+		return "", nil
+	}
+	return root, err
 }
 
 // resolveMCPCLIStoreRoot resolves the store root for evener mcp commands. An

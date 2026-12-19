@@ -390,9 +390,15 @@ func TestMCPErrorSanitizationPreservesSafeStoreAndConfigDiagnostics(t *testing.T
 		if err := os.Chmod(looseLock, 0o644); err != nil {
 			t.Fatalf("Chmod loose.lock: %v", err)
 		}
+		configPath := filepath.Join(t.TempDir(), "mcp.json")
+		writeMCPConfigFile(t, configPath, map[string]map[string]any{
+			"oauth": {"type": "http", "url": "https://mcp.example.test/mcp"},
+		})
 
 		var stdout, stderr bytes.Buffer
-		err := runMCP([]string{"status", "--dir", t.TempDir(), "--state-dir", stateDir}, strings.NewReader(""), &stdout, &stderr)
+		err := runMCP([]string{
+			"status", "--dir", t.TempDir(), "--state-dir", stateDir, "--mcp-config", configPath,
+		}, strings.NewReader(""), &stdout, &stderr)
 		if err == nil {
 			t.Fatal("mcp status succeeded with mode-0644 lock file")
 		}

@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
+	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/llm"
 )
 
 func TestCLIMCPOAuthStoreRootResolution(t *testing.T) {
@@ -97,4 +103,84 @@ func TestCLIStateDirSandboxedSessionMasksMCPOAuthStore(t *testing.T) {
 		t.Fatalf("--state-dir MCP OAuth store %q not masked: read=%v masks=%v writeMasked=%v masked=%v",
 			storeRoot, env.Sandbox.FileToolCanRead(record), env.Sandbox.Masks(record), env.Sandbox.MasksWrite(record), env.Sandbox.MaskedPaths)
 	}
+}
+
+func TestSessionMCPOAuthStoreRootWithoutStateHome(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
+	t.Setenv("EVENER_HUB_SPAWNED", "")
+
+	if root, err := resolveSessionMCPOAuthStoreRoot("", false); err != nil || root != "" {
+		t.Fatalf("session root without state home = (%q, %v), want empty root", root, err)
+	}
+	if _, err := resolveMCPCLIStoreRoot("", false); !errors.Is(err, userdirs.ErrNoStateHome) {
+		t.Fatalf("CLI root without state home error = %v, want ErrNoStateHome", err)
+	}
+
+	explicitStateDir := t.TempDir()
+	wantExplicit := filepath.Join(explicitStateDir, "mcp-oauth")
+	if root, err := resolveSessionMCPOAuthStoreRoot(explicitStateDir, true); err != nil || root != wantExplicit {
+		t.Fatalf("explicit state-dir root = (%q, %v), want %q", root, err, wantExplicit)
+	}
+	if root, err := resolveMCPCLIStoreRoot(explicitStateDir, true); err != nil || root != wantExplicit {
+		t.Fatalf("CLI explicit state-dir root = (%q, %v), want %q", root, err, wantExplicit)
+	}
+}
+
+func TestSessionStartupWithoutStateHomeUsesEmptyMCPOAuthStore(t *testing.T) {
+	// Not parallel: t.Setenv and package launcher hooks are process-wide.
+	dir := memoryLaunchFixture(t)
+	stateDir := t.TempDir()
+	t.Setenv("EVENER_STATE_DIR", stateDir)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "")
+	t.Setenv("EVENER_HUB_SPAWNED", "")
+
+	stop := errors.New("fixture constructor reached")
+
+	t.Run("run", func(t *testing.T) {
+		installRunScriptedProvider(t, &scriptedProvider{name: "openai"})
+		captured := false
+		old := runNewSession
+		t.Cleanup(func() { runNewSession = old })
+		runNewSession = func(_ *llm.Client, _ *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+			defer env.Cleanup()
+			captured = true
+			if cfg.MCPOAuthStoreRoot != "" {
+				t.Errorf("MCPOAuthStoreRoot = %q, want empty", cfg.MCPOAuthStoreRoot)
+			}
+			return nil, stop
+		}
+		err := run(context.Background(), runConfig{
+			workDir: dir, model: "openai/gpt-test", prompt: "fixture", disableMemory: true,
+			stdout: io.Discard, stderr: io.Discard,
+		})
+		if !errors.Is(err, stop) || !captured {
+			t.Fatalf("run = %v captured=%t, want the constructor reached", err, captured)
+		}
+	})
+
+	t.Run("serve", func(t *testing.T) {
+		installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
+		captured := false
+		deps := defaultServeDeps()
+		deps.newSession = func(_ *llm.Client, _ *provider.Profile, env execenv.ExecutionEnvironment, cfg agent.SessionConfig) (*agent.Session, error) {
+			defer env.Cleanup()
+			captured = true
+			if cfg.MCPOAuthStoreRoot != "" {
+				t.Errorf("MCPOAuthStoreRoot = %q, want empty", cfg.MCPOAuthStoreRoot)
+			}
+			return nil, stop
+		}
+		args := []string{
+			"--dir", dir, "--model", "openai/gpt-test", "--disable-memory",
+			"--run-dir", t.TempDir(),
+		}
+		if err := runServeWithDeps(args, deps); !errors.Is(err, stop) || !captured {
+			t.Fatalf("serve = %v captured=%t, want the constructor reached", err, captured)
+		}
+	})
 }

@@ -685,7 +685,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err != nil {
 		return err
 	}
-	mcpOAuthStoreRoot, storeRootErr := resolveMCPOAuthStoreRoot(sd, *lf.stateDir != "")
+	mcpOAuthStoreRoot, storeRootErr := resolveSessionMCPOAuthStoreRoot(sd, *lf.stateDir != "")
 	if storeRootErr != nil {
 		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
 	}

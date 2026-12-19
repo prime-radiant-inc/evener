@@ -162,7 +162,7 @@ func (o *mcpCommonOptions) resolveServer(ctx context.Context, dir, name string) 
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
-	return resolvedServerFromConfigs(result.Configs, name)
+	return resolvedServerFromConfigs(result.Configs, name, true)
 }
 
 // resolveServerForLogout resolves a server for local credential deletion.
@@ -175,10 +175,10 @@ func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}
-	return resolvedServerFromConfigs(result.Configs, name)
+	return resolvedServerFromConfigs(result.Configs, name, false)
 }
 
-func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string) (mcpauth.ResolvedServer, error) {
+func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string, requireOAuthEligible bool) (mcpauth.ResolvedServer, error) {
 	server, ok := mcpresolve.Find(configs, strings.TrimSpace(name))
 	if !ok {
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
@@ -192,7 +192,13 @@ func resolvedServerFromConfigs(configs []mcpconfig.ServerConfig, name string) (m
 			Message: "MCP endpoint is invalid for OAuth",
 		}
 	}
-	if !server.OAuthEligible() {
+	if requireOAuthEligible && !server.OAuthEligible() {
+		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP server is not eligible for OAuth",
+		}
+	}
+	if !requireOAuthEligible && server.Type != "http" && server.Type != "sse" {
 		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,
 			Message: "MCP server is not eligible for OAuth",

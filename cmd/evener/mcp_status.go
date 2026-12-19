@@ -59,20 +59,38 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return sanitizeMCPError(resolveConfigAuthError(err))
 	}
-	runtime, err := openMCPCLIRuntime(&opts)
-	if err != nil {
-		return sanitizeMCPError(err)
+	hasOAuthServer := false
+	hasNonOAuthServer := false
+	for _, cfg := range result.Configs {
+		if cfg.OAuthEligible() {
+			hasOAuthServer = true
+		} else {
+			hasNonOAuthServer = true
+		}
 	}
-	defer func() {
-		drainCtx, cancel := context.WithTimeout(ctx, runtime.auth.RefreshDrainTimeout())
-		defer cancel()
-		_ = runtime.auth.WaitPendingRefreshes(drainCtx)
-	}()
+	var (
+		runtime  *mcpCLIRuntime
+		storeErr error
+	)
+	if hasOAuthServer {
+		runtime, storeErr = openMCPCLIRuntime(&opts)
+		if storeErr != nil && !hasNonOAuthServer {
+			return sanitizeMCPError(storeErr)
+		}
+	}
+	if runtime != nil {
+		defer func() {
+			drainCtx, cancel := context.WithTimeout(ctx, runtime.auth.RefreshDrainTimeout())
+			defer cancel()
+			_ = runtime.auth.WaitPendingRefreshes(drainCtx)
+		}()
+	}
 
-	probeResults := mcpprobe.Probe(ctx, result.Configs, mcpprobe.ProbeOptions{
-		Auth:    runtime.auth,
-		Timeout: mcpStatusProbeTimeout,
-	})
+	probeOptions := mcpprobe.ProbeOptions{Timeout: mcpStatusProbeTimeout}
+	if runtime != nil {
+		probeOptions.Auth = runtime.auth
+	}
+	probeResults := mcpprobe.Probe(ctx, result.Configs, probeOptions)
 	rows := make([]mcpStatusRow, 0, len(result.Configs))
 	for i, cfg := range result.Configs {
 		row := mcpStatusRow{
@@ -84,7 +102,14 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 			ProbeError: probeResults[i].Error,
 		}
 		if cfg.OAuthEligible() {
-			fillMCPCLIOAuthRow(ctx, runtime, &row, cfg, probeResults[i])
+			if runtime == nil {
+				row.OAuth = "error"
+				row.ErrorCode = "status_unreadable"
+				row.ErrorDetail = sanitizeMCPError(storeErr).Error()
+				row.ProbeError = ""
+			} else {
+				fillMCPCLIOAuthRow(ctx, runtime, &row, cfg, probeResults[i])
+			}
 		}
 		rows = append(rows, row)
 	}
