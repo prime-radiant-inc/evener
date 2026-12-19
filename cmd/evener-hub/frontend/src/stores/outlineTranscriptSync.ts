@@ -1194,10 +1194,22 @@ async function commitOutlineReadNow(
   return { session, outcome };
 }
 
+function itemKeepsBody(session: OutlineSession, item: ItemModel, outline: ItemModel): boolean {
+  if (!isTranscriptChat(item) || outline.bodyOmitted === true) return true;
+  const key = item.transcriptKey;
+  if (key === undefined) return false;
+  return (
+    session.hydrator.residentCovers(key, undefined) ||
+    session.hydrator.isPinned("disclosure", key) ||
+    session.hydrator.isPinned("find", key) ||
+    session.hydrator.isPinned("liveWrite", key)
+  );
+}
+
 /**
  * Normalizes the recorded history an outline session holds and captures each
- * complete body in the hydrator. Display turns are normalized too, so every
- * consumer sees outline granularity until a body is layered back at render.
+ * changed complete body in the hydrator. Display turns are normalized too, so
+ * every consumer sees outline granularity until a body is layered back at render.
  */
 export function captureOutlineHistory(
   ref: string,
@@ -1207,47 +1219,59 @@ export function captureOutlineHistory(
 ): ThreadModel {
   const session = sessions.get(ref);
   if (session === undefined || model.history === undefined) return model;
-  const previousItems = new Map<string, ItemModel>();
-  const previousTurnVersions = new Map<string, number>();
+  const previousTurns = new Map<string, TurnModel>();
   for (const turn of previous?.history?.turns ?? []) {
-    previousTurnVersions.set(turn.id, turn.version ?? 0);
-    for (const item of turn.items) {
-      if (item.transcriptKey !== undefined) previousItems.set(item.transcriptKey, item);
-    }
+    previousTurns.set(turn.id, turn);
   }
   const bodies: ItemModel[] = [];
   let changed = false;
   const turns = model.history.turns.map((turn) => {
+    const priorTurn = previousTurns.get(turn.id);
+    // Shared turns and unchanged item arrays need no row walk; a turn scalar
+    // change still reaches the pending turn batch below.
+    if (priorTurn === turn) return turn;
     let turnChanged = false;
-    const items = turn.items.map((item) => {
-      const prior = item.transcriptKey === undefined ? undefined : previousItems.get(item.transcriptKey);
-      // The reducer shares unchanged items, but a same-version body or new
-      // evidence can replace a preview. A cold hydrator still needs the body.
-      if (prior === item && session.hydrator.residentCovers(item.transcriptKey, item.version)) return item;
-      // Only a complete item is a body. An outline skeleton captured from a
-      // restored or pruned model carries no body of its own; admitting it
-      // would pin an empty item as the authoritative body and suppress the
-      // fetch that should fill it. Omitted text alone is not a skeleton: a
-      // tool item routinely carries its output and arguments without text.
-      const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
-      const outline = capturedOutlines.has(item) ? item : normalizeItemToOutline(item);
-      if (completeBody && item.transcriptKey !== undefined && item.ephemeralFlush !== true) {
-        // Live bodies stay resident for this session's readers; the reader's
-        // disclosure persists the optional ones.
-        bodies.push(item);
-        const previousVersion = prior === undefined ? -1 : (prior.version ?? 0);
-        if (queueLiveWrites && item.position !== undefined && previousVersion < (item.version ?? 0)) {
-          session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : outline);
+    let items = turn.items;
+    if (priorTurn === undefined || priorTurn.items !== turn.items) {
+      const priorItems = new Map<string, ItemModel>();
+      if (priorTurn !== undefined) {
+        for (const priorItem of priorTurn.items) {
+          if (priorItem.transcriptKey !== undefined) priorItems.set(priorItem.transcriptKey, priorItem);
         }
       }
-      if (outline !== item) {
-        capturedOutlines.add(outline);
-        turnChanged = true;
-      }
-      return outline;
-    });
+      items = turn.items.map((item) => {
+        const prior = item.transcriptKey === undefined ? undefined : priorItems.get(item.transcriptKey);
+        if (prior === item) return item;
+        // Only a complete item is a body. An outline skeleton captured from a
+        // restored or pruned model carries no body of its own; admitting it
+        // would pin an empty item as the authoritative body and suppress the
+        // fetch that should fill it. Omitted text alone is not a skeleton: a
+        // tool item routinely carries its output and arguments without text.
+        const completeBody = item.bodyOmitted !== true && !itemIsIdentityOnly(item);
+        const outline = capturedOutlines.has(item) ? item : normalizeItemToOutline(item);
+        if (
+          completeBody &&
+          item.transcriptKey !== undefined &&
+          item.ephemeralFlush !== true &&
+          itemKeepsBody(session, item, outline)
+        ) {
+          bodies.push(item);
+        }
+        if (outline !== item) {
+          capturedOutlines.add(outline);
+          turnChanged = true;
+        }
+        if (queueLiveWrites && item.position !== undefined && item.transcriptKey !== undefined) {
+          const row = outlineRowOf(item);
+          if (row !== undefined) {
+            session.pending.items.set(item.transcriptKey, isTranscriptChat(item) ? item : row.item);
+          }
+        }
+        return outline;
+      });
+    }
     if (turnChanged) changed = true;
-    if (queueLiveWrites && (previousTurnVersions.get(turn.id) ?? -1) < (turn.version ?? 0)) {
+    if (queueLiveWrites && (priorTurn === undefined || (priorTurn.version ?? 0) < (turn.version ?? 0))) {
       session.pending.turns.set(turn.id, turnScalarOf(turn));
     }
     return turnChanged ? { ...turn, items } : turn;

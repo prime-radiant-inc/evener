@@ -20,6 +20,7 @@ import type {
 import {
   acquireThreadSubscription,
   ErrorTranscriptHistoryFailed,
+  hydrateThread,
   itemIsIdentityOnly,
   itemTextPresence,
   markItemIdentityOnly,
@@ -32,14 +33,16 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
 import { renderHook } from "@testing-library/react";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBIndex, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectFakeClient, connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
+import { BodyHydrator } from "./bodyHydrator";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
 import {
   captureOutlineHistory,
+  captureOutlineOverlay,
   clearOutlineCache,
   closeOutlineSession,
   commitOutlineRead,
@@ -1323,6 +1326,318 @@ describe("cached outline open", () => {
   });
 });
 
+describe("change-only outline capture", () => {
+  interface VisitCounter {
+    visits: number;
+    epoch: number;
+    seen: WeakMap<object, number>;
+  }
+
+  function historyModel(count: number): { model: ThreadModel; response: ThreadReadResponse; lastKey: string } {
+    const items = Array.from({ length: count }, (_, index) =>
+      itemFixture({
+        id: `msg_${index}`,
+        turnId: `turn_${Math.floor(index / 16)}`,
+        position: { entry: index + 1, item: 0 },
+        transcriptKey: `key_${index}`,
+        text: `message ${index}`,
+      }),
+    );
+    const turns = turnsFromRows(items);
+    const response = responseFixture({ turns, snapshot: { incarnation: INCARNATION, length: 40 } });
+    return { model: hydrateThread(response, REF, 0), response, lastKey: `key_${count - 1}` };
+  }
+
+  function withTurns(model: ThreadModel, turns: TurnModel[]): ThreadModel {
+    if (model.history === undefined) throw new Error("missing history");
+    return { ...model, turns, history: { ...model.history, turns } };
+  }
+
+  function watch(model: ThreadModel, watched: (turnId: string) => boolean, counter: VisitCounter): ThreadModel {
+    const turns = (model.history?.turns ?? []).map((turn) =>
+      watched(turn.id)
+        ? {
+            ...turn,
+            items: turn.items.map(
+              (item) =>
+                new Proxy(item, {
+                  get(target, prop, receiver) {
+                    if (typeof prop === "string" && counter.seen.get(target) !== counter.epoch) {
+                      counter.seen.set(target, counter.epoch);
+                      counter.visits += 1;
+                    }
+                    return Reflect.get(target, prop, receiver);
+                  },
+                }),
+            ),
+          }
+        : turn,
+    );
+    return withTurns(model, turns);
+  }
+
+  function spyRemember() {
+    const original = BodyHydrator.prototype.remember;
+    const admitted: string[] = [];
+    const spy = vi.spyOn(BodyHydrator.prototype, "remember").mockImplementation(function (
+      this: BodyHydrator,
+      items,
+      options,
+    ) {
+      for (const item of items) if (item.transcriptKey !== undefined) admitted.push(item.transcriptKey);
+      return original.call(this, items, options);
+    });
+    return { admitted, restore: () => spy.mockRestore() };
+  }
+
+  async function seedHistory(count: number) {
+    const { model, response, lastKey } = historyModel(count);
+    const committed = await commitOutlineRead({
+      client: featureClient(),
+      ref: REF,
+      response,
+      model,
+      readFreshFence: true,
+    });
+    if (committed?.outcome !== "applied") throw new Error("failed to seed outline session");
+    return { model, lastKey, session: liveSession() };
+  }
+
+  it.each([199, 200, 201, 2829, 9000])(
+    "captures only changed rows with %i inline messages",
+    async (count) => {
+      const { model, lastKey, session } = await seedHistory(count);
+      const warm = captureOutlineHistory(REF, model);
+      const last = warm.history!.turns.at(-1)!;
+      const plainLast = last.items.at(-1)!;
+      const remember = spyRemember();
+      const counter: VisitCounter = { visits: 0, epoch: 0, seen: new WeakMap() };
+      const steps: Record<string, { untouched: number; unchanged: number }> = {};
+      const record = async (name: string, run: () => ThreadModel, changed: ReadonlySet<string>) => {
+        counter.epoch += 1;
+        counter.visits = 0;
+        remember.admitted.length = 0;
+        const next = run();
+        steps[name] = {
+          untouched: counter.visits,
+          unchanged: remember.admitted.filter((key) => !changed.has(key)).length,
+        };
+        await flushLiveWrite(session);
+        await settleOutlineWritesForTests();
+        return next;
+      };
+      const withLast = (previous: ThreadModel, update: (turn: TurnModel, items: ItemModel[]) => TurnModel) => {
+        const turns = previous.history!.turns;
+        return withTurns(previous, [...turns.slice(0, -1), update(turns.at(-1)!, turns.at(-1)!.items)]);
+      };
+      try {
+        const previous1 = watch(warm, (turnId) => turnId !== last.id, counter);
+        const replacement: ItemModel = { ...plainLast, text: "replaced text", version: 2 };
+        const afterReplace = await record(
+          "replace",
+          () =>
+            captureOutlineHistory(
+              REF,
+              withLast(previous1, (turn, items) => ({
+                ...turn,
+                items: [...items.slice(0, -1), replacement],
+              })),
+              previous1,
+              true,
+            ),
+          new Set([lastKey]),
+        );
+        const previous2 = watch(afterReplace, (turnId) => turnId !== last.id, counter);
+        const appended: ItemModel = {
+          ...plainLast,
+          id: `msg_${count}`,
+          turnId: last.id,
+          position: { entry: count + 1, item: 0 },
+          transcriptKey: `key_${count}`,
+          text: "appended text",
+        };
+        const afterAppend = await record(
+          "append",
+          () =>
+            captureOutlineHistory(
+              REF,
+              withLast(previous2, (turn, items) => ({
+                ...turn,
+                version: (turn.version ?? 0) + 1,
+                items: [...items, appended],
+              })),
+              previous2,
+              true,
+            ),
+          new Set([`key_${count}`]),
+        );
+        const replay = watch(afterAppend, () => true, counter);
+        await record("replay", () => captureOutlineHistory(REF, replay, replay, true), new Set());
+        expect.soft(steps).toEqual({
+          replace: { untouched: 0, unchanged: 0 },
+          append: { untouched: 0, unchanged: 0 },
+          replay: { untouched: 0, unchanged: 0 },
+        });
+      } finally {
+        remember.restore();
+      }
+      closeOutlineSession(REF);
+      const rows = (await openCachedOutline(undefined, REF))?.model?.history?.turns.flatMap((turn) => turn.items) ?? [];
+      const replaced = rows.find((item) => item.transcriptKey === lastKey);
+      const appended = rows.find((item) => item.transcriptKey === `key_${count}`);
+      expect({ replaced: replaced?.text, version: replaced?.version, appended: appended?.text }).toEqual({
+        replaced: "replaced text",
+        version: 2,
+        appended: "appended text",
+      });
+    },
+    15_000,
+  );
+
+  it("writes a same-version fill and keeps the complete text after reopen", async () => {
+    const fullText = "recorded fill ".repeat(2000);
+    const preview = itemFixture({
+      id: "item_fill",
+      turnId: "turn_1",
+      position: { entry: 2, item: 0 },
+      transcriptKey: "key_fill",
+      text: fullText.slice(0, 200),
+      bodyOmitted: true,
+      version: 1,
+    });
+    const fake = connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({
+          turns: [
+            turnFixture("turn_0", [itemFixture({ id: "item_0", turnId: "turn_0" })]),
+            turnFixture("turn_1", [preview]),
+          ],
+        }),
+      );
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    const session = liveSession();
+    emitHistory(fake, { length: 41, items: [{ ...preview, text: fullText, bodyOmitted: false }] });
+    await flushUntil(() => threadsStore.getState().threads.get(REF)?.history?.length === 41, "fill applied");
+    expect(session.pending.items.has("key_fill")).toBe(true);
+    await flushLiveWrite(session);
+    await settleOutlineWritesForTests();
+    const stored = (await port.getSessionByRef(HUB, REF)).session?.items.find(
+      (row) => row.transcriptKey === "key_fill",
+    );
+    expect({ text: stored?.item.text, omitted: stored?.item.bodyOmitted }).toEqual({ text: fullText, omitted: false });
+    closeOutlineSession(REF);
+    const restored = (await openCachedOutline(undefined, REF))?.model?.history?.turns
+      .flatMap((turn) => turn.items)
+      .find((item) => item.transcriptKey === "key_fill");
+    expect({ text: restored?.text, version: restored?.version }).toEqual({ text: fullText, version: 1 });
+  });
+
+  it("queues a scalar-only turn change without walking a shared item array", async () => {
+    const { model, session } = await seedHistory(5);
+    const warm = captureOutlineHistory(REF, model);
+    const turn = warm.history!.turns[0]!;
+    session.hydrator.evictUnpinned();
+    const remember = spyRemember();
+    try {
+      captureOutlineHistory(REF, withTurns(warm, [{ ...turn, version: 2, status: "inProgress" }]), warm, true);
+      expect({
+        admitted: remember.admitted,
+        items: [...session.pending.items.keys()],
+        turns: [...session.pending.turns.keys()],
+      }).toEqual({ admitted: [], items: [], turns: [turn.id] });
+      await flushLiveWrite(session);
+      await settleOutlineWritesForTests();
+    } finally {
+      remember.restore();
+    }
+  });
+
+  it.each([10, 100])(
+    "touches only changed IndexedDB records for streams, deltas, body reads and replays with %i rows",
+    async (count) => {
+      const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+      setTranscriptCachePortForTests(disk);
+      const { model, response } = historyModel(count);
+      const committed = await commitOutlineRead({
+        client: featureClient(),
+        ref: REF,
+        response,
+        model,
+        readFreshFence: true,
+      });
+      if (committed?.outcome !== "applied") throw new Error("failed to seed outline session");
+      const session = liveSession();
+      const warm = captureOutlineHistory(REF, model);
+      const rows = warm.history!.turns.flatMap((turn) => turn.items);
+      const target = rows.find((item) => item.transcriptKey === `key_${count - 1}`)!;
+      const first = rows.find((item) => item.transcriptKey === "key_0")!;
+      const get = vi.spyOn(IDBObjectStore.prototype, "get");
+      const put = vi.spyOn(IDBObjectStore.prototype, "put");
+      const del = vi.spyOn(IDBObjectStore.prototype, "delete");
+      const scans = [
+        vi.spyOn(IDBObjectStore.prototype, "getAll"),
+        vi.spyOn(IDBIndex.prototype, "getAll"),
+        vi.spyOn(IDBIndex.prototype, "getAllKeys"),
+      ];
+      const clear = () => {
+        for (const spy of [get, put, del, ...scans]) spy.mockClear();
+      };
+      const stored = (spy: typeof get) => spy.mock.contexts.map((context) => (context as IDBObjectStore).name);
+      try {
+        clear();
+        const stream = { key: "stream:1:agentMessage", kind: "stream" as const, turnId: "turn_0", streamId: "1" };
+        captureOutlineOverlay(REF, {
+          ...warm,
+          overlay: {
+            [stream.key]: { ...stream, item: itemFixture({ id: "stream_1", turnId: "turn_0", text: "Hello" }) },
+          },
+        });
+        expect([get, put, del, ...scans].every((spy) => spy.mock.calls.length === 0)).toBe(true);
+
+        clear();
+        const turns = warm.history!.turns;
+        const last = turns.at(-1)!;
+        const changed = { ...target, text: "delta text", version: (target.version ?? 0) + 1 };
+        const accepted = captureOutlineHistory(
+          REF,
+          withTurns(warm, [...turns.slice(0, -1), { ...last, items: [...last.items.slice(0, -1), changed] }]),
+          warm,
+          true,
+        );
+        await flushLiveWrite(session);
+        await settleOutlineWritesForTests();
+        expect(
+          put.mock.calls
+            .filter((_, index) => stored(put)[index] === "outlineItems")
+            .map(([value]) => (value as { transcriptKey: string }).transcriptKey),
+        ).toEqual([`key_${count - 1}`]);
+        expect(stored(get).filter((name) => name === "outlineItems")).toHaveLength(1);
+        expect(stored(get)).not.toContain("itemBodies");
+        expect([del, ...scans].every((spy) => spy.mock.calls.length === 0)).toBe(true);
+
+        clear();
+        session.hydrator.evictUnpinned();
+        expect((await session.hydrator.ensureBody(first))?.text).toBe("message 0");
+        expect([put, del, ...scans].every((spy) => spy.mock.calls.length === 0)).toBe(true);
+        expect(stored(get)).not.toContain("outlineItems");
+
+        clear();
+        captureOutlineHistory(REF, accepted, accepted, true);
+        expect(session.pending.items.size).toBe(0);
+        await flushLiveWrite(session);
+        await settleOutlineWritesForTests();
+        expect([put, del].every((spy) => spy.mock.calls.length === 0)).toBe(true);
+      } finally {
+        vi.restoreAllMocks();
+        disk.close();
+      }
+    },
+    15_000,
+  );
+});
+
 describe("outline read commits", () => {
   beforeEach(async () => {
     await seedCachedOutline(port);
@@ -1647,7 +1962,7 @@ describe("archive state", () => {
 });
 
 describe("outline live history", () => {
-  it.each([1, 128, 199])("admits only changed bodies alongside %i retained messages", async (count) => {
+  it.each([1, 128, 199])("keeps inline rows readable with %i retained messages", async (count) => {
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
     const turnId = "turn_0";
@@ -1674,10 +1989,19 @@ describe("outline live history", () => {
     await settleOutlineWritesForTests();
     const session = liveSession();
     const { hydrator } = session;
+    const shown = (key: string) =>
+      threadsStore
+        .getState()
+        .threads.get(REF)
+        ?.history?.turns.flatMap((turn) => turn.items)
+        .find((item) => item.transcriptKey === key);
     if (oldest) expect(hydrator.bodyFor(oldest)).toBeUndefined();
     const residents = retained.map((item) => hydrator.bodyFor(item));
-    expect(residents.every((body) => body !== undefined)).toBe(true);
-    expect(hydrator.bodyFor(target)?.version).toBe(1);
+    expect(residents.every((body) => body === undefined)).toBe(true);
+    expect({ text: shown("target")?.text, version: shown("target")?.version }).toEqual({
+      text: "hello",
+      version: 1,
+    });
 
     const deliver = async (item: ThreadItem, length: number) => {
       const before = hydrator.revision;
@@ -1690,30 +2014,35 @@ describe("outline live history", () => {
     const encode = vi.spyOn(TextEncoder.prototype, "encode");
     const repeated = () => encode.mock.calls.filter(([text]) => text?.includes("RESIDENT_SENTINEL_")).length;
     try {
-      expect.soft(await deliver(changed, 41)).toBe(1);
-      expect(hydrator.bodyFor(changed)?.text).toBe(changed.text);
+      expect.soft(await deliver(changed, 41)).toBe(0);
+      expect(hydrator.bodyFor(changed)).toBeUndefined();
+      expect(shown("target")?.text).toBe(changed.text);
       await flushLiveWrite(session);
       await settleOutlineWritesForTests();
       const stored = (await disk.getSessionByRef(HUB, REF)).session;
       expect(stored?.items.find((row) => row.transcriptKey === target.id)?.item.text).toBe(changed.text);
       if (oldest) {
         expect.soft(repeated()).toBe(0);
-        expect(hydrator.bodyFor(oldest)?.text).toBe(oldest.text);
+        expect(hydrator.bodyFor(oldest)).toBeUndefined();
+        expect(shown("oldest")?.text).toBe(oldest.text);
         hydrator.evictUnpinned();
         expect(hydrator.bodyFor(oldest)).toBeUndefined();
         encode.mockClear();
-        expect(await deliver(full, 42)).toBe(1);
-        expect(hydrator.bodyFor(full)?.text).toBe(full.text);
+        expect(await deliver(full, 42)).toBe(0);
+        expect(shown("target")?.text).toBe(full.text);
+        expect(hydrator.bodyFor(full)).toBeUndefined();
         expect(encode.mock.calls.filter(([text]) => text?.includes("COLD_SENTINEL"))).toHaveLength(0);
         return;
       }
       expect.soft(await deliver({ ...full, bodyOmitted: true, text: "" }, 42)).toBe(0);
       expect(hydrator.bodyFor(full)).toBeUndefined();
-      expect.soft(await deliver(full, 43)).toBe(1);
-      expect(hydrator.bodyFor(full)?.text).toBe(full.text);
+      expect.soft(await deliver(full, 43)).toBe(0);
+      expect(hydrator.bodyFor(full)).toBeUndefined();
+      expect(shown("target")?.text).toBe(full.text);
       const observation = { ref: REF, causalKnown: true, resolvedAskLegacyCount: 2 };
-      expect.soft(await deliver({ ...full, observation }, 44)).toBe(1);
-      expect(hydrator.bodyFor(full)?.resolvedAskLegacyCount).toBe(2);
+      expect.soft(await deliver({ ...full, observation }, 44)).toBe(0);
+      expect(hydrator.bodyFor(full)).toBeUndefined();
+      expect(shown("target")?.resolvedAskLegacyCount).toBe(2);
       expect(repeated()).toBe(0);
     } finally {
       encode.mockRestore();
@@ -1722,7 +2051,9 @@ describe("outline live history", () => {
     hydrator.evictUnpinned();
     expect(hydrator.bodyFor(full)).toBeUndefined();
     await deliver(full, 45);
-    expect(hydrator.bodyFor(full)?.resolvedAskLegacyCount).toBe(2);
+    expect(hydrator.bodyFor(full)).toBeUndefined();
+    expect(shown("target")?.resolvedAskLegacyCount).toBe(2);
+    expect(shown("target")?.text).toBe(full.text);
     await flushLiveWrite(session);
     await settleOutlineWritesForTests();
   });
@@ -1869,7 +2200,6 @@ describe("outline live history", () => {
       },
     };
     captureOutlineHistory(REF, preview, fullModel, true);
-    expect(session.pending.items.has("key_replay")).toBe(false);
     await flushLiveWrite(session);
     await settleOutlineWritesForTests();
     const cachedRow = (await port.getSessionByRef(HUB, REF)).session?.items.find(
@@ -2812,6 +3142,10 @@ describe("outline normalization", () => {
           id: `item_${entry}`,
           turnId: "turn_0",
           position: { entry, item: 0 },
+          type: "commandExecution",
+          toolName: "read_file",
+          argumentsJson: "{}",
+          output: "x".repeat(600),
           transcriptKey: `key_${entry}`,
         }),
       ),
@@ -2924,7 +3258,8 @@ describe("outline review regressions", () => {
         .find((item) => item.id === "item_live");
       expect(historyItem).toBeDefined();
       if (historyItem === undefined) throw new Error("missing live item");
-      expect(outlineHydratorFor(REF)?.bodyFor(historyItem)?.text).toBe("live update");
+      expect(historyItem.text).toBe("live update");
+      expect(outlineHydratorFor(REF)?.bodyFor(historyItem)).toBeUndefined();
     } finally {
       await lease.release();
     }
