@@ -27,7 +27,7 @@ func (s *Server) SetACPHarnessFailure(reason string) {
 // SetACPHarnessDiagnostic records the Detail-tier diagnostic of the failure the
 // ACP thread rests on, with its plain-text rendering, re-announces the
 // current status, and asks open clients to re-read the thread: the status
-// frame carries no diagnostic fields, only thread/read does. A nil diagnostic clears both fields.
+// frame carries no diagnostic fields, only thread/read does.
 // The owner takes ownership of d.
 func (s *Server) SetACPHarnessDiagnostic(d *appwire.HarnessDiagnostic, text string) {
 	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
