@@ -4,7 +4,7 @@
 
 **Goal:** Close the follow-ups #9044 left open: registry validation errors name their file, next steps name the profile, a `session/new` answer without a session id read before the bind deadline is refused, the hub's per-launch diagnostic file has one owner, and `internal/acpdiag` (with `agent/doctor` above it) no longer depends on `internal/acpclient` or the ACP SDK.
 
-**Architecture:** Each item lands where its rule lives: registry errors in `internal/acpprofile`'s two readers, next steps in `acpdiag`'s renderer, the `session/new` verdict in `acpclient`'s reply watcher, the launch file's lifetime in one hub type. `acpdiag` keeps the diagnostic's types, tiers, rendering and records and gains its own `Exit` and `PeerError`; the builder that reads a `*acpclient.LaunchError` (`Build`, `classify`, `Input`) moves to a new `internal/acplaunch`. `acpprofile`'s one SDK use moves to `acpclient`, so `agent/go.mod` drops the SDK.
+**Architecture:** Each item lands where its rule lives: registry errors in `internal/acpprofile`'s two readers, next steps in `acpdiag`'s renderer, the `session/new` verdict in `acpclient`'s reply watcher, the launch file's lifetime in one hub type. `acpdiag` keeps the diagnostic's types, tiers, rendering and records and gains its own `Exit` and `PeerError`; the builder that reads a `*acpclient.LaunchError` (`Build`, `classify`, `Input`) moves to a new `internal/acplaunch`. `acpprofile`'s one SDK use moves to `acplaunch`, so `agent/go.mod` drops the SDK.
 
 **Tech Stack:** Go 1.27 (go.work workspace), `github.com/coder/acp-go-sdk` (prime-radiant fork, root module only after Task 6).
 
@@ -31,7 +31,8 @@
 - **Item 4a, one launch entry point: left out.** The four compositions do not share a lifecycle. The worker starts its MCP service between `Lookup` and `Open` and diagnoses non-`Open` failures (MCP setup, a missing vendor id) through the same `reportOutcome` (`cmd/evener/serve_acp.go:162-230, 645-700`). The hub's Check resolves before admission and records nothing when `Lookup` fails (`cmd/evener-hub/app_harness_admin.go:292-306`). The delegate driver keeps a failed `Open`'s handle for its stop instead of closing it (`cmd/evener/serve_acp_delegates.go:486-496`). Only the hub probe and the CLI check open-and-close. A function serving all four would need an optional pre-resolved profile, MCP servers, observer, resume id, initial options, command context, a handle policy and a keep-cancelled flag. That is about 40 production lines to remove about 15 from the two callers that share a lifecycle, so it is the two-caller policy bag `AGENTS.md` forbids. Task 6 corrects the design's "two callers" sentence.
 - **Where `Build` goes without 4a.** A new `internal/acplaunch` holds `Input`, `Build` (renamed `Diagnose`) and `classify`. It is the one package that reads `acpclient`, `acpprofile` and `acpdiag` together. Putting them in `acpclient` would make the transport import the record package.
 - **Item 4b, double removal.** Today a recorded launch file is removed twice: by `acpdiag`'s consume (`internal/acpdiag/record.go:109`) and by the hub's deferred remove (`cmd/evener-hub/spawn.go:843`). Task 4 makes the hub type the only remover. `acpdiag`'s two consume functions keep their read-and-record job under names that say so.
-- **Item 4c, types.** `acpdiag.Exit` and `acpdiag.PeerError` copy `acpclient`'s field sets exactly, so `acplaunch` converts with Go struct conversion, and a field added to one side alone fails to compile. `acpclient.Exit` and `PeerError` lose their JSON tags because nothing encodes them outside `acpdiag`. `FromSessionConfigOptions` moves to `acpclient` as `AdvertisedOptions`, which adds an `acpclient → acpprofile` import. There is no cycle: `acpprofile` imports no `acpclient`, and `acpclient`'s tests already import `acpprofile` (`live_profile_test.go`).
+- **Item 4c, types.** `acpdiag.Exit` and `acpdiag.PeerError` copy `acpclient`'s field sets exactly, so `acplaunch` converts with Go struct conversion, and a field added to one side alone fails to compile. `acpclient.Exit` and `PeerError` lose their JSON tags because nothing encodes them outside `acpdiag`. `FromSessionConfigOptions` moves to `internal/acplaunch` as `AdvertisedOptions` (controller ruling): `acpclient` takes secrets as plain strings precisely so the transport never imports `acpprofile`, and `acplaunch` is already the one package that reads the SDK-facing client and the profile together. Task 5 creates the package; Task 6 adds `Diagnose` to it.
+- **The `session/new` write that fails (controller ruling: in scope).** The rule refuses a start whose `session/new` was never sent. `bind` marks it pending before the write, so a write that fails because the harness closed its stdin leaves the start uncertain. Task 3 also covers this, provided the harness provably never received a complete `session/new` line; see Task 3's write-path steps.
 - **Item 2, ids.** A next step names `d.ID` only when `acpprofile.ValidID(d.ID)` holds. `evener harness check` passes its argument through unvalidated (`cmd/evener/providers.go:68-83`), and a suggested command must not carry shell metacharacters back to the operator.
 
 ## acpdiag API changes
@@ -150,6 +151,10 @@
   git add internal/acpclient/launch_error.go internal/acpclient/session.go internal/acpclient/launch_error_test.go
   git commit -m "fix(acpclient): refuse a start whose session/new answer without a session id was read before the deadline"
   ```
+- [ ] **Step 6: Check how the SDK writes a request.** Read the pinned fork's request write path (`connection.go` in the module `go list -m -f '{{.Dir}}' github.com/coder/acp-go-sdk` prints). Record in the report whether the frame and its trailing newline reach `promptPipe.Write` in one call. If they arrive in one call, a write of the `session/new` frame that returns an error with `n < len(frame)` proves the harness never received a complete line. If they arrive in separate calls, a failed write of the frame body proves it, but a failed newline write after a successful body does not. Only the provable case counts.
+- [ ] **Step 7: Write the failing test** `TestSessionNewWriteFailureIsRefused` in `internal/acpclient/session_test.go`. Use the file's existing stub-peer pattern for a peer that answers `initialize` and then closes its stdin and exits, so the `session/new` write fails. Assert that `Open` fails, `errors.AsType[*LaunchError]` gives `SessionNew == SessionNewNotSent` and `Refused() == true`. If no deterministic peer can make the write fail (for example, because the pipe buffer absorbs the frame), test the recognition at the unit level instead. Use a `promptPipe` over a writer that fails after k bytes, and assert the recorded verdict for a `session/new` frame, for a `session/prompt` frame, and for a frame whose write succeeded.
+- [ ] **Step 8: Implement.** `promptPipe.Write` already decodes each frame's method. When the method is `session/new` and the write proves the line incomplete (Step 6), it sets an atomic flag on the session. In `bind`, a `NewSession` error with that flag set marks `SessionNewNotSent` instead of leaving it pending. The flag is never set for a write that completed.
+- [ ] **Step 9: Run** `go test -count=1 ./internal/acpclient/` → PASS, then commit `fix(acpclient): refuse a start whose session/new never reached the harness`.
 
 ### Task 4: One owner for the hub's per-launch diagnostic file
 
@@ -209,22 +214,22 @@
 ### Task 5: `acpprofile` drops the ACP SDK
 
 **Files:**
-- Create: `internal/acpclient/advertised.go`, `internal/acpclient/advertised_test.go`
+- Create: `internal/acplaunch/advertised.go` (package doc comment: `acplaunch` holds what Evener derives from launching a harness, reading the ACP client and the profile together), `internal/acplaunch/advertised_test.go`
 - Modify: `internal/acpprofile/advertised.go:9,35-68` (delete `FromSessionConfigOptions` and the SDK import), `internal/acpprofile/advertised_test.go` (delete `TestFromSessionConfigOptions`; `TestAdvertisedOptionsEmptySliceIsCacheHit` saves `[]AdvertisedOption{}`; drop the SDK import)
 - Modify callers: `cmd/evener/serve_acp.go:242`, `cmd/evener-hub/app_harness_probe.go:62`, `cmd/evener-hub/app_harness_options.go:53`
 
 **Interfaces:**
-- Produces: `func AdvertisedOptions(options []acp.SessionConfigOption) []acpprofile.AdvertisedOption` in `acpclient`. The body moves unchanged: single-value selectors only, grouped values labeled `group / name`, and a non-nil empty slice when none.
+- Produces: `func AdvertisedOptions(options []acp.SessionConfigOption) []acpprofile.AdvertisedOption` in `acplaunch`. The body moves unchanged: single-value selectors only, grouped values labeled `group / name`, and a non-nil empty slice when none. `acpclient` gains no `acpprofile` import.
 
-- [ ] **Step 1: Move the tests** to `acpclient/advertised_test.go`: `TestAdvertisedOptionsKeepsSingleValueSelectors` (the body of `TestFromSessionConfigOptions`, calling `AdvertisedOptions`) and `TestAdvertisedOptionsOfNoneIsEmptyNotNil` (`AdvertisedOptions(nil)` is non-nil with length 0).
-- [ ] **Step 2: Run** `go test -count=1 ./internal/acpclient/ -run TestAdvertisedOptions`. Expected: FAIL (undefined).
+- [ ] **Step 1: Move the tests** to `acplaunch/advertised_test.go`: `TestAdvertisedOptionsKeepsSingleValueSelectors` (the body of `TestFromSessionConfigOptions`, calling `AdvertisedOptions`) and `TestAdvertisedOptionsOfNoneIsEmptyNotNil` (`AdvertisedOptions(nil)` is non-nil with length 0).
+- [ ] **Step 2: Run** `go test -count=1 ./internal/acplaunch/ -run TestAdvertisedOptions`. Expected: FAIL (undefined).
 - [ ] **Step 3: Implement.** Move the function, delete it from `acpprofile`, and update the three callers.
-- [ ] **Step 4: Run** `go build ./...`, `go test -count=1 ./internal/acpclient/ ./internal/acpprofile/`, `go test -count=1 ./cmd/evener-hub/ -run 'HarnessProbe|HarnessOptions|HarnessDescriptors'` and `go test -count=1 ./cmd/evener/ -run TestServeACPForwardsInitialConfigOptions`. Expected: PASS.
+- [ ] **Step 4: Run** `go build ./...`, `go test -count=1 ./internal/acplaunch/ ./internal/acpprofile/`, `go list -deps ./internal/acpclient/ | grep internal/acpprofile` (expected: no output), `go test -count=1 ./cmd/evener-hub/ -run 'HarnessProbe|HarnessOptions|HarnessDescriptors'` and `go test -count=1 ./cmd/evener/ -run TestServeACPForwardsInitialConfigOptions`. Expected: PASS.
 - [ ] **Step 5: Verify** `go list -test -deps ./internal/acpprofile/ | grep acp-go-sdk`. Expected: no output.
 - [ ] **Step 6: Commit**
   ```bash
-  git add internal/acpclient/advertised.go internal/acpclient/advertised_test.go internal/acpprofile/advertised.go internal/acpprofile/advertised_test.go cmd/evener/serve_acp.go cmd/evener-hub/app_harness_probe.go cmd/evener-hub/app_harness_options.go
-  git commit -m "refactor(acp): project advertised options in acpclient so acpprofile needs no SDK"
+  git add internal/acplaunch/advertised.go internal/acplaunch/advertised_test.go internal/acpprofile/advertised.go internal/acpprofile/advertised_test.go cmd/evener/serve_acp.go cmd/evener-hub/app_harness_probe.go cmd/evener-hub/app_harness_options.go
+  git commit -m "refactor(acp): project advertised options in acplaunch so acpprofile needs no SDK"
   ```
 
 ### Task 6: `acpdiag` owns its record types, diagnosis moves to `acplaunch`, and `agent` drops the SDK
@@ -307,6 +312,3 @@
 
 The PR description says that #9044's compatibility note is retired: `agent/go.mod` no longer requires the SDK or carries its `replace`, and this PR adds no compatibility code. Run `par` and `/simplify-code` before opening the PR, per `docs/developing-evener/pr-shepherding.md`.
 
-## Found and not planned
-
-The rule also refuses a start whose `session/new` was never sent. `bind` marks it pending before the write (`session.go:381`), so if the write fails because the harness closed its stdin right after answering `initialize`, the start stays uncertain. Fixing that means recognizing the `session/new` frame on the write path (`promptPipe.Write`, `session.go:95-105`). The window is narrow and errs to the safe side, so it is left for Jesse to schedule.
