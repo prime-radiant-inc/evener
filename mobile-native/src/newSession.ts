@@ -14,7 +14,7 @@ import {
 } from "@evener/appwire-client";
 import type {
 	HarnessDescriptor,
-	HarnessDiagnostic,
+	HarnessDiagnosticReport,
 	LaunchConfigLayer,
 	ModelDescriptor,
 	Source,
@@ -92,7 +92,7 @@ interface Form {
 	submitting: boolean;
 	error: string | null;
 	/** Why the hub refused or could not confirm the harness launch, with its rendered detail. */
-	diagnostic: { diagnostic: HarnessDiagnostic; text: string } | null;
+	diagnostic: HarnessDiagnosticReport | null;
 	metadataError: string | null;
 	modelError: string | null;
 	bind(service: NewSessionService | null): void;

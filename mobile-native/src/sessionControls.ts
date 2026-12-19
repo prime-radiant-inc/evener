@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { harnessDiagnosticOf, WireError } from "@evener/appwire-client";
-import type { HarnessDiagnostic } from "@evener/appwire-client";
+import type { HarnessDiagnosticReport } from "@evener/appwire-client";
 import type { ModelListResponse } from "@evener/appwire-client";
 import { effortOptionLevels, sessionEffortLevels } from "@evener/appwire-client";
 import type { MobileConversation } from "./projectedRows";
@@ -247,7 +247,7 @@ export interface ControlsState {
 	lastAction: Operation | null;
 	error: string | null;
 	/** Why the hub refused the last resume, with its rendered detail. */
-	harnessDiagnostic: { diagnostic: HarnessDiagnostic; text: string } | null;
+	harnessDiagnostic: HarnessDiagnosticReport | null;
 	notice: string | null;
 	catalog: ModelListResponse | null;
 	loadingModels: boolean;

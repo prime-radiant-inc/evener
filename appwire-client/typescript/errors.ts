@@ -498,11 +498,16 @@ export function mutationErrorData(error: unknown): MutationErrorData | undefined
   };
 }
 
+export interface HarnessDiagnosticReport {
+  diagnostic: HarnessDiagnostic;
+  text: string;
+}
+
 // harnessDiagnosticOf reads the launch diagnostic a refused or uncertain
 // harness start or resume carries in its error data (HarnessMissingErrorData).
 // The error-data types are not generated, so the fields are read defensively;
 // text is the hub-rendered Detail, empty when the hub sent none.
-export function harnessDiagnosticOf(error: unknown): { diagnostic: HarnessDiagnostic; text: string } | undefined {
+export function harnessDiagnosticOf(error: unknown): HarnessDiagnosticReport | undefined {
   if (!(error instanceof WireError) || !error.data || typeof error.data !== "object") return undefined;
   const data = error.data as Record<string, unknown>;
   const diagnostic = data.diagnostic;

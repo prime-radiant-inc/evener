@@ -2,6 +2,7 @@ import {
   configFingerprint,
   createTranscriptProjector,
   formatQuoteBlock,
+  type HarnessDiagnosticReport,
   harnessDiagnosticOf,
   needsHarnessReconnect,
   resolveEffectiveConfig,
@@ -971,7 +972,7 @@ function ConversationRecoveryNotices({ sessionRef }: { sessionRef: string }) {
 
 function HarnessReconnect({ sessionRef }: { sessionRef: string }) {
   const [pending, setPending] = useState(false);
-  const [diagnostic, setDiagnostic] = useState<ReturnType<typeof harnessDiagnosticOf>>();
+  const [diagnostic, setDiagnostic] = useState<HarnessDiagnosticReport>();
   const toasts = useToasts();
   const reconnect = async () => {
     setPending(true);
