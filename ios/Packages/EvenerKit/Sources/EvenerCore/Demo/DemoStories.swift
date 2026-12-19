@@ -851,12 +851,15 @@ extension DemoWorld {
         let session = Self.sessionID(title: "Profile launch time on older devices", in: DemoProjects.tidewater)
         let sha = DemoIDs.hex(of: "launch-trace.png", count: 64)
         let url = "/s/\(session)/images/\(sha)"
-        addImage(.terminal(lines: [
+        let trace = DemoImageRecipe.terminal(lines: [
             "$ xcrun xctrace export --input launch.trace --toc",
             "process launch             3.02 s",
             "  StationStore.preload     2.41 s",
             "  first frame              0.38 s",
-        ]), at: url)
+        ])
+        // The thumbnail is the recorded output; the call line's link is the working file.
+        addImage(trace, at: url)
+        addImage(trace, at: "\(DemoProjects.tidewater.workingDir)/\(path)")
         // The recorded size; the demo draws the image only when it is asked for.
         let size = 48_213
         return DemoTool(
