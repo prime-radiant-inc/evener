@@ -2565,3 +2565,21 @@ func TestSpawnACPStartupTimeoutCarriesTimedOutDiagnostic(t *testing.T) {
 		t.Fatalf("launchDiagnosticOf = %+v, %t", d, ok)
 	}
 }
+
+// A diagnostic the worker saved still reaches the caller when the host's state
+// directory cannot take the record.
+func TestRecordLaunchDiagnosticKeepsDiagnosticWhenRecordFails(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", notADir)
+	path := filepath.Join(t.TempDir(), "daemon.log.diagnostic.json")
+	if err := acpdiag.WriteLaunchFile(path, acpdiag.Diagnostic{ID: "pi", Class: acpdiag.ClassHarnessError}); err != nil {
+		t.Fatal(err)
+	}
+	d, ok := recordLaunchDiagnostic(io.Discard, path, acpdiag.RecordLaunchFile)
+	if !ok || d.ID != "pi" || d.Class != acpdiag.ClassHarnessError {
+		t.Fatalf("recordLaunchDiagnostic = %+v, %t; want the worker's diagnostic", d, ok)
+	}
+}

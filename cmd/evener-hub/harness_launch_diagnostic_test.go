@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -130,6 +131,9 @@ func TestThreadStartRefusedCarriesDiagnostic(t *testing.T) {
 	data := decodeWireDiagnosticData(t, err)
 	if data.MutationOutcome != appwire.MutationOutcomeNotAccepted || data.Diagnostic == nil || data.Diagnostic.Class != string(acpdiag.ClassHarnessError) {
 		t.Fatalf("refused data = %+v", data)
+	}
+	if wire, _ := wireErrorData(t, err); strings.Contains(wire.Message, diagnosticMarker) || !strings.Contains(data.DiagnosticText, diagnosticMarker) {
+		t.Fatalf("harness output must reach only diagnosticText: message %q, data %+v", wire.Message, data)
 	}
 }
 

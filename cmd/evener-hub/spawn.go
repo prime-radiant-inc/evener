@@ -830,7 +830,8 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 // outcome and never removes path: the caller owns the file. A launch with no
 // file, or a worker that wrote nothing, is a no-op. The log lines carry the
 // profile id, class, step and exit code only, never harness output. It returns
-// the recorded diagnostic so the caller can attach it to the launch's error.
+// the diagnostic so the caller can attach it to the launch's error, including
+// one the worker saved that the host could not record.
 func recordLaunchDiagnostic(hubLog io.Writer, path string, record func(root, path string) (acpdiag.Diagnostic, bool, error)) (acpdiag.Diagnostic, bool) {
 	if path == "" {
 		return acpdiag.Diagnostic{}, false
@@ -843,7 +844,7 @@ func recordLaunchDiagnostic(hubLog io.Writer, path string, record func(root, pat
 	d, ok, err := record(root, path)
 	if err != nil {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s not recorded: %v", d.ID, err))
-		return acpdiag.Diagnostic{}, false
+		return d, ok
 	}
 	if ok {
 		_, _ = io.WriteString(hubLog, hubLogLine("harness diagnostic id=%s class=%s step=%s exit=%d", d.ID, d.Class, d.Step, d.Exit.Code))
