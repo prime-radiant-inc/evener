@@ -41,17 +41,9 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 		rec.SignInID = "signin-warm-refresh"
 		saveStoreTestToken(t, store, rec)
 
-		var fpMu sync.Mutex
-		var lastFP string
 		auth := NewAuthenticator(store, oauthServer.Client)
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				lastFP = fp
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -85,11 +77,9 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		gotFP := lastFP
-		fpMu.Unlock()
+		gotFP := clientBoundFingerprint(t, client)
 		if gotFP != currentFP {
-			t.Fatalf("last observed fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+			t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
 		}
 	})
 
@@ -147,17 +137,9 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 		rec.SignInID = "signin-warm-adopt"
 		saveStoreTestToken(t, store, rec)
 
-		var fpMu sync.Mutex
-		var lastFP string
 		auth := NewAuthenticator(store, srv.Client())
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				lastFP = fp
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -213,11 +195,9 @@ func TestAuthenticator_Warm401RecoveryPersistsChallenge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		gotFP := lastFP
-		fpMu.Unlock()
+		gotFP := clientBoundFingerprint(t, client)
 		if gotFP != currentFP {
-			t.Fatalf("last observed fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+			t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
 		}
 	})
 }
@@ -274,17 +254,9 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 		rec.SignInID = "signin-cold-after-bind"
 		saveStoreTestToken(t, store, rec)
 
-		var fpMu sync.Mutex
-		var lastFP string
 		auth := NewAuthenticator(store, srv.Client())
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				lastFP = fp
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -335,11 +307,9 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		gotFP := lastFP
-		fpMu.Unlock()
+		gotFP := clientBoundFingerprint(t, client)
 		if gotFP != currentFP {
-			t.Fatalf("last observed fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+			t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
 		}
 	})
 
@@ -390,17 +360,9 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 		rec.SignInID = "signin-cold-nonreplay"
 		saveStoreTestToken(t, store, rec)
 
-		var fpMu sync.Mutex
-		var lastFP string
 		auth := NewAuthenticator(store, srv.Client())
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				lastFP = fp
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -446,11 +408,9 @@ func TestAuthenticator_ColdAfterBindPersistsChallenge(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		gotFP := lastFP
-		fpMu.Unlock()
+		gotFP := clientBoundFingerprint(t, client)
 		if gotFP != currentFP {
-			t.Fatalf("last observed fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+			t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
 		}
 	})
 }
@@ -1155,8 +1115,6 @@ func TestAuthenticator_DispatchedRefreshTimeoutPersistsChallengeAndFingerprint(t
 			rec.SignInID = "signin-" + tc.scope
 			saveStoreTestToken(t, store, rec)
 
-			var fpMu sync.Mutex
-			var lastFP string
 			auth := NewAuthenticator(store, srv.Client())
 			auth.Now = func() time.Time { return transportTestNow }
 			auth.Manager = NewTokenManager(store, ManagerOptions{
@@ -1166,13 +1124,7 @@ func TestAuthenticator_DispatchedRefreshTimeoutPersistsChallengeAndFingerprint(t
 			})
 			t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
 
-			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-				OnCredentialFingerprint: func(fp string) {
-					fpMu.Lock()
-					lastFP = fp
-					fpMu.Unlock()
-				},
-			})
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -1222,11 +1174,9 @@ func TestAuthenticator_DispatchedRefreshTimeoutPersistsChallengeAndFingerprint(t
 			if fpErr != nil {
 				t.Fatalf("CredentialFingerprint: %v", fpErr)
 			}
-			fpMu.Lock()
-			gotFP := lastFP
-			fpMu.Unlock()
+			gotFP := clientBoundFingerprint(t, client)
 			if gotFP != currentFP {
-				t.Fatalf("observed fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
+				t.Fatalf("bound fingerprint = %q, want current store fingerprint %q", gotFP, currentFP)
 			}
 		})
 	}

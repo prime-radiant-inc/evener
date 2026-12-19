@@ -84,6 +84,8 @@ func (m *Manager) ResolveForLaunch(ctx context.Context, explicitDirs []string, e
 		return bundledCandidate{loadPath: path, path: path, warnings: warnings}, err
 	}, func(dir string) (agentplugin.Instance, error) {
 		return enabledLoad(dir)
+	}, func() ([]ListItem, error) {
+		return m.List(ctx)
 	})
 }
 
@@ -150,7 +152,13 @@ func (m *Manager) previewForLaunch(ctx context.Context, explicitDirs []string, e
 		}
 		handed = true
 		return bundledCandidate{loadPath: staging.payload, path: dest, warnings: warnings}, nil
-	}, load)
+	}, load, func() ([]ListItem, error) {
+		reg, err := m.loadRegistry()
+		if err != nil {
+			return nil, err
+		}
+		return registryListItems(reg), nil
+	})
 	for _, dir := range scratch {
 		if cleanupErr := removeBundledPreview(dir); cleanupErr != nil {
 			// A diagnostic rather than an error: the inventory the caller
@@ -189,7 +197,7 @@ type bundledCandidate struct {
 // resolveForLaunch builds the inventory. bundledPath readies a requested
 // bundled plugin; it returns fs.ErrNotExist when no bundled plugin has that
 // name.
-func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, enabledNames *[]string, bundledPath func(name string) (bundledCandidate, error), load func(string) (agentplugin.Instance, error)) (LaunchPluginResolution, error) {
+func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, enabledNames *[]string, bundledPath func(name string) (bundledCandidate, error), load func(string) (agentplugin.Instance, error), listInstalled func() ([]ListItem, error)) (LaunchPluginResolution, error) {
 	resolution := LaunchPluginResolution{
 		Candidates: []LaunchPluginCandidate{}, SelectedDirs: []string{}, SelectedInstances: []agentplugin.Instance{},
 		Diagnostics: []LaunchPluginDiagnostic{}, SelectionErrors: []PluginSelectionError{},
@@ -306,7 +314,7 @@ func (m *Manager) resolveForLaunch(ctx context.Context, explicitDirs []string, e
 	}
 
 	if rootErr == nil {
-		items, err := m.List(ctx)
+		items, err := listInstalled()
 		if err != nil {
 			// A caller that has left hears that it left, not a registry
 			// failure: this one is fail-soft to every caller — the hub

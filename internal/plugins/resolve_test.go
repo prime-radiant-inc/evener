@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2458,5 +2459,79 @@ func TestPreviewForLaunchWithLoader_ConflictLoadsStagedBundledInstance(t *testin
 	}
 	if _, err := os.Stat(filepath.Join(dest, "foreign")); err != nil {
 		t.Fatalf("conflicting destination was altered: %v", err)
+	}
+}
+
+func TestPreviewForLaunchWithLoader_ReadsInstalledRegistryWithoutMigration(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	widgetPath := plantLegacyMarketplace(t, m, "foo@bar", "widget")
+	alphaPath := filepath.Join(t.TempDir(), "alpha")
+	writePlugin(t, alphaPath, "alpha", nil)
+	brokenPath := filepath.Join(t.TempDir(), "broken")
+	writePlugin(t, brokenPath, "broken", nil)
+	if err := os.WriteFile(filepath.Join(brokenPath, ".claude-plugin", "plugin.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := m.loadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Plugins[registryKey("alpha", "acme")] = []InstallEntry{{
+		InstallPath: alphaPath, Version: "1.0.0", Source: Source{Kind: SourceGitHub, Repo: "o/alpha"},
+	}}
+	reg.Plugins[registryKey("broken", "acme")] = []InstallEntry{{
+		InstallPath: brokenPath, Version: "1.0.0", Source: Source{Kind: SourceGitHub, Repo: "o/broken"},
+	}}
+	if err := m.saveRegistry(reg); err != nil {
+		t.Fatal(err)
+	}
+	m.pendingStoreChanged = StoreChanged{}
+	registryBefore, err := os.ReadFile(m.registryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketplacesBefore, err := os.ReadFile(filepath.Join(m.Root, marketplacesFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldPluginLoad := pluginLoad
+	t.Cleanup(func() { pluginLoad = oldPluginLoad })
+	pluginLoad = func(string) (agentplugin.Instance, error) {
+		return agentplugin.Instance{}, errors.New("process environment loader must not run")
+	}
+
+	var loaded []string
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, nil, func(dir string) (agentplugin.Instance, error) {
+		loaded = append(loaded, dir)
+		return agentplugin.Load(dir)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{widgetPath, alphaPath, brokenPath}; !slices.Equal(loaded, want) {
+		t.Fatalf("supplied loader called with %v, want each installed candidate once in order %v", loaded, want)
+	}
+	if len(res.Candidates) != 2 || res.Candidates[0].Name != "widget" || res.Candidates[1].Name != "alpha" {
+		t.Fatalf("Candidates = %+v, want enabled widget then disabled alpha", res.Candidates)
+	}
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Name != "broken" || res.Diagnostics[0].Path != brokenPath ||
+		res.Diagnostics[0].Source != LaunchPluginSourceInstalled {
+		t.Fatalf("Diagnostics = %+v, want one installed broken candidate diagnostic", res.Diagnostics)
+	}
+	registryAfter, err := os.ReadFile(m.registryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketplacesAfter, err := os.ReadFile(filepath.Join(m.Root, marketplacesFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(registryBefore, registryAfter) || !bytes.Equal(marketplacesBefore, marketplacesAfter) {
+		t.Fatal("preview migrated or rewrote the plugin store")
+	}
+	if !bytes.Contains(marketplacesAfter, []byte(`"foo@bar"`)) {
+		t.Fatalf("preview migrated the legacy marketplace:\n%s", marketplacesAfter)
 	}
 }

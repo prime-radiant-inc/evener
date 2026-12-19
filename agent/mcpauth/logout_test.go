@@ -423,26 +423,20 @@ func TestTokenManager_Logout(t *testing.T) {
 		if result.Warning != "" {
 			t.Fatalf("LogoutAll warning = %q, want empty", result.Warning)
 		}
-		tokens, err := store.ListAllTokens()
-		if err != nil {
-			t.Fatalf("ListAllTokens: %v", err)
+		for _, record := range []TokenRecord{firstRecord, secondRecord} {
+			if _, found, loadErr := store.LoadToken(record.Issuer, record.Endpoint); loadErr != nil || found {
+				t.Fatalf("token after LogoutAll: found=%v err=%v, want absent", found, loadErr)
+			}
 		}
-		if len(tokens) != 0 {
-			t.Fatalf("tokens after LogoutAll = %+v, want none", tokens)
+		for _, endpoint := range []string{firstRecord.Endpoint, secondRecord.Endpoint} {
+			if _, found, loadErr := store.LoadChallenge(endpoint); loadErr != nil || found {
+				t.Fatalf("challenge after LogoutAll: found=%v err=%v, want absent", found, loadErr)
+			}
 		}
-		challenges, err := store.ListChallenges()
-		if err != nil {
-			t.Fatalf("ListChallenges: %v", err)
-		}
-		if len(challenges) != 0 {
-			t.Fatalf("challenges after LogoutAll = %+v, want none", challenges)
-		}
-		clients, err := store.ListClients()
-		if err != nil {
-			t.Fatalf("ListClients: %v", err)
-		}
-		if len(clients) != 0 {
-			t.Fatalf("clients after LogoutAll = %+v, want none", clients)
+		for _, clientRecord := range []ClientRecord{firstClient, secondClient} {
+			if _, found, loadErr := store.LoadClient(clientRecord.Issuer, clientRecord.RedirectURI); loadErr != nil || found {
+				t.Fatalf("client after LogoutAll: found=%v err=%v, want absent", found, loadErr)
+			}
 		}
 		markers := []string{
 			"all-access-token-marker",
@@ -492,12 +486,8 @@ func TestTokenManager_Logout(t *testing.T) {
 		if requests := server.Requests(); len(requests) != 1 || requests[0].Path != "/revoke" {
 			t.Fatalf("revocation requests = %+v, want one POST to /revoke", requests)
 		}
-		clients, err := store.ListClients()
-		if err != nil {
-			t.Fatalf("ListClients: %v", err)
-		}
-		if len(clients) != 0 {
-			t.Fatalf("clients after LogoutAll = %+v, want none", clients)
+		if _, found, err := store.LoadClient(clientRecord.Issuer, clientRecord.RedirectURI); err != nil || found {
+			t.Fatalf("client after LogoutAll: found=%v err=%v, want absent", found, err)
 		}
 		if _, found, err := store.LoadToken(record.Issuer, record.Endpoint); err != nil || found {
 			t.Fatalf("LoadToken after LogoutAll: found=%v, err=%v, want absent", found, err)
@@ -554,8 +544,10 @@ func TestTokenManager_Logout(t *testing.T) {
 		if gotID, gotSecret, ok := req.BasicAuth(); !ok || gotID != matched.ClientID || gotSecret != matchedSecret {
 			t.Fatalf("revocation BasicAuth = (%q, %q, ok=%v), want (%q, %q, true)", gotID, gotSecret, ok, matched.ClientID, matchedSecret)
 		}
-		if tokens, err := store.ListAllTokens(); err != nil || len(tokens) != 0 {
-			t.Fatalf("tokens after LogoutAllWithConfigLookup = %+v, err=%v; want none", tokens, err)
+		for _, record := range []TokenRecord{matched, unmatched} {
+			if _, found, err := store.LoadToken(record.Issuer, record.Endpoint); err != nil || found {
+				t.Fatalf("token after LogoutAllWithConfigLookup: found=%v err=%v, want absent", found, err)
+			}
 		}
 	})
 
@@ -693,8 +685,8 @@ func TestTokenManager_Logout(t *testing.T) {
 		if _, found, loadErr := store.LoadChallenge(healthyEndpoint); loadErr != nil || found {
 			t.Fatalf("healthy challenge survived LogoutAll: found=%v err=%v", found, loadErr)
 		}
-		if clients, listErr := store.ListClients(); listErr != nil || len(clients) != 0 {
-			t.Fatalf("clients survived LogoutAll: %+v err=%v", clients, listErr)
+		if _, found, loadErr := store.LoadClient(tokenManagerTestIssuer, tokenManagerTestRedirect); loadErr != nil || found {
+			t.Fatalf("client survived LogoutAll: found=%v err=%v", found, loadErr)
 		}
 	})
 }

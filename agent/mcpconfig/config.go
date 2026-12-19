@@ -1004,6 +1004,18 @@ func DiscoverWithLaunchEnv(env execenv.ExecutionEnvironment, extraFiles, inlineS
 	return configs, warnings, err
 }
 
+// DiscoverExplicitWithLaunchEnv loads only explicit config files and inline
+// specs, in that order, expanding files in the launch environment. Callers
+// merge the result after inherited layers when these are the highest-precedence
+// overrides.
+func DiscoverExplicitWithLaunchEnv(extraFiles, inlineSpecs []string, launchEnv map[string]string) ([]ServerConfig, error) {
+	layer, err := readExplicitLayer(launchExpansionEnv(launchEnv), extraFiles, inlineSpecs)
+	if err != nil {
+		return nil, err
+	}
+	return Merge(layer), nil
+}
+
 // DiscoverWithCLIOnlyAndEvidenceForProjectEnv discovers MCP configs along with
 // CLI-only server metadata and layer evidence, applying per-server launch
 // authorization for a sandboxed delegate's project layer.
@@ -1417,20 +1429,9 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 	}
 
 	// Layers 3-4: CLI config files, then CLI inline specs.
-	var cliLayer []ServerConfig
-	for _, path := range extraFiles {
-		configs, err := loadFileWithEnv(path, trustedEnv)
-		if err != nil {
-			return nil, CLIReachability{}, ConfigEvidence{}, nil, fmt.Errorf("--mcp-config %s: %w", path, err)
-		}
-		cliLayer = append(cliLayer, configs...)
-	}
-	for _, spec := range inlineSpecs {
-		cfg, err := ParseInline(spec)
-		if err != nil {
-			return nil, CLIReachability{}, ConfigEvidence{}, nil, fmt.Errorf("--mcp %q: %w", spec, err)
-		}
-		cliLayer = append(cliLayer, cfg)
+	cliLayer, err := readExplicitLayer(trustedEnv, extraFiles, inlineSpecs)
+	if err != nil {
+		return nil, CLIReachability{}, ConfigEvidence{}, nil, err
 	}
 	for _, cfg := range cliLayer {
 		reach.CLIServers = append(reach.CLIServers, cfg.Name)
@@ -1440,6 +1441,27 @@ func discoverLayers(o discoverOptions) ([]ServerConfig, CLIReachability, ConfigE
 	}
 
 	return Merge(layers...), reach, evidence, warnings, nil
+}
+
+// readExplicitLayer loads explicit config files followed by inline specs as
+// one layer, so inline specs shadow file entries of the same name.
+func readExplicitLayer(trustedEnv valueexpr.Env, extraFiles, inlineSpecs []string) ([]ServerConfig, error) {
+	var layer []ServerConfig
+	for _, path := range extraFiles {
+		configs, err := loadFileWithEnv(path, trustedEnv)
+		if err != nil {
+			return nil, fmt.Errorf("--mcp-config %s: %w", path, err)
+		}
+		layer = append(layer, configs...)
+	}
+	for _, spec := range inlineSpecs {
+		cfg, err := ParseInline(spec)
+		if err != nil {
+			return nil, fmt.Errorf("--mcp %q: %w", spec, err)
+		}
+		layer = append(layer, cfg)
+	}
+	return layer, nil
 }
 
 // CLIReachability is what discovery reports about the CLI config layers' servers

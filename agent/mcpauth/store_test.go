@@ -305,67 +305,6 @@ func TestStoreLayoutAndLookup(t *testing.T) {
 		}
 	})
 
-	t.Run("list all, offline list works across endpoints and record kinds", func(t *testing.T) {
-		t.Parallel()
-		store, _ := newStoreTestRoot(t)
-
-		tokenA := storeTestTokenRecord(storeTestIssuer, storeTestEndpoint)
-		tokenB := storeTestTokenRecord(storeTestOtherIssuer, storeTestEndpoint)
-		tokenC := storeTestTokenRecord(storeTestIssuer, storeTestOtherEndpoint)
-		saveStoreTestToken(t, store, tokenA)
-		saveStoreTestToken(t, store, tokenB)
-		saveStoreTestToken(t, store, tokenC)
-
-		all, err := store.ListAllTokens()
-		if err != nil {
-			t.Fatalf("ListAllTokens: %v", err)
-		}
-		if len(all) != 3 {
-			t.Fatalf("ListAllTokens returned %d records, want 3", len(all))
-		}
-		seen := map[string]bool{}
-		for _, record := range all {
-			seen[record.Issuer+"|"+record.Endpoint] = true
-		}
-		for _, key := range []string{
-			storeTestIssuer + "|" + storeTestEndpoint,
-			storeTestOtherIssuer + "|" + storeTestEndpoint,
-			storeTestIssuer + "|" + storeTestOtherEndpoint,
-		} {
-			if !seen[key] {
-				t.Fatalf("ListAllTokens missing %q: %v", key, seen)
-			}
-		}
-
-		if err := store.SaveChallenge(storeTestChallengeRecord(storeTestEndpoint)); err != nil {
-			t.Fatalf("SaveChallenge endpoint A: %v", err)
-		}
-		if err := store.SaveChallenge(storeTestChallengeRecord(storeTestOtherEndpoint)); err != nil {
-			t.Fatalf("SaveChallenge endpoint B: %v", err)
-		}
-		challenges, err := store.ListChallenges()
-		if err != nil {
-			t.Fatalf("ListChallenges: %v", err)
-		}
-		if len(challenges) != 2 {
-			t.Fatalf("ListChallenges returned %d records, want 2", len(challenges))
-		}
-
-		if err := store.SaveClient(storeTestClientRecord(storeTestIssuer, storeTestRedirectURI)); err != nil {
-			t.Fatalf("SaveClient A: %v", err)
-		}
-		if err := store.SaveClient(storeTestClientRecord(storeTestIssuer, storeTestOtherRedirect)); err != nil {
-			t.Fatalf("SaveClient B: %v", err)
-		}
-		clients, err := store.ListClients()
-		if err != nil {
-			t.Fatalf("ListClients: %v", err)
-		}
-		if len(clients) != 2 {
-			t.Fatalf("ListClients returned %d records, want 2", len(clients))
-		}
-	})
-
 	t.Run("records survive reopen and server rename", func(t *testing.T) {
 		t.Parallel()
 		store, root := newStoreTestRoot(t)
@@ -479,9 +418,6 @@ func TestStoreRejectsLooseAndCorruptRecords(t *testing.T) {
 		if _, _, err := store.LoadChallenge(storeTestEndpoint); err == nil {
 			t.Fatal("LoadChallenge accepted a mode 0644 record")
 		}
-		if _, err := store.ListChallenges(); err == nil {
-			t.Fatal("ListChallenges accepted a mode 0644 record")
-		}
 	})
 
 	t.Run("loose client record", func(t *testing.T) {
@@ -498,9 +434,6 @@ func TestStoreRejectsLooseAndCorruptRecords(t *testing.T) {
 
 		if _, _, err := store.LoadClient(storeTestIssuer, storeTestRedirectURI); err == nil {
 			t.Fatal("LoadClient accepted a mode 0644 record")
-		}
-		if _, err := store.ListClients(); err == nil {
-			t.Fatal("ListClients accepted a mode 0644 record")
 		}
 	})
 
@@ -601,9 +534,6 @@ func TestStoreRejectsLooseAndCorruptRecords(t *testing.T) {
 				if _, ok, err := store.LoadChallenge(storeTestEndpoint); err == nil || ok {
 					t.Fatalf("LoadChallenge accepted invalid challenge record: ok=%v err=%v", ok, err)
 				}
-				if _, err := store.ListChallenges(); err == nil {
-					t.Fatal("ListChallenges accepted invalid challenge record")
-				}
 			})
 		}
 
@@ -626,9 +556,6 @@ func TestStoreRejectsLooseAndCorruptRecords(t *testing.T) {
 				writeStoreTestRawJSON(t, storeTestClientPath(root, storeTestIssuer, storeTestRedirectURI), record)
 				if _, ok, err := store.LoadClient(storeTestIssuer, storeTestRedirectURI); err == nil || ok {
 					t.Fatalf("LoadClient accepted invalid client record: ok=%v err=%v", ok, err)
-				}
-				if _, err := store.ListClients(); err == nil {
-					t.Fatal("ListClients accepted invalid client record")
 				}
 			})
 		}

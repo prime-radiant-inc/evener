@@ -22,9 +22,13 @@ type Inputs struct {
 	LaunchEnv      map[string]string
 	MCPConfigFiles []string
 	MCPInline      []string
-	PluginManager  *plugins.Manager
-	PluginDirs     []string
-	EnabledPlugins *[]string
+	// OverrideConfigFiles and OverrideInline are explicit layers applied after
+	// the inherited ConfigFiles and Inline entries, with files before inline.
+	OverrideConfigFiles []string
+	OverrideInline      []string
+	PluginManager       *plugins.Manager
+	PluginDirs          []string
+	EnabledPlugins      *[]string
 }
 
 // Result is the resolved server set and every non-fatal warning raised by its
@@ -47,6 +51,10 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 	}
 
 	baseConfigs, baseWarnings, err := mcpconfig.DiscoverWithLaunchEnv(env, in.MCPConfigFiles, in.MCPInline, in.LaunchEnv)
+	if err != nil {
+		return Result{}, err
+	}
+	overrideConfigs, err := mcpconfig.DiscoverExplicitWithLaunchEnv(in.OverrideConfigFiles, in.OverrideInline, in.LaunchEnv)
 	if err != nil {
 		return Result{}, err
 	}
@@ -81,7 +89,7 @@ func Resolve(ctx context.Context, in Inputs) (Result, error) {
 		}
 	}
 
-	result.Configs = mcpconfig.Merge(pluginConfigs, baseConfigs)
+	result.Configs = mcpconfig.Merge(pluginConfigs, baseConfigs, overrideConfigs)
 	return result, nil
 }
 

@@ -8,9 +8,7 @@
 //     client and with ErrEndpointRequired and ErrUnsupportedTransport for the two
 //     ways a configuration cannot be turned into one, and
 //   - BuildServerTransport adds the shared OAuth authenticator around a
-//     server's static headers for OAuth-eligible http and sse servers, and
-//   - ObserveTransportAuthRefusals wraps an http or sse transport's HTTP
-//     client so typed auth failures on GET stream requests reach an observer.
+//     server's static headers for OAuth-eligible http and sse servers.
 //
 // The stdio transport is deliberately not built here: the probe only checks that
 // a configured command is on PATH, while the manager starts the process (see
@@ -26,8 +24,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -97,62 +93,6 @@ type TransportOptions struct {
 	Auth                 *mcpauth.Authenticator
 	DisableStandaloneSSE bool
 	RequestTimeout       func(*http.Request) time.Duration
-}
-
-// SetupPhase bounds the streamable standalone GET response-header wait to a
-// connection's setup deadline without imposing a total timeout on healthy open
-// streams. Callers attach it to the Connect context with WithSetupPhase and
-// call Disarm once setup completes.
-type SetupPhase struct {
-	ctx      context.Context
-	disarmed atomic.Bool
-}
-
-// NewSetupPhase creates an armed SetupPhase driven by setupCtx.
-func NewSetupPhase(setupCtx context.Context) *SetupPhase {
-	return &SetupPhase{ctx: setupCtx}
-}
-
-// Disarm marks setup complete so cancelling setupCtx afterward never aborts a
-// healthy stream or a later reconnect attempt.
-func (p *SetupPhase) Disarm() {
-	if p != nil {
-		p.disarmed.Store(true)
-	}
-}
-
-func (p *SetupPhase) active() bool {
-	return p != nil && p.ctx != nil && !p.disarmed.Load()
-}
-
-func (p *SetupPhase) abortError(fallback error) error {
-	if p != nil && p.ctx != nil && p.ctx.Err() != nil {
-		return p.ctx.Err()
-	}
-	if fallback != nil {
-		return fallback
-	}
-	return context.Canceled
-}
-
-type setupPhaseContextKey struct{}
-
-// WithSetupPhase attaches phase to ctx so StreamableClientTransport's detached
-// connection context still observes the per-server setup deadline while waiting
-// for standalone GET response headers.
-func WithSetupPhase(ctx context.Context, phase *SetupPhase) context.Context {
-	if phase == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, setupPhaseContextKey{}, phase)
-}
-
-func setupPhaseFromContext(ctx context.Context) *SetupPhase {
-	if ctx == nil {
-		return nil
-	}
-	phase, _ := ctx.Value(setupPhaseContextKey{}).(*SetupPhase)
-	return phase
 }
 
 // BuildServerTransport returns the SDK client transport for one configured MCP
@@ -250,74 +190,11 @@ func buildServerTransport(cfg mcpconfig.ServerConfig, client *http.Client, opts 
 	case "sse":
 		return &mcpsdk.SSEClientTransport{Endpoint: cfg.URL, HTTPClient: client}, nil
 	default: // "http"
-		if !opts.DisableStandaloneSSE {
-			client = clientWithStreamableGETControl(client, nil)
-		}
 		return &mcpsdk.StreamableClientTransport{
 			Endpoint:             cfg.URL,
 			HTTPClient:           client,
 			DisableStandaloneSSE: opts.DisableStandaloneSSE,
 		}, nil
-	}
-}
-
-// ObserveTransportAuthRefusals returns a copy of an http or sse SDK transport
-// whose HTTP client reports typed mcpauth.AuthError failures observed on GET
-// requests to observe. It copies the transport and its HTTP client rather than
-// mutating either; a nil HTTPClient gets a zero client over
-// http.DefaultTransport. Non-http/sse transports and nil typed inputs are
-// returned unchanged, and a nil observe callback receives no reports.
-func ObserveTransportAuthRefusals(transport mcpsdk.Transport, observe func(*mcpauth.AuthError)) mcpsdk.Transport {
-	var observeErr func(error)
-	if observe != nil {
-		observeErr = func(err error) {
-			if authErr, ok := errors.AsType[*mcpauth.AuthError](err); ok {
-				observe(authErr)
-			}
-		}
-	}
-	return ObserveTransportAuth(transport, observeErr, nil)
-}
-
-// ObserveTransportAuth wraps an http or sse transport to report GET auth and
-// setup-abort errors to observeError and credential fingerprint bindings from the
-// underlying authenticating transport to observeFingerprint.
-func ObserveTransportAuth(transport mcpsdk.Transport, observeError func(error), observeFingerprint func(string)) mcpsdk.Transport {
-	switch typed := transport.(type) {
-	case *mcpsdk.StreamableClientTransport:
-		if typed == nil {
-			return transport
-		}
-		copied := *typed
-		copied.HTTPClient = clientWithStreamableGETControl(typed.HTTPClient, observeError)
-		mcpauth.ObserveCredentialFingerprint(copied.HTTPClient, observeFingerprint)
-		return &copied
-	case *mcpsdk.SSEClientTransport:
-		if typed == nil {
-			return transport
-		}
-		copied := *typed
-		copied.HTTPClient = clientWithAuthRefusalObserver(typed.HTTPClient, observeError)
-		mcpauth.ObserveCredentialFingerprint(copied.HTTPClient, observeFingerprint)
-		return &copied
-	default:
-		return transport
-	}
-}
-
-// FenceTransportTeardown fences an http or sse transport's OAuth client so
-// session teardown DELETE requests cannot cold-attach a post-login credential
-// onto a dying anonymous session.
-func FenceTransportTeardown(transport mcpsdk.Transport) {
-	switch typed := transport.(type) {
-	case *mcpsdk.StreamableClientTransport:
-		if typed != nil {
-			mcpauth.FenceClientTeardown(typed.HTTPClient)
-		}
-	case *mcpsdk.SSEClientTransport:
-		if typed != nil {
-			mcpauth.FenceClientTeardown(typed.HTTPClient)
-		}
 	}
 }
 
@@ -379,209 +256,6 @@ func withContextGuardClient(ctx context.Context, base *http.Client) *http.Client
 	}
 	client.Transport = &contextGuardRoundTripper{ctx: ctx, base: transport}
 	return &client
-}
-
-func clientWithStreamableGETControl(client *http.Client, observe func(error)) *http.Client {
-	var copied http.Client
-	if client != nil {
-		copied = *client
-	}
-	base := copied.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	// Avoid double-wrapping when BuildServerTransport already installed the
-	// standalone GET controller; copy it with the caller's observer attached.
-	if existing, ok := base.(*streamableGETRoundTripper); ok {
-		merged := &streamableGETRoundTripper{base: existing.base, observe: observe}
-		if merged.observe == nil {
-			merged.observe = existing.observe
-		}
-		copied.Transport = merged
-		return &copied
-	}
-	copied.Transport = &streamableGETRoundTripper{base: base, observe: observe}
-	return &copied
-}
-
-// streamableGETRoundTripper enforces two standalone SSE GET invariants on
-// StreamableClientTransport without modifying healthy streaming bodies:
-//   - While SetupPhase is active, waits for response headers are bounded by
-//     the connection's setup deadline; once headers arrive, the body keeps the
-//     stream's full lifetime.
-//   - Non-transient typed *mcpauth.AuthError refusals (and setup-deadline
-//     aborts) return a terminal non-4xx, non-transient text/event-stream
-//     response so the SDK's connectSSE loop stops on the first attempt instead
-//     of sleeping through five exponential-backoff retries. Transient network
-//     errors pass through so healthy stream reconnection is preserved.
-type streamableGETRoundTripper struct {
-	base    http.RoundTripper
-	observe func(error)
-}
-
-func (t *streamableGETRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request == nil || request.Method != http.MethodGet {
-		return t.base.RoundTrip(request)
-	}
-	phase := setupPhaseFromContext(request.Context())
-	req := request
-	var (
-		mu              sync.Mutex
-		headersReceived bool
-		abortedBySetup  bool
-		cancelHeader    context.CancelFunc
-		stopWatch       func() bool
-	)
-	if phase.active() {
-		var headerCtx context.Context
-		headerCtx, cancelHeader = context.WithCancel(request.Context())
-		abort := func() {
-			mu.Lock()
-			if !headersReceived && phase.active() {
-				abortedBySetup = true
-				cancelHeader()
-			}
-			mu.Unlock()
-		}
-		stopWatch = context.AfterFunc(phase.ctx, abort)
-		if phase.ctx.Err() != nil {
-			abort()
-		}
-		req = request.WithContext(headerCtx)
-	}
-
-	response, err := t.base.RoundTrip(req)
-
-	var aborted bool
-	if cancelHeader != nil {
-		mu.Lock()
-		headersReceived = true
-		aborted = abortedBySetup
-		mu.Unlock()
-		stopWatch()
-	}
-	if err != nil {
-		if cancelHeader != nil {
-			cancelHeader()
-		}
-		if aborted {
-			setupErr := phase.abortError(err)
-			if authErr, ok := errors.AsType[*mcpauth.AuthError](err); ok && authErr.Kind != mcpauth.ErrKindTransient {
-				if t.observe != nil {
-					t.observe(err)
-				}
-			} else if t.observe != nil {
-				t.observe(setupErr)
-			}
-			if isEventStreamRequest(request) {
-				return terminalStandaloneSSEResponse(request), nil
-			}
-			return nil, setupErr
-		}
-		if authErr, ok := errors.AsType[*mcpauth.AuthError](err); ok {
-			if t.observe != nil {
-				t.observe(err)
-			}
-			if authErr.Kind != mcpauth.ErrKindTransient && isEventStreamRequest(request) {
-				return terminalStandaloneSSEResponse(request), nil
-			}
-		}
-		return nil, err
-	}
-
-	if aborted {
-		setupErr := phase.abortError(nil)
-		if response != nil && response.Body != nil {
-			_ = response.Body.Close()
-		}
-		if cancelHeader != nil {
-			cancelHeader()
-		}
-		if t.observe != nil {
-			t.observe(setupErr)
-		}
-		if isEventStreamRequest(request) {
-			return terminalStandaloneSSEResponse(request), nil
-		}
-		return nil, setupErr
-	}
-	if cancelHeader != nil {
-		if response == nil || response.Body == nil {
-			cancelHeader()
-		} else {
-			response.Body = &cancelOnCloseBody{ReadCloser: response.Body, cancel: cancelHeader}
-		}
-	}
-	return response, nil
-}
-
-func (t *streamableGETRoundTripper) Unwrap() http.RoundTripper { return t.base }
-
-func (t *streamableGETRoundTripper) CloseIdleConnections() {
-	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
-		closer.CloseIdleConnections()
-	}
-}
-
-func isEventStreamRequest(request *http.Request) bool {
-	if request == nil {
-		return false
-	}
-	for _, value := range request.Header.Values("Accept") {
-		if strings.Contains(strings.ToLower(value), "text/event-stream") {
-			return true
-		}
-	}
-	return false
-}
-
-func terminalStandaloneSSEResponse(request *http.Request) *http.Response {
-	return &http.Response{
-		StatusCode: http.StatusNotImplemented,
-		Status:     "501 Not Implemented",
-		Proto:      "HTTP/1.1",
-		ProtoMajor: 1,
-		ProtoMinor: 1,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:       http.NoBody,
-		Request:    request,
-	}
-}
-
-func clientWithAuthRefusalObserver(client *http.Client, observe func(error)) *http.Client {
-	var copied http.Client
-	if client != nil {
-		copied = *client
-	}
-	base := copied.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	copied.Transport = &authRefusalRoundTripper{base: base, observe: observe}
-	return &copied
-}
-
-type authRefusalRoundTripper struct {
-	base    http.RoundTripper
-	observe func(error)
-}
-
-func (t *authRefusalRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
-	response, err := t.base.RoundTrip(request)
-	if err != nil && request != nil && request.Method == http.MethodGet && t.observe != nil {
-		if _, ok := errors.AsType[*mcpauth.AuthError](err); ok {
-			t.observe(err)
-		}
-	}
-	return response, err
-}
-
-func (t *authRefusalRoundTripper) Unwrap() http.RoundTripper { return t.base }
-
-func (t *authRefusalRoundTripper) CloseIdleConnections() {
-	if closer, ok := t.base.(interface{ CloseIdleConnections() }); ok {
-		closer.CloseIdleConnections()
-	}
 }
 
 type requestTimeoutRoundTripper struct {

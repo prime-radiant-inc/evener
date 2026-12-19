@@ -497,6 +497,19 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	out := registryListItems(reg)
+	for i := range out {
+		out[i].Broken = installValidateDir(out[i].InstallPath) != nil
+		out[i].UpdateAvailable = m.updateAvailable(registryKey(out[i].Plugin, out[i].Marketplace), out[i].GitCommitSha)
+	}
+	return out, nil
+}
+
+// registryListItems converts installed registry entries to their listing
+// shape, ordered by plugin then marketplace. It reads only the supplied
+// registry snapshot so preview can enumerate installed candidates without the
+// migration barrier or process-environment validation List performs.
+func registryListItems(reg Registry) []ListItem {
 	// Non-nil even when nothing is installed: callers (cmd/evener/plugincmd.go's
 	// `list --json`) JSON-encode this directly, and a nil slice would encode as
 	// `null` instead of `[]`.
@@ -508,17 +521,15 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 		e := entries[0]
 		plugin, marketplace := splitKey(key)
 		out = append(out, ListItem{
-			Plugin:          plugin,
-			Marketplace:     marketplace,
-			Version:         e.Version,
-			Enabled:         e.Enabled,
-			AutoUpgrade:     e.AutoUpgrade,
-			Broken:          installValidateDir(e.InstallPath) != nil,
-			InstallPath:     e.InstallPath,
-			GitCommitSha:    e.GitCommitSha,
-			InstalledAt:     e.InstalledAt,
-			LastUpdated:     e.LastUpdated,
-			UpdateAvailable: m.updateAvailable(key, e.GitCommitSha),
+			Plugin:       plugin,
+			Marketplace:  marketplace,
+			Version:      e.Version,
+			Enabled:      e.Enabled,
+			AutoUpgrade:  e.AutoUpgrade,
+			InstallPath:  e.InstallPath,
+			GitCommitSha: e.GitCommitSha,
+			InstalledAt:  e.InstalledAt,
+			LastUpdated:  e.LastUpdated,
 		})
 	}
 	slices.SortFunc(out, func(a, b ListItem) int {
@@ -527,7 +538,7 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 		}
 		return cmp.Compare(a.Marketplace, b.Marketplace)
 	})
-	return out, nil
+	return out
 }
 
 // UpdateAll upgrades every installed plugin that can upgrade: a git-backed

@@ -2376,9 +2376,8 @@ func TestMCPLogoutAndAll(t *testing.T) {
 		if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
 			t.Fatalf("challenge after logout found=%t, err=%v; want none", found, err)
 		}
-		clients, err := store.ListClients()
-		if err != nil || len(clients) != 1 || clients[0].ClientID != "manual-client" {
-			t.Fatalf("clients after logout = %+v, err = %v; want cached manual client retained", clients, err)
+		if client, found, err := store.LoadClient(issuer, mcpauth.DefaultRedirectURI); err != nil || !found || client.ClientID != "manual-client" {
+			t.Fatalf("cached client after logout = (%+v, found=%v, err=%v), want cached manual client retained", client, found, err)
 		}
 
 		stdout.Reset()
@@ -2620,14 +2619,14 @@ func TestMCPLogoutAndAll(t *testing.T) {
 		if got := parseMCPFields(t, stdout.String())["deleted"]; got != "true" {
 			t.Fatalf("logout --all stdout = %q, want deleted=true", stdout.String())
 		}
-		if tokens, err := store.ListAllTokens(); err != nil || len(tokens) != 0 {
-			t.Fatalf("tokens after --all = %+v, err = %v; want none", tokens, err)
+		if _, found, err := store.LoadToken("https://issuer.example.test", endpoint); err != nil || found {
+			t.Fatalf("token after --all: found=%v err=%v; want absent", found, err)
 		}
-		if challenges, err := store.ListChallenges(); err != nil || len(challenges) != 0 {
-			t.Fatalf("challenges after --all = %+v, err = %v; want none", challenges, err)
+		if _, found, err := store.LoadChallenge(endpoint); err != nil || found {
+			t.Fatalf("challenge after --all: found=%v err=%v; want absent", found, err)
 		}
-		if clients, err := store.ListClients(); err != nil || len(clients) != 0 {
-			t.Fatalf("clients after --all = %+v, err = %v; want none", clients, err)
+		if _, found, err := store.LoadClient("https://issuer.example.test", mcpauth.DefaultRedirectURI); err != nil || found {
+			t.Fatalf("client after --all: found=%v err=%v; want absent", found, err)
 		}
 	})
 
@@ -2709,8 +2708,8 @@ func TestMCPLogoutAndAll(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenStore: %v", err)
 		}
-		if tokens, err := store.ListAllTokens(); err != nil || len(tokens) != 0 {
-			t.Fatalf("tokens after broken-config logout --all = %+v, err=%v; want none", tokens, err)
+		if _, found, err := store.LoadToken(record.Issuer, endpoint); err != nil || found {
+			t.Fatalf("token after broken-config logout --all: found=%v err=%v; want absent", found, err)
 		}
 	})
 
@@ -2761,6 +2760,7 @@ func TestMCPStateRootResolution(t *testing.T) {
 	t.Run("explicit --state-dir overrides hub-carried root", func(t *testing.T) {
 		envRoot := filepath.Join(t.TempDir(), "hub-carried")
 		t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", envRoot)
+		t.Setenv("EVENER_HUB_SPAWNED", "1")
 		envEndpoint := mcpCanonicalEndpoint(t, "https://env.example.test/mcp")
 		seedMCPTokenChallengeClient(t, envRoot, issuer, envEndpoint)
 
@@ -2785,11 +2785,11 @@ func TestMCPStateRootResolution(t *testing.T) {
 		if tokens, err := overrideStore.ListTokens(overrideEndpoint); err != nil || len(tokens) != 0 {
 			t.Fatalf("override tokens after logout = %+v, err = %v; want none", tokens, err)
 		}
-		if challenges, err := overrideStore.ListChallenges(); err != nil || len(challenges) != 0 {
-			t.Fatalf("override challenges after logout = %+v, err = %v; want none", challenges, err)
+		if _, found, err := overrideStore.LoadChallenge(overrideEndpoint); err != nil || found {
+			t.Fatalf("override challenge after logout: found=%v err=%v; want absent", found, err)
 		}
-		if clients, err := overrideStore.ListClients(); err != nil || len(clients) != 0 {
-			t.Fatalf("override clients after logout = %+v, err = %v; want none", clients, err)
+		if _, found, err := overrideStore.LoadClient(issuer, mcpauth.DefaultRedirectURI); err != nil || found {
+			t.Fatalf("override client after logout: found=%v err=%v; want absent", found, err)
 		}
 
 		envStore, err := mcpauth.OpenStore(envRoot)
@@ -2802,8 +2802,8 @@ func TestMCPStateRootResolution(t *testing.T) {
 		if _, found, err := envStore.LoadChallenge(envEndpoint); err != nil || !found {
 			t.Fatalf("hub-carried challenge after override logout found=%t, err=%v; want preserved", found, err)
 		}
-		if clients, err := envStore.ListClients(); err != nil || len(clients) != 1 {
-			t.Fatalf("hub-carried clients after override logout = %+v, err = %v; want preserved", clients, err)
+		if client, found, err := envStore.LoadClient(issuer, mcpauth.DefaultRedirectURI); err != nil || !found || client.ClientID != "manual-client" {
+			t.Fatalf("hub-carried client after override logout = (%+v, found=%v, err=%v); want preserved", client, found, err)
 		}
 	})
 

@@ -20,34 +20,20 @@ import (
 	"time"
 )
 
-type fpRecorder struct {
-	mu  sync.Mutex
-	fps []string
-}
-
-func (r *fpRecorder) opts() ClientOptions {
-	return ClientOptions{
-		OnCredentialFingerprint: func(fp string) {
-			r.mu.Lock()
-			r.fps = append(r.fps, fp)
-			r.mu.Unlock()
-		},
+func clientBoundFingerprint(t *testing.T, client *http.Client) string {
+	t.Helper()
+	for rt := client.Transport; rt != nil; {
+		if authRT, ok := rt.(*authenticatingTransport); ok {
+			return authRT.currentBoundFingerprint()
+		}
+		unwrapper, ok := rt.(interface{ Unwrap() http.RoundTripper })
+		if !ok {
+			break
+		}
+		rt = unwrapper.Unwrap()
 	}
-}
-
-func (r *fpRecorder) last() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.fps) == 0 {
-		return ""
-	}
-	return r.fps[len(r.fps)-1]
-}
-
-func (r *fpRecorder) contains(fp string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Contains(r.fps, fp)
+	t.Fatal("client has no authenticating transport")
+	return ""
 }
 
 func nonLoopbackTestClient(t *testing.T, srv *httptest.Server) (*http.Client, string) {
@@ -662,9 +648,8 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 			recA.SignInID = "signin-a"
 			saveStoreTestToken(t, store, recA)
 
-			var fps fpRecorder
 			auth := NewAuthenticator(store, combinedClient)
-			client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, fps.opts())
+			client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -709,7 +694,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 			if ch, found, chErr := store.LoadChallenge(endpoint); chErr != nil || found {
 				t.Fatalf("late 401 wrote challenge: (%+v, found=%v, err=%v)", ch, found, chErr)
 			}
-			if fps.last() == postMutateFP {
+			if clientBoundFingerprint(t, client) == postMutateFP {
 				t.Fatalf("late 401 stamped post-mutation fingerprint %q on A's transport", postMutateFP)
 			}
 		})
@@ -758,16 +743,8 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		rec.GrantedScopes = []string{"files:read"}
 		saveStoreTestToken(t, store, rec)
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, combinedClient)
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -818,12 +795,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		lastFP := ""
-		if len(observedFPs) > 0 {
-			lastFP = observedFPs[len(observedFPs)-1]
-		}
-		fpMu.Unlock()
+		lastFP := clientBoundFingerprint(t, client)
 		if lastFP != wantFP {
 			t.Fatalf("bound fingerprint = %q, want updated %q after same-sign-in rotation + 403", lastFP, wantFP)
 		}
@@ -866,16 +838,8 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		rec.SignInGeneration = 1
 		saveStoreTestToken(t, store, rec)
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, combinedClient)
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -901,12 +865,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		}
 		transportReadAllAndClose(t, resp)
 
-		fpMu.Lock()
-		lastFP := ""
-		if len(observedFPs) > 0 {
-			lastFP = observedFPs[len(observedFPs)-1]
-		}
-		fpMu.Unlock()
+		lastFP := clientBoundFingerprint(t, client)
 		if lastFP != wantFP {
 			t.Fatalf("bound fingerprint = %q, want updated %q after adopting rotated token", lastFP, wantFP)
 		}
@@ -953,16 +912,8 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		recA.SignInID = "signin-nonreplay-a"
 		saveStoreTestToken(t, store, recA)
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, combinedClient)
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -1009,12 +960,7 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		if ch, found, chErr := store.LoadChallenge(endpoint); chErr != nil || found {
 			t.Fatalf("non-replayable 401 after switch wrote challenge: (%+v, found=%v, err=%v)", ch, found, chErr)
 		}
-		fpMu.Lock()
-		lastFP := ""
-		if len(observedFPs) > 0 {
-			lastFP = observedFPs[len(observedFPs)-1]
-		}
-		fpMu.Unlock()
+		lastFP := clientBoundFingerprint(t, client)
 		if lastFP == fpB {
 			t.Fatalf("non-replayable 401 after switch stamped B's fingerprint %q", fpB)
 		}
@@ -1079,17 +1025,9 @@ func TestAuthenticator_Late401AndRotationGuards(t *testing.T) {
 		recA.SignInID = "signin-abandoned-a"
 		saveStoreTestToken(t, store, recA)
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, combinedClient)
 		t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
-		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(combinedClient, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -1463,16 +1401,8 @@ func TestAuthenticator_ClearedCredentialFencesAllMethods(t *testing.T) {
 			recA.SignInID = "signin-account-a"
 			saveStoreTestToken(t, store, recA)
 
-			var fpMu sync.Mutex
-			var observedFPs []string
 			auth := NewAuthenticator(store, oauthServer.Client)
-			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-				OnCredentialFingerprint: func(fp string) {
-					fpMu.Lock()
-					observedFPs = append(observedFPs, fp)
-					fpMu.Unlock()
-				},
-			})
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -1520,10 +1450,7 @@ func TestAuthenticator_ClearedCredentialFencesAllMethods(t *testing.T) {
 			if reqs := oauthServer.RequestsAt("/mcp"); len(reqs) != 0 {
 				t.Fatalf("%s after clear sent %d /mcp request(s) (auth=%q), want 0", method, len(reqs), reqs[0].Header.Get("Authorization"))
 			}
-			fpMu.Lock()
-			gotFPs := slices.Clone(observedFPs)
-			fpMu.Unlock()
-			if slices.Contains(gotFPs, fpB) {
+			if gotFP := clientBoundFingerprint(t, client); gotFP == fpB {
 				t.Fatalf("%s after clear stamped Account B fingerprint %q onto Account A transport", method, fpB)
 			}
 		})
@@ -1554,17 +1481,9 @@ func TestAuthenticator_SameSignInRotationAdoptedOnDeleteGetPost(t *testing.T) {
 			rec.Expiry = &future
 			saveStoreTestToken(t, store, rec)
 
-			var fpMu sync.Mutex
-			var observedFPs []string
 			auth := NewAuthenticator(store, oauthServer.Client)
 			auth.Now = func() time.Time { return transportTestNow }
-			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-				OnCredentialFingerprint: func(fp string) {
-					fpMu.Lock()
-					observedFPs = append(observedFPs, fp)
-					fpMu.Unlock()
-				},
-			})
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -1610,12 +1529,7 @@ func TestAuthenticator_SameSignInRotationAdoptedOnDeleteGetPost(t *testing.T) {
 			if got := mcpReqs[0].Header.Get("Authorization"); got != "Bearer token-v2" {
 				t.Fatalf("%s Authorization = %q, want %q", method, got, "Bearer token-v2")
 			}
-			fpMu.Lock()
-			lastFP := ""
-			if len(observedFPs) > 0 {
-				lastFP = observedFPs[len(observedFPs)-1]
-			}
-			fpMu.Unlock()
+			lastFP := clientBoundFingerprint(t, client)
 			if lastFP != wantFP {
 				t.Fatalf("bound fingerprint = %q, want rotated %q", lastFP, wantFP)
 			}
@@ -2068,17 +1982,9 @@ func TestAuthenticator_ColdNeedsAuthDoesNotStampConcurrentLoginFingerprint(t *te
 		srvURL = srv.URL
 		endpoint = srvURL + "/mcp"
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, srv.Client())
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -2109,11 +2015,9 @@ func TestAuthenticator_ColdNeedsAuthDoesNotStampConcurrentLoginFingerprint(t *te
 		if err != nil {
 			t.Fatalf("CredentialFingerprint(current): %v", err)
 		}
-		fpMu.Lock()
-		gotFPs := slices.Clone(observedFPs)
-		fpMu.Unlock()
-		if slices.Contains(gotFPs, postLoginFP) || slices.Contains(gotFPs, currentFP) {
-			t.Fatalf("stale cold 401 stamped post-login fingerprint: observed=%v postLogin=%q current=%q", gotFPs, postLoginFP, currentFP)
+		gotFP := clientBoundFingerprint(t, client)
+		if gotFP == postLoginFP || gotFP == currentFP {
+			t.Fatalf("stale cold 401 stamped post-login fingerprint: got=%q postLogin=%q current=%q", gotFP, postLoginFP, currentFP)
 		}
 	})
 
@@ -2146,17 +2050,9 @@ func TestAuthenticator_ColdNeedsAuthDoesNotStampConcurrentLoginFingerprint(t *te
 		srvURL = srv.URL
 		endpoint = srvURL + "/mcp"
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, srv.Client())
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -2186,11 +2082,9 @@ func TestAuthenticator_ColdNeedsAuthDoesNotStampConcurrentLoginFingerprint(t *te
 		if err != nil {
 			t.Fatalf("CredentialFingerprint(current): %v", err)
 		}
-		fpMu.Lock()
-		gotFPs := slices.Clone(observedFPs)
-		fpMu.Unlock()
-		if slices.Contains(gotFPs, postLoginFP) || slices.Contains(gotFPs, currentFP) {
-			t.Fatalf("stale cold 403 stamped post-login fingerprint: observed=%v postLogin=%q current=%q", gotFPs, postLoginFP, currentFP)
+		gotFP := clientBoundFingerprint(t, client)
+		if gotFP == postLoginFP || gotFP == currentFP {
+			t.Fatalf("stale cold 403 stamped post-login fingerprint: got=%q postLogin=%q current=%q", gotFP, postLoginFP, currentFP)
 		}
 	})
 }
@@ -2279,10 +2173,9 @@ func TestAuthenticator_RacingCold401DoesNotCrossAccounts(t *testing.T) {
 			recA.SignInGeneration = 1
 			saveStoreTestToken(t, store, recA)
 
-			var fps fpRecorder
 			auth := NewAuthenticator(store, srv.Client())
 			auth.Now = func() time.Time { return transportTestNow }
-			client, err := auth.NewHTTPClient(nil, endpoint, cfg, fps.opts())
+			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 			if err != nil {
 				t.Fatalf("NewHTTPClient: %v", err)
 			}
@@ -2336,7 +2229,7 @@ func TestAuthenticator_RacingCold401DoesNotCrossAccounts(t *testing.T) {
 			if !slices.Equal(gotAuth, []string{"Bearer token-account-a"}) {
 				t.Fatalf("seen Authorization headers = %v, want [Bearer token-account-a]", gotAuth)
 			}
-			if fps.contains(fpB) {
+			if clientBoundFingerprint(t, client) == fpB {
 				t.Fatalf("racing cold call stamped Account B fingerprint %q onto Account A transport", fpB)
 			}
 			if tc.checkFollowUp {
@@ -2590,17 +2483,9 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		saveStoreTestToken(t, store, recA)
 
 		tlsClient := newMultiTLSClient(t, srv.Client(), issuerA, issuerB)
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, tlsClient)
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -2637,12 +2522,7 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		lastFP := ""
-		if len(observedFPs) > 0 {
-			lastFP = observedFPs[len(observedFPs)-1]
-		}
-		fpMu.Unlock()
+		lastFP := clientBoundFingerprint(t, client)
 		if lastFP == currentFP {
 			t.Fatalf("transport stamped post-cross-issuer fingerprint %q onto old Issuer A connection", lastFP)
 		}
@@ -2673,17 +2553,9 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		recA.SignInGeneration = 1
 		saveStoreTestToken(t, store, recA)
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, issuerA.Client)
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -2708,12 +2580,7 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		if err != nil {
 			t.Fatalf("CredentialFingerprint: %v", err)
 		}
-		fpMu.Lock()
-		lastFP := ""
-		if len(observedFPs) > 0 {
-			lastFP = observedFPs[len(observedFPs)-1]
-		}
-		fpMu.Unlock()
+		lastFP := clientBoundFingerprint(t, client)
 		if lastFP == currentFP {
 			t.Fatalf("403 handler stamped post-cross-issuer fingerprint %q onto old Issuer A connection", lastFP)
 		}
@@ -2741,17 +2608,9 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		recA.Expiry = &future
 		saveStoreTestToken(t, store, recA)
 
-		var fpMu sync.Mutex
-		var observedFPs []string
 		auth := NewAuthenticator(store, issuerA.Client)
 		auth.Now = func() time.Time { return transportTestNow }
-		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{
-			OnCredentialFingerprint: func(fp string) {
-				fpMu.Lock()
-				observedFPs = append(observedFPs, fp)
-				fpMu.Unlock()
-			},
-		})
+		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
 			t.Fatalf("NewHTTPClient: %v", err)
 		}
@@ -2780,10 +2639,7 @@ func TestAuthenticator_CrossIssuerSignInDuringInFlightDoesNotStampNewFingerprint
 		if resp != nil {
 			transportReadAllAndClose(t, resp)
 		}
-		fpMu.Lock()
-		gotFPs := slices.Clone(observedFPs)
-		fpMu.Unlock()
-		if slices.Contains(gotFPs, fpWithB) {
+		if gotFP := clientBoundFingerprint(t, client); gotFP == fpWithB {
 			t.Fatalf("warm rotation adoption stamped cross-issuer fingerprint %q onto Issuer A transport", fpWithB)
 		}
 	})
@@ -2829,119 +2685,8 @@ func TestAuthenticator_AnonymousSessionTeardownDELETENeverColdAttaches(t *testin
 	}
 }
 
-func TestAuthenticator_FencedTeardownDELETE401AfterMidFlightBind(t *testing.T) {
+func TestAuthenticator_AnonymousRequestRetriesAfterMidFlightBind(t *testing.T) {
 	t.Parallel()
-
-	t.Run("fenced anonymous DELETE does not retry with mid-flight bound credential", func(t *testing.T) {
-		t.Parallel()
-		store := newTestStore(t)
-		cfg := transportTestConfig()
-
-		var (
-			mu          sync.Mutex
-			deleteAuths []string
-		)
-		deleteStarted := make(chan struct{})
-		releaseDelete := make(chan struct{})
-		var startOnce sync.Once
-		var srvURL, endpoint string
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/prm":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"resource":              endpoint,
-					"authorization_servers": []string{srvURL},
-					"scopes_supported":      []string{"files:read"},
-				})
-			case "/.well-known/oauth-authorization-server":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"issuer":                           srvURL,
-					"authorization_endpoint":           srvURL + "/authorize",
-					"token_endpoint":                   srvURL + "/token",
-					"code_challenge_methods_supported": []string{"S256"},
-				})
-			case "/mcp":
-				if r.Method == http.MethodDelete {
-					auth := r.Header.Get("Authorization")
-					mu.Lock()
-					deleteAuths = append(deleteAuths, auth)
-					mu.Unlock()
-					if auth == "" {
-						startOnce.Do(func() { close(deleteStarted) })
-						select {
-						case <-releaseDelete:
-						case <-r.Context().Done():
-							return
-						}
-						w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				if r.Header.Get("Authorization") != "Bearer bound-mid-flight-token" {
-					w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q, scope="files:read"`, srvURL+"/prm"))
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				w.WriteHeader(http.StatusOK)
-			default:
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		t.Cleanup(srv.Close)
-		srvURL = srv.URL
-		endpoint = srvURL + "/mcp"
-
-		seedTransportToken(t, store, srvURL, endpoint, "bound-mid-flight-token", "bound-mid-flight-refresh")
-		client := transportNewClient(t, store, srv.Client(), endpoint, cfg)
-
-		type deleteResult struct {
-			resp *http.Response
-			err  error
-		}
-		delDone := make(chan deleteResult, 1)
-		go func() {
-			req, err := http.NewRequest(http.MethodDelete, endpoint, nil)
-			if err != nil {
-				delDone <- deleteResult{err: err}
-				return
-			}
-			resp, err := client.Do(req)
-			delDone <- deleteResult{resp: resp, err: err}
-		}()
-
-		<-deleteStarted
-		// Sibling POST binds the stored credential onto this transport while DELETE is in flight.
-		postResp, postErr := client.Post(endpoint, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-		if postErr != nil || postResp.StatusCode != http.StatusOK {
-			close(releaseDelete)
-			t.Fatalf("sibling POST = (%v, %v), want 200 OK after binding credential", postResp, postErr)
-		}
-		transportReadAllAndClose(t, postResp)
-
-		// Fence teardown before the anonymous DELETE receives its 401.
-		FenceClientTeardown(client)
-		close(releaseDelete)
-
-		res := <-delDone
-		if res.resp != nil {
-			closeResponse(res.resp)
-		}
-		authErr := requireAuthErrorKind(t, res.err, ErrKindNeedsAuth)
-		if authErr.Resource != endpoint {
-			t.Fatalf("DELETE error = %+v, want kind=%q resource=%q", authErr, ErrKindNeedsAuth, endpoint)
-		}
-		mu.Lock()
-		gotDeleteAuths := slices.Clone(deleteAuths)
-		mu.Unlock()
-		if !slices.Equal(gotDeleteAuths, []string{""}) {
-			t.Fatalf("DELETE Authorization headers = %q, want single anonymous attempt without retry", gotDeleteAuths)
-		}
-	})
 
 	t.Run("non-DELETE anonymous request still retries after mid-flight bind", func(t *testing.T) {
 		t.Parallel()

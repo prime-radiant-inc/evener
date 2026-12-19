@@ -623,12 +623,8 @@ func TestCIMDDocumentValidation(t *testing.T) {
 		if paths := server.RequestPaths(); !slices.Equal(paths, []string{metadataPath}) {
 			t.Fatalf("request paths = %v, want [%s]", paths, metadataPath)
 		}
-		clients, err := store.ListClients()
-		if err != nil {
-			t.Fatalf("ListClients: %v", err)
-		}
-		if len(clients) != 0 {
-			t.Fatalf("stored clients = %+v, want none", clients)
+		if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || found {
+			t.Fatalf("stored client = (%+v, found=%v, err=%v), want none", stored, found, err)
 		}
 	})
 
@@ -700,12 +696,8 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if paths := server.RequestPaths(); len(paths) != 0 {
 			t.Fatalf("request paths = %v, want none", paths)
 		}
-		clients, err := store.ListClients()
-		if err != nil {
-			t.Fatalf("ListClients: %v", err)
-		}
-		if len(clients) != 1 || !reflect.DeepEqual(clients[0], manual) {
-			t.Fatalf("stored clients = %+v, want only manual record", clients)
+		if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || !found || !reflect.DeepEqual(stored, manual) {
+			t.Fatalf("stored client = (%+v, found=%v, err=%v), want only manual record %+v", stored, found, err, manual)
 		}
 	})
 
@@ -721,12 +713,8 @@ func TestResolveClientPriorityAndCache(t *testing.T) {
 		if got.Source != ClientSourceConfig || got.ClientID != "public-config-client" || got.ClientSecret != "" {
 			t.Fatalf("client record = %+v", got)
 		}
-		clients, err := store.ListClients()
-		if err != nil {
-			t.Fatalf("ListClients: %v", err)
-		}
-		if len(clients) != 0 {
-			t.Fatalf("stored clients = %+v, want none", clients)
+		if stored, found, err := store.LoadClient(meta.Issuer, DefaultRedirectURI); err != nil || found {
+			t.Fatalf("stored client = (%+v, found=%v, err=%v), want none", stored, found, err)
 		}
 	})
 

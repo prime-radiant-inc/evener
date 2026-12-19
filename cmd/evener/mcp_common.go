@@ -130,12 +130,10 @@ func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir s
 		pluginDirs = append(pluginDirs, resolved.Effective.PluginDirs...)
 		enabledPlugins = resolved.Effective.EnabledPlugins
 	}
-	// CLI flags override the launch layers: later config files and inline
-	// specs shadow earlier names, explicit plugin directories appear first so
-	// they win candidate selection, and --enabled-plugins replaces the
-	// launch selection.
-	configFiles = append(configFiles, []string(o.mcpConfigs)...)
-	inlineSpecs = append(inlineSpecs, []string(o.mcpSpecs)...)
+	// CLI flags form a final override layer after the inherited launch files
+	// and inline specs: CLI files precede CLI inline specs within that layer,
+	// explicit plugin directories appear first so they win candidate
+	// selection, and --enabled-plugins replaces the launch selection.
 	pluginDirs = append([]string(o.pluginDirs), pluginDirs...)
 	if selected := o.enabledPlugins.Value(); selected != nil {
 		enabledPlugins = selected
@@ -149,14 +147,16 @@ func (o *mcpCommonOptions) resolveConfigsWithExtraEnv(ctx context.Context, dir s
 		launchEnv = merged
 	}
 	return mcpresolve.Resolve(ctx, mcpresolve.Inputs{
-		CWD:            dir,
-		Env:            execenv.NewLocalExecutionEnvironment(dir),
-		LaunchEnv:      launchEnv,
-		MCPConfigFiles: configFiles,
-		MCPInline:      inlineSpecs,
-		PluginManager:  plugins.NewManager(o.pluginRoot),
-		PluginDirs:     pluginDirs,
-		EnabledPlugins: enabledPlugins,
+		CWD:                 dir,
+		Env:                 execenv.NewLocalExecutionEnvironment(dir),
+		LaunchEnv:           launchEnv,
+		MCPConfigFiles:      configFiles,
+		MCPInline:           inlineSpecs,
+		OverrideConfigFiles: []string(o.mcpConfigs),
+		OverrideInline:      []string(o.mcpSpecs),
+		PluginManager:       plugins.NewManager(o.pluginRoot),
+		PluginDirs:          pluginDirs,
+		EnabledPlugins:      enabledPlugins,
 	})
 }
 
@@ -267,7 +267,7 @@ type mcpCLIRuntime struct {
 }
 
 func openMCPCLIRuntime(opts *mcpCommonOptions) (*mcpCLIRuntime, error) {
-	root, err := resolveMCPOAuthStoreRoot(opts.stateDir, opts.stateDirSet)
+	root, err := resolveMCPCLIStoreRoot(opts.stateDir, opts.stateDirSet)
 	if err != nil {
 		return nil, &mcpauth.AuthError{
 			Kind:    mcpauth.ErrKindConfiguration,

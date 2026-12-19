@@ -628,17 +628,28 @@ func run(ctx context.Context, cfg runConfig) error {
 }
 
 // resolveMCPOAuthStoreRoot resolves the host-local MCP OAuth credential store
-// root for CLI commands and session daemons. A hub-spawned daemon always uses
-// the hub-carried root, even when the hub also passes --state-dir for the
-// session state directory. Outside hub-spawned processes, an explicit
-// --state-dir is the operator's chosen credential store and wins over an
-// inherited carrier; otherwise the carried root or host default applies.
+// root for session daemons. A hub-spawned daemon always uses the hub-carried
+// root, even when the hub also passes --state-dir for the session state
+// directory. Outside hub-spawned processes, an explicit --state-dir is the
+// operator's chosen credential store and wins over an inherited carrier;
+// otherwise the carried root or host default applies.
 func resolveMCPOAuthStoreRoot(stateDir string, stateDirOverride bool) (string, error) {
+	return resolveMCPOAuthStoreRootWithCarriedAuthority(stateDir, stateDirOverride, true)
+}
+
+// resolveMCPCLIStoreRoot resolves the store root for evener mcp commands. An
+// explicit --state-dir always selects the credential store, even inside a
+// hub-spawned shell; without one, the hub-carried root or host default applies.
+func resolveMCPCLIStoreRoot(stateDir string, stateDirOverride bool) (string, error) {
+	return resolveMCPOAuthStoreRootWithCarriedAuthority(stateDir, stateDirOverride, false)
+}
+
+func resolveMCPOAuthStoreRootWithCarriedAuthority(stateDir string, stateDirOverride, hubCarriedAuthoritative bool) (string, error) {
 	carried := ""
 	if raw, ok := envvars.EVENERMCPOAuthStoreRoot.LookupEnv(); ok {
 		carried = mcpauth.CleanStoreRoot(raw)
 	}
-	if envvars.EVENERHubSpawned.Getenv() == "1" && carried != "" {
+	if hubCarriedAuthoritative && envvars.EVENERHubSpawned.Getenv() == "1" && carried != "" {
 		return carried, nil
 	}
 	if stateDirOverride {

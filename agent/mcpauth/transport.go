@@ -73,11 +73,6 @@ type ClientOptions struct {
 	// selected requests. A zero or negative duration imposes no deadline so
 	// healthy streaming GET responses retain the caller's lifetime.
 	RequestTimeout func(*http.Request) time.Duration
-	// OnCredentialFingerprint, when set, is notified with the endpoint's store
-	// CredentialFingerprint whenever this transport binds a credential or
-	// updates store state for its bound credential, so callers never stamp a
-	// session with a post-logout or post-switch fingerprint.
-	OnCredentialFingerprint func(string)
 }
 
 // NewHTTPClient returns a clone of base whose transport performs MCP OAuth
@@ -150,7 +145,6 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 		endpoint:        endpoint,
 		endpointURL:     endpointURL,
 		cfg:             cfg,
-		onFingerprint:   opts.OnCredentialFingerprint,
 	}
 	var transport http.RoundTripper = authenticated
 	if opts.RequestTimeout != nil {
@@ -172,46 +166,6 @@ func (a *Authenticator) NewHTTPClient(base *http.Client, canonicalEndpoint strin
 	client.Transport = transport
 	client.CheckRedirect = authRedirectPolicy(inheritedCheckRedirect)
 	return &client, nil
-}
-
-// ObserveCredentialFingerprint attaches observe to the authenticating
-// transport inside client, if client was created by NewHTTPClient. Any already
-// bound fingerprint on that transport is delivered immediately.
-func ObserveCredentialFingerprint(client *http.Client, observe func(string)) {
-	if client == nil || observe == nil {
-		return
-	}
-	for rt := client.Transport; rt != nil; {
-		if authRT, ok := rt.(*authenticatingTransport); ok {
-			authRT.setFingerprintObserver(observe)
-			return
-		}
-		unwrapper, ok := rt.(interface{ Unwrap() http.RoundTripper })
-		if !ok {
-			return
-		}
-		rt = unwrapper.Unwrap()
-	}
-}
-
-// FenceClientTeardown marks the authenticating transport inside client (if
-// created by NewHTTPClient) as tearing down so its cleanup DELETE can never
-// cold-attach a newly signed-in credential onto a dying anonymous session.
-func FenceClientTeardown(client *http.Client) {
-	if client == nil {
-		return
-	}
-	for rt := client.Transport; rt != nil; {
-		if authRT, ok := rt.(*authenticatingTransport); ok {
-			authRT.fenceTeardown()
-			return
-		}
-		unwrapper, ok := rt.(interface{ Unwrap() http.RoundTripper })
-		if !ok {
-			return
-		}
-		rt = unwrapper.Unwrap()
-	}
 }
 
 func defaultTransportClone() http.RoundTripper {
@@ -351,9 +305,7 @@ type authenticatingTransport struct {
 	boundFingerprint     string
 	boundOtherTokensFP   string
 	hadAnonymousResponse bool
-	teardownFenced       bool
 	prmScopes            []string
-	onFingerprint        func(string)
 }
 
 // CloseIdleConnections forwards idle-connection cleanup to base when supported
@@ -478,16 +430,6 @@ func (t *authenticatingTransport) clearedCredentialError(issuer string, kind Aut
 	}
 }
 
-func (t *authenticatingTransport) setFingerprintObserver(observe func(string)) {
-	t.mu.Lock()
-	t.onFingerprint = observe
-	fp := t.boundFingerprint
-	t.mu.Unlock()
-	if fp != "" && observe != nil {
-		observe(fp)
-	}
-}
-
 func (t *authenticatingTransport) currentBoundFingerprint() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -500,16 +442,10 @@ func (t *authenticatingTransport) markAnonymousResponse() {
 	t.mu.Unlock()
 }
 
-func (t *authenticatingTransport) fenceTeardown() {
-	t.mu.Lock()
-	t.teardownFenced = true
-	t.mu.Unlock()
-}
-
-func (t *authenticatingTransport) deleteColdAttachFenced() bool {
+func (t *authenticatingTransport) deleteColdAttachBlocked() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.boundFingerprint != "" || t.hadAnonymousResponse || t.teardownFenced
+	return t.boundFingerprint != "" || t.hadAnonymousResponse
 }
 
 func (t *authenticatingTransport) currentBoundOtherTokensFP() string {
@@ -549,11 +485,7 @@ func (t *authenticatingTransport) captureBoundFingerprintFor(credential *authCre
 		return
 	}
 	t.boundFingerprint = snap.wholeFP
-	observe := t.onFingerprint
 	t.mu.Unlock()
-	if observe != nil {
-		observe(snap.wholeFP)
-	}
 }
 
 func (t *authenticatingTransport) captureColdBoundFingerprint(allow func(endpointStoreSnapshot) bool) {
@@ -570,11 +502,7 @@ func (t *authenticatingTransport) captureColdBoundFingerprint(allow func(endpoin
 		return
 	}
 	t.boundFingerprint = snap.wholeFP
-	observe := t.onFingerprint
 	t.mu.Unlock()
-	if observe != nil {
-		observe(snap.wholeFP)
-	}
 }
 
 func (t *authenticatingTransport) snapshotMatchesBound() bool {
@@ -773,10 +701,10 @@ func (t *authenticatingTransport) RoundTrip(request *http.Request) (*http.Respon
 			closeResponse(response)
 			return nil, t.clearedCredentialError(clearedIssuer, clearedKind)
 		}
-		if request.Method == http.MethodDelete && t.deleteColdAttachFenced() {
+		if request.Method == http.MethodDelete && t.deleteColdAttachBlocked() {
 			// This transport already established an anonymous session, held a
-			// cleared credential, or was fenced for teardown; never cold-attach
-			// a newer account's token onto the dying session's cleanup DELETE.
+			// cleared credential; never cold-attach a newer account's token
+			// onto the dying session's cleanup DELETE.
 			closeResponse(response)
 			return nil, &AuthError{
 				Kind:     ErrKindNeedsAuth,

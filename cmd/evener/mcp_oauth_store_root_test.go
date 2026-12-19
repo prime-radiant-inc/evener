@@ -32,13 +32,22 @@ func TestCLIMCPOAuthStoreRootResolution(t *testing.T) {
 	}
 	t.Setenv("EVENER_HUB_SPAWNED", "1")
 	if got, err := resolveMCPOAuthStoreRoot(stateDir, true); err != nil || got != carried {
-		t.Fatalf("hub-spawned carried root = (%q, %v), want %q", got, err, carried)
+		t.Fatalf("hub-spawned daemon carried root = (%q, %v), want %q", got, err, carried)
+	}
+	if got, err := resolveMCPCLIStoreRoot(stateDir, true); err != nil || got != filepath.Join(stateDir, "mcp-oauth") {
+		t.Fatalf("hub-spawned CLI explicit state-dir root = (%q, %v), want %q", got, err, filepath.Join(stateDir, "mcp-oauth"))
+	}
+	if got, err := resolveMCPCLIStoreRoot(stateDir, false); err != nil || got != carried {
+		t.Fatalf("hub-spawned CLI carried root = (%q, %v), want %q", got, err, carried)
 	}
 	t.Setenv("EVENER_HUB_SPAWNED", "")
 
 	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", filepath.Join("relative", "mcp-oauth"))
 	if got, err := resolveMCPOAuthStoreRoot(stateDir, true); err != nil || got != filepath.Join(stateDir, "mcp-oauth") {
-		t.Fatalf("relative-carrier root = (%q, %v), want explicit state-dir root", got, err)
+		t.Fatalf("relative-carrier daemon root = (%q, %v), want explicit state-dir root", got, err)
+	}
+	if got, err := resolveMCPCLIStoreRoot(stateDir, true); err != nil || got != filepath.Join(stateDir, "mcp-oauth") {
+		t.Fatalf("relative-carrier CLI root = (%q, %v), want explicit state-dir root", got, err)
 	}
 
 	relativeStateDir := filepath.Join("relative", "session-state")

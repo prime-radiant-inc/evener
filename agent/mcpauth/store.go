@@ -662,30 +662,6 @@ func (s *Store) LoadToken(issuer, canonicalEndpoint string) (TokenRecord, bool, 
 	return record, true, nil
 }
 
-// ListAllTokens returns every token record across all endpoints.
-func (s *Store) ListAllTokens() ([]TokenRecord, error) {
-	dir := filepath.Join(s.root, "tokens")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []TokenRecord{}, nil
-		}
-		return nil, fmt.Errorf("mcpauth: read token directory %s: %w", dir, err)
-	}
-	records := make([]TokenRecord, 0)
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		loaded, err := s.loadTokenDir(filepath.Join(dir, entry.Name()), "")
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, loaded...)
-	}
-	return records, nil
-}
-
 // TokenLock serializes read-modify-write operations and network refresh work
 // for one (issuer, canonicalEndpoint) credential.
 type TokenLock struct {
@@ -1191,35 +1167,6 @@ func (s *Store) DeleteChallenge(canonicalEndpoint string) error {
 	return deleteRecord(s.challengePath(canonicalEndpoint))
 }
 
-// ListChallenges returns every stored challenge record.
-func (s *Store) ListChallenges() ([]ChallengeRecord, error) {
-	dir := filepath.Join(s.root, "challenges")
-	names, err := readRecordDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	records := make([]ChallengeRecord, 0, len(names))
-	for _, name := range names {
-		path := filepath.Join(dir, name)
-		var record ChallengeRecord
-		found, err := loadRecordFile(path, &record)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			continue
-		}
-		if err := validateChallengeRecord(record); err != nil {
-			return nil, fmt.Errorf("mcpauth: invalid challenge record %s: %w", path, err)
-		}
-		if EndpointKey(record.Endpoint)+".json" != name {
-			return nil, fmt.Errorf("mcpauth: challenge record %s endpoint does not match its index", path)
-		}
-		records = append(records, record)
-	}
-	return records, nil
-}
-
 // LoadClient returns the cached client registration for (issuer, redirectURI).
 func (s *Store) LoadClient(issuer, redirectURI string) (ClientRecord, bool, error) {
 	path := s.clientPath(issuer, redirectURI)
@@ -1252,35 +1199,6 @@ func (s *Store) SaveClient(record ClientRecord) error {
 // redirectURI); absence is success.
 func (s *Store) DeleteClient(issuer, redirectURI string) error {
 	return deleteRecord(s.clientPath(issuer, redirectURI))
-}
-
-// ListClients returns every cached client registration.
-func (s *Store) ListClients() ([]ClientRecord, error) {
-	dir := filepath.Join(s.root, "clients")
-	names, err := readRecordDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	records := make([]ClientRecord, 0, len(names))
-	for _, name := range names {
-		path := filepath.Join(dir, name)
-		var record ClientRecord
-		found, err := loadRecordFile(path, &record)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			continue
-		}
-		if err := validateClientRecord(record); err != nil {
-			return nil, fmt.Errorf("mcpauth: invalid client record %s: %w", path, err)
-		}
-		if ClientKey(record.Issuer, record.RedirectURI)+".json" != name {
-			return nil, fmt.Errorf("mcpauth: client record %s identity does not match its index", path)
-		}
-		records = append(records, record)
-	}
-	return records, nil
 }
 
 // CredentialFingerprint hashes sorted (relative path, SHA-256 content) entries

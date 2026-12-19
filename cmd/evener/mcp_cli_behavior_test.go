@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +14,38 @@ import (
 
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/mcpresolve"
 )
+
+func TestMCPCLIConfigOverridesLaunchInlineServer(t *testing.T) {
+	// Not parallel: t.Setenv mutates process-wide environment state.
+	launchRoot := t.TempDir()
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", launchRoot)
+	launchTOML := "[[mcps]]\nname = \"shared\"\ncommand = \"/bin/launch-stdio\"\nargs = [\"--from-launch\"]\n"
+	if err := os.WriteFile(filepath.Join(launchRoot, "launch.toml"), []byte(launchTOML), 0o600); err != nil {
+		t.Fatalf("WriteFile launch.toml: %v", err)
+	}
+	cliConfig := filepath.Join(t.TempDir(), "cli.json")
+	writeMCPConfigFile(t, cliConfig, map[string]map[string]any{
+		"shared": {"type": "http", "url": "https://cli.example.invalid/mcp"},
+	})
+
+	var opts mcpCommonOptions
+	opts.dir = t.TempDir()
+	opts.pluginRoot = t.TempDir()
+	opts.mcpConfigs.Set(cliConfig)
+	result, err := opts.resolveConfigs(context.Background(), opts.dir)
+	if err != nil {
+		t.Fatalf("resolveConfigs: %v", err)
+	}
+	cfg, ok := mcpresolve.Find(result.Configs, "shared")
+	if !ok {
+		t.Fatalf("resolved configs missing shared server: %+v", result.Configs)
+	}
+	if cfg.Type != "http" || cfg.URL != "https://cli.example.invalid/mcp" {
+		t.Fatalf("shared server = %+v, want the CLI --mcp-config HTTP definition", cfg)
+	}
+}
 
 func newCLIMultiIssuerReauthServer(t *testing.T, advertiseBoth bool) (srv *httptest.Server, endpoint, issuerA, issuerB string) {
 	t.Helper()
