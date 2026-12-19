@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
@@ -187,6 +188,8 @@ func TestServeACPWirePeer(t *testing.T) {
 			case "hold":
 				active = msg.ID
 			case "crash":
+				// The harness's last words, which only its diagnostic may carry.
+				_, _ = os.Stderr.WriteString(harnessTextMarker)
 				if os.Rename("tool-marker", "edited-before-exit") != nil {
 					os.Exit(11)
 				}
@@ -534,6 +537,9 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 			err := peer.Signal(syscall.Signal(0))
 			return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH), fmt.Sprintf("pid %d, signal 0: %v", pid, err)
 		})
+		// The journal fault retired the harness, so its end is not diagnosed.
+		closeOwner()
+		requireNoHarnessFailure(t, state, entry.SessionID)
 		return
 	}
 	if _, err := prompt("run-tool", "permission"); err != nil {
@@ -636,6 +642,9 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if b, err := os.ReadFile(filepath.Join(wd, "prompt-count")); err != nil || string(b) != "sample\npermission\n" {
 			t.Fatalf("vendor prompts after retirement: %q %v", b, err)
 		}
+		// The journal fault retired the harness, so its end is not diagnosed.
+		closeOwner()
+		requireNoHarnessFailure(t, state, entry.SessionID)
 		return
 	}
 	if err := resolve("only-once-72"); err != nil {
@@ -1000,6 +1009,98 @@ func requireNoHistory(t *testing.T, root, id string) {
 	}
 }
 
+func requireNoHarnessFailure(t *testing.T, state, sessionID string) {
+	t.Helper()
+	if _, found, err := acpbridge.LoadHarnessFailure(state, sessionID); err != nil || found {
+		t.Fatalf("saved harness failure for %s: found=%t err=%v, want none", sessionID, found, err)
+	}
+}
+
+// startRegistered launches a worker and waits for its rendezvous entry, so
+// everything the worker does before registering has happened. It returns the
+// entry, the worker's exit channel and the stop that ends it.
+func (r acpStartRun) startRegistered(t *testing.T, extra ...string) (rendezvous.Entry, <-chan error, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
+	defer cancel()
+	entries := make(chan rendezvous.Entry, 1)
+	done, stop, _ := r.start(t, func(deps *serveDeps) {
+		realRegister := deps.register
+		deps.register = func(reg *rvreg.Registration, dir string, entry rendezvous.Entry) error {
+			if err := realRegister(reg, dir, entry); err != nil {
+				return err
+			}
+			entries <- entry
+			return nil
+		}
+	}, extra...)
+	select {
+	case entry := <-entries:
+		return entry, done, stop
+	case err := <-done:
+		t.Fatalf("worker exited before registering: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	return rendezvous.Entry{}, nil, nil
+}
+
+// stopWorker ends a worker and waits for its clean exit, after which every
+// write the worker makes on its way out has landed.
+func stopWorker(t *testing.T, done <-chan error, stop context.CancelFunc) {
+	t.Helper()
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("worker shutdown: %v", err)
+		}
+	case <-time.After(testwait.Budget(t)):
+		t.Fatal("worker did not shut down")
+	}
+}
+
+// resumeWithFailingHarness starts and stops a fresh thread, then resumes it
+// with a harness that dies at launch, so the resume cannot bind. The resumed
+// worker keeps serving the archived thread until the caller stops it.
+func (r acpStartRun) resumeWithFailingHarness(t *testing.T) (rendezvous.Entry, <-chan error, context.CancelFunc) {
+	t.Helper()
+	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	stopWorker(t, done, stop)
+	launcher := filepath.Join(t.TempDir(), "acp-launcher")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, launcher, nil)
+	return r.startRegistered(t, "--resume", fresh.SessionID, "--acp-harness", "fixture")
+}
+
+// connectOwner opens an initialized AppWire client on a registered worker.
+func connectOwner(t *testing.T, entry rendezvous.Entry) *appwire.Client {
+	t.Helper()
+	transport, err := dialServeURL(t.Context(), entry.Endpoint, entry.HubToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(t.Context())
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{ClientInfo: appwire.ClientInfo{Name: "diagnostic-test", Version: "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// readOwnerThread reads the worker's thread with every turn's items.
+func readOwnerThread(t *testing.T, client *appwire.Client, entry rendezvous.Entry) appwire.Thread {
+	t.Helper()
+	r, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: entry.WorkspaceRef, IncludeTurns: true, ItemsView: string(appwire.TurnItemsViewFull)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Thread
+}
+
 const harnessTextMarker = "marker-7f3a-harness-text"
 
 func TestACPStartErrorReplyExitsRefused(t *testing.T) {
@@ -1104,48 +1205,9 @@ func TestACPStartCancelledSavesDiagnosticOnlyForHubLaunchFile(t *testing.T) {
 func TestACPResumeFailureRecordsHistoryNotLaunchFile(t *testing.T) {
 	r := newACPStartRun(t)
 	r.registerWirePeer(t)
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
-	defer cancel()
-	sessions := make(chan string, 1)
-	done, stop, _ := r.start(t, func(deps *serveDeps) {
-		realRegister := deps.register
-		deps.register = func(reg *rvreg.Registration, dir string, entry rendezvous.Entry) error {
-			if err := realRegister(reg, dir, entry); err != nil {
-				return err
-			}
-			sessions <- entry.SessionID
-			return nil
-		}
-	}, "--acp-harness", "fixture")
-	var sessionID string
-	select {
-	case sessionID = <-sessions:
-	case err := <-done:
-		t.Fatalf("worker exited before registering: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	stop()
-	if err := <-done; err != nil {
-		t.Fatalf("worker shutdown: %v", err)
-	}
-
-	// The harness now dies at launch, so the resume cannot bind.
-	launcher := filepath.Join(t.TempDir(), "acp-launcher")
-	if err := os.WriteFile(launcher, []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeHarnessConfig(t, r.root, launcher, nil)
 	file := hubLaunchFile(t)
-	// A worker whose resume failed keeps serving the archived thread, so the
-	// test waits for the record and then stops it.
-	resumed, stopResumed, _ := r.start(t, nil, "--resume", sessionID, "--acp-harness", "fixture")
-	testwait.Until(t, "the failed resume to be recorded", func() bool {
-		_, found, err := acpdiag.Load(r.root, "fixture")
-		return err == nil && found
-	})
-	stopResumed()
-	<-resumed
+	_, resumed, stopResumed := r.resumeWithFailingHarness(t)
+	stopWorker(t, resumed, stopResumed)
 	got, _, loadErr := acpdiag.Load(r.root, "fixture")
 	if loadErr != nil || got.Launcher != acpdiag.LauncherResume {
 		t.Fatalf("history err=%v launcher=%q, want a %q record", loadErr, got.Launcher, acpdiag.LauncherResume)
@@ -1208,30 +1270,8 @@ func TestACPStartSuccessClearsHistory(t *testing.T) {
 	if err := acpdiag.Record(r.root, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), testwait.Budget(t))
-	defer cancel()
-	registered := make(chan struct{}, 1)
-	done, stop, _ := r.start(t, func(deps *serveDeps) {
-		realRegister := deps.register
-		deps.register = func(reg *rvreg.Registration, dir string, entry rendezvous.Entry) error {
-			if err := realRegister(reg, dir, entry); err != nil {
-				return err
-			}
-			registered <- struct{}{}
-			return nil
-		}
-	}, "--acp-harness", "fixture")
-	select {
-	case <-registered:
-	case err := <-done:
-		t.Fatalf("worker exited before registering: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	stop()
-	if err := <-done; err != nil {
-		t.Fatalf("worker shutdown: %v", err)
-	}
+	_, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	stopWorker(t, done, stop)
 	requireNoHistory(t, r.root, "fixture")
 }
 
@@ -1255,6 +1295,141 @@ func TestACPWorkerStderrNeverReachesDiagnosticOutput(t *testing.T) {
 	if encoded, _ := json.Marshal(got); !strings.Contains(string(encoded), harnessTextMarker) {
 		t.Fatal("the record does not carry the harness text, so the check above proves nothing")
 	}
+}
+
+// A harness that dies on its own while the thread is idle leaves its
+// diagnostic on the thread's read, beside the thread and in the profile's
+// history. Its stderr stays inside the diagnostic.
+func TestACPHarnessDeathWhileIdleStoresThreadDiagnostic(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "session-new-stderr", harnessTextMarker)
+	entry, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	client := connectOwner(t, entry)
+	if err := syscall.Kill(readProcessIDFile(t, r.wd, "peer-pid"), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	var row appwire.Thread
+	testwait.Until(t, "the thread to carry the harness failure", func() bool {
+		row = readOwnerThread(t, client, entry)
+		return row.Evener.HarnessFailure != nil
+	})
+	failure := row.Evener.HarnessFailure
+	if failure.Class != string(acpdiag.ClassExited) || row.Evener.HarnessFailureText == "" {
+		t.Fatalf("thread harness failure class %q, text %d bytes; want class %q with text", failure.Class, len(row.Evener.HarnessFailureText), acpdiag.ClassExited)
+	}
+	if !strings.Contains(failure.Stderr, harnessTextMarker) {
+		t.Fatal("the diagnostic does not carry the harness's stderr, so the title check below proves nothing")
+	}
+	if row.Evener.Failure == nil || strings.Contains(row.Evener.Failure.Title, harnessTextMarker) {
+		t.Fatalf("failure title = %+v, want one without harness text", row.Evener.Failure)
+	}
+	saved, found, err := acpbridge.LoadHarnessFailure(r.state, entry.SessionID)
+	if err != nil || !found || saved.Class != acpdiag.ClassExited {
+		t.Fatalf("saved harness failure: class %q found=%t err=%v", saved.Class, found, err)
+	}
+	recorded, found, err := acpdiag.Load(r.root, "fixture")
+	if err != nil || !found || recorded.Class != acpdiag.ClassExited {
+		t.Fatalf("profile history: class %q found=%t err=%v", recorded.Class, found, err)
+	}
+	stopWorker(t, done, stop)
+}
+
+// A harness that dies mid-turn leaves its diagnostic on the thread however
+// the turn's settlement and the exit observer race. Its stderr reaches the
+// diagnostic and never the turn's recorded outcome.
+func TestACPHarnessDeathDuringTurnStoresThreadDiagnostic(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	r.writePeerFile(t, "tool-marker", "from-test")
+	entry, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	client := connectOwner(t, entry)
+	crashed, err := client.TurnStart(t.Context(), appwire.TurnStartParams{Ref: entry.WorkspaceRef, ExpectedInstanceID: entry.SessionID, ClientMutationID: "start-crash", Input: []appwire.InputItem{{Type: "text", Text: "crash"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row appwire.Thread
+	testwait.Until(t, "the thread to carry the harness failure and the crashed turn to settle", func() bool {
+		row = readOwnerThread(t, client, entry)
+		settled := false
+		for _, turn := range row.Turns {
+			settled = settled || turn.ID == crashed.Turn.ID && turn.Status == appwire.TurnStatusInterrupted
+		}
+		return row.Evener.HarnessFailure != nil && settled
+	})
+	if !strings.Contains(row.Evener.HarnessFailure.Stderr, harnessTextMarker) {
+		t.Fatal("the diagnostic does not carry the harness's stderr, so the checks below prove nothing")
+	}
+	explained := false
+	for _, turn := range row.Turns {
+		for _, item := range turn.Items {
+			if strings.Contains(item.Text, harnessTextMarker) {
+				t.Fatalf("turn %s item carries harness text: %+v", turn.ID, item)
+			}
+			explained = explained || turn.ID == crashed.Turn.ID && item.EventKind == appwire.ThreadItemEventKindTurnUncertain
+		}
+	}
+	if !explained {
+		t.Fatal("the crashed turn carries no recorded outcome, so the check above proves nothing")
+	}
+	if row.Evener.Failure == nil || strings.Contains(row.Evener.Failure.Title, harnessTextMarker) {
+		t.Fatalf("failure title = %+v, want one without harness text", row.Evener.Failure)
+	}
+	if _, found, err := acpbridge.LoadHarnessFailure(r.state, entry.SessionID); err != nil || !found {
+		t.Fatalf("saved harness failure: found=%t err=%v", found, err)
+	}
+	stopWorker(t, done, stop)
+}
+
+// Shutdown ends the harness itself, so it leaves no diagnostic anywhere.
+func TestACPShutdownStoresNoThreadDiagnostic(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	entry, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	stopWorker(t, done, stop)
+	requireNoHarnessFailure(t, r.state, entry.SessionID)
+	requireNoHistory(t, r.root, "fixture")
+}
+
+// A resume that cannot bind leaves the thread read-only, and the thread keeps
+// the diagnostic of why.
+func TestACPResumeFailureStoresThreadDiagnostic(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	entry, done, stop := r.resumeWithFailingHarness(t)
+	row := readOwnerThread(t, connectOwner(t, entry), entry)
+	failure := row.Evener.HarnessFailure
+	if failure == nil || failure.Launcher != string(acpdiag.LauncherResume) || row.Evener.HarnessFailureText == "" || row.Status.Type != appwire.ThreadStatusSystemError {
+		t.Fatalf("resumed thread: status %s, harness failure %+v, text %d bytes", row.Status.Type, failure, len(row.Evener.HarnessFailureText))
+	}
+	saved, found, err := acpbridge.LoadHarnessFailure(r.state, entry.SessionID)
+	if err != nil || !found || saved.Launcher != acpdiag.LauncherResume {
+		t.Fatalf("saved harness failure: launcher %q found=%t err=%v", saved.Launcher, found, err)
+	}
+	stopWorker(t, done, stop)
+}
+
+// A resume that binds restores the thread, so the failure an earlier binding
+// left no longer describes it.
+func TestACPResumeSuccessClearsThreadDiagnostic(t *testing.T) {
+	r := newACPStartRun(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHarnessConfig(t, r.root, exe, []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-resumable-peer"})
+	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	stopWorker(t, done, stop)
+	if err := acpbridge.SaveHarnessFailure(r.state, fresh.SessionID, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited}); err != nil {
+		t.Fatal(err)
+	}
+	entry, done, stop := r.startRegistered(t, "--resume", fresh.SessionID, "--acp-harness", "fixture")
+	requireNoHarnessFailure(t, r.state, entry.SessionID)
+	row := readOwnerThread(t, connectOwner(t, entry), entry)
+	if !row.Evener.Capabilities.Send || row.Evener.HarnessFailure != nil || row.Evener.HarnessFailureText != "" {
+		t.Fatalf("resumed thread: send=%t harness failure %+v, text %d bytes", row.Evener.Capabilities.Send, row.Evener.HarnessFailure, len(row.Evener.HarnessFailureText))
+	}
+	stopWorker(t, done, stop)
 }
 
 // TestServeACPMCPApprovalAllowsThroughRootResolve pins the harness approval

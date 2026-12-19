@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,9 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagwire"
+	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/server"
 )
@@ -38,7 +42,12 @@ type acpWorker struct {
 	stateDir        string
 	profile         string
 	turnObservation acpprofile.TurnObservation
-	store           *acpbridge.Store
+	// launch is the binding this worker runs, without an error or a time: a
+	// harness that ends on its own is classified against it.
+	launch acplaunch.Input
+	// serveDiag is where the worker's own [serve] lines go.
+	serveDiag io.Writer
+	store     *acpbridge.Store
 	// srv is the serve path's server, installed once setup finishes. The
 	// MCP surface reads it from its HTTP goroutines, which can serve calls
 	// before the install, so both sides go through the atomic pointer and an
@@ -335,7 +344,6 @@ func (w *acpWorker) observeExit(child *acpclient.Session) {
 	w.wg.Go(func() {
 		<-child.Done()
 		w.mu.Lock()
-		defer w.mu.Unlock()
 		if !w.dead && w.ctx.Err() == nil {
 			if w.active == nil {
 				w.srv.Load().SetACPHarnessFailure(acpHarnessExited)
@@ -345,7 +353,41 @@ func (w *acpWorker) observeExit(child *acpclient.Session) {
 			}
 		}
 		w.dead = true
+		w.mu.Unlock()
+		// A turn's settlement may already have retired the worker, so the
+		// diagnostic never depends on w.dead. A shutdown skips even Ended's
+		// bounded wait for the harness's last stderr.
+		if w.ctx.Err() == nil {
+			w.recordHarnessEnd(child.Ended())
+		}
 	})
+}
+
+// recordHarnessEnd keeps the diagnostic of a harness that ended on its own in
+// the profile's history, beside the thread, and on the thread's read. An end
+// Evener caused (shutdown, Stop, a journal fault), or any end once the
+// worker's context is done, leaves nothing. It runs outside w.mu and after
+// observeExit's failure title, so it never delays a title, and the worker's
+// context bounds the agent version probe, so teardown cancels it. A record or
+// save that fails is logged and never changes the thread's outcome.
+func (w *acpWorker) recordHarnessEnd(ended *acpclient.LaunchError) {
+	if ended == nil || !ended.Exit.Confirmed || ended.Exit.ByEvener || w.ctx.Err() != nil {
+		return
+	}
+	in := w.launch
+	in.Err, in.Now = ended, time.Now()
+	d, ok := acplaunch.Diagnose(w.ctx, in)
+	if !ok {
+		return
+	}
+	if err := acpdiag.Record(in.Root, d); err != nil {
+		serveLogf(w.serveDiag, w.id, "ACP harness exit: could not record the diagnostic for profile %q: %v", in.ID, err)
+	}
+	if err := acpbridge.SaveHarnessFailure(w.stateDir, w.id, d); err != nil {
+		serveLogf(w.serveDiag, w.id, "ACP harness exit: could not save the thread's harness failure: %v", err)
+	}
+	wire := diagwire.Wire(d)
+	w.srv.Load().SetACPHarnessDiagnostic(&wire, acpdiag.Render(d))
 }
 
 func (w *acpWorker) close() {

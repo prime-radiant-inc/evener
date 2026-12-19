@@ -30,6 +30,7 @@ import (
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/acpclient"
 	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagwire"
 	"primeradiant.com/evener/internal/acplaunch"
 	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/daemonprocess"
@@ -119,7 +120,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			return err
 		}
 	}
-	w := &acpWorker{ctx: ctx, id: id, stateDir: stateDir, profile: profileID}
+	w := &acpWorker{ctx: ctx, id: id, stateDir: stateDir, profile: profileID, serveDiag: deps.serveDiag}
 	// One TaskStore per serve root: the resume seed reads this incarnation's
 	// cursor and every surface mutation publishes from the same one.
 	tasks := taskpkg.NewTaskStore(stateDir, id)
@@ -248,7 +249,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		return child, nil
 	}
 	child, openErr := open()
-	launch.reportOutcome(ctx, deps.diagnosticOut(), profileID, resume, cwd, diagnosticFile, openErr)
+	resumeFailure, resumeFailed := launch.reportOutcome(ctx, deps.diagnosticOut(), profileID, resume, cwd, diagnosticFile, openErr)
 	if openErr != nil && resume == "" {
 		startErr := fmt.Errorf("start ACP profile %q: %w", profileID, openErr)
 		if errors.Is(openErr, acpclient.ErrStartAuthRequired) {
@@ -579,8 +580,22 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
 	if !harnessBound {
+		if resumeFailed {
+			// The diagnostic is in place before the failure status announces
+			// the thread read-only, so a client that re-reads finds both.
+			if err := acpbridge.SaveHarnessFailure(stateDir, id, resumeFailure); err != nil {
+				serveLogf(deps.serveDiag, id, "ACP resume: could not save the thread's harness failure: %v", err)
+			}
+			wire := diagwire.Wire(resumeFailure)
+			srv.SetACPHarnessDiagnostic(&wire, acpdiag.Render(resumeFailure))
+		}
 		srv.SetACPHarnessFailure("Saved conversation. This harness could not restore its session. Start a new thread to continue.")
 		serveLogf(deps.serveDiag, id, "ACP history only: %v", openErr)
+	} else if resume != "" {
+		// A restored session supersedes the failure an earlier binding left.
+		if err := acpbridge.ClearHarnessFailure(stateDir, id); err != nil {
+			serveLogf(deps.serveDiag, id, "ACP resume: could not clear the thread's harness failure: %v", err)
+		}
 	}
 	entry := serveOwnerEntry(listener, id, ref, cwd, stateDir, token)
 	entry.Agent = profileID
@@ -592,6 +607,13 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		removeRendezvousAtShutdown(registration.Remove, deps.rendezvousRetryPause, func(err error) { serveLogf(deps.serveDiag, id, "remove ACP rendezvous: %v", err) })
 	}
 	if child != nil {
+		w.launch = acplaunch.Input{
+			Root: launch.root, ID: profileID, Profile: launch.profile, Resolved: true,
+			Env: launch.env, Launcher: acpdiag.LauncherSession, WorkingDir: cwd,
+		}
+		if resume != "" {
+			w.launch.Launcher = acpdiag.LauncherResume
+		}
 		w.observeExit(child)
 	}
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
@@ -655,14 +677,15 @@ type acpLaunchProgress struct {
 
 // reportOutcome clears the profile's recorded failure after a successful open
 // and otherwise saves the failure's diagnostic. Nothing is saved when the open
-// failed before the state root was known.
-func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, profileID, resume, cwd, diagnosticFile string, openErr error) {
+// failed before the state root was known. ok is true only for a failed resume
+// whose diagnostic was built: the thread keeps that diagnostic.
+func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, profileID, resume, cwd, diagnosticFile string, openErr error) (acpdiag.Diagnostic, bool) {
 	if l.root == "" {
-		return
+		return acpdiag.Diagnostic{}, false
 	}
 	if openErr == nil {
 		reportDiagnosticFailure(out, profileID, acpdiag.Clear(l.root, profileID))
-		return
+		return acpdiag.Diagnostic{}, false
 	}
 	launcher := acpdiag.LauncherSession
 	if resume != "" {
@@ -680,15 +703,19 @@ func (l acpLaunchProgress) reportOutcome(ctx context.Context, out io.Writer, pro
 	// named; every other failure goes to the history. The hub also stops a
 	// worker that outlasts its startup deadline, so a cancelled start still
 	// leaves its diagnostic for the hub to classify.
-	if resume != "" || diagnosticFile == "" {
+	if resume != "" {
+		return recordLaunchDiagnostic(ctx, out, in)
+	}
+	if diagnosticFile == "" {
 		recordLaunchDiagnostic(ctx, out, in)
-		return
+		return acpdiag.Diagnostic{}, false
 	}
 	in.Now = time.Now()
 	in.KeepCancelled = true
 	if d, ok := acplaunch.Diagnose(ctx, in); ok {
 		reportDiagnosticFailure(out, profileID, acpdiag.WriteLaunchFile(diagnosticFile, d))
 	}
+	return acpdiag.Diagnostic{}, false
 }
 
 // recordLaunchDiagnostic files why a harness failed to launch in its profile's
