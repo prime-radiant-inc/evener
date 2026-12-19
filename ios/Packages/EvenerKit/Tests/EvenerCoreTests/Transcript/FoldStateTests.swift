@@ -42,6 +42,18 @@ private let stretchesThenASkill = Kit.turn("turn-1", 16, twoStretches.items + [
     Kit.item("turn-1", 15) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
 ])
 
+/// One stretch of three calls with a skill's activation and two jobs'
+/// endings between them, which most levels hide and Find reveals.
+private let aStretchAroundHiddenRows = Kit.turn("turn-1", 17, [
+    Kit.item("turn-1", 10) { $0.type = "userMessage"; $0.text = "Read the notes" },
+    Kit.item("turn-1", 11) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-1" },
+    Kit.item("turn-1", 12) { $0.type = "systemMessage"; $0.eventKind = .skillActivated; $0.text = "Loaded the release-notes skill" },
+    Kit.item("turn-1", 13) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-3" },
+    jobEndings(at: 14),
+    Kit.item("turn-1", 15) { $0.type = "commandExecution"; $0.toolName = "read_file"; $0.callId = "call-5" },
+    Kit.item("turn-1", 16) { $0.text = "All three notes are read." },
+])
+
 /// `twoStretches`, then two jobs' endings delivered together.
 private let stretchesThenJobEndings = Kit.turn("turn-1", 16, twoStretches.items + [jobEndings(at: 15)])
 
@@ -401,6 +413,47 @@ struct FoldStateTests {
         try await settled("the hub's default applies on the next open") {
             reopened.presentation.arrangedVerbosity == .full
         }
+        await wire.close()
+    }
+
+    /// Calls only: Custom hides system events, as every preset but Full does.
+    nonisolated static let callsOnly: TranscriptVerbosity = {
+        var level = TranscriptVerbosity.intent
+        level.content = .init(kind: .custom, custom: .init(toolIntent: true, toolCalls: true))
+        return level
+    }()
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent, callsOnly])
+    func aRowOnlyFindRevealsLeavesEveryStretchAsItIs(_ level: TranscriptVerbosity) async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage, turn: aStretchAroundHiddenRows, level: level)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        /// Each stretch's count and whether it is open, by its id.
+        func stretches() -> [String: String] {
+            Dictionary(uniqueKeysWithValues: presentation.blocks.compactMap { block in
+                guard case .actionGroup(let tally, let open) = block.content else { return nil }
+                return (block.id, "\(tally.count) \(open)")
+            })
+        }
+        let before = stretches()
+        try #require(!before.isEmpty)
+        let shown = Set(presentation.blocks.map(\.id))
+        presentation.beginFind()
+        var revealed = 0
+        for words in ["release-notes", "green across"] {
+            presentation.setFindQuery(words, near: nil)
+            let new = presentation.blocks.filter { !shown.contains($0.id) && $0.actionTally == nil }
+            revealed += new.count
+            #expect(stretches() == before, "revealing \(words) at \(level.rawValue)")
+            // Inside an open stretch, a revealed row is one of its members.
+            for block in new where before[block.memberOf ?? ""] == nil {
+                #expect(level.chatOnly, "revealing \(words) at \(level.rawValue) left a row outside its open stretch")
+            }
+        }
+        #expect(revealed > 0, "Find revealed nothing at \(level.rawValue)")
+        presentation.endFind()
+        #expect(stretches() == before)
         await wire.close()
     }
 

@@ -1037,7 +1037,8 @@ public final class TranscriptPresentation {
         var result: [String: Bool] = [:]
         func reveal(_ row: TranscriptRow, group: String? = nil) {
             guard TranscriptMatch.exists(for: query, in: row) else { return }
-            if let group { result[group] = true }
+            // A row only Find reveals opens no stretch.
+            if let group, !row.revealedByFind { result[group] = true }
             guard !find.manuallyToggledCalls.contains(row.key) else { return }
             if case .notice(let notice) = row.content, let fragments = notice.notifications {
                 // Each notification a steer delivers folds on its own.

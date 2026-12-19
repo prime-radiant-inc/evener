@@ -372,10 +372,14 @@ extension TranscriptBlock {
                 let call = members.first { $0.countsAsAction } ?? head
                 append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
+                // A closed group's rows only Find reveals stand after it on
+                // their own.
+                var revealed: [TranscriptRow] = []
                 for member in members {
                     guard open else {
                         // A closed group stands for everything it hides.
                         lastBlock[member.transcriptKey ?? member.id] = header
+                        if member.revealedByFind { revealed.append(member) }
                         continue
                     }
                     let first = blocks.count
@@ -391,6 +395,7 @@ extension TranscriptBlock {
                     }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
+                for row in revealed { if row.isOrdinaryAction { appendStep(row) } else { appendRow(row) } }
             }
         }
 
@@ -561,11 +566,17 @@ func actionGroupID(_ key: String) -> String {
 /// call, a call that is a row of its own, the end of its turn. A stretch
 /// with no action leaves its rows as they are. A lone action is a group
 /// too, so a second one changes only its count.
+///
+/// A row only Find reveals that would end a stretch ends none: it is listed
+/// in place, uncounted, when the stretch goes on after it, and otherwise
+/// stands after the stretch on its own.
 func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
     // The stretch so far, and its id once a call has joined it.
     var stretch: [TranscriptRow] = []
     var id: String?
+    // Rows only Find reveals after the stretch so far, until it goes on.
+    var held: [ArrangedRow] = []
     func close() {
         if let id {
             arranged.append(.group(id: id, members: stretch))
@@ -573,8 +584,25 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
             // No counted member: a call only Find reveals stays a call.
             arranged += stretch.map { $0.isOrdinaryAction ? ArrangedRow.step($0) : ArrangedRow.row($0) }
         }
+        arranged += held
         stretch = []
+        held = []
         id = nil
+    }
+    func join(_ row: TranscriptRow) {
+        stretch += held.map(\.firstRow)
+        held = []
+        if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
+        stretch.append(row)
+    }
+    // A row that would end the stretch: held while only Find reveals it.
+    func breaks(_ row: ArrangedRow) {
+        if row.firstRow.revealedByFind, !stretch.isEmpty {
+            held.append(row)
+        } else {
+            close()
+            arranged.append(row)
+        }
     }
     for row in rows {
         // A stretch belongs to one turn, so the unread divider, which
@@ -582,23 +610,15 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
         if let last = stretch.last, row.turnId != last.turnId { close() }
         // An ordinary call is always a step of a run, below.
         if row.joinsActionStretch {
-            if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
-            stretch.append(row)
+            join(row)
             continue
         }
         guard case .run(let run) = row.content else {
-            close()
-            arranged.append(.row(row))
+            breaks(.row(row))
             continue
         }
         for step in run.steps {
-            guard step.isOrdinaryAction else {
-                close()
-                arranged.append(.step(step))
-                continue
-            }
-            if id == nil, step.countsAsAction { id = actionGroupID(step.key) }
-            stretch.append(step)
+            if step.isOrdinaryAction { join(step) } else { breaks(.step(step)) }
         }
     }
     close()

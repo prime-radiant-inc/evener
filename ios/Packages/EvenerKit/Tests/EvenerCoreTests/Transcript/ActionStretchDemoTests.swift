@@ -214,10 +214,12 @@ import Testing
             let during = counts()
             #expect(during.filter { before[$0.key] != nil } == before, "revealing \(row.key)")
             #expect(Set(during.keys).isSuperset(of: before.keys), "revealing \(row.key) renames no group")
+            // Inside a stretch that is open it is a member; a closed stretch
+            // stays closed and the row stands on its own.
             if row.joinsActionStretch, let revealed = presentation.blocks.first(where: { $0.rowKey == row.key }),
                revealed.actionTally == nil
             {
-                #expect(revealed.memberOf != nil, "revealing \(row.key) lists it in its stretch")
+                #expect((revealed.memberOf != nil) == level.actionGroupOpensByDefault, "revealing \(row.key) lists it in its stretch")
             }
         }
         presentation.endFind()
