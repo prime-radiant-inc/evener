@@ -433,7 +433,15 @@ ios/scripts/test-kit.sh
 ```
 
 This runs the `EvenerKit` unit tests on the Mac. The views in `EvenerUI` are
-checked by running the app, by eye and with the UI tests below.
+checked by running the app, by eye and with the UI tests below. View logic
+that can be tested without drawing is tested in `EvenerViewTests`. The package
+is iOS only, so the app's `Evener` scheme carries those tests and this runs
+them through it in a simulator, as Swift CI does:
+
+```sh
+ios/scripts/test-views.sh
+ios/scripts/test-views.sh --only LivenessWordsTests
+```
 
 Tests that need a hub are skipped unless they are given one. This builds a
 disposable hub from the checkout, with a HOME of its own under
@@ -488,6 +496,11 @@ ios/scripts/ui-test.sh
 ios/scripts/ui-test.sh --only ShellTests/testEverySheetOpensAndCloses
 ios/scripts/ui-test.sh --simulator "Evener Native Duo" --shots ios/build/screenshots/ui
 ```
+
+`ui-test.sh` runs any test target of the `Evener` scheme: `--target` names
+it, and `--only` names a class or test inside it. Without either it runs them
+all: the UI tests, the share extension's tests and the views' unit tests.
+`test-views.sh` is `ui-test.sh --target EvenerViewTests`.
 
 A test is a subclass of `EvenerUITestCase`:
 

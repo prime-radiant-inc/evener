@@ -91,9 +91,10 @@ jobs:
             CODE_SIGNING_ALLOWED=NO archive -archivePath "$RUNNER_TEMP/Evener.xcarchive"
           app="$RUNNER_TEMP/Evener.xcarchive/Products/Applications/Evener.app"
           ios/scripts/check-distribution-bundles.sh "$app"
-      - name: Verify incoming files and send from a session in the simulator
+      - name: Verify incoming files, the views' logic, and sending from a session in the simulator
         run: |
           ios/scripts/test-ci-simulator.sh SwiftSmoke -only-testing:EvenerShareTests \
+            -only-testing:EvenerViewTests \
             -only-testing:EvenerUITests/ShellTests/testOpeningASessionAndSendingALine
       - name: Save failed iPhone qualification diagnostics
         if: failure() || cancelled()
