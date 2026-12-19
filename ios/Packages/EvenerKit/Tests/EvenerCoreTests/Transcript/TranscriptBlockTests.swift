@@ -611,6 +611,50 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.suffix(4).map(\.lead) == [.follows, .continues, .continues, .continues])
     }
 
+    @Test(arguments: [TranscriptVerbosity.chat, .intent, .full])
+    func aFailedTurnStatesItsErrorOnce(_ level: TranscriptVerbosity) {
+        func error(_ id: String, _ text: String, turnId: String) -> ItemModel {
+            makeItem(id, "systemMessage", turnId: turnId, text: text) {
+                $0.eventKind = .error
+                $0.status = "failed"
+            }
+        }
+        func errorNotices(_ turns: [TurnModel]) -> [String] {
+            sessionRows(turns, verbosity: level).compactMap { row in
+                guard case .notice(let notice) = row.content, notice.eventKind == .error else { return nil }
+                return row.id
+            }
+        }
+        func turnFailures(_ turns: [TurnModel]) -> Int {
+            sessionRows(turns, verbosity: level).filter { row in
+                guard case .failure(let failure) = row.content, case .turn = failure.kind else { return false }
+                return true
+            }.count
+        }
+        let failure = TurnError(message: "The model provider is overloaded")
+
+        // The notice of the same error that failed the turn: one entry.
+        let echoed = [makeTurn([user("u"), error("e", failure.message, turnId: "turn-1")], status: "failed", error: failure)]
+        #expect(errorNotices(echoed) == [])
+        #expect(turnFailures(echoed) == 1)
+
+        // An earlier, different error in the failed turn is news of its own.
+        let both = [makeTurn(
+            [user("u"), error("earlier", "The relay dropped a frame", turnId: "turn-1"),
+             error("e", failure.message, turnId: "turn-1")], status: "failed", error: failure)]
+        #expect(errorNotices(both) == ["earlier"])
+        #expect(turnFailures(both) == 1)
+
+        // A failed turn with no error notice keeps its failure.
+        let alone = [makeTurn([user("u")], status: "failed", error: failure)]
+        #expect(turnFailures(alone) == 1)
+
+        // An error notice in a turn that did not fail stays.
+        let completed = [makeTurn([user("u"), error("e", failure.message, turnId: "turn-1")])]
+        #expect(errorNotices(completed) == ["e"])
+        #expect(turnFailures(completed) == 0)
+    }
+
     @Test func anOlderFailedTurnIsARowAndTheRetryableOneIsACard() async throws {
         let error = TurnError(message: "The model provider is overloaded")
         let afterCall = makeTurn(

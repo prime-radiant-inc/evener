@@ -33,6 +33,12 @@ struct TurnFailureRowTests {
         let failure = try #require(failures.last)
         #expect(presentation.blocks.filter { $0.isRetryableFailure }.map(\.id) == [failure.id])
 
+        // Each failure is stated once: no error notice repeats it.
+        #expect(!presentation.blocks.contains { block in
+            guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+            return notice.eventKind == .error
+        })
+
         #expect(scope.retry())
         try await settled("a new turn leaves the failure behind") {
             presentation.blocks.first { $0.id == failure.id }?.isRetryableFailure == false
