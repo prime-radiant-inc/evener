@@ -95,19 +95,51 @@ func scrubMCPServerForDigest(v any) {
 	if !ok {
 		return
 	}
-	if rawURL, ok := m["url"].(string); ok && rawURL != "" {
-		m["url"] = ScrubURL(rawURL)
+	for key, value := range m {
+		switch {
+		case strings.EqualFold(key, "url"):
+			if rawURL, ok := value.(string); ok && rawURL != "" {
+				m[key] = ScrubURL(rawURL)
+			}
+		case strings.EqualFold(key, "headers"), strings.EqualFold(key, "env"):
+			values, _ := value.(map[string]any)
+			for entryKey, entryValue := range values {
+				if text, ok := entryValue.(string); ok && text != "" {
+					values[entryKey] = "[redacted]"
+				}
+			}
+		case strings.EqualFold(key, "args"):
+			args, _ := value.([]any)
+			ScrubMCPArgs(args)
+		}
 	}
-	for _, field := range []string{"headers", "env"} {
-		values, _ := m[field].(map[string]any)
-		for key, value := range values {
-			if text, ok := value.(string); ok && text != "" {
-				values[key] = "[redacted]"
+	scrubMCPOAuthForDigest(m)
+}
+
+// scrubMCPOAuthForDigest redacts non-empty OAuth credentials and strips
+// secret URL parts from OAuth URLs, leaving an absent oauth object untouched.
+func scrubMCPOAuthForDigest(m map[string]any) {
+	for key, value := range m {
+		if !strings.EqualFold(key, "oauth") {
+			continue
+		}
+		oauth, ok := value.(map[string]any)
+		if !ok || oauth == nil {
+			continue
+		}
+		for field, fieldValue := range oauth {
+			text, ok := fieldValue.(string)
+			if !ok || text == "" {
+				continue
+			}
+			switch {
+			case strings.EqualFold(field, "clientSecret"):
+				oauth[field] = "[redacted]"
+			case strings.EqualFold(field, "clientMetadataUrl"), strings.EqualFold(field, "redirectUri"):
+				oauth[field] = ScrubURL(text)
 			}
 		}
 	}
-	args, _ := m["args"].([]any)
-	ScrubMCPArgs(args)
 }
 
 var credentialArgFlags = []string{"authorization", "header", "bearer", "token", "secret", "password", "key", "api-key"}

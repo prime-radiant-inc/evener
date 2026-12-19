@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acplaunch"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
@@ -913,6 +914,108 @@ exit 2
 	if string(data) != "generated-token" {
 		t.Fatalf("child EVENER_HUB_TOKEN=%q, want generated-token", data)
 	}
+}
+
+func TestSpawnPinsMCPOAuthStoreRootOverOverlay(t *testing.T) {
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	envOut := filepath.Join(dir, "env.txt")
+	t.Setenv("ENV_OUT", envOut)
+	t.Setenv("EVENER_MCP_OAUTH_STORE_ROOT", "/parent-override")
+
+	env := launchconfig.ToEnv(launchconfig.EnvInputs{
+		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{Env: map[string]string{
+			"EVENER_MCP_OAUTH_STORE_ROOT": "/launch-override",
+			"UNRELATED":                   "kept",
+		}}},
+		ParentEnv: []string{
+			"EVENER_MCP_OAUTH_STORE_ROOT=/parent-a",
+			"EVENER_MCP_OAUTH_STORE_ROOT=/parent-b",
+		},
+		MCPOAuthStoreRoot: "/pinned/store",
+	})
+	var pinnedEntries []string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "EVENER_MCP_OAUTH_STORE_ROOT=") {
+			pinnedEntries = append(pinnedEntries, kv)
+		}
+	}
+	if len(pinnedEntries) != 1 || pinnedEntries[0] != "EVENER_MCP_OAUTH_STORE_ROOT=/pinned/store" {
+		t.Fatalf("MCP OAuth store root entries = %q, want only the pinned value", pinnedEntries)
+	}
+	if !slices.Contains(env, "UNRELATED=kept") {
+		t.Fatalf("unrelated launch env override was not preserved: %q", env)
+	}
+
+	bin := filepath.Join(dir, "fake-evener")
+	script := `#!/bin/sh
+if [ "$1" = "launch-check" ]; then
+  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log"]}\n'
+  exit 0
+fi
+if [ "$1" = "serve" ]; then
+  env > "$ENV_OUT"
+  mkdir -p "$EVENER_RUN_DIR"
+  cat > "$EVENER_RUN_DIR/$$.json" <<EOF
+{"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
+EOF
+  sleep 1
+  exit 0
+fi
+exit 2
+`
+	writeFakeEvener(t, bin, script)
+
+	pinned := filepath.Join(dir, "host-state", "mcp-oauth")
+	cfg := DefaultConfig()
+	cfg.SpawnTimeout = 2 * time.Second
+	spawner := HubSpawner{Cfg: cfg, EvenerBinary: bin, RunDir: runDir, HubToken: "generated-token", MCPOAuthStoreRoot: pinned}
+
+	if _, err := spawner.Spawn(context.Background(), hubcore.SpawnRequest{
+		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
+			Model: "ollama/test",
+			Env:   map[string]string{"EVENER_MCP_OAUTH_STORE_ROOT": "/launch-override"},
+		}},
+		WorkingDir: dir,
+		Provider:   "ollama",
+	}); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	spawnEnv := readEnvMap(t, envOut)
+	if spawnEnv["EVENER_MCP_OAUTH_STORE_ROOT"] != pinned {
+		t.Fatalf("spawn child EVENER_MCP_OAUTH_STORE_ROOT=%q, want %q", spawnEnv["EVENER_MCP_OAUTH_STORE_ROOT"], pinned)
+	}
+
+	resumeEnvOut := filepath.Join(dir, "resume-env.txt")
+	t.Setenv("ENV_OUT", resumeEnvOut)
+	if _, err := spawner.Resume(context.Background(), hubcore.ResumeRequest{
+		SessionID: "01JRESUME",
+		Resolved: launchconfig.Resolved{Effective: launchconfig.Layer{
+			Model: "ollama/test",
+			Env:   map[string]string{"EVENER_MCP_OAUTH_STORE_ROOT": "/launch-override"},
+		}},
+		WorkingDir: dir,
+	}); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	resumeEnv := readEnvMap(t, resumeEnvOut)
+	if resumeEnv["EVENER_MCP_OAUTH_STORE_ROOT"] != pinned {
+		t.Fatalf("resume child EVENER_MCP_OAUTH_STORE_ROOT=%q, want %q", resumeEnv["EVENER_MCP_OAUTH_STORE_ROOT"], pinned)
+	}
+
+	ownerEnv := envMap(spawner.acpOwnerEnvironment(acpprofile.Profile{}, nil, filepath.Join(dir, "acp-state")))
+	if ownerEnv["EVENER_MCP_OAUTH_STORE_ROOT"] != pinned {
+		t.Fatalf("ACP owner EVENER_MCP_OAUTH_STORE_ROOT=%q, want %q", ownerEnv["EVENER_MCP_OAUTH_STORE_ROOT"], pinned)
+	}
+}
+
+func readEnvMap(t *testing.T, path string) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read child env %s: %v", path, err)
+	}
+	return envMap(strings.Split(strings.TrimSpace(string(data)), "\n"))
 }
 
 func TestHubSpawnerSpawnUsesConfiguredXDGStateHomeForStateDir(t *testing.T) {

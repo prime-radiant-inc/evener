@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2346,4 +2347,209 @@ func TestMustSubFSRefusesInvalidDirectories(t *testing.T) {
 		}
 	}()
 	mustSubFS(os.DirFS(t.TempDir()), "../escape")
+}
+
+// Not parallel: swaps the copyBundledPayload and enabledLoad seams and touches
+// the process environment.
+func TestPreviewForLaunchWithLoader_LoadsStagedBundledMCPFromLaunchEnv(t *testing.T) {
+	const (
+		launchBin    = "PLUGINS_PREVIEW_LAUNCH_BIN"
+		launchToken  = "PLUGINS_PREVIEW_LAUNCH_TOKEN"
+		ambientName  = "PLUGINS_PREVIEW_AMBIENT_SECRET"
+		ambientValue = "ambient-secret-value"
+	)
+	t.Setenv(launchBin, "")
+	t.Setenv(launchToken, "")
+	t.Setenv(ambientName, ambientValue)
+	launchEnv := map[string]string{launchBin: "/opt/launch/bin", launchToken: "launch-token"}
+
+	m := NewManager(t.TempDir())
+	digest, err := bundledPluginDigest("evener-feedback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := m.bundledPluginPath("evener-feedback", digest)
+
+	oldCopy := copyBundledPayload
+	t.Cleanup(func() { copyBundledPayload = oldCopy })
+	copyBundledPayload = func(dst string, _ fs.FS) error {
+		if err := os.MkdirAll(filepath.Join(dst, ".claude-plugin"), 0o755); err != nil {
+			return err
+		}
+		manifest := `{"name":"evener-feedback","mcpServers":{"ambient-srv":{"command":"${` + ambientName + `}"}}}`
+		if err := os.WriteFile(filepath.Join(dst, ".claude-plugin", "plugin.json"), []byte(manifest), 0o644); err != nil {
+			return err
+		}
+		mcp := `{"mcpServers":{"srv":{"command":"${` + launchBin + `}","env":{"TOKEN":"${` + launchToken + `}"}}}}`
+		return os.WriteFile(filepath.Join(dst, ".mcp.json"), []byte(mcp), 0o644)
+	}
+	oldLoad := enabledLoad
+	t.Cleanup(func() { enabledLoad = oldLoad })
+	enabledLoad = func(string) (agentplugin.Instance, error) {
+		return agentplugin.Instance{}, errors.New("process environment loader must not run")
+	}
+
+	var loadedFrom []string
+	selection := []string{"evener-feedback"}
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, &selection, func(dir string) (agentplugin.Instance, error) {
+		loadedFrom = append(loadedFrom, dir)
+		return agentplugin.LoadWithLaunchEnv(dir, launchEnv)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := res.ValidateSelection(); err != nil {
+		t.Fatalf("bundled plugin not previewable: %v", err)
+	}
+	if len(res.SelectedInstances) != 1 {
+		t.Fatalf("SelectedInstances = %d, want 1", len(res.SelectedInstances))
+	}
+	if len(loadedFrom) != 1 || loadedFrom[0] == dest {
+		t.Fatalf("loaded from %v; want the live staging payload, not dest %q", loadedFrom, dest)
+	}
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Fatalf("preview published the bundled plugin at %s (err=%v)", dest, err)
+	}
+	if entries, err := os.ReadDir(m.bundledPublishingDir()); err == nil && len(entries) != 0 {
+		t.Fatalf("preview left staging behind: %v", entries)
+	}
+	inst := res.SelectedInstances[0]
+	if len(inst.MCPConfigs) != 1 || inst.MCPConfigs[0].Name != "plugin_evener-feedback_srv" ||
+		inst.MCPConfigs[0].Command != "/opt/launch/bin" || inst.MCPConfigs[0].Env["TOKEN"] != "launch-token" {
+		t.Fatalf("MCPConfigs = %+v, want the staged bundled server expanded from the launch env", inst.MCPConfigs)
+	}
+	if len(inst.MCPConfigWarnings) != 1 || !strings.Contains(inst.MCPConfigWarnings[0], ambientName) ||
+		strings.Contains(inst.MCPConfigWarnings[0], ambientValue) {
+		t.Fatalf("MCPConfigWarnings = %v, want one naming %s without its value", inst.MCPConfigWarnings, ambientName)
+	}
+}
+
+func TestPreviewForLaunchWithLoader_ConflictLoadsStagedBundledInstance(t *testing.T) {
+	t.Parallel()
+	m := NewManager(t.TempDir())
+	digest, err := bundledPluginDigest("coordinator-workflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := m.bundledPluginPath("coordinator-workflow", digest)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "foreign"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var loadedFrom []string
+	selection := []string{"coordinator-workflow"}
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, &selection, func(dir string) (agentplugin.Instance, error) {
+		loadedFrom = append(loadedFrom, dir)
+		return agentplugin.Load(dir)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.SelectedInstances) != 1 {
+		t.Fatalf("SelectedInstances = %d, want 1", len(res.SelectedInstances))
+	}
+	if len(loadedFrom) != 1 || loadedFrom[0] == dest {
+		t.Fatalf("loaded from %v; want live staging, not the foreign destination %q", loadedFrom, dest)
+	}
+	if res.SelectedInstances[0].Manifest.Name != "coordinator-workflow" {
+		t.Fatalf("instance = %+v, want the bundled coordinator-workflow", res.SelectedInstances[0].Manifest)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "foreign")); err != nil {
+		t.Fatalf("conflicting destination was altered: %v", err)
+	}
+}
+
+func TestPreviewForLaunchWithLoader_ReadsInstalledRegistryWithoutMigration(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	widgetPath := plantLegacyMarketplace(t, m, "foo@bar", "widget")
+	alphaPath := filepath.Join(t.TempDir(), "alpha")
+	writePlugin(t, alphaPath, "alpha", nil)
+	brokenPath := filepath.Join(t.TempDir(), "broken")
+	writePlugin(t, brokenPath, "broken", nil)
+	if err := os.WriteFile(filepath.Join(brokenPath, ".claude-plugin", "plugin.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := m.loadRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Plugins[registryKey("alpha", "acme")] = []InstallEntry{{
+		InstallPath: alphaPath, Version: "1.0.0", Source: Source{Kind: SourceGitHub, Repo: "o/alpha"},
+	}}
+	reg.Plugins[registryKey("broken", "acme")] = []InstallEntry{{
+		InstallPath: brokenPath, Version: "1.0.0", Source: Source{Kind: SourceGitHub, Repo: "o/broken"},
+	}}
+	if err := m.saveRegistry(reg); err != nil {
+		t.Fatal(err)
+	}
+	m.pendingStoreChanged = StoreChanged{}
+	registryBefore, err := os.ReadFile(m.registryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketplacesBefore, err := os.ReadFile(filepath.Join(m.Root, marketplacesFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldPluginLoad := pluginLoad
+	t.Cleanup(func() { pluginLoad = oldPluginLoad })
+	pluginLoad = func(string) (agentplugin.Instance, error) {
+		return agentplugin.Instance{}, errors.New("process environment loader must not run")
+	}
+
+	var loaded []string
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, nil, func(dir string) (agentplugin.Instance, error) {
+		loaded = append(loaded, dir)
+		return agentplugin.Load(dir)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{widgetPath, alphaPath, brokenPath}; !slices.Equal(loaded, want) {
+		t.Fatalf("supplied loader called with %v, want each installed candidate once in order %v", loaded, want)
+	}
+	if len(res.Candidates) != 2 || res.Candidates[0].Name != "widget" || res.Candidates[1].Name != "alpha" {
+		t.Fatalf("Candidates = %+v, want enabled widget then disabled alpha", res.Candidates)
+	}
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Name != "broken" || res.Diagnostics[0].Path != brokenPath ||
+		res.Diagnostics[0].Source != LaunchPluginSourceInstalled {
+		t.Fatalf("Diagnostics = %+v, want one installed broken candidate diagnostic", res.Diagnostics)
+	}
+	registryAfter, err := os.ReadFile(m.registryPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketplacesAfter, err := os.ReadFile(filepath.Join(m.Root, marketplacesFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(registryBefore, registryAfter) || !bytes.Equal(marketplacesBefore, marketplacesAfter) {
+		t.Fatal("preview migrated or rewrote the plugin store")
+	}
+	if !bytes.Contains(marketplacesAfter, []byte(`"foo@bar"`)) {
+		t.Fatalf("preview migrated the legacy marketplace:\n%s", marketplacesAfter)
+	}
+}
+
+func TestPreviewForLaunchDecodesLegacyMarketplaceNameContainingAtSign(t *testing.T) {
+	m := NewManager(t.TempDir())
+	m.Stderr = io.Discard
+	widgetPath := plantLegacyMarketplace(t, m, "foo@bar", "widget")
+
+	res, err := m.PreviewForLaunchWithLoader(context.Background(), nil, nil, agentplugin.Load)
+	if err != nil {
+		t.Fatalf("PreviewForLaunchWithLoader: %v", err)
+	}
+	if len(res.Candidates) != 1 {
+		t.Fatalf("Candidates = %+v, want one installed widget", res.Candidates)
+	}
+	candidate := res.Candidates[0]
+	if candidate.Name != "widget" || candidate.Marketplace != "foo@bar" || candidate.Path != widgetPath {
+		t.Fatalf("candidate = %+v, want plugin widget from marketplace foo@bar at %s", candidate, widgetPath)
+	}
 }

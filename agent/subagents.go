@@ -1473,6 +1473,9 @@ func subagentConfigFromFrozenDescriptor(frozenConfig schema.ConfigSnapshot, pare
 	subCfg.LLMSleep = parentCfg.LLMSleep
 	subCfg.clock = parentCfg.clock
 	subCfg.StateDir = parentCfg.StateDir
+	// A delegate shares the host-local MCP OAuth store of the process hosting
+	// the tree now, like StateDir; the snapshot cannot carry that runtime root.
+	subCfg.MCPOAuthStoreRoot = parentCfg.MCPOAuthStoreRoot
 	subCfg.AcquireSessionOwnership = parentCfg.AcquireSessionOwnership
 	subCfg.ExportATIFPath = parentCfg.ExportATIFPath
 	subCfg.ExportATIFProviderHandles = parentCfg.ExportATIFProviderHandles

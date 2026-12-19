@@ -455,13 +455,10 @@ func splitKey(key string) (plugin, marketplace string) {
 }
 
 // List returns every installed plugin. It reads the registry without the
-// store lock, and splitKey parses each key at its last '@', so it runs behind
-// the migration barrier (loadMigratedMarketplaces) like the marketplace
-// listing does: in a store that still records "foo@bar", the key
-// widget@foo@bar reads as plugin "widget@foo" from marketplace "bar" until
-// the migration has renamed that marketplace. The marketplaces themselves are
-// none of this listing's business, so the barrier's lock is released again
-// before the registry is read.
+// store lock and runs behind the migration barrier (loadMigratedMarketplaces)
+// like the marketplace listing does, so it observes the store after its
+// legacy marketplace names have been migrated; the barrier's lock is released
+// again before the registry is read.
 // RegistryStamp is the stat identity of the installed-plugin registry file:
 // it moves on every install, uninstall, enable, or upgrade that changes what
 // List reads. It does not cover in-place changes to installed files — pair
@@ -490,13 +487,30 @@ func (m *Manager) RegistryStamp() RegistryStamp {
 }
 
 func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
-	if _, err := m.loadMigratedMarketplaces(ctx, installAcquireLock); err != nil {
+	mk, err := m.loadMigratedMarketplaces(ctx, installAcquireLock)
+	if err != nil {
 		return nil, err
 	}
 	reg, err := m.loadRegistry()
 	if err != nil {
 		return nil, err
 	}
+	out := registryListItems(reg, mk)
+	for i := range out {
+		out[i].Broken = installValidateDir(out[i].InstallPath) != nil
+		out[i].UpdateAvailable = m.updateAvailable(registryKey(out[i].Plugin, out[i].Marketplace), out[i].GitCommitSha)
+	}
+	return out, nil
+}
+
+// registryListItems converts installed registry entries to their listing
+// shape, ordered by plugin then marketplace. Keys are split against mk's
+// recorded marketplace names so a legacy name containing '@' still decodes at
+// its real boundary; keys without a recorded owner fall back to splitKey. It
+// reads only the supplied snapshots so preview can enumerate installed
+// candidates without the migration barrier or process-environment validation
+// List performs.
+func registryListItems(reg Registry, mk Marketplaces) []ListItem {
 	// Non-nil even when nothing is installed: callers (cmd/evener/plugincmd.go's
 	// `list --json`) JSON-encode this directly, and a nil slice would encode as
 	// `null` instead of `[]`.
@@ -507,18 +521,19 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 		}
 		e := entries[0]
 		plugin, marketplace := splitKey(key)
+		if owner, ok := registryKeyOwner(key, mk); ok {
+			plugin, marketplace = strings.TrimSuffix(key, "@"+owner), owner
+		}
 		out = append(out, ListItem{
-			Plugin:          plugin,
-			Marketplace:     marketplace,
-			Version:         e.Version,
-			Enabled:         e.Enabled,
-			AutoUpgrade:     e.AutoUpgrade,
-			Broken:          installValidateDir(e.InstallPath) != nil,
-			InstallPath:     e.InstallPath,
-			GitCommitSha:    e.GitCommitSha,
-			InstalledAt:     e.InstalledAt,
-			LastUpdated:     e.LastUpdated,
-			UpdateAvailable: m.updateAvailable(key, e.GitCommitSha),
+			Plugin:       plugin,
+			Marketplace:  marketplace,
+			Version:      e.Version,
+			Enabled:      e.Enabled,
+			AutoUpgrade:  e.AutoUpgrade,
+			InstallPath:  e.InstallPath,
+			GitCommitSha: e.GitCommitSha,
+			InstalledAt:  e.InstalledAt,
+			LastUpdated:  e.LastUpdated,
 		})
 	}
 	slices.SortFunc(out, func(a, b ListItem) int {
@@ -527,7 +542,7 @@ func (m *Manager) List(ctx context.Context) ([]ListItem, error) {
 		}
 		return cmp.Compare(a.Marketplace, b.Marketplace)
 	})
-	return out, nil
+	return out
 }
 
 // UpdateAll upgrades every installed plugin that can upgrade: a git-backed

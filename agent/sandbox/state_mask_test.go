@@ -144,9 +144,10 @@ func TestStateRootCredentialMaskLeavesManagedWorktreesUsable(t *testing.T) {
 func TestStateRootMaskIsIndependentOfTheConfigDenylist(t *testing.T) {
 	root := mainRepo(t)
 	host := bwrapHost()
-	host.EvenerStateRoot = "/xdg-state/evener"
+	stateRoot := filepath.Join(canonicalTempDir(t), "xdg-state", "evener")
+	host.EvenerStateRoot = stateRoot
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeReadOnly, Network: new(true), DenylistRemove: []string{".config/evener"}}, host, root)
-	if rp.FileToolCanRead("/xdg-state/evener/auth-token") {
+	if rp.FileToolCanRead(filepath.Join(stateRoot, "auth-token")) {
 		t.Errorf("removing ~/.config/evener from the denylist must not unmask the state root: %v", rp.MaskedPaths)
 	}
 }

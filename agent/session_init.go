@@ -858,6 +858,9 @@ type RestoreSessionConfig struct {
 	// the live parent's, replacing whatever the delegate saved.
 	parentMemoryProjectID string
 	StateDir              string
+	// MCPOAuthStoreRoot is the restorer's host-local MCP OAuth credential store
+	// root; runtime-only, replacing whatever the snapshot could not carry.
+	MCPOAuthStoreRoot string
 	// RendezvousDir is the hosting daemon's rendezvous run directory, the
 	// same field SessionConfig carries — see its doc there. The host that
 	// resolved it for its own registration supplies it here too.
@@ -1096,6 +1099,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
+	cfg.MCPOAuthStoreRoot = restoreCfg.MCPOAuthStoreRoot
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
 	cfg.Project = restoreCfg.Project
 	cfg.ResolveProfile = restoreCfg.ResolveProfile
