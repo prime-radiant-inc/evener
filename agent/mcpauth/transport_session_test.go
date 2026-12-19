@@ -2354,21 +2354,38 @@ func TestAuthenticator_RacingCold401DoesNotCrossAccounts(t *testing.T) {
 		t.Parallel()
 		store := newTestStore(t)
 		cfg := transportTestConfig()
-		oauthServer, script := newTransportOAuthServer(t)
+		var tokenRequests atomic.Int32
+		oauthServer := newQuietTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			base := "https://" + r.Host
+			switch r.URL.Path {
+			case "/mcp":
+				if r.Header.Get("Authorization") == "Bearer token-same-a" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"ok":true}`)
+					return
+				}
+				w.Header().Set("WWW-Authenticate", transportChallengeHeader(base+"/prm", "", "files:read"))
+				w.WriteHeader(http.StatusUnauthorized)
+			case "/prm":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(flowTestProtectedResource(base+"/mcp", []string{"files:read", "files:write"}, base))
+			case "/.well-known/oauth-authorization-server":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(oauthAuthServerMetadataAt(base, base))
+			case "/token":
+				tokenRequests.Add(1)
+				http.NotFound(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
 		endpoint := oauthServer.URL + "/mcp"
-		transportScriptMetadata(script, oauthServer, endpoint, oauthServer.URL)
-		script.handle("/mcp",
-			transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"),
-			transportChallengeResponse(oauthServer.URL+"/prm", "", "files:read"),
-			transportOKResponse(),
-			transportOKResponse(),
-		)
 		recA := seedTransportToken(t, store, oauthServer.URL, endpoint, "token-same-a", "refresh-same-a")
 		recA.SignInID = "signin-same-a"
 		recA.SignInGeneration = 1
 		saveStoreTestToken(t, store, recA)
 
-		auth := NewAuthenticator(store, oauthServer.Client)
+		auth := NewAuthenticator(store, oauthServer.Client())
 		auth.Now = func() time.Time { return transportTestNow }
 		client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 		if err != nil {
@@ -2391,6 +2408,9 @@ func TestAuthenticator_RacingCold401DoesNotCrossAccounts(t *testing.T) {
 			if callErr := <-errs; callErr != nil {
 				t.Fatalf("concurrent same-account cold call failed: %v", callErr)
 			}
+		}
+		if got := tokenRequests.Load(); got != 0 {
+			t.Fatalf("token endpoint requests = %d, want 0", got)
 		}
 	})
 }
