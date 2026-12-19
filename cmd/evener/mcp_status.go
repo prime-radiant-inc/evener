@@ -59,20 +59,17 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	}
 	opts.stateDirSet = flagSetHas(fs, "state-dir")
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stopSignals()
-
 	dir, err := opts.workingDir()
 	if err != nil {
 		return sanitizeMCPError(err)
 	}
-	result, err := opts.resolveConfigs(ctx, dir)
+	result, err := opts.resolveConfigs(context.Background(), dir)
 	if err != nil {
-		if ctx.Err() != nil {
-			return mcpStatusInterrupted()
-		}
 		return sanitizeMCPError(resolveConfigAuthError(err))
 	}
+
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stopSignals()
 	if ctx.Err() != nil {
 		return mcpStatusInterrupted()
 	}

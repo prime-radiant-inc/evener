@@ -293,6 +293,29 @@ func TestExpandEnvVarsCommandFailure(t *testing.T) {
 	}
 }
 
+func TestLoadFileOAuthHelperErrorOmitsStderr(t *testing.T) {
+	valueexpr.ResetForTest()
+	t.Cleanup(valueexpr.ResetForTest)
+	valueexpr.RunCommand = func(string, []string) (string, error) {
+		return "", &valueexpr.CommandError{Status: 7, Detail: "secret-credential-marker"}
+	}
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"alpha":{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client","clientSecret":"$(credential-helper)"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadFile(path)
+	if err == nil {
+		t.Fatal("LoadFile succeeded despite credential helper failure")
+	}
+	got := err.Error()
+	if !strings.Contains(got, "oauth.clientSecret") || !strings.Contains(got, "status 7") {
+		t.Fatalf("OAuth helper error = %q, want field and exit status", got)
+	}
+	if strings.Contains(got, "secret-credential-marker") {
+		t.Fatalf("OAuth helper error leaked helper stderr: %q", got)
+	}
+}
+
 // Command expressions expand in every field MCP config expands: the server
 // command, args, env values, the URL, and headers.
 func TestExpandEnvVars_CommandInConfigLoading(t *testing.T) {

@@ -660,15 +660,24 @@ func expandOAuthField(expand func(string) (string, error), field, raw string, mo
 			if isLogoutUnavailable(err) {
 				return "", false, nil
 			}
-			return "", false, fmt.Errorf("expanding oauth.%s: %w", field, err)
+			return "", false, fmt.Errorf("expanding oauth.%s: %w", field, safeOAuthExpansionError(err))
 		}
 		return expanded, true, nil
 	}
 	expanded, err := expand(raw)
 	if err != nil {
-		return "", false, fmt.Errorf("expanding oauth.%s: %w", field, err)
+		return "", false, fmt.Errorf("expanding oauth.%s: %w", field, safeOAuthExpansionError(err))
 	}
 	return expanded, true, nil
+}
+
+// safeOAuthExpansionError reports a credential-helper failure by status or
+// timeout without carrying helper stderr, which may contain secrets.
+func safeOAuthExpansionError(err error) error {
+	if commandErr, ok := errors.AsType[*valueexpr.CommandError](err); ok {
+		return &valueexpr.CommandError{Status: commandErr.Status, Timeout: commandErr.Timeout}
+	}
+	return err
 }
 
 func isUnavailableEnvVar(err error) bool {

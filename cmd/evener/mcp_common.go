@@ -69,7 +69,7 @@ func (o *mcpCommonOptions) workingDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := strings.TrimSpace(o.dir)
+	dir := o.dir
 	if dir == "" {
 		return cwd, nil
 	}
@@ -83,7 +83,7 @@ func (o *mcpCommonOptions) workingDir() (string, error) {
 // directory. Without it a stale path silently resolves the user-only launch
 // config, letting a named logout act on a server from another scope.
 func (o *mcpCommonOptions) validateExplicitDir() error {
-	if strings.TrimSpace(o.dir) == "" {
+	if o.dir == "" {
 		return nil
 	}
 	dir, err := o.workingDir()
