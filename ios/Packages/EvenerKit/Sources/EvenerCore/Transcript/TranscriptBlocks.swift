@@ -127,26 +127,34 @@ extension TranscriptBlock.Content {
     /// Whether the block is a row: one line of the conversation's work in a
     /// slot a tap target tall, which brings the space above and below its
     /// words. A machinery line is one, and so is a notice, whether or not
-    /// it folds, and a warning, whether or not the thread placed it. A quiet
-    /// note is the agent speaking, set as a reply is.
+    /// it folds, a warning, whether or not the thread placed it, and an older
+    /// failed turn. The failed turn Retry can act on is a card. A quiet note
+    /// is the agent speaking, set as a reply is.
     public var takesSlot: Bool {
-        if isMachinery || isWarning { return true }
+        if isMachinery || isWarning || isOlderFailedTurn { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
         return !notice.isQuietNote
     }
 
     /// Whether the block is a small thing beside the conversation: a
     /// thought, a call or an action group, a notice or notification, a
-    /// warning, the person's note, a turn's metrics, a time marker. A quiet
-    /// note stands apart as a reply does.
+    /// warning, an older failed turn, the person's note, a turn's metrics, a
+    /// time marker. A quiet note stands apart as a reply does.
     var isAside: Bool {
-        if isMachinery || isWarning { return true }
+        if isMachinery || isWarning || isOlderFailedTurn { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
         case .notice(let notice): return !notice.isQuietNote
         case .note, .metrics, .time: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
         }
+    }
+
+    /// Whether the block is a failed turn Retry no longer acts on.
+    private var isOlderFailedTurn: Bool {
+        guard case .row(let row, _) = self, case .failure(let failure) = row.content, case .turn = failure.kind
+        else { return false }
+        return !failure.isRetryable
     }
 
     /// Whether the block is a warning: one the thread could not place in a
@@ -285,14 +293,17 @@ extension TranscriptBlock {
                 let opens = activity.family == .reasoning
                     ? verbosity.vector.thinkingOpenByDefault : verbosity.stepDetailsOpenByDefault
                 append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: opens)), row: row, joins: .machinery(row.turnId))
-            case .failure(let failure):
+            case .failure(var failure):
                 // A thought its turn cut short is still a thought.
                 let joins: Group
                 if case .thought = failure.kind { joins = .machinery(row.turnId) } else { joins = .other }
-                append(row.key, .row(row, isOpen: isOpen(row.key)), row: row, joins: joins)
+                var shown = row
                 if case .turn = failure.kind, row.turnId != nil, row.turnId == retryableFailureTurnId {
-                    blocks[blocks.count - 1].isRetryableFailure = true
+                    failure.isRetryable = true
+                    shown.content = .failure(failure)
                 }
+                append(row.key, .row(shown, isOpen: isOpen(row.key)), row: shown, joins: joins)
+                blocks[blocks.count - 1].isRetryableFailure = failure.isRetryable
             case .attachments(let attachments):
                 // Images name the row they belong to by its transcript key,
                 // and a row without one by its id, which their own id holds.

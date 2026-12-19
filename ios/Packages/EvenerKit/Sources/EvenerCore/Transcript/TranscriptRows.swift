@@ -262,6 +262,9 @@ public struct Failure: Hashable, Sendable {
     /// For a thought, the round key it took while it was a trace row, so
     /// the thought keeps its row when its turn's end redacts it.
     public var displayKey: String? = nil
+    /// For a turn's failure, whether Retry can still act on it, which makes
+    /// it a card rather than a row. Arranging the transcript decides it.
+    public internal(set) var isRetryable = false
 }
 
 /// One image a row produced.
