@@ -337,6 +337,28 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(once?.appliedChanges == DiffStats(added: 2, removed: 1))
     }
 
+    @Test func aPatchThatDeletesAFileWithoutItsLinesHasNoAppliedChanges() {
+        func patch(_ text: String) -> Activity? {
+            let arguments = String(decoding: try! JSONEncoder().encode(["patch": text]), as: UTF8.self)
+            let item = makeItem("p", "commandExecution", status: "completed") {
+                $0.toolName = "apply_patch"
+                $0.argumentsJSON = arguments
+            }
+            return activity(timeline([item], status: "completed").first)
+        }
+
+        let deleteOnly = patch("*** Begin Patch\n*** Delete File: old.txt\n*** End Patch\n")
+        #expect(deleteOnly?.state == .completed)
+        #expect(deleteOnly?.appliedChanges == nil)
+        let withAnUpdate = patch(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** Delete File: old.txt\n*** End Patch\n")
+        #expect(withAnUpdate?.appliedChanges == nil)
+
+        let recordedDeletion = patch(
+            "diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n")
+        #expect(recordedDeletion?.appliedChanges == DiffStats(added: 0, removed: 2))
+    }
+
     @Test func aPatchWhoseArgumentsTheOutlineLeftOutHasNoAppliedChanges() {
         func patchStep(_ arguments: String?) -> Activity? {
             let item = makeItem("p", "commandExecution", status: "completed") {
@@ -350,7 +372,7 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(patchStep(nil)?.appliedChanges == nil)
 
         let deletion = #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#
-        #expect(patchStep(deletion)?.appliedChanges == DiffStats(added: 0, removed: 0))
+        #expect(patchStep(deletion)?.appliedChanges == nil)
     }
 
     /// Each shape of a completed edit or patch's arguments, the folded row's
@@ -369,7 +391,7 @@ private func kindName(_ row: TranscriptRow) -> String {
              #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n*** Move to: c.txt\n@@\n-one\n+two\n*** End Patch\n"}"#,
              DiffStats(added: 1, removed: 1)),
             ("patch, delete", "apply_patch",
-             #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#, DiffStats(added: 0, removed: 0)),
+             #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#, nil),
             ("patch, arguments left out", "apply_patch", "", nil),
             ("patch, no arguments", "apply_patch", nil, nil),
         ]

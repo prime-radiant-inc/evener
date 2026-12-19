@@ -99,6 +99,16 @@ func diffStats(_ text: String) -> DiffStats {
     return DiffStats(added: added, removed: removed)
 }
 
+/// The lines a patch adds and removes, when the patch says. Nil when it
+/// deletes a file without recording that file's lines, so how many lines it
+/// removed is unknown.
+func knownPatchStats(_ patch: String) -> DiffStats? {
+    let deletesUnrecordedLines = UnifiedDiff(parsing: patch).files.contains { file in
+        file.change == .deleted && !file.rows.contains { $0.kind == .removed }
+    }
+    return deletesUnrecordedLines ? nil : diffStats(patch)
+}
+
 /// The files a v4a patch touches, in order, each once, from its
 /// "*** Add/Update/Delete File:" headers.
 func patchFiles(_ patch: String) -> [String] {

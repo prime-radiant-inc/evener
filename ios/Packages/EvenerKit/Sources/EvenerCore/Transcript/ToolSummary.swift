@@ -132,7 +132,8 @@ public enum ToolSummary: Hashable, Sendable {
     case editFile(path: String?, diff: DiffStats?)
     case writeFile(path: String?)
     /// `diff` is nil when the arguments carry no patch, as when the history
-    /// outline left out a large call's arguments.
+    /// outline left out a large call's arguments, or when the patch deletes a
+    /// file without recording its lines.
     case applyPatch(files: [String], diff: DiffStats?)
     /// The command without a redundant leading cd, trimmed; nil when blank.
     case shell(command: String?)
@@ -196,7 +197,7 @@ extension ToolSummary {
             self = .writeFile(path: filePath(args))
         case "apply_patch":
             let patch = args.string("patch")
-            self = .applyPatch(files: patch.map(patchFiles) ?? [], diff: patch.map(diffStats))
+            self = .applyPatch(files: patch.map(patchFiles) ?? [], diff: patch.flatMap(knownPatchStats))
         case "grep", "grep_files", "grep_search":
             let pattern = args.string("pattern")?.nonEmpty
             self = .grep(
