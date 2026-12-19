@@ -394,6 +394,8 @@ final class TranscriptTests: EvenerUITestCase {
         // The notice's watch is this session's own, so its details say whom it notifies.
         waitFor("overview.watch.notifies")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
+        // The hub's record of the watch, not the note its notification carried.
+        XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.note"].exists)
         shot("watch-notice-detail")
         tap("overview.watch.go.job")
         waitFor("jobLog.output")

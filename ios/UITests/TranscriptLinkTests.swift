@@ -40,10 +40,17 @@ final class TranscriptLinkTests: EvenerUITestCase {
         waitFor(first("transcript.go.agent.", in: element(call.identifier)))
     }
 
-    func testALaunchWithNoAgentYetGoesNowhere() {
+    func testALaunchStillWaitingForItsAgentGoesNowhereAndAFinishedOneIsAStep() {
         launch("-demo", "idle", "-session", rateLimiterReview)
-        let call = recordedLinkRow("delegate")
-        let row = waitFor(first("transcript.go.agent", in: call))
+        // The launch that finished without naming its agent opens as a call.
+        let finished = recordedLinkRow("delegate")
+        XCTAssertTrue(finished.buttons["transcript.step"].exists)
+        XCTAssertFalse(first("transcript.go.agent", in: finished).exists)
+        // The launch still in flight goes nowhere yet.
+        let row = waitFor(element("transcript.go.agent"))
+        let call = app.descendants(matching: .any).containing(.any, identifier: "transcript.go.agent")
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.delegate.")).firstMatch
+        XCTAssertNotEqual(call.identifier, finished.identifier)
         XCTAssertEqual(call.buttons.count, 0)
         shot("agent-started-nowhere")
         row.tap()
