@@ -280,7 +280,14 @@ extension TranscriptBlock {
         // The first row of what comes after the row being arranged.
         var upcoming: TranscriptRow?
 
+        func heldByFind(_ row: TranscriptRow) -> TranscriptRow {
+            var held = row
+            held.heldByFind = findDisclosures[row.key] != nil
+            return held
+        }
+
         func appendStep(_ step: TranscriptRow) {
+            let step = heldByFind(step)
             let open = isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)
             if step.isFailedStep {
                 append(step.key, .row(step, isOpen: open), row: step, joins: .other)
@@ -313,7 +320,8 @@ extension TranscriptBlock {
             case .activity(let activity):
                 let opens = activity.family == .reasoning
                     ? verbosity.vector.thinkingOpenByDefault : verbosity.stepDetailsOpenByDefault
-                append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: opens)), row: row, joins: .machinery(row.turnId))
+                append(row.key, .row(heldByFind(row), isOpen: isOpen(row.key, byDefault: opens)), row: row,
+                       joins: .machinery(row.turnId))
             case .failure(var failure):
                 // A thought its turn cut short is still a thought.
                 let joins: Group

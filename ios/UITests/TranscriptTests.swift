@@ -2450,6 +2450,35 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
+    /// A launch or a message Find stops on opens as its call, so the words
+    /// it matched show: a launch's prompt, a message's reply, and words
+    /// past what the message's row shows.
+    func testFindShowsTheWordsALaunchOrAMessageMatched() {
+        for level in ["intent", "chat"] {
+            launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+            setTranscriptVerbosity(level)
+            for (words, tool) in [("outbound request", "delegate"), ("running in background", "delegate_send"),
+                                  ("quarantine", "delegate_send")] {
+                tap("conversation.find")
+                type(words, into: "find.field")
+                let passage = waitFor("find.passage")
+                let call = passage.descendants(matching: .any)
+                    .matching(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call.\(tool).")).firstMatch
+                XCTAssertTrue(call.waitForExistence(timeout: Self.patience), "\(words) at \(level)")
+                let shown = call.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS[c] %@ OR value CONTAINS[c] %@", words, words)).firstMatch
+                XCTAssertTrue(shown.waitForExistence(timeout: Self.patience), "\(words) at \(level)")
+                shot("find-\(tool)-\(level)-\(words.split(separator: " ").first ?? "")")
+                tap("find.done")
+                waitUntilGone(element("find.field"))
+            }
+            // Once Find lets go, the launch goes to its agent again.
+            if level == "intent" {
+                waitFor(first("transcript.go.agent.", in: recordedLinkRow("delegate")))
+            }
+        }
+    }
+
     func testSearchResultsLandOnEachOccurrenceInOlderToolOutput() {
         openLongConversation()
         tap("conversation.find")

@@ -233,8 +233,9 @@ struct TranscriptBlockView: View, Equatable {
         if case .activity(let activity) = step.content {
             Group {
                 // Starting an agent and messaging one go to the agent in one
-                // tap; every other call opens in place.
-                if let link = scope.agentLink(for: step) {
+                // tap; every other call opens in place. While Find holds such
+                // a call it is a step again, so what matched shows.
+                if !step.heldByFind, let link = scope.agentLink(for: step) {
                     AgentLinkRow(link: link, symbol: activity.symbol, open: openAgent)
                 } else {
                     StepLine(step: step, scope: scope, agents: isOpen ? scope.inlineAgents(for: step) : [], isOpen: isOpen,

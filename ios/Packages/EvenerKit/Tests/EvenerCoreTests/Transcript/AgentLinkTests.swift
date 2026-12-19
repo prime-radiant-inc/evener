@@ -111,9 +111,41 @@ import Testing
         let survey = "local:" + DemoWorld.sessionID(title: "Survey retry call sites", in: DemoProjects.harbor)
         let parent = DemoHub.ref(of: .working).split(separator: ":").last.map(String.init) ?? ""
         let loadTest = "dlg_" + DemoIDs.hex(of: "delegate:\(parent):backoff-load-test", count: 12)
+        #expect(!launch.isRunning && !send.isRunning)
         #expect(launch.agent?.target == .transcript(survey))
         #expect(send.agent?.target == .delegateID(loadTest))
         #expect(send.message?.isEmpty == false)
+    }
+
+    /// Words Find stops on: a launch's prompt, a message's reply, and the
+    /// last line of a message longer than its row shows.
+    @Test(arguments: [TranscriptVerbosity.intent, .chat])
+    @MainActor func findHoldsALaunchOrAMessageThatHoldsTheWords(_ level: TranscriptVerbosity) async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        harness.app.router.open(DemoHub.ref(of: .working))
+        let presentation = try #require(hub.conversation).presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the level") { presentation.arrangedVerbosity == level }
+        func held() -> [String] {
+            presentation.blocks.compactMap { block -> String? in
+                let row: TranscriptRow
+                switch block.content {
+                case .step(let step, _), .row(let step, _): row = step
+                default: return nil
+                }
+                guard row.heldByFind, case .activity(let activity) = row.content else { return nil }
+                return activity.toolName
+            }
+        }
+        presentation.beginFind()
+        for (words, tool) in [("outbound request", "delegate"), ("running in background", "delegate_send"),
+                              ("quarantine", "delegate_send")] {
+            presentation.setFindQuery(words, near: nil)
+            #expect(held().contains(tool), "\(words) at \(level)")
+        }
+        presentation.endFind()
+        #expect(held().isEmpty)
     }
 
     @Test @MainActor func onlyALaunchOrAMessageReadsTheLiveAgents() async throws {
@@ -166,6 +198,7 @@ import Testing
         #expect(link.kind == .started)
         #expect(link.agent == nil)
         #expect(link.name != nil)
+        #expect(link.isRunning)
     }
 
     @MainActor private func conversation(_ ref: String) async throws -> (AppHarness, SessionScope) {

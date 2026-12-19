@@ -84,7 +84,11 @@ extension DemoWorld {
                                 .joined(separator: "\n"),
                             raw: .object(["items": .array(roster), "count": .int(Int64(roster.count)), "total": .int(Int64(roster.count))]))
         let recipient = session.delegates[1].row
-        let message = "Check all **40 endpoints**. Does any receiver use up another receiver’s retry budget?"
+        let message = """
+            Check all **40 endpoints**. Does any receiver use up another receiver’s retry budget? \
+            If one does, quarantine that receiver, note which endpoint ran dry first, and time how long \
+            its window takes to free up again before you start the next run.
+            """
         let send = DemoTool(name: "delegate_send",
                             arguments: String(decoding: DemoWire.encode(["to": recipient.delegateId, "content": message]), as: UTF8.self),
                             intent: "Check that each receiver has its own budget",
