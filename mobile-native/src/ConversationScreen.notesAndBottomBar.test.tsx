@@ -376,6 +376,37 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(renderedText(tree)).toContain("HEADLINE-MARKER");
 	});
 
+	it("shows a diagnostic published after the conversation opened once the thread resyncs", async () => {
+		const ref = "ref-acp-harness-late-diagnostic";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+		});
+		const { tree, hub } = await mount(served);
+		await settle();
+		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(false);
+		Object.assign(served.evener, {
+			harnessFailure: {
+				id: "diag-late",
+				launcher: "hub",
+				class: "exited",
+				headline: "LATE-HEADLINE-MARKER",
+				nextStep: "NEXT-STEP-MARKER",
+				elapsedMs: 10,
+				exit: {},
+				resolution: {},
+			},
+			harnessFailureText: "LATE-TEXT-MARKER",
+		});
+		act(() => hub.notify({ method: "evener/thread/resync", params: { ref, threadId: served.id } } as AnyNotification));
+		await settle();
+		expect(hasTestID(tree, "thread-harness-diagnostic")).toBe(true);
+		expect(renderedText(tree)).toContain("LATE-HEADLINE-MARKER");
+	});
+
 	describe("a saved harness failure on a thread that offers Resume harness", () => {
 		const savedFailure = {
 			id: "diag-saved",

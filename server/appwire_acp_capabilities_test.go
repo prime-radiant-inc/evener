@@ -131,3 +131,35 @@ func TestACPHarnessDiagnosticAnnouncesProjectedStatusMidTurn(t *testing.T) {
 		t.Fatalf("announced activeTurnId = %q, want t1", statuses[0].ActiveTurnID)
 	}
 }
+
+// A diagnostic that publishes after a client opened the thread, or clears
+// after a Resume, reaches that client only as a re-read: the status frame
+// carries no diagnostic fields.
+func TestACPHarnessDiagnosticAsksOpenClientsToReread(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	setAppIdentity(t, s, "local", "th_1")
+	for _, step := range []struct {
+		name    string
+		publish func()
+	}{
+		{"set", func() { s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail") }},
+		{"clear", func() { s.SetACPHarnessDiagnostic(nil, "") }},
+	} {
+		cursor := s.appNotifier.CurrentSequence()
+		step.publish()
+		resyncs := 0
+		for _, n := range s.AppNotificationsAfter(cursor, "th_1") {
+			if n.Notification.Method != appwire.NotifyEvenerThreadResync {
+				continue
+			}
+			if p := notificationParams[appwire.ThreadResyncParams](t, n); p.ThreadID != "th_1" || p.Ref != "local:th_1" {
+				t.Fatalf("%s: resync targets %+v", step.name, p)
+			}
+			resyncs++
+		}
+		if resyncs != 1 {
+			t.Fatalf("%s: published %d resyncs, want 1", step.name, resyncs)
+		}
+	}
+}
