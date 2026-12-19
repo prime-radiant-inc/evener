@@ -713,6 +713,8 @@ private struct TranscriptList: View {
     @Environment(\.readingBodyFont) private var bodyFont
     @Environment(\.comfortableSpacing) private var comfortableSpacing
     @Environment(\.markdownLinks) private var links
+    /// A passage Find shows inside an open action group stands past it.
+    private let column = MarkColumn()
 
     static let approvalID = "transcript.activeApproval"
 
@@ -812,7 +814,7 @@ private struct TranscriptList: View {
         let passage = FindPassage(result: match, includesContext: !useExactAnchor)
             .accessibilityIdentifier("find.passage")
             .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(TranscriptTime(timestamp: navigating && block.memberOf == nil ? block.timestamp : nil))
+        let time = TranscriptTime(timestamp: navigating ? block.timestamp : nil)
         if let inline, !useExactAnchor {
             inline
                 .equatable()
@@ -833,6 +835,7 @@ private struct TranscriptList: View {
                 fragment(before, style: splitStyle).id(block.id)
             }
             passage
+                .modifier(time)
                 .modifier(splitStyle)
                 .padding(.vertical, 6)
                 .id(match.anchor)
@@ -841,10 +844,31 @@ private struct TranscriptList: View {
             // Find needs a distinct identity here or the lazy stack can reuse
             // the folded row from the ordinary list instead of showing the match.
             row(block, words: words, anchor: finding ? match.sourceAnchor : nil, showsTime: !navigating)
-            passage
-                .textStyle(.message)
-                .padding(.vertical, 8)
-                .id(match.anchor)
+            // The two branches stay apart because `time` sits in a different
+            // place in each. A member's passage takes it after its padding and
+            // rail, so a time-reveal pull slides the rail with the words.
+            // Any other passage takes it before its padding, so its clock
+            // stands level with its first line.
+            if block.memberOf != nil {
+                // Under a member of an open action group, the passage stands
+                // on the members' words' edge, and the line that joins them
+                // runs on beside it to the member after it.
+                passage
+                    .textStyle(.message)
+                    .padding(.vertical, 8)
+                    .padding(.leading, column.width)
+                    .background(alignment: .topLeading) {
+                        if !block.isLastMember { GroupRail(above: 0, hasMark: false, continues: true) }
+                    }
+                    .modifier(time)
+                    .id(match.anchor)
+            } else {
+                passage
+                    .modifier(time)
+                    .textStyle(.message)
+                    .padding(.vertical, 8)
+                    .id(match.anchor)
+            }
         }
     }
 

@@ -320,11 +320,13 @@ final class TranscriptTests: EvenerUITestCase {
         let transcript = waitFor("transcript")
         let step = waitFor("transcript.step")
         let folded = try XCTUnwrap(step.value as? String)
+        let group = waitFor("transcript.actionGroup")
+        let groupState = try XCTUnwrap(group.value as? String)
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
-        // A sent message, two replies and one call. VoiceOver can reach
-        // their times without the pull.
+        // A sent message, two replies and the count line over one call.
+        // VoiceOver can reach their times without the pull.
         waitUntil("the recorded times are readable without a pull") { clocks.count == 4 }
-        let clock = try XCTUnwrap(clocks.allElementsBoundByIndex.first { step.frame.contains($0.frame) })
+        let clock = try XCTUnwrap(clocks.allElementsBoundByIndex.first { group.frame.contains($0.frame) })
         let spoken = clock.label
         XCTAssertFalse(spoken.isEmpty)
         XCTAssertEqual(clock.elementType, .staticText)
@@ -340,9 +342,35 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertLessThan(clockContrast(clock), 10)
         XCTAssertEqual(step.value as? String, folded)
         XCTAssertEqual(clock.label, spoken)
+        XCTAssertEqual(group.value as? String, groupState)
         XCTAssertEqual(sent.frame, before)
+        // The clock is no target of its own: a tap on it reaches its line.
         clock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        waitUntil("the call opened") { step.value as? String != folded }
+        waitUntil("the count line folded") { group.value as? String != groupState }
+    }
+
+    func testAtToolsALaterMemberPullsOutItsOwnClockAndItsRailMovesWithIt() throws {
+        let header = try openThoughtfulActionGroup("tools")
+        let calls = machinery(below: header).filter { $0.identifier.hasPrefix("transcript.call.") }
+        XCTAssertGreaterThanOrEqual(calls.count, 2, "the stretch's calls are not on screen")
+        let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp").allElementsBoundByIndex
+        // The count line carries the first call's clock; the first call does
+        // not repeat it, and the call after it has its own.
+        XCTAssertTrue(clocks.contains { header.frame.contains($0.frame) }, "the count line has no clock")
+        XCTAssertFalse(clocks.contains { calls[0].frame.contains($0.frame) }, "the first call repeats the count line's clock")
+        let later = calls[1]
+        let clock = try XCTUnwrap(clocks.first { later.frame.contains($0.frame) }, "the second call has no clock")
+        XCTAssertLessThan(clockContrast(clock), 10)
+        let before = later.frame
+        let start = later.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        pullLeft(from: start) {
+            XCTAssertGreaterThan(self.clockContrast(clock), 40)
+            // The call slides with the pull, and with it the mark column the
+            // rail is drawn down.
+            XCTAssertLessThan(later.frame.minX, before.minX)
+        }
+        XCTAssertLessThan(clockContrast(clock), 10)
+        XCTAssertEqual(later.frame, before)
     }
 
     func testTheLongConversationReadsAsAPage() {
@@ -642,8 +670,11 @@ final class TranscriptTests: EvenerUITestCase {
     func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
         openRoundingConversation("intent")
         let action = waitFor("transcript.step")
-        // A lone call at Intent is its own line, under no action count.
-        XCTAssertFalse(element("transcript.actionGroup").exists)
+        // A lone call at Intent sits under its stretch's count line, which
+        // arrives open, on the count line's edge.
+        let group = waitFor("transcript.actionGroup")
+        XCTAssertEqual(action.frame.minY, group.frame.maxY, accuracy: 0.5)
+        XCTAssertEqual(action.frame.minX, group.frame.minX, accuracy: 0.5)
         XCTAssertFalse(element("transcript.step.input").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
         XCTAssertGreaterThanOrEqual(action.frame.height, 44)
@@ -802,6 +833,23 @@ final class TranscriptTests: EvenerUITestCase {
     private func openThoughtfulActionGroup(_ preset: String) throws -> XCUIElement {
         launch("-demo", "idle", "-session", "working", "-sheet", "settings")
         setTranscriptVerbosity(preset)
+        return try firstActionGroupNearTheTop()
+    }
+
+    /// Opens the transcript-rows conversation at `preset` with its first
+    /// action group, whose calls end in one that failed and a hook that
+    /// failed, at the top of the reading area, and returns the group's
+    /// header.
+    private func openFailingActionGroup(_ preset: String) throws -> XCUIElement {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+        setTranscriptVerbosity(preset)
+        return try firstActionGroupNearTheTop()
+    }
+
+    /// Reads on from the first message to the first action group and stops
+    /// with its header near the top of the reading area, so its members are
+    /// on screen under it. Returns the header.
+    private func firstActionGroupNearTheTop() throws -> XCUIElement {
         readOnFromTheFirstMessage(until: "transcript.actionGroup")
         let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
         // Scrolling toward later messages brings the conversation's heading
@@ -816,7 +864,7 @@ final class TranscriptTests: EvenerUITestCase {
         return header
     }
 
-    /// Scrolls back to the first message of the idle working session, then
+    /// Scrolls back to the conversation's first message, then
     /// reads on a little at a time until an element with `identifier` shows:
     /// on a small screen the message fills it.
     private func readOnFromTheFirstMessage(until identifier: String) {
@@ -887,6 +935,160 @@ final class TranscriptTests: EvenerUITestCase {
         group.tap()
         waitFor(first("transcript.call.grep."))
         XCTAssertEqual(machinery(below: group).first?.identifier, "transcript.row.thought")
+    }
+
+    func testAStretchArrivesOpenUnderItsCountLineAtToolsAndFull() throws {
+        for preset in ["tools", "full"] {
+            let header = try openFailingActionGroup(preset)
+            shot("stretch-open-\(preset)")
+            // With no tap, the stretch's calls are listed under its count
+            // line: the first one right under it, on its edge.
+            let calls = machinery(below: header).filter { $0.identifier.hasPrefix("transcript.call.") }
+            XCTAssertGreaterThanOrEqual(calls.count, 2, "the stretch's calls are not listed at \(preset)")
+            let first = try XCTUnwrap(calls.first)
+            XCTAssertEqual(first.frame.minY, header.frame.maxY, accuracy: 0.5, "the first call stands apart at \(preset)")
+            XCTAssertEqual(first.frame.minX, header.frame.minX, accuracy: 0.5, "the first call stands in at \(preset)")
+        }
+    }
+
+    /// The notices, thoughts and calls on screen under `header` and above
+    /// the first reply under it, which ends its group. A reply's frame
+    /// reaches above its first line into the slot of the row over it, so a
+    /// reply is under the header, and a row above the reply, by their middles.
+    private func rows(inGroupUnder header: XCUIElement) -> [XCUIElement] {
+        let reply = onScreen(NSPredicate(format: "identifier == 'transcript.row.assistant'"))
+            .first { $0.frame.midY >= header.frame.maxY }
+        let rows = onScreen(NSPredicate(format: "identifier BEGINSWITH 'transcript.row.notice'")) + machinery(below: header)
+        return rows.filter {
+            $0.frame.minY >= header.frame.maxY - 1 && $0.frame.midY <= (reply?.frame.minY ?? .infinity)
+        }
+    }
+
+    private func notices(inGroupUnder header: XCUIElement) -> [XCUIElement] {
+        rows(inGroupUnder: header).filter { $0.identifier.hasPrefix("transcript.row.notice") }
+    }
+
+    func testAFailedHookIsTheLastMemberOfItsStretch() throws {
+        let header = try openFailingActionGroup("intent")
+        shot("failed-hook-in-its-stretch")
+        // The hook that failed after the failed call is the last row listed
+        // under the same count line, touching that call, on the members' edge.
+        let members = rows(inGroupUnder: header)
+        let hook = try XCTUnwrap(
+            members.first { $0.identifier == "transcript.row.notice.failedHook" }, "the failed hook is not inside the group")
+        XCTAssertEqual(members.map(\.frame.midY).max(), hook.frame.midY, "a member stands under the failed hook")
+        let failedCall = try XCTUnwrap(members.last { $0.identifier.hasPrefix("transcript.call.memory_write.") })
+        XCTAssertEqual(hook.frame.minY, failedCall.frame.maxY, accuracy: 0.5)
+        XCTAssertEqual(hook.frame.minX, header.frame.minX, accuracy: 0.5)
+        // Folding the count line folds the hook with the calls.
+        header.tap()
+        waitUntilGone(first("transcript.call.memory_write."))
+        XCTAssertTrue(notices(inGroupUnder: header).isEmpty, "the hook stays when its group folds")
+    }
+
+    /// Whether a mark framed `mark` stands on the line of a count line
+    /// framed `line`, in the column ahead of its words.
+    private func mark(_ mark: CGRect, isOn line: CGRect) -> Bool {
+        mark.midY > line.minY && mark.midY < line.maxY
+            && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
+    }
+
+    func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
+        let header = try openFailingActionGroup("chat")
+        shot("failure-on-closed-count-line")
+        XCTAssertFalse(first("transcript.call.").exists, "the group arrived open at Chat")
+        // The stretch with a failed call and a failed hook shows the failure
+        // on its count line; a count line over no failure shows none.
+        let failed = try XCTUnwrap(onScreen("transcript.actionGroup.failed"), "the closed count line hides its failure")
+        XCTAssertTrue(mark(failed.frame, isOn: header.frame), "the mark \(failed.frame) is off the line \(header.frame)")
+        let marks = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup.failed'"))
+        let others = onScreen(NSPredicate(format: "identifier == 'transcript.actionGroup'"))
+            .filter { $0.frame != header.frame }
+        XCTAssertFalse(others.isEmpty, "the stretch with no failure is not on screen")
+        for other in others {
+            XCTAssertFalse(marks.contains { mark($0.frame, isOn: other.frame) }, "a count line over no failure shows one")
+        }
+        // Opened, the count line keeps its mark where it was.
+        header.tap()
+        waitFor(first("transcript.call.memory_write."))
+        XCTAssertTrue(mark(failed.frame, isOn: header.frame))
+    }
+
+    func testARunningCallIsListedUnderItsCountLineWhileItRuns() {
+        // The working session's turn plays on the demo's clock, each call
+        // running for a moment, and its next turn starts soon after.
+        launch("-demo", "-session", "working")
+        let transcript = waitFor("transcript")
+        // Each look reads the whole transcript and then the screen at one
+        // moment, since a call stops running between two questions about it.
+        // By frame and not on screen: the live end sits close over the dock.
+        // The running call's mark is drawn inside its row's button, so it is
+        // not an element of its own; its pixels say which mark it is.
+        waitUntil("a count line shows the working mark over a member that shows it in place of its glyph") {
+            guard let tree = try? transcript.snapshot() else { return false }
+            var frames: [(identifier: String, frame: CGRect)] = []
+            var unread = [tree]
+            while let node = unread.popLast() {
+                frames.append((node.identifier, node.frame))
+                unread += node.children
+            }
+            let marks = frames.filter { $0.identifier == "transcript.actionGroup.working" }.map(\.frame)
+            let headers = frames.filter { $0.identifier == "transcript.actionGroup" }.map(\.frame)
+            let calls = frames.filter { $0.identifier.hasPrefix("transcript.call.") }.map(\.frame)
+            guard let header = headers.first(where: { header in marks.contains { self.mark($0, isOn: header) } })
+            else { return false }
+            let nextHeader = headers.filter { $0.minY > header.minY }.map(\.minY).min() ?? .infinity
+            let members = calls.filter {
+                abs($0.minX - header.minX) <= 0.5 && $0.minY >= header.maxY - 0.5 && $0.minY < nextHeader
+            }
+            guard !members.isEmpty, let screen = XCUIScreen.main.screenshot().image.cgImage else { return false }
+            return members.contains { member in
+                guard let ink = self.markInk(ofCallAt: member, in: screen) else { return false }
+                return ink.green >= 20 && ink.neutral == 0
+            }
+        }
+        shot("running-call-in-its-stretch")
+    }
+
+    /// What the mark box on a call's first line shows in `screen`: how many
+    /// pixels are the working ring's green, and how many are a neutral ink
+    /// set off from the page, as a tool glyph's are. The ring's faint track
+    /// and the soft edges of either mark fall in neither count. Nil when the
+    /// box is off the screen.
+    private func markInk(ofCallAt call: CGRect, in screen: CGImage) -> (green: Int, neutral: Int)? {
+        let scale = CGFloat(screen.width) / app.frame.width
+        let firstLine = Self.rowSlot - 2 * Self.rowLineInset
+        let box = CGRect(x: call.minX, y: call.minY + Self.rowLineInset, width: Self.markSide, height: firstLine)
+        guard let crop = screen.cropping(to: CGRect(
+            x: box.minX * scale, y: box.minY * scale, width: box.width * scale, height: box.height * scale).integral),
+            crop.width > 0, crop.height > 0
+        else { return nil }
+        let pixels = rgba(crop)
+        let lumas = stride(from: 0, to: pixels.count, by: 4).map {
+            (Int(pixels[$0]) + Int(pixels[$0 + 1]) + Int(pixels[$0 + 2])) / 3
+        }
+        let page = lumas.sorted()[lumas.count / 2]
+        var green = 0
+        var neutral = 0
+        for (index, start) in stride(from: 0, to: pixels.count, by: 4).enumerated() {
+            let (r, g, b) = (Int(pixels[start]), Int(pixels[start + 1]), Int(pixels[start + 2]))
+            if g - max(r, b) > 40 { green += 1 }
+            if max(r, g, b) - min(r, g, b) <= 20 && abs(lumas[index] - page) > 60 { neutral += 1 }
+        }
+        return (green, neutral)
+    }
+
+    /// The pixels of `image` as red, green, blue and alpha bytes.
+    private func rgba(_ image: CGImage) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        pixels.withUnsafeMutableBytes { buffer in
+            let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height,
+                                    bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        }
+        return pixels
     }
 
     /// The space between `upper` and the block under it on screen, and that
@@ -1042,14 +1244,15 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.step.input")
         XCTAssertFalse(element("transcript.toolOutput").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
-        XCTAssertFalse(element("transcript.actionGroup").exists)
+        // The stretch keeps its count line, and arrives open under it.
+        XCTAssertLessThanOrEqual(waitFor("transcript.actionGroup").frame.maxY, element("transcript.step").frame.minY + 0.5)
         shot("tools-action")
 
         openRoundingConversation("activity")
         waitFor("transcript.step.input")
         waitFor("transcript.toolOutput")
         waitFor("transcript.step.evidence")
-        XCTAssertFalse(element("transcript.actionGroup").exists)
+        XCTAssertLessThanOrEqual(waitFor("transcript.actionGroup").frame.maxY, element("transcript.step").frame.minY + 0.5)
         shot("activity-action")
         tap("transcript.step")
         waitUntilGone(element("transcript.step.evidence"))
@@ -1748,7 +1951,7 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: Find
 
-    func testTappingAFindMatchedCallFoldsItsOutputAndKeepsTheMatch() {
+    func testTappingAFindMatchedCallFoldsItsOutputAndKeepsTheMatch() throws {
         openRoundingConversation("tools")
         let evidence = element("transcript.step.evidence")
         XCTAssertFalse(evidence.exists)
@@ -1766,6 +1969,63 @@ final class TranscriptTests: EvenerUITestCase {
         waitUntilGone(element("find.field"))
         XCTAssertTrue(element("transcript.step").exists)
         XCTAssertFalse(evidence.exists)
+
+        // A matched call with another member below it: its passage stands on
+        // the members' words' edge, and their rail runs on beside it.
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity("tools")
+        waitFor("transcript.row.assistant")
+        tap("conversation.find")
+        // Find focuses its field; typing before the keyboard is up can drop
+        // a key.
+        waitForKeyboard()
+        type("maxAttempts", into: "find.field")
+        XCTAssertEqual(element("find.field").value as? String, "maxAttempts", "a key was dropped")
+        let memberPassage = waitFor("find.passage")
+        waitUntilStill(memberPassage, "the passage came to rest")
+        let calls = onScreen(NSPredicate(format: "identifier BEGINSWITH %@", "transcript.call."))
+        let matched = try XCTUnwrap(
+            calls.filter { $0.frame.maxY <= memberPassage.frame.minY + 1 }.max { $0.frame.minY < $1.frame.minY },
+            "no call above the passage")
+        let next = try XCTUnwrap(
+            calls.filter { $0.frame.minY >= memberPassage.frame.maxY - 1 }.min { $0.frame.minY < $1.frame.minY },
+            "no member below the passage")
+        shot("find-passage-between-members")
+        XCTAssertEqual(next.frame.minX, matched.frame.minX, accuracy: 0.5, "the call below is not a member")
+        XCTAssertEqual(memberPassage.frame.minX, matched.frame.minX + Self.markColumn, accuracy: 0.5,
+                       "the passage is off the members' words' edge")
+        assertRailRunsDown(columnFrom: matched.frame.minX, beside: memberPassage.frame)
+    }
+
+    /// The side of a mark's box at the default text size; the rail runs down
+    /// its middle.
+    private static let markSide: CGFloat = 14
+
+    /// Pins that the rail joining a group's members is drawn down the middle
+    /// of the mark column at every height of `frame`: on each sampled line
+    /// across the column, the pixel that stands furthest from the page behind
+    /// it (the line's median, since the hairline covers only a few pixels)
+    /// differs from the page by about the hairline's contrast, lighter or
+    /// darker, so the check holds in either appearance, and it stands at the
+    /// mark box's middle.
+    private func assertRailRunsDown(columnFrom minX: CGFloat, beside frame: CGRect,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return XCTFail("no screenshot", file: file, line: line) }
+        let scale = CGFloat(image.width) / app.frame.width
+        let middle = minX + Self.markSide / 2
+        for y in stride(from: frame.minY + 6, to: frame.maxY - 6, by: 8) {
+            let across = CGRect(x: minX * scale, y: y * scale, width: Self.markColumn * scale, height: 1).integral
+            guard let strip = image.cropping(to: across) else { return XCTFail("off screen", file: file, line: line) }
+            let gray = grayscale(strip)
+            let page = gray.isEmpty ? 0 : Int(gray.sorted()[gray.count / 2])
+            let contrast = gray.map { abs(Int($0) - page) }
+            guard let rail = contrast.indices.max(by: { contrast[$0] < contrast[$1] }) else {
+                return XCTFail("empty strip", file: file, line: line)
+            }
+            XCTAssertGreaterThan(contrast[rail], 12, "no rail at y \(y)", file: file, line: line)
+            let x = minX + CGFloat(rail) / scale
+            XCTAssertEqual(x, middle, accuracy: 1.5, "the line that stands out at y \(y) is off the column's middle", file: file, line: line)
+        }
     }
 
     func testSearchResultsLandOnEachOccurrenceInOlderToolOutput() {

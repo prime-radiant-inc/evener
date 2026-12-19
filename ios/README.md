@@ -17,8 +17,21 @@ when you sent a message, when the agent replied, or when an action started. In F
 of the reply to the selected passage, including an excerpt below a code
 block. Let go to hide the times. Scrolling a
 wide photo strip, code block, table or diff sideways leaves the transcript
-still. Adjacent action groups share one count, even across turns. The unread
-divider keeps the actions you've seen separate from the ones you haven't.
+still. The agent's work between two things it says is one action group,
+headed by its count at every level: closed at Chat and open at every other
+level. A group belongs to one turn and lists a call from its start. Hook
+results and notes handed over count as actions; thoughts, nudges and
+reminders sit among them uncounted. A group counts what it opens to at the
+current level, so Chat, which hides hook context and handed-over notes,
+does not count them; a hook that failed is shown and counted at every
+level. The count line stays in its place from
+the first action, carries that action's time, and says how many of its actions failed, open or folded,
+with the failed mark ahead of its words, or the working ring while any of
+its work runs. At Tools, Activity, Full and Custom each later action keeps
+its own time; at Chat and Intent the count line's time stands for them all.
+A running call carries the ring in place of its glyph. The
+unread divider sits
+between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the
 action that replaced it.
 
@@ -300,7 +313,7 @@ thoughts between them where it thought between calls. The group's lines
 share its count's edge. A thin line joins the marks ahead of their words and
 ends at the last one, so you can see where the group ends, and they read
 a size under the agent's replies. A lone call stands
-without a count. Tap an intent to inspect just that call without leaving the
+under its count line too. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
 opens its recorded results. **Full** includes recorded thinking. A failed
 ordinary call stays in the group as one row, with a red diamond where the
@@ -562,7 +575,9 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
+| `transcript.row.notice.failedHook` | A notice that a hook failed, a counted failure of its stretch |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, the call's own line and the row to complete evidence |
+| `transcript.actionGroup.failed`, `transcript.actionGroup.working` | The mark on an action count's line: some of its actions failed, or its work still runs |
 | `transcript.timestamp`, `markdown.codeLines` | A row's time during a left pull and the horizontally scrollable lines of a code block |
 | `transcript.opened` | The text a thought or a notice opens to; a thought's is set as Markdown and holds one element for each paragraph, list item or block |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource`, `transcript.toolOutput`, `transcript.preview.line` | The current working file link, changed lines, submitted source and other results in expanded tool steps, and one line of such a glance |

@@ -86,7 +86,7 @@ struct TranscriptBlockView: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .modifier(TranscriptTime(timestamp: block.memberOf == nil ? block.timestamp : nil))
+        .modifier(TranscriptTime(timestamp: block.timestamp))
         .padding(.top, topSpace)
     }
 
@@ -96,8 +96,8 @@ struct TranscriptBlockView: View, Equatable {
             ReplyRowView(prose: prose, findWords: findWords, matched: matchedProse, passage: { block.searchText })
         case .row(let row, let isOpen):
             rowContent(row, isOpen: isOpen)
-        case .actionGroup(let count, let isOpen):
-            ActionGroupLine(count: count, isOpen: isOpen) { toggleDisclosure(isOpen: isOpen) }
+        case .actionGroup(let tally, let isOpen):
+            ActionGroupLine(tally: tally, isOpen: isOpen) { toggleDisclosure(isOpen: isOpen) }
         case .step(let step, let isOpen):
             stepLine(step, isOpen: isOpen)
         case .seenDivider:

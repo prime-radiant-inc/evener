@@ -1,0 +1,134 @@
+import AppWireTypes
+import Testing
+@testable import EvenerCore
+
+/// The action groups of the demo's transcript-rows conversation, the
+/// reference conversation of the transcript's row design.
+@MainActor
+@Suite struct ActionStretchDemoTests {
+    @Test(arguments: [TranscriptVerbosity.intent, .tools, .activity, .full])
+    func aFailedHookIsACountedFailureInsideItsStretch(_ level: TranscriptVerbosity) async throws {
+        let (harness, hub) = try await AppHarness.exploring(.transcriptRows)
+        harness.app.router.open(DemoHub.transcriptRowsRef)
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+
+        let groups = presentation.blocks.filter { $0.actionTally != nil }
+        // Reading the notes ends at the hook that failed after them; editing
+        // them gathers two hooks' context, the notes handed over and a thought.
+        #expect(groups.compactMap(\.actionTally) == [
+            ActionTally(count: 5, failed: 2, isRunning: false),
+            ActionTally(count: 4, failed: 0, isRunning: false),
+        ])
+        let first = try #require(groups.first)
+        let failedHook = try #require(presentation.blocks.first { block in
+            guard case .row(let row, _) = block.content, case .notice(let notice) = row.content else { return false }
+            return notice.failedHook
+        })
+        #expect(failedHook.memberOf == first.id)
+        #expect(failedHook.isLastMember)
+    }
+
+    @Test func atChatAFailedHookIsAMemberAndACountedFailure() async throws {
+        let (harness, presentation) = try await transcriptRows(at: .chat)
+        defer { withExtendedLifetime(harness) {} }
+        let groups = presentation.blocks.filter { $0.actionTally != nil }
+        // Chat hides the second stretch's hook context and handed-over notes,
+        // so only its edit is counted; a failure is never hidden.
+        #expect(groups.compactMap(\.actionTally) == [
+            ActionTally(count: 5, failed: 2, isRunning: false),
+            ActionTally(count: 1, failed: 0, isRunning: false),
+        ])
+        let first = try #require(groups.first)
+        openEveryGroup(presentation)
+        let failedHook = try #require(presentation.blocks.first { notice(in: $0)?.failedHook == true })
+        #expect(failedHook.memberOf == first.id)
+    }
+
+    @Test func atChatHookContextAndHandedOverNotesAreNeitherListedNorCounted() async throws {
+        let (harness, presentation) = try await transcriptRows(at: .chat)
+        defer { withExtendedLifetime(harness) {} }
+        openEveryGroup(presentation)
+        let hidden: Set<SteeringKind> = [.hookContext, .noteHandoff]
+        #expect(!presentation.blocks.contains { block in
+            notice(in: block)?.labelledSteeringKind.map(hidden.contains) == true
+        })
+    }
+
+    /// Custom settings that change which rows a stretch opens to.
+    nonisolated static let customSettings: [TranscriptVerbosity] = {
+        func custom(intent: Bool, calls: Bool, hookExits: TranscriptHookExitDetail = .noneValue) -> TranscriptVerbosity {
+            var level = TranscriptVerbosity.intent
+            level.content = .init(kind: .custom, custom: .init(toolIntent: intent, toolCalls: calls))
+            level.advanced.hookExits = hookExits
+            return level
+        }
+        return [
+            custom(intent: true, calls: true, hookExits: .all),
+            custom(intent: true, calls: true, hookExits: .successful),
+            custom(intent: true, calls: false),
+            custom(intent: false, calls: true),
+            custom(intent: false, calls: false),
+        ]
+    }()
+
+    @Test(arguments: TranscriptVerbosity.allCases + customSettings)
+    func aCountIsTheActionsItsStretchOpensTo(_ level: TranscriptVerbosity) async throws {
+        let (harness, presentation) = try await transcriptRows(at: level)
+        defer { withExtendedLifetime(harness) {} }
+        openEveryGroup(presentation)
+        let groups = presentation.blocks.filter { $0.actionTally != nil }
+        #expect(!groups.isEmpty)
+        for group in groups {
+            let members = presentation.blocks.filter { $0.memberOf == group.id }
+            // In this conversation every notice a stretch lists is a hook's
+            // result or handed-over notes, so every call and notice counts.
+            let counted = members.filter { block in
+                if notice(in: block) != nil { return true }
+                guard let row = row(in: block), case .activity(let activity) = row.content else { return false }
+                return activity.family != .reasoning
+            }
+            let failed = counted.filter { block in
+                if let notice = notice(in: block) { return notice.failedHook }
+                guard let row = row(in: block), case .activity(let activity) = row.content else { return false }
+                return activity.state == .failed
+            }
+            #expect(group.actionTally?.count == counted.count, "at \(level.rawValue)")
+            #expect(group.actionTally?.failed == failed.count, "at \(level.rawValue)")
+        }
+    }
+
+    /// The transcript-rows conversation arranged at `level`, with the
+    /// harness that keeps its app alive while the test reads it.
+    private func transcriptRows(at level: TranscriptVerbosity) async throws -> (AppHarness, TranscriptPresentation) {
+        let (harness, hub) = try await AppHarness.exploring(.transcriptRows)
+        harness.app.router.open(DemoHub.transcriptRowsRef)
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        try await settled("the transcript is arranged") { presentation.isReady }
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        return (harness, presentation)
+    }
+
+    private func openEveryGroup(_ presentation: TranscriptPresentation) {
+        for block in presentation.blocks {
+            if case .actionGroup(_, let open) = block.content, !open { presentation.toggle(block.id) }
+        }
+    }
+
+    private func row(in block: TranscriptBlock) -> TranscriptRow? {
+        switch block.content {
+        case .step(let row, _), .row(let row, _): row
+        default: nil
+        }
+    }
+
+    private func notice(in block: TranscriptBlock) -> Notice? {
+        guard let row = row(in: block), case .notice(let notice) = row.content else { return nil }
+        return notice
+    }
+}

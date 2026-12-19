@@ -12,7 +12,6 @@ import SwiftUI
 /// A list's row is a `MarkedRow`, which brings its own margins and a column
 /// that does not grow with the text.
 struct RowSlot<Mark: View, Words: View>: View {
-    private let column = MarkColumn()
     private let mark: Mark
     private let words: Words
 
@@ -23,9 +22,7 @@ struct RowSlot<Mark: View, Words: View>: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            RowFirstLine()
-                .frame(width: column.width, alignment: .leading)
-                .overlay(alignment: .leading) { mark.frame(width: column.markSide) }
+            RowMarkColumn { mark }
             words.frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, Metrics.rowLineInset)
@@ -38,6 +35,23 @@ extension RowSlot where Mark == EmptyView {
     /// A row with nothing in the mark column.
     init(@ViewBuilder words: () -> Words) {
         self.init(mark: { EmptyView() }, words: words)
+    }
+}
+
+/// A row's mark column, one line of the row's text tall, with the mark
+/// level with that line.
+struct RowMarkColumn<Mark: View>: View {
+    private let column = MarkColumn()
+    private let mark: Mark
+
+    init(@ViewBuilder mark: () -> Mark) {
+        self.mark = mark()
+    }
+
+    var body: some View {
+        RowFirstLine()
+            .frame(width: column.width, alignment: .leading)
+            .overlay(alignment: .leading) { mark.frame(width: column.markSide) }
     }
 }
 

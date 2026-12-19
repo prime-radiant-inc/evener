@@ -34,9 +34,16 @@ struct StepLine: View, Equatable {
                 Button(action: toggle) {
                     // The kind of errand leads the row, as it does on the web: a
                     // run of calls then reads as its kinds before its words. A
-                    // call that failed shows that where its kind would be.
+                    // call that failed, or one still running, shows that where
+                    // its kind would be.
                     RowSlot {
-                        if failed { StatusMark(.failed) } else { RowGlyph(symbol: activity.symbol) }
+                        if failed {
+                            StatusMark(.failed)
+                        } else if activity.state == .running {
+                            StatusMark(.working)
+                        } else {
+                            RowGlyph(symbol: activity.symbol)
+                        }
                     } words: {
                         // The agent's own words, so New York, but a row's size:
                         // its errands read quieter than its replies.
@@ -376,20 +383,57 @@ private struct StepInput: View {
     }
 }
 
+/// The line that heads a stretch of work and opens to it: how many actions
+/// the stretch holds and how many of them failed, with the working ring
+/// while any of its work runs, or else the failed mark, in the mark column.
 struct ActionGroupLine: View {
-    let count: Int
+    let tally: ActionTally
     let isOpen: Bool
     let toggle: () -> Void
 
     var body: some View {
-        let countLabel = Text("^[\(count) action](inflect: true)")
-        Button(action: toggle) {
-            RowSlot { FoldLine(words: countLabel, isOpen: isOpen) }
+        let countLabel = Text(
+            "^[\(tally.count) action](inflect: true)",
+            comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
+        // The mark stands beside the row's button rather than inside it, so
+        // it is an element of its own that VoiceOver reads and a test finds.
+        // It is drawn in a mark column of its own over the button's empty
+        // one, so its frame is the mark's and not the row's.
+        ZStack(alignment: .topLeading) {
+            if let signal {
+                RowMarkColumn {
+                    StatusMark(signal).accessibilityIdentifier(signal == .working
+                        ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
+                }
+                .padding(.top, Metrics.rowLineInset)
+            }
+            Button(action: toggle) {
+                RowSlot { FoldLine(words: countLabel, kept: failedWords, isOpen: isOpen) }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tally.failed > 0
+                ? Text(
+                    "^[\(tally.count) action](inflect: true), \(tally.failed) failed",
+                    comment: "VoiceOver label of an action group's count line when some of its actions failed. The variables are how many actions it holds and how many of them failed.")
+                : countLabel)
+            .accessibilityValue(foldedValue(isOpen))
+            .accessibilityIdentifier("transcript.actionGroup")
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(countLabel)
-        .accessibilityValue(foldedValue(isOpen))
-        .accessibilityIdentifier("transcript.actionGroup")
+    }
+
+    /// The mark the line carries: work still running outranks a failure,
+    /// whose count stays after the words either way.
+    private var signal: Signal? {
+        if tally.isRunning { return .working }
+        return tally.failed > 0 ? .failed : nil
+    }
+
+    private var failedWords: Text? {
+        guard tally.failed > 0 else { return nil }
+        return Text(
+            "· \(tally.failed) failed",
+            comment: "After an action group's count in the transcript: how many of its actions failed. The variable is that number.")
+            .foregroundStyle(Signal.failed.ink)
     }
 }
 

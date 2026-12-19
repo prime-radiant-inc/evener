@@ -596,11 +596,12 @@ struct TranscriptPresentationTests {
         let groups = presentation.blocks.filter { block in
             if case .actionGroup = block.content { true } else { false }
         }
-        #expect(groups.count == 2)
+        // One group to each turn: the first turn's, and the unread turn's.
+        #expect(groups.map(\.turnId) == ["turn-1", "turn-2", "turn-3"])
         return (hub, scope, try #require(groups.first), try #require(groups.last))
     }
 
-    @Test func aNewTurnInsideTheLastClosedGroupCountsAsNewBelow() async throws {
+    @Test func aNewCallInsideTheLastClosedGroupCountsAsNewBelow() async throws {
         let (hub, scope, near, far) = try await unreadActionGroups()
         defer { hub.shutDown() }
         let presentation = scope.presentation
@@ -608,14 +609,14 @@ struct TranscriptPresentationTests {
         presentation.settled(on: near.id)
         #expect(!presentation.hasNewBelow)
 
-        let call = Kit.item("turn-4", 14) {
+        let call = Kit.item("turn-3", 14) {
             $0.type = "commandExecution"
             $0.toolName = "read_file"
             $0.callId = "call-14"
         }
-        scope.thread.receive(Kit.updated([call], [Kit.turn("turn-4", 15)]))
+        scope.thread.receive(Kit.updated([call], [Kit.turn("turn-3", 15)]))
         try await settled("the last group gains the call") {
-            presentation.blocks.last?.content == .actionGroup(count: 4, isOpen: false)
+            presentation.blocks.last?.content == .actionGroup(ActionTally(count: 4, failed: 0, isRunning: false), isOpen: false)
         }
         #expect(presentation.blocks.last?.id == far.id)
         #expect(presentation.hasNewBelow)
@@ -630,11 +631,11 @@ struct TranscriptPresentationTests {
 
         func group(_ id: String) -> (count: Int, isOpen: Bool)? {
             guard let block = presentation.blocks.first(where: { $0.id == id }),
-                case .actionGroup(let count, let isOpen) = block.content
+                case .actionGroup(let tally, let isOpen) = block.content
             else { return nil }
-            return (count, isOpen)
+            return (tally.count, isOpen)
         }
-        #expect(group(near.id)?.count == 11)
+        #expect(group(near.id)?.count == 6)
         #expect(group(far.id)?.count == 3)
         #expect(presentation.blocks.contains { block in
             if case .seenDivider = block.content { true } else { false }
@@ -651,8 +652,8 @@ struct TranscriptPresentationTests {
         presentation.endFind()
     }
 
-    @Test func aPlaceInsideAGroupThatMergesAfterTheDividerMovesStaysItsHeader() async throws {
-        let (hub, scope, near, far) = try await unreadActionGroups()
+    @Test func aPlaceOnAGroupStaysThereWhenTheDividerMoves() async throws {
+        let (hub, scope, _, far) = try await unreadActionGroups()
         defer { hub.shutDown() }
         let presentation = scope.presentation
         presentation.leftEnd()
@@ -662,20 +663,19 @@ struct TranscriptPresentationTests {
 
         // The person leaves and comes back to a conversation that stays open,
         // as a background and foreground do. The turns they have now seen move
-        // the unread boundary past the far group, whose calls merge into the
-        // near one and take its header away.
+        // the unread boundary past the far group, which stays its turn's own.
         scope.transcript.leftFront()
         scope.transcript.cameToFront(openAtUnread: false)
-        try await settled("the divider is gone and the calls are one group") {
-            presentation.isReady && presentation.blocks.count == 1
+        try await settled("the divider is gone and each turn keeps its group") {
+            presentation.isReady && presentation.blocks.count == 3
         }
-        #expect(presentation.blocks.first?.id == near.id)
-        #expect(presentation.startBlockID == near.id)
+        #expect(presentation.blocks.last?.id == far.id)
+        #expect(presentation.startBlockID == far.id)
     }
 
     @Test(arguments: [TranscriptVerbosity.chat, .intent], [true, false])
     func aSavedClockOpensAtTheActionThatReplacesIt(verbosity: TranscriptVerbosity, reading: Bool) async throws {
-        let (hub, scope, near, _) = try await unreadActionGroups(withGap: true)
+        let (hub, scope, _, _) = try await unreadActionGroups(withGap: true)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         hub.transcriptDisplay.setLocal(.tools)
@@ -694,12 +694,9 @@ struct TranscriptPresentationTests {
         try await settled("the actions replace the gap") { presentation.arrangedVerbosity == verbosity }
         #expect(!presentation.blocks.contains { $0.id == clock.id })
         if !reading { scope.transcript.setReadingPlace(row: clock.rowKey, block: clock.id) }
-        if verbosity == .chat {
-            #expect(presentation.startBlockID == near.id)
-        } else {
-            let step = try #require(presentation.blocks.first { $0.turnId == turn && $0.rowKey != nil })
-            #expect(presentation.startBlockID == step.id)
-        }
+        // The place moves to the first thing the clock's turn shows: its group.
+        let action = try #require(presentation.blocks.first { $0.turnId == turn && $0.rowKey != nil })
+        #expect(presentation.startBlockID == action.id)
     }
 
     private func answerIndexedItem(_ item: ThreadItem, on wire: BoardHarness) async throws {

@@ -316,6 +316,77 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(step("apply_patch", patch, status: "inProgress")?.appliedChanges == nil)
     }
 
+    @Test func anEditThatReplacesEveryMatchHasNoAppliedChanges() {
+        func edit(_ arguments: String) -> Activity? {
+            let item = makeItem("e", "commandExecution", status: "completed") {
+                $0.toolName = "edit_file"
+                $0.argumentsJSON = arguments
+            }
+            return activity(timeline([item], status: "completed").first)
+        }
+
+        let everywhere = edit(#"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replace_all":true}]}"#)
+        #expect(everywhere?.state == .completed)
+        #expect(everywhere?.appliedChanges == nil)
+        let batch = #"{"file_path":"a.txt","edits":[{"old_string":"a","new_string":"b"},"#
+            + #"{"old_string":"c","new_string":"d","replace_all":true}]}"#
+        #expect(edit(batch)?.appliedChanges == nil)
+        #expect(edit(#"{"file_path":"a.txt","old_string":"one","new_string":"two","replace_all":true}"#)?.appliedChanges == nil)
+
+        // The daemon's argument repair runs these as replacing every match:
+        // a "true" string in any case or padding, and the replaceAll alias,
+        // in an edits entry or at the top level.
+        let repairedForms = [
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replace_all":"true"}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replace_all":" TRUE "}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replaceAll":true}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replaceAll":"true"}]}"#,
+            #"{"file_path":"a.txt","old_string":"one","new_string":"two","replace_all":"true"}"#,
+            #"{"file_path":"a.txt","old_string":"one","new_string":"two","replaceAll":true}"#,
+        ]
+        for arguments in repairedForms {
+            let call = edit(arguments)
+            #expect(call?.state == .completed, "\(arguments)")
+            #expect(call?.appliedChanges == nil, "\(arguments)")
+        }
+
+        let exact = DiffStats(added: 2, removed: 1)
+        let once = edit(#"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":false}]}"#)
+        #expect(once?.appliedChanges == exact)
+        let replacesOnce = [
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree"}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":"false"}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replaceAll":false}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":false,"replaceAll":true}]}"#,
+            #"{"file_path":"a.txt","old_string":"one","new_string":"two\nthree","replaceAll":"false"}"#,
+        ]
+        for arguments in replacesOnce {
+            #expect(edit(arguments)?.appliedChanges == exact, "\(arguments)")
+        }
+    }
+
+    @Test func aPatchThatDeletesAFileWithoutItsLinesHasNoAppliedChanges() {
+        func patch(_ text: String) -> Activity? {
+            let arguments = String(decoding: try! JSONEncoder().encode(["patch": text]), as: UTF8.self)
+            let item = makeItem("p", "commandExecution", status: "completed") {
+                $0.toolName = "apply_patch"
+                $0.argumentsJSON = arguments
+            }
+            return activity(timeline([item], status: "completed").first)
+        }
+
+        let deleteOnly = patch("*** Begin Patch\n*** Delete File: old.txt\n*** End Patch\n")
+        #expect(deleteOnly?.state == .completed)
+        #expect(deleteOnly?.appliedChanges == nil)
+        let withAnUpdate = patch(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** Delete File: old.txt\n*** End Patch\n")
+        #expect(withAnUpdate?.appliedChanges == nil)
+
+        let recordedDeletion = patch(
+            "diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n--- a/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n")
+        #expect(recordedDeletion?.appliedChanges == DiffStats(added: 0, removed: 2))
+    }
+
     @Test func aPatchWhoseArgumentsTheOutlineLeftOutHasNoAppliedChanges() {
         func patchStep(_ arguments: String?) -> Activity? {
             let item = makeItem("p", "commandExecution", status: "completed") {
@@ -329,7 +400,7 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(patchStep(nil)?.appliedChanges == nil)
 
         let deletion = #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#
-        #expect(patchStep(deletion)?.appliedChanges == DiffStats(added: 0, removed: 0))
+        #expect(patchStep(deletion)?.appliedChanges == nil)
     }
 
     /// Each shape of a completed edit or patch's arguments, the folded row's
@@ -348,7 +419,7 @@ private func kindName(_ row: TranscriptRow) -> String {
              #"{"patch":"*** Begin Patch\n*** Update File: a.txt\n*** Move to: c.txt\n@@\n-one\n+two\n*** End Patch\n"}"#,
              DiffStats(added: 1, removed: 1)),
             ("patch, delete", "apply_patch",
-             #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#, DiffStats(added: 0, removed: 0)),
+             #"{"patch":"*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n"}"#, nil),
             ("patch, arguments left out", "apply_patch", "", nil),
             ("patch, no arguments", "apply_patch", nil, nil),
         ]

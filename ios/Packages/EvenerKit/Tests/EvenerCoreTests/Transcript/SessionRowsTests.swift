@@ -93,14 +93,14 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         #expect(shape(rows) == ["u", "r"])
     }
 
-    @Test func theRunningStepAndALiveThoughtAreLeftToTheLivenessLine() {
+    @Test func aRunningCallIsListedFromItsStartAndALiveThoughtIsLeftToTheLivenessLine() {
         let rows = session(
             [
                 tool("a", "read_file"), tool("live", "shell", status: "inProgress"),
                 makeItem("think", "reasoning", turnId: "turn_1", status: "inProgress"),
             ], status: "inProgress")
-        #expect(shape(rows) == ["run:a"])
-        #expect(session([tool("live", "shell", status: "inProgress")], status: "inProgress").isEmpty)
+        #expect(shape(rows) == ["run:a,live"])
+        #expect(shape(session([tool("live", "shell", status: "inProgress")], status: "inProgress")) == ["run:live"])
     }
 
     @Test func aStepsImagesRideWithTheStep() {
@@ -125,15 +125,17 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
         }
         let midway = session([read("a", "inProgress"), read("b", "completed")], status: "inProgress")
         let settled = session([read("a", "completed"), read("b", "completed")], status: "inProgress")
-        #expect(shape(midway) == ["run:b"])
+        #expect(shape(midway) == ["run:a,b"])
         #expect(shape(settled) == ["run:a,b"])
         #expect(midway.first?.key == settled.first?.key)
     }
 
     @Test func aRunDoesNotTakeTheKeyOfARunningStepARowSeparatesItFrom() {
+        // An item of a type this build does not know waits in the liveness
+        // line while it runs.
         let rows = session(
             [
-                tool("a", "read_file", status: "inProgress") { $0.callId = "call_a" },
+                makeItem("a", "futureItem", turnId: "turn_1", status: "inProgress") { $0.callId = "call_a" },
                 makeItem("r", "agentMessage", turnId: "turn_1", text: "x"),
                 tool("b", "grep") { $0.callId = "call_b" },
             ], status: "inProgress")
@@ -184,6 +186,22 @@ private func shape(_ rows: [TranscriptRow]) -> [String] {
                 tool("c", "grep", turnId: "turn_3"),
             ], turns: turns, verbosity: .chat)
         #expect(shape(rows) == ["time:turn_2", "run:a,b", "run:c"])
+    }
+
+    @Test func aFailedHookAtTheEndOfATurnStaysInTheActionStretch() {
+        let failedHook = makeItem("h", "systemMessage", turnId: "turn_2", text: "hook output") {
+            $0.eventKind = .hookCompleted
+            $0.exitCode = 127
+        }
+        let endsWithCall = session(
+            [tool("a", "read_file", turnId: "turn_2"), tool("b", "grep", turnId: "turn_3")], turns: turns,
+            verbosity: .chat)
+        let endsWithHook = session(
+            [tool("a", "read_file", turnId: "turn_2"), failedHook, tool("b", "grep", turnId: "turn_3")], turns: turns,
+            verbosity: .chat)
+        #expect(endsWithHook.contains { $0.key == "h" })
+        #expect(endsWithHook.contains { $0.key == timeMarkerKey("turn_3") }
+            == endsWithCall.contains { $0.key == timeMarkerKey("turn_3") })
     }
 
     @Test(arguments: [(at(23, 59), 1), (at(0, 5, day: 27), 20)])

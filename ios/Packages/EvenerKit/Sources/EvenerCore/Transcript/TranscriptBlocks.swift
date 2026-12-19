@@ -43,10 +43,11 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         /// failure, images, a time marker. `isOpen` is whether the person
         /// opened what it folds.
         case row(TranscriptRow, isOpen: Bool)
-        /// A stretch of a turn's ordinary tool calls and the thoughts among
-        /// them; `count` is the calls. While it is open, its members follow
-        /// in order: each call as a `.step` block, each thought as a `.row`.
-        case actionGroup(count: Int, isOpen: Bool)
+        /// The count line of a stretch of one turn's work, with what it
+        /// reports. While it is open, its members follow in order: each call
+        /// as a `.step` block, or a `.row` once it failed; each hook result,
+        /// handed-over notes, nudge, reminder and thought as a `.row`.
+        case actionGroup(ActionTally, isOpen: Bool)
         /// One call of a run.
         case step(TranscriptRow, isOpen: Bool)
         /// The line between what this phone has shown and what came since.
@@ -231,17 +232,12 @@ extension TranscriptBlock {
         // The first row of what comes after the row being arranged.
         var upcoming: TranscriptRow?
 
-        func appendStep(_ step: TranscriptRow, opensDetails: Bool) {
+        func appendStep(_ step: TranscriptRow) {
+            let open = isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)
             if step.isFailedStep {
-                append(
-                    step.key,
-                    .row(step, isOpen: isOpen(step.key, byDefault: verbosity.stepDetailsOpenByDefault)),
-                    row: step, joins: .other)
+                append(step.key, .row(step, isOpen: open), row: step, joins: .other)
             } else {
-                append(
-                    step.key,
-                    .step(step, isOpen: isOpen(step.key, byDefault: opensDetails)),
-                    row: step, joins: .machinery(step.turnId))
+                append(step.key, .step(step, isOpen: open), row: step, joins: .machinery(step.turnId))
             }
             lastBlock[step.transcriptKey ?? step.id] = blocks.count - 1
         }
@@ -264,7 +260,7 @@ extension TranscriptBlock {
                 }
             case .run(let run):
                 for step in run.steps {
-                    appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
+                    appendStep(step)
                 }
             case .activity(let activity):
                 let opens = activity.family == .reasoning
@@ -296,7 +292,7 @@ extension TranscriptBlock {
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
 
-        let arrangement = arrangedRows(rows, verbosity: verbosity, dividerTurnId: dividerTurnId)
+        let arrangement = arrangedRows(rows)
         for (index, arranged) in arrangement.enumerated() {
             let head = arranged.firstRow
             upcoming = arrangement.indices.contains(index + 1) ? arrangement[index + 1].firstRow : nil
@@ -310,13 +306,14 @@ extension TranscriptBlock {
             case .row(let row):
                 appendRow(row)
             case .step(let step):
-                appendStep(step, opensDetails: verbosity.stepDetailsOpenByDefault)
-            case .group(let id, let members, let calls):
+                appendStep(step)
+            case .group(let id, let members):
+                let tally = ActionTally(members: members)
                 let open = isOpen(id, byDefault: verbosity.actionGroupOpensByDefault)
-                // The header stands for its first call, as it does at levels
-                // and in Find states that show no thought before that call.
-                let call = members.first { !$0.isThought } ?? head
-                append(id, .actionGroup(count: calls, isOpen: open), row: call, joins: .machinery(head.turnId))
+                // The header stands for its first action, as it does at
+                // levels and in Find states that show no thought before it.
+                let call = members.first { $0.countsAsAction } ?? head
+                append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
                 for member in members {
                     guard open else {
@@ -325,8 +322,16 @@ extension TranscriptBlock {
                         continue
                     }
                     let first = blocks.count
-                    if member.isThought { appendRow(member) } else { appendStep(member, opensDetails: false) }
-                    for index in first..<blocks.count { blocks[index].memberOf = id }
+                    if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
+                    for index in first..<blocks.count {
+                        blocks[index].memberOf = id
+                        // The count line carries its first action's clock,
+                        // which that action never repeats. Where members
+                        // share it, none has a clock of its own.
+                        if verbosity.membersShareTheCountLinesClock || blocks[index].rowKey == call.key {
+                            blocks[index].timestamp = nil
+                        }
+                    }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
             }
@@ -412,6 +417,34 @@ extension TranscriptBlock {
     }
 }
 
+extension Notice {
+    /// A hook's result: the context a hook added, or its exit, failed or not.
+    fileprivate var isHookResult: Bool {
+        switch origin {
+        case .system: return eventKind == .hookCompleted
+        case .steering: return daemonSteerKind == .hookContext || daemonSteerKind == .precompactHook
+        }
+    }
+
+    /// The agent's notes, handed over to it.
+    fileprivate var isNotesHandOver: Bool { daemonSteerKind == .noteHandoff }
+
+    /// A nudge or a reminder the daemon gave the agent mid-turn.
+    fileprivate var isNudgeOrReminder: Bool {
+        switch daemonSteerKind {
+        case .compactNudge, .noToolCalls, .delegateNudge, .tasksDone, .taskInactive: return true
+        default: return false
+        }
+    }
+
+    /// The kind of a plain daemon steer; nil for a parent's message and for
+    /// a steer that delivers notifications, which are rows of their own.
+    private var daemonSteerKind: SteeringKind? {
+        guard origin == .steering, !fromParent, notifications == nil else { return nil }
+        return labelledSteeringKind
+    }
+}
+
 /// What `TranscriptRows` ends the id of a row of images with.
 private let attachmentsSuffix = ":attachments"
 
@@ -430,58 +463,54 @@ enum ArrangedRow {
     case row(TranscriptRow)
     /// A call of a run, on a line of its own.
     case step(TranscriptRow)
-    /// An action group: a stretch of a turn's ordinary calls and the
-    /// thoughts among them, in order. `calls` counts only the calls.
-    case group(id: String, members: [TranscriptRow], calls: Int)
+    /// An action group: a stretch of one turn's work, in order, with what
+    /// its count line reports.
+    case group(id: String, members: [TranscriptRow])
 
     var firstRow: TranscriptRow {
         switch self {
         case .row(let row), .step(let row): row
-        case .group(_, let members, _): members[0]
+        case .group(_, let members): members[0]
         }
     }
 }
 
-/// The id an action group stands under: the key of its first call's run
-/// while that call leads the run, and that call's own key otherwise. Both
-/// stay put as calls and thoughts arrive, and a thought before the first
-/// call does not change it.
+/// The id an action group stands under: the key of its first counted member,
+/// a call, a hook's result or handed-over notes. It stays put as more work
+/// arrives, and nothing uncounted before that member changes it, even an
+/// item that led the call's run while it ran and settles as a row apart.
 func actionGroupID(_ key: String) -> String {
     "action-group:\(key)"
 }
 
-/// `rows` as `verbosity` lays them out. Where action groups are arranged,
-/// each unbroken stretch of thoughts and ordinary calls that holds a
-/// call is one group. Anything else ends a stretch: a reply, a message, a
-/// notice, a non-ordinary call, a call that is a row of its own, the unread
-/// divider. A stretch of thoughts alone leaves them rows of their own, and a
-/// lone call where groups start open is a line of its own, since an open
-/// header would say nothing the line does not.
-func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, dividerTurnId: String?) -> [ArrangedRow] {
-    guard verbosity.arrangesActionGroups else { return rows.map(ArrangedRow.row) }
+/// `rows` as an action group lays them out, at every level: each unbroken
+/// stretch of ordinary calls, hook results, handed-over notes, nudges,
+/// reminders and thoughts that holds an action is one group. Anything else
+/// ends a stretch: a reply, a message, any other notice, a non-ordinary
+/// call, a call that is a row of its own, the end of its turn. A stretch
+/// with no action leaves its rows as they are. A lone action is a group
+/// too, so a second one changes only its count.
+func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
-    // The stretch so far, how many calls it holds, and its id once a call
-    // has joined it.
+    // The stretch so far, and its id once a call has joined it.
     var stretch: [TranscriptRow] = []
-    var calls = 0
     var id: String?
     func close() {
         if let id {
-            if stretch.count == 1, verbosity.actionGroupOpensByDefault {
-                arranged.append(.step(stretch[0]))
-            } else {
-                arranged.append(.group(id: id, members: stretch, calls: calls))
-            }
+            arranged.append(.group(id: id, members: stretch))
         } else {
             arranged += stretch.map(ArrangedRow.row)
         }
         stretch = []
-        calls = 0
         id = nil
     }
     for row in rows {
-        if let last = stretch.last, row.turnId == dividerTurnId, last.turnId != dividerTurnId { close() }
-        if row.isThought {
+        // A stretch belongs to one turn, so the unread divider, which
+        // stands between turns, never splits one.
+        if let last = stretch.last, row.turnId != last.turnId { close() }
+        // An ordinary call is always a step of a run, below.
+        if row.joinsActionStretch {
+            if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
             stretch.append(row)
             continue
         }
@@ -490,23 +519,70 @@ func arrangedRows(_ rows: [TranscriptRow], verbosity: TranscriptVerbosity, divid
             arranged.append(.row(row))
             continue
         }
-        for (index, step) in run.steps.enumerated() {
+        for step in run.steps {
             guard step.isOrdinaryAction else {
                 close()
                 arranged.append(.step(step))
                 continue
             }
-            if id == nil { id = actionGroupID(index == 0 ? run.key : step.key) }
+            if id == nil { id = actionGroupID(step.key) }
             stretch.append(step)
-            calls += 1
         }
     }
     close()
     return arranged
 }
 
+/// What an action group's count line reports about its stretch.
+public struct ActionTally: Hashable, Sendable {
+    /// The members counted as actions.
+    public var count: Int
+    /// The counted members that failed.
+    public var failed: Int
+    /// Whether any member's work is still running.
+    public var isRunning: Bool
+}
+
+extension ActionTally {
+    init(members: [TranscriptRow]) {
+        let counted = members.filter(\.countsAsAction)
+        self.init(
+            count: counted.count, failed: counted.filter(\.isFailedAction).count,
+            isRunning: members.contains(where: \.isRunningWork))
+    }
+}
+
 extension TranscriptRow {
-    var joinsActionStretch: Bool { isThought || isOrdinaryAction }
+    /// Whether the row belongs in an action stretch: an ordinary call, a
+    /// hook's result, handed-over notes, a nudge, a reminder or a thought.
+    var joinsActionStretch: Bool { isOrdinaryAction || isStretchNotice || isThought }
+
+    /// Whether the row is one of the actions its stretch's count line counts.
+    var countsAsAction: Bool {
+        if isOrdinaryAction { return true }
+        guard case .notice(let notice) = content else { return false }
+        return notice.isHookResult || notice.isNotesHandOver
+    }
+
+    /// Of a counted action, whether it failed: a call that failed, or a hook
+    /// that exited nonzero.
+    fileprivate var isFailedAction: Bool {
+        if case .notice(let notice) = content { return notice.failedHook }
+        return isFailedStep
+    }
+
+    /// A notice its stretch lists among its calls: a counted one, or a
+    /// nudge or a reminder.
+    fileprivate var isStretchNotice: Bool {
+        guard case .notice(let notice) = content else { return false }
+        return countsAsAction || notice.isNudgeOrReminder
+    }
+
+    /// A call or thought still at work.
+    fileprivate var isRunningWork: Bool {
+        if case .activity(let activity) = content { return activity.state == .running }
+        return false
+    }
 
     /// A tool call an action group holds, including one that failed.
     fileprivate var isOrdinaryAction: Bool {

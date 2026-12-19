@@ -6,7 +6,8 @@ import Foundation
 // transcriptPresentation.ts's member unrolling, and
 // timeline.ts's run row:
 // - consecutive steps fold into one run, never across a turn change;
-// - the step in progress and a live thought are left to the liveness line;
+// - a live thought and an unknown item in progress are left to the liveness
+//   line; a call in progress is listed from its start;
 // - a question still waiting is left to the question dock;
 // - a time marker introduces the first turn (once no older history is left
 //   to load), a turn that starts after ten quiet minutes, and a new day.
@@ -33,11 +34,12 @@ private func isStep(_ row: TranscriptRow) -> Bool {
     return activity.family != .reasoning && !ownRowToolNames.contains(stepLabel(activity))
 }
 
-/// Lower detail levels keep ongoing work in the dock. Expanded calls and
-/// thoughts also belong in the transcript when their details are visible.
+/// Lower detail levels keep an ongoing thought or unknown item in the dock;
+/// a thought belongs in the transcript when its details are visible. A tool
+/// call is listed in its stretch from its start, at every level.
 private func inLivenessLine(_ row: TranscriptRow, verbosity: TranscriptVerbosity) -> Bool {
     guard case .activity(let activity) = row.content else { return false }
-    if activity.family == .tool && verbosity.expandsTools { return false }
+    if activity.family == .tool { return false }
     if activity.family == .reasoning && (verbosity.vector.reasoning || verbosity.vector.thinkingOpenByDefault) { return false }
     return activity.state == .running && !ownRowToolNames.contains(stepLabel(activity))
 }
@@ -92,7 +94,7 @@ extension TranscriptRows {
                     if !(olderToLoad && firstLoadedTurn),
                         let marker = timeMarker(
                             byId: byId, turnId: turnId, previousId: lastTurn, calendar: calendar,
-                            withinActions: verbosity.arrangesActionGroups && previous?.joinsActionStretch == true && row.joinsActionStretch)
+                            withinActions: verbosity.hidesClockBetweenWork && previous?.joinsActionStretch == true && row.joinsActionStretch)
                     {
                         out.append(marker)
                     }
