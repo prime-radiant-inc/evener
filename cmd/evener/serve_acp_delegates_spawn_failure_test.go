@@ -1,0 +1,39 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/agent/acpdelegate"
+	"primeradiant.com/evener/internal/acpdiag"
+)
+
+func TestSpawnFailureUnclassifiedErrorIsUnavailable(t *testing.T) {
+	err := errors.New("no such profile")
+	got := spawnFailure(err)
+	if got.Status != acpdelegate.OutcomeFailed || got.Reason != "unavailable" || got.Error != err.Error() {
+		t.Fatalf("spawnFailure(bare error) = %+v, want failed/unavailable/%q", got, err.Error())
+	}
+}
+
+func TestSpawnFailureClassifiedLaunchCarriesClassAndSummaryText(t *testing.T) {
+	const stderrMarker = "STDERR-MARKER-9f3a"
+	launch := &childLaunchError{
+		err: errors.New("launch failed"),
+		diagnostic: acpdiag.Diagnostic{
+			ID:       "diag-1",
+			Class:    acpdiag.ClassSpawnFailed,
+			NextStep: "next-step-marker",
+			Stderr:   stderrMarker,
+		},
+	}
+	got := spawnFailure(fmt.Errorf("wrapped: %w", launch))
+	if got.Status != acpdelegate.OutcomeFailed || got.Reason != string(acpdiag.ClassSpawnFailed) {
+		t.Fatalf("spawnFailure(launch error) = %+v, want failed/%s", got, acpdiag.ClassSpawnFailed)
+	}
+	if got.Error == "" || strings.Contains(got.Error, stderrMarker) {
+		t.Fatalf("Error = %q, want non-empty text without harness output", got.Error)
+	}
+}
