@@ -24,7 +24,7 @@ results and notes handed over count as actions; thoughts, nudges and
 reminders sit among them uncounted. The count line stays in its place from
 the first action and says how many of its actions failed, open or folded,
 with the failed mark ahead of its words, or the working ring while any of
-its work runs. The
+its work runs. A running call carries the ring in place of its glyph. The
 unread divider sits
 between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the

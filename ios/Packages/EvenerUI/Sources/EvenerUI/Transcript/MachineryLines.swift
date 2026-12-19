@@ -34,9 +34,16 @@ struct StepLine: View, Equatable {
                 Button(action: toggle) {
                     // The kind of errand leads the row, as it does on the web: a
                     // run of calls then reads as its kinds before its words. A
-                    // call that failed shows that where its kind would be.
+                    // call that failed, or one still running, shows that where
+                    // its kind would be.
                     RowSlot {
-                        if failed { StatusMark(.failed) } else { RowGlyph(symbol: activity.symbol) }
+                        if failed {
+                            StatusMark(.failed)
+                        } else if activity.state == .running {
+                            StatusMark(.working)
+                        } else {
+                            RowGlyph(symbol: activity.symbol)
+                        }
                     } words: {
                         // The agent's own words, so New York, but a row's size:
                         // its errands read quieter than its replies.
