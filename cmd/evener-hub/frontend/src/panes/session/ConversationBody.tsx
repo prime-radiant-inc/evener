@@ -984,7 +984,7 @@ function HarnessReconnect({
   savedFailure,
 }: {
   sessionRef: string;
-  savedFailure: ReturnType<typeof harnessDiagnosticOf>;
+  savedFailure: HarnessDiagnosticReport | undefined;
 }) {
   const [pending, setPending] = useState(false);
   const [diagnostic, setDiagnostic] = useState<HarnessDiagnosticReport>();
