@@ -691,6 +691,28 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("evidence")
     }
 
+    func testAnOpenedImageReadShowsItsImageInsideTheBlockAboveItsDetailsRow() {
+        // The launch-time session opens with a read of an image.
+        launch("-demo", "-session", "local:56cebc86a2563f2e8ba968", "-sheet", "settings")
+        setTranscriptVerbosity("intent")
+        waitFor("transcript.row.assistant")
+        waitFor("transcript.step").tap()
+        let input = waitFor("transcript.step.input")
+        let image = waitFor("transcript.image")
+        let details = waitFor("transcript.step.evidence")
+        waitUntilStill(details, "the opened call is in place")
+        // The call's line, then its image, then the way to all of it, on
+        // the block's own edge.
+        XCTAssertGreaterThanOrEqual(image.frame.minY, input.frame.maxY - 1)
+        XCTAssertLessThanOrEqual(image.frame.maxY, details.frame.minY + 1)
+        XCTAssertGreaterThanOrEqual(image.frame.minX, input.frame.minX - 1)
+        shot("opened-image-read")
+        image.tap()
+        waitFor("imageViewer.done")
+        tap("imageViewer.done")
+        waitUntilGone(element("imageViewer.done"))
+    }
+
     func testToolsShowsTheCallsLineAsARowUnderItsIntent() {
         openRoundingConversation("tools")
         let step = waitFor("transcript.step")

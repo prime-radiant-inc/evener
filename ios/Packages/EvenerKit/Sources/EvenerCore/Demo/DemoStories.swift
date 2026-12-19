@@ -701,6 +701,7 @@ extension DemoWorld {
     func addRecentWork() {
         addDeadLetterConversation()
         addDiagramConversations()
+        let launchTraceRead = addLaunchTraceImage()
 
         let recent: [(DemoProject, String, Int, Bool, DemoTurnScript)] = [
             (DemoProjects.harbor, "Fix flaky TestDispatchOrder", 95, true, exchange(
@@ -771,7 +772,8 @@ extension DemoWorld {
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
             (DemoProjects.tidewater, "Profile launch time on older devices", 600, true, exchange(
                 "Launch takes three seconds on older phones. Where does the time go?",
-                [DemoRound(prose: "Reading the launch path.", tools: [
+                [DemoRound(prose: "Looking at the launch trace.", tools: [launchTraceRead]),
+                 DemoRound(prose: "Reading the launch path.", tools: [
                     DemoTools.read("Tidewater/App/TidewaterApp.swift", "Read the app entry point", """
                     @main struct TidewaterApp: App {
                         @State private var stations = StationStore(preload: .all)
@@ -838,6 +840,30 @@ extension DemoWorld {
             session.status = .ended
         }
         addReplyLinksConversation()
+    }
+
+    /// A read of an image in the launch-time session, as a hub records one:
+    /// read_file's one-line description as the output and the file as an
+    /// output image served under the session (agent/execenv/read_window.go,
+    /// cmd/evener-hub/output_images.go).
+    private func addLaunchTraceImage() -> DemoTool {
+        let path = "Tidewater/Docs/launch-trace.png"
+        let session = Self.sessionID(title: "Profile launch time on older devices", in: DemoProjects.tidewater)
+        let sha = DemoIDs.hex(of: "launch-trace.png", count: 64)
+        let url = "/s/\(session)/images/\(sha)"
+        addImage(.terminal(lines: [
+            "$ xcrun xctrace export --input launch.trace --toc",
+            "process launch             3.02 s",
+            "  StationStore.preload     2.41 s",
+            "  first frame              0.38 s",
+        ]), at: url)
+        // The recorded size; the demo draws the image only when it is asked for.
+        let size = 48_213
+        return DemoTool(
+            name: "read_file", arguments: DemoToolArguments.readFile(path), intent: "Look at the launch trace",
+            output: "[image: png, \(size) bytes, base64 data follows]",
+            outputImages: [OutputImage(source: "read-file", name: "launch-trace.png", mediaType: "image/png", size: size,
+                                       url: url, sha: sha, path: path)])
     }
 
     // MARK: The long conversation
