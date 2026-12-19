@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -555,5 +556,64 @@ func TestResumeMalformedLaunchConfigCarriesNoDiagnostic(t *testing.T) {
 	}
 	if data := decodeWireDiagnosticData(t, err); data.Diagnostic != nil || data.DiagnosticText != "" {
 		t.Fatalf("launch config failure carries a harness diagnostic: %+v", data)
+	}
+}
+
+func savedHarnessFailureForTest() acpdiag.Diagnostic {
+	return acpdiag.Diagnostic{ID: "fixture", Time: time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC), Class: acpdiag.ClassTimedOut, Stderr: "boom", Error: "exited"}
+}
+
+func TestSavedACPReadServesHarnessFailure(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	entry, _ := cfg.Past.Find(id)
+	saved := savedHarnessFailureForTest()
+	if err := acpbridge.SaveHarnessFailure(entry.StateDir, id, saved); err != nil {
+		t.Fatal(err)
+	}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: localAppRef(id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := read.Thread.Evener
+	if got.HarnessFailure == nil || got.HarnessFailure.Class != string(saved.Class) || !got.ResumeRequired {
+		t.Fatalf("saved read failure=%+v resumeRequired=%t, want class %q", got.HarnessFailure, got.ResumeRequired, saved.Class)
+	}
+	if got.HarnessFailureText == "" {
+		t.Fatal("saved read carries the diagnostic without its text")
+	}
+	list, err := client.ThreadList(t.Context(), appwire.ThreadListParams{})
+	if err != nil || len(list.Data) != 1 {
+		t.Fatalf("list: %+v, %v", list.Data, err)
+	}
+	if row := list.Data[0].Evener; row.HarnessFailure != nil || row.HarnessFailureText != "" {
+		t.Fatalf("list row carries the harness failure: %+v", row)
+	}
+}
+
+func TestSavedACPReadSkipsUnreadableHarnessFailure(t *testing.T) {
+	cfg, id, _ := savedACPThread(t)
+	entry, _ := cfg.Past.Find(id)
+	if err := acpbridge.SaveHarnessFailure(entry.StateDir, id, savedHarnessFailureForTest()); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := schema.SessionDir(entry.StateDir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "acp-harness-failure.json"), []byte(`{"id":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: localAppRef(id)})
+	if err != nil {
+		t.Fatalf("a truncated harness failure broke the read: %v", err)
+	}
+	if read.Thread.Evener.HarnessFailure != nil || read.Thread.Evener.HarnessFailureText != "" || !read.Thread.Evener.ResumeRequired {
+		t.Fatalf("saved read = %+v", read.Thread.Evener)
 	}
 }

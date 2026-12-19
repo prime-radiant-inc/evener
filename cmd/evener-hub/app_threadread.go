@@ -21,6 +21,9 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpbridge"
+	"primeradiant.com/evener/internal/acpdiag"
+	"primeradiant.com/evener/internal/acpdiag/diagwire"
 	"primeradiant.com/evener/internal/appitempaging"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -2407,6 +2410,15 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	}
 	if projection.tasks {
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)
+	}
+	if thread.Evener.Harness != "" {
+		// An unreadable file leaves the thread without the diagnostic: the
+		// read still serves the history and offers Resume.
+		if d, found, err := acpbridge.LoadHarnessFailure(entry.StateDir, row.ID); err == nil && found {
+			wire := diagwire.Wire(d)
+			thread.Evener.HarnessFailure = &wire
+			thread.Evener.HarnessFailureText = acpdiag.Render(d)
+		}
 	}
 	if projection.diagnostics {
 		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry, meta)
