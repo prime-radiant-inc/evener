@@ -529,3 +529,31 @@ func TestSavedACPRelayCloseWithholdsNativeControls(t *testing.T) {
 		t.Errorf("lost owner capabilities=%+v", got)
 	}
 }
+
+func TestResumeMalformedLaunchConfigCarriesNoDiagnostic(t *testing.T) {
+	acpTestHost(t)
+	cfg, id, cwd := savedACPThread(t)
+	setSavedACPLaunchLayers(t, &cfg, cwd, launchconfig.Layer{}, launchconfig.Layer{})
+	paths, err := launchconfig.PathsFor(cfg.LaunchConfigRoot, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ProjectFile, []byte("sandbox = [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Spawner = &HubSpawner{EvenerBinary: filepath.Join(t.TempDir(), "no-executable"), RunDir: cfg.RunDir}
+	hub := newHubRPCTestServer(t, cfg)
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	err = client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &appwire.ThreadResumeResponse{})
+	if err == nil {
+		t.Fatal("malformed launch config was admitted")
+	}
+	wire, _ := wireErrorData(t, err)
+	if wire.Code == appwire.CodeInvalidParams {
+		t.Fatalf("launch config failure took the sandbox refusal code: %v", err)
+	}
+	if data := decodeWireDiagnosticData(t, err); data.Diagnostic != nil || data.DiagnosticText != "" {
+		t.Fatalf("launch config failure carries a harness diagnostic: %+v", data)
+	}
+}

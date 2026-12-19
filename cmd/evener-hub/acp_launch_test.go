@@ -323,3 +323,28 @@ func TestThreadStartSandboxRefusalCarriesDiagnostic(t *testing.T) {
 		t.Fatalf("a hub-side refusal recorded history: found=%t err=%v", found, loadErr)
 	}
 }
+
+// A launch config that cannot be read is not a harness failure: the refusal
+// keeps its own wire error and carries no harness diagnostic.
+func TestACPStartMalformedLaunchConfigCarriesNoDiagnostic(t *testing.T) {
+	dir := acpTestHost(t)
+	cfg := hubcore.WebConfig{Spawner: &fakeRPCSpawner{}, LaunchConfigRoot: t.TempDir()}
+	paths, err := launchconfig.PathsFor(cfg.LaunchConfigRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Global, []byte("sandbox = [\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareLocalSpawn(t.Context(), cfg, appwire.ThreadStartParams{Harness: "fixture", CWD: dir})
+	if err == nil {
+		t.Fatal("malformed launch config was admitted")
+	}
+	wire, _ := wireErrorData(t, err)
+	if wire.Code == appwire.CodeInvalidParams {
+		t.Fatalf("launch config failure took the sandbox refusal code: %v", err)
+	}
+	if data := decodeWireDiagnosticData(t, err); data.Diagnostic != nil || data.DiagnosticText != "" {
+		t.Fatalf("launch config failure carries a harness diagnostic: %+v", data)
+	}
+}

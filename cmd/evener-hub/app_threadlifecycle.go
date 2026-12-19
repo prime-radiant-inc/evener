@@ -750,8 +750,7 @@ func prepareLocalSpawn(ctx context.Context, cfg hubcore.WebConfig, params appwir
 		}
 		project, err := admitACPLaunch(cfg, workingDir)
 		if err != nil {
-			d, ok := hubRefusalDiagnostic(ctx, id, acpdiag.LauncherSession, workingDir, err, true)
-			return localSpawnPlan{}, withWireDiagnostic(appserver.WireError(err), d, ok)
+			return localSpawnPlan{}, admissionRefusal(ctx, id, acpdiag.LauncherSession, workingDir, err)
 		}
 		if err := ctx.Err(); err != nil {
 			return localSpawnPlan{}, launchRefusal(err)
@@ -1318,8 +1317,7 @@ func resumeThreadLockedLaunch(ctx context.Context, cfg hubcore.WebConfig, source
 	}
 	if resumeReq.ACPHarness != "" {
 		if _, err := admitACPLaunch(cfg, resumeReq.WorkingDir); err != nil {
-			d, ok := hubRefusalDiagnostic(ctx, resumeReq.ACPHarness, acpdiag.LauncherResume, resumeReq.WorkingDir, err, true)
-			return appwire.ThreadResumeResponse{}, withWireDiagnostic(appserver.WireError(err), d, ok)
+			return appwire.ThreadResumeResponse{}, admissionRefusal(ctx, resumeReq.ACPHarness, acpdiag.LauncherResume, resumeReq.WorkingDir, err)
 		}
 	}
 	resumeReq.CompletionOwned = launch.reason != automaticResume

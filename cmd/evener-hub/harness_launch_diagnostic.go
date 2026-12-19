@@ -10,6 +10,8 @@ import (
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acplaunch"
+	"primeradiant.com/evener/internal/appserver"
+	"primeradiant.com/evener/internal/launchconfig"
 )
 
 // launchDiagnosticError is a launch failure that carries the diagnostic built
@@ -69,4 +71,17 @@ func withWireDiagnostic(wire appwire.WireError, d acpdiag.Diagnostic, ok bool) a
 	data.DiagnosticText = acpdiag.Render(d)
 	wire.Data = data
 	return wire
+}
+
+// admissionRefusal is the wire refusal for a launch that ACP admission
+// rejected. Only a sandbox the ACP process cannot enforce is a harness
+// diagnosis; an unreadable launch config keeps its own error, which names the
+// cause.
+func admissionRefusal(ctx context.Context, id string, launcher acpdiag.Launcher, workingDir string, err error) appwire.WireError {
+	wire := appserver.WireError(err)
+	if !errors.Is(err, launchconfig.ErrACPSandboxRequired) {
+		return wire
+	}
+	d, ok := hubRefusalDiagnostic(ctx, id, launcher, workingDir, err, true)
+	return withWireDiagnostic(wire, d, ok)
 }
