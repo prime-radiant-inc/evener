@@ -293,14 +293,17 @@ func (s *Session) awaitStderrEnd() {
 
 // Ended reports how a bound harness ended, scrubbed as Open scrubs a failed
 // launch. It returns nil until Done has closed, and then waits at most
-// stderrWait for the harness's stderr.
+// stderrWait for the harness's stderr, unless Evener ended it: that end keeps
+// no diagnostic, so its last output is not worth waiting for.
 func (s *Session) Ended() *LaunchError {
 	select {
 	case <-s.done:
 	default:
 		return nil
 	}
-	s.awaitStderrEnd()
+	if !s.exit.ByEvener {
+		s.awaitStderrEnd()
+	}
 	s.mu.Lock()
 	name, version := s.trace.agentName, s.trace.agentVersion
 	s.mu.Unlock()
