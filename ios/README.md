@@ -573,6 +573,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `markdown.diagram`, `markdown.diagram.picture`, `markdown.diagram.toggle`, `markdown.diagram.fullScreen`, `markdown.diagram.close` | A drawn mermaid diagram, its picture, the control that flips it to source, and the full-screen view with its close button |
 | `transcript.menu.quote` | Appends a quoted passage to the conversation draft |
 | `transcript.row.user`, `.assistant`, `.thought`, `.notice`, `.note`, `.warning`, `.failure`, `.time` | A row of the transcript by kind; a reply is one `.assistant` element for each paragraph, list item or block |
+| `transcript.row.notice.failedHook` | A notice that a hook failed, a counted failure of its stretch |
 | `transcript.actionGroup`, `transcript.call.<tool>.<key>`, `transcript.step`, `transcript.step.input`, `transcript.step.evidence` | The action count, a call and its controls, the intent disclosure, the call's own line and the row to complete evidence |
 | `transcript.actionGroup.failed`, `transcript.actionGroup.working` | The mark on an action count's line: some of its actions failed, or its work still runs |
 | `transcript.timestamp`, `markdown.codeLines` | A row's time during a left pull and the horizontally scrollable lines of a code block |
