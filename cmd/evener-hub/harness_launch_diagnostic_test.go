@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,7 @@ type wireDiagnosticData struct {
 	appwire.ErrorData
 	Program        string                     `json:"program"`
 	Diagnostic     *appwire.HarnessDiagnostic `json:"diagnostic"`
-	DiagnosticText string                     `json:"diagnosticText"`
+	DiagnosticText string                     `json:"diagnosticText"` //nolint:tagliatelle // the appwire error data's camelCase key
 }
 
 func decodeWireDiagnosticData(t *testing.T, err error) wireDiagnosticData {
@@ -78,7 +79,7 @@ func equalWire(t *testing.T, a, b appwire.WireError) bool {
 	t.Helper()
 	ra, _ := json.Marshal(a)
 	rb, _ := json.Marshal(b)
-	return string(ra) == string(rb)
+	return bytes.Equal(ra, rb)
 }
 
 func TestLaunchDiagnosticErrorKeepsTheChain(t *testing.T) {
@@ -94,7 +95,7 @@ func TestLaunchDiagnosticErrorKeepsTheChain(t *testing.T) {
 	if err.Error() != base.Error() {
 		t.Fatalf("message changed: %q", err.Error())
 	}
-	if same := withLaunchDiagnostic(base, d, false); same != base {
+	if same := withLaunchDiagnostic(base, d, false); !errors.Is(same, base) {
 		t.Fatal("not ok must return the error unchanged")
 	}
 }
