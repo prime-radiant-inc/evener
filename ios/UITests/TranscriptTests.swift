@@ -642,8 +642,11 @@ final class TranscriptTests: EvenerUITestCase {
     func testIntentOpensTheTappedCallInlineFromTheTrailingSpace() {
         openRoundingConversation("intent")
         let action = waitFor("transcript.step")
-        // A lone call at Intent is its own line, under no action count.
-        XCTAssertFalse(element("transcript.actionGroup").exists)
+        // A lone call at Intent sits under its stretch's count line, which
+        // arrives open, on the count line's edge.
+        let group = waitFor("transcript.actionGroup")
+        XCTAssertEqual(action.frame.minY, group.frame.maxY, accuracy: 0.5)
+        XCTAssertEqual(action.frame.minX, group.frame.minX, accuracy: 0.5)
         XCTAssertFalse(element("transcript.step.input").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
         XCTAssertGreaterThanOrEqual(action.frame.height, 44)
@@ -1042,14 +1045,15 @@ final class TranscriptTests: EvenerUITestCase {
         waitFor("transcript.step.input")
         XCTAssertFalse(element("transcript.toolOutput").exists)
         XCTAssertFalse(element("transcript.step.evidence").exists)
-        XCTAssertFalse(element("transcript.actionGroup").exists)
+        // The stretch keeps its count line, and arrives open under it.
+        XCTAssertLessThanOrEqual(waitFor("transcript.actionGroup").frame.maxY, element("transcript.step").frame.minY + 0.5)
         shot("tools-action")
 
         openRoundingConversation("activity")
         waitFor("transcript.step.input")
         waitFor("transcript.toolOutput")
         waitFor("transcript.step.evidence")
-        XCTAssertFalse(element("transcript.actionGroup").exists)
+        XCTAssertLessThanOrEqual(waitFor("transcript.actionGroup").frame.maxY, element("transcript.step").frame.minY + 0.5)
         shot("activity-action")
         tap("transcript.step")
         waitUntilGone(element("transcript.step.evidence"))
