@@ -803,6 +803,12 @@ extension DemoWorld {
                      2 files changed, 212 insertions(+)
 
                     """),
+                    // A launch whose receipt names no agent: its row goes
+                    // nowhere.
+                    DemoTool(name: "delegate",
+                             arguments: DemoToolArguments.delegate(
+                                name: "limiter-bench", prompt: "Benchmark the limiter with 10,000 keys and report its memory."),
+                             intent: "Benchmark the limiter"),
                 ])],
                 answer: "The limiter is sound. Two notes: the bucket map never shrinks, and the test sleeps instead of using the fake clock.")),
             (DemoProjects.orchard, "Document the rollup schema", 1_500, true, exchange(
