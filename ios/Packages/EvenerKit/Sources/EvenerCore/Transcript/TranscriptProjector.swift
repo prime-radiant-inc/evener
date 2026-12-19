@@ -120,12 +120,11 @@ private func decision(for item: ItemModel, in turn: TurnModel, verbosity: Transc
     if verbosity.chatOnly {
         if item.type == "userMessage" || item.type == "agentMessage" { return .item }
         if item.type == "steering", !isDaemonSteer(item) { return .critical }
-        // Chat keeps ordinary actions, folded into one quiet line. A failed
-        // call never joins that line, and a question or approval keeps its
-        // dedicated presentation.
+        // Chat keeps ordinary actions, behind their stretch's count line,
+        // in the form Intent gives them, a failed one included. A question
+        // or approval keeps its dedicated presentation.
         if item.type == "commandExecution" {
-            guard isOrdinaryToolName(item.toolName) else { return .hidden }
-            return hasItemFailure(item) ? .critical : .intent
+            return isOrdinaryToolName(item.toolName) ? .intent : .hidden
         }
         // No level hides a failure: a hook that failed stays in its stretch.
         if item.type == "systemMessage", item.eventKind == .hookCompleted, isNonZeroExit(item.exitCode) {
