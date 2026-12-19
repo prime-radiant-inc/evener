@@ -78,14 +78,15 @@ type Result struct {
 	AuthIssuer    string                // authoritative OAuth issuer reported by the probe's AuthError, if any
 }
 
-// ProbeOptions configures the OAuth-aware probe path. Production hub and CLI
-// callers pass exactly one ProbeOptions carrying Auth; Auth, HTTPClient and
-// Timeout are used together so the probe checks signed-in servers without
-// starting any interactive login. A zero Timeout uses probeTimeout.
+// ProbeOptions configures the probe call. Auth, HTTPClient, and Timeout select
+// the OAuth-aware path used to check signed-in servers without starting any
+// interactive login; a zero Timeout uses probeTimeout. LookupPath overrides the
+// invoking process PATH for stdio command-present checks.
 type ProbeOptions struct {
 	Auth       *mcpauth.Authenticator
 	HTTPClient *http.Client
 	Timeout    time.Duration
+	LookupPath func(string) (string, error)
 }
 
 // Probe checks every configured MCP server in parallel — one goroutine per
@@ -125,12 +126,16 @@ func Probe(ctx context.Context, configs []mcpconfig.ServerConfig, opts ...ProbeO
 	}
 	client, release := probeOptionsHTTPClient(baseClient)
 	defer release()
+	lookupPath := options.LookupPath
+	if lookupPath == nil {
+		lookupPath = exec.LookPath
+	}
 	return probeWithDeps(ctx, configs, probeDeps{
-		lookupPath: exec.LookPath,
+		lookupPath: lookupPath,
 		httpClient: client,
 		auth:       options.Auth,
 		timeout:    options.timeout(),
-		oauth:      true,
+		oauth:      options.Auth != nil || options.HTTPClient != nil || options.Timeout != 0,
 	})
 }
 

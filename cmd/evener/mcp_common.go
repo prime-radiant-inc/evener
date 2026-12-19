@@ -126,6 +126,10 @@ func (o *mcpCommonOptions) resolveConfigs(ctx context.Context, dir string) (mcpr
 }
 
 func (o *mcpCommonOptions) resolveConfigsInMode(ctx context.Context, dir string, tolerantOAuth bool) (mcpresolve.Result, error) {
+	return o.resolveConfigsInModeForServer(ctx, dir, tolerantOAuth, "")
+}
+
+func (o *mcpCommonOptions) resolveConfigsInModeForServer(ctx context.Context, dir string, tolerantOAuth bool, targetServer string) (mcpresolve.Result, error) {
 	if dir == "" {
 		workingDir, err := o.workingDir()
 		if err != nil {
@@ -185,6 +189,7 @@ func (o *mcpCommonOptions) resolveConfigsInMode(ctx context.Context, dir string,
 		PluginDirs:          pluginDirs,
 		EnabledPlugins:      enabledPlugins,
 		TolerantOAuth:       tolerantOAuth,
+		TargetServer:        targetServer,
 	})
 }
 
@@ -217,7 +222,17 @@ func (o *mcpCommonOptions) resolveServerForLogout(ctx context.Context, dir, name
 	if err := o.validateExplicitDir(); err != nil {
 		return mcpauth.ResolvedServer{}, err
 	}
-	result, err := o.resolveConfigsInMode(ctx, dir, true)
+	// An inconclusive project root means the project layer's declaration could
+	// shadow a lower-precedence server, so refuse to resolve or delete its
+	// credentials. A confirmed non-repository leaves the project layer absent.
+	env := execenv.NewLocalExecutionEnvironment(dir)
+	if path, definitive := mcpconfig.ProjectConfigPathFreshDefinitive(env); path == "" && !definitive {
+		return mcpauth.ResolvedServer{}, &mcpauth.AuthError{
+			Kind:    mcpauth.ErrKindConfiguration,
+			Message: "MCP project configuration could not be resolved",
+		}
+	}
+	result, err := o.resolveConfigsInModeForServer(ctx, dir, true, name)
 	if err != nil {
 		return mcpauth.ResolvedServer{}, resolveConfigAuthError(err)
 	}

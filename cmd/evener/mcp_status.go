@@ -8,12 +8,14 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/mcpprobe"
@@ -60,6 +62,9 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	}
 	opts.stateDirSet = flagSetHas(fs, "state-dir")
 
+	if err := opts.validateExplicitDir(); err != nil {
+		return sanitizeMCPError(err)
+	}
 	dir, err := opts.workingDir()
 	if err != nil {
 		return sanitizeMCPError(err)
@@ -100,14 +105,15 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 
 	var probeResults []mcpprobe.Result
 	probeConfigs := resolveStatusProbeConfigs(result.Configs, dir)
-	if runtime != nil {
-		probeResults = mcpprobe.Probe(ctx, probeConfigs, mcpprobe.ProbeOptions{
-			Auth:    runtime.auth,
-			Timeout: mcpStatusProbeTimeout,
-		})
-	} else {
-		probeResults = mcpprobe.Probe(ctx, probeConfigs)
+	probeOptions := mcpprobe.ProbeOptions{}
+	if launchPath, ok := result.LaunchEnv["PATH"]; ok {
+		probeOptions.LookupPath = statusProbeLookupPath(launchPath)
 	}
+	if runtime != nil {
+		probeOptions.Auth = runtime.auth
+		probeOptions.Timeout = mcpStatusProbeTimeout
+	}
+	probeResults = mcpprobe.Probe(ctx, probeConfigs, probeOptions)
 	if ctx.Err() != nil {
 		return mcpStatusInterrupted()
 	}
@@ -198,6 +204,21 @@ func resolveStatusProbeConfigs(configs []mcpconfig.ServerConfig, dir string) []m
 		cfg.Command = filepath.Join(dir, cfg.Command)
 	}
 	return probeConfigs
+}
+
+// statusProbeLookupPath resolves bare stdio command names against the launch
+// environment's PATH, keeping direct executable checks for commands expressed
+// as paths.
+func statusProbeLookupPath(launchPath string) func(string) (string, error) {
+	return func(name string) (string, error) {
+		if name == "" || strings.ContainsRune(name, filepath.Separator) {
+			return exec.LookPath(name)
+		}
+		if resolved, ok := execenv.LookPathInPathValue(name, launchPath); ok {
+			return resolved, nil
+		}
+		return "", &exec.Error{Name: name, Err: exec.ErrNotFound}
+	}
 }
 
 // mcpStatusInterrupted reports the signal-derived exit status for an

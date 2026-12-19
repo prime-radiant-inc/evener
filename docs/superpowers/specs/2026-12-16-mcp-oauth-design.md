@@ -776,12 +776,13 @@ is completed as a user-facing failure without attempting a token exchange.
 - The shared origin-scoped request authenticator wraps both `http` and `sse`
   SDK transports; `StreamableClientTransport.OAuthHandler` is not used. It
   runs an explicit bounded auth state machine: (a) cold connect sends the MCP
-  request without Authorization; on 401, or 403 with a Bearer step-up
-  challenge, parse the challenge; with no usable token, discover and validate
-  metadata, and if a usable stored token exists attach it and retry once,
-  otherwise record the challenge and return typed `needs_auth`; any other 403
-  passes through unchanged without PRM discovery; (b) when a presented token
-  gets 401, perform one bounded refresh and retry once with the refreshed
+  request without Authorization; on 401, parse the challenge; with no usable
+  token, discover and validate metadata, and if a usable stored token exists
+  attach it and retry once, otherwise record the challenge and return typed
+  `needs_auth`; a 403 with a Bearer step-up challenge follows (c) and never
+  retries; any other 403 passes through unchanged without PRM discovery;
+  (b) when a presented token gets 401, perform one bounded refresh and retry
+  once with the refreshed
   token; (c) a 403 insufficient-scope challenge records required scopes on the
   presented token's record or the challenge record under the appropriate lock
   and returns a typed auth error without retrying; a cold anonymous 403

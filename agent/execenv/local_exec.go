@@ -697,10 +697,15 @@ func lookPathInEnv(name string, env []string) (string, bool) {
 			break
 		}
 	}
-	if pathValue == "" {
+	return LookPathInPathValue(name, pathValue)
+}
+
+// LookPathInPathValue resolves a bare command name against a PATH variable
+// value using the same rules launchExecutable applies.
+func LookPathInPathValue(name, pathValue string) (string, bool) {
+	if name == "" || strings.ContainsAny(name, `/\\`) || pathValue == "" {
 		return "", false
 	}
-
 	for _, dir := range filepath.SplitList(pathValue) {
 		if dir == "" {
 			dir = "."
