@@ -31,7 +31,7 @@ native:.:./appwire:FuzzMethodParams
 native:.:./appwire:FuzzWireTypes
 native:.:./internal/acpbridge:FuzzACPJournalOwnership
 native:.:./internal/acpclient:FuzzPromptPipeWrite
-native:.:./internal/acpdiag:FuzzConsumeLaunchFile
+native:.:./internal/acpdiag:FuzzRecordLaunchFile
 native:.:./internal/acpinstall:FuzzReceiptDecode
 native:.:./internal/acpprofile:FuzzRegistryDiscovery
 native:.:./internal/reviewmcp:FuzzAnswerDecode

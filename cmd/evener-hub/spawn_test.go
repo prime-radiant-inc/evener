@@ -2502,3 +2502,24 @@ func TestHubLogLineCarriesNoHarnessOutput(t *testing.T) {
 		t.Fatalf("harness output reached the hub log:\n%s", hubLog.String())
 	}
 }
+
+// A worker that never started wrote no diagnostic, so the launch leaves no
+// launch file and no record behind.
+func TestSpawnACPStartFailureLeavesNoLaunchFile(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	runDir := filepath.Join(dir, "run")
+	if err := spawnACPFresh(filepath.Join(dir, "missing-evener"), runDir, io.Discard); err == nil {
+		t.Fatal("spawn with a missing binary succeeded")
+	}
+	if files := launchDiagnosticFiles(t, runDir); len(files) != 0 {
+		t.Fatalf("launch files left behind: %v", files)
+	}
+	if _, found, loadErr := acpdiag.Load(root, "pi"); loadErr != nil || found {
+		t.Fatalf("Load = %v, %v; want nothing recorded", found, loadErr)
+	}
+}

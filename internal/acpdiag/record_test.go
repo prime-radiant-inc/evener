@@ -28,7 +28,7 @@ func sampleDiagnostic() Diagnostic {
 }
 
 // TestOverlappingLaunchFilesEachReachHistory runs two failing launches of one
-// profile at once: each writes its own launch file and each is consumed into
+// profile at once: each writes its own launch file and each is recorded into
 // the record without tearing it.
 func TestOverlappingLaunchFilesEachReachHistory(t *testing.T) {
 	root := t.TempDir()
@@ -46,9 +46,9 @@ func TestOverlappingLaunchFilesEachReachHistory(t *testing.T) {
 	}
 	for i := range paths {
 		wg.Go(func() {
-			d, ok, err := ConsumeLaunchFile(root, paths[i])
+			d, ok, err := RecordLaunchFile(root, paths[i])
 			if err != nil || !ok || d.WorkingDir != strconv.Itoa(i) {
-				t.Errorf("consume %d = %+v, %v, %v", i, d.WorkingDir, ok, err)
+				t.Errorf("record %d = %+v, %v, %v", i, d.WorkingDir, ok, err)
 			}
 		})
 	}
@@ -56,11 +56,6 @@ func TestOverlappingLaunchFilesEachReachHistory(t *testing.T) {
 	got, found, err := Load(root, "pi")
 	if err != nil || !found || (got.WorkingDir != "0" && got.WorkingDir != "1") {
 		t.Fatalf("Load = %+v, %v, %v", got.WorkingDir, found, err)
-	}
-	for _, path := range paths {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("launch file %s remains: %v", path, err)
-		}
 	}
 }
 
@@ -151,7 +146,7 @@ func TestConcurrentRecordsNeverTear(t *testing.T) {
 	}
 }
 
-func TestConsumeLaunchFileRecordsAndRemoves(t *testing.T) {
+func TestRecordLaunchFileRecordsAndLeavesTheFile(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(t.TempDir(), "launch.json")
 	want := sampleDiagnostic()
@@ -162,29 +157,48 @@ func TestConsumeLaunchFileRecordsAndRemoves(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("launch file stat = %v, %v", info, err)
 	}
-	got, ok, err := ConsumeLaunchFile(root, path)
+	got, ok, err := RecordLaunchFile(root, path)
 	if err != nil || !ok || !reflect.DeepEqual(got, want) {
-		t.Fatalf("ConsumeLaunchFile = %+v, %v", got, ok)
+		t.Fatalf("RecordLaunchFile = %+v, %v", got, ok)
 	}
 	if _, found, err := Load(root, "pi"); !found || err != nil {
 		t.Fatalf("history Load = %v, %v", found, err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("launch file still present: %v", err)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("launch file not left in place: %v", err)
 	}
 
 	other := t.TempDir()
-	if _, ok, err := ConsumeLaunchFile(other, path); ok || err != nil {
-		t.Fatal("ConsumeLaunchFile reported a missing file")
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	if _, ok, err := RecordLaunchFile(other, missing); ok || err != nil {
+		t.Fatal("RecordLaunchFile reported a missing file")
 	}
 	if _, err := os.Stat(filepath.Join(other, "harness-diagnostics")); !os.IsNotExist(err) {
 		t.Fatalf("a missing launch file touched history: %v", err)
+	}
+
+	bad := want
+	bad.ID = "../escape"
+	badPath := filepath.Join(t.TempDir(), "bad.json")
+	if err := WriteLaunchFile(badPath, bad); err != nil {
+		t.Fatal(err)
+	}
+	failedRoot := t.TempDir()
+	got, ok, err = RecordLaunchFile(failedRoot, badPath)
+	if !ok || err == nil || got.ID != bad.ID {
+		t.Fatalf("RecordLaunchFile = %+v, %v, %v; want the diagnostic read and a recording error", got, ok, err)
+	}
+	if _, err := os.Stat(badPath); err != nil {
+		t.Fatalf("launch file not left in place after a failed record: %v", err)
+	}
+	if entries, _ := os.ReadDir(failedRoot); len(entries) != 0 {
+		t.Fatalf("root holds %v", entries)
 	}
 }
 
 // A launch the hub stopped for its startup deadline keeps what the worker
 // saw, under the timed-out class and that class's next step.
-func TestConsumeTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
+func TestRecordTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(t.TempDir(), "launch.json")
 	saved := sampleDiagnostic()
@@ -193,9 +207,9 @@ func TestConsumeTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
 	if err := WriteLaunchFile(path, saved); err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := ConsumeTimedOutLaunchFile(root, path)
+	got, ok, err := RecordTimedOutLaunchFile(root, path)
 	if err != nil || !ok {
-		t.Fatalf("ConsumeTimedOutLaunchFile = %+v, %v, %v", got, ok, err)
+		t.Fatalf("RecordTimedOutLaunchFile = %+v, %v, %v", got, ok, err)
 	}
 	want := saved
 	want.Class = ClassTimedOut
@@ -207,8 +221,8 @@ func TestConsumeTimedOutLaunchFileKeepsLaunchFacts(t *testing.T) {
 	if err != nil || !found || !reflect.DeepEqual(recorded, want) {
 		t.Fatalf("history = %+v, %v, %v", recorded, found, err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("launch file still present: %v", err)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("launch file not left in place: %v", err)
 	}
 }
 
@@ -232,25 +246,5 @@ func TestInvalidIDsNeverReachTheFilesystem(t *testing.T) {
 				t.Fatalf("root holds %v, %v; want nothing created", entries, err)
 			}
 		})
-	}
-}
-
-func TestConsumeLaunchFileKeepsFileWhenRecordingFails(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(t.TempDir(), "launch.json")
-	d := sampleDiagnostic()
-	d.ID = "../escape"
-	if err := WriteLaunchFile(path, d); err != nil {
-		t.Fatal(err)
-	}
-	got, ok, err := ConsumeLaunchFile(root, path)
-	if !ok || err == nil || got.ID != d.ID {
-		t.Fatalf("ConsumeLaunchFile = %+v, %v, %v; want the diagnostic read and a recording error", got, ok, err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("launch file not kept: %v", err)
-	}
-	if entries, _ := os.ReadDir(root); len(entries) != 0 {
-		t.Fatalf("root holds %v", entries)
 	}
 }
