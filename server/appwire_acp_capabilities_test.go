@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
@@ -71,5 +72,41 @@ func TestACPThreadAdvertisesSharedNotesOnHarnessFailure(t *testing.T) {
 	s.SetACPHarnessFailure("fixture")
 	if caps := s.appCapabilities(appwire.ThreadStatusSystemError, false); !caps.SharedNotes {
 		t.Fatalf("ACP history-only capabilities %+v withhold SharedNotes after a failed resume; saved notes stay human-editable", caps)
+	}
+}
+
+func TestACPHarnessDiagnosticServesThreadRead(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	s.SetACPHarnessFailure("fixture")
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	thread := s.appThread()
+	if thread.Evener.HarnessFailure == nil || thread.Evener.HarnessFailure.Class != "exited" {
+		t.Fatalf("thread read lacks the harness failure: %+v", thread.Evener.HarnessFailure)
+	}
+	if thread.Evener.HarnessFailureText != "rendered detail" {
+		t.Fatalf("thread read lacks the harness failure text: %q", thread.Evener.HarnessFailureText)
+	}
+	if thread.Status.Type != appwire.ThreadStatusSystemError {
+		t.Fatalf("status = %q, want systemError", thread.Status.Type)
+	}
+	s.SetACPHarnessDiagnostic(nil, "")
+	cleared := s.appThread()
+	if cleared.Evener.HarnessFailure != nil || cleared.Evener.HarnessFailureText != "" {
+		t.Fatalf("clearing left the harness failure: %+v %q", cleared.Evener.HarnessFailure, cleared.Evener.HarnessFailureText)
+	}
+}
+
+func TestHarnessFailureStaysOffThreadList(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	s.SetACPHarnessFailure("fixture")
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	list, err := s.handleAppThreadList(context.Background(), appwire.ThreadListParams{})
+	if err != nil || len(list.Data) == 0 {
+		t.Fatalf("thread/list: %v, %d rows", err, len(list.Data))
+	}
+	if row := list.Data[0]; row.Evener.HarnessFailure != nil || row.Evener.HarnessFailureText != "" {
+		t.Fatalf("list row carries the harness failure: %+v %q", row.Evener.HarnessFailure, row.Evener.HarnessFailureText)
 	}
 }

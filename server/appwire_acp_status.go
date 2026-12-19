@@ -23,3 +23,22 @@ func (s *Server) SetACPHarnessFailure(reason string) {
 		}})
 	})
 }
+
+// SetACPHarnessDiagnostic records the Detail-tier diagnostic of the failure the
+// ACP thread rests on, with its plain-text rendering, and re-announces the
+// current status so clients re-read it. A nil diagnostic clears both fields.
+// The owner takes ownership of d.
+func (s *Server) SetACPHarnessDiagnostic(d *appwire.HarnessDiagnostic, text string) {
+	s.appServer.CommitProjection(func() []appserver.SequencedNotification {
+		s.mu.Lock()
+		s.appEnvelope.HarnessFailure = d
+		s.appEnvelope.HarnessFailureText = text
+		statusType := s.status.State
+		id, ref := s.appRootIdentityLocked()
+		s.mu.Unlock()
+		return s.recordAppNotifications(id, []pendingAppNotification{{
+			threadID: id, ref: ref, method: appwire.NotifyThreadStatusChanged,
+			params: appwire.ThreadStatusChangedParams{ThreadID: id, Ref: ref, Status: appwire.ThreadStatus{Type: statusType}},
+		}})
+	})
+}
