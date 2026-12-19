@@ -40,6 +40,8 @@ struct NoticeView: View {
             WarningChip(title: nil, message: NoticeWords(notice).caption, hint: notice.hint)
         } else {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
+                // A hook that failed is a counted failure of its stretch.
+                .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
         }
     }
 }
@@ -96,7 +98,6 @@ private struct FoldingCaption: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("transcript.row.notice")
     }
 }
 

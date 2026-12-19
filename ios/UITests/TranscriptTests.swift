@@ -923,25 +923,33 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
-    /// The notices on screen under `header` and above the first reply
-    /// under it, which ends its group. A reply's frame reaches above its
-    /// first line into the slot of the row over it, so a reply is under the
-    /// header, and a notice above the reply, by their middles.
-    private func notices(inGroupUnder header: XCUIElement) -> [XCUIElement] {
+    /// The notices, thoughts and calls on screen under `header` and above
+    /// the first reply under it, which ends its group. A reply's frame
+    /// reaches above its first line into the slot of the row over it, so a
+    /// reply is under the header, and a row above the reply, by their middles.
+    private func rows(inGroupUnder header: XCUIElement) -> [XCUIElement] {
         let reply = onScreen(NSPredicate(format: "identifier == 'transcript.row.assistant'"))
             .first { $0.frame.midY >= header.frame.maxY }
-        return onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).filter {
+        let rows = onScreen(NSPredicate(format: "identifier BEGINSWITH 'transcript.row.notice'")) + machinery(below: header)
+        return rows.filter {
             $0.frame.minY >= header.frame.maxY - 1 && $0.frame.midY <= (reply?.frame.minY ?? .infinity)
         }
+    }
+
+    private func notices(inGroupUnder header: XCUIElement) -> [XCUIElement] {
+        rows(inGroupUnder: header).filter { $0.identifier.hasPrefix("transcript.row.notice") }
     }
 
     func testAFailedHookIsTheLastMemberOfItsStretch() throws {
         let header = try openFailingActionGroup("intent")
         shot("failed-hook-in-its-stretch")
-        // The hook that failed after the failed call is listed under the
-        // same count line, touching that call, on the members' edge.
-        let hook = try XCTUnwrap(notices(inGroupUnder: header).first, "the failed hook is not inside the group")
-        let failedCall = try XCTUnwrap(machinery(below: header).last { $0.identifier.hasPrefix("transcript.call.memory_write.") })
+        // The hook that failed after the failed call is the last row listed
+        // under the same count line, touching that call, on the members' edge.
+        let members = rows(inGroupUnder: header)
+        let hook = try XCTUnwrap(
+            members.first { $0.identifier == "transcript.row.notice.failedHook" }, "the failed hook is not inside the group")
+        XCTAssertEqual(members.map(\.frame.midY).max(), hook.frame.midY, "a member stands under the failed hook")
+        let failedCall = try XCTUnwrap(members.last { $0.identifier.hasPrefix("transcript.call.memory_write.") })
         XCTAssertEqual(hook.frame.minY, failedCall.frame.maxY, accuracy: 0.5)
         XCTAssertEqual(hook.frame.minX, header.frame.minX, accuracy: 0.5)
         // Folding the count line folds the hook with the calls.
