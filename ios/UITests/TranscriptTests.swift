@@ -320,11 +320,13 @@ final class TranscriptTests: EvenerUITestCase {
         let transcript = waitFor("transcript")
         let step = waitFor("transcript.step")
         let folded = try XCTUnwrap(step.value as? String)
+        let group = waitFor("transcript.actionGroup")
+        let groupState = try XCTUnwrap(group.value as? String)
         let clocks = app.descendants(matching: .any).matching(identifier: "transcript.timestamp")
-        // A sent message, two replies and one call. VoiceOver can reach
-        // their times without the pull.
+        // A sent message, two replies and the count line over one call.
+        // VoiceOver can reach their times without the pull.
         waitUntil("the recorded times are readable without a pull") { clocks.count == 4 }
-        let clock = try XCTUnwrap(clocks.allElementsBoundByIndex.first { step.frame.contains($0.frame) })
+        let clock = try XCTUnwrap(clocks.allElementsBoundByIndex.first { group.frame.contains($0.frame) })
         let spoken = clock.label
         XCTAssertFalse(spoken.isEmpty)
         XCTAssertEqual(clock.elementType, .staticText)
@@ -340,9 +342,11 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertLessThan(clockContrast(clock), 10)
         XCTAssertEqual(step.value as? String, folded)
         XCTAssertEqual(clock.label, spoken)
+        XCTAssertEqual(group.value as? String, groupState)
         XCTAssertEqual(sent.frame, before)
+        // The clock is no target of its own: a tap on it reaches its line.
         clock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        waitUntil("the call opened") { step.value as? String != folded }
+        waitUntil("the count line folded") { group.value as? String != groupState }
     }
 
     func testTheLongConversationReadsAsAPage() {
