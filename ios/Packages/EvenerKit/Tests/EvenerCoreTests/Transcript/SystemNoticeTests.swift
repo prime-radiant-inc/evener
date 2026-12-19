@@ -64,13 +64,14 @@ import Testing
                 fromParent: false, eventKind: kind, exitCode: nil, text: text,
                 event: .other(kind: kind, text: text), notifications: nil, hint: nil, decidedAt: nil)
         }
+        func opensInItsLine(_ notice: Notice) -> Bool { notice.opensInItsLine(folding: notice.foldedText) }
         let long = String(repeating: "word ", count: 40)
-        #expect(notice(.turnUncertain, long).opensInItsLine)
-        #expect(!notice(.turnUncertain, "short").opensInItsLine)
+        #expect(opensInItsLine(notice(.turnUncertain, long)))
+        #expect(!opensInItsLine(notice(.turnUncertain, "short")))
         // A prompt or an environment is named by its line and opens under it.
         for kind in [ThreadItemEventKind.systemPrompt, .promptLoaded, .environment] {
             let prompt = notice(kind, long)
-            #expect(!prompt.opensInItsLine, "\(kind.rawValue)")
+            #expect(!opensInItsLine(prompt), "\(kind.rawValue)")
             #expect(prompt.foldedText != nil, "\(kind.rawValue)")
         }
     }

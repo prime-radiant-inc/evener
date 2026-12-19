@@ -36,11 +36,13 @@ struct NoticeWords {
     var opens: Bool { folded != nil || opensInPlace }
 
     init(_ notice: Notice) {
+        // Read once per notice: a folded text can be a whole system prompt.
+        let foldedText = notice.foldedText
         switch notice.origin {
-        case .system: self = Self.system(notice)
+        case .system: self = Self.system(notice, folding: foldedText)
         case .steering: self = Self.steering(notice)
         }
-        if !opensInPlace { folded = notice.foldedText }
+        if !opensInPlace { folded = foldedText }
         foldedIsLiteral = notice.foldedIsLiteral
         foldedIsAgentNotes = notice.labelledSteeringKind == .noteHandoff
         mark = notice.failedHook ? .failed : nil
@@ -53,7 +55,8 @@ struct NoticeWords {
         self.opensInPlace = opensInPlace
     }
 
-    private static func system(_ notice: Notice) -> NoticeWords {
+    /// - Parameter folded: the notice's `foldedText`.
+    private static func system(_ notice: Notice, folding folded: String?) -> NoticeWords {
         switch notice.event {
         case .pluginLoaded(let name, let text):
             if let name {
@@ -99,14 +102,15 @@ struct NoticeWords {
                         .foregroundStyle(Signal.failed.ink))
             }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let opensInItsLine = notice.opensInItsLine(folding: folded)
             // A long prompt or environment is named, and its text opens
-            // under the name (`Notice.opensInItsLine`).
-            if trimmed.isEmpty || (notice.foldedText != nil && !notice.opensInItsLine) {
+            // under the name (`Notice.opensInItsLine(folding:)`).
+            if trimmed.isEmpty || (folded != nil && !opensInItsLine) {
                 return NoticeWords(caption: eventKind(kind))
             }
             // Any other notice is its own words, whatever their length:
             // long ones fold behind their first words.
-            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: notice.opensInItsLine)
+            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: opensInItsLine)
         case nil:
             // An informational warning.
             return NoticeWords(caption: Text(verbatim: notice.text))
