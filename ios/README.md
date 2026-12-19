@@ -39,13 +39,17 @@ What you open or close stays that way, kept with your reading place for
 each conversation through leaving it, new work arriving, older history
 loading, reconnecting and a relaunch. Closing a group keeps what you opened
 inside it, each notification a steer delivers folds on its own, and a
-preview you grew with Show more stays grown. A level you pick on the phone
-sets every row to that level's defaults at once, and so does following the
-mobile default again or saving a new one from this phone; nothing else does. A new mobile
-default from the hub, saved on another device or read as the phone
-connects, applies the next time you open a conversation, never while you
-read one. Find opens what matches, shows rows the level hides without
-counting them, and puts everything back when it closes.
+preview you grew with Show more stays grown. A change in this phone's
+Settings that changes the level it shows (picking a level, following the
+mobile default again, saving or editing the mobile default) sets every row
+of every conversation to that level's defaults: at once in the one you
+read, and in the others by the time they are next shown. Nothing else does.
+A new mobile default from the hub, saved on another device or read as the
+phone connects, applies the next time you open a conversation, never while
+you read one, and keeps what you opened. Find opens what matches and shows
+rows the level hides without counting them. Such a row changes no group:
+inside an open group it is listed among its members, and otherwise it
+stands on its own. Find puts everything back when it closes.
 
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
