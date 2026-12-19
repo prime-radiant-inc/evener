@@ -2278,16 +2278,20 @@ final class TranscriptTests: EvenerUITestCase {
 
     // MARK: A failed turn
 
-    func testChatOffersRetryOutsideTheTranscript() {
+    /// Chat shows the failed turn's card in the transcript, as every level
+    /// does, and Retry is on the card. The dock offers no second Retry.
+    func testChatOffersRetryOnTheCardInTheTranscript() {
         launch("-demo", "-session", "failed", "-sheet", "settings")
         setTranscriptVerbosity("chat")
         let transcript = waitFor("transcript")
-        waitFor("transcript.retry")
-
-        let dock = waitFor("conversation.dock.bar")
-        let retry = waitFor(dock.buttons.matching(identifier: "transcript.retry").firstMatch)
+        let card = waitFor(transcript.descendants(matching: .any).matching(identifier: "transcript.row.failure").firstMatch)
+        let retry = waitFor(card.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch)
         XCTAssertTrue(retry.isEnabled)
-        XCTAssertFalse(transcript.descendants(matching: .any).matching(identifier: "transcript.row.failure").firstMatch.exists)
+        let dock = waitFor("conversation.dock.bar")
+        XCTAssertFalse(dock.descendants(matching: .any).matching(identifier: "transcript.retry").firstMatch.exists,
+                       "the dock offers a second Retry")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "transcript.retry").count, 1,
+                       "Retry is offered more than once")
         shot("transcript-chat-failed", wholeScreen: true)
 
         retry.tap()
