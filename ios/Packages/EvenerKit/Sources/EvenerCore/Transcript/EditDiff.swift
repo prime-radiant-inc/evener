@@ -32,18 +32,32 @@ func editOperations(_ args: [String: JSONValue]) -> [EditOperation]? {
         for entry in list {
             guard let fields = entry.objectMembers,
                 let oldString = fields.string("old_string"),
-                let newString = fields.string("new_string")
+                let newString = fields.string("new_string"),
+                let replaceAll = replacesEveryMatch(fields)
             else { return nil }
-            if let replaceAll = fields["replace_all"], replaceAll.boolValue == nil { return nil }
-            operations.append(EditOperation(
-                oldString: oldString, newString: newString, replaceAll: fields["replace_all"]?.boolValue == true))
+            operations.append(EditOperation(oldString: oldString, newString: newString, replaceAll: replaceAll))
         }
         return operations
     }
     let old = args.string("old_string")
     let new = args.string("new_string")
     if old == nil && new == nil { return nil }
-    return [EditOperation(oldString: old ?? "", newString: new ?? "", replaceAll: args["replace_all"]?.boolValue == true)]
+    return [EditOperation(oldString: old ?? "", newString: new ?? "", replaceAll: replacesEveryMatch(args) == true)]
+}
+
+/// Whether one edit replaces every match, read as the daemon's argument
+/// repair reads it before running the call: a Boolean, or a "true"/"false"
+/// string in any case and padding, under replace_all or else its replaceAll
+/// alias. False when neither key is present; nil when the value is anything
+/// else, which the daemon refuses.
+private func replacesEveryMatch(_ fields: [String: JSONValue]) -> Bool? {
+    guard let value = fields["replace_all"] ?? fields["replaceAll"] else { return false }
+    if let flag = value.boolValue { return flag }
+    switch value.stringValue?.trimmed.lowercased() {
+    case "true": return true
+    case "false": return false
+    default: return nil
+    }
 }
 
 /// Recorded replacements identify their own sides, even when the text looks like a patch header.

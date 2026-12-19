@@ -333,8 +333,36 @@ private func kindName(_ row: TranscriptRow) -> String {
         #expect(edit(batch)?.appliedChanges == nil)
         #expect(edit(#"{"file_path":"a.txt","old_string":"one","new_string":"two","replace_all":true}"#)?.appliedChanges == nil)
 
+        // The daemon's argument repair runs these as replacing every match:
+        // a "true" string in any case or padding, and the replaceAll alias,
+        // in an edits entry or at the top level.
+        let repairedForms = [
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replace_all":"true"}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replace_all":" TRUE "}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replaceAll":true}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two","replaceAll":"true"}]}"#,
+            #"{"file_path":"a.txt","old_string":"one","new_string":"two","replace_all":"true"}"#,
+            #"{"file_path":"a.txt","old_string":"one","new_string":"two","replaceAll":true}"#,
+        ]
+        for arguments in repairedForms {
+            let call = edit(arguments)
+            #expect(call?.state == .completed, "\(arguments)")
+            #expect(call?.appliedChanges == nil, "\(arguments)")
+        }
+
+        let exact = DiffStats(added: 2, removed: 1)
         let once = edit(#"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":false}]}"#)
-        #expect(once?.appliedChanges == DiffStats(added: 2, removed: 1))
+        #expect(once?.appliedChanges == exact)
+        let replacesOnce = [
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree"}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":"false"}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replaceAll":false}]}"#,
+            #"{"file_path":"a.txt","edits":[{"old_string":"one","new_string":"two\nthree","replace_all":false,"replaceAll":true}]}"#,
+            #"{"file_path":"a.txt","old_string":"one","new_string":"two\nthree","replaceAll":"false"}"#,
+        ]
+        for arguments in replacesOnce {
+            #expect(edit(arguments)?.appliedChanges == exact, "\(arguments)")
+        }
     }
 
     @Test func aPatchThatDeletesAFileWithoutItsLinesHasNoAppliedChanges() {
