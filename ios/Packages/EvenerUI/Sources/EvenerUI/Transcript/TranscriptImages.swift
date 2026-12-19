@@ -150,7 +150,6 @@ private struct Thumbnail: View {
                     picture(thumbnail)
                         .clipShape(shape)
                         .overlay { shape.strokeBorder(Theme.hairline, lineWidth: 1) }
-                        .contentShape(shape)
                         // An image drawn shorter than a whole target, a very
                         // wide one, keeps a whole target around it.
                         .frame(minHeight: Metrics.minimumTarget)
