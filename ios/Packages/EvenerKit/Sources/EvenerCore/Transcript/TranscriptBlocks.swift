@@ -385,7 +385,8 @@ extension TranscriptBlock {
         for (index, warning) in placed.enumerated().sorted(by: { ($0.element.index, $0.offset) > ($1.element.index, $1.offset) })
             .map(\.element)
         {
-            var placedWarning = Self.warning(warning, opened: opened, under: index > 0 ? blocks[index - 1].content : nil)
+            var placedWarning = Self.warning(
+                warning, isOpen: isOpen(warning.blockID), under: index > 0 ? blocks[index - 1].content : nil)
             // Between two of an open group's members it stands among them.
             if index < blocks.count, let group = blocks[index - 1].memberOf, blocks[index].memberOf == group {
                 placedWarning.memberOf = group
@@ -397,7 +398,7 @@ extension TranscriptBlock {
             blocks.insert(placedWarning, at: index)
         }
         for warning in trailing {
-            blocks.append(Self.warning(warning, opened: opened, under: blocks.last?.content))
+            blocks.append(Self.warning(warning, isOpen: isOpen(warning.blockID), under: blocks.last?.content))
         }
         if !trailing.isEmpty { group = nil }
 
@@ -413,12 +414,11 @@ extension TranscriptBlock {
     }
 
     private static func warning(
-        _ warning: UnplacedWarning, opened: Set<String>, under above: Content?
+        _ warning: UnplacedWarning, isOpen: Bool, under above: Content?
     ) -> TranscriptBlock {
-        let id = "warning:\(warning.id)"
-        let content = Content.warning(warning, isOpen: opened.contains(id))
+        let content = Content.warning(warning, isOpen: isOpen)
         return TranscriptBlock(
-            id: id, rowKey: nil, turnId: nil, content: content,
+            id: warning.blockID, rowKey: nil, turnId: nil, content: content,
             lead: above.map { lead(of: content, under: $0) } ?? .first)
     }
 
@@ -674,10 +674,22 @@ extension TranscriptBlock {
         case .pending(let pending):
             return pending.text
         case .warning(let warning, _):
-            return [warning.text, warning.warning.title, warning.warning.hint].compactMap { $0 }.joined(separator: "\n")
+            return warning.searchText
         case .actionGroup, .seenDivider, .moreQueued:
             return ""
         }
+    }
+}
+
+extension UnplacedWarning {
+    /// The id of the warning's block.
+    var blockID: String { "warning:\(id)" }
+
+    /// What the warning says, folded or open; Find opens it to what it
+    /// hides (`TranscriptPresentation`).
+    var searchText: String {
+        guard let facts else { return "" }
+        return [facts.title, facts.message, facts.hint].compactMap { $0 }.joined(separator: "\n")
     }
 }
 

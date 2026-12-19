@@ -1012,6 +1012,12 @@ public final class TranscriptPresentation {
                 for member in members { reveal(member, group: id) }
             }
         }
+        // A warning with no place in a turn folds what it says under its
+        // line, and Find opens it as it opens a notice.
+        for warning in showingLocatedHistory ? [] : thread.unplacedWarnings
+        where warning.facts?.opens == true && TranscriptMatch.exists(for: query, in: warning.searchText) {
+            result[warning.blockID] = true
+        }
         return result
     }
 

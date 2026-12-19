@@ -551,6 +551,33 @@ struct TranscriptPresentationTests {
         #expect(presentation.blocks.contains { $0.position == boundary.position })
     }
 
+    /// Find opens a folded warning with no place in a turn when the words it
+    /// hides match, and folds it again when Find ends.
+    @Test func findOpensAWarningWithNoPlaceToTheWordsItHides() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation()
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        wire.notify(.warning, WarningParams(threadId: Kit.threadId, ref: Kit.ref, message: "The disk is nearly full",
+                                            title: "Low disk space", hint: "Free space on the host"))
+        func warning() -> (id: String, isOpen: Bool)? {
+            for block in presentation.blocks {
+                if case .warning(_, let isOpen) = block.content { return (block.id, isOpen) }
+            }
+            return nil
+        }
+        try await settled("the warning is arranged") { warning() != nil }
+        #expect(warning()?.isOpen == false)
+
+        presentation.beginFind()
+        presentation.setFindQuery("free space", near: nil)
+        let id = try #require(warning()?.id)
+        #expect(warning()?.isOpen == true)
+        #expect(presentation.find?.matches.contains(id) == true)
+
+        presentation.endFind()
+        #expect(warning()?.isOpen == false)
+    }
+
     /// A located window paged later to the conversation's end shows its
     /// failed latest turn as the failure Retry acts on, so Retry stays
     /// reachable while the window is on screen.

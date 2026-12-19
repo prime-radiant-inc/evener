@@ -728,6 +728,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
 
         let opened = await arrange(turns, opened: Set(ids), warnings: [placed, trailing])
         #expect(openness(opened) == [true, true])
+
+        // Find opens one as it opens any fold, and may fold it again.
+        let found = await arrange(turns, opened: [ids[1]], findDisclosures: [ids[0]: true, ids[1]: false],
+                                  warnings: [placed, trailing])
+        #expect(openness(found) == [true, false])
     }
 
     @Test func aWarningWithNoPlaceFollowsTheItemItArrivedAfter() async {
