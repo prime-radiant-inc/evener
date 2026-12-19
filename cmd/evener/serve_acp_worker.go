@@ -375,13 +375,10 @@ func (w *acpWorker) recordHarnessEnd(ended *acpclient.LaunchError) {
 		return
 	}
 	in := w.launch
-	in.Err, in.Now = ended, time.Now()
-	d, ok := acplaunch.Diagnose(w.ctx, in)
+	in.Err = ended
+	d, ok := recordLaunchDiagnostic(w.ctx, w.serveDiag, in)
 	if !ok {
 		return
-	}
-	if err := acpdiag.Record(in.Root, d); err != nil {
-		serveLogf(w.serveDiag, w.id, "ACP harness exit: could not record the diagnostic for profile %q: %v", in.ID, err)
 	}
 	if err := acpbridge.SaveHarnessFailure(w.stateDir, w.id, d); err != nil {
 		serveLogf(w.serveDiag, w.id, "ACP harness exit: could not save the thread's harness failure: %v", err)
