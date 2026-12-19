@@ -1005,7 +1005,8 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     /// The transcript-rows conversation's last turn holds a system notice too
-    /// long for one line, then a short one. The long one is a row that folds
+    /// long for one line, then a short one, then an error and a warning. The
+    /// long one is a row that folds
     /// behind its own first words and opens in its own line, with nothing
     /// opened under it. The short one is a plain row with nothing to open.
     func testALongNoticeOpensInItsOwnLineAndAShortOneHasNothingToOpen() throws {
@@ -1043,26 +1044,33 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
     }
 
-    /// The transcript-rows conversation ends with a warning about the host
-    /// that has no place in a turn. It is a row like the notices above it:
-    /// on their edge, at least a slot tall, with the needs-you mark in the
-    /// column ahead of its words.
-    func testAWarningWithNoPlaceInATurnIsARowWithTheNeedsYouMark() throws {
+    /// The transcript-rows conversation's last turn reports an error, then
+    /// warns about the host. Each is a row like the notices above it, on
+    /// their edge and at least a slot tall. The error, which says something
+    /// failed, carries the failed mark in the column ahead of its words; the
+    /// warning, where nothing has failed yet, carries the needs-you mark.
+    func testAnErrorCarriesTheFailedMarkAndAWarningTheNeedsYouMark() throws {
         launch("-demo", "transcript-rows", "-session", "transcript-rows")
         let warning = waitFor("transcript.row.warning")
+        let error = waitFor("transcript.row.error")
         waitUntilStill(waitFor("transcript"), "the transcript is at rest")
-        shot("warning-with-no-place")
+        shot("error-and-warning")
         let notice = try XCTUnwrap(
-            onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).last { $0.frame.maxY <= warning.frame.minY + 0.5 },
-            "no notice is on screen above the warning")
-        XCTAssertEqual(warning.frame.minX, notice.frame.minX, accuracy: 0.5, "the warning is not on the notices' edge")
-        XCTAssertGreaterThanOrEqual(warning.frame.height, Self.rowSlot - 0.5, "the warning is not a row")
-        let needsYou = warning.descendants(matching: .any)["transcript.mark.needsYou"]
-        XCTAssertTrue(needsYou.exists, "the warning has no needs-you mark")
-        XCTAssertTrue(
-            mark(needsYou.frame, isOn: CGRect(x: warning.frame.minX, y: warning.frame.minY,
-                                              width: warning.frame.width, height: Self.rowSlot)),
-            "the needs-you mark is not in the column ahead of the warning's first line")
+            onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'")).last { $0.frame.maxY <= error.frame.minY + 0.5 },
+            "no notice is on screen above the error")
+        for (row, markID, name) in [(error, "transcript.mark.failed", "error"),
+                                    (warning, "transcript.mark.needsYou", "warning")] {
+            XCTAssertEqual(row.frame.minX, notice.frame.minX, accuracy: 0.5, "the \(name) is not on the notices' edge")
+            XCTAssertGreaterThanOrEqual(row.frame.height, Self.rowSlot - 0.5, "the \(name) is not a row")
+            let mark = row.descendants(matching: .any)[markID]
+            XCTAssertTrue(mark.exists, "the \(name) has not its mark")
+            XCTAssertTrue(
+                self.mark(mark.frame, isOn: CGRect(x: row.frame.minX, y: row.frame.minY,
+                                                   width: row.frame.width, height: Self.rowSlot)),
+                "the \(name)'s mark is not in the column ahead of its first line")
+        }
+        XCTAssertFalse(error.descendants(matching: .any)["transcript.mark.needsYou"].exists, "the error is drawn as a concern")
+        XCTAssertFalse(warning.descendants(matching: .any)["transcript.mark.failed"].exists, "the warning is drawn as a failure")
     }
 
     /// The agent ends a turn of the transcript-rows conversation quietly,
@@ -1091,8 +1099,9 @@ final class TranscriptTests: EvenerUITestCase {
         }
     }
 
-    /// The host's warning has a title, what it says and what to do about
-    /// it. Folded it is one row; its line opens what else it says under it,
+    /// The warning about the host, in the transcript-rows conversation's
+    /// last turn, has a title, what it says and what to do about it. Folded
+    /// it is one row; its line opens what else it says under it,
     /// and folds it again.
     func testAWarningOpensUnderItsLine() {
         launch("-demo", "transcript-rows", "-session", "transcript-rows")
