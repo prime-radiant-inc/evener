@@ -26,8 +26,11 @@ struct TurnFailureRowTests {
         hub.transcriptDisplay.setLocal(level)
         try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
 
-        let failure = try #require(failureBlocks(presentation.blocks).last)
-        #expect(failure.isRetryableFailure)
+        // The demo's failed session failed twice; only the latest can be
+        // retried.
+        let failures = failureBlocks(presentation.blocks)
+        #expect(failures.map(\.isRetryableFailure) == [false, true])
+        let failure = try #require(failures.last)
         #expect(presentation.blocks.filter { $0.isRetryableFailure }.map(\.id) == [failure.id])
 
         #expect(scope.retry())
