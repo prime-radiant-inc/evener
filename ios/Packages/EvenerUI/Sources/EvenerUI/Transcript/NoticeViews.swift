@@ -169,18 +169,22 @@ private struct FoldedNotice: View {
                 .accessibilityValue(foldedValue(isOpen))
             }
             if isOpen, let folded {
+                // What a failed hook printed is code in full ink; notes an
+                // agent handed over are in the agent's face; anything else
+                // the system said is set as a row's words.
                 Group {
                     if isLiteral {
-                        Text(verbatim: folded).textStyle(.code)
+                        Text(verbatim: folded)
+                            .textStyle(.code)
+                            .foregroundStyle(Theme.ink)
                     } else if isAgentNotes {
                         SessionMarkdownText(folded, style: .aside)
+                            .foregroundStyle(Theme.inkSecondary)
                     } else {
-                        SessionMarkdownText(folded, style: .supporting)
-                            .font(.system(.footnote, design: .serif, weight: .regular))
-                            .lineHeight(.multiple(factor: 1.4))
+                        SessionMarkdownText(folded, style: .row)
+                            .foregroundStyle(Theme.inkSecondary)
                     }
                 }
-                .foregroundStyle(Theme.inkSecondary)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("transcript.opened")
