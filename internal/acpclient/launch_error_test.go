@@ -274,6 +274,37 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 	}
 }
 
+// The SDK reads a line longer than the watcher keeps whole, so the tail of a
+// line that does not decode is never a reply, and the line after it can be.
+func TestReplyWatcherSkipsTheRestOfAnOverlongLine(t *testing.T) {
+	head := "x" + strings.Repeat(" ", maxWatchedLine)
+	errorReply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}` + "\n"
+	for _, tc := range []struct {
+		name  string
+		after string
+		want  bool
+	}{
+		{"tail that decodes alone", errorReply, false},
+		{"reply on the next line", errorReply + errorReply, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := &promptPipe{Writer: io.Discard}
+			if _, err := requests.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/w","mcpServers":[]}}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			// Each Read returns bytes of one reader only, so the watcher sees the
+			// head overflow before any of the tail arrives.
+			w := newReplyWatcher(io.MultiReader(strings.NewReader(head), strings.NewReader(tc.after)), requests)
+			if _, err := io.Copy(io.Discard, w); err != nil {
+				t.Fatal(err)
+			}
+			if got := w.answeredWithoutSession(); got != tc.want {
+				t.Fatalf("answeredWithoutSession = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResumeFailureIsNeverRefused(t *testing.T) {
 	cmd := command(t, "reject:session/resume")
 	rejectWith(cmd, "-32603")

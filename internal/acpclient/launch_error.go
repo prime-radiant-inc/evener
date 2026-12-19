@@ -112,7 +112,11 @@ func (e *LaunchError) Refused() bool {
 type replyWatcher struct {
 	r       io.Reader
 	partial []byte
-	active  atomic.Bool
+	// overlong is set from dropping the start of a line longer than
+	// maxWatchedLine until that line's newline: the SDK reads the line whole,
+	// so its tail alone is never a frame.
+	overlong bool
+	active   atomic.Bool
 	// requests names the session/new request whose response is judged.
 	requests     *promptPipe
 	errorReplies atomic.Int64
@@ -124,7 +128,8 @@ type replyWatcher struct {
 	sessionNewDeclined atomic.Bool
 }
 
-// maxWatchedLine bounds the bytes kept while waiting for a newline.
+// maxWatchedLine bounds the bytes kept while waiting for a newline. A longer
+// line is not judged.
 const maxWatchedLine = 1 << 20
 
 func newReplyWatcher(r io.Reader, requests *promptPipe) *replyWatcher {
@@ -148,12 +153,12 @@ func (w *replyWatcher) scan(chunk []byte) {
 		end := bytes.IndexByte(w.partial, '\n')
 		if end < 0 {
 			if len(w.partial) > maxWatchedLine {
-				w.partial = nil
+				w.partial, w.overlong = nil, true
 			}
 			return
 		}
 		var f replyFrame
-		if json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) {
+		if !w.overlong && json.Unmarshal(w.partial[:end], &f) == nil && f.Method == "" && isJSONValue(f.ID) {
 			if f.Error != nil {
 				w.errorReplies.Add(1)
 			}
@@ -168,6 +173,7 @@ func (w *replyWatcher) scan(chunk []byte) {
 				}
 			}
 		}
+		w.overlong = false
 		w.partial = w.partial[end+1:]
 	}
 }
