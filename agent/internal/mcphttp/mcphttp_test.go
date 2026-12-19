@@ -646,26 +646,44 @@ func saveMCPHTTPToken(t *testing.T, store *mcpauth.Store, issuer, endpoint, acce
 func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T) {
 	t.Parallel()
 	const refreshedToken = "refreshed-access-token"
-	oauthServer := newTestOAuthServer(t)
+	recorder := &mcpHTTPRecorder{}
 	var tokenMu sync.Mutex
 	var tokenContentTypes []string
-	oauthServer.handle("/token", func(w http.ResponseWriter, request *http.Request) {
-		tokenMu.Lock()
-		tokenContentTypes = append(tokenContentTypes, request.Header.Get("Content-Type"))
-		tokenMu.Unlock()
-		writeTestJSON(t, w, map[string]any{
-			"access_token":  refreshedToken,
-			"token_type":    "Bearer",
-			"refresh_token": "mcphttp-test-refresh",
-			"expires_in":    3600,
-		})
-	})
-	recorder := &mcpHTTPRecorder{}
-	srv := newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
+	var srv *httptest.Server
+	srv = newMCPHTTPTLSTestServer(t, "http", func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/prm":
+				writeTestJSON(t, w, map[string]any{
+					"resource":              srv.URL,
+					"authorization_servers": []string{srv.URL},
+					"scopes_supported":      []string{"files:read", "files:write"},
+				})
+				return
+			case "/.well-known/oauth-authorization-server":
+				writeTestJSON(t, w, map[string]any{
+					"issuer":                           srv.URL,
+					"authorization_endpoint":           srv.URL + "/authorize",
+					"token_endpoint":                   srv.URL + "/token",
+					"registration_endpoint":            srv.URL + "/register",
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+				return
+			case "/token":
+				tokenMu.Lock()
+				tokenContentTypes = append(tokenContentTypes, request.Header.Get("Content-Type"))
+				tokenMu.Unlock()
+				writeTestJSON(t, w, map[string]any{
+					"access_token":  refreshedToken,
+					"token_type":    "Bearer",
+					"refresh_token": "mcphttp-test-refresh",
+					"expires_in":    3600,
+				})
+				return
+			}
 			recorder.record(request)
 			if request.Header.Get("Authorization") != "Bearer "+refreshedToken {
-				w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", oauthServer.srv.URL+"/prm", "files:read files:write"))
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf("Bearer resource_metadata=%q, scope=%q", srv.URL+"/prm", "files:read files:write"))
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -676,13 +694,12 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 	if err != nil {
 		t.Fatalf("CanonicalEndpoint: %v", err)
 	}
-	oauthServer.serveMetadata(t, endpoint)
 	store, err := mcpauth.OpenStore(filepath.Join(t.TempDir(), "mcp-oauth"))
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
-	saveMCPHTTPToken(t, store, oauthServer.srv.URL, endpoint, "expired-access-token")
-	lock, err := store.AcquireTokenLock(context.Background(), oauthServer.srv.URL, endpoint)
+	saveMCPHTTPToken(t, store, srv.URL, endpoint, "expired-access-token")
+	lock, err := store.AcquireTokenLock(context.Background(), srv.URL, endpoint)
 	if err != nil {
 		t.Fatalf("AcquireTokenLock: %v", err)
 	}
@@ -698,7 +715,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 	if err != nil {
 		t.Fatalf("Save expired token record: %v", err)
 	}
-	tlsClient := newMCPHTTPTLSClient(t, oauthServer.srv, srv)
+	tlsClient := newMCPHTTPTLSClient(t, srv)
 	auth := mcpauth.NewAuthenticator(store, tlsClient)
 	cfg := mcpconfig.ServerConfig{
 		Name:    "refresh-static-content-type",
@@ -708,7 +725,7 @@ func TestBuildServerTransport_TokenRefreshIgnoresStaticContentType(t *testing.T)
 		OAuth:   &mcpauth.Config{ClientID: "mcphttp-test-client"},
 	}
 	transport, err := mcphttp.BuildServerTransport(cfg, mcphttp.TransportOptions{
-		BaseClient: newMCPHTTPTLSClient(t, oauthServer.srv, srv),
+		BaseClient: newMCPHTTPTLSClient(t, srv),
 		Auth:       auth,
 	})
 	if err != nil {
