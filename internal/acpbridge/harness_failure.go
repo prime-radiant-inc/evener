@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/acpdiag"
 )
@@ -71,10 +70,5 @@ func ClearHarnessFailure(stateDir, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	// Every successful resume clears; a file that is not there needs no
-	// directory sync.
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return fsatomic.Remove(path)
+	return acpdiag.ClearFile(path)
 }
