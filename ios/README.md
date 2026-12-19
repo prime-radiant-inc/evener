@@ -25,9 +25,11 @@ reminders sit among them uncounted. A group counts what it opens to at the
 current level, so Chat, which hides hook context and handed-over notes,
 does not count them; a hook that failed is shown and counted at every
 level. The count line stays in its place from
-the first action and says how many of its actions failed, open or folded,
+the first action, carries that action's time, and says how many of its actions failed, open or folded,
 with the failed mark ahead of its words, or the working ring while any of
-its work runs. A running call carries the ring in place of its glyph. The
+its work runs. At Tools, Activity, Full and Custom each later action keeps
+its own time; at Chat and Intent the count line's time stands for them all.
+A running call carries the ring in place of its glyph. The
 unread divider sits
 between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the
@@ -311,7 +313,7 @@ thoughts between them where it thought between calls. The group's lines
 share its count's edge. A thin line joins the marks ahead of their words and
 ends at the last one, so you can see where the group ends, and they read
 a size under the agent's replies. A lone call stands
-without a count. Tap an intent to inspect just that call without leaving the
+under its count line too. Tap an intent to inspect just that call without leaving the
 conversation. **Tools** adds each call’s command or target. **Activity** also
 opens its recorded results. **Full** includes recorded thinking. A failed
 ordinary call stays in the group as one row, with a red diamond where the
