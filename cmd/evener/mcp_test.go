@@ -252,6 +252,12 @@ func parseMCPStatusOutput(t *testing.T, out string) (map[string]map[string]strin
 		if name == "" {
 			t.Fatalf("status line has no name:\n%s", out)
 		}
+		decodedName, err := url.QueryUnescape(name)
+		if err != nil {
+			t.Fatalf("status name %q is not URL query-escaped: %v\n%s", name, err, out)
+		}
+		fields["name"] = decodedName
+		name = decodedName
 		rows[name] = fields
 		names = append(names, name)
 	}
@@ -2135,6 +2141,186 @@ func TestMCPStatusDegradesUnreadableRowAndFlushes(t *testing.T) {
 			t.Fatalf("degraded status output leaked %q:\n%s", secret, combined)
 		}
 	}
+}
+
+func TestMCPStatusEncodesWhitespaceAndControlCharactersInNames(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("EVENER_NO_USER_SKILLS", "")
+	t.Setenv("EVENER_LAUNCH_CONFIG_ROOT", t.TempDir())
+
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	endpointURL := closed.URL + "/mcp"
+	closed.Close()
+	configPath := filepath.Join(t.TempDir(), "mcp.json")
+	writeMCPConfigFile(t, configPath, map[string]map[string]any{
+		"Google Drive":        {"type": "http", "url": endpointURL},
+		"Control\tName\nLine": {"type": "http", "url": endpointURL},
+	})
+
+	var stdout, stderr bytes.Buffer
+	if err := runMCP([]string{
+		"status", "--dir", t.TempDir(), "--state-dir", filepath.Join(t.TempDir(), "state"), "--mcp-config", configPath,
+	}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("mcp status error = %v (stderr=%s)", err, stderr.String())
+	}
+	rows, names := parseMCPStatusOutput(t, stdout.String())
+	wantNames := []string{"Control\tName\nLine", "Google Drive"}
+	if !slices.Equal(names, wantNames) {
+		t.Fatalf("status row names = %q, want %q\nstdout=%s", names, wantNames, stdout.String())
+	}
+	if lines := strings.Split(strings.TrimSpace(stdout.String()), "\n"); len(lines) != 2 {
+		t.Fatalf("status emitted %d lines for two configured names, want 2:\n%s", len(lines), stdout.String())
+	}
+	for _, name := range wantNames {
+		row, ok := rows[name]
+		if !ok {
+			t.Fatalf("status rows missing recovered name %q: %v\nstdout=%s", name, rows, stdout.String())
+		}
+		if row["name"] != name || row["transport"] != "http" {
+			t.Fatalf("row for %q = %v, want recovered name and transport=http", name, row)
+		}
+	}
+}
+
+func TestMCPLoginRedirectInputErrors(t *testing.T) {
+	// Not parallel: injects TLS CA into http.DefaultTransport.
+	newLoginEnv := func(t *testing.T) (*mcpOAuthTestServer, string, string) {
+		t.Helper()
+		oauth := startMCPOAuthTestServer(t, mcpOAuthTestOptions{requireAuth: true, prmScopes: []string{"read"}})
+		trustMCPTestServers(t, oauth)
+		configPath := filepath.Join(t.TempDir(), "mcp.json")
+		writeMCPConfigFile(t, configPath, map[string]map[string]any{
+			"alpha": {
+				"type":  "http",
+				"url":   oauth.Endpoint,
+				"oauth": map[string]any{"clientId": "config-client", "scopes": []string{"read"}},
+			},
+		})
+		return oauth, configPath, filepath.Join(t.TempDir(), "state")
+	}
+	wrongStateRedirect := func(t *testing.T, redirectURL string) string {
+		t.Helper()
+		parsed, err := url.Parse(redirectURL)
+		if err != nil {
+			t.Fatalf("parse redirect URL: %v", err)
+		}
+		query := parsed.Query()
+		query.Set("state", "wrong-state")
+		parsed.RawQuery = query.Encode()
+		return parsed.String()
+	}
+	storeHasToken := func(t *testing.T, oauth *mcpOAuthTestServer, stateDir string) bool {
+		t.Helper()
+		store, err := mcpauth.OpenStore(filepath.Join(stateDir, "mcp-oauth"))
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		records, err := store.ListTokens(mcpCanonicalEndpoint(t, oauth.Endpoint))
+		if err != nil {
+			t.Fatalf("ListTokens: %v", err)
+		}
+		return len(records) > 0
+	}
+
+	t.Run("terminal redirect prompt reprompts and completes with same flow", func(t *testing.T) {
+		master, slave, ok := openMCPTestPTY(t)
+		if !ok {
+			t.Skip("pseudo terminal unavailable")
+		}
+		defer master.Close()
+		defer slave.Close()
+		oauth, configPath, stateDir := newLoginEnv(t)
+		workDir := t.TempDir()
+
+		output := &mcpSyncBuffer{}
+		readDone := make(chan struct{})
+		go func() {
+			defer close(readDone)
+			buf := make([]byte, 4096)
+			for {
+				n, err := master.Read(buf)
+				if n > 0 {
+					_, _ = output.Write(buf[:n])
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runMCP([]string{
+				"login", "--dir", workDir, "--state-dir", stateDir,
+				"--mcp-config", configPath, "--no-browser", "alpha",
+			}, slave, slave, slave)
+		}()
+		fields := waitForMCPFields(t, output, "authorize_url", "flow_id", "redirect_uri")
+		redirectURL := authorizeMCPURL(t, oauth, fields["authorize_url"])
+		badRedirectURL := wrongStateRedirect(t, redirectURL)
+		before := len(output.String())
+		if _, err := master.WriteString(badRedirectURL + "\n"); err != nil {
+			t.Fatalf("writing bad redirect URL to terminal: %v", err)
+		}
+		testwait.Until(t, "terminal redirect rejection output", func() bool {
+			return len(output.String()) > before
+		})
+		waitForMCPEcho(t, slave, false)
+		if _, err := master.WriteString(redirectURL + "\n"); err != nil {
+			t.Fatalf("writing corrected redirect URL to terminal: %v", err)
+		}
+		if err := waitForMCPChannel(t, "terminal login after corrected redirect", errCh); err != nil {
+			t.Fatalf("login error = %v (terminal output=%s)", err, output.String())
+		}
+		_ = slave.Close()
+		_ = master.Close()
+		<-readDone
+		if !storeHasToken(t, oauth, stateDir) {
+			t.Fatal("corrected terminal redirect did not store a token")
+		}
+		assertNoMCPSecretLeak(t, "terminal redirect reprompt", output.String(),
+			"issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL)
+	})
+
+	t.Run("pipe returns first correctable redirect error without reprompt", func(t *testing.T) {
+		oauth, configPath, stateDir := newLoginEnv(t)
+		workDir := t.TempDir()
+
+		stdinR, stdinW, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		defer stdinR.Close()
+		defer stdinW.Close()
+		stdout := &mcpSyncBuffer{}
+		stderr := &mcpSyncBuffer{}
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- runMCP([]string{
+				"login", "--dir", workDir, "--state-dir", stateDir,
+				"--mcp-config", configPath, "--no-browser", "alpha",
+			}, stdinR, stdout, stderr)
+		}()
+		fields := waitForMCPFields(t, stdout, "authorize_url", "flow_id", "redirect_uri")
+		redirectURL := authorizeMCPURL(t, oauth, fields["authorize_url"])
+		badRedirectURL := wrongStateRedirect(t, redirectURL)
+		if _, err := fmt.Fprintf(stdinW, "%s\n%s\n", badRedirectURL, redirectURL); err != nil {
+			t.Fatalf("writing redirect lines: %v", err)
+		}
+		_ = stdinW.Close()
+		err = waitForMCPChannel(t, "piped login with wrong state", errCh)
+		if err == nil {
+			t.Fatalf("piped login succeeded on a wrong-state redirect (stdout=%s stderr=%s)", stdout.String(), stderr.String())
+		}
+		authErr, ok := errors.AsType[*mcpauth.AuthError](err)
+		if !ok || authErr.Kind != mcpauth.ErrKindConfiguration {
+			t.Fatalf("piped login error = %T %v, want configuration AuthError", err, err)
+		}
+		if storeHasToken(t, oauth, stateDir) || len(oauth.RequestsFor("/token")) != 0 {
+			t.Fatal("piped login retried or exchanged a token after the first bad redirect line")
+		}
+		assertNoMCPSecretLeak(t, "piped redirect failure", stdout.String()+stderr.String(),
+			"issued-access-token-value", "issued-refresh-token-value", "auth-code-", redirectURL)
+	})
 }
 
 func TestMCPStatusUsesSharedLiveChallengeValidation(t *testing.T) {

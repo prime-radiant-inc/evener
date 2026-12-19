@@ -176,24 +176,37 @@ func runMCPLogin(args []string, stdin io.Reader, stdout, stderr io.Writer) error
 		if !*noBrowser {
 			_ = openMCPAuthorizeURL(ctx, resp.AuthURL)
 		}
-		redirectURL, err := input.readSecret("Redirect URL: ", stderr)
-		if err != nil {
-			return mcpInputError(err, "redirect URL input ended")
-		}
-		redirectURL = strings.TrimSpace(redirectURL)
-		if redirectURL == "" {
-			return &mcpauth.AuthError{
-				Kind:    mcpauth.ErrKindConfiguration,
-				Message: "redirect URL is required",
+		var complete mcpauth.CompleteResponse
+		for {
+			redirectURL, inputErr := input.readSecret("Redirect URL: ", stderr)
+			if inputErr != nil {
+				return mcpInputError(inputErr, "redirect URL input ended")
 			}
-		}
-		complete, err := service.CompleteLogin(ctx, mcpauth.CompleteLoginRequest{
-			Name:        name,
-			FlowID:      resp.FlowID,
-			RedirectURL: redirectURL,
-		})
-		if err != nil {
-			return sanitizeMCPError(err)
+			redirectURL = strings.TrimSpace(redirectURL)
+			if redirectURL == "" {
+				err = &mcpauth.AuthError{
+					Kind:    mcpauth.ErrKindConfiguration,
+					Message: "redirect URL is required",
+				}
+			} else {
+				complete, err = service.CompleteLogin(ctx, mcpauth.CompleteLoginRequest{
+					Name:        name,
+					FlowID:      resp.FlowID,
+					RedirectURL: redirectURL,
+				})
+			}
+			if err == nil {
+				break
+			}
+			sanitized := sanitizeMCPError(err)
+			correctable := redirectURL == "" || mcpauth.IsCorrectableLoginRedirectError(err)
+			if !input.isTerminal() || !correctable {
+				return sanitized
+			}
+			if _, writeErr := fmt.Fprintln(stderr, sanitized.Error()); writeErr != nil {
+				return writeErr
+			}
+			flushMCPWriter(stderr)
 		}
 		switch {
 		case complete.ClientRequired:

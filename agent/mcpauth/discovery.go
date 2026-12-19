@@ -330,6 +330,7 @@ func parseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI string) (Aut
 		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL is invalid",
+			Err:     errCorrectableLoginRedirect,
 		}
 	}
 	expected, err := url.Parse(expectedRedirectURI)
@@ -344,18 +345,21 @@ func parseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI string) (Aut
 		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL is invalid",
+			Err:     errCorrectableLoginRedirect,
 		}
 	}
 	if raw.User != nil || raw.Fragment != "" || strings.Contains(rawRedirectURL, "#") {
 		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL does not match expected redirect URI",
+			Err:     errCorrectableLoginRedirect,
 		}
 	}
 	if !sameRedirectTarget(raw, expected) {
 		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect URL does not match expected redirect URI",
+			Err:     errCorrectableLoginRedirect,
 		}
 	}
 	query, err := url.ParseQuery(raw.RawQuery)
@@ -363,6 +367,7 @@ func parseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI string) (Aut
 		return AuthorizationResponse{}, nil, &AuthError{
 			Kind:    ErrKindConfiguration,
 			Message: "authorization redirect query is invalid",
+			Err:     errCorrectableLoginRedirect,
 		}
 	}
 	for _, name := range []string{"code", "state", "error", "error_description"} {
@@ -370,6 +375,7 @@ func parseAuthorizationRedirect(rawRedirectURL, expectedRedirectURI string) (Aut
 			return AuthorizationResponse{}, nil, &AuthError{
 				Kind:    ErrKindConfiguration,
 				Message: "authorization redirect contains duplicate parameters",
+				Err:     errCorrectableLoginRedirect,
 			}
 		}
 	}

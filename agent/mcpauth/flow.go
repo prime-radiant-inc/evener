@@ -179,6 +179,17 @@ func flowConfigurationError(issuer, resource, message string, cause error) *Auth
 	}
 }
 
+// errCorrectableLoginRedirect marks authorization callback errors that leave
+// the sign-in flow live so the user can submit another redirect URL.
+var errCorrectableLoginRedirect = errors.New("correctable login redirect")
+
+// IsCorrectableLoginRedirectError reports whether err is a malformed or
+// mismatched authorization redirect that did not consume the live flow, so a
+// caller can prompt for another redirect URL with the same flow ID.
+func IsCorrectableLoginRedirectError(err error) bool {
+	return errors.Is(err, errCorrectableLoginRedirect)
+}
+
 func flowExpiredError() *AuthError {
 	return &AuthError{
 		Kind:    ErrKindFlowExpired,
@@ -933,7 +944,7 @@ func (s *Service) CompleteLogin(ctx context.Context, req CompleteLoginRequest) (
 		return CompleteResponse{}, err
 	}
 	if response.State != flow.state {
-		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response state does not match", nil)
+		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response state does not match", errCorrectableLoginRedirect)
 	}
 	if issErr != nil {
 		if !s.consumeLiveFlow(flowID, ttl) {
@@ -954,7 +965,7 @@ func (s *Service) CompleteLogin(ctx context.Context, req CompleteLoginRequest) (
 		return CompleteResponse{}, redirectError(flow, response)
 	}
 	if response.Code == "" {
-		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response is missing an authorization code", nil)
+		return CompleteResponse{}, flowConfigurationError(flow.issuer, flow.endpoint, "authorization response is missing an authorization code", errCorrectableLoginRedirect)
 	}
 
 	resolved, err := s.Resolve(ctx, flow.name, flow.cwd)

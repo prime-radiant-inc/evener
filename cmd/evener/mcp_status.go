@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -40,7 +41,9 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 	fs.Usage = func() {
 		printMCPFlagUsage(stderr, fs,
 			"evener mcp status [flags]",
-			"Show configured MCP servers and their auth state.")
+			"Show configured MCP servers and their auth state.\n"+
+				"Each row is space-separated key=value fields; name is URL query-escaped so names\n"+
+				"with whitespace or control characters stay one token and decode with query unescaping.")
 	}
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -114,7 +117,7 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	for _, row := range rows {
-		line := fmt.Sprintf("name=%s transport=%s status=%s oauth=%s", row.Name, row.Transport, row.Status, row.OAuth)
+		line := fmt.Sprintf("name=%s transport=%s status=%s oauth=%s", encodeMCPStatusName(row.Name), row.Transport, row.Status, row.OAuth)
 		if len(row.PendingScopes) > 0 {
 			line += " pending_scopes=" + strings.Join(row.PendingScopes, ",")
 		}
@@ -145,7 +148,7 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 			}
 		}
 		if detail != "" {
-			_, _ = fmt.Fprintf(stderr, "warning=%s: %s\n", row.Name, detail)
+			_, _ = fmt.Fprintf(stderr, "warning=%s: %s\n", encodeMCPStatusName(row.Name), detail)
 			emittedWarning = true
 		}
 	}
@@ -153,6 +156,13 @@ func runMCPStatus(args []string, stdout, stderr io.Writer) error {
 		flushMCPWriter(stderr)
 	}
 	return nil
+}
+
+// encodeMCPStatusName encodes a configured server name as one status token.
+// URL query escaping leaves ordinary names byte-identical and gives parsers a
+// reversible decoding via url.QueryUnescape for spaces and control characters.
+func encodeMCPStatusName(name string) string {
+	return url.QueryEscape(name)
 }
 
 // fillMCPCLIOAuthRow combines the stored credential state, live probe outcome,

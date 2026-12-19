@@ -970,21 +970,27 @@ MCP-config, and plugin-selection flags described above:
   configs with the same launch-environment trust policy as sessions) for the
   current directory and supplied `--mcp-config`/`--mcp`/plugin flags, and
   reports each server's probe/auth state from the shared store, including
-  `reauth_required`, refresh in progress, and pending required scopes.
+  `reauth_required`, refresh in progress, and pending required scopes. Rows
+  are space-separated `key=value` fields; the `name` value is URL
+  query-escaped so names containing whitespace or control characters remain
+  one token and decode with query unescaping, while ordinary names stay
+  unchanged.
 - `evener mcp login <server>` uses the same resolver, reads any live challenge
   record, prefers the issuer of a pending/usable stored record for step-up,
   runs discovery and registration, prints and flushes the authorize URL,
   optionally opens a browser unless `--no-browser`, then reads the redirect URL
-  from stdin as one line even when stdin is a pipe. There is no `--redirect-url`
-  flag: a callback URL cannot be known before this invocation creates its
-  random state and PKCE verifier, and flows are not persisted across
-  invocations. A subprocess can read the printed URL, complete browser
-  authorization, and write the redirect URL to stdin; EOF without a URL fails
-  cleanly rather than hanging. It accepts `--client-id`, prompts/reads a client
-  secret without echoing it, keeps the registration continuation in process
-  across that prompt, supports `--scope` using the login scope assembly rules,
-  and uses the same `--dir` and `--state-dir` conventions as the existing auth
-  commands.
+  from stdin as one line even when stdin is a pipe. When stdin is a terminal,
+  a malformed or mismatched redirect URL leaves the flow live and reprompts
+  for the redirect URL; piped stdin fails on the first invalid line. There is
+  no `--redirect-url` flag: a callback URL cannot be known before this
+  invocation creates its random state and PKCE verifier, and flows are not
+  persisted across invocations. A subprocess can read the printed URL,
+  complete browser authorization, and write the redirect URL to stdin; EOF
+  without a URL fails cleanly rather than hanging. It accepts `--client-id`,
+  prompts/reads a client secret without echoing it, keeps the registration
+  continuation in process across that prompt, supports `--scope` using the
+  login scope assembly rules, and uses the same `--dir` and `--state-dir`
+  conventions as the existing auth commands.
 - `evener mcp logout <server>` removes every token record and the challenge
   record for that server's canonical endpoint and leaves cached client
   registrations in place. A local deletion error exits non-zero; a revocation

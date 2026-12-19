@@ -3255,6 +3255,95 @@ func TestServiceCompletionValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("redirect error classification follows flow consumption", func(t *testing.T) {
+		t.Parallel()
+		for _, raw := range []string{
+			"",
+			"not a url",
+			DefaultRedirectURI + "?code=c&code=dup",
+			DefaultRedirectURI + "?code=%zz",
+			"http://127.0.0.1:18901/other/callback?code=c&state=s",
+		} {
+			_, err := ParseAuthorizationRedirect(raw, DefaultRedirectURI)
+			if err == nil || !IsCorrectableLoginRedirectError(err) {
+				t.Fatalf("ParseAuthorizationRedirect(%q) err = %v, want correctable error", raw, err)
+			}
+		}
+		if _, err := ParseAuthorizationRedirect(DefaultRedirectURI+"?code=c&state=s", "://bad"); err == nil || IsCorrectableLoginRedirectError(err) {
+			t.Fatalf("ParseAuthorizationRedirect with invalid expected redirect URI err = %v, want non-correctable error", err)
+		}
+
+		server, svc, _, _, _ := newValidationEnv(t, Config{ClientID: "validation-client"}, nil)
+		login, flow := beginValidationFlow(t, svc)
+		for _, tc := range []struct {
+			name        string
+			redirectURL string
+		}{
+			{"state mismatch", flowTestCodeRedirect(t, login.RedirectURI, "code-wrong-state", "wrong-state", server.URL)},
+			{"missing code", flowTestCodeRedirect(t, login.RedirectURI, "", flow.state, server.URL)},
+			{"malformed redirect", "not a url"},
+		} {
+			_, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+				Name: flowTestName, FlowID: login.FlowID, RedirectURL: tc.redirectURL,
+			})
+			if err == nil || !IsCorrectableLoginRedirectError(err) {
+				t.Fatalf("%s err = %v, want correctable error", tc.name, err)
+			}
+			if flowTestFlowCount(svc) != 1 {
+				t.Fatalf("%s consumed the live flow", tc.name)
+			}
+		}
+		_, err := svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      login.FlowID,
+			RedirectURL: flowTestErrorRedirect(t, login.RedirectURI, flow.state, server.URL, "access_denied", "denied"),
+		})
+		if err == nil || IsCorrectableLoginRedirectError(err) {
+			t.Fatalf("error redirect err = %v, want non-correctable error", err)
+		}
+		if flowTestFlowCount(svc) != 0 {
+			t.Fatal("error redirect did not consume the flow")
+		}
+		_, err = svc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      login.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, login.RedirectURI, "code-late", flow.state, server.URL),
+		})
+		if err == nil || IsCorrectableLoginRedirectError(err) {
+			t.Fatalf("expired flow err = %v, want non-correctable error", err)
+		}
+
+		script := newOAuthScript().
+			handleJSON("/prm", flowTestProtectedResource(flowTestEndpoint, nil, "{{base}}")).
+			handleJSON("/.well-known/oauth-authorization-server", flowTestAuthMetadata("{{base}}", func(meta map[string]any) {
+				meta["authorization_response_iss_parameter_supported"] = true
+			})).
+			handle("/token", oauthScriptResponse{Status: http.StatusBadRequest, JSON: map[string]any{"error": "invalid_grant"}})
+		failServer := startTLSOAuthTestServer(t, script)
+		cfg := Config{ClientID: "validation-client"}
+		resolver := &flowFakeResolver{resolve: func(_ context.Context, name, _ string) (ResolvedServer, error) {
+			return flowTestResolved(t, name, flowTestEndpoint, cfg), nil
+		}}
+		failSvc, failStore, _, failClock := newFlowTestService(t, failServer, resolver)
+		saveFlowTestChallenge(t, failStore, flowTestChallenge(flowTestEndpoint, EndpointFingerprint(flowTestEndpoint, &cfg), failServer.URL+"/prm", nil, nil, failClock.Now()))
+		failLogin, err := failSvc.BeginLogin(context.Background(), BeginLoginRequest{Name: flowTestName, CWD: "/workspace"})
+		if err != nil {
+			t.Fatalf("BeginLogin for exchange failure: %v", err)
+		}
+		failFlow := flowTestFlow(t, failSvc, failLogin.FlowID)
+		_, err = failSvc.CompleteLogin(context.Background(), CompleteLoginRequest{
+			Name:        flowTestName,
+			FlowID:      failLogin.FlowID,
+			RedirectURL: flowTestCodeRedirect(t, failLogin.RedirectURI, "code-fail", failFlow.state, failServer.URL),
+		})
+		if err == nil || IsCorrectableLoginRedirectError(err) {
+			t.Fatalf("token exchange failure err = %v, want non-correctable error", err)
+		}
+		if flowTestFlowCount(failSvc) != 0 {
+			t.Fatal("token exchange failure left the flow live")
+		}
+	})
+
 	t.Run("missing or wrong required issuer consumes flow without exchange", func(t *testing.T) {
 		t.Parallel()
 		server, svc, _, _, _ := newValidationEnv(t, Config{ClientID: "validation-client"}, nil)
