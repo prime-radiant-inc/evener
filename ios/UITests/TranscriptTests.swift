@@ -2481,6 +2481,14 @@ final class TranscriptTests: EvenerUITestCase {
                 XCTAssertTrue(call.buttons["transcript.step"].waitForExistence(timeout: Self.patience),
                               "\(words) at \(level)")
                 shot("find-\(tool)-\(level)-\(words.split(separator: " ").first ?? "")")
+                // A tap folds or opens it like any step; it stays a step while
+                // it matches.
+                let step = call.buttons["transcript.step"]
+                let before = step.value as? String
+                visibleTranscriptAction(step).tap()
+                let toggled = NSPredicate { _, _ in step.exists && step.value as? String != before }
+                XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: toggled, evaluatedWith: nil)], timeout: Self.patience),
+                               .completed, "\(words) at \(level) after a tap")
                 tap("find.done")
                 waitUntilGone(element("find.field"))
             }

@@ -166,12 +166,18 @@ import Testing
     }
 
     /// A tap on a launch or message Find holds toggles it like any step,
-    /// and it stays a step while it matches.
+    /// and it stays a step while it matches. Once the words no longer
+    /// match, with Find still on, it goes to its agent again.
     @Test(arguments: ["delegate", "delegate_send"])
     @MainActor func aTapOnALaunchOrMessageFindHoldsKeepsItAStep(_ tool: String) async throws {
         let (harness, hub) = try await AppHarness.exploring(.idle)
         harness.app.router.open(DemoHub.ref(of: .working))
-        let presentation = try #require(hub.conversation).presentation
+        let scope = try #require(hub.conversation)
+        let presentation = scope.presentation
+        /// Whether the row is drawn as a link to its agent rather than as a step.
+        func goesToItsAgent(_ row: TranscriptRow) -> Bool {
+            !row.heldByFind && scope.agentLink(for: row) != nil
+        }
         try await settled("the transcript is arranged") { presentation.isReady }
         hub.transcriptDisplay.setLocal(.intent)
         try await settled("the transcript uses the level") { presentation.arrangedVerbosity == .intent }
@@ -191,16 +197,25 @@ import Testing
         presentation.setFindQuery(tool == "delegate" ? "outbound request" : "background", near: nil)
         let found = try #require(call())
         try #require(found.row.heldByFind)
+        #expect(!goesToItsAgent(found.row))
         presentation.toggle(found.id)
         let tapped = try #require(call())
         #expect(tapped.row.heldByFind)
+        #expect(!goesToItsAgent(tapped.row))
         #expect(tapped.isOpen != found.isOpen)
         presentation.toggle(found.id)
         let again = try #require(call())
         #expect(again.row.heldByFind)
         #expect(again.isOpen == found.isOpen)
+        // Find stays on; the words no longer match this row.
+        presentation.setFindQuery(tool == "delegate" ? "background" : "outbound request", near: nil)
+        let unmatched = try #require(call())
+        #expect(!unmatched.row.heldByFind)
+        #expect(goesToItsAgent(unmatched.row))
         presentation.endFind()
-        #expect(call()?.row.heldByFind == false)
+        let ended = try #require(call())
+        #expect(!ended.row.heldByFind)
+        #expect(goesToItsAgent(ended.row))
     }
 
     @Test @MainActor func onlyALaunchOrAMessageReadsTheLiveAgents() async throws {

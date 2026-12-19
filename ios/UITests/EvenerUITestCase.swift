@@ -213,8 +213,16 @@ class EvenerUITestCase: XCTestCase {
     /// a prepared row as hittable while a bar still receives the tap.
     func visibleTranscriptAction(_ identifier: String, searchEarlier: Bool = false,
                                  file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        visibleTranscriptAction(element(identifier), searchEarlier: searchEarlier, file: file, line: line)
+    }
+
+    /// `visibleTranscriptAction(_:)` for one element, such as a button
+    /// inside one call.
+    @discardableResult
+    func visibleTranscriptAction(_ target: XCUIElement, searchEarlier: Bool = false,
+                                 file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
         let transcript = waitFor("transcript", file: file, line: line)
-        let target = element(identifier)
+        let identifier = target.identifier
         // Where the target was before a drag toward later rows.
         var rest: CGFloat?
         for _ in 0..<22 {
