@@ -1165,7 +1165,7 @@ extension DemoWorld {
                     """),
                     Self.jobEnded(repeated),
                     Self.jobEnded(lint),
-                    Self.silentJobsReminder("""
+                    Self.silentJobsReminders("""
                     2 shell job(s) have had no output for over 10 minutes and are still running. If one is stuck or \
                     unexpected, stop it with job_stop.
                     - job_4c19e0aa71d2: running 38m, last output 12m ago: go run ./tools/receiver -secret test
@@ -1273,16 +1273,19 @@ extension DemoWorld {
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 
-    /// The reminder about shell jobs that have gone quiet, which names no
-    /// job or watch of its own (agent/job_long_running_reminder.go).
-    static func silentJobsReminder(_ note: String) -> ThreadItem {
+    /// Reminders about shell jobs that have gone quiet, delivered together
+    /// in one steer. Each names no job or watch of its own
+    /// (agent/job_long_running_reminder.go).
+    static func silentJobsReminders(_ notes: String...) -> ThreadItem {
         ThreadItem(
             type: DemoValue.steering,
-            text: """
+            text: notes.map { note in
+                """
                 <job-notification job_id="" event="watch" job_type="" description="" status="watch" reason="long_running_jobs" intent="" output_bytes="0">
                 \(note)
                 </job-notification>
-                """,
+                """
+            }.joined(separator: "\n"),
             status: DemoValue.completed, steeringKind: SteeringKind.notification.rawValue)
     }
 

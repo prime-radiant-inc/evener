@@ -18,6 +18,35 @@ extension ToolPayload {
     }
 }
 
+/// The opened call whose preview the content inside it belongs to. The
+/// transcript keeps how far Show more grew that preview, so scrolling the
+/// call away, leaving the conversation or a relaunch keeps it grown.
+struct PreviewGrowth {
+    let presentation: TranscriptPresentation
+    let blockID: String
+}
+
+extension EnvironmentValues {
+    @Entry var previewGrowth: PreviewGrowth?
+}
+
+/// How many times Show more was tapped in the content around it: the
+/// transcript's count for an opened call's preview, else the view's own.
+/// Every Show more of one preview shares the count.
+private struct ShowMoreSteps: DynamicProperty {
+    @Environment(\.previewGrowth) private var growth
+    @State private var own = 0
+
+    @MainActor var count: Int {
+        guard let growth else { return own }
+        return growth.presentation.previewGrowth[growth.blockID] ?? 0
+    }
+
+    @MainActor func grow() {
+        if let growth { growth.presentation.growPreview(growth.blockID) } else { own += 1 }
+    }
+}
+
 /// Recorded messages, structured values and resources from a tool. Each
 /// part keeps its own reading order and uses the surrounding session's links.
 struct ToolResultContent: View {
@@ -25,10 +54,10 @@ struct ToolResultContent: View {
     var compact = false
     var rendersTerminalOutput = false
     let scope: SessionScope
-    @State private var limit = 20
+    private var showMore = ShowMoreSteps()
 
     var body: some View {
-        let count = min(parts.count, compact ? 2 : limit)
+        let count = min(parts.count, compact ? 2 : 20 * (showMore.count + 1))
         VStack(alignment: .leading, spacing: compact ? 4 : 12) {
             ForEach(0..<count, id: \.self) { index in
                 switch parts[index] {
@@ -73,7 +102,8 @@ struct ToolResultContent: View {
                 }
             }
             if count < parts.count, !compact {
-                Button("Show more results") { limit += 20 }
+                Button("Show more results") { showMore.grow() }
+                    .accessibilityIdentifier("tool.showMore")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,8 +118,7 @@ struct ToolValueContent: View {
     var compact = false
     var depth = 0
     var field: String?
-    @State private var limit = 12
-    @State private var expanded = false
+    private var showMore = ShowMoreSteps()
 
     var body: some View {
         switch value {
@@ -150,7 +179,7 @@ struct ToolValueContent: View {
         }
     }
 
-    private func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : limit) }
+    private func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : 12 + 20 * showMore.count) }
 
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
     private static let identityKeys: Set<String> = ["id", "job_id", "delegate_id", "work_id", "session_id", "watch_id", "transcript_ref"]
@@ -189,14 +218,15 @@ struct ToolValueContent: View {
     }
 
     @ViewBuilder private func collection(count: Int, @ViewBuilder rows: () -> some View) -> some View {
-        if depth >= (compact ? 2 : 3) && !expanded {
+        if depth >= (compact ? 2 : 3) && showMore.count == 0 {
             if compact { Text("\(count) items").textStyle(.caption) }
-            else { Button("Show \(count) items") { expanded = true } }
+            else { Button("Show \(count) items") { showMore.grow() }.accessibilityIdentifier("tool.showMore") }
         } else {
             VStack(alignment: .leading, spacing: compact ? 4 : 9) {
                 rows()
                 if count > visible(count), !compact {
-                    Button("Show more (\(count - visible(count)) remaining)") { limit += 20 }
+                    Button("Show more (\(count - visible(count)) remaining)") { showMore.grow() }
+                        .accessibilityIdentifier("tool.showMore")
                 }
             }
         }
@@ -216,10 +246,10 @@ struct ToolProse: View {
     let source: String
     let compact: Bool
     @State private var content = MarkdownContent()
-    @State private var limit = 8_000
+    private var showMore = ShowMoreSteps()
 
     var body: some View {
-        let window = source.prefix(compact ? 320 : limit)
+        let window = source.prefix(compact ? 320 : 8_000 * (showMore.count + 1))
         if compact {
             SessionMarkdownText(String(window), style: .supporting).lineLimit(3)
         } else {
@@ -230,7 +260,10 @@ struct ToolProse: View {
                 } else {
                     SessionMarkdownText(String(window)).fixedSize(horizontal: false, vertical: true)
                 }
-                if window.endIndex < source.endIndex { Button("Show more text") { limit += 8_000 } }
+                if window.endIndex < source.endIndex {
+                    Button("Show more text") { showMore.grow() }
+                        .accessibilityIdentifier("tool.showMore")
+                }
             }
         }
     }

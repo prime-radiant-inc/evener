@@ -9,11 +9,15 @@ import SwiftUI
 // turn as a card or a row, time markers, and the seen divider.
 
 /// A system notice or a steer: a row. One that holds text for the agent
-/// opens to it in place.
+/// opens to it in place. Each notification a steer delivers folds on its own.
 struct NoticeView: View {
     let notice: Notice
     let isOpen: Bool
     let toggle: () -> Void
+    /// Of a steer's notifications, the indexes into its fragments of the
+    /// ones open.
+    let openNotifications: Set<Int>
+    let toggleNotification: (Int) -> Void
     /// The session's activity, which knows what its jobs run.
     let scope: SessionScope
     let openDelegate: (InlineAgent) -> Void
@@ -22,11 +26,12 @@ struct NoticeView: View {
     var body: some View {
         if let fragments = notice.notifications {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(fragments.enumerated()), id: \.offset) { _, fragment in
+                ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
                     switch fragment {
                     case .notification(let notification):
                         NotificationRow(
-                            notification: notification, isOpen: isOpen, toggle: toggle, scope: scope,
+                            notification: notification, isOpen: openNotifications.contains(index),
+                            toggle: { toggleNotification(index) }, scope: scope,
                             openDelegate: openDelegate, openJob: openJob)
                     case .text(let text):
                         RowSlot {
@@ -36,6 +41,8 @@ struct NoticeView: View {
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("transcript.notifications")
         } else if case .quietYield(let note?, let commentary) = notice.event {
             QuietNote(note: note, commentary: commentary)
         } else if notice.needsAttention {
@@ -287,8 +294,8 @@ struct AlertRow: View {
 /// watch to its details, which reach the job it watches.
 struct NotificationRow: View {
     let notification: SteeringNotification
-    /// The fold state of the notice it is in, which a row that is a notice
-    /// folds by.
+    /// Whether a row that is a notice is open. Each notification folds on
+    /// its own.
     let isOpen: Bool
     let toggle: () -> Void
     let scope: SessionScope

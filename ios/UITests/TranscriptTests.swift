@@ -1004,6 +1004,133 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertLessThan(failed.frame.midY, hook.frame.minY + Self.rowSlot, "the failed mark left the hook's line")
     }
 
+    // MARK: What stays open
+
+    /// Opens the first call of the transcript-rows conversation's first
+    /// stretch at Chat, where the stretch arrives closed. Returns the
+    /// stretch's count line and the call.
+    private func openACallInAClosedStretch() throws -> (header: XCUIElement, call: XCUIElement) {
+        let header = try openFailingActionGroup("chat")
+        header.tap()
+        let call = element(waitFor(first("transcript.call.")).identifier)
+        call.buttons["transcript.step"].firstMatch.tap()
+        waitFor(first("transcript.step.evidence", in: call))
+        return (header, call)
+    }
+
+    /// Leaves the conversation for the Board and opens it again from its row.
+    private func leaveAndReturn() {
+        let title = waitFor("conversation.title").label
+        backToTheBoard()
+        openFromTheBoard(titled: title)
+    }
+
+    /// Opens the session titled `title` from its row on the Board.
+    private func openFromTheBoard(titled title: String) {
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "board.row.", title)).firstMatch
+        waitFor(row).tap()
+        waitFor("transcript")
+    }
+
+    func testClosingAStretchKeepsWhatWasOpenInsideIt() throws {
+        let (header, call) = try openACallInAClosedStretch()
+        let details = first("transcript.step.evidence", in: call)
+        header.tap()
+        waitUntilGone(call)
+        header.tap()
+        // The call comes back open, its details under it.
+        waitFor(details)
+        shot("stretch-reopened-with-its-call-open")
+    }
+
+    func testWhatTheReaderOpenedStaysThroughLeavingUntilTheyPickALevel() throws {
+        let (_, call) = try openACallInAClosedStretch()
+        let identifier = call.identifier
+        let title = waitFor("conversation.title").label
+        leaveAndReturn()
+        // The stretch and the call inside it are open as they were left.
+        waitFor(first("transcript.step.evidence", in: element(identifier)))
+
+        backToTheBoard()
+        tap("board.settings")
+        setTranscriptVerbosity("intent")
+        openFromTheBoard(titled: title)
+        // A level picked on the phone sets every row to its defaults: at
+        // Intent the stretch is open and its calls are closed.
+        let reset = waitFor(element(identifier))
+        waitUntilStill(reset, "the transcript is at rest")
+        XCTAssertFalse(first("transcript.step.evidence", in: reset).exists, "the call stayed open under a new level")
+    }
+
+    /// The steer on screen that delivers notifications that each fold, read
+    /// back to from the live end. It holds two of them, at least.
+    private func steerOfFoldingNotifications() throws -> XCUIElement {
+        let transcript = waitFor("transcript")
+        let folds = { (row: XCUIElement) in
+            row.buttons.count == 1 && !row.buttons.firstMatch.identifier.hasPrefix("transcript.")
+        }
+        for _ in 0..<16 {
+            waitUntilStill(transcript, "the transcript is at rest")
+            let room = readableArea().maxY - 200
+            let steer = onScreen(NSPredicate(format: "identifier == %@", "transcript.notifications")).first { steer in
+                let rows = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
+                    .allElementsBoundByIndex
+                return rows.count >= 2 && rows.allSatisfy(folds) && steer.frame.maxY <= room
+            }
+            if let steer { return steer }
+            drag(transcript, by: 160)
+        }
+        return try XCTUnwrap(nil as XCUIElement?, "no steer delivers two notifications that fold")
+    }
+
+    func testNotificationsDeliveredTogetherFoldOneByOne() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let steer = try steerOfFoldingNotifications()
+        let rows = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
+        let (first, second) = (rows.element(boundBy: 0), rows.element(boundBy: 1))
+        let opened = { (row: XCUIElement) in row.descendants(matching: .any)["transcript.opened"].firstMatch }
+        XCTAssertFalse(opened(first).exists)
+        XCTAssertFalse(opened(second).exists)
+
+        first.buttons.firstMatch.tap()
+        waitFor(opened(first))
+        XCTAssertFalse(opened(second).exists, "opening one notification opened the other")
+        second.buttons.firstMatch.tap()
+        waitFor(opened(second))
+        XCTAssertTrue(opened(first).exists)
+        shot("notifications-both-open")
+        first.buttons.firstMatch.tap()
+        waitUntilGone(opened(first))
+        XCTAssertTrue(opened(second).exists, "folding one notification folded the other")
+        shot("notifications-one-folded")
+    }
+
+    func testAGrownPreviewStaysGrownAfterLeavingAndReturning() {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows", "-sheet", "settings")
+        setTranscriptVerbosity("intent")
+        let call = revealRecordedCall("delegate_send")
+        let message = first("transcript.outgoingMessage", in: call)
+        let more = first("tool.showMore", in: call)
+        // The message is longer than a preview shows; read on to its end.
+        let transcript = waitFor("transcript")
+        for _ in 0..<40 where !(more.exists && more.frame.maxY < readableArea().maxY - 40 && more.isHittable) {
+            drag(transcript, by: -400)
+        }
+        waitUntilStill(waitFor(more), "the transcript is at rest")
+        let before = message.frame.height
+        more.tap()
+        waitUntil("the preview grows") { message.frame.height > before }
+        let grown = message.frame.height
+        shot("preview-grown")
+
+        leaveAndReturn()
+        let returned = first("transcript.outgoingMessage", in: element(call.identifier))
+        waitFor(returned)
+        XCTAssertEqual(returned.frame.height, grown, accuracy: 1, "the preview went back to its first length")
+        shot("preview-grown-after-returning")
+    }
+
     /// The transcript-rows conversation's last turn holds a system notice too
     /// long for one line, then a short one, then an error and a warning. The
     /// long one is a row that folds

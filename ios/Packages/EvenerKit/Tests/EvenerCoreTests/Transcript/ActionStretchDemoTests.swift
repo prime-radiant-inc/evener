@@ -19,10 +19,12 @@ import Testing
         let groups = presentation.blocks.filter { $0.actionTally != nil }
         // Reading the notes ends at the hook that failed after them; editing
         // them gathers two hooks' context, the notes handed over and a thought.
-        // Chat keeps the failed hook but shows no hook context or notes.
+        // Chat keeps the failed hook but shows no hook context or notes. A
+        // later turn's message to an agent is a stretch of its own.
         #expect(groups.compactMap(\.actionTally) == [
             ActionTally(count: 5, failed: 2, isRunning: false),
             ActionTally(count: level == .chat ? 1 : 4, failed: 0, isRunning: false),
+            ActionTally(count: 1, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
         // Chat arrives with its groups closed; open the first to see inside.
@@ -46,6 +48,7 @@ import Testing
         #expect(groups.compactMap(\.actionTally) == [
             ActionTally(count: 5, failed: 2, isRunning: false),
             ActionTally(count: 1, failed: 0, isRunning: false),
+            ActionTally(count: 1, failed: 0, isRunning: false),
         ])
         let first = try #require(groups.first)
         openEveryGroup(presentation)
@@ -61,6 +64,24 @@ import Testing
         #expect(!presentation.blocks.contains { block in
             notice(in: block)?.labelledSteeringKind.map(hidden.contains) == true
         })
+    }
+
+    @Test func twoRemindersDeliveredTogetherEachFoldOnTheirOwn() async throws {
+        let (harness, presentation) = try await transcriptRows(at: .intent)
+        defer { withExtendedLifetime(harness) {} }
+        let steer = try #require(presentation.blocks.first { block in
+            guard let notifications = notice(in: block)?.notifications else { return false }
+            return notifications.count == 2
+        })
+        let notifications = try #require(notice(in: steer)?.notifications).compactMap { fragment in
+            if case .notification(let notification) = fragment { return notification }
+            return nil
+        }
+        // Each goes nowhere and holds the system's words, so each folds.
+        #expect(notifications.count == 2)
+        #expect(notifications.allSatisfy { NotificationRowFacts($0).isNotice })
+        presentation.toggle(steer.notificationFoldID(1))
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [1])
     }
 
     /// Custom settings that change which rows a stretch opens to.
