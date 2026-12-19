@@ -34,6 +34,8 @@
 - **Item 4c, types.** `acpdiag.Exit` and `acpdiag.PeerError` copy `acpclient`'s field sets exactly, so `acplaunch` converts with Go struct conversion, and a field added to one side alone fails to compile. `acpclient.Exit` and `PeerError` lose their JSON tags because nothing encodes them outside `acpdiag`. `FromSessionConfigOptions` moves to `internal/acplaunch` as `AdvertisedOptions` (controller ruling): `acpclient` takes secrets as plain strings precisely so the transport never imports `acpprofile`, and `acplaunch` is already the one package that reads the SDK-facing client and the profile together. Task 5 creates the package; Task 6 adds `Diagnose` to it.
 - **The `session/new` write that fails (controller ruling: in scope).** The rule refuses a start whose `session/new` was never sent. `bind` marks it pending before the write, so a write that fails because the harness closed its stdin leaves the start uncertain. Task 3 also covers this, provided the harness provably never received a complete `session/new` line; see Task 3's write-path steps.
 - **Item 2, ids.** A next step names `d.ID` only when `acpprofile.ValidID(d.ID)` holds. `evener harness check` passes its argument through unvalidated (`cmd/evener/providers.go:68-83`), and a suggested command must not carry shell metacharacters back to the operator.
+- **The write-failure refusal counts only a partial frame.** A failed `session/new` write counts as never sent only when `!json.Valid(frame[:n])`, where `n` is the number of bytes written. A complete JSON request missing only its newline could still be acted on by the harness, so that start stays uncertain.
+- **The reply watcher judges one response.** It judges only the first response whose id equals the recorded `session/new` request id (raw bytes, trimmed). This replaced the id-agnostic counters (`replyCounts`, `counts()`, `answeredWithoutSession(before)`) that Task 3's interface text names; that interface text is superseded.
 
 ## acpdiag API changes
 
@@ -123,7 +125,7 @@
 - Modify: `internal/acpclient/launch_error.go:99-162` (`replyWatcher`), `internal/acpclient/session.go:379-391` (`bind`'s `session/new` branch)
 - Test: `internal/acpclient/launch_error_test.go`
 
-**Interfaces (unexported, `acpclient`):**
+**Interfaces (unexported, `acpclient`; superseded by the Rulings "The reply watcher judges one response"):**
 - `replyWatcher` gains `sessionlessResults atomic.Int64`. It counts response frames (no method, a non-null id, no non-null error) whose `result`, decoded the way `SendRequest` decodes it, into `acp.NewSessionResponse` with an absent result as the zero response, has an empty `SessionId`. An undecodable result is not counted. With that rule the watcher reaches the same verdict as a delivered reply, including the existing `{"sessionId":5}` and `"error":null` cases.
 - `type replyCounts struct{ errors, sessionless int64 }`; `func (w *replyWatcher) counts() replyCounts`; `func (w *replyWatcher) answeredWithoutSession(before replyCounts) bool` reports whether an error reply or a sessionless result arrived after `before`.
 - `bind` snapshots `before := s.replies.counts()` before `NewSession`. It marks `SessionNewAnswered` when `(err == nil && r.SessionId == "") || (err != nil && s.replies.answeredWithoutSession(before))`, and calls `notePeerError(err, before.errors)`. Initialize and resume keep `errorReplied`.
