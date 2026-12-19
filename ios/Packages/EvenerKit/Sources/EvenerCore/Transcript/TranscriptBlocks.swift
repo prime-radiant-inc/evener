@@ -15,9 +15,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Small things in a row sit close: an aside under an aside
     /// `followsAside`. Anything else that begins stands a full gap apart: a
     /// reply, a person's message, and the time marker over a person's
-    /// message, which starts a new stretch of the conversation. A machinery
-    /// line's tap target brings space of its own, so beside one an aside is
-    /// `besideMachinery` and anything else `followsMachinery`.
+    /// message, which starts a new stretch of the conversation. A row's slot
+    /// brings space of its own, so beside one an aside is `besideRow` and
+    /// anything else `followsRow`.
     public enum Lead: Hashable, Sendable {
         /// The first block.
         case first
@@ -27,14 +27,13 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         case continues
         /// Something new.
         case follows
-        /// Something new under a thought or a tool call, whose line brings
-        /// space of its own.
-        case followsMachinery
+        /// Something new under a row, whose slot brings space of its own.
+        case followsRow
         /// An aside under another aside.
         case followsAside
-        /// An aside under another aside where one of the two is a machinery
-        /// line, whose tap target already brings the small gap.
-        case besideMachinery
+        /// An aside under another aside where one of the two is a row, whose
+        /// slot already brings the space between them.
+        case besideRow
     }
 
     public enum Content: Equatable, Sendable {
@@ -71,10 +70,20 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     public let content: Content
     /// When the item behind this block was recorded.
     public var timestamp: Date? = nil
-    public let lead: Lead
+    public internal(set) var lead: Lead
+    /// Whether the block is its turn's first, under the last block of the
+    /// turn before, whatever kinds the two are. A turn's gap stands between
+    /// their words, and the slot of a row among them is part of it.
+    public internal(set) var startsTurn = false
     /// The id of the open action group that lists this block; nil for a
     /// block outside one.
     public internal(set) var memberOf: String? = nil
+    /// Whether the block is the last one its open action group lists, where
+    /// the line that joins the group's members ends.
+    public internal(set) var isLastMember = false
+
+    /// Whether the block is a call, ordinary or failed. A thought is not.
+    public var isCall: Bool { callDetailsOpen != nil }
 
     /// Ordinary and failed calls share the same disclosure control.
     var callDetailsOpen: Bool? {
@@ -108,11 +117,14 @@ extension TranscriptBlock.Content {
         }
     }
 
-    /// Whether the block is a notice that folds: a line whose tap target
-    /// brings the small gap, as a machinery line's does.
-    var foldsNotice: Bool {
+    /// Whether the block is a row: one line of the conversation's work in a
+    /// slot a tap target tall, which brings the space above and below its
+    /// words. A machinery line is one, and so is a notice, whether or not
+    /// it folds. A notice that needs attention is an amber chip.
+    public var takesSlot: Bool {
+        if isMachinery { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
-        return notice.foldedText != nil
+        return !notice.needsAttention
     }
 
     /// Whether the block is a small thing beside the conversation: a
@@ -123,7 +135,7 @@ extension TranscriptBlock.Content {
         if isMachinery { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
-        case .notice(let notice): return notice.tone != .attention && notice.tone != .warning
+        case .notice(let notice): return !notice.needsAttention
         case .note, .metrics, .time: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
         }
@@ -198,22 +210,21 @@ extension TranscriptBlock {
         /// How a block of `joins` showing `content` stands to the block
         /// above it. One that `startsStretch` stands apart whatever is above.
         func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false) -> Lead {
-            if blocks.isEmpty { return .first }
+            guard let above = blocks.last?.content else { return .first }
             if let joins, joins.continues(group) { return .continues }
-            if startsStretch { return .follows }
-            if content.isAside, let above = blocks.last?.content, above.isAside {
-                return content.isMachinery || above.isMachinery || (content.foldsNotice && above.foldsNotice) ? .besideMachinery : .followsAside
+            if !startsStretch, content.isAside, above.isAside {
+                return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
             }
-            if case .machinery = group { return .followsMachinery }
-            return .follows
+            return Self.apart(under: above)
         }
 
         func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
-            blocks.append(
-                TranscriptBlock(
-                    id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
-                    timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
-                    lead: lead(joins, content, startsStretch: startsStretch)))
+            var block = TranscriptBlock(
+                id: id, rowKey: row?.key, turnId: row?.turnId, position: row?.position, content: content,
+                timestamp: blocks.last?.rowKey == row?.key ? nil : row?.timestamp,
+                lead: lead(joins, content, startsStretch: startsStretch))
+            if let turn = row?.turnId, let above = blocks.last?.turnId { block.startsTurn = turn != above }
+            blocks.append(block)
             group = joins
         }
 
@@ -317,6 +328,7 @@ extension TranscriptBlock {
                     if member.isThought { appendRow(member) } else { appendStep(member, opensDetails: false) }
                     for index in first..<blocks.count { blocks[index].memberOf = id }
                 }
+                if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
             }
         }
 
@@ -335,19 +347,19 @@ extension TranscriptBlock {
         for (index, warning) in placed.enumerated().sorted(by: { ($0.element.index, $0.offset) > ($1.element.index, $1.offset) })
             .map(\.element)
         {
-            var placedWarning = Self.warning(warning)
+            var placedWarning = Self.warning(warning, under: index > 0 ? blocks[index - 1].content : nil)
             // Between two of an open group's members it stands among them.
             if index < blocks.count, let group = blocks[index - 1].memberOf, blocks[index].memberOf == group {
                 placedWarning.memberOf = group
             }
             // What stood under the item now stands under a warning.
             if index < blocks.count {
-                blocks[index] = blocks[index].leading(.follows)
+                blocks[index].lead = .follows
             }
             blocks.insert(placedWarning, at: index)
         }
         for warning in trailing {
-            blocks.append(Self.warning(warning, first: blocks.isEmpty))
+            blocks.append(Self.warning(warning, under: blocks.last?.content))
         }
         if !trailing.isEmpty { group = nil }
 
@@ -362,16 +374,16 @@ extension TranscriptBlock {
         return blocks
     }
 
-    private static func warning(_ warning: UnplacedWarning, first: Bool = false) -> TranscriptBlock {
+    private static func warning(_ warning: UnplacedWarning, under above: Content?) -> TranscriptBlock {
         TranscriptBlock(
             id: "warning:\(warning.id)", rowKey: nil, turnId: nil, content: .warning(warning),
-            lead: first ? .first : .follows)
+            lead: above.map(apart(under:)) ?? .first)
     }
 
-    private func leading(_ lead: Lead) -> TranscriptBlock {
-        TranscriptBlock(
-            id: id, rowKey: rowKey, turnId: turnId, position: position, content: content, timestamp: timestamp,
-            lead: lead, memberOf: memberOf)
+    /// How a block that stands apart from `above` leads: a row above it
+    /// brought part of the space between them.
+    private static func apart(under above: Content) -> Lead {
+        above.takesSlot ? .followsRow : .follows
     }
 
     /// What a block belongs to, for deciding whether the next one continues

@@ -99,6 +99,31 @@ public struct TextStyle: Sendable {
         lineHeight: nil
     )
 
+    /// What a row of a conversation's work says. SF a size under a message,
+    /// on a line a third taller than its letters: 20 points at the default
+    /// text size, so a row of one line is a tap target tall with 12 points
+    /// above and below it.
+    public static let row = TextStyle(
+        font: .system(.subheadline, design: .default, weight: .regular),
+        lineHeight: .multiple(factor: rowLine)
+    )
+
+    /// An agent's own words where they are a row's: New York on a row's line.
+    public static let rowAside = TextStyle(
+        font: .system(.subheadline, design: .serif, weight: .regular),
+        lineHeight: .multiple(factor: rowLine),
+        inlineCodeSize: .underAside
+    )
+
+    private static let rowLine: CGFloat = 4.0 / 3
+
+    /// A chevron beside a row's words. Set SF Symbols in it. The glyph of a
+    /// kind of work is sized to match it by `MarkColumn.glyphFont`.
+    public static let mark = TextStyle(
+        font: .system(.footnote, design: .default, weight: .semibold),
+        lineHeight: nil
+    )
+
     /// A state word: Question, Approval, Failed. Pair it with a signal's ink.
     public static let state = TextStyle(
         font: .system(.subheadline, design: .default, weight: .semibold),
