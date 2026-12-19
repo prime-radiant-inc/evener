@@ -43,7 +43,7 @@ struct NoticeView: View {
                 signal: notice.reportsFailure ? .failed : .needsYou, title: warningTitle,
                 message: NoticeWords(notice).caption, hint: notice.hint, isOpen: isOpen, toggle: toggle)
         } else {
-            FoldingCaption(words: NoticeWords(notice), failed: notice.failedHook, isOpen: isOpen, toggle: toggle)
+            FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
                 .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
         }
@@ -92,10 +92,14 @@ private struct QuietNote: View {
 private struct PlainNotice: View {
     let text: Text
     var target: String?
+    /// The status mark in the column ahead of the words, if any.
+    var mark: Signal?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             RowSlot {
+                if let mark { StatusMark(mark).accessibilityIdentifier(mark.markIdentifier) }
+            } words: {
                 text
                     .textStyle(.row)
                     .foregroundStyle(Theme.inkSecondary)
@@ -118,8 +122,6 @@ private struct PlainNotice: View {
 /// folds until tapped, behind a fold line like a thought's.
 private struct FoldingCaption: View {
     let words: NoticeWords
-    /// A hook that failed, which carries the failed mark.
-    let failed: Bool
     let isOpen: Bool
     let toggle: () -> Void
 
@@ -128,9 +130,9 @@ private struct FoldingCaption: View {
             if words.opens {
                 FoldedNotice(
                     caption: words.caption, folded: words.folded, isLiteral: words.foldedIsLiteral,
-                    isAgentNotes: words.foldedIsAgentNotes, failed: failed, isOpen: isOpen, toggle: toggle)
+                    isAgentNotes: words.foldedIsAgentNotes, mark: words.mark, isOpen: isOpen, toggle: toggle)
             } else {
-                PlainNotice(text: words.caption, target: words.target)
+                PlainNotice(text: words.caption, target: words.target, mark: words.mark)
                 if let body = words.body {
                     SessionMarkdownText(body, style: .supporting)
                         .font(.system(.subheadline, design: .serif, weight: .regular))
@@ -156,16 +158,16 @@ private struct FoldedNotice: View {
     var isLiteral = false
     /// Whether the folded text is notes an agent wrote, in the agent's face.
     var isAgentNotes = false
-    /// A hook that failed, with the failed mark in the column ahead of it.
-    var failed = false
+    /// The status mark in the column ahead of the line, if any.
+    var mark: Signal?
     let isOpen: Bool
     let toggle: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ZStack(alignment: .topLeading) {
-                if failed {
-                    RowSlotMark(signal: .failed, identifier: "transcript.mark.failed")
+                if let mark {
+                    RowSlotMark(signal: mark, identifier: mark.markIdentifier)
                 }
                 Button(action: toggle) {
                     RowSlot { FoldLine(words: caption, isOpen: isOpen) }
@@ -200,6 +202,13 @@ private struct FoldedNotice: View {
     }
 }
 
+extension Signal {
+    /// The identifier of this status mark in a notice's mark column.
+    fileprivate var markIdentifier: String {
+        self == .failed ? "transcript.mark.failed" : "transcript.mark.needsYou"
+    }
+}
+
 /// A warning or an error: a row with a mark in its column and its words in
 /// the mark's ink. A warning, where nothing has failed yet, carries the
 /// needs-you mark; an error, which reports that something failed, carries
@@ -215,9 +224,7 @@ struct AlertRow: View {
     let isOpen: Bool
     let toggle: () -> Void
 
-    private var markIdentifier: String {
-        signal == .failed ? "transcript.mark.failed" : "transcript.mark.needsYou"
-    }
+    private var markIdentifier: String { signal.markIdentifier }
 
     private var rowIdentifier: String {
         signal == .failed ? "transcript.row.error" : "transcript.row.warning"

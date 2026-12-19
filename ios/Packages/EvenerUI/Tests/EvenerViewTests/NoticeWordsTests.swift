@@ -1,0 +1,35 @@
+import AppWireTypes
+import EvenerCore
+import EvenerDesign
+import Testing
+@testable import EvenerUI
+
+struct NoticeWordsTests {
+    /// A system notice, as the transcript's rows make it from the item.
+    private func notice(_ kind: ThreadItemEventKind, text: String, exitCode: Int? = nil) throws -> Notice {
+        var item = ItemModel(id: "notice", turnId: "turn", type: "systemMessage")
+        item.eventKind = kind
+        item.exitCode = exitCode
+        item.text = text
+        let rows = TranscriptRows.timeline(turns: [TurnModel(id: "turn", status: "completed", items: [item])])
+        return try #require(rows.compactMap { row -> Notice? in
+            guard case .notice(let notice) = row.content else { return nil }
+            return notice
+        }.first)
+    }
+
+    /// A failed hook carries the failed mark whether or not it printed
+    /// anything, so its stretch's count of failures matches its members.
+    @Test func aFailedHookCarriesTheFailedMarkWhetherOrNotItPrinted() throws {
+        let printed = NoticeWords(try notice(.hookCompleted, text: "PostToolUse hook x command exit 127", exitCode: 127))
+        #expect(printed.opens)
+        #expect(printed.mark == .failed)
+
+        let silent = NoticeWords(try notice(.hookCompleted, text: "", exitCode: 1))
+        #expect(!silent.opens)
+        #expect(silent.mark == .failed)
+
+        // A notice that reports no failure has no mark.
+        #expect(NoticeWords(try notice(.interrupted, text: "Stopped by the person.")).mark == nil)
+    }
+}

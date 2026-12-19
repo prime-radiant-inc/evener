@@ -28,6 +28,9 @@ struct NoticeWords {
     /// Whether the folded text is notes an agent wrote for an agent, set in
     /// the agent's face.
     var foldedIsAgentNotes = false
+    /// The status mark in the column ahead of the words: the failed mark on
+    /// a hook that failed, whether or not it printed anything to open.
+    var mark: Signal?
 
     /// Whether the notice has anything to open.
     var opens: Bool { folded != nil || opensInPlace }
@@ -40,6 +43,7 @@ struct NoticeWords {
         if !opensInPlace { folded = notice.foldedText }
         foldedIsLiteral = notice.foldedIsLiteral
         foldedIsAgentNotes = notice.labelledSteeringKind == .noteHandoff
+        mark = notice.failedHook ? .failed : nil
     }
 
     private init(caption: Text, target: String? = nil, body: String? = nil, opensInPlace: Bool = false) {
