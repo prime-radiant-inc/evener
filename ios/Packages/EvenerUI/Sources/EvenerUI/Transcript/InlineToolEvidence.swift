@@ -53,11 +53,14 @@ struct CallPreviewLines: Equatable {
 
     /// The lines of plain text. Code keeps every line it has, blank ones
     /// included; anything else loses the empty lines it ends in. Terminal
-    /// output with escapes or other controls in it is read whole, as its
-    /// full details read it, so a color set on one line holds on the lines
-    /// after it and a line redrawn with carriage returns reads as one.
+    /// output with escapes, tabs or other controls in it is read whole, as
+    /// its full details read it, so a color set on one line holds on the
+    /// lines after it, a line redrawn with carriage returns reads as one,
+    /// and a tab reaches the terminal's next eight-column stop.
     init(text: String, of content: PreviewWindow.Content, rendersTerminalOutput: Bool = false) {
-        if rendersTerminalOutput, text.utf8.contains(where: Self.isTerminalControl) {
+        if rendersTerminalOutput,
+            text.utf8.contains(where: { Self.isTerminalControl($0) || $0 == UInt8(ascii: "\t") })
+        {
             var rows = TerminalOutput(parsing: text).lines
             while let last = rows.last, last.allSatisfy({ $0.text.allSatisfy(\.isWhitespace) }) { rows.removeLast() }
             self.init(rows, of: content) { Line(text: AttributedString(terminalLines: CollectionOfOne(Self.cut($0)))) }
