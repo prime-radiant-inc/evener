@@ -431,24 +431,27 @@ file tool nor a spawned process can read them:
 
 **Evener's state-root credentials are masked wherever the root lives.** The
 state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`) holds the hub's
-`auth-token`, OAuth records under `auth/`, and secrets in `run/`. Every
-sandboxed mode masks those three paths in both layers, resolved the way Evener
-resolves the root, and a credential path reached through a symlink is masked at
-its real location too. The rest of the state root stays accessible, because
-managed delegate worktrees live under `projects/`. A standalone session masks
-only its own state root, so a `hub_state_root` elsewhere is outside this mask;
-a hub-spawned session also masks the hub-selected root's `auth-token`, `auth/`,
-and `run/`. `run_dir` is independent of both and can place rendezvous
-credentials outside either mask. OAuth records follow the registry's
-XDG-derived state root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not
-`hub_state_root`. Check the effective policy for those paths.
+`auth-token`, provider OAuth records under `auth/`, secrets in `run/`, and MCP
+OAuth credentials under `mcp-oauth/`. Every sandboxed mode masks those four
+paths in both layers, resolved the way Evener resolves the root, and a
+credential path reached through a symlink is masked at its real location too.
+The rest of the state root stays accessible, because managed delegate worktrees
+live under `projects/`. A standalone session masks only its own state root, so a
+`hub_state_root` elsewhere is outside this mask; a hub-spawned session also
+masks the hub-selected root's `auth-token`, `auth/`, `run/`, and `mcp-oauth/`.
+`run_dir` is independent of both and can place rendezvous credentials outside
+either mask. Provider and MCP OAuth records follow the host's XDG-derived state
+root (`${XDG_STATE_HOME:-$HOME/.local/state}/evener`), not `hub_state_root`.
+Check the effective policy for those paths.
 
 A session the hub spawns also masks the hub-owned credential and runtime
-paths under its configured `hub_state_root`: `auth-token`, `auth/`, and `run/`.
-The hub passes its resolved root to the child as `EVENER_HUB_STATE_ROOT`, so
-those paths are masked even when the root is outside the XDG state home. The
-rest of the root, including managed worktrees under `projects/`, stays subject
-to the session's normal sandbox grants.
+paths under its configured `hub_state_root`: `auth-token`, `auth/`, `run/`, and
+`mcp-oauth/`. The hub passes its resolved hub state root as
+`EVENER_HUB_STATE_ROOT`, and any absolute `EVENER_MCP_OAUTH_STORE_ROOT` carried
+in the environment is masked directly as well, so both are masked even when a
+launch layer overrides `XDG_STATE_HOME` or places `hub_state_root` outside the
+XDG state home. The rest of the state root, including managed worktrees under
+`projects/`, stays subject to the session's normal sandbox grants.
 
 Masking `/proc` is load-bearing: without it a `read_file("/proc/<evener-pid>/environ")`
 would leak Evener's own environment, including the provider API key. On Linux, masking the

@@ -6,7 +6,9 @@
 //     request for that server's origin, and
 //   - BuildTransport builds the http or sse client transport, through that same
 //     client and with ErrEndpointRequired and ErrUnsupportedTransport for the two
-//     ways a configuration cannot be turned into one.
+//     ways a configuration cannot be turned into one, and
+//   - BuildServerTransport adds the shared OAuth authenticator around a
+//     server's static headers for OAuth-eligible http and sse servers.
 //
 // The stdio transport is deliberately not built here: the probe only checks that
 // a configured command is on PATH, while the manager starts the process (see
@@ -14,14 +16,20 @@
 package mcphttp
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"primeradiant.com/evener/agent/mcpauth"
+	"primeradiant.com/evener/agent/mcpconfig"
 )
 
 // ErrEndpointRequired and ErrUnsupportedTransport identify BuildTransport's two
@@ -73,6 +81,235 @@ func BuildTransport(kind, endpointURL string, headers map[string]string, client 
 	}
 }
 
+// TransportOptions configures BuildServerTransport. BaseClient is the HTTP
+// client under the transport (the probe passes the client it pools and
+// releases). Auth supplies the shared OAuth authenticator required for
+// OAuth-eligible servers. DisableStandaloneSSE turns off the streamable
+// transport's optional standalone GET stream. RequestTimeout bounds selected
+// requests for both OAuth and static-header http/sse servers; zero lets a
+// request keep its own context lifetime.
+type TransportOptions struct {
+	BaseClient           *http.Client
+	Auth                 *mcpauth.Authenticator
+	DisableStandaloneSSE bool
+	RequestTimeout       func(*http.Request) time.Duration
+}
+
+// BuildServerTransport returns the SDK client transport for one configured MCP
+// server. Static-header and non-http/sse behavior stays compatible with
+// BuildTransport. An OAuth-eligible http or sse server requires opts.Auth and
+// is served through the authenticator's origin-scoped HTTP client, with the
+// server's static headers composed inside that client so both the first
+// anonymous request and every authenticated retry carry them. The SDK's
+// OAuthHandler is never used; the shared authenticator owns the flow.
+func BuildServerTransport(cfg mcpconfig.ServerConfig, opts TransportOptions) (mcpsdk.Transport, error) {
+	switch cfg.Type {
+	case "http", "sse":
+	default:
+		return BuildTransport(cfg.Type, cfg.URL, cfg.Headers, opts.BaseClient)
+	}
+	if cfg.URL == "" {
+		return nil, fmt.Errorf("%s %w", cfg.Type, ErrEndpointRequired)
+	}
+	if cfg.OAuthEligible() && opts.Auth == nil {
+		return nil, oauthConfigurationError(cfg.URL, "OAuth authenticator is required for this MCP server")
+	}
+	client := baseServerClient(opts)
+	if len(cfg.Headers) > 0 {
+		client = ClientWithHeaders(client, cfg.URL, cfg.Headers)
+	}
+	if cfg.OAuthEligible() {
+		oauthConfig := mcpauth.Config{}
+		if cfg.OAuth != nil {
+			oauthConfig = *cfg.OAuth
+		}
+		authClient, err := opts.Auth.NewHTTPClient(client, cfg.URL, oauthConfig, mcpauth.ClientOptions{})
+		if err != nil {
+			return nil, err
+		}
+		client = authClient
+	}
+	if opts.RequestTimeout != nil {
+		client = withRequestTimeout(client, opts.RequestTimeout)
+	}
+	return buildServerTransport(cfg, client, opts)
+}
+
+// baseServerClient returns the HTTP client BuildServerTransport starts from
+// when opts.BaseClient is unset: a Timeout-zero copy of the authenticator's
+// client when it has one, so its transport and TLS roots survive header
+// wrapping and streaming requests never inherit client.Timeout, otherwise a
+// fresh client over a cloned default transport.
+func baseServerClient(opts TransportOptions) *http.Client {
+	if opts.BaseClient != nil {
+		return opts.BaseClient
+	}
+	if opts.Auth != nil && opts.Auth.HTTPClient != nil {
+		base := *opts.Auth.HTTPClient
+		base.Timeout = 0
+		return &base
+	}
+	return &http.Client{Transport: defaultTransportClone()}
+}
+
+func defaultTransportClone() http.RoundTripper {
+	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
+		return transport.Clone()
+	}
+	return http.DefaultTransport
+}
+
+// withRequestTimeout returns a copy of base whose Timeout is zero and whose
+// transport bounds each request by timeout, so streaming requests and delayed
+// cleanup calls keep their own context lifetime while still being cut off at
+// the caller's deadline.
+func withRequestTimeout(base *http.Client, timeout func(*http.Request) time.Duration) *http.Client {
+	var client http.Client
+	if base != nil {
+		client = *base
+	}
+	client.Timeout = 0
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = &requestTimeoutRoundTripper{base: transport, timeout: timeout}
+	return &client
+}
+
+func buildServerTransport(cfg mcpconfig.ServerConfig, client *http.Client, opts TransportOptions) (mcpsdk.Transport, error) {
+	switch cfg.Type {
+	case "sse":
+		return &mcpsdk.SSEClientTransport{Endpoint: cfg.URL, HTTPClient: client}, nil
+	default: // "http"
+		return &mcpsdk.StreamableClientTransport{
+			Endpoint:             cfg.URL,
+			HTTPClient:           client,
+			DisableStandaloneSSE: opts.DisableStandaloneSSE,
+		}, nil
+	}
+}
+
+// GuardTransportContext returns a copy of an http or sse SDK transport whose
+// outermost HTTP client rejects any request started after ctx has ended. This
+// stops detached SDK cleanup requests (notifications/cancelled, DELETE) from
+// entering the OAuth authenticator or touching the network once a bounded
+// probe deadline has passed, without constraining an already-dispatched
+// background refresh.
+func GuardTransportContext(ctx context.Context, transport mcpsdk.Transport) mcpsdk.Transport {
+	switch typed := transport.(type) {
+	case *mcpsdk.StreamableClientTransport:
+		if typed == nil {
+			return transport
+		}
+		copied := *typed
+		copied.HTTPClient = withContextGuardClient(ctx, typed.HTTPClient)
+		return &copied
+	case *mcpsdk.SSEClientTransport:
+		if typed == nil {
+			return transport
+		}
+		copied := *typed
+		copied.HTTPClient = withContextGuardClient(ctx, typed.HTTPClient)
+		return &copied
+	default:
+		return transport
+	}
+}
+
+type contextGuardRoundTripper struct {
+	ctx  context.Context
+	base http.RoundTripper
+}
+
+func (t *contextGuardRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	if err := t.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(request)
+}
+
+func (t *contextGuardRoundTripper) Unwrap() http.RoundTripper { return t.base }
+
+func (t *contextGuardRoundTripper) CloseIdleConnections() {
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+func withContextGuardClient(ctx context.Context, base *http.Client) *http.Client {
+	var client http.Client
+	if base != nil {
+		client = *base
+	}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = &contextGuardRoundTripper{ctx: ctx, base: transport}
+	return &client
+}
+
+type requestTimeoutRoundTripper struct {
+	base    http.RoundTripper
+	timeout func(*http.Request) time.Duration
+}
+
+func (t *requestTimeoutRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
+	var duration time.Duration
+	if t.timeout != nil {
+		duration = t.timeout(request)
+	}
+	if duration <= 0 {
+		return t.base.RoundTrip(request)
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), duration)
+	response, err := t.base.RoundTrip(request.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if response == nil || response.Body == nil {
+		cancel()
+		return response, nil
+	}
+	response.Body = &cancelOnCloseBody{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+func (t *requestTimeoutRoundTripper) Unwrap() http.RoundTripper { return t.base }
+
+func (t *requestTimeoutRoundTripper) CloseIdleConnections() {
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+// oauthConfigurationError builds the typed configuration failure
+// BuildServerTransport returns before any authentication attempt.
+func oauthConfigurationError(endpointURL, message string) *mcpauth.AuthError {
+	resource := endpointURL
+	if canonical, err := mcpauth.CanonicalEndpoint(endpointURL); err == nil {
+		resource = canonical
+	}
+	return &mcpauth.AuthError{
+		Kind:     mcpauth.ErrKindConfiguration,
+		Resource: resource,
+		Message:  message,
+	}
+}
+
 // HeaderRoundTripper wraps an http.RoundTripper to inject Headers into a
 // request before delegating to Base. Headers are injected only into requests
 // whose normalized origin (scheme, case-insensitive host, effective port)
@@ -98,6 +335,8 @@ func (h *HeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	}
 	return h.Base.RoundTrip(clone)
 }
+
+func (h *HeaderRoundTripper) Unwrap() http.RoundTripper { return h.Base }
 
 // CloseIdleConnections delegates to Base when it supports idle-connection
 // cleanup, so http.Client.CloseIdleConnections keeps working through the

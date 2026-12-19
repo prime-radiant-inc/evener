@@ -77,6 +77,7 @@ func ProvisionSandboxWithHost(env *execenv.LocalExecutionEnvironment, cfg *agent
 	if !sandbox.ModeIsOff(cfg.Sandbox) {
 		infra = agent.SessionInfraRoots(*cfg, env)
 	}
+	host.AddMCPOAuthStoreRoot(cfg.MCPOAuthStoreRoot)
 	rp, err := sandbox.ResolveNamed(cfg.Sandbox, cfg.SandboxNet, host, cwd, infra)
 	if err != nil {
 		return err

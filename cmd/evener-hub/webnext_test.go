@@ -38,7 +38,7 @@ func newTestWebServerWithConfig(t *testing.T, cfg hubcore.WebConfig) *WebServer 
 // exercise a seeded XDG environment passes the root explicitly.
 func defaultTestRoots(t *testing.T, cfg *hubcore.WebConfig) {
 	t.Helper()
-	for _, root := range []*string{&cfg.HubStateRoot, &cfg.LaunchConfigRoot, &cfg.PluginRoot} {
+	for _, root := range []*string{&cfg.HubStateRoot, &cfg.LaunchConfigRoot, &cfg.PluginRoot, &cfg.MCPOAuthStoreRoot} {
 		if *root == "" {
 			*root = t.TempDir()
 		}
@@ -51,9 +51,10 @@ func defaultTestRoots(t *testing.T, cfg *hubcore.WebConfig) {
 func TestTestWebServersDoNotShareStateRoots(t *testing.T) {
 	first, second := newTestWebServer(t), newTestWebServer(t)
 	for name, roots := range map[string][2]string{
-		"hub state root":     {first.cfg.HubStateRoot, second.cfg.HubStateRoot},
-		"launch config root": {first.cfg.LaunchConfigRoot, second.cfg.LaunchConfigRoot},
-		"plugin root":        {first.cfg.PluginRoot, second.cfg.PluginRoot},
+		"hub state root":       {first.cfg.HubStateRoot, second.cfg.HubStateRoot},
+		"launch config root":   {first.cfg.LaunchConfigRoot, second.cfg.LaunchConfigRoot},
+		"plugin root":          {first.cfg.PluginRoot, second.cfg.PluginRoot},
+		"mcp oauth store root": {first.cfg.MCPOAuthStoreRoot, second.cfg.MCPOAuthStoreRoot},
 	} {
 		if roots[0] == "" || roots[1] == "" {
 			t.Errorf("%s is unset, so it resolves to the process-wide default", name)

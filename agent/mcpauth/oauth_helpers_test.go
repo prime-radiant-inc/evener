@@ -1,0 +1,319 @@
+package mcpauth
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"primeradiant.com/evener/internal/testwait"
+)
+
+// oauthScriptResponse describes one scripted response from an oauthTestServer.
+// Status defaults to 200. JSON is marshaled as the response body when non-nil;
+// otherwise Body is written verbatim. The {{base}} placeholder in both JSON and
+// raw bodies expands to the test server's base URL.
+type oauthScriptResponse struct {
+	Status  int
+	JSON    any
+	Body    string
+	Headers map[string]string
+}
+
+// oauthScript maps exact request paths to scripted responses. Responses for a
+// path are consumed in order and the last response repeats. Unscripted paths
+// return 404. Build scripts with newOAuthScript and handle/handleJSON.
+type oauthScript struct {
+	routes map[string][]oauthScriptResponse
+}
+
+func newOAuthScript() *oauthScript {
+	return &oauthScript{
+		routes: make(map[string][]oauthScriptResponse),
+	}
+}
+
+// handle scripts one or more responses for the exact request path.
+func (s *oauthScript) handle(path string, responses ...oauthScriptResponse) *oauthScript {
+	if s.routes == nil {
+		s.routes = make(map[string][]oauthScriptResponse)
+	}
+	s.routes[path] = responses
+	return s
+}
+
+// handleJSON scripts a 200 JSON response for the exact request path.
+func (s *oauthScript) handleJSON(path string, body any) *oauthScript {
+	return s.handle(path, oauthScriptResponse{JSON: body})
+}
+
+func (s *oauthScript) route(path string) []oauthScriptResponse {
+	if s == nil || s.routes == nil {
+		return nil
+	}
+	return s.routes[path]
+}
+
+// oauthAuthServerMetadata returns a minimal valid authorization server metadata
+// document whose issuer is the given value and whose endpoints live on the test
+// server.
+func oauthAuthServerMetadata(issuer string) map[string]any {
+	return map[string]any{
+		"issuer":                           issuer,
+		"authorization_endpoint":           "{{base}}/authorize",
+		"token_endpoint":                   "{{base}}/token",
+		"code_challenge_methods_supported": []string{"S256"},
+	}
+}
+
+// oauthAuthServerMetadataAt returns an authorization server metadata document
+// advertising RFC 9207 iss support whose endpoints live under base.
+func oauthAuthServerMetadataAt(base, issuer string) map[string]any {
+	return map[string]any{
+		"issuer":                           issuer,
+		"authorization_endpoint":           base + "/authorize",
+		"token_endpoint":                   base + "/token",
+		"code_challenge_methods_supported": []string{"S256"},
+		"authorization_response_iss_parameter_supported": true,
+	}
+}
+
+// flowTestTokenSuccess returns a standard OAuth token success JSON payload.
+func flowTestTokenSuccess(accessToken, refreshToken, scope string) map[string]any {
+	body := map[string]any{
+		"access_token": accessToken,
+		"token_type":   "Bearer",
+		"expires_in":   3600,
+	}
+	if refreshToken != "" {
+		body["refresh_token"] = refreshToken
+	}
+	if scope != "" {
+		body["scope"] = scope
+	}
+	return body
+}
+
+// newQuietTLSServer starts a local TLS server with suppressed stdlib ErrorLog.
+func newQuietTLSServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newStoreTestRoot(t *testing.T) (*Store, string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "mcp-oauth")
+	store, err := OpenStore(root)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	return store, root
+}
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	store, _ := newStoreTestRoot(t)
+	return store
+}
+
+func saveStoreTestToken(t *testing.T, store *Store, record TokenRecord) {
+	t.Helper()
+	lock, err := store.AcquireTokenLock(context.Background(), record.Issuer, record.Endpoint)
+	if err != nil {
+		t.Fatalf("AcquireTokenLock: %v", err)
+	}
+	defer lock.Unlock()
+	if err := lock.Save(record); err != nil {
+		t.Fatalf("TokenLock.Save: %v", err)
+	}
+}
+
+func requireAuthErrorKind(t *testing.T, err error, want ...AuthErrorKind) *AuthError {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected *AuthError (%v), got nil", want)
+	}
+	authErr, ok := errors.AsType[*AuthError](err)
+	if !ok {
+		t.Fatalf("error %v is not *AuthError", err)
+	}
+	if len(want) > 0 && !slices.Contains(want, authErr.Kind) {
+		t.Fatalf("AuthError kind = %q, want %v (error: %v)", authErr.Kind, want, err)
+	}
+	return authErr
+}
+
+func awaitSignal(t testing.TB, ch <-chan struct{}, what string) {
+	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func awaitValue[T any](t testing.TB, ch <-chan T, what string) T {
+	t.Helper()
+	timer := time.NewTimer(testwait.Budget(t))
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		return v
+	case <-timer.C:
+		t.Fatalf("timed out waiting for %s", what)
+		var zero T
+		return zero
+	}
+}
+
+// oauthRecordedRequest is one request received by an oauthTestServer.
+type oauthRecordedRequest struct {
+	Method   string
+	Path     string
+	RawQuery string
+	Header   http.Header
+	Body     []byte
+}
+
+// oauthTestServer is a local TLS server with the test CA wired into Client.
+// It records every request and serves responses from the script.
+type oauthTestServer struct {
+	URL    string
+	Client *http.Client
+
+	script   *oauthScript
+	t        *testing.T
+	mu       sync.Mutex
+	requests []oauthRecordedRequest
+	served   map[string]int
+}
+
+// startTLSOAuthTestServer starts a local TLS server that serves scripted PRM,
+// AS metadata, token, registration, and document responses. Requests are
+// recorded for assertions. The server is closed by t.Cleanup.
+func startTLSOAuthTestServer(t *testing.T, script *oauthScript) *oauthTestServer {
+	t.Helper()
+	if script == nil {
+		script = newOAuthScript()
+	}
+	server := &oauthTestServer{
+		script: script,
+		t:      t,
+		served: make(map[string]int),
+	}
+	httpServer := newQuietTLSServer(t, http.HandlerFunc(server.handle))
+	server.URL = httpServer.URL
+	server.Client = httpServer.Client()
+	return server
+}
+
+func (s *oauthTestServer) handle(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "read request body", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	s.requests = append(s.requests, oauthRecordedRequest{
+		Method:   r.Method,
+		Path:     r.URL.Path,
+		RawQuery: r.URL.RawQuery,
+		Header:   r.Header.Clone(),
+		Body:     body,
+	})
+	responses := s.script.route(r.URL.Path)
+	var response oauthScriptResponse
+	if len(responses) > 0 {
+		index := s.served[r.URL.Path]
+		if index < len(responses)-1 {
+			s.served[r.URL.Path] = index + 1
+		}
+		response = responses[index]
+	}
+	s.mu.Unlock()
+
+	if len(responses) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	status := response.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	for name, value := range response.Headers {
+		w.Header().Set(name, value)
+	}
+	if response.JSON != nil {
+		data, marshalErr := json.Marshal(response.JSON)
+		if marshalErr != nil {
+			s.t.Errorf("marshal scripted JSON response for %s: %v", r.URL.Path, marshalErr)
+			http.Error(w, "script error", http.StatusInternalServerError)
+			return
+		}
+		data = bytes.ReplaceAll(data, []byte("{{base}}"), []byte(s.URL))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(data)
+		return
+	}
+	if response.Body != "" {
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, strings.ReplaceAll(response.Body, "{{base}}", s.URL))
+		return
+	}
+	w.WriteHeader(status)
+}
+
+// Requests returns a snapshot of every request the server has received.
+func (s *oauthTestServer) Requests() []oauthRecordedRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.requests)
+}
+
+// RequestsAt returns a snapshot of requests received for exact path.
+func (s *oauthTestServer) RequestsAt(path string) []oauthRecordedRequest {
+	var matched []oauthRecordedRequest
+	for _, request := range s.Requests() {
+		if request.Path == path {
+			matched = append(matched, request)
+		}
+	}
+	return matched
+}
+
+// RequestPaths returns the request paths in arrival order.
+func (s *oauthTestServer) RequestPaths() []string {
+	requests := s.Requests()
+	paths := make([]string, len(requests))
+	for i, request := range requests {
+		paths[i] = request.Path
+	}
+	return paths
+}
+
+// ResetRequests clears the recorded request log.
+func (s *oauthTestServer) ResetRequests() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = nil
+}

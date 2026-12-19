@@ -932,3 +932,120 @@ func TestLoad_SkipsAnUnreadableCommandFileAndKeepsTheRest(t *testing.T) {
 		t.Fatalf("SkippedComponents = %v, want the unreadable file", lp.SkippedComponents)
 	}
 }
+
+// The hub resolves plugin MCP configs under the launch overlay it was given,
+// never the hub process environment: launch values expand, an ambient-only
+// variable stays unresolved with a warning, ${CLAUDE_PLUGIN_ROOT} survives,
+// and one bad layer costs only itself.
+func TestPluginLoader_HubLaunchEnvDoesNotExposeAmbient(t *testing.T) {
+	const (
+		launchBin    = "PLUGIN_HUB_LAUNCH_BIN"
+		launchToken  = "PLUGIN_HUB_LAUNCH_TOKEN"
+		ambientName  = "PLUGIN_HUB_AMBIENT_SECRET"
+		ambientValue = "ambient-secret-value"
+	)
+	t.Setenv(launchBin, "")
+	t.Setenv(launchToken, "")
+	t.Setenv(ambientName, ambientValue)
+	launchEnv := map[string]string{
+		launchBin:   "/opt/launch/bin",
+		launchToken: "launch-token",
+	}
+
+	// alpha: both the .mcp.json file layer and the inline manifest layer
+	// consume launch values and the plugin root.
+	alphaDir := makePluginDir(t, "alpha")
+	if err := os.WriteFile(filepath.Join(alphaDir, ".mcp.json"), []byte(`{
+		"mcpServers": {"file-srv": {"command": "${`+launchBin+`}", "args": ["${CLAUDE_PLUGIN_ROOT}/file"], "env": {"TOKEN": "${`+launchToken+`}"}}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(alphaDir, ".claude-plugin", "plugin.json"), []byte(`{
+		"name": "alpha",
+		"mcpServers": {"inline-srv": {"command": "${`+launchBin+`}", "args": ["${CLAUDE_PLUGIN_ROOT}/inline"]}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := LoadWithLaunchEnv(alphaDir, launchEnv)
+	if err != nil {
+		t.Fatalf("LoadWithLaunchEnv(alpha): %v", err)
+	}
+	if len(alpha.MCPConfigs) != 2 || len(alpha.MCPConfigWarnings) != 0 {
+		t.Fatalf("alpha MCP configs = %+v, warnings = %v; want both layers", alpha.MCPConfigs, alpha.MCPConfigWarnings)
+	}
+	alphaByName := map[string]mcpconfig.ServerConfig{}
+	for _, cfg := range alpha.MCPConfigs {
+		alphaByName[cfg.Name] = cfg
+	}
+	if got, ok := alphaByName["plugin_alpha_file-srv"]; !ok || got.Command != "/opt/launch/bin" ||
+		len(got.Args) != 1 || got.Args[0] != alphaDir+"/file" || got.Env["TOKEN"] != "launch-token" {
+		t.Fatalf("plugin_alpha_file-srv = %+v, want the launch values and plugin root", got)
+	}
+	if got, ok := alphaByName["plugin_alpha_inline-srv"]; !ok || got.Command != "/opt/launch/bin" ||
+		len(got.Args) != 1 || got.Args[0] != alphaDir+"/inline" {
+		t.Fatalf("plugin_alpha_inline-srv = %+v, want the launch values and plugin root", got)
+	}
+
+	// beta: the .mcp.json layer is healthy and the inline layer names an
+	// ambient-only variable, so only the inline layer is skipped.
+	betaDir := makePluginDir(t, "beta")
+	if err := os.WriteFile(filepath.Join(betaDir, ".mcp.json"), []byte(`{
+		"mcpServers": {"file-ok": {"command": "file-cmd"}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(betaDir, ".claude-plugin", "plugin.json"), []byte(`{
+		"name": "beta",
+		"mcpServers": {"ambient-srv": {"command": "${`+ambientName+`}"}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// gamma: the .mcp.json layer names an ambient-only variable and the
+	// inline layer is healthy, so only the file layer is skipped.
+	gammaDir := makePluginDir(t, "gamma")
+	if err := os.WriteFile(filepath.Join(gammaDir, ".mcp.json"), []byte(`{
+		"mcpServers": {"ambient-srv": {"command": "${`+ambientName+`}"}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gammaDir, ".claude-plugin", "plugin.json"), []byte(`{
+		"name": "gamma",
+		"mcpServers": {"inline-ok": {"command": "inline-cmd"}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	brokenDir := filepath.Join(t.TempDir(), "missing")
+	instances, skipped := LoadAllFailSoftWithLaunchEnv(
+		[]string{alphaDir, betaDir, gammaDir, brokenDir}, launchEnv)
+	if len(skipped) != 1 || skipped[0].Dir != brokenDir {
+		t.Fatalf("skipped = %+v, want only the broken directory", skipped)
+	}
+	if len(instances) != 3 {
+		t.Fatalf("loaded %d plugins, want alpha, beta, gamma", len(instances))
+	}
+	byName := map[string]Instance{}
+	for _, inst := range instances {
+		byName[inst.Manifest.Name] = inst
+	}
+	if beta := byName["beta"]; len(beta.MCPConfigs) != 1 || beta.MCPConfigs[0].Name != "plugin_beta_file-ok" {
+		t.Fatalf("beta MCPConfigs = %+v, want only the healthy file layer", beta.MCPConfigs)
+	}
+	if gamma := byName["gamma"]; len(gamma.MCPConfigs) != 1 || gamma.MCPConfigs[0].Name != "plugin_gamma_inline-ok" {
+		t.Fatalf("gamma MCPConfigs = %+v, want only the healthy inline layer", gamma.MCPConfigs)
+	}
+	for _, name := range []string{"beta", "gamma"} {
+		inst := byName[name]
+		if len(inst.MCPConfigWarnings) != 1 {
+			t.Fatalf("%s MCPConfigWarnings = %v, want one warning for the skipped layer", name, inst.MCPConfigWarnings)
+		}
+		warning := inst.MCPConfigWarnings[0]
+		if !strings.Contains(warning, ambientName) {
+			t.Fatalf("%s warning = %q, want it to name the unresolved variable", name, warning)
+		}
+		if strings.Contains(warning, ambientValue) {
+			t.Fatalf("%s warning leaked the ambient secret: %q", name, warning)
+		}
+	}
+}

@@ -685,6 +685,10 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 	if err != nil {
 		return err
 	}
+	mcpOAuthStoreRoot, storeRootErr := resolveSessionMCPOAuthStoreRoot(sd, *lf.stateDir != "")
+	if storeRootErr != nil {
+		return fmt.Errorf("resolve MCP OAuth store root: %w", storeRootErr)
+	}
 	sessionCfg := agent.SessionConfig{
 		MemoryStateRoot: memoryStateRoot,
 		MemoryProjectID: memoryProjectID,
@@ -700,6 +704,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 		ShareTasksWithChildren: *lf.shareTaskStore,
 		ResultToolName:         *lf.resultToolName,
 		StateDir:               sd,
+		MCPOAuthStoreRoot:      mcpOAuthStoreRoot,
 		// runDir is the directory THIS daemon registers its rendezvous entry
 		// in, so it is also the one the session's owner-liveness probe reads
 		// (issue #5471): a non-default --run-dir must reach the probe or
@@ -774,6 +779,7 @@ func runServeWithDeps(args []string, deps serveDeps) error {
 			DisableMemory:               *lf.disableMemory,
 			LifetimeContext:             ctx,
 			StateDir:                    sd,
+			MCPOAuthStoreRoot:           mcpOAuthStoreRoot,
 			RendezvousDir:               runDir,
 			Project:                     project,
 			NonInteractiveLaunch:        *nonInteractive,

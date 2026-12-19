@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/htmlapps"
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
@@ -157,6 +158,7 @@ type hubRuntime struct {
 	stateGlob         string
 	pastIndexDB       string
 	hubStateRoot      string
+	mcpOAuthStoreRoot string
 	stateDir          string
 	authToken         string
 	hubToken          string
@@ -340,6 +342,15 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 	// coordination artifacts. The past index, daemon and project paths resolve
 	// independently. Provider config remains under cmdutil.DefaultConfigRoot.
 	r.hubStateRoot = cfg.HubStateRoot
+	// Resolve the host-local MCP OAuth store root once, before any child
+	// launch-env overlay, and carry it explicitly to spawned and resumed
+	// sessions so a launch layer's XDG_STATE_HOME cannot redirect it.
+	mcpOAuthStoreRoot, err := mcpauth.StoreRootFromEnv()
+	if err != nil {
+		r.logf("MCP OAuth store root: %v", err)
+		return nil, err
+	}
+	r.mcpOAuthStoreRoot = mcpOAuthStoreRoot
 	return r, nil
 }
 
@@ -521,6 +532,7 @@ func (r *hubRuntime) loadProviders() error {
 		NoUserLayer:             r.noUserLayer,
 		LaunchConfigRoot:        r.launchConfigRoot,
 		NoLaunchConfigUserLayer: r.noLaunchConfigUserLayer,
+		MCPOAuthStoreRoot:       r.mcpOAuthStoreRoot,
 	}
 	return nil
 }
@@ -771,6 +783,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		AuthToken:                 r.authToken,
 		PublicURL:                 cfg.PublicURL,
 		HubStateRoot:              cfg.HubStateRoot,
+		MCPOAuthStoreRoot:         r.mcpOAuthStoreRoot,
 		LaunchConfigRoot:          r.launchConfigRoot,
 		UserConfigRoot:            cmdutil.DefaultConfigRoot(),
 		NoLaunchConfigUserLayer:   r.noLaunchConfigUserLayer,

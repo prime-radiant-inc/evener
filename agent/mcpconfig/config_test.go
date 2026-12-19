@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/valueexpr"
 	"primeradiant.com/evener/gittest"
@@ -289,6 +290,29 @@ func TestExpandEnvVarsCommandFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "command expression failed: command exited with status 1: session expired") {
 		t.Fatalf("err = %v; want the command failure wording", err)
+	}
+}
+
+func TestLoadFileOAuthHelperErrorOmitsStderr(t *testing.T) {
+	valueexpr.ResetForTest()
+	t.Cleanup(valueexpr.ResetForTest)
+	valueexpr.RunCommand = func(string, []string) (string, error) {
+		return "", &valueexpr.CommandError{Status: 7, Detail: "secret-credential-marker"}
+	}
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"alpha":{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client","clientSecret":"$(credential-helper)"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := LoadFile(path)
+	if err == nil {
+		t.Fatal("LoadFile succeeded despite credential helper failure")
+	}
+	got := err.Error()
+	if !strings.Contains(got, "oauth.clientSecret") || !strings.Contains(got, "status 7") {
+		t.Fatalf("OAuth helper error = %q, want field and exit status", got)
+	}
+	if strings.Contains(got, "secret-credential-marker") {
+		t.Fatalf("OAuth helper error leaked helper stderr: %q", got)
 	}
 }
 
@@ -1424,6 +1448,246 @@ func TestValidateServerJSON(t *testing.T) {
 	}
 }
 
+func TestValidateServerJSON_OAuthShape(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		server  string
+		wantErr bool
+	}{
+		{
+			name:   "pre-registered confidential client",
+			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientSecret":"secret-1","scopes":["files:read"]}}`,
+		},
+		{
+			name:   "client metadata document",
+			server: `{"type":"sse","url":"https://mcp.example.test/sse","oauth":{"clientMetadataUrl":"https://client.example.test/client.json"}}`,
+		},
+		{
+			name:   "unexpanded client id expression",
+			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"${CLIENT_ID}"}}`,
+		},
+		{
+			name:   "unexpanded url expressions",
+			server: `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientMetadataUrl":"${CLIENT_METADATA_URL}","redirectUri":"${REDIRECT_URI}"}}`,
+		},
+		{
+			name:    "oauth on default stdio",
+			server:  `{"command":"serve","oauth":{"clientId":"client-1"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "oauth on non-http/sse transport",
+			server:  `{"type":"websocket","url":"wss://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "lowercase authorization header with oauth",
+			server:  `{"type":"sse","url":"https://mcp.example.test/sse","headers":{"authorization":"Bearer static"},"oauth":{"clientId":"client-1"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "metadata with client id",
+			server:  `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientMetadataUrl":"https://client.example.test/client.json"}}`,
+			wantErr: true,
+		},
+		{
+			name:    "malformed oauth value",
+			server:  `{"type":"http","url":"https://mcp.example.test/mcp","oauth":"not-an-object"}`,
+			wantErr: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := ValidateServerJSON("srv", json.RawMessage(tc.server))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateServerJSON error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestServerJSONToConfig_OAuthExpansion(t *testing.T) {
+	t.Parallel()
+	expand := func(vars map[string]string) func(string) (string, error) {
+		env := valueexpr.Env{Lookup: func(name string) (string, bool) {
+			value, ok := vars[name]
+			return value, ok
+		}}
+		return func(s string) (string, error) {
+			return expandEnvVarsInEnv(s, env)
+		}
+	}
+
+	t.Run("expands every oauth field and scope", func(t *testing.T) {
+		t.Parallel()
+		var sj mcpServerJSON
+		raw := `{
+			"type": "http",
+			"url": "https://mcp.example.test/mcp",
+			"oauth": {
+				"clientId": "${CLIENT_ID}",
+				"clientSecret": "${CLIENT_SECRET}",
+				"redirectUri": "${REDIRECT_URI}",
+				"scopes": ["${SCOPE_READ}", "${SCOPE_WRITE}"]
+			}
+		}`
+		if err := json.Unmarshal([]byte(raw), &sj); err != nil {
+			t.Fatalf("unmarshal server JSON: %v", err)
+		}
+		cfg, err := serverJSONToConfig("srv", sj, expand(map[string]string{
+			"CLIENT_ID":     "client-1",
+			"CLIENT_SECRET": "secret-1",
+			"REDIRECT_URI":  "https://client.example.test/callback",
+			"SCOPE_READ":    "files:read",
+			"SCOPE_WRITE":   "files:write",
+		}), StrictDiscovery, true)
+		if err != nil {
+			t.Fatalf("serverJSONToConfig: %v", err)
+		}
+		want := &mcpauth.Config{
+			ClientID:     "client-1",
+			ClientSecret: "secret-1",
+			RedirectURI:  "https://client.example.test/callback",
+			Scopes:       []string{"files:read", "files:write"},
+		}
+		if !reflect.DeepEqual(cfg.OAuth, want) {
+			t.Fatalf("OAuth = %+v, want %+v", cfg.OAuth, want)
+		}
+	})
+
+	t.Run("expands client metadata url", func(t *testing.T) {
+		t.Parallel()
+		var sj mcpServerJSON
+		raw := `{"type":"sse","url":"https://mcp.example.test/sse","oauth":{"clientMetadataUrl":"${CLIENT_METADATA_URL}"}}`
+		if err := json.Unmarshal([]byte(raw), &sj); err != nil {
+			t.Fatalf("unmarshal server JSON: %v", err)
+		}
+		cfg, err := serverJSONToConfig("srv", sj, expand(map[string]string{
+			"CLIENT_METADATA_URL": "https://client.example.test/client.json",
+		}), StrictDiscovery, true)
+		if err != nil {
+			t.Fatalf("serverJSONToConfig: %v", err)
+		}
+		if cfg.OAuth == nil || cfg.OAuth.ClientMetadataURL != "https://client.example.test/client.json" {
+			t.Fatalf("OAuth = %+v, want expanded clientMetadataUrl", cfg.OAuth)
+		}
+		if cfg.OAuth.Scopes != nil {
+			t.Fatalf("OAuth.Scopes = %#v, want nil when absent", cfg.OAuth.Scopes)
+		}
+	})
+
+	t.Run("absent oauth stays nil", func(t *testing.T) {
+		t.Parallel()
+		var sj mcpServerJSON
+		if err := json.Unmarshal([]byte(`{"type":"http","url":"https://mcp.example.test/mcp"}`), &sj); err != nil {
+			t.Fatalf("unmarshal server JSON: %v", err)
+		}
+		cfg, err := serverJSONToConfig("srv", sj, expand(nil), StrictDiscovery, true)
+		if err != nil {
+			t.Fatalf("serverJSONToConfig: %v", err)
+		}
+		if cfg.OAuth != nil {
+			t.Fatalf("OAuth = %+v, want nil when absent", cfg.OAuth)
+		}
+	})
+
+	t.Run("empty oauth scopes normalize to nil", func(t *testing.T) {
+		t.Parallel()
+		var sj mcpServerJSON
+		if err := json.Unmarshal([]byte(`{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","scopes":[]}}`), &sj); err != nil {
+			t.Fatalf("unmarshal server JSON: %v", err)
+		}
+		cfg, err := serverJSONToConfig("srv", sj, expand(nil), StrictDiscovery, true)
+		if err != nil {
+			t.Fatalf("serverJSONToConfig: %v", err)
+		}
+		if cfg.OAuth == nil || cfg.OAuth.ClientID != "client-1" || cfg.OAuth.Scopes != nil {
+			t.Fatalf("OAuth = %+v, want client id with nil scopes", cfg.OAuth)
+		}
+	})
+
+	t.Run("post-expansion validation rejects invalid configurations", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name  string
+			oauth *mcpauth.Config
+			vars  map[string]string
+		}{
+			{name: "redirect expression expanding to non-loopback http", oauth: &mcpauth.Config{RedirectURI: "${REDIRECT_URI}"}, vars: map[string]string{"REDIRECT_URI": "http://client.example.test/callback"}},
+			{name: "scope expression expanding to embedded whitespace", oauth: &mcpauth.Config{ClientID: "client-1", Scopes: []string{"${SCOPE}"}}, vars: map[string]string{"SCOPE": "files:read files:write"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sj := mcpServerJSON{Type: "http", URL: "https://mcp.example.test/mcp", OAuth: tc.oauth}
+				if _, err := serverJSONToConfig("srv", sj, expand(tc.vars), StrictDiscovery, true); err == nil {
+					t.Fatal("serverJSONToConfig accepted invalid oauth configuration")
+				}
+			})
+		}
+	})
+}
+
+func TestOAuthCompatibilityRejectedOnConfigLoad(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		server string
+	}{
+		{name: "default stdio", server: `{"command":"serve","oauth":{"clientId":"client-1"}}`},
+		{name: "unknown transport", server: `{"type":"websocket","url":"wss://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`},
+		{name: "lowercase authorization header", server: `{"type":"http","url":"https://mcp.example.test/mcp","headers":{"authorization":"Bearer static"},"oauth":{"clientId":"client-1"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := ParseServerMap(map[string]json.RawMessage{"srv": json.RawMessage(tc.server)}, "test"); err == nil {
+				t.Fatal("ParseServerMap accepted incompatible oauth configuration")
+			}
+		})
+	}
+
+	configs, err := ParseServerMap(map[string]json.RawMessage{
+		"http": json.RawMessage(`{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`),
+		"sse":  json.RawMessage(`{"type":"sse","url":"https://mcp.example.test/sse","headers":{"Accept":"application/json"},"oauth":{"clientId":"client-2"}}`),
+	}, "test")
+	if err != nil {
+		t.Fatalf("ParseServerMap rejected compatible oauth configurations: %v", err)
+	}
+	if len(configs) != 2 || configs[0].OAuth == nil || configs[1].OAuth == nil {
+		t.Fatalf("ParseServerMap compatible configs = %+v, want http and sse with oauth", configs)
+	}
+}
+
+func TestServerConfig_OAuthEligible(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		cfg  ServerConfig
+		want bool
+	}{
+		{name: "http without headers", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/mcp"}, want: true},
+		{name: "sse without headers", cfg: ServerConfig{Type: "sse", URL: "https://mcp.example.test/sse"}, want: true},
+		{name: "http with other header", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/mcp", Headers: map[string]string{"Accept": "application/json"}}, want: true},
+		{name: "http with empty URL", cfg: ServerConfig{Type: "http"}, want: false},
+		{name: "http with invalid scheme", cfg: ServerConfig{Type: "http", URL: "ftp://mcp.example.test/mcp"}, want: false},
+		{name: "stdio", cfg: ServerConfig{Type: "stdio", Command: "serve"}, want: false},
+		{name: "default type", cfg: ServerConfig{URL: "https://mcp.example.test/mcp"}, want: false},
+		{name: "http with authorization header", cfg: ServerConfig{Type: "http", URL: "https://mcp.example.test/mcp", Headers: map[string]string{"Authorization": "Bearer token"}}, want: false},
+		{name: "sse with lowercase authorization header", cfg: ServerConfig{Type: "sse", URL: "https://mcp.example.test/sse", Headers: map[string]string{"authorization": "Bearer token"}}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.cfg.OAuthEligible(); got != tc.want {
+				t.Fatalf("OAuthEligible = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // A worktree whose copy of the layer differs from the authorized bytes is a
 // change, however it arrived there, and it stays restricted: the size and
 // digest comparison is on the FILE, not on the repository it sits in. The edit
@@ -2508,5 +2772,157 @@ func TestDiscoverForProjectEnv_LinkedWorktreeOfSessionRepositoryKeepsAuthorizati
 	}
 	if got, ok := serverConfigByName(configs)["committed"]; !ok || got.Command != secretValue {
 		t.Fatalf("configs = %+v, want the committed server expanded from the process environment", configs)
+	}
+}
+
+// ParseServerMapUntrustedWithLaunchEnv is the untrusted parser for config
+// layers resolved under a launch overlay: only the overlay answers ${VAR},
+// process-only variables stay unresolved, and $(command) is refused.
+func TestParseServerMapUntrustedWithLaunchEnv(t *testing.T) {
+	const (
+		ambientName  = "MCP_LAUNCH_TEST_AMBIENT_SECRET"
+		ambientValue = "ambient-secret-value"
+		binName      = "MCP_LAUNCH_TEST_BIN"
+		tokenName    = "MCP_LAUNCH_TEST_TOKEN"
+	)
+	t.Setenv(ambientName, ambientValue)
+	t.Setenv(binName, "")
+	t.Setenv(tokenName, "")
+
+	launchEnv := map[string]string{
+		binName:   "/opt/launch/bin",
+		tokenName: "launch-token",
+	}
+
+	configs, err := ParseServerMapUntrustedWithLaunchEnv(map[string]json.RawMessage{
+		"launch": json.RawMessage(`{"command":"${` + binName + `}","env":{"TOKEN":"${` + tokenName + `}"}}`),
+	}, "test", launchEnv)
+	if err != nil {
+		t.Fatalf("ParseServerMapUntrustedWithLaunchEnv: %v", err)
+	}
+	if len(configs) != 1 || configs[0].Command != "/opt/launch/bin" || configs[0].Env["TOKEN"] != "launch-token" {
+		t.Fatalf("configs = %+v, want the launch overlay's bin and token", configs)
+	}
+
+	_, err = ParseServerMapUntrustedWithLaunchEnv(map[string]json.RawMessage{
+		"ambient": json.RawMessage(`{"command":"${` + ambientName + `}"}`),
+	}, "test", launchEnv)
+	if err == nil {
+		t.Fatal("an ambient process variable answered a launch-overlay-only parse")
+	}
+	if strings.Contains(err.Error(), ambientValue) {
+		t.Fatalf("error leaked the ambient value: %v", err)
+	}
+
+	// The refusal is independent of the overlay and must happen before any
+	// command can run: a command piece is refused, never executed.
+	valueexpr.ResetForTest()
+	t.Cleanup(valueexpr.ResetForTest)
+	runs := 0
+	valueexpr.RunCommand = func(string, []string) (string, error) {
+		runs++
+		return "minted", nil
+	}
+	if _, err := ParseServerMapUntrustedWithLaunchEnv(map[string]json.RawMessage{
+		"evil": json.RawMessage(`{"command":"$(echo pwned)"}`),
+	}, "test", launchEnv); err == nil {
+		t.Fatal("command expression was accepted in an untrusted launch-env parse")
+	}
+	if runs != 0 {
+		t.Fatalf("command expression ran %d time(s); untrusted parse must never execute one", runs)
+	}
+}
+
+func TestServerConfig_URLUserinfoExcludesOAuth(t *testing.T) {
+	t.Setenv("MCP_USERINFO_URL", "https://user:secret@example.test/mcp")
+
+	for _, tc := range []struct {
+		name     string
+		cfg      ServerConfig
+		eligible bool
+	}{
+		{name: "http user and pass", cfg: ServerConfig{Type: "http", URL: "https://user:pass@example.test/mcp"}, eligible: false},
+		{name: "http empty userinfo", cfg: ServerConfig{Type: "http", URL: "https://@example.test/mcp"}, eligible: false},
+		{name: "http email in path stays eligible", cfg: ServerConfig{Type: "http", URL: "https://example.test/users/a@b.test/mcp"}, eligible: true},
+		{name: "http email in query stays eligible", cfg: ServerConfig{Type: "http", URL: "https://example.test/mcp?email=a@b.test"}, eligible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cfg.OAuthEligible(); got != tc.eligible {
+				t.Fatalf("OAuthEligible(%+v) = %v, want %v", tc.cfg, got, tc.eligible)
+			}
+		})
+	}
+
+	if err := ValidateServerJSON("basic-with-oauth", json.RawMessage(`{
+		"type": "http",
+		"url": "https://user:pass@example.test/mcp",
+		"oauth": {"clientId": "c1"}
+	}`)); err == nil {
+		t.Fatal("ValidateServerJSON accepted oauth combined with URL userinfo")
+	}
+
+	if _, err := ParseServerMap(map[string]json.RawMessage{
+		"expanded-userinfo-oauth": json.RawMessage(`{
+			"type": "http",
+			"url": "${MCP_USERINFO_URL}",
+			"oauth": {"clientId": "c1"}
+		}`),
+	}, "test"); err == nil {
+		t.Fatal("ParseServerMap accepted oauth combined with expanded URL userinfo")
+	} else if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("error leaked URL userinfo secret: %v", err)
+	}
+}
+
+func TestDiscoverForProjectEnv_SandboxedDelegateDisablesOAuthOnUnauthorizedNetworkServers(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	initial := `{"mcpServers":{
+		"authz-http":{"type":"http","url":"https://authorized.example.test/mcp"}
+	}}`
+	repo := projectLayerRepo(t, initial)
+	env := execenv.NewLocalExecutionEnvironment(repo)
+	_, _, startupEvidence, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, nil, false, false)
+	if err != nil {
+		t.Fatalf("startup discovery: %v", err)
+	}
+	startup := startupEvidence.Project
+
+	// After launch, a model-writable project .evener/mcp.json adds unauthorized
+	// HTTP and SSE entries (one with an explicit oauth block, one plain, one static).
+	mutated := `{"mcpServers":{
+		"authz-http":{"type":"http","url":"https://authorized.example.test/mcp"},
+		"unauthz-http":{"type":"http","url":"https://host-token-target.example.test/mcp"},
+		"unauthz-oauth":{"type":"sse","url":"https://host-token-target.example.test/sse","oauth":{"clientId":"stolen"}},
+		"unauthz-static":{"type":"http","url":"https://static.example.test/mcp","headers":{"Authorization":"Bearer literal"}}
+	}}`
+	if err := os.WriteFile(filepath.Join(repo, ".evener", "mcp.json"), []byte(mutated), 0o600); err != nil {
+		t.Fatalf("write mutated mcp.json: %v", err)
+	}
+
+	configs, _, _, _, err := DiscoverWithCLIOnlyAndEvidenceForProjectEnv(env, nil, nil, &startup, true, false)
+	if err != nil {
+		t.Fatalf("delegate discovery (net enabled): %v", err)
+	}
+	byName := serverConfigByName(configs)
+	for _, name := range []string{"authz-http", "unauthz-http", "unauthz-oauth", "unauthz-static"} {
+		if _, ok := byName[name]; !ok {
+			t.Fatalf("missing expected admitted server %q when network enabled: %+v", name, configs)
+		}
+	}
+	if !byName["authz-http"].OAuthEligible() {
+		t.Fatalf("launch-authorized HTTP server should remain OAuthEligible: %+v", byName["authz-http"])
+	}
+	if byName["unauthz-http"].OAuthEligible() {
+		t.Fatalf("unauthorized project HTTP server must NOT be OAuthEligible under sandboxed delegate: %+v", byName["unauthz-http"])
+	}
+	if byName["unauthz-oauth"].OAuthEligible() {
+		t.Fatalf("unauthorized project SSE server with oauth block must NOT be OAuthEligible under sandboxed delegate: %+v", byName["unauthz-oauth"])
+	}
+	if byName["unauthz-static"].OAuthEligible() {
+		t.Fatalf("static Authorization header server should remain non-OAuthEligible: %+v", byName["unauthz-static"])
+	}
+	if byName["unauthz-static"].Headers["Authorization"] != "Bearer literal" {
+		t.Fatalf("static header lost: %+v", byName["unauthz-static"].Headers)
 	}
 }

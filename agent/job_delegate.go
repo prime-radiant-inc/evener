@@ -164,9 +164,10 @@ func (s *Session) sandboxHostFacts() sandbox.HostFacts {
 	s.sandboxHostFactsOnce.Do(func() {
 		if s.cfg.testOnly.sandboxProber != nil {
 			s.sandboxHostFactsValue = s.cfg.testOnly.sandboxProber.Probe()
-			return
+		} else {
+			s.sandboxHostFactsValue = sandbox.RealProber{}.Probe()
 		}
-		s.sandboxHostFactsValue = sandbox.RealProber{}.Probe()
+		s.sandboxHostFactsValue.AddMCPOAuthStoreRoot(s.cfg.MCPOAuthStoreRoot)
 	})
 	return s.sandboxHostFactsValue
 }

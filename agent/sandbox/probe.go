@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/identifier"
@@ -177,6 +178,16 @@ type HostFacts struct {
 	// records and run/ tokens are kept.
 	EvenerStateRoot string
 
+	// EvenerMCPOAuthStoreRoot is the host-local MCP OAuth credential store root
+	// carried by the hub as EVENER_MCP_OAUTH_STORE_ROOT. Resolve masks this
+	// absolute path even when the session's post-overlay state root names
+	// somewhere else.
+	EvenerMCPOAuthStoreRoot string
+	// EvenerAdditionalMCPOAuthStoreRoots holds any additional absolute MCP
+	// OAuth credential store roots (such as SessionConfig.MCPOAuthStoreRoot
+	// when an inherited env var points at a different store) that Resolve must
+	// also mask.
+	EvenerAdditionalMCPOAuthStoreRoots []string
 	// GoPath, GoModCache and GoCache are the go command's settings as configured
 	// on this host, in the environment or with `go env -w` (see goEnvValue),
 	// resolved once at session start. Empty means unset: Go's own default
@@ -243,6 +254,30 @@ type HostFacts struct {
 // exactly as a probe that answered no.
 func (h HostFacts) BwrapAvailable() bool {
 	return h.BwrapCapable || h.BwrapRecheck != nil && h.BwrapRecheck.answered() != CheckFailed
+}
+
+// AddMCPOAuthStoreRoot records raw as an MCP OAuth store root to mask whenever
+// it is a non-empty absolute path. It populates EvenerMCPOAuthStoreRoot when
+// empty or invalid, and otherwise appends distinct roots to
+// EvenerAdditionalMCPOAuthStoreRoots so both env-carried and session-configured
+// roots remain masked.
+func (h *HostFacts) AddMCPOAuthStoreRoot(raw string) {
+	if h == nil {
+		return
+	}
+	root := mcpauth.CleanStoreRoot(raw)
+	if root == "" {
+		return
+	}
+	primary := mcpauth.CleanStoreRoot(h.EvenerMCPOAuthStoreRoot)
+	if primary == "" {
+		h.EvenerMCPOAuthStoreRoot = root
+		return
+	}
+	if root == primary || slices.Contains(h.EvenerAdditionalMCPOAuthStoreRoots, root) {
+		return
+	}
+	h.EvenerAdditionalMCPOAuthStoreRoots = append(h.EvenerAdditionalMCPOAuthStoreRoots, root)
 }
 
 // CheckOutcome is what one host capability check established.
@@ -488,6 +523,9 @@ func probeHost(system probeSystem) HostFacts {
 	facts.EvenerConfigRoot = probeEvenerConfigRoot(system)
 	facts.EvenerHubStateRoot = system.getenv(envvars.EVENERHubStateRoot.Name)
 	facts.EvenerStateRoot = probeEvenerStateRoot(system)
+	if root := mcpauth.CleanStoreRoot(system.getenv(envvars.EVENERMCPOAuthStoreRoot.Name)); root != "" {
+		facts.EvenerMCPOAuthStoreRoot = root
+	}
 	facts.EvenerContentRoots = evenerContentRoots(facts.EvenerConfigRoot, system.getenv(envvars.EVENERNoUserSkills.Name) == "1")
 	storeRoot := userdirs.PluginStore(facts.EvenerConfigRoot)
 	facts.EvenerManagedContentRoots = userdirs.PluginContentDirs(storeRoot)

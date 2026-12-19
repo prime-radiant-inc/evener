@@ -266,10 +266,17 @@ func TestMCPServerWireDigest_ExcludesSecretValuesWhileMergeDetectsChanges(t *tes
 		{"url_secret_parts", `{"url":"https://u:p1@gw.example/mcp?signature=k1"}`, `{"url":"https://u:p2@gw.example/mcp?signature=k2"}`},
 		{"args_flag_value", `{"command":"serve","args":["--token=mcp-secret-a","--port","9000"]}`, `{"command":"serve","args":["--token=mcp-secret-b","--port","9000"]}`},
 		{"args_value_after_flag", `{"command":"serve","args":["--header","Authorization: Bearer a"]}`, `{"command":"serve","args":["--header","Authorization: Bearer b"]}`},
+		{"mixed_case_url", `{"URL":"https://u:p1@gw.example/mcp?signature=k1"}`, `{"URL":"https://u:p2@gw.example/mcp?signature=k2"}`},
+		{"mixed_case_headers", `{"command":"serve","Headers":{"Authorization":"Bearer a","Accept":"json"}}`, `{"command":"serve","Headers":{"Authorization":"Bearer b","Accept":"json"}}`},
+		{"mixed_case_env", `{"command":"serve","Env":{"API_TOKEN":"token-a","MODE":"strict"}}`, `{"command":"serve","Env":{"API_TOKEN":"token-b","MODE":"strict"}}`},
+		{"mixed_case_args", `{"command":"serve","Args":["--token=mcp-secret-a","--port","9000"]}`, `{"command":"serve","Args":["--token=mcp-secret-b","--port","9000"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if mustDigest(tc.a) != mustDigest(tc.b) {
 				t.Fatalf("MCPServerWireDigest moved on secret-only change")
+			}
+			if redacted, err := MCPServerDigestRedacted(json.RawMessage(tc.a)); err != nil || !redacted {
+				t.Fatalf("MCPServerDigestRedacted = (%v, %v), want (true, nil)", redacted, err)
 			}
 			root := t.TempDir()
 			if _, err := MergeGlobalMCPServers(root, []MCPServerUpdate{{Name: "srv", RawJSON: json.RawMessage(tc.a)}}); err != nil {
@@ -291,6 +298,116 @@ func TestMCPServerWireDigest_ExcludesSecretValuesWhileMergeDetectsChanges(t *tes
 	redacted := mustDigest(`{"command":"serve","env":{"API_TOKEN":"secret"}}`)
 	if empty == absent || empty == redacted {
 		t.Fatal("MCPServerWireDigest collapsed empty env entry into absent or redacted")
+	}
+}
+
+func TestMCPServerWireDigest_RedactsOAuthSecrets(t *testing.T) {
+	t.Parallel()
+	mustDigest := func(raw string) string {
+		t.Helper()
+		digest, err := MCPServerWireDigest(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	mustRedacted := func(raw string) bool {
+		t.Helper()
+		redacted, err := MCPServerDigestRedacted(json.RawMessage(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return redacted
+	}
+
+	secretA := `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientSecret":"secret-a"}}`
+	secretB := `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientSecret":"secret-b"}}`
+	if mustDigest(secretA) != mustDigest(secretB) {
+		t.Fatal("MCPServerWireDigest moved on oauth.clientSecret-only change")
+	}
+	if !mustRedacted(secretA) {
+		t.Fatal("MCPServerDigestRedacted = false for non-empty oauth.clientSecret")
+	}
+
+	emptySecret := `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1","clientSecret":""}}`
+	absentSecret := `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-1"}}`
+	if mustDigest(emptySecret) == mustDigest(absentSecret) || mustDigest(emptySecret) == mustDigest(secretA) {
+		t.Fatal("MCPServerWireDigest collapsed empty oauth.clientSecret into absent or redacted")
+	}
+	if mustRedacted(emptySecret) {
+		t.Fatal("MCPServerDigestRedacted = true for empty oauth.clientSecret")
+	}
+	clientIDB := `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientId":"client-2","clientSecret":"secret-a"}}`
+	if mustDigest(secretA) == mustDigest(clientIDB) {
+		t.Fatal("MCPServerWireDigest collapsed non-secret oauth.clientId difference")
+	}
+
+	for _, tc := range []struct {
+		name string
+		a, b string
+	}{
+		{
+			name: "clientMetadataUrl query",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientMetadataUrl":"https://client.example.test/client.json?token=token-a"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientMetadataUrl":"https://client.example.test/client.json?token=token-b"}}`,
+		},
+		{
+			name: "clientMetadataUrl userinfo",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientMetadataUrl":"https://user:pass-a@client.example.test/client.json"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientMetadataUrl":"https://user:pass-b@client.example.test/client.json"}}`,
+		},
+		{
+			name: "redirectUri query",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"redirectUri":"https://client.example.test/callback?code=code-a"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"redirectUri":"https://client.example.test/callback?code=code-b"}}`,
+		},
+		{
+			name: "redirectUri userinfo",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"redirectUri":"https://user:pass-a@client.example.test/callback"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"redirectUri":"https://user:pass-b@client.example.test/callback"}}`,
+		},
+		{
+			name: "mixed-case OAuth ClientSecret",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","OAuth":{"ClientID":"client-1","ClientSecret":"secret-a"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","OAuth":{"ClientID":"client-1","ClientSecret":"secret-b"}}`,
+		},
+		{
+			name: "mixed-case OAuth ClientMetadataURL query",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","OAUTH":{"ClientMetadataURL":"https://client.example.test/client.json?token=token-a"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","OAUTH":{"ClientMetadataURL":"https://client.example.test/client.json?token=token-b"}}`,
+		},
+		{
+			name: "mixed-case OAuth RedirectURI query",
+			a:    `{"type":"http","url":"https://mcp.example.test/mcp","OAuth":{"RedirectURI":"https://client.example.test/callback?code=code-a"}}`,
+			b:    `{"type":"http","url":"https://mcp.example.test/mcp","OAuth":{"RedirectURI":"https://client.example.test/callback?code=code-b"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if mustDigest(tc.a) != mustDigest(tc.b) {
+				t.Fatalf("MCPServerWireDigest moved on %s secret-only change", tc.name)
+			}
+			if !mustRedacted(tc.a) {
+				t.Fatalf("MCPServerDigestRedacted = false for %s secret URL part", tc.name)
+			}
+		})
+	}
+
+	plain := `{"type":"http","url":"https://mcp.example.test/mcp","oauth":{"clientMetadataUrl":"https://client.example.test/client.json","redirectUri":"https://client.example.test/callback"}}`
+	if mustRedacted(plain) {
+		t.Fatal("MCPServerDigestRedacted = true for oauth URLs without secret parts")
+	}
+	noOAuth := `{"type":"http","url":"https://mcp.example.test/mcp"}`
+	wire, err := MCPServerWireDigest(json.RawMessage(noOAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := CanonicalJSONDigest(json.RawMessage(noOAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wire != full {
+		t.Fatal("oauth scrubbing changed the wire digest of an entry without oauth")
 	}
 }
 

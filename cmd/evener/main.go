@@ -376,6 +376,7 @@ func printRunCommands(w io.Writer) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintf(tw, "  openai\tManage OpenAI OAuth login (login, logout, status)\n")
 	_, _ = fmt.Fprintf(tw, "  github-copilot\tManage GitHub Copilot subscription login (login, logout, status)\n")
+	_, _ = fmt.Fprintf(tw, "  mcp\tManage MCP server OAuth sign-in (status, login, logout)\n")
 	_, _ = fmt.Fprintf(tw, "  serve\tRun the evener HTTP/RPC server\n")
 	_, _ = fmt.Fprintf(tw, "  launch-check\tValidate launch contract for a provider/model\n")
 	_, _ = fmt.Fprintf(tw, "  upgrade\tUpgrade installed Evener binaries\n")
@@ -487,6 +488,7 @@ func dispatchCLICommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		providers:    runProviders,
 		harness:      runHarness,
 		copilot:      runGitHubCopilot,
+		mcp:          runMCP,
 		acpMCPHelper: runACPMCPHelper,
 	})
 }
@@ -504,6 +506,7 @@ type cliCommandRunners struct {
 	migrate      func([]string, io.Reader, io.Writer, io.Writer) error
 	models       func([]string, io.Reader, io.Writer, io.Writer) error
 	providers    func([]string, io.Reader, io.Writer, io.Writer) error
+	mcp          func([]string, io.Reader, io.Writer, io.Writer) error
 	harness      func([]string, io.Reader, io.Writer, io.Writer) error
 	acpMCPHelper func([]string, io.Reader, io.Writer, io.Writer) error
 }
@@ -522,6 +525,8 @@ func dispatchCLICommandWith(args []string, stdin io.Reader, stdout, stderr io.Wr
 		return true, "evener openai", runners.openAI(args[1:], stdin, stdout, stderr)
 	case "github-copilot":
 		return true, "evener github-copilot", runners.copilot(args[1:], stdin, stdout, stderr)
+	case "mcp":
+		return true, "evener mcp", runners.mcp(args[1:], stdin, stdout, stderr)
 	case "upgrade":
 		return true, "evener upgrade", runners.upgrade(args[1:], stdin, stdout, stderr)
 	case "install":

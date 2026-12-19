@@ -25,8 +25,9 @@ var credentialBlocklistSuffixes = []string{
 // provider file defines every configured endpoint. The global layer, a trusted
 // repo layer, the per-launch overrides, and the parent process still set them.
 var projectLayerRefusedEnvKeys = map[string]string{
-	"GITHUB_COPILOT_BASE_URL":          "the GitHub Copilot credential destination",
-	envvars.EVENERProvidersConfig.Name: "the provider configuration, and with it every configured provider endpoint",
+	"GITHUB_COPILOT_BASE_URL":            "the GitHub Copilot credential destination",
+	envvars.EVENERProvidersConfig.Name:   "the provider configuration, and with it every configured provider endpoint",
+	envvars.EVENERMCPOAuthStoreRoot.Name: "the MCP OAuth credential store root",
 }
 
 // projectLayerRefusedEnvKey reports the resolution a blocked project-layer key

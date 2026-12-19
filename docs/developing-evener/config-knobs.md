@@ -39,6 +39,7 @@ packages and test files do not count.
 | `EVENER_HUB_URL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener-hub`, `cmd/evener-hub/frontend/vite.config.ts` |
 | `EVENER_LAUNCH_CONFIG_ROOT` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/evener-hub` |
 | `EVENER_LOGIN_HEADLESS` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener` |
+| `EVENER_MCP_OAUTH_STORE_ROOT` | internal | [sandboxing.md](../sandboxing.md) | `agent/mcpauth`, `agent/sandbox`, `cmd/evener` and 1 more |
 | `EVENER_MODEL` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `cmd/evener`, `cmd/llmcall`, `cmdutil` and 2 more |
 | `EVENER_NO_USER_SKILLS` | tooling | [developing-evener/environment.md](../developing-evener/environment.md) | `agent`, `agent/mcpconfig`, `agent/plugin` and 1 more |
 | `EVENER_OFFLINE` | public | [developing-evener/environment.md](../developing-evener/environment.md) | `llm/registry` |
