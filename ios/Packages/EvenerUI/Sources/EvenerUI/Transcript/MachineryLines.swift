@@ -382,12 +382,12 @@ private struct StepInput: View {
         if parts.last == "" { parts.removeLast() }
         return parts
     }
+}
 
-    /// The text with a zero-width space between its characters, so a line
-    /// can break after any character and has no word to hyphenate.
-    private func breakableAnywhere(_ text: String) -> String {
-        text.map(String.init).joined(separator: "\u{200B}")
-    }
+/// The text with a zero-width space between its characters, so a line can
+/// break after any character and has no word to hyphenate.
+func breakableAnywhere(_ text: String) -> String {
+    text.map(String.init).joined(separator: "\u{200B}")
 }
 
 /// The line that heads a stretch of work and opens to it: how many actions
@@ -399,9 +399,6 @@ struct ActionGroupLine: View {
     let toggle: () -> Void
 
     var body: some View {
-        let countLabel = Text(
-            "^[\(tally.count) action](inflect: true)",
-            comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
         ZStack(alignment: .topLeading) {
             if let signal {
                 RowSlotMark(
@@ -409,14 +406,15 @@ struct ActionGroupLine: View {
                     identifier: signal == .working ? "transcript.actionGroup.working" : "transcript.actionGroup.failed")
             }
             Button(action: toggle) {
-                RowSlot { FoldLine(words: countLabel, kept: failedWords, isOpen: isOpen) }
+                RowSlot { CountLineWords(tally: tally, isOpen: isOpen) }
             }
             .buttonStyle(.plain)
+            // One element however its words wrap.
             .accessibilityLabel(tally.failed > 0
                 ? Text(
                     "^[\(tally.count) action](inflect: true), \(tally.failed) failed",
                     comment: "VoiceOver label of an action group's count line when some of its actions failed. The variables are how many actions it holds and how many of them failed.")
-                : countLabel)
+                : CountLineWords.count(tally))
             .accessibilityValue(foldedValue(isOpen))
             .accessibilityIdentifier("transcript.actionGroup")
         }
@@ -428,13 +426,53 @@ struct ActionGroupLine: View {
         if tally.isRunning { return .working }
         return tally.failed > 0 ? .failed : nil
     }
+}
 
-    private var failedWords: Text? {
+/// A count line's words and its chevron: how many actions, then how many
+/// failed, after a dot. At accessibility sizes the line wraps by whole
+/// parts: when both do not fit one line, the failed part starts the next
+/// line, with no dot, and the chevron follows it.
+struct CountLineWords: View {
+    let tally: ActionTally
+    let isOpen: Bool
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        if textSize.isAccessibilitySize, let failed = Self.failed(tally), let dotted {
+            ViewThatFits(in: .horizontal) {
+                FoldLine.text(Text("\(Self.count(tally)) \(dotted)"), isOpen: isOpen)
+                VStack(alignment: .leading, spacing: 0) {
+                    Self.count(tally).textStyle(.row).foregroundStyle(Theme.inkSecondary)
+                    FoldLine.text(failed, isOpen: isOpen)
+                }
+            }
+        } else {
+            FoldLine(words: Self.count(tally), kept: dotted, isOpen: isOpen)
+        }
+    }
+
+    /// How many actions the stretch holds.
+    static func count(_ tally: ActionTally) -> Text {
+        Text(
+            "^[\(tally.count) action](inflect: true)",
+            comment: "An action group's count line in the transcript: how many actions the agent took between two things it said.")
+    }
+
+    /// How many of them failed, when any did.
+    static func failed(_ tally: ActionTally) -> Text? {
         guard tally.failed > 0 else { return nil }
         return Text(
-            "· \(tally.failed) failed",
-            comment: "After an action group's count in the transcript: how many of its actions failed. The variable is that number.")
+            "\(tally.failed) failed",
+            comment: "An action group's count line in the transcript: how many of its actions failed. The variable is that number.")
             .foregroundStyle(Signal.failed.ink)
+    }
+
+    /// The failed part after a dot, on the same line as the count.
+    private var dotted: Text? {
+        Self.failed(tally).map {
+            Text("· \($0)", comment: "After an action group's count in the transcript, before how many of its actions failed.")
+                .foregroundStyle(Signal.failed.ink)
+        }
     }
 }
 
@@ -444,9 +482,10 @@ struct ActionGroupLine: View {
 ///
 /// At ordinary text sizes a folded row is one line. Words too long for it
 /// are cut at their end, and what follows them stays: `kept`, then the
-/// chevron. An open row shows all of its words. So does a row at
-/// accessibility sizes, where a line holds only a few, unless it sets
-/// `foldedLines`. Words that wrap carry the chevron after the last of them.
+/// chevron. An open row shows all of its words. At accessibility sizes,
+/// where a line holds only a few, a folded row's words wrap to
+/// `foldedLines` before they are cut. Words that wrap and are not cut carry
+/// the chevron after the last of them.
 struct FoldLine: View {
     let words: Text
     /// Words after `words` that are never cut, in the app's own voice: that
@@ -454,9 +493,8 @@ struct FoldLine: View {
     var kept: Text?
     var style = TextStyle.row
     let isOpen: Bool
-    /// At accessibility sizes, the most lines the words keep while folded,
-    /// cut at their end with the chevron after them; nil keeps them all.
-    var foldedLines: Int?
+    /// At accessibility sizes, the most lines the words keep while folded.
+    var foldedLines = 3
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.readingTextScale) private var readingScale
 
@@ -464,20 +502,42 @@ struct FoldLine: View {
     private static let spacing: CGFloat = 5
 
     var body: some View {
-        if isOpen || (textSize.isAccessibilitySize && foldedLines == nil) {
-            Self.text(run, style: style, isOpen: isOpen)
-                .fixedSize(horizontal: false, vertical: true)
+        if isOpen {
+            whole
+        } else if textSize.isAccessibilitySize {
+            // Unseen, the whole run held to its lines sets the room the row
+            // takes. The run shows whole when it fits that room, and cut,
+            // with what is kept and the chevron after the cut, when not.
+            whole.lineLimit(foldedLines).hidden().accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    ViewThatFits(in: .vertical) {
+                        whole
+                        cut(lines: foldedLines)
+                    }
+                }
         } else {
-            HStack(alignment: .lastTextBaseline, spacing: Self.spacing) {
-                words.textStyle(style).lineLimit(textSize.isAccessibilitySize ? foldedLines : 1)
-                kept?.textStyle(.row).fixedSize()
-                FoldMark(isOpen: isOpen).image
-                    .textStyle(.mark)
-                    .foregroundStyle(FoldMark.ink)
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(Theme.inkSecondary)
+            cut(lines: 1)
         }
+    }
+
+    /// The words, what is kept and the chevron as one run, every word shown.
+    private var whole: some View {
+        Self.text(run, style: style, isOpen: isOpen)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The words held to `lines`, cut at their end, then what is kept and
+    /// the chevron.
+    private func cut(lines: Int) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: Self.spacing) {
+            words.textStyle(style).lineLimit(lines)
+            kept?.textStyle(.row).fixedSize()
+            FoldMark(isOpen: isOpen).image
+                .textStyle(.mark)
+                .foregroundStyle(FoldMark.ink)
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(Theme.inkSecondary)
     }
 
     /// The words and what is kept after them as one run of text.
