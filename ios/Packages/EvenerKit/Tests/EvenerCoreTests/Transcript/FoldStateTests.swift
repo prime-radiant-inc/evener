@@ -13,9 +13,10 @@ private let twoStretches = Kit.turn("turn-1", 15, [
     Kit.item("turn-1", 14) { $0.text = "Both notes are read." },
 ])
 
-/// Two background jobs' endings delivered to the agent together, in one steer.
-private let twoJobEndings = Kit.turn("turn-1", 2, [
-    Kit.item("turn-1", 1) {
+/// Two background jobs' endings delivered to the agent together, in one
+/// steer at `position` of turn-1.
+private func jobEndings(at position: UInt) -> ThreadItem {
+    Kit.item("turn-1", position) {
         $0.type = "steering"
         $0.steeringKind = SteeringKind.notification.rawValue
         $0.text = """
@@ -30,8 +31,73 @@ private let twoJobEndings = Kit.turn("turn-1", 2, [
             green across
             </job-notification>
             """
-    },
-])
+    }
+}
+
+private let twoJobEndings = Kit.turn("turn-1", 2, [jobEndings(at: 1)])
+
+/// `twoStretches`, then two jobs' endings delivered together.
+private let stretchesThenJobEndings = Kit.turn("turn-1", 16, twoStretches.items + [jobEndings(at: 15)])
+
+/// The steer that delivers notifications, and the indexes of its notifications.
+@MainActor
+private func notificationSteer(_ presentation: TranscriptPresentation) -> (block: TranscriptBlock, indexes: [Int])? {
+    for block in presentation.blocks {
+        guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+              let fragments = notice.notifications else { continue }
+        return (block, fragments.indices.filter { index in
+            if case .notification = fragments[index] { return true }
+            return false
+        })
+    }
+    return nil
+}
+
+/// What the person opened in a conversation of `stretchesThenJobEndings`
+/// at a level that opens stretches: the first call, the second stretch
+/// closed, the first notification, and a grown preview of the call.
+@MainActor
+private struct WhatWasOpened {
+    let call: String
+    let group: String
+    let notification: Int
+
+    init(in presentation: TranscriptPresentation) throws {
+        let groups = presentation.blocks.filter(isActionGroup)
+        try #require(groups.count == 2 && groups.allSatisfy(isOpenGroup))
+        call = try #require(presentation.blocks.first { $0.memberOf == groups[0].id }).id
+        group = groups[1].id
+        let steer = try #require(notificationSteer(presentation))
+        notification = try #require(steer.indexes.first)
+        presentation.toggle(call)
+        presentation.toggle(group)
+        presentation.toggle(steer.block.notificationFoldID(notification))
+        presentation.growPreview(call, at: "0")
+        try #require(isStill(in: presentation))
+    }
+
+    /// The call is open, the second stretch closed, the notification open
+    /// and the preview grown, whatever the level's defaults.
+    func isStill(in presentation: TranscriptPresentation) -> Bool {
+        let shown = folds(presentation)
+        return shown[call] == true && shown[group] == false
+            && notificationSteer(presentation)?.block.openNotifications == [notification]
+            && presentation.previewGrowth(of: call, at: "0") == 1
+    }
+
+    /// Everything is back at the level's defaults.
+    func isReset(in presentation: TranscriptPresentation, at level: TranscriptVerbosity) -> Bool {
+        let shown = folds(presentation)
+        return shown[call] == level.stepDetailsOpenByDefault && shown[group] == level.actionGroupOpensByDefault
+            && notificationSteer(presentation)?.block.openNotifications.isEmpty == true
+            && presentation.previewGrowth.isEmpty
+    }
+}
+
+private func isOpenGroup(_ block: TranscriptBlock) -> Bool {
+    if case .actionGroup(_, true) = block.content { return true }
+    return false
+}
 
 /// A conversation read over a scripted hub whose app keeps what it saves in
 /// `storage`, at `level`, the phone's own choice. A second call on the same
@@ -218,28 +284,70 @@ struct FoldStateTests {
     @Test func aDefaultSavedOnAnotherDeviceWaitsForTheNextOpen() async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(
-            on: storage, level: nil, hubDefaults: true, mobileDefault: .tools)
+            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         #expect(presentation.arrangedVerbosity == .tools)
-        let groups = presentation.blocks.filter(isActionGroup)
-        let first = try #require(presentation.blocks.first { $0.memberOf == groups[0].id })
-        presentation.toggle(first.id)
-        let toggled = folds(presentation)
+        let opened = try WhatWasOpened(in: presentation)
 
-        wire.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .chat))
-        try await settled("the phone learns the new default") { hub.transcriptDisplay.effective == .chat }
+        // Full opens calls by default, so only what the person set shows
+        // the call open there as they left it.
+        wire.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .full))
+        try await settled("the phone learns the new default") { hub.transcriptDisplay.effective == .full }
         try await arrangeAnotherTurn(scope)
         #expect(presentation.arrangedVerbosity == .tools)
-        #expect(folds(presentation).filter { toggled[$0.key] != nil } == toggled)
+        #expect(opened.isStill(in: presentation))
 
         hub.show(nil)
         hub.show(Kit.ref)
         let reopened = try #require(hub.conversation)
         try await settled("the new default applies on the next open") {
-            reopened.presentation.arrangedVerbosity == .chat
+            reopened.presentation.arrangedVerbosity == .full
         }
+        // A level from the hub resets nothing the person opened.
+        #expect(opened.isStill(in: reopened.presentation))
         await wire.close()
+    }
+
+    @Test func leavingTheAppAndComingBackResetsNothing() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(
+            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
+        defer { hub.shutDown() }
+        let presentation = scope.presentation
+        let opened = try WhatWasOpened(in: presentation)
+        wire.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .full))
+        try await settled("the phone learns the new default") { hub.transcriptDisplay.effective == .full }
+
+        // Leaving the app takes the conversation from the front, where the
+        // held default applies.
+        await hub.suspend()
+        try await settled("the hub's default applies away from the front") {
+            presentation.arrangedVerbosity == .full
+        }
+        await hub.resume()
+        try await settled("the app is back") { hub.conversation?.presentation === presentation }
+        #expect(opened.isStill(in: presentation))
+        await wire.close()
+    }
+
+    @Test func aClosedConversationResetsAfterPhoneChangesThatEndAtItsLevel() async throws {
+        let storage = InMemoryPersistence()
+        let (wire, hub, scope) = try await readConversation(on: storage, turn: stretchesThenJobEndings)
+        let opened = try WhatWasOpened(in: scope.presentation)
+        hub.show(nil)
+        // Away from the conversation, and back to the level it was left at.
+        hub.transcriptDisplay.setLocal(.intent)
+        hub.transcriptDisplay.setLocal(.tools)
+        hub.shutDown()
+        await wire.close()
+
+        let (again, relaunched, reopened) = try await readConversation(
+            on: storage, hub: wire.session.hub, turn: stretchesThenJobEndings, level: nil)
+        defer { relaunched.shutDown() }
+        #expect(reopened.presentation.arrangedVerbosity == .tools)
+        #expect(opened.isReset(in: reopened.presentation, at: .tools))
+        await again.close()
     }
 
     @Test func theFirstReadAfterConnectingWaitsForTheNextOpen() async throws {
@@ -407,7 +515,7 @@ struct FoldStateTests {
     func aRefusedSaveLeavesTheOpenConversationUntilItsNextOpen(_ conflict: Bool) async throws {
         let storage = InMemoryPersistence()
         let (wire, hub, scope) = try await readConversation(
-            on: storage, level: nil, hubDefaults: true, mobileDefault: .tools)
+            on: storage, turn: stretchesThenJobEndings, level: nil, hubDefaults: true, mobileDefault: .tools)
         defer { hub.shutDown() }
         let presentation = scope.presentation
         let display = hub.transcriptDisplay
@@ -415,6 +523,7 @@ struct FoldStateTests {
         display.save(.mobile)
         let patch = try #require(await wire.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
         try await settled("the saved default applies at once") { presentation.arrangedVerbosity == .intent }
+        let opened = try WhatWasOpened(in: presentation)
 
         let hubs: TranscriptVerbosity = conflict ? .full : .tools
         if conflict {
@@ -433,6 +542,8 @@ struct FoldStateTests {
         try await settled("the hub's default applies on the next open") {
             reopened.presentation.arrangedVerbosity == hubs
         }
+        // Falling back to the hub's default is no change made on the phone.
+        #expect(opened.isStill(in: reopened.presentation))
         await wire.close()
     }
 }

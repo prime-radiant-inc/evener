@@ -93,13 +93,16 @@ public final class SessionTranscript {
         var folds: Folds?
     }
 
-    /// What the person opened or closed away from a level's defaults, and
-    /// the previews they grew, with the level whose defaults they are.
+    /// What the person opened or closed, and the previews they grew, as of
+    /// a count of the phone's own level changes.
     struct Folds: Codable, Equatable {
-        var level: TranscriptVerbosity
-        /// The disclosures toggled away from the level's default, by
-        /// `TranscriptBlock.id`.
-        var toggled: Set<String> = []
+        /// `TranscriptDisplayStore.phoneLevelChanges` when these were set.
+        /// Once it has moved, the phone changed the level since.
+        var phoneLevelChanges: Int
+        /// Whether the person opened (true) or closed (false) each
+        /// disclosure they set, by `TranscriptBlock.id`. Any other stands at
+        /// the level's default.
+        var opened: [String: Bool] = [:]
         /// How far the person grew each Show more of an opened call's
         /// preview, by `TranscriptBlock.id`, then by its place there.
         var grown: [String: [String: Int]] = [:]

@@ -222,7 +222,8 @@ extension TranscriptBlock {
     ///
     /// - Parameters:
     ///   - rows: `SessionTranscript.rows`.
-    ///   - opened: the disclosures the person toggled away from the preset's default.
+    ///   - opened: whether the person opened (true) or closed (false) each
+    ///     disclosure they set. Any other stands at the preset's default.
     ///   - findDisclosures: temporary open or folded state for matching Find results.
     ///   - dividerTurnId: the first turn not seen to its end, when the seen
     ///     divider shows.
@@ -234,7 +235,7 @@ extension TranscriptBlock {
     @MainActor
     static func arrange(
         rows: [TranscriptRow],
-        opened: Set<String> = [],
+        opened: [String: Bool] = [:],
         findDisclosures: [String: Bool] = [:],
         verbosity: TranscriptVerbosity = .tools,
         dividerTurnId: String? = nil,
@@ -252,7 +253,7 @@ extension TranscriptBlock {
         var dividerPlaced = dividerTurnId == nil
 
         func isOpen(_ id: String, byDefault: Bool = false) -> Bool {
-            findDisclosures[id] ?? (byDefault != opened.contains(id))
+            findDisclosures[id] ?? opened[id] ?? byDefault
         }
 
         /// How a block of `joins` showing `content` stands to the block

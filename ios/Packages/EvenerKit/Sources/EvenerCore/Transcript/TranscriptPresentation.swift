@@ -100,14 +100,17 @@ public final class TranscriptPresentation {
     @ObservationIgnored private let transcript: SessionTranscript
     @ObservationIgnored private let thread: ThreadStore
     @ObservationIgnored private var replies: [String: Reply] = [:]
-    /// Disclosures the person toggled away from `foldsLevel`'s defaults.
-    @ObservationIgnored private var opened: Set<String> = []
+    /// Whether the person opened (true) or closed (false) each disclosure
+    /// they set. Any other stands at the level's default.
+    @ObservationIgnored private var opened: [String: Bool] = [:]
     /// How many times the person tapped each Show more of an opened call's
     /// preview: by `TranscriptBlock.id`, then by the control's place in the
     /// preview. It is kept and reset as folds are.
     public private(set) var previewGrowth: [String: [String: Int]] = [:]
-    /// The level whose defaults `opened` departs from.
-    @ObservationIgnored private var foldsLevel: TranscriptVerbosity?
+    /// The phone's count of its own level changes that `opened` and
+    /// `previewGrowth` were last checked against.
+    @ObservationIgnored private var foldsChecked: Int?
+    @ObservationIgnored private let phoneLevelChanges: @MainActor () -> Int
     public private(set) var arrangedVerbosity: TranscriptVerbosity?
     /// The block the person settled on, while this session stays open: finer
     /// than the row the transcript saves.
@@ -129,15 +132,17 @@ public final class TranscriptPresentation {
         var parsing = 0
     }
 
-    init(transcript: SessionTranscript, thread: ThreadStore) {
+    /// - Parameter phoneLevelChanges: `TranscriptDisplayStore.phoneLevelChanges`.
+    init(transcript: SessionTranscript, thread: ThreadStore, phoneLevelChanges: @escaping @MainActor () -> Int = { 0 }) {
         self.transcript = transcript
         self.thread = thread
+        self.phoneLevelChanges = phoneLevelChanges
         // A place saved up the transcript is where the person still is.
         isFollowing = transcript.readingAnchor == nil
         if let folds = transcript.folds {
-            opened = folds.toggled
+            opened = folds.opened
             previewGrowth = folds.grown
-            foldsLevel = folds.level
+            foldsChecked = folds.phoneLevelChanges
         }
         arrange()
         follow()
@@ -166,20 +171,34 @@ public final class TranscriptPresentation {
     /// Opens what the block folds, or folds it again: an action group, a
     /// thought, a notice that holds text.
     public func toggle(_ blockID: String) {
-        if find != nil, let isOpen = blocks.first(where: { $0.id == blockID })?.callDetailsOpen {
+        if find != nil, blocks.first(where: { $0.id == blockID })?.isCall == true {
             find?.manuallyToggledCalls.insert(blockID)
-            let wantsOpen = !isOpen
-            if wantsOpen != transcript.verbosity.stepDetailsOpenByDefault { opened.insert(blockID) }
-            else { opened.remove(blockID) }
-        } else if opened.remove(blockID) == nil {
-            opened.insert(blockID)
         }
+        opened[blockID] = !(isShownOpen(blockID) ?? opened[blockID] ?? false)
         saveFolds()
         arrange()
         // Opening this disclosure requests its evidence. An automatic Find match does not.
         if find != nil, !showingLocatedHistory, thread.canReadBodies, let body = viewportBodies[blockID] {
             Task { await hydrateVisible([body]) }
         }
+    }
+
+    /// Whether the disclosure `id` is open as the blocks show it; nil when
+    /// no block shows it.
+    private func isShownOpen(_ id: String) -> Bool? {
+        for block in blocks {
+            if block.id == id {
+                switch block.content {
+                case .row(_, let open), .actionGroup(_, let open), .step(_, let open), .warning(_, let open): return open
+                default: return nil
+                }
+            }
+            guard case .row(let row, _) = block.content, case .notice(let notice) = row.content,
+                  let fragments = notice.notifications,
+                  let index = fragments.indices.first(where: { block.notificationFoldID($0) == id }) else { continue }
+            return block.openNotifications.contains(index)
+        }
+        return nil
     }
 
     /// How many times the Show more at `place` in the opened call's preview
@@ -861,6 +880,7 @@ public final class TranscriptPresentation {
             _ = transcript.rows
             _ = transcript.searchRows
             _ = transcript.verbosity
+            _ = phoneLevelChanges()
             _ = transcript.opening
             _ = transcript.loaded
             _ = transcript.displayInstance
@@ -908,11 +928,17 @@ public final class TranscriptPresentation {
         }
         let rows = rowsForDisplay()
         let changesDetail = arrangedVerbosity != transcript.verbosity
-        if foldsLevel != transcript.verbosity {
-            // A new level sets every fold and preview to its own default.
-            opened.removeAll()
-            if !previewGrowth.isEmpty { previewGrowth.removeAll() }
-            foldsLevel = transcript.verbosity
+        let levelChanges = phoneLevelChanges()
+        if foldsChecked != levelChanges {
+            // A level change made on this phone sets every fold and preview
+            // back to the level's defaults: one made since these were saved,
+            // or one that changes the level this arrangement shows. A level
+            // from the hub resets nothing.
+            if foldsChecked != nil, arrangedVerbosity == nil || changesDetail {
+                opened.removeAll()
+                if !previewGrowth.isEmpty { previewGrowth.removeAll() }
+            }
+            foldsChecked = levelChanges
             saveFolds()
         }
         parseReplies(of: rows)
@@ -960,9 +986,9 @@ public final class TranscriptPresentation {
     }
 
     private func saveFolds() {
-        guard let foldsLevel else { return }
+        guard let foldsChecked else { return }
         transcript.folds = opened.isEmpty && previewGrowth.isEmpty
-            ? nil : SessionTranscript.Folds(level: foldsLevel, toggled: opened, grown: previewGrowth)
+            ? nil : SessionTranscript.Folds(phoneLevelChanges: foldsChecked, opened: opened, grown: previewGrowth)
     }
 
     /// The turn whose failure Retry can act on: the latest turn, while it is
@@ -1023,7 +1049,7 @@ public final class TranscriptPresentation {
                 }
             } else if case .activity(let activity) = row.content, activity.family != .reasoning, activity.item.bodyOmitted == true {
                 // An untouched outline stays folded even at a preset that opens calls by default.
-                if !opened.contains(row.key) { result[row.key] = false }
+                if opened[row.key] == nil { result[row.key] = false }
             } else {
                 result[row.key] = true
             }

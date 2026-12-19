@@ -33,6 +33,10 @@ public final class TranscriptDisplayStore {
     /// shows. A conversation being read takes a new `effective` level only
     /// when this has moved; a default that arrives from the hub alone waits.
     public private(set) var phoneChanges = 0
+    /// Rises with every change this phone's own Settings make that changes
+    /// `effective`. It is saved, so what a conversation's reader opened
+    /// learns after a relaunch that the phone changed the level since.
+    public private(set) var phoneLevelChanges = 0
     public private(set) var saving: Set<TranscriptViewportClass> = []
     @ObservationIgnored private var read: Task<Void, Never>?
     @ObservationIgnored private var writes: [TranscriptViewportClass: Task<Void, Never>] = [:]
@@ -46,6 +50,18 @@ public final class TranscriptDisplayStore {
         key = "transcriptDisplay.\(session.hub.id.uuidString.lowercased())"
         do { saved = try persistence.load(Saved.self, forKey: key) ?? Saved() }
         catch { saved = Saved(); storageFailed = true; unreadable = true }
+        phoneLevelChanges = (try? persistence.load(Int.self, forKey: levelChangesKey)) ?? 0
+    }
+
+    private var levelChangesKey: String { key + ".phoneLevelChanges" }
+
+    /// Counts a change made in this phone's Settings, which shows the level
+    /// it leaves at once, and whether it changed the level from `before`.
+    private func changedOnThisPhone(from before: TranscriptDisplayConfig) {
+        phoneChanges += 1
+        guard effective != before else { return }
+        phoneLevelChanges += 1
+        try? persistence.save(phoneLevelChanges, forKey: levelChangesKey)
     }
 
     public var local: TranscriptDisplayConfig? { saved.choseLocal ? saved.local : settings.transcriptOverride }
@@ -76,9 +92,10 @@ public final class TranscriptDisplayStore {
         return draft.base != confirmed(layout)
     }
     public func setLocal(_ value: TranscriptDisplayConfig?) {
+        let before = effective
         saved.choseLocal = true
         saved.local = value
-        phoneChanges += 1
+        changedOnThisPhone(from: before)
         persist()
     }
     public func edit(_ layout: TranscriptViewportClass, _ value: TranscriptDisplayConfig) {
@@ -90,9 +107,10 @@ public final class TranscriptDisplayStore {
     }
     public func discard(_ layout: TranscriptViewportClass) {
         guard !saving.contains(layout) else { return }
+        let before = effective
         saved.drafts[layout] = nil
         failed.remove(layout)
-        if layout == .mobile { phoneChanges += 1 }
+        if layout == .mobile { changedOnThisPhone(from: before) }
         persist()
     }
 
@@ -106,11 +124,12 @@ public final class TranscriptDisplayStore {
     public func save(_ layout: TranscriptViewportClass, replacingConflict: Bool = false) {
         guard !unsupported, !saving.contains(layout), var draft = saved.drafts[layout] else { return }
         guard !conflicted(layout) || replacingConflict else { return }
+        let before = effective
         if replacingConflict { draft.base = confirmed(layout) }
         draft.submitted = true
         saved.drafts[layout] = draft
         failed.remove(layout)
-        if layout == .mobile { phoneChanges += 1 }
+        if layout == .mobile { changedOnThisPhone(from: before) }
         if persist() { sendIfReady(layout) }
     }
 

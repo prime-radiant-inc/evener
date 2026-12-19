@@ -280,7 +280,9 @@ public final class SessionScope {
     /// view of it, so a fold or a rotation changes none of that.
     @ObservationIgnored public private(set) lazy var presentation: TranscriptPresentation = {
         madePresentation = true
-        return TranscriptPresentation(transcript: transcript, thread: thread)
+        return TranscriptPresentation(transcript: transcript, thread: thread) { [display = context.display] in
+            display.phoneLevelChanges
+        }
     }()
 
     // MARK: Activity

@@ -56,7 +56,7 @@ private func parsed(_ rows: [TranscriptRow]) async -> [String: MarkdownContent] 
 
 @MainActor
 private func arrange(
-    _ turns: [TurnModel], opened: Set<String> = [], findDisclosures: [String: Bool] = [:],
+    _ turns: [TurnModel], opened: [String: Bool] = [:], findDisclosures: [String: Bool] = [:],
     verbosity: TranscriptVerbosity = .tools, dividerTurnId: String? = nil, pending: PendingRows? = nil,
     warnings: [UnplacedWarning] = [], retryableFailureTurnId: String? = nil
 ) async -> [TranscriptBlock] {
@@ -600,7 +600,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(endsInThought.map(\.isLastMember) == [false, false, false, true, false])
 
         let group = try #require(actionGroup(open))
-        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+        let closed = await arrange([turn], opened: [group.block.id: false], verbosity: .intent)
         #expect(closed.allSatisfy { !$0.isLastMember })
     }
 
@@ -767,11 +767,11 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         let ids = folded.filter { if case .warning = $0.content { true } else { false } }.map(\.id)
         #expect(ids.count == 2)
 
-        let opened = await arrange(turns, opened: Set(ids), warnings: [placed, trailing])
+        let opened = await arrange(turns, opened: [ids[0]: true, ids[1]: true], warnings: [placed, trailing])
         #expect(openness(opened) == [true, true])
 
         // Find opens one as it opens any fold, and may fold it again.
-        let found = await arrange(turns, opened: [ids[1]], findDisclosures: [ids[0]: true, ids[1]: false],
+        let found = await arrange(turns, opened: [ids[1]: true], findDisclosures: [ids[0]: true, ids[1]: false],
                                   warnings: [placed, trailing])
         #expect(openness(found) == [true, false])
     }
@@ -858,7 +858,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(group.block.rowKey == "step:call-call-0")
         #expect(group.block.turnId == "turn-1")
 
-        let opened = await arrange([turn], opened: [group.block.id], verbosity: .chat)
+        let opened = await arrange([turn], opened: [group.block.id: true], verbosity: .chat)
 
         #expect(shape(opened) == [
             "user", "actions:5:open", "step:call-0:closed", "step:call-1:closed", "step:call-2:closed",
@@ -879,10 +879,10 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(stepBlocks(blocks).allSatisfy { !$0.isOpen })
 
         let member = try #require(stepBlocks(blocks).dropFirst().first)
-        let toggled = await arrange([turn], opened: [member.row.key], verbosity: .intent)
+        let toggled = await arrange([turn], opened: [member.row.key: true], verbosity: .intent)
         #expect(stepBlocks(toggled).map { $0.isOpen } == [false, true, false])
 
-        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+        let closed = await arrange([turn], opened: [group.block.id: false], verbosity: .intent)
         let closedGroups = groupedActions(closed)
         #expect(closedGroups.count == 1)
         #expect(closedGroups.first?.count == 3)
@@ -1096,7 +1096,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(blocks.last.map { shape([$0]) } == ["prose0"])
 
         // Closed, the group still counts them.
-        let closed = await arrange([turn], opened: [group.block.id], verbosity: level)
+        let closed = await arrange([turn], opened: [group.block.id: false], verbosity: level)
         #expect(shape(closed) == ["user", "actions:6:closed", "prose0"])
     }
 
@@ -1243,19 +1243,19 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         #expect(thoughts.allSatisfy { if case .row(_, false) = $0.content { true } else { false } })
 
         let second = try #require(thoughts.last)
-        let opened = await arrange([turn], opened: [second.id], verbosity: .intent)
+        let opened = await arrange([turn], opened: [second.id: true], verbosity: .intent)
         #expect(opened.compactMap { block -> Bool? in
             guard case .row(let row, let isOpen) = block.content, case .activity = row.content else { return nil }
             return isOpen
         } == [false, true])
 
-        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+        let closed = await arrange([turn], opened: [group.block.id: false], verbosity: .intent)
         #expect(shape(closed) == ["user", "actions:3:closed", "prose0"])
 
         // Chat shows no thoughts at all, so its group is the calls alone.
         let chat = await arrange([turn], verbosity: .chat)
         #expect(shape(chat) == ["user", "actions:3:closed", "prose0"])
-        let chatOpen = await arrange([turn], opened: [try #require(actionGroup(chat)).block.id], verbosity: .chat)
+        let chatOpen = await arrange([turn], opened: [try #require(actionGroup(chat)).block.id: true], verbosity: .chat)
         #expect(shape(chatOpen) == ["user", "actions:3:open", "step:a:closed", "step:b:closed", "step:c:closed", "prose0"])
 
         // Tools lists the same stretch under the same opened count line.
@@ -1337,7 +1337,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         var groupID: String?
         for arrival in arrivals {
             let turn = makeTurn(arrival.items, status: "inProgress")
-            let blocks = await arrange([turn], opened: [openedThought], verbosity: .intent)
+            let blocks = await arrange([turn], opened: [openedThought: true], verbosity: .intent)
             #expect(shape(blocks) == arrival.shape)
             for (block, what) in zip(blocks, shape(blocks)) {
                 let kind = what.hasPrefix("actions") ? "actions" : what
@@ -1348,7 +1348,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
             if let group = actionGroup(blocks) {
                 groupID = group.block.id
                 // A group the person closed stays closed as more arrives.
-                let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent)
+                let closed = await arrange([turn], opened: [group.block.id: false], verbosity: .intent)
                 #expect(actionGroup(closed)?.isOpen == false)
                 #expect(shape(closed).count == 2)
             }
@@ -1373,7 +1373,7 @@ private func shape(_ blocks: [TranscriptBlock]) -> [String] {
         // Between two of the group's members, the warning stands among them.
         #expect(open[5].memberOf == group.block.id)
 
-        let closed = await arrange([turn], opened: [group.block.id], verbosity: .intent, warnings: [warning])
+        let closed = await arrange([turn], opened: [group.block.id: false], verbosity: .intent, warnings: [warning])
         #expect(shape(closed) == ["user", "actions:2:closed", "warning", "prose0"])
         #expect(closed[2].memberOf == nil)
     }
