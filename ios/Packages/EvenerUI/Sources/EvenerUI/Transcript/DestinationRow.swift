@@ -37,6 +37,9 @@ struct DestinationRow<Evidence: View>: View {
     /// The state of what the row goes to, marked in the column ahead of the
     /// words of a row that stands alone.
     var signal: Signal?
+    /// The glyph of the work the row stands for, in the column of a row that
+    /// stands alone and carries no state.
+    var symbol: String?
     /// Whether the row is one of the conversation's own rows, with the mark
     /// column ahead of its words. A row inside what another row opened, or
     /// on another screen, starts at its container's edge.
@@ -67,7 +70,11 @@ struct DestinationRow<Evidence: View>: View {
     @ViewBuilder private func row(goes: Bool) -> some View {
         if standsAlone {
             RowSlot {
-                if let signal { StatusMark(signal) }
+                if let signal {
+                    StatusMark(signal)
+                } else if let symbol {
+                    RowGlyph(symbol: symbol)
+                }
             } words: {
                 line(goes: goes)
             }

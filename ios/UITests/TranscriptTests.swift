@@ -194,45 +194,33 @@ final class TranscriptTests: EvenerUITestCase {
         shot("evidence-whiteboard")
         tap("BackButton")
 
-        let transcript = waitFor("transcript")
-        let recorded = first("transcript.call.delegate_send.")
-        for _ in 0..<6 where !recorded.exists || recorded.frame.minY < readableArea().minY {
-            dragBack(transcript)
-        }
-        let send = revealRecordedCall("delegate_send")
-        let agent = waitFor(first("transcript.go.agent.", in: send))
-        let message = waitFor(first("transcript.outgoingMessage", in: send))
+        // A message to an agent is a row that goes to the agent; its full
+        // record, the agent and what was said, is on its details page.
+        let send = recordedLinkRow("delegate_send")
+        waitFor(first("transcript.go.agent.", in: send))
         shot("inline-agent-message")
-        XCTAssertTrue(message.staticTexts.firstMatch.exists)
-        XCTAssertGreaterThanOrEqual(message.frame.minY, agent.frame.maxY)
-        XCTAssertFalse(first("transcript.toolInput", in: send).exists)
-        waitFor(first("transcript.step.evidence", in: send)).tap()
+        launch("-demo", "idle", "-session", "working", "-push", "evidence:delegate_send")
         waitFor(first("evidence.go.agent."))
         waitFor("evidence.outgoingMessage")
         XCTAssertFalse(element("evidence.output").exists)
         shot("evidence-agent-message")
     }
 
-    func testAMessagesAgentLinkKeepsAWholeTargetUnderTheIntentRow() {
+    func testACallsFileLinkKeepsAWholeTargetUnderTheIntentRow() {
         openFullWorkingTranscript()
-        let transcript = waitFor("transcript")
-        let recorded = first("transcript.call.delegate_send.")
-        for _ in 0..<6 where !recorded.exists || recorded.frame.minY < readableArea().minY {
-            dragBack(transcript)
-        }
-        let send = revealRecordedCall("delegate_send")
-        let link = waitFor(first("transcript.go.agent.", in: send))
-        waitUntilStill(link, "the opened message is in place")
+        let write = revealRecordedCall("write_file")
+        let link = waitFor(first("transcript.step.file.", in: write))
+        waitUntilStill(link, "the opened write is in place")
         // The block starts inside the intent row's own space, and the row
         // takes the touches at the top of the link. The link's target runs
         // on below its frame by as much, so a touch just under the link
-        // still goes to the agent, and leaves the step open.
+        // still opens the file, and leaves the step open.
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: link.frame.midX, dy: link.frame.maxY + 2)).tap()
-        waitFor("conversation.agentIdentity")
+        waitFor("file.contents")
         tap("BackButton")
-        waitFor(first("transcript.go.agent.", in: element(send.identifier)))
-        XCTAssertTrue(first("transcript.step.evidence", in: element(send.identifier)).exists)
+        waitFor(first("transcript.step.file.", in: element(write.identifier)))
+        XCTAssertTrue(first("transcript.step.evidence", in: element(write.identifier)).exists)
     }
 
     func testRecordedWriteFitsTheTranscriptAndOpensItsCompleteEvidence() {
@@ -2868,7 +2856,7 @@ final class TranscriptTests: EvenerUITestCase {
         launch("-demo", "-session", "working")
         let draft = "Return to the retry survey"
         type(draft, into: "dock.field")
-        let agent = waitFor(first("transcript.go.agent.", in: revealRecordedCall("delegate")))
+        let agent = waitFor(first("transcript.go.agent.", in: recordedLinkRow("delegate")))
         let identifier = agent.identifier
         visibleTranscriptAction(identifier).tap()
         waitUntil("the child transcript has replaced the parent") {

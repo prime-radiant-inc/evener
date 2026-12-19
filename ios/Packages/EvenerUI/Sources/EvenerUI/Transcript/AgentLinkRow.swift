@@ -1,0 +1,34 @@
+import EvenerCore
+import SwiftUI
+
+/// A call that started an agent or sent one a message: one row that goes to
+/// the agent, with the call's glyph in the mark column and, for a message,
+/// what was said under its words. Until the agent exists the row goes
+/// nowhere.
+struct AgentLinkRow: View {
+    let link: AgentLink
+    let symbol: String
+    let open: (InlineAgent) -> Void
+
+    var body: some View {
+        let agent = link.agent
+        DestinationRow(
+            kind: .agent, event: event, name: link.name, symbol: symbol, standsAlone: true,
+            identifier: DestinationKind.agent.identifier("transcript", agent?.id),
+            go: agent.map { agent in { open(agent) } }
+        ) {
+            if let message = link.message {
+                NotificationEvidence(evidence: .report(message), complete: agent == nil)
+            }
+        }
+    }
+
+    private var event: Text {
+        switch link.kind {
+        case .started:
+            Text("Started agent", comment: "A transcript row that opens an agent the agent started, before the agent's name.")
+        case .message:
+            Text("Message to", comment: "A transcript row that opens the agent a message went to, before the agent's name.")
+        }
+    }
+}

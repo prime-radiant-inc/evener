@@ -440,9 +440,9 @@ struct NotificationRow: View {
     }
 }
 
-/// The little a notification's row shows of what it delivered: a line of
-/// output, an agent's own words, or what the system said.
-private struct NotificationEvidence: View {
+/// The little a link row shows of what it stands for: a line of output, an
+/// agent's own words or the words sent to it, or what the system said.
+struct NotificationEvidence: View {
     let evidence: NotificationRowFacts.Evidence?
     /// Whether the row goes nowhere, so shows all it has.
     let complete: Bool
