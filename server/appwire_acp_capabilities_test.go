@@ -110,3 +110,24 @@ func TestHarnessFailureStaysOffThreadList(t *testing.T) {
 		t.Fatalf("list row carries the harness failure: %+v %q", row.Evener.HarnessFailure, row.Evener.HarnessFailureText)
 	}
 }
+
+// A diagnostic that publishes while a turn runs announces the status a read
+// serves, not the worker's stored state, which stays idle until the turn settles.
+func TestACPHarnessDiagnosticAnnouncesProjectedStatusMidTurn(t *testing.T) {
+	s := NewServer(ServerConfig{ACPHarness: "pi"})
+	defer s.Close()
+	setAppIdentity(t, s, "local", "th_1")
+	s.SetProcessingTurn("t1")
+	cursor := s.appNotifier.CurrentSequence()
+	s.SetACPHarnessDiagnostic(&appwire.HarnessDiagnostic{Class: "exited"}, "rendered detail")
+	statuses := statusNotificationsAfter(t, s, cursor, "th_1")
+	if len(statuses) != 1 {
+		t.Fatalf("diagnostic published %d status frames, want 1: %+v", len(statuses), statuses)
+	}
+	if want := s.appThread().Status.Type; statuses[0].Status.Type != want || want != appwire.ThreadStatusActive {
+		t.Fatalf("announced status %q, read status %q, want both active", statuses[0].Status.Type, want)
+	}
+	if statuses[0].ActiveTurnID != "t1" {
+		t.Fatalf("announced activeTurnId = %q, want t1", statuses[0].ActiveTurnID)
+	}
+}

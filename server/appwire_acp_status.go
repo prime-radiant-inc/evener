@@ -33,7 +33,7 @@ func (s *Server) SetACPHarnessDiagnostic(d *appwire.HarnessDiagnostic, text stri
 		s.mu.Lock()
 		s.appEnvelope.HarnessFailure = d
 		s.appEnvelope.HarnessFailureText = text
-		statusType := s.status.State
+		statusType := appStatus(s.status.State, s.processing)
 		id, ref := s.appRootIdentityLocked()
 		s.mu.Unlock()
 		return s.recordAppNotifications(id, []pendingAppNotification{{
