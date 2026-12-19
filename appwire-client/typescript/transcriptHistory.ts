@@ -437,20 +437,37 @@ function fragmentHasOutlineRows(fragment: HistoryFragment): boolean {
   return fragment.items.some((item) => item.bodyOmitted === true);
 }
 
+// History merges replace any item list they edit, so an item list cleanup has
+// inspected stays clean by reference.
+const cleanItemArrays = new WeakSet<ItemModel[]>();
+
 // Drops the items a predicate rejects, removing a turn left with no items and
 // preserving the reference of every untouched turn. Returns turns itself when
-// it drops nothing.
-function filterTurnItems(turns: TurnModel[], keep: (item: ItemModel) => boolean | undefined): TurnModel[] {
+// it drops nothing. When cleanItems is given, item lists already inspected are
+// skipped and inspected lists are remembered.
+function filterTurnItems(
+  turns: TurnModel[],
+  keep: (item: ItemModel) => boolean | undefined,
+  cleanItems?: WeakSet<ItemModel[]>,
+): TurnModel[] {
   let changed = false;
   const kept: TurnModel[] = [];
   for (const turn of turns) {
+    if (cleanItems?.has(turn.items)) {
+      kept.push(turn);
+      continue;
+    }
     const items = turn.items.filter(keep);
     if (items.length === turn.items.length) {
+      cleanItems?.add(turn.items);
       kept.push(turn);
       continue;
     }
     changed = true;
-    if (items.length > 0) kept.push({ ...turn, items });
+    if (items.length > 0) {
+      cleanItems?.add(items);
+      kept.push({ ...turn, items });
+    }
   }
   return changed ? kept : turns;
 }
@@ -459,7 +476,7 @@ function filterTurnItems(turns: TurnModel[], keep: (item: ItemModel) => boolean 
 // live flush row while it is still ephemeral, so a read whose snapshot grew
 // past held history supersedes the copy held until then.
 export function withoutEphemeralFlushRows(turns: TurnModel[]): TurnModel[] {
-  return filterTurnItems(turns, (item) => item.ephemeralFlush !== true);
+  return filterTurnItems(turns, (item) => item.ephemeralFlush !== true, cleanItemArrays);
 }
 
 // The earliest held item's position: turns are ordered by position, but a

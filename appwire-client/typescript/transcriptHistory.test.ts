@@ -33,6 +33,7 @@ import {
   pruneBackgroundHistoryBodies,
   splitWireTurns,
   withDisplay,
+  withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 import { itemIsIdentityOnly, markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
 import type { OverlayItem, Thread, ThreadHistoryTurnsListResponse, ThreadReadResponse, Turn } from "./types.gen";
@@ -2916,6 +2917,43 @@ function outlineDeltaModel(): ThreadModel {
     1000,
   );
 }
+
+test("cleanup remembers a cleaned item list and preserves surviving item identities", () => {
+  const keptA: ItemModel = { id: "a", turnId: "turn_1", type: "agentMessage", text: "a" };
+  const keptB: ItemModel = { id: "b", turnId: "turn_1", type: "agentMessage", text: "b" };
+  let cleanItemChecks = 0;
+  for (const item of [keptA, keptB]) {
+    Object.defineProperty(item, "ephemeralFlush", {
+      configurable: true,
+      get() {
+        cleanItemChecks += 1;
+        return undefined;
+      },
+    });
+  }
+  const turns: TurnModel[] = [
+    {
+      id: "turn_1",
+      status: "completed",
+      items: [keptA, { id: "temp", turnId: "turn_1", type: "commandExecution", text: "", ephemeralFlush: true }, keptB],
+    },
+    {
+      id: "turn_2",
+      status: "inProgress",
+      items: [{ id: "only-temp", turnId: "turn_2", type: "commandExecution", text: "", ephemeralFlush: true }],
+    },
+  ];
+
+  const cleaned = withoutEphemeralFlushRows(turns);
+  expect(cleaned.map((turn) => turn.id)).toEqual(["turn_1"]);
+  expect(cleaned[0]?.items[0]).toBe(keptA);
+  expect(cleaned[0]?.items[1]).toBe(keptB);
+  expect(cleanItemChecks).toBe(2);
+
+  cleanItemChecks = 0;
+  expect(withoutEphemeralFlushRows(cleaned)).toBe(cleaned);
+  expect(cleanItemChecks).toBe(0);
+});
 
 test("an admitted delta keeps held rows and merges only its changes", () => {
   const held = outlineDeltaModel();
