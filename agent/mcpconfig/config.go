@@ -143,9 +143,8 @@ const (
 	// and secret are resolved. Command, argument, environment, and header
 	// values are left unevaluated, and command expressions are never executed,
 	// so logout does not run configured commands. Redirect URI, metadata URL,
-	// and scope fields are ignored. An endpoint whose variable is unavailable
-	// stays in its layer marked EndpointUnresolved to preserve declaration
-	// precedence.
+	// and scope fields are ignored. An endpoint that cannot be resolved stays
+	// in its layer marked EndpointUnresolved to preserve declaration precedence.
 	LogoutDiscovery
 )
 
@@ -477,11 +476,11 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 	if typ == "" {
 		typ = "stdio"
 	}
-	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, sj.URL); err != nil {
-		return ServerConfig{}, err
-	}
 	if mode == LogoutDiscovery {
 		return serverJSONToLogoutConfig(name, sj, typ, expand)
+	}
+	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, sj.URL); err != nil {
+		return ServerConfig{}, err
 	}
 
 	command, err := expand(sj.Command)
@@ -551,25 +550,20 @@ func serverJSONToConfig(name string, sj mcpServerJSON, expand func(string) (stri
 // resolves only the transport, endpoint, static header names, and any
 // available client ID and secret: command, argument, environment, and header
 // values are left unevaluated, and command expressions are never executed.
-// Redirect URI, metadata URL, and scope fields are ignored. An unavailable
-// endpoint stays in the layer marked EndpointUnresolved so it keeps its
-// declaration precedence and logout refuses it.
+// Redirect URI, metadata URL, and scope fields are ignored. An endpoint that
+// cannot be resolved stays in the layer marked EndpointUnresolved so it keeps
+// its declaration precedence and logout refuses it.
 func serverJSONToLogoutConfig(name string, sj mcpServerJSON, typ string, expand func(string) (string, error)) (ServerConfig, error) {
 	url, err := expandLogoutValue(expand, sj.URL)
-	unresolved := false
-	if err != nil {
-		if !isLogoutUnavailable(err) {
-			return ServerConfig{}, fmt.Errorf("expanding url: %w", err)
-		}
-		unresolved = true
+	unresolved := err != nil
+	if unresolved {
 		url = ""
 	}
-	compatURL := url
-	if unresolved {
-		compatURL = sj.URL
-	}
-	if err := validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, compatURL); err != nil {
-		return ServerConfig{}, err
+	if !unresolved {
+		if validateOAuthCompatibility(sj.OAuth, typ, sj.Headers, url) != nil {
+			unresolved = true
+			url = ""
+		}
 	}
 	oauth, err := logoutOAuthConfig(sj.OAuth, expand)
 	if err != nil {
@@ -656,13 +650,10 @@ func expandOAuthConfig(raw *mcpauth.Config, expand func(string) (string, error),
 func expandOAuthField(expand func(string) (string, error), field, raw string, mode DiscoveryMode) (string, bool, error) {
 	if mode == LogoutDiscovery {
 		expanded, err := expandLogoutValue(expand, raw)
-		if err != nil {
-			if isLogoutUnavailable(err) {
-				return "", false, nil
-			}
-			return "", false, fmt.Errorf("expanding oauth.%s: %w", field, safeOAuthExpansionError(err))
+		if err == nil {
+			return expanded, true, nil
 		}
-		return expanded, true, nil
+		return "", false, nil
 	}
 	expanded, err := expand(raw)
 	if err != nil {
@@ -680,42 +671,14 @@ func safeOAuthExpansionError(err error) error {
 	return err
 }
 
-func isUnavailableEnvVar(err error) bool {
-	var target *unavailableEnvVarError
-	return errors.As(err, &target)
-}
-
-// logoutUnavailableError marks a value that cannot be resolved without running
-// a command expression or reading an unset environment variable during logout
-// discovery.
-type logoutUnavailableError struct {
-	err error
-}
-
-func (e *logoutUnavailableError) Error() string { return e.err.Error() }
-
-func (e *logoutUnavailableError) Unwrap() error { return e.err }
-
-func isLogoutUnavailable(err error) bool {
-	var target *logoutUnavailableError
-	return errors.As(err, &target)
-}
-
 // expandLogoutValue resolves a logout-relevant field without executing command
-// expressions: a command expression or an unset environment variable is
-// reported as unavailable.
+// expressions. Any failure to resolve the value leaves logout discovery to
+// treat it as unavailable.
 func expandLogoutValue(expand func(string) (string, error), raw string) (string, error) {
 	if scan, _ := valueexpr.Scan(raw); len(scan.Commands) > 0 {
-		return "", &logoutUnavailableError{err: errors.New("command expressions are not evaluated during logout")}
+		return "", errors.New("command expressions are not evaluated during logout")
 	}
-	expanded, err := expand(raw)
-	if err != nil {
-		if isUnavailableEnvVar(err) {
-			return "", &logoutUnavailableError{err: err}
-		}
-		return "", err
-	}
-	return expanded, nil
+	return expand(raw)
 }
 
 // processExpansionEnv is the process environment: references and command

@@ -208,3 +208,62 @@ func TestMCPOAuthStoreMaskMatchesStoreRootWhitespace(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPOAuthStoreRootIsCreatedOwnerOnlyBeforeBwrapMask(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		configure func(host *HostFacts, base string) string
+	}{
+		{"state root", func(host *HostFacts, base string) string {
+			root := filepath.Join(base, "state")
+			host.EvenerStateRoot = root
+			return filepath.Join(root, "mcp-oauth")
+		}},
+		{"hub state root", func(host *HostFacts, base string) string {
+			root := filepath.Join(base, "hub-state")
+			host.EvenerHubStateRoot = root
+			return filepath.Join(root, "mcp-oauth")
+		}},
+		{"carried root", func(host *HostFacts, base string) string {
+			store := filepath.Join(base, "host-state", "mcp-oauth")
+			host.EvenerMCPOAuthStoreRoot = store
+			return store
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			host := bwrapHost()
+			store := tc.configure(&host, canonicalTempDir(t))
+			if _, err := os.Lstat(store); !os.IsNotExist(err) {
+				t.Fatalf("precondition: store root %q exists before Resolve: %v", store, err)
+			}
+			cwd := mainRepo(t)
+			rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, cwd)
+			info, err := os.Lstat(store)
+			if err != nil {
+				t.Fatalf("OAuth store root %q was not created before sandbox start: %v", store, err)
+			}
+			if !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("OAuth store root %q mode = %v, want directory with mode 0700", store, info.Mode())
+			}
+			args := buildBwrapArgv(rp, "", cwd)
+			if !hasSeq(args, "--tmpfs", store) {
+				t.Fatalf("bwrap argv must mask created OAuth store root %q: %v", store, args)
+			}
+		})
+	}
+
+	t.Run("non-bwrap paths leave store absent", func(t *testing.T) {
+		t.Parallel()
+		stateRoot := canonicalTempDir(t)
+		store := filepath.Join(stateRoot, "mcp-oauth")
+		host := darwinSeatbeltHost()
+		host.EvenerStateRoot = stateRoot
+		mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, mainRepo(t))
+		if _, err := os.Lstat(store); !os.IsNotExist(err) {
+			t.Fatalf("non-bwrap resolution created MCP OAuth store root %q: %v", store, err)
+		}
+	})
+}

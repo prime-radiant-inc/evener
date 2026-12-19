@@ -116,9 +116,10 @@ func TestHubStateRootMaskPreservesManagedWorktrees(t *testing.T) {
 func TestHubStateRootMaskPreservesTrailingSpace(t *testing.T) {
 	root := mainRepo(t)
 	host := bwrapHost()
-	host.EvenerHubStateRoot = "/var/lib/evener/state/evener "
+	stateRoot := filepath.Join(canonicalTempDir(t), "state") + " "
+	host.EvenerHubStateRoot = stateRoot
 	rp := mustResolve(t, SandboxPolicy{Mode: ModeWorkspaceWrite, Network: new(true)}, host, root)
-	if rp.FileToolCanRead("/var/lib/evener/state/evener /auth-token") {
+	if rp.FileToolCanRead(filepath.Join(stateRoot, "auth-token")) {
 		t.Errorf("the configured trailing space must be preserved in the mask: %v", rp.MaskedPaths)
 	}
 }

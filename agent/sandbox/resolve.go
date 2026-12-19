@@ -548,6 +548,11 @@ func Resolve(policy SandboxPolicy, host HostFacts, cwd string) (ResolvedPolicy, 
 		masked = withMCPOAuthStoreMask(masked, extra)
 	}
 	masked, configMasks = withResolvedMasks(masked), withResolvedMasks(configMasks)
+	if backend == BackendBwrap {
+		if err := prepareMCPOAuthStoreRoots(host); err != nil {
+			return ResolvedPolicy{}, err
+		}
+	}
 	worktree := layout.WorktreeRoot
 
 	rp := ResolvedPolicy{
@@ -1201,11 +1206,8 @@ func filterMasked(roots []string, rp ResolvedPolicy) []string {
 // directory and stay subject to the session's normal grants; only these
 // credential paths are masked.
 func withEvenerStateMask(masked []string, raw string) []string {
-	if strings.TrimSpace(raw) == "" {
-		return masked
-	}
-	root := filepath.Clean(raw)
-	if !filepath.IsAbs(root) {
+	root := evenerStateRoot(raw)
+	if root == "" {
 		return masked
 	}
 	out := slices.Clone(masked)
@@ -1218,6 +1220,17 @@ func withEvenerStateMask(masked []string, raw string) []string {
 	return out
 }
 
+func evenerStateRoot(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	root := filepath.Clean(raw)
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	return root
+}
+
 // withMCPOAuthStoreMask adds the absolute carried MCP OAuth credential store
 // root itself. The hub resolves it before launch-env overlays, so it can sit
 // outside any state root the session's post-overlay environment names.
@@ -1227,6 +1240,39 @@ func withMCPOAuthStoreMask(masked []string, raw string) []string {
 		return masked
 	}
 	return append(slices.Clone(masked), root)
+}
+
+// prepareMCPOAuthStoreRoots creates and validates the owner-only MCP OAuth
+// store roots that policy masks. A Linux sandbox child reads the host
+// filesystem, and maskInvisible skips paths that do not exist at spawn time,
+// so a store root created later by login would be readable inside a running
+// sandbox. The store's own initialization enforces the 0700 layout.
+func prepareMCPOAuthStoreRoots(host HostFacts) error {
+	for _, root := range maskedMCPOAuthStoreRoots(host) {
+		if _, err := mcpauth.OpenStore(root); err != nil {
+			return fmt.Errorf("preparing MCP OAuth store root %q for sandbox masking: %w", root, err)
+		}
+	}
+	return nil
+}
+
+func maskedMCPOAuthStoreRoots(host HostFacts) []string {
+	var roots []string
+	add := func(root string) {
+		if root != "" && !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	add(mcpauth.CleanStoreRoot(host.EvenerMCPOAuthStoreRoot))
+	for _, extra := range host.EvenerAdditionalMCPOAuthStoreRoots {
+		add(mcpauth.CleanStoreRoot(extra))
+	}
+	for _, raw := range []string{host.EvenerHubStateRoot, host.EvenerStateRoot} {
+		if root := evenerStateRoot(raw); root != "" {
+			add(filepath.Join(root, "mcp-oauth"))
+		}
+	}
+	return roots
 }
 
 // withEvenerConfigMask returns the masked set with Evener's own config root in

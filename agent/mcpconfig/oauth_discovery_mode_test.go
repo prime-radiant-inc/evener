@@ -199,6 +199,63 @@ func TestLogoutDiscoveryRetainsUnresolvedEndpointsAndSkipsUnrelatedFields(t *tes
 			t.Fatalf("OAuth = %+v, want command-expression client ID omitted", configs[0].OAuth)
 		}
 	})
+
+	t.Run("retains a malformed endpoint declaration", func(t *testing.T) {
+		path := writeConfig(t, map[string]map[string]any{
+			"alpha": {
+				"type": "http",
+				"url":  "https://${EVENER_TEST_UNTERMINATED_ENDPOINT.example.test/mcp",
+			},
+		})
+		configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
+		if err != nil {
+			t.Fatalf("logout discovery: %v", err)
+		}
+		if len(configs) != 1 || configs[0].Name != "alpha" || !configs[0].EndpointUnresolved || configs[0].URL != "" {
+			t.Fatalf("configs = %+v, want alpha retained as unresolved endpoint", configs)
+		}
+	})
+
+	t.Run("retains declaration with incompatible OAuth shape", func(t *testing.T) {
+		path := writeConfig(t, map[string]map[string]any{
+			"alpha": {
+				"type":    "http",
+				"url":     "https://logout-discovery-incompatible.example.test/mcp",
+				"headers": map[string]any{"Authorization": "Bearer static"},
+				"oauth":   map[string]any{"clientId": "client"},
+			},
+		})
+		configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
+		if err != nil {
+			t.Fatalf("logout discovery: %v", err)
+		}
+		if len(configs) != 1 || configs[0].Name != "alpha" || !configs[0].EndpointUnresolved {
+			t.Fatalf("configs = %+v, want incompatible declaration retained as unresolved", configs)
+		}
+	})
+
+	t.Run("valid endpoint stays eligible with malformed optional credential", func(t *testing.T) {
+		const endpointURL = "https://logout-discovery-valid.example.test/mcp"
+		path := writeConfig(t, map[string]map[string]any{
+			"alpha": {
+				"type": "http",
+				"url":  endpointURL,
+				"oauth": map[string]any{
+					"clientId": "prefix-${EVENER_TEST_UNTERMINATED_CREDENTIAL",
+				},
+			},
+		})
+		configs, err := DiscoverExplicitWithLaunchEnvMode([]string{path}, nil, nil, LogoutDiscovery)
+		if err != nil {
+			t.Fatalf("logout discovery: %v", err)
+		}
+		if len(configs) != 1 || configs[0].Name != "alpha" || configs[0].EndpointUnresolved || configs[0].URL != endpointURL {
+			t.Fatalf("configs = %+v, want alpha retained with resolved endpoint", configs)
+		}
+		if configs[0].OAuth == nil || configs[0].OAuth.ClientID != "" {
+			t.Fatalf("OAuth = %+v, want malformed optional credential omitted", configs[0].OAuth)
+		}
+	})
 }
 
 func TestPluginLogoutDiscoveryRetainsUnresolvedEndpoint(t *testing.T) {
