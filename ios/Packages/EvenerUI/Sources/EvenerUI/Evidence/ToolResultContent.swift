@@ -35,7 +35,14 @@ struct PreviewGrowth {
     }
 
     func at(_ part: String) -> PreviewGrowth {
-        PreviewGrowth(presentation: presentation, blockID: blockID, place: place.isEmpty ? part : place + "/" + part)
+        PreviewGrowth(presentation: presentation, blockID: blockID, place: Self.place(place, then: part))
+    }
+
+    /// `part` inside `place`. A part's own "/" and "%" are escaped, so a
+    /// key holding a slash never reads as two nested parts.
+    static func place(_ place: String, then part: String) -> String {
+        let escaped = part.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
+        return place.isEmpty ? escaped : place + "/" + escaped
     }
 }
 

@@ -14,6 +14,16 @@ struct ShowMoreWindowTests {
         #expect(EntryWindow(compact: false, depth: 0, expanded: false, more: 1).visible(50) == 32)
     }
 
+    @Test func eachPlaceInAPreviewHasItsOwnKey() {
+        // A field `a` holding a field `b`, and a field named `a/b`, as file
+        // paths used as keys make.
+        let nested = PreviewGrowth.place(PreviewGrowth.place("", then: "a"), then: "b")
+        let named = PreviewGrowth.place("", then: "a/b")
+        #expect(nested != named)
+        let escaped = PreviewGrowth.place(PreviewGrowth.place("", then: "a%2Fb"), then: "more")
+        #expect(PreviewGrowth.place(named, then: "more") != escaped)
+    }
+
     @Test func showingANestedCollectionsItemsShowsNoMoreOfThem() {
         let nested = EntryWindow(compact: false, depth: 3, expanded: false, more: 0)
         #expect(nested.collapsed)
