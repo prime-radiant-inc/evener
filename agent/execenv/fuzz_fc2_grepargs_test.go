@@ -11,10 +11,10 @@ import (
 // argument-vector core lifted out of Grep — over adversarial output modes, glob
 // filters, patterns, and directories. Oracles (beyond never-panic):
 //   - determinism;
-//   - the fixed no-heading / no-color prefix is always the first three args;
-//   - exactly one output-mode flag is present, at index 3, matching outputMode;
-//   - "--null" follows it at index 4, so paths end in a NUL;
-//   - "--max-filesize" follows at index 5 with grepMaxFileBytes as its value,
+//   - the fixed no-heading / no-color / line-buffered prefix is always the first four args;
+//   - exactly one output-mode flag is present, at index 4, matching outputMode;
+//   - "--null" follows it at index 5, so paths end in a NUL;
+//   - "--max-filesize" follows at index 6 with grepMaxFileBytes as its value,
 //     mirroring the native reader's per-file cap so an oversized file is
 //     treated the same with and without ripgrep;
 //   - "-i" appears in the option region iff caseInsensitive (at most once);
@@ -44,19 +44,19 @@ func FuzzFc2BuildRipgrepArgs(f *testing.F) {
 			}
 		}
 
-		// Minimum shape: 3-arg prefix + 1 mode flag + "--null" +
+		// Minimum shape: 4-arg prefix + 1 mode flag + "--null" +
 		// "--max-filesize" + its value + "--" + pattern + dir.
-		if len(args) < 10 {
+		if len(args) < 11 {
 			t.Fatalf("too few args: %v", args)
 		}
-		wantPrefix := []string{"--no-heading", "--color", "never"}
+		wantPrefix := []string{"--no-heading", "--color", "never", "--line-buffered"}
 		for i, w := range wantPrefix {
 			if args[i] != w {
 				t.Fatalf("prefix[%d]=%q, want %q", i, args[i], w)
 			}
 		}
 
-		// Exactly one output-mode flag, at index 3, matching outputMode.
+		// Exactly one output-mode flag, at index 4, matching outputMode.
 		var wantMode string
 		switch outputMode {
 		case "files_with_matches":
@@ -66,17 +66,17 @@ func FuzzFc2BuildRipgrepArgs(f *testing.F) {
 		default:
 			wantMode = "--line-number"
 		}
-		if args[3] != wantMode {
-			t.Fatalf("mode flag=%q, want %q for outputMode=%q", args[3], wantMode, outputMode)
+		if args[4] != wantMode {
+			t.Fatalf("mode flag=%q, want %q for outputMode=%q", args[4], wantMode, outputMode)
 		}
-		if args[4] != "--null" {
-			t.Fatalf("arg[4]=%q, want --null: %v", args[4], args)
+		if args[5] != "--null" {
+			t.Fatalf("arg[5]=%q, want --null: %v", args[5], args)
 		}
-		if args[5] != "--max-filesize" {
-			t.Fatalf("arg[5]=%q, want --max-filesize: %v", args[5], args)
+		if args[6] != "--max-filesize" {
+			t.Fatalf("arg[6]=%q, want --max-filesize: %v", args[6], args)
 		}
-		if args[6] != strconv.Itoa(grepMaxFileBytes) {
-			t.Fatalf("arg[6]=%q, want the read cap %d: %v", args[6], grepMaxFileBytes, args)
+		if args[7] != strconv.Itoa(grepMaxFileBytes) {
+			t.Fatalf("arg[7]=%q, want the read cap %d: %v", args[7], grepMaxFileBytes, args)
 		}
 
 		// The final three args are always "--", pattern, dir, in that order — the
@@ -93,7 +93,7 @@ func FuzzFc2BuildRipgrepArgs(f *testing.F) {
 
 		// The option region past the fixed --null, --max-filesize, and its
 		// value holds only the optional -i, -g<glob>, and -C<n>.
-		mid := args[7 : len(args)-3]
+		mid := args[8 : len(args)-3]
 		wantI := caseInsensitive
 		wantG := strings.TrimSpace(globFilter) != ""
 		wantC := contextLines > 0 && (outputMode == "" || outputMode == "content")

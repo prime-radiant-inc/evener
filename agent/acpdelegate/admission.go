@@ -81,21 +81,25 @@ func (c *Controller) admitStartLocked(ctx context.Context, req StartRequest) err
 			Message: fmt.Sprintf("harness %q is not in this session's delegation allowlist", req.Harness),
 		}
 	}
-	state, err := c.driver.CheckAdmission(ctx, req.Harness)
+	check, err := c.driver.CheckAdmission(ctx, req.Harness)
 	if err != nil {
 		return fmt.Errorf("acpdelegate: check harness %q admission: %w", req.Harness, err)
 	}
-	switch state {
+	switch check.State {
 	case LaunchReady:
 		return nil
 	case LaunchNotInstalled:
-		return &RefusalError{Code: RefusalNotInstalled, Message: fmt.Sprintf("harness %q is not installed", req.Harness)}
+		message := fmt.Sprintf("harness %q is not installed", req.Harness)
+		if check.NextStep != "" {
+			message += ": " + check.NextStep
+		}
+		return &RefusalError{Code: RefusalNotInstalled, Message: message}
 	case LaunchBlocked:
 		return &RefusalError{Code: RefusalLaunchBlocked, Message: fmt.Sprintf("harness %q is installed but its launch gate refuses it", req.Harness)}
 	case LaunchRefused:
 		return &RefusalError{Code: RefusalAdmissionRefused, Message: fmt.Sprintf("harness %q cannot be launched under the effective launch configuration", req.Harness)}
 	default:
-		return fmt.Errorf("acpdelegate: harness %q reported unknown launch state %q", req.Harness, state)
+		return fmt.Errorf("acpdelegate: harness %q reported unknown launch state %q", req.Harness, check.State)
 	}
 }
 

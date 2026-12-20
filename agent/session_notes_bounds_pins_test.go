@@ -50,7 +50,6 @@ func TestHeadlessURLRemoveTakeoverReappliesAfterCrash(t *testing.T) {
 	seedInFlightURLRemove(t, stateDir, headlessSessionID, "urls-takeover", "u1")
 
 	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -84,7 +83,6 @@ func TestHeadlessURLRemoveReusedIDWithAbsentDifferentIDConflicts(t *testing.T) {
 	t.Parallel()
 	var persisted schema.SessionMeta
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			mutate(&persisted)
 			return nil
@@ -134,7 +132,6 @@ func TestHeadlessURLRemoveKeepsEntryAddedOnFirstSeamCall(t *testing.T) {
 	}
 	seamCalls := 0
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{
-		NoSteering: true,
 		UpdateMeta: func(mutate func(*schema.SessionMeta)) error {
 			seamCalls++
 			mutate(&persisted)

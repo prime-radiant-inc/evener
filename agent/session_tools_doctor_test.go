@@ -828,6 +828,7 @@ func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
 	failure := acpdiag.Diagnostic{
 		ID: "mine", Class: acpdiag.ClassHarnessError, PATH: "path-marker", NextStep: "next-step-marker",
 		Peer: &acpdiag.PeerError{Message: "peer-marker"}, Stderr: "stderr-marker", Error: "error-marker",
+		Resolution: acpdiag.Resolution{RegistryError: "registry-error-marker"},
 	}
 	if err := acpdiag.Record(root, failure); err != nil {
 		t.Fatal(err)
@@ -846,7 +847,7 @@ func TestDoctorEvenerHarnessesReturnsSummaryOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, marker := range []string{"stderr-marker", "peer-marker", "path-marker", "error-marker"} {
+	for _, marker := range []string{"stderr-marker", "peer-marker", "path-marker", "error-marker", "registry-error-marker"} {
 		if strings.Contains(string(encoded), marker) {
 			t.Errorf("result leaks Detail marker %q: %s", marker, encoded)
 		}

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/testperm"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/internal/acpdiag"
 	"primeradiant.com/evener/internal/acpdiag/diagfixture"
@@ -478,14 +479,14 @@ func TestHarnessCheckInvalidatesAfterProfileChange(t *testing.T) {
 	}
 }
 
-// runCheck runs Check connection for id and waits for the operation to finish.
-func runCheck(t *testing.T, h *harnessAdmin, row func() appwire.HarnessEntry, id string) appwire.HarnessOperation {
+// runHarnessAction runs action for id and waits for the operation to finish.
+func runHarnessAction(t *testing.T, h *harnessAdmin, row func() appwire.HarnessEntry, id, action string) appwire.HarnessOperation {
 	t.Helper()
-	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: id, Action: "check"})
+	result, err := h.action(t.Context(), appwire.HarnessActionParams{ID: id, Action: action})
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "check completion", func() bool {
+	testwait.Until(t, action+" completion", func() bool {
 		e := row()
 		return e.Operation != nil && e.Operation.ID == result.Operation.ID && (e.Operation.Stage == "complete" || e.Operation.Stage == "failed")
 	})
@@ -509,7 +510,7 @@ func TestHarnessCheckFailureRecordsHistory(t *testing.T) {
 	logs := new(logCapture)
 	h := &harnessAdmin{cfg: hubcore.WebConfig{Log: logs.logger()}}
 	row := harnessRow(t, h, "fixture")
-	if op := runCheck(t, h, row, "fixture"); op.Stage != "failed" {
+	if op := runHarnessAction(t, h, row, "fixture", "check"); op.Stage != "failed" {
 		t.Fatalf("check = %+v", op)
 	}
 	d, found, err := acpdiag.Load(root, "fixture")
@@ -536,11 +537,57 @@ func TestHarnessCheckSuccessClearsHistory(t *testing.T) {
 	if err := acpdiag.Record(root, acpdiag.Diagnostic{ID: "codex", Class: acpdiag.ClassExited}); err != nil {
 		t.Fatal(err)
 	}
-	if op := runCheck(t, h, row, "codex"); op.Stage != "complete" {
+	if op := runHarnessAction(t, h, row, "codex", "check"); op.Stage != "complete" {
 		t.Fatalf("check = %+v", op)
 	}
 	if _, found, err := acpdiag.Load(root, "codex"); err != nil || found {
 		t.Fatalf("Load after a successful check = %v, %v", found, err)
+	}
+}
+
+func TestHarnessDisableAndRemoveClearTheLatestFailure(t *testing.T) {
+	for _, action := range []string{"disable", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			h, _, row := managedCodex(t)
+			root, err := userdirs.DefaultStateRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := acpdiag.Record(root, acpdiag.Diagnostic{ID: "codex", Class: acpdiag.ClassExited}); err != nil {
+				t.Fatal(err)
+			}
+			if op := runHarnessAction(t, h, row, "codex", action); op.Stage != "complete" {
+				t.Fatalf("%s = %+v", action, op)
+			}
+			if _, found, err := acpdiag.Load(root, "codex"); err != nil || found {
+				t.Fatalf("Load after %s = %v, %v", action, found, err)
+			}
+		})
+	}
+}
+
+// A removal that fails leaves the harness in place, so its latest failure
+// stays.
+func TestHarnessFailedRemoveKeepsTheLatestFailure(t *testing.T) {
+	h, _, row := managedCodex(t)
+	root, err := userdirs.DefaultStateRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acpdiag.Record(root, acpdiag.Diagnostic{ID: "codex", Class: acpdiag.ClassExited}); err != nil {
+		t.Fatal(err)
+	}
+	testperm.RequireUnwritableDirEnforced(t)
+	harnesses := filepath.Join(root, "harnesses")
+	if err := os.Chmod(harnesses, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(harnesses, 0o700) })
+	if op := runHarnessAction(t, h, row, "codex", "remove"); op.Stage != "failed" {
+		t.Fatalf("remove = %+v", op)
+	}
+	if _, found, err := acpdiag.Load(root, "codex"); err != nil || !found {
+		t.Fatalf("Load after a failed remove = %v, %v", found, err)
 	}
 }
 

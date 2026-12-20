@@ -10,12 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
-	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/acpdelegate"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -146,6 +144,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
+		w.openInputStore()
 		// The store's livelock proves the previous worker is gone: end the
 		// vendor it left running before this worker spawns its own.
 		acpbridge.ReapVendorGroup(stateDir, id)
@@ -186,7 +185,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 					surfaceRevoked:    surfaceEver && !profile.MCPToolsEnabled(),
 					delegationEver:    delegationEver,
 					delegationRevoked: delegationEver && len(delegateAllowlist) == 0,
-				}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit)
+				}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
 				if err != nil {
 					return nil, err
 				}
@@ -202,7 +201,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			delegationEver = len(profile.MCPChildren()) > 0
 			admittedChildren = profile.MCPChildren()
 			delegateAllowlist = admittedChildren
-			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{surfaceEver: surfaceEver, delegationEver: delegationEver}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit)
+			surfaces, err = startACPMCPService(ctx, deps.listen, acpMCPPolicy{surfaceEver: surfaceEver, delegationEver: delegationEver}, w.promptLive, w.activeTurnID, cwd, stateDir, id, tasks, w.emit, w.daemonSteer)
 			if err != nil {
 				return nil, err
 			}
@@ -291,6 +290,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		if err != nil {
 			return err
 		}
+		w.openInputStore()
 		surfaces.bindStore(w.store)
 		if err := w.store.SetVendorID(child.ID()); err != nil {
 			return err
@@ -385,31 +385,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if mcpToolsEnabled {
 		// The worker has no native Session, so the shared-notes and task
 		// verbs a native session serves run over the same headless
-		// client-mutation journal and file-backed task store the MCP
-		// surface uses. The notes journal is loaded on demand so a corrupt
-		// notes file never prevents resuming the conversation or serving
-		// its Tasks surface, and repairing the file restores editing on the
-		// next call without restarting the harness.
-		var (
-			headlessMu sync.Mutex
-			headless   *agent.HeadlessClientMutationStore
-		)
-		loadHeadless := func(clientMutationID string) (*agent.HeadlessClientMutationStore, error) {
-			headlessMu.Lock()
-			defer headlessMu.Unlock()
-			if headless != nil {
-				return headless, nil
-			}
-			store, err := agent.NewHeadlessClientMutationStore(stateDir, id, agent.HeadlessClientMutationConfig{
-				NoSteering: true,
-				UpdateMeta: w.store.UpdateMeta,
-			})
-			if err != nil {
-				return nil, agent.NormalizeClientMutationError(clientMutationID, err)
-			}
-			headless = store
-			return headless, nil
-		}
+		// client-mutation journal the input engine owns and the file-backed
+		// task store the MCP surface uses.
+		loadHeadless := w.headlessStore
 		srv.SetNotesHumanSetFunc(func(clientMutationID, note string) (appwire.NotesHumanSetResponse, error) {
 			store, err := loadHeadless(clientMutationID)
 			if err != nil {
@@ -426,6 +404,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 				agentNote = meta.AgentNote
 			}
 			w.emit(events.New(events.NotesUpdatedData{HumanNote: response.Note, AgentNote: agentNote}))
+			w.kickInput()
 			return response, nil
 		})
 		srv.SetUrlsRemoveFunc(func(clientMutationID, urlID string) (bool, error) {
@@ -563,21 +542,35 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 			}
 		}
 	}
-	srv.SetClientMutationStatusFunc(func(keys []string) []appwire.MutationReceipt {
-		receipts := w.store.MutationStatus(keys)
-		// The vendor turns live in acp.json and the headless human surfaces in
-		// mutations/<id>.json. The hub merges both journals for its clients; a
-		// direct owner reads only this callback, so the same merge runs here.
-		native, err := agent.ReadPersistedClientMutationStatus(w.stateDir, w.id, keys)
-		if err != nil {
-			// The native journal is one input, not the whole answer: a snapshot
-			// that cannot be read must not discard the acp.json receipts.
-			return receipts
-		}
-		return agent.MergeMutationReceipts(keys, receipts, native)
+	srv.SetClientMutationStatusFunc(w.clientMutationStatus)
+	srv.SetClientMutationProjectionFunc(w.queueProjection)
+	srv.SetClientConversationProvenanceFunc(w.conversationProvenance)
+	srv.RefreshThreadEnvelope()
+	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{
+		Start:     w.start,
+		StartAs:   w.startAs,
+		Steer:     w.steer,
+		SteerAs:   w.steerAs,
+		Queue:     w.queue,
+		QueueAs:   w.queueAs,
+		Drain:     w.drain,
+		DrainAs:   w.drainAs,
+		Promote:   w.promote,
+		PromoteAs: w.promoteAs,
+		Cancel:    w.cancelQueued,
+		Interrupt: w.interrupt,
 	})
-	srv.SetRetrySafeTurnFunctions(server.RetrySafeTurnFunctions{Start: w.start, Interrupt: w.interrupt})
 	srv.SetACPPermissionResolver(w.resolvePermission)
+	if resume != "" && !resumeFailed {
+		// A restored session supersedes the failure an earlier binding left,
+		// and a failed resume that built no diagnostic must not leave that
+		// failure beside its own. The clear precedes every failure the worker
+		// publishes: a restored session shows no failure, and a failed resume
+		// shows its own title with only the diagnostic it built, if any.
+		if err := acpbridge.ClearHarnessFailure(stateDir, id); err != nil {
+			serveLogf(deps.serveDiag, id, "ACP resume: could not clear the thread's harness failure: %v", err)
+		}
+	}
 	if !harnessBound {
 		if resumeFailed {
 			// The diagnostic is in place before the failure status announces
@@ -586,11 +579,6 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		srv.SetACPHarnessFailure("Saved conversation. This harness could not restore its session. Start a new thread to continue.")
 		serveLogf(deps.serveDiag, id, "ACP history only: %v", openErr)
-	} else if resume != "" {
-		// A restored session supersedes the failure an earlier binding left.
-		if err := acpbridge.ClearHarnessFailure(stateDir, id); err != nil {
-			serveLogf(deps.serveDiag, id, "ACP resume: could not clear the thread's harness failure: %v", err)
-		}
 	}
 	entry := serveOwnerEntry(listener, id, ref, cwd, stateDir, token)
 	entry.Agent = profileID
@@ -611,6 +599,10 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 		}
 		w.observeExit(child)
 	}
+	w.mu.Lock()
+	w.startNextLocked()
+	w.publishQueueLocked()
+	w.mu.Unlock()
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
 

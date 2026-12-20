@@ -43,10 +43,27 @@ struct HarnessReconnectBar: View {
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                if let diagnostic {
-                    HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
-                } else if let model = scope.thread.model, let threadFailure = model.harnessFailure {
-                    HarnessDiagnosticView(diagnostic: threadFailure, text: model.harnessFailureText)
+                // Each diagnostic source gets its own disclosure, so a newly
+                // shown report starts closed.
+                if let model = scope.thread.model {
+                    switch HarnessDiagnosticPlacement.choose(
+                        needsHarnessReconnect: model.needsHarnessReconnect,
+                        hasRefusedResume: diagnostic != nil,
+                        hasSavedFailure: model.harnessFailure != nil)
+                    {
+                    case .reconnectBarRefusedResume:
+                        if let diagnostic {
+                            HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
+                                .id(true)
+                        }
+                    case .reconnectBarSavedFailure:
+                        if let failure = model.harnessFailure {
+                            HarnessDiagnosticView(diagnostic: failure, text: model.harnessFailureText)
+                                .id(false)
+                        }
+                    case .failureBarSavedFailure, .none:
+                        EmptyView()
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

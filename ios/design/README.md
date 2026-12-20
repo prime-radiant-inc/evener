@@ -545,9 +545,11 @@ opened stays open per conversation on the phone, across leaving, reopening
 and a relaunch. Each notice folds alone. Only a level change made on the
 phone resets what is open.
 
-An opened notice can be copied: "Its words can be selected, and touch and
-hold copies the whole notice, as a sent message does. A tap still folds
-it." (board 3).
+A long notice has the sent message's menu on touch and hold, folded or
+opened: Quote in reply, Select text…, Copy, Share. Copy takes the whole
+notice, and Select text… opens the sheet where any range can be picked. In
+a read-only transcript of another agent the menu is Copy and Share only
+(board 3). A tap still folds and opens it.
 
 The taps are: a stretch's count line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
@@ -687,12 +689,13 @@ the same change.
 | Option row: 12 inside at the sides, `block` radius | `OptionButtonStyle`: 16 at the sides, corner 14 |
 | Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size |
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
+| A long notice has the sent message's menu on touch and hold, folded or opened (board 3) | Only a notice that opens in its own line gets it: `FoldedNotice` (`Transcript/NoticeViews.swift`) attaches `messageMenu` only when `NoticeWords.wholeText` is set. Two kinds get none. A notice whose long text opens beneath a short caption (a compaction summary, handed-over notes, a refreshed memory, a hook's output) opens a body with `textSelection(.enabled)` and no menu, so nothing copies the whole notice. A notification row's folded words (`NotificationRow` in `NoticeViews.swift` calls `FoldedNotice` without `wholeText`) have no menu either |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
 | An opened notice's words can be selected, and touch and hold copies the whole notice, as on a sent message (board 3) | A long notice that opens in its own line (`NoticeWords.wholeText`) carries `messageMenu` (`MessageBubbles.swift`) on its fold `Button` in `FoldedNotice` (`NoticeViews.swift`), folded or open: Copy takes the whole notice wherever it is drawn. Its words are selected through the menu's Select text sheet, not in the line, which stays one button; the sheet is offered only where `ConversationView` supplies `messageQuotes`, so in a read-only transcript of another agent (`PushedView`, `AppShell.swift`) the menu has Copy and Share only, as on a sent message there. A notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body and has no `messageMenu`: touch and hold selects a word of the body, and nothing copies the whole notice |
 | "Open working file, Agent, Identifiers and Open in Safari all use" the quiet link row (board 19) | The Agent row is `AgentTranscriptRows` (`MachineryLines.swift`) inside `DestinationRow`, in `.supporting` style with the name in ink and no hairline from the mark column. It keeps what `EvidenceLinkRow` has no place for: the id beside agents that share a name, the "Show more" row past 20 agents, and the hint that it opens the agent's conversation |
 | Identifiers is a link row (board 19) | `IdentifiersFold` (`EvidenceBody.swift`) opens the ids in place under a fold row (`FoldLine`) |
-| A launch page's head (board 19) shows no state for an agent that has stopped | The head shows the "Stopped" word, with no mark, when the roster lists the agent and its run ended in a stop (`EvidenceHeader.state`, `EvidenceView.swift`; the word is `StateWords.agentStopped`, shared with the Agents list) |
+| The subject line names the call's subject: a job checked or stopped takes the job's command (an agent's job the agent's name), a watch inspected or cleared its note, or with no note a readable name for what it watches (a job's command, an agent's name, "This session", "The session that started this one"; a clear finds the watch among the session's watches by its id when exactly one has it, else the readable name of what it watched, else none), never an id, a message its recipient's name (board 19) | `EvidenceHeader.subject` (`EvidenceView.swift:233-247`) takes `ToolEvidence.subject(requestedBy:agent:)`, which names a file, command, address, pattern, folder, skill or named launch. Pages for `job_status`, `job_stop`, `job_watch`, `delegate_send` and `job_send_message` get no subject line. A message page without an agent row names its recipient as a "To" title in the body (`EvidenceBody.swift:134`), not in the head. A removed saved link (`urls_remove`, `.housekeeping`) has no subject, as the board says |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
@@ -770,11 +773,13 @@ case in the type. What changes is layout.
   an agent".
 - An evidence page's title is a short past-tense phrase: "Ran a command",
   "Sent a message", "Edited a file", "Read a file", "Searched files". A
-  tool's raw name is a machine's word: it goes in the subject line in SF
-  Mono (`EvidenceHead`, `EvenerUI/Evidence/EvidenceHead.swift`, which
-  sets the subject, the intent in italic and the facts line), never in a
-  title (`EvidenceWords.swift`), and a page for a tool without its own title reads
-  "Used a tool". The job's page is titled "Job log".
+  tool the app has no page of its own for is titled "Used a tool". Its raw
+  name is a machine's word: it goes in the subject line in SF Mono
+  (`EvidenceHead`, `EvenerUI/Evidence/EvidenceHead.swift`, which sets the
+  subject, the intent in italic and the facts line), never in a title
+  (`EvidenceWords.swift`), and only on that page; it never stands in for a
+  missing subject on a page whose title says what the call did. The job's
+  page is titled "Job log".
 - On a watch's details, the "Notifies" row names the session ("This
   session", or its title). A raw reference id is never shown there; if the
   app cannot name the session, the row is left out.

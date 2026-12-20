@@ -1820,33 +1820,110 @@ describe("a start the hub answers with an error (#3104)", () => {
 	it("a refused start keeps the harness diagnostic", async () => {
 		const { store } = refusing(
 			new WireError("harness could not start", -32602, {
+				evenerErrorInfo: "invalidParams",
 				mutationOutcome: "notAccepted",
-				diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+				diagnostic: { id: "pi", launcher: "session", class: "sandbox_refused", headline: "H", nextStep: "N" },
 				diagnosticText: "DETAIL-MARKER",
 			}),
 		);
 		await store.getState().setCwd("/project", false);
 		store.getState().setPrompt("go");
 		expect(await store.getState().submit()).toEqual({ status: "failed" });
-		expect(store.getState().diagnostic?.diagnostic.class).toBe("initialize_failed");
+		expect(store.getState().diagnostic?.diagnostic.class).toBe("sandbox_refused");
 		expect(store.getState().diagnostic?.text).toBe("DETAIL-MARKER");
 		expect(store.getState().prompt).toBe("go");
 	});
 
+	async function failedStart() {
+		const store = createNewSessionStore("hub-a");
+		store.getState().bind(
+			createNewSessionService({
+				request: async (method: string) => {
+					if (method === "evener/harnesses/list")
+						return {
+							data: [
+								{ id: "pi", label: "Pi", kind: "acp" },
+								{ id: "other", label: "Other", kind: "acp" },
+							],
+						};
+					if (method === "thread/start")
+						throw new WireError("harness refused", -32602, {
+							evenerErrorInfo: "invalidParams",
+							mutationOutcome: "notAccepted",
+							diagnostic: { id: "pi", launcher: "session", class: "sandbox_refused", headline: "H", nextStep: "N" },
+							diagnosticText: "TEXT-MARKER",
+						});
+					return { data: [] };
+				},
+			} as unknown as ConversationClientLike),
+		);
+		await store.getState().loadHarnesses();
+		store.getState().selectHarness("pi");
+		await store.getState().setCwd("/project", false);
+		store.getState().setPrompt("go");
+		expect(await store.getState().submit()).toEqual({ status: "failed" });
+		expect(store.getState().diagnostic).not.toBeNull();
+		return store;
+	}
+
+	it("a start's diagnostic leaves with the harness or host that failed", async () => {
+		const byHarness = await failedStart();
+		const message = byHarness.getState().error;
+		byHarness.getState().selectHarness("other");
+		expect(byHarness.getState().diagnostic).toBeNull();
+		expect(byHarness.getState().error).toBe(message);
+
+		const byHost = await failedStart();
+		await byHost.getState().changeHost("paradise-park", "paradise-park");
+		expect(byHost.getState().diagnostic).toBeNull();
+		expect(byHost.getState().error).toBe(message);
+	});
+
+	it("a setup that moves the harness or host clears the start's diagnostic and keeps its error", async () => {
+		const byHarness = await failedStart();
+		const message = byHarness.getState().error;
+		const { source } = byHarness.getState();
+		byHarness
+			.getState()
+			.applySetup({ host: source, harness: "other", cwd: "/project", model: null, effort: "", overrides: {} });
+		expect(byHarness.getState().diagnostic).toBeNull();
+		expect(byHarness.getState().error).toBe(message);
+
+		const byHost = await failedStart();
+		byHost
+			.getState()
+			.applySetup({ host: "paradise-park", harness: "pi", cwd: "/project", model: null, effort: "", overrides: {} });
+		expect(byHost.getState().diagnostic).toBeNull();
+		expect(byHost.getState().error).toBe(message);
+	});
+
+	it("a setup that keeps the host and harness keeps the start's diagnostic", async () => {
+		const store = await failedStart();
+		const { source, harness } = store.getState();
+		store.getState().applySetup({ host: source, harness, cwd: "/project", model: null, effort: "", overrides: {} });
+		expect(store.getState().diagnostic).not.toBeNull();
+	});
+
 	it("an uncertain start keeps the harness diagnostic too", async () => {
 		const { store } = refusing(
-			new WireError("no answer", -32603, { diagnostic: { class: "initialize_timeout", headline: "H", nextStep: "N" } }),
+			new WireError("no answer", -32603, {
+				evenerErrorInfo: "mutationOutcomeUnknown",
+				mutationOutcome: "unknown",
+				retryDisposition: "blocked",
+				diagnostic: { id: "pi", launcher: "session", class: "timed_out", headline: "H", nextStep: "N" },
+			}),
 		);
 		await store.getState().setCwd("/project", false);
 		store.getState().setPrompt("go");
 		expect(await store.getState().submit()).toEqual({ status: "failed" });
-		expect(store.getState().diagnostic?.diagnostic.class).toBe("initialize_timeout");
+		expect(store.getState().diagnostic?.diagnostic.class).toBe("timed_out");
 	});
 
 	it("a start failure without a diagnostic has none, and a new submit clears a stale one", async () => {
 		let failure: Error = new WireError("refused", -32602, {
+			evenerErrorInfo: "invalidParams",
 			mutationOutcome: "notAccepted",
-			diagnostic: { class: "initialize_failed", headline: "H", nextStep: "N" },
+			diagnostic: { id: "pi", launcher: "session", class: "sandbox_refused", headline: "H", nextStep: "N" },
 		});
 		const store = createNewSessionStore("hub-a");
 		store.getState().bind(

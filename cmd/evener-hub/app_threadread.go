@@ -1726,7 +1726,7 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return thread
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindForRead(ref.ThreadID)
 	if !ok {
 		return thread
 	}
@@ -2253,6 +2253,9 @@ func pastEntryThreadForDegradedRead(ctx context.Context, cfg hubcore.WebConfig, 
 	// read.
 	thread = stampSavedScratchDir(ctx, cfg, entry, thread, scratchDirFromMeta(entry.Row().Meta()))
 	thread = stampPastHumanNote(entry, thread)
+	if !isMetadataRead(ctx) {
+		thread = stampSavedHarnessFailure(entry, thread)
+	}
 	return annotateThreadProject(thread), nil
 }
 
@@ -2284,6 +2287,23 @@ func stampPastHumanNote(entry hubcore.PastEntry, thread appwire.Thread) appwire.
 		return thread
 	}
 	thread.Evener.HumanNote = note
+	return thread
+}
+
+// stampSavedHarnessFailure stamps the thread's saved harness failure and its
+// rendered text. An unreadable file leaves the thread without the diagnostic:
+// the read still serves the history and offers Resume.
+func stampSavedHarnessFailure(entry hubcore.PastEntry, thread appwire.Thread) appwire.Thread {
+	if thread.Evener.Harness == "" {
+		return thread
+	}
+	d, found, err := acpbridge.LoadHarnessFailure(entry.StateDir, entry.Row().ID)
+	if err != nil || !found {
+		return thread
+	}
+	wire := diagwire.Wire(d)
+	thread.Evener.HarnessFailure = &wire
+	thread.Evener.HarnessFailureText = acpdiag.Render(d)
 	return thread
 }
 
@@ -2416,14 +2436,8 @@ func projectPastEntryThread(ctx context.Context, cfg hubcore.WebConfig, entry hu
 	if projection.tasks {
 		thread.Evener.Tasks = persistedTaskAggregate(entry.StateDir, row.ID)
 	}
-	if projection.harnessFailure && thread.Evener.Harness != "" {
-		// An unreadable file leaves the thread without the diagnostic: the
-		// read still serves the history and offers Resume.
-		if d, found, err := acpbridge.LoadHarnessFailure(entry.StateDir, row.ID); err == nil && found {
-			wire := diagwire.Wire(d)
-			thread.Evener.HarnessFailure = &wire
-			thread.Evener.HarnessFailureText = acpdiag.Render(d)
-		}
+	if projection.harnessFailure {
+		thread = stampSavedHarnessFailure(entry, thread)
 	}
 	if projection.diagnostics {
 		delegates, delegateDiagnostics, err := pastEntryDelegateStatus(ctx, entry, meta)

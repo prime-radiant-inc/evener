@@ -299,6 +299,13 @@ type Server struct {
 	// the moments it changes. It is NEVER consulted by a read.
 	appEnvelopeSource           ThreadEnvelopeSource
 	appEnvelopeSourceGeneration uint64
+	// clientMutationProjection samples the input queue and pending mutations
+	// for an owner with no native session (an ACP worker). It supplies only the
+	// queue facet; every other facet stays with the event carriers.
+	clientMutationProjection func() (appwire.QueueState, []appwire.PendingMutation)
+	// clientConversationProvenance samples the materialized input provenance
+	// for an owner with no native session (an ACP worker).
+	clientConversationProvenance func() *appwire.ConversationProvenanceState
 	// appActivity is the root tree's pulse meter (S5). The projection commits
 	// feed it and the thread list reads it, all under mu; see activityMeter.
 	appActivity activityMeter
@@ -460,7 +467,7 @@ func NewServer(cfg ServerConfig) *Server {
 				ThreadList:                 true,
 				ThreadTurnsList:            true,
 				TurnStart:                  true,
-				TurnSteer:                  native,
+				TurnSteer:                  true,
 				ThreadClear:                native,
 				ThreadShutdown:             true,
 				ForkFromTurn:               false,

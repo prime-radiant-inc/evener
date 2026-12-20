@@ -454,6 +454,18 @@ lifetime stay put, `--wait-lock` is dropped, and session daemons keep running.
 The exec releases `hub.lock` and the listener; the replacement re-acquires the
 lock. Rediscover the bound address before reconnecting.
 
+The replacement binds its listener before it writes the session-search mirror.
+Startup scans the session tree, reclaims a legacy mirror when one is present,
+installs the resident rows, and binds; the first background sweep then
+publishes the mirror, which on a large index takes minutes. Until that publish
+lands, session search answers from the resident rows, and a rename, a fork, or
+any other request-side scan installs its rows and answers the same way: the
+publish already owed mirrors them, so no request waits for it. A graceful stop
+during the write cancels it instead of waiting for the whole rewrite. `evener
+hub endpoint --json` reports the new boot once the replacement is healthy. The
+listener binds before the mirror rewrite, so how large the search mirror is
+never delays a restart's serving window.
+
 Under systemd, set `KillMode=process` in the unit's `[Service]` section:
 
 ```ini

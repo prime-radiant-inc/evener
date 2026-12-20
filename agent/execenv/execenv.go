@@ -66,6 +66,9 @@ type ExecResult struct {
 	// same way.
 	StdoutTruncated bool `json:"stdout_truncated,omitempty"`
 	StderrTruncated bool `json:"stderr_truncated,omitempty"`
+	// exitStatusKnown records that ExitCode came from the child's own wait
+	// status rather than a synthetic fallback for a failed run or pipe error.
+	exitStatusKnown bool
 }
 
 // Truncated reports a capture whose per-stream cap tripped: ErrOutputTruncated

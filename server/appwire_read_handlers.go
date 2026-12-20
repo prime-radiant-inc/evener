@@ -35,9 +35,15 @@ func (s *Server) registerAppWireHandlers() {
 	appserver.HandleTyped(router, appwire.MethodEvenerMutationStatus, s.handleAppMutationStatus)
 	if s.acpHarness != "" {
 		// An ACP root has no native Session, so only the verbs its own
-		// headless handlers serve are registered on it. An opted-in root
-		// serves the shared-notes and task surface; every other native
-		// session verb stays off every ACP thread.
+		// headless handlers serve are registered on it. Human input control
+		// rides the shared retry-safe turn callbacks the worker wires.
+		appserver.HandleTyped(router, appwire.MethodTurnSteer, s.handleAppTurnSteer)
+		appserver.HandleTyped(router, appwire.MethodTurnQueue, s.handleAppTurnQueue)
+		appserver.HandleTyped(router, appwire.MethodTurnDrainAsSteer, s.handleAppTurnDrainAsSteer)
+		appserver.HandleTyped(router, appwire.MethodTurnPromoteQueuedAsSteer, s.handleAppTurnPromoteQueuedAsSteer)
+		appserver.HandleTyped(router, appwire.MethodTurnCancelQueued, s.handleAppTurnCancelQueued)
+		// An opted-in root serves the shared-notes and task surface; every
+		// other native session verb stays off every ACP thread.
 		if s.mcpToolsEnabled {
 			appserver.HandleTyped(router, appwire.MethodNotesHumanSet, s.handleAppNotesHumanSet)
 			appserver.HandleTyped(router, appwire.MethodUrlsRemove, s.handleAppUrlsRemove)

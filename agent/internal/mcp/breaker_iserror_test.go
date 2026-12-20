@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -111,11 +110,6 @@ func TestMCPBreaker_IdenticalBodiesNudgeWithoutIsError(t *testing.T) {
 	})
 	env := &agenttest.FakeEnv{WorkDir: t.TempDir()}
 	call := llm.ToolCallData{ID: "c", Name: "s__probe", Arguments: json.RawMessage(`{}`)}
-	// The nudge counts the actual streak (Jesse ruling 2026-08-07), so each
-	// call expects its own number.
-	nudgeAt := func(count int) string {
-		return fmt.Sprintf("You have now made this same call and received the identical result %d times in a row. Repeating it will not change the answer — use the result you already have, or change your approach. If you are repeating it to wait for something, end your turn with communicate (next=\"log_quietly_and_end_turn\" and a brief wait note): the completion wakes you, and to wake on a condition you set a job_watch with output_match.", count)
-	}
 
 	first := reg.ExecuteCall(ctx, env, call)
 	if first.IsError {
@@ -133,7 +127,8 @@ func TestMCPBreaker_IdenticalBodiesNudgeWithoutIsError(t *testing.T) {
 		if !strings.HasPrefix(res.Output, body) {
 			t.Errorf("call %d dropped the result body: %q", n, res.Output)
 		}
-		if !strings.HasSuffix(res.Output, nudgeAt(n)) {
+		nudge, ok := strings.CutPrefix(res.Output, body+"\n\n")
+		if !ok || !tool.IsBreakerNudge(nudge) {
 			t.Errorf("call %d missing the repetition nudge for count %d: %q", n, n, res.Output)
 		}
 		if got := requests.Load(); got != int64(n) {

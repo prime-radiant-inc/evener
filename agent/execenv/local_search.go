@@ -216,7 +216,10 @@ func buildRipgrepArgs(outputMode string, caseInsensitive bool, globFilter, patte
 }
 
 func buildRipgrepArgsWithFilters(outputMode string, caseInsensitive bool, globFilters []string, pattern, dir string, contextLines int) []string {
-	args := []string{"--no-heading", "--color", "never"}
+	// --line-buffered flushes each matching record so a timeout can keep the
+	// complete ones. rgCapture cancels rg once the retained cap and its tail
+	// window have arrived, bounding the extra flush cost on large match streams.
+	args := []string{"--no-heading", "--color", "never", "--line-buffered"}
 	switch outputMode {
 	case "files_with_matches":
 		args = append(args, "--files-with-matches")
@@ -273,7 +276,7 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 	// native directory walk. Best-effort disclosure helpers on the rg arm still
 	// check the caller's ctx so an expired search budget omits the note rather
 	// than failing a completed search.
-	timeout := e.effectiveGrepTimeout()
+	timeout := e.effectiveGrepTimeout(defaultGrepTimeout)
 	grepCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ctxLines := grepContextLines(contextLines)
@@ -288,18 +291,21 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		// read-only). Its kernel wrapping is M3 defense-in-depth, not something to
 		// rely on here: correctness over speed for a sandboxed session. grepNative
 		// policy-checks the base itself and skips masked subtrees.
-		return sfs.grepNativeStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.ignoreMatcherCacheFor(), e.RootDir)
+		res, err := sfs.grepNativeStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.ignoreMatcherCacheFor(), e.RootDir)
+		return finishNativeGrep(ctx, outputMode, res, err)
 	}
 
 	// Targets ripgrep cannot bound never reach it (see grepTakesNativeArm);
 	// the native walk applies the pseudo-root skip and the per-file read cap.
 	if grepTakesNativeArm(dir) {
-		return e.grepNativeSkippingStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		res, err := e.grepNativeSkippingStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		return finishNativeGrep(ctx, outputMode, res, err)
 	}
 	rg, err := e.findExecutable("rg")
 	if err != nil {
 		// Fallback to native Go regex search when ripgrep is absent
-		return e.grepNativeSkippingStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		res, err := e.grepNativeSkippingStructured(grepCtx, pattern, dir, globFilter, caseInsensitive, maxResults, outputMode, ctxLines, nil, e.RootDir)
+		return finishNativeGrep(ctx, outputMode, res, err)
 	}
 
 	args := buildRipgrepArgsWithFilters(outputMode, caseInsensitive, globFilters, pattern, dir, ctxLines)
@@ -322,8 +328,53 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 	// with the same formatter the native arm's lines go through, so the result
 	// keeps ripgrep's own exclusion rules by construction (rgCapture).
 	capture := newRgCapture(dir, filesOnly, grepRetainedBytes)
-	res, err := e.execPreparedCommandStdout(grepCtx, e.commands().Argv(rg, args...), max(1, int(timeout.Milliseconds())), e.RootDir, nil, capture)
-	if err == nil {
+	capture.oneFile = oneFile
+	capture.hasMatch = func(records string) bool {
+		return ripgrepEntriesUsable(ripgrepOutputEntries(records, dir, e.RootDir, oneFile, outputMode), outputMode)
+	}
+	// Stop rg once the retained cap plus tail window are in hand and retained
+	// output holds a complete match, instead of letting a huge match stream
+	// pay line-buffered flush costs scanning the rest of the tree.
+	matchCtx, cancelMatch := context.WithCancel(grepCtx)
+	defer cancelMatch()
+	capture.stop = cancelMatch
+	res, err := e.execPreparedCommandStdout(matchCtx, e.commands().Argv(rg, args...), max(1, int(timeout.Milliseconds())), e.RootDir, nil, capture)
+	if cerr := ctx.Err(); cerr != nil {
+		return StructuredGrepResult{}, cerr
+	}
+	capped := capture.capped()
+	partial, completed := grepRgOutcome(err, res.TimedOut, capped)
+	if completed {
+		if partial {
+			head := capture.partialHead(filesOnly, oneFile)
+			entries := ripgrepOutputEntries(head, dir, e.RootDir, oneFile, outputMode)
+			if !ripgrepEntriesUsable(entries, outputMode) {
+				if joined, ok := capture.partialContiguous(filesOnly, oneFile); ok {
+					entries = ripgrepOutputEntries(joined, dir, e.RootDir, oneFile, outputMode)
+				}
+				if !ripgrepEntriesUsable(entries, outputMode) {
+					if tail := capture.partialWindow(filesOnly, oneFile); tail != "" {
+						if tailEntries := ripgrepOutputEntries(tail, dir, e.RootDir, oneFile, outputMode); ripgrepEntriesUsable(tailEntries, outputMode) {
+							entries = tailEntries
+						}
+					}
+				}
+			}
+			kept := entries[:min(len(entries), maxResults)]
+			if !ripgrepEntriesUsable(kept, outputMode) {
+				return StructuredGrepResult{Text: grepTimeoutNoRowsSummary}, err
+			}
+			var notes []string
+			if capture.total > capture.capBytes {
+				notes = append(notes, grepRetainedTruncationNote())
+			}
+			notes = appendGrepTruncationNote(notes, len(entries), maxResults)
+			notes = append(notes, searchresult.GrepTimeoutNote)
+			if cerr := ctx.Err(); cerr != nil {
+				return StructuredGrepResult{}, cerr
+			}
+			return formatRipgrepResult(entries, notes, maxResults, true), nil
+		}
 		// Keep the first maxResults lines. In content mode that counts context
 		// lines and "--" separators too, which is what the grep tool's
 		// max_results promises ("lines, file paths, or count entries by output
@@ -340,8 +391,16 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 			source = whole
 		}
 		entries := ripgrepOutputEntries(source, dir, e.RootDir, oneFile, outputMode)
+		if capped && !ripgrepEntriesUsable(entries, outputMode) {
+			if tail := capture.partialWindow(filesOnly, oneFile); tail != "" {
+				if tailEntries := ripgrepOutputEntries(tail, dir, e.RootDir, oneFile, outputMode); ripgrepEntriesUsable(tailEntries, outputMode) {
+					entries = tailEntries
+				}
+			}
+		}
 		var notes []string
-		if view.omitted > 0 {
+		retained := view.omitted > 0 || capped
+		if retained {
 			// The capture left bytes out; the note discloses that exactly as the
 			// native arm's retained-output budget does, and the stream's last
 			// records ride in the same note so the model still sees how the
@@ -353,13 +412,11 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		// alone lost the tail of a boundary-ending cap that omitted nothing, with
 		// no disclosure at all.
 		if view.omitted > 0 || view.cut > 0 {
-			if tail := rgTailNote(view); tail != "" {
+			if tail := rgTailNote(view, capped); tail != "" {
 				notes = append(notes, tail)
 			}
 		}
-		if len(entries) > maxResults {
-			notes = append(notes, grepTruncationNote(maxResults))
-		}
+		notes = appendGrepTruncationNote(notes, len(entries), maxResults)
 		// rg skips over-cap files by --max-filesize without a trace in its
 		// output, so the same omission note the native walk's finishWalk
 		// composes is composed here, from ripgrep's own views of the tree.
@@ -373,27 +430,11 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		if err := ctx.Err(); err != nil {
 			return StructuredGrepResult{}, err
 		}
-		kept := entries[:min(len(entries), maxResults)]
-		lines := make([]string, len(kept))
-		rows := make([]StructuredGrepRow, 0, len(kept))
-		for i, ent := range kept {
-			lines[i] = ent.line
-			if ent.hasRow {
-				row := ent.row
-				row.Path = strings.Clone(row.Path)
-				row.Text = strings.Clone(row.Text)
-				rows = append(rows, row)
-			}
-		}
-		text := strings.Join(lines, "\n")
-		if len(notes) > 0 {
-			text = searchresult.WithNotes(text, notes...)
-		}
-		truncated := view.omitted > 0 || view.cut > 0 || len(entries) > maxResults || oversized > 0
-		return StructuredGrepResult{Text: text, Rows: rows, Truncated: truncated}, nil
+		truncated := retained || view.cut > 0 || len(entries) > maxResults || oversized > 0
+		return formatRipgrepResult(entries, notes, maxResults, truncated), nil
 	}
 	// Exit code 1 means "no matches" for rg.
-	if res.ExitCode == 1 {
+	if res.ExitCode == 1 && res.exitStatusKnown && !capped {
 		// A directory whose only matching files were over-cap was not
 		// searched to its end: the empty says so rather than reading as
 		// "genuinely no matches".
@@ -423,9 +464,106 @@ func (e *LocalExecutionEnvironment) GrepStructured(ctx context.Context, pattern 
 		}
 		return StructuredGrepResult{Truncated: oversized > 0}, nil
 	}
-	// The capture consumed rg's stdout, so a failed search's diagnostic shows the
-	// bounded prefix it kept beside rg's stderr.
-	return StructuredGrepResult{Text: capture.diagnostics() + res.Stderr}, err
+	// Non-timeout failures show a bounded one-line summary, never rg's raw
+	// NUL-framed stdout. The original error stays intact for typed inspection.
+	return StructuredGrepResult{Text: grepFailureSummary(res.Stderr, err)}, err
+}
+
+const grepTimeoutNoRowsSummary = "grep timed out before returning a complete match; narrow path or glob_filter"
+
+// finishNativeGrep applies the timeout result rule to an ordinary Grep native
+// dispatch: usable emitted rows become a successful partial result, while an
+// expired search with no usable row keeps its deadline error and short summary.
+func finishNativeGrep(callerCtx context.Context, outputMode string, res StructuredGrepResult, err error) (StructuredGrepResult, error) {
+	if cerr := callerCtx.Err(); cerr != nil {
+		return StructuredGrepResult{}, cerr
+	}
+	if err == nil {
+		return res, nil
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return res, err
+	}
+	if !grepRowsUsable(res.Rows, outputMode) {
+		return StructuredGrepResult{Text: grepTimeoutNoRowsSummary}, err
+	}
+	res.Text = appendGrepNote(res.Text, searchresult.GrepTimeoutNote)
+	res.Truncated = true
+	return res, nil
+}
+
+// usableGrepRow reports whether a retained row is a complete match for the
+// requested output mode rather than a context, separator or partial record.
+func usableGrepRow(row StructuredGrepRow, outputMode string) bool {
+	if row.Path == "" {
+		return false
+	}
+	switch outputMode {
+	case "files_with_matches":
+		return true
+	case "count":
+		return row.Count > 0
+	default:
+		return row.Line > 0 && !row.IsContext
+	}
+}
+
+func grepRowsUsable(rows []StructuredGrepRow, outputMode string) bool {
+	return slices.ContainsFunc(rows, func(row StructuredGrepRow) bool {
+		return usableGrepRow(row, outputMode)
+	})
+}
+
+func ripgrepEntriesUsable(entries []ripgrepEntry, outputMode string) bool {
+	return slices.ContainsFunc(entries, func(ent ripgrepEntry) bool {
+		return ent.hasRow && usableGrepRow(ent.row, outputMode)
+	})
+}
+
+// appendGrepNote keeps existing notes and appends note as the last one.
+func appendGrepNote(text, note string) string {
+	entries, notes := searchresult.Split(text)
+	if notes == "" {
+		return searchresult.WithNotes(entries, note)
+	}
+	return searchresult.WithNotes(entries, notes, note)
+}
+
+func formatRipgrepResult(entries []ripgrepEntry, notes []string, maxResults int, truncated bool) StructuredGrepResult {
+	kept := entries[:min(len(entries), maxResults)]
+	lines := make([]string, len(kept))
+	rows := make([]StructuredGrepRow, 0, len(kept))
+	for i, ent := range kept {
+		lines[i] = ent.line
+		if ent.hasRow {
+			row := ent.row
+			row.Path = strings.Clone(row.Path)
+			row.Text = strings.Clone(row.Text)
+			rows = append(rows, row)
+		}
+	}
+	text := strings.Join(lines, "\n")
+	if len(notes) > 0 {
+		text = searchresult.WithNotes(text, notes...)
+	}
+	return StructuredGrepResult{Text: text, Rows: rows, Truncated: truncated}
+}
+
+func appendGrepTruncationNote(notes []string, entryCount, maxResults int) []string {
+	if entryCount > maxResults {
+		return append(notes, grepTruncationNote(maxResults))
+	}
+	return notes
+}
+
+// grepRgOutcome classifies the rg wait result. A reported deadline keeps the
+// timeout path even if the capture hit its cap while draining; capture-initiated
+// cancellation is recovered only when no different command error was reported,
+// so genuine child failures remain failures.
+func grepRgOutcome(err error, timedOut, capped bool) (partial, completed bool) {
+	partial = timedOut && errors.Is(err, context.DeadlineExceeded)
+	completed = err == nil || partial || (capped && errors.Is(err, context.Canceled))
+	return partial, completed
 }
 
 // grepContextLines is the context window an optional contextLines argument
@@ -498,12 +636,12 @@ func (e *LocalExecutionEnvironment) grepRgListFiles(ctx context.Context, rg, dir
 	}
 	args = append(args, "--", dir)
 	over := &oversizePathCounter{ctx: ctx, base: e.RootDir}
-	res, err := e.execPreparedCommandStdout(ctx, e.commands().Argv(rg, args...), max(1, int(e.effectiveGrepTimeout().Milliseconds())), e.RootDir, nil, over)
+	res, err := e.execPreparedCommandStdout(ctx, e.commands().Argv(rg, args...), max(1, int(e.effectiveGrepTimeout(defaultGrepTimeout).Milliseconds())), e.RootDir, nil, over)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
 			return 0, cerr
 		}
-		if res.ExitCode != 0 && res.ExitCode != 1 {
+		if res.ExitCode != 0 && (res.ExitCode != 1 || !res.exitStatusKnown) {
 			return 0, err
 		}
 	}
@@ -959,5 +1097,5 @@ func (e *LocalExecutionEnvironment) grepNativeSkippingStructured(ctx context.Con
 		}
 	}
 	out, err := walk.run()
-	return StructuredGrepResult{Text: out, Rows: a.rows, Truncated: a.resultTruncated()}, err
+	return a.structured(out), err
 }

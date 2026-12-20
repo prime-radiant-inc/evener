@@ -11,6 +11,11 @@ package searchresult
 
 import "strings"
 
+// GrepTimeoutNote is the fixed note on a grep result whose search budget
+// expired after at least one complete match was produced. It is a note, never
+// an entry, and clients that clip a large result preserve this exact line.
+const GrepTimeoutNote = "[grep timed out; partial results. Narrow path or glob_filter.]"
+
 // WithNotes is a result listing entries, then notes after a blank line. With
 // no entries the result starts with that blank line, so a note never reads as
 // an entry.

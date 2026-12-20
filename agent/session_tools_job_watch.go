@@ -27,15 +27,24 @@ func managerWatchDefinition(def llm.ToolDefinition) llm.ToolDefinition {
 				"required":   []string{"scope"}},
 		},
 	}
-	def.Description += " In a Manager session, operation=create and hub={ref,events,completion} watches one local or remote session. A hub create takes the ordinary `note` payload (it comes back with every fire) and `every` where the hub object selects exactly one event kind (each Nth matching observation fires); ordinary arguments a session watch cannot express are refused naming the argument. hub={scope:\"top_level\"} is one aggregate global roster watch with fixed events: new, needs_you, error, disappeared; events and completion cannot be selected for this scope. Re-register the same roster watch — hub={\"scope\":\"top_level\"} with the same note — after resync for a fresh snapshot. Completion fires when the watched turn is accepted as ended, including targets that do not offer an end reason, such as delegates and headless sessions. Active or question-pending watches retain their turn across reconnect; fresh idle watches catch up only with the latest recorded work. Connection loss suspends, target replacement ends a target watch, and Manager runtime restart requires re-registration."
+	def.Description += " In a Manager session, operation=create and hub={ref,events,completion} watches one local or remote session; a hub create selects its target and events inside `hub`, not with a top-level trigger. A hub create takes the ordinary `note` payload (it comes back with every fire) and `every` where the hub object selects exactly one event kind (each Nth matching observation fires); ordinary arguments a session watch cannot express are refused naming the argument. hub={scope:\"top_level\"} is one aggregate global roster watch with fixed events: new, needs_you, error, disappeared; events and completion cannot be selected for this scope. Re-register the same roster watch — hub={\"scope\":\"top_level\"} with the same note — after resync for a fresh snapshot. Completion fires when the watched turn is accepted as ended, including targets that do not offer an end reason, such as delegates and headless sessions. Active or question-pending watches retain their turn across reconnect; fresh idle watches catch up only with the latest recorded work. Connection loss suspends, target replacement ends a target watch, and Manager runtime restart requires re-registration."
 	def.Parameters = params
 	return def
 }
 
-func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	if _, hub := args["hub"]; hub {
-		return s.configureHubWatchRuntime(ctx, args)
+var errHubWatchUnavailable = errors.New("invalid_request: a hub watch needs a Manager with hub-enabled job_watch; `hub` is unavailable here. " +
+	`Hand roster monitoring to a Manager, or omit hub and watch an observable source (for one running shell job: job_watch(operation="create", source="<job_id>", progress_interval_ms=120000))`)
+
+// rejectHubWatchArgs refuses Manager-only hub selectors before schema repair can
+// drop them and leave an ordinary session with a terse missing-source error.
+func rejectHubWatchArgs(args map[string]any) error {
+	if _, ok := args["hub"]; !ok {
+		return nil
 	}
+	return errHubWatchUnavailable
+}
+
+func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
 	jm, err := sessionJobManager(s)
 	if err != nil {
 		return "", err
@@ -46,7 +55,7 @@ func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]an
 	}
 	a.ResultTool = s.resultToolName()
 	if a.Operation == "create" && watchArgsIsTimer(a) && s.cfg.TurnEndsProcess {
-		return "", errors.New("invalid_request: timers need a session that outlives the turn")
+		return "", fmt.Errorf("invalid_request: timers need a session that outlives the turn. No timer was armed. Hand off the requested timing and purpose through %s (next=\"send_and_end_turn\", content, plus schema-valid output when required) so a persistent session can arm the timer", s.resultToolName())
 	}
 	var res watchResult
 	switch a.Operation {

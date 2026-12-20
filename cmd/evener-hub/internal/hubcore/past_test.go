@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -53,7 +54,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRow(t *testing.T) {
 	const id = "02wMz5Txv1C3Hut0M8GCeB"
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "scanned-v1", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	fired := 0
@@ -120,7 +121,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowOnRename(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "old-name", NameUpdatedAt: base, UpdatedAt: base})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	fired := 0
@@ -221,7 +222,7 @@ func fuzzScenarioPastIndex_DeletedSessionEvictedAfterRacedRebuildSwap(t *testing
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = idx.Rebuild()
+		_, _ = idx.RebuildContext(context.Background())
 	}()
 	<-paused // the scan saw the session and is paused before its swap
 
@@ -274,7 +275,7 @@ func fuzzScenarioPastIndex_DeletedSessionEvictedWhenRebuildSwapsBeforeProbe(t *t
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = idx.Rebuild()
+		_, _ = idx.RebuildContext(context.Background())
 	}()
 	<-paused // the scan saw the session and is paused before its swap
 
@@ -335,7 +336,7 @@ func fuzzScenarioPastIndex_IndeterminateProbeMissDoesNotEvict(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = idx.Rebuild()
+		_, _ = idx.RebuildContext(context.Background())
 	}()
 	<-paused
 
@@ -381,7 +382,7 @@ func fuzzScenarioPastIndex_TimestampNeutralFoldFiresOnChange(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	fired := 0
@@ -547,7 +548,7 @@ func fuzzScenarioPastIndex_RebuildPrunesStaleIDGenerations(t *testing.T) {
 	if !hasFence {
 		t.Fatal("UpdateMeta did not advance the id's generation")
 	}
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	idx.mu.RLock()
@@ -665,7 +666,7 @@ func fuzzScenarioPastIndex_FindReProbesSessionCreatedDuringRebuild(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = idx.Rebuild()
+		_, _ = idx.RebuildContext(context.Background())
 	}()
 	<-paused // the scan saw an empty projects root and is paused before its swap
 
@@ -715,7 +716,7 @@ func fuzzScenarioPastIndex_FindDoesNotResurrectSessionRemovedByRebuild(t *testin
 		if err := os.Remove(sessionMetaPath(proj, id)); err != nil {
 			t.Errorf("remove meta: %v", err)
 		}
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Errorf("Rebuild: %v", err)
 		}
 	}
@@ -793,7 +794,7 @@ func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T)
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -804,7 +805,7 @@ func fuzzScenarioPastIndex_StaleProbeDoesNotClobberNewerIndexedRow(t *testing.T)
 
 	// External timestamp-neutral re-save to v2, indexed by a concurrent Rebuild.
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base, ForkLabel: "child"})
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := idx.findCached(id); got.Row().ForkLabel != "child" {
@@ -863,7 +864,7 @@ func fuzzScenarioPastIndex_FoldReplacesStalerIndexedRowWithoutTimestampChange(t 
 			}
 			writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "s", UpdatedAt: base, NameUpdatedAt: base})
 			idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-			if _, err := idx.Rebuild(); err != nil {
+			if _, err := idx.RebuildContext(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 
@@ -943,7 +944,7 @@ func fuzzScenarioPastIndex_RebuildLoadsAllMetas(t *testing.T) {
 	})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	got := idx.All()
@@ -990,7 +991,7 @@ func fuzzScenarioPastIndex_RebuildOrdersByUpdatedCreatedTitleAndID(t *testing.T)
 	})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1022,7 +1023,7 @@ func fuzzScenarioPastIndex_Search(t *testing.T) {
 		OriginalPrompt: "refactor auth flow",
 	})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := idx.Search("auth", 50, 0)
@@ -1055,7 +1056,7 @@ func fuzzScenarioPastIndex_SearchMatchesGeneratedName(t *testing.T) {
 	})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := idx.Search("cheap model", 50, 0)
@@ -1076,7 +1077,7 @@ func fuzzScenarioPastIndex_SearchSQLiteFTSMatchesGeneratedName(t *testing.T) {
 	})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := idx.Search("cheap model", 50, 0)
@@ -1104,7 +1105,7 @@ func fuzzScenarioPastIndex_SearchUsesSQLiteFTSWhenConfigured(t *testing.T) {
 
 	dbPath := filepath.Join(root, ".evener", "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dbPath); err != nil {
@@ -1147,7 +1148,7 @@ func fuzzScenarioPastIndex_SearchWithSQLitePreservesSubstringMatches(t *testing.
 	})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := idx.Search("auth", 50, 0)
@@ -1179,7 +1180,7 @@ func fuzzScenarioPastIndex_SearchWithSQLiteMergesFTSAndSubstringMatches(t *testi
 	})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := idx.Search("auth cleanup", 50, 0)
@@ -1212,7 +1213,7 @@ func fuzzScenarioPastIndex_SQLiteIndexUsesPrivateFilePermissions(t *testing.T) {
 	}
 	dbPath := filepath.Join(indexDir, "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	dirInfo, err := os.Stat(indexDir)
@@ -1243,7 +1244,7 @@ func fuzzScenarioPastIndex_SearchFallsBackWhenSQLiteUnavailable(t *testing.T) {
 	})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), root))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got := idx.Search("auth", 50, 0)
@@ -1263,7 +1264,7 @@ func fuzzScenarioPastIndex_Pagination(t *testing.T) {
 		})
 	}
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	page1 := idx.Search("", 2, 0)
@@ -1283,7 +1284,7 @@ func fuzzScenarioPastIndex_Find(t *testing.T) {
 		UpdatedAt: time.Now(),
 	})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
@@ -1304,7 +1305,7 @@ func fuzzScenarioPastIndex_FindRefreshesNewSessionOnMiss(t *testing.T) {
 	_ = os.MkdirAll(proj, 0o755)
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := idx.Find("02wMz5Txv8Vo4rqb3QYZuV"); ok {
@@ -1330,7 +1331,7 @@ func fuzzScenarioPastIndex_FindWithMalformedGlob(t *testing.T) {
 	// Rebuild must propagate the glob compile error rather than swallow it: a
 	// silently-ignored ErrBadPattern leaves the index empty so Find still
 	// reports false, masking the lost error.
-	if _, err := idx.Rebuild(); !errors.Is(err, filepath.ErrBadPattern) {
+	if _, err := idx.RebuildContext(context.Background()); !errors.Is(err, filepath.ErrBadPattern) {
 		t.Fatalf("expected Rebuild to propagate ErrBadPattern, got %v", err)
 	}
 	got, ok := idx.Find("anything")
@@ -1356,7 +1357,7 @@ func fuzzScenarioPastIndex_FindMissDoesNotRebuild(t *testing.T) {
 		UpdatedAt: time.Now(),
 	})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// A second session lands on disk after the index was built.
@@ -1415,7 +1416,7 @@ func fuzzScenarioPastIndex_FindProbeKeepsLastProject(t *testing.T) {
 		t.Fatalf("OriginalPrompt = %q, want the last project's meta", got.Row().PromptPrefix)
 	}
 	// The fold must agree with what a full Rebuild produces for the same id.
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	rebuilt, ok := idx.findCached("02wMz5Txv8Vo4rqb3QYZuV")
@@ -1437,7 +1438,7 @@ func fuzzScenarioPastIndex_FindFoldsProbedEntry(t *testing.T) {
 		UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	fired := 0
@@ -1484,7 +1485,7 @@ func fuzzScenarioPastIndex_FindFoldWritesFTS(t *testing.T) {
 		t.Fatal(err)
 	}
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1528,7 +1529,7 @@ func fuzzScenarioPastIndex_SearchRepairsStaleFTS(t *testing.T) {
 		OriginalPrompt: "fts-repair-needle",
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1574,7 +1575,7 @@ func fuzzScenarioPastIndex_FailedPublishMarksFTSStale(t *testing.T) {
 		OriginalPrompt: "fts-failed-publish-needle",
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1640,7 +1641,7 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	writeMeta(t, projB, schema.SessionMeta{ID: dupID, Name: "from-b", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if all := idx.All(); len(all) != 1 {
@@ -1657,7 +1658,7 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	decodes := countRebuildDecodes(t)
 	for range 3 {
 		idx.UpdateMeta(dupID, schema.SessionMeta{ID: dupID, Name: "from-b", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1676,7 +1677,7 @@ func fuzzScenarioPastIndex_RebuildDedupesDuplicateSessionIDs(t *testing.T) {
 	// A rewrite in the losing project moves its identity but must not take the
 	// win: the next rebuild still serves the last project's row.
 	writeMeta(t, projA, schema.SessionMeta{ID: dupID, Name: "from-a2", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	entry, ok := idx.Lookup(dupID)
@@ -1710,7 +1711,7 @@ func fuzzScenarioPastIndex_FindSkipsUnlistableSessionsDir(t *testing.T) {
 	defer func() { _ = os.Chmod(sessions, 0o755) }()
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1739,7 +1740,7 @@ func fuzzScenarioPastIndex_RebuildFTSError(t *testing.T) {
 		t.Fatal(err)
 	}
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	// The Rebuild should succeed even though rebuildFTS failed.
@@ -1759,7 +1760,7 @@ func fuzzScenarioPastIndex_Rows(t *testing.T) {
 		UpdatedAt: time.Now(),
 	})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	rows := idx.Rows()
@@ -1778,7 +1779,7 @@ func fuzzScenarioPastIndex_SearchFTSSpecialCharsOnly(t *testing.T) {
 		OriginalPrompt: "fix auth",
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(root, ".evener", "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// A special-char-only query yields no FTS tokens, so ftsQuery must return ""
@@ -1865,16 +1866,16 @@ func fuzzScenarioPastIndexOnChangeFiresOnContentDeltaOnly(t *testing.T) {
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
 	fired := 0
 	idx.SetOnRootChange(func() { fired++ })
-	_, _ = idx.Rebuild() // first content load: delta vs empty → fires
+	_, _ = idx.RebuildContext(context.Background()) // first content load: delta vs empty → fires
 	if fired != 1 {
 		t.Fatalf("first rebuild with content should fire once, got %d", fired)
 	}
-	_, _ = idx.Rebuild() // identical content → no delta → no fire
+	_, _ = idx.RebuildContext(context.Background()) // identical content → no delta → no fire
 	if fired != 1 {
 		t.Fatalf("re-rebuild with no delta must not fire, got %d", fired)
 	}
 	writeMeta("02wMz5Txv2enqVTitaig6F")
-	_, _ = idx.Rebuild() // new meta → delta → fires
+	_, _ = idx.RebuildContext(context.Background()) // new meta → delta → fires
 	if fired != 2 {
 		t.Fatalf("rebuild after new content should fire, got %d", fired)
 	}
@@ -1890,7 +1891,7 @@ func fuzzScenarioUpdateMetaReordersAndPreservesStateDir(t *testing.T) {
 		}
 	}
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
-	_, _ = idx.Rebuild()
+	_, _ = idx.RebuildContext(context.Background())
 	before, _ := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
 	renamed := before.Row().Meta()
 	renamed.Name = "renamed-title"
@@ -1932,7 +1933,7 @@ func fuzzScenarioUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 		}
 	}
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1944,7 +1945,7 @@ func fuzzScenarioUpdateMetaConcurrentWithRebuildIsRaceFree(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range iterations {
-			_, _ = idx.Rebuild()
+			_, _ = idx.RebuildContext(context.Background())
 		}
 	}()
 	go func() {
@@ -2027,7 +2028,7 @@ func fuzzScenarioPastIndex_RefreshOneRereadsChangedMetaAndReorders(t *testing.T)
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv2enqVTitaig6F", Name: "02wMz5Txv2enqVTitaig6F", UpdatedAt: base.Add(time.Minute), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if all := idx.All(); len(all) != 2 || all[0].Row().ID != "02wMz5Txv2enqVTitaig6F" {
@@ -2058,7 +2059,7 @@ func fuzzScenarioPastIndex_RefreshOneOnChangeFires(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	fired := 0
@@ -2092,7 +2093,7 @@ func fuzzScenarioPastIndex_RefreshOneNoOpsOnMissingMetaFile(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := idx.Find("02wMz5Txv1C3Hut0M8GCeB")
@@ -2218,7 +2219,7 @@ func fuzzScenarioPastIndex_IncrementalPublishLeavesUnchangedRows(t *testing.T) {
 	writeMeta(t, proj, meta(bravo, "bravo", base.Add(time.Minute), "second needle"))
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	seed := ftsMirrorRows(t, dbPath)
@@ -2280,7 +2281,7 @@ func fuzzScenarioPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute), OriginalPrompt: "drop", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	before := ftsMirrorRows(t, dbPath)
@@ -2293,7 +2294,7 @@ func fuzzScenarioPastIndex_IncrementalPublishRemovesRows(t *testing.T) {
 	if err := os.Remove(filepath.Join(proj, "sessions", bravo+".meta.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	after := ftsMirrorRows(t, dbPath)
@@ -2328,7 +2329,7 @@ func fuzzScenarioPastIndex_IncrementalPublishRecoversFromLostDB(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute), OriginalPrompt: "bravo needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2375,7 +2376,7 @@ func fuzzScenarioPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: seededID, Name: "seeded", UpdatedAt: base, OriginalPrompt: "seeded needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2394,7 +2395,7 @@ func fuzzScenarioPastIndex_SupersededPublishAbandonsStaleRebuild(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = idx.Rebuild()
+		_, _ = idx.RebuildContext(context.Background())
 	}()
 	<-reached
 
@@ -2445,7 +2446,7 @@ func fuzzScenarioPastIndex_DeltaRejectsSameCardinalityForeignDB(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: bravo, Name: "bravo", UpdatedAt: base.Add(time.Minute), OriginalPrompt: "bravo needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2524,7 +2525,7 @@ func fuzzScenarioPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: seededID, Name: "seeded", UpdatedAt: base, OriginalPrompt: "seeded needle", EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2542,7 +2543,7 @@ func fuzzScenarioPastIndex_RebuildRescanKeepsConcurrentFold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = idx.Rebuild()
+		_, _ = idx.RebuildContext(context.Background())
 	}()
 	<-reached
 
@@ -2587,7 +2588,7 @@ func fuzzScenarioPastIndex_FTSWriteUsesImmediateTransaction(t *testing.T) {
 		dsns = append(dsns, dsn)
 		return orig(driver, dsn)
 	}
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(dsns) == 0 {
@@ -2614,7 +2615,7 @@ func fuzzScenarioPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
 	writeMeta(t, proj, schema.SessionMeta{ID: "02wMz5Txv1C3Hut0M8GCeB", Name: "alpha", UpdatedAt: time.Unix(1_700_000_000, 0), EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(root, "projects", "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2633,7 +2634,7 @@ func fuzzScenarioPastIndex_SupersededRebuildDoesNotReportSkips(t *testing.T) {
 	})
 	defer idx.SetBeforeRebuildSwapForTest(nil)
 
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 

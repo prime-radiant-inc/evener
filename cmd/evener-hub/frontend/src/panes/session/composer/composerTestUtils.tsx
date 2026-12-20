@@ -81,7 +81,7 @@ export function readResponse(ref: string, overrides: Partial<Thread> = {}): Thre
 export function acpThread(ref: string): Thread {
   const thread = testThread(ref);
   thread.evener.harness = "pi";
-  thread.evener.capabilities = { ...FULL_CAPABILITIES, queue: false, steer: false, fileInput: false };
+  thread.evener.capabilities = { ...FULL_CAPABILITIES, fileInput: false };
   return thread;
 }
 

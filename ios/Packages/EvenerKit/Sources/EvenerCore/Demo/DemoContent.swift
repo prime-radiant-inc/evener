@@ -240,11 +240,13 @@ extension DemoWorld {
         addSession(alias.identity.title, in: alias.identity.project, minutesAgo: minutesAgo, model: model)
     }
 
-    /// Records `scripts` one after another from the session's creation, a
-    /// few minutes apart, and returns when the last one ended.
+    /// Records `scripts` one after another, the first `startMinutes` after
+    /// the session's creation and the rest a few minutes apart, and returns
+    /// when the last one ended.
     @discardableResult
-    func addHistory(_ session: DemoSession, _ scripts: [DemoTurnScript], gapMinutes: Int = 4) -> Int {
-        var ms = session.createdAt
+    func addHistory(_ session: DemoSession, _ scripts: [DemoTurnScript], startMinutes: Int = 0,
+                    gapMinutes: Int = 4) -> Int {
+        var ms = session.createdAt + startMinutes * 60_000
         for script in scripts {
             ms = record(script, on: session, startMs: ms) + gapMinutes * 60_000
             if session.playback != nil { break }

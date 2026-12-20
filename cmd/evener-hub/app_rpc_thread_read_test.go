@@ -734,6 +734,7 @@ func TestSessionOperationsContinuesAcrossEmptyBoundary(t *testing.T) {
 	operations, source := newMovingWindowOperations(t, []appwire.Turn{turnA, turnB, turnC})
 	params := appwire.ThreadTurnsListParams{
 		Ref:               "local:moving",
+		ThreadID:          "moving",
 		TurnWindow:        &appwire.ThreadTurnWindow{Latest: 3},
 		WindowBudgetBytes: 1,
 	}
@@ -768,6 +769,8 @@ func TestSessionOperationsContinuesAcrossEmptyBoundary(t *testing.T) {
 	if got := turnIDsFromTurns(continued.Data); !slices.Equal(got, []string{"turn-a"}) {
 		t.Fatalf("continued empty-boundary turns = %v, want [turn-a]", got)
 	}
+	item := truncatedItemWithCursor(t, appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: continued.Data}})
+	requireRetainedJournal(t, operations, params.Ref, item.FetchCursor, "moving")
 
 	source.turns = cloneTranscriptTurnShells([]appwire.Turn{turnA, turnB, turnC})
 	source.turns[2].Items[0].Version++
@@ -1972,8 +1975,8 @@ func TestSessionOperationsRejectsHubCompatibilityCursorWithoutCanonicalBytes(t *
 	if !errors.Is(err, appwire.TranscriptItemCursorStale()) {
 		t.Fatalf("fetch without retained canonical bytes = %v, want typed stale cursor", err)
 	}
-	if reads.Load() != 1 || pages.Load() != 1 {
-		t.Fatalf("compat fetch calls = reads %d pages %d, want 1 and 1", reads.Load(), pages.Load())
+	if reads.Load() != 0 || pages.Load() != 0 {
+		t.Fatalf("compat fetch calls = reads %d pages %d, want 0 and 0", reads.Load(), pages.Load())
 	}
 }
 
@@ -2013,6 +2016,7 @@ func TestSessionOperationsBoundsPreBeforeHubCompatibilityFetchToNewestPage(t *te
 	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
 	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations.canonicalItemStore().put("0123456789abcdef-1", []byte("retained"))
 	window := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}}
 	identity := appitempaging.CursorIdentity{
 		ThreadRef: "local:compat-pre-before", Incarnation: window.ViewIncarnation("compat-pre-before-snapshot", appwire.TranscriptItemPageLimit), ProjectionVersion: appitempaging.TranscriptItemProjectionVersion,
@@ -2097,6 +2101,7 @@ func TestSessionOperationsBoundsUnreachableHubCompatibilityFetch(t *testing.T) {
 	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
 	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
 	operations := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
+	operations.canonicalItemStore().put("0123456789abcdef-1", []byte("retained"))
 	window := appwire.ThreadWindowParams{TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}}
 	identity := appitempaging.CursorIdentity{
 		ThreadRef: "local:compat-unreachable", Incarnation: window.ViewIncarnation("compat-unreachable-snapshot", appwire.TranscriptItemPageLimit), ProjectionVersion: appitempaging.TranscriptItemProjectionVersion,
@@ -2165,7 +2170,7 @@ func TestSessionOperationsRejectsHubCompatibilityFetchAcrossHistoryIncarnation(t
 	identity := appitempaging.CursorIdentity{
 		ThreadRef: "local:compat-rewritten", Incarnation: window.ViewIncarnation("compat-rewritten-before", appwire.TranscriptItemPageLimit), ProjectionVersion: appitempaging.TranscriptItemProjectionVersion,
 	}
-	_, err := operations.fetchHubCompatibilityTranscriptItem(t.Context(), identity.ThreadRef, identity, appitempaging.FetchCursor{
+	_, err := operations.fetchHubCompatibilityTranscriptItem(t.Context(), identity.ThreadRef, "", identity, appitempaging.FetchCursor{
 		Position: targetPosition, ItemVersion: target.Version, Origin: appitempaging.FetchCursorOriginHubCompat, Token: "0123456789abcdef-1",
 	})
 	if !errors.Is(err, appwire.TranscriptItemCursorStale()) {

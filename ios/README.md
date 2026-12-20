@@ -35,6 +35,27 @@ between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the
 action that replaced it.
 
+What you open or close in the recorded transcript stays that way, kept
+with your reading place for each conversation through leaving it, new work
+arriving, older history loading, reconnecting and a relaunch. A warning the
+conversation could not place in a turn keeps what you set only while the
+app keeps that conversation's thread. Closing a group keeps what you opened
+inside it, a reminder that folds opens and closes apart from the
+notifications delivered with it, and a preview you grew with Show more stays grown.
+
+The phone shows its own level if you picked one, else a mobile default it
+saved that has not reached the hub yet, else the hub's mobile default. While
+it follows the mobile default, a new one from the hub, saved on another
+device or read as the phone connects, shows at once and keeps what you
+opened. A change in this phone's Settings that changes the level it shows
+(picking a level, following the mobile default again, saving, editing or
+discarding a mobile default) sets every row of every conversation to that
+level's defaults: at once in the one you read, and in the others by the
+time they are next shown. Nothing else does. Find opens what matches and shows
+rows the level hides without counting them. Such a row changes no group:
+inside an open group it is listed among its members, and otherwise it
+stands on its own. Find puts everything back when it closes.
+
 **Needs you** floats over the content on the waiting or refused pill's
 line, above the composer: tapping opens the next session that needs you,
 holding lists every session that does, and it is gone when nothing does or
@@ -339,7 +360,8 @@ A notice is a row of its own words, however long: a short one is a plain
 row, and a long one folds to its first words and opens in its own line.
 What a notice opens to is set as a row's words, under its line. What says
 something failed is red with the red diamond in the column: an error, a
-hook that failed (which opens to what its command printed, as code), and a
+hook that failed (which opens to the hook's summary and exit status, as
+code), and a
 failed turn. A warning, where nothing has failed yet, placed in a turn or
 not, is a row with the amber needs-you dot in the column and its words in
 amber; its line opens to the rest of what it says and what to do about it.
@@ -525,7 +547,7 @@ ios/scripts/capture-screen.sh --out ios/build/screenshots/overview.png -- -demo 
 
 | Argument | What it does |
 |---|---|
-| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, an error in a turn that went on, and a warning. |
+| `-demo [scenario]` | Runs on the demo hub. The scenario is `standard` (the default), `busy`, `idle`, `empty`, `partial-delete` (an ended parent with two ended children whose tree delete removes one child and skips the other child and the parent), or `transcript-rows`, which is `idle` plus one session, opened by `-session transcript-rows`, whose transcript has a failed call inside an action group, a failed hook, notices in a run, a watch with a long note, a job's ending that starts a turn of its own, a quiet note with commentary, a notice too long for one line beside a short one, an error in a turn that went on, and a warning. In `idle` and the scenarios built on it, the conversation about fixing links after a docs move (`-session local:03d57ca6c08a971992a95c`) holds a failed link check whose report runs longer than an opened call's preview shows, and the conversation about launch time on older devices (`-session local:56cebc86a2563f2e8ba968`) holds a job's ending and a reminder about quiet jobs delivered together. |
 | `-session <which>` | Opens a session's conversation. `<which>` is a session ref, or one of the demo's named sessions: `working` (a goal, tasks, two delegates, a running job), `waiting` (a turn that ended while its two delegates run), `question`, `approval`, `failed` (an older failed turn above the one Retry acts on), `long` (a transcript that holds everything a transcript can), `ended` (a stopped top-level session), `diagram` (a reply with a mermaid flowchart that draws), or `brokenDiagram` (a reply with mermaid that does not parse, shown as source). |
 | `-sheet <name>` | Presents `new-session`, `overview`, `settings` or `add-hub`. `overview` is of the session `-session` names, else the demo's `working` one. |
 | `-push <what>` | Pushes inside the open conversation its first `delegate` transcript, its first `job` log, or the `evidence` of its first tool call. `evidence:<tool>` picks the first call of that tool (`evidence:shell`, `evidence:apply_patch`), and `evidence:failed` the first call that failed or exited non-zero. `session:<which>` pushes that session's own transcript, as following a link to it does, taking what `-session` takes. Without `-session` the demo's `working` session is opened. |
@@ -605,6 +627,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.opened` | The text a thought, a notice, a warning, an error or an older failed turn opens to under its line; a thought's is set as Markdown and holds one element for each paragraph, list item or block. A long notice opens in its own line and has none |
 | `transcript.step.file.<name>`, `transcript.toolChanges`, `transcript.writeSource`, `transcript.toolOutput`, `transcript.preview.line` | The current working file link, changed lines, submitted source and other results in expanded tool steps, and one line of such a glance |
 | `transcript.notification`, `transcript.image`, `transcript.seen`, `transcript.retry` | What a delegate, job or watch delivered, as a container; an image; the seen divider; Retry on the card of a failed turn, at every level |
+| `transcript.notifications` | The container of the notifications one steer delivered together |
 | `transcript.go.job`, `transcript.go.watch`, `transcript.go.agent`, each with `.<id>` where the place holds several | A row that goes to a job's log, a watch's details or an agent's transcript: a notification's row (no id) or a row inside a tool call (with the job, watch or agent id); `evidence.go.*` are the same rows on a call's evidence page |
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
 | `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
@@ -658,6 +681,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `settings.acknowledgements`, `settings.acknowledgements.list`, `settings.acknowledgement.<name>`, `settings.license`, `settings.license.end` | Settings: the third-party code and its licenses |
 | `evidence`, `evidence.header`, `evidence.subject`, `evidence.intent`, `evidence.facts`, `evidence.state`, `evidence.error`, `evidence.note` | A tool call’s evidence page, input, agent intent, outcome and other recorded details |
 | `transcript.outgoingMessage`, `evidence.outgoingMessage`, `transcript.agentNote`, `evidence.agentNote`, `whiteboard.now`, `whiteboard.next.<index>` | Agent messages and whiteboard updates in the conversation and full details |
+| `tool.showMore` | Show more in a tool's result, arguments or message, where it holds more than is shown |
 | `evidence.files`, `evidence.jump.file.<index>` | A multi-file patch's changed files and their diff destinations |
 | `evidence.diff`, `evidence.diff.file.<index>`, `evidence.output`, `evidence.code`, `evidence.parameters`, `evidence.page`, `evidence.arguments`, `evidence.image`, `evidence.openPage`, `evidence.identifiers` | The edit diff, each file in a patch, tool output, a search's facts line (its pattern's place and count), evidence actions, and the row that unfolds a launch's ids |
 | `evidence.copy`, `evidence.copyItem`, `evidence.share`, `evidence.missing` | The Copy menu and its items; Share; the line shown when the call is gone |

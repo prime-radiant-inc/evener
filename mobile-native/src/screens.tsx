@@ -2037,8 +2037,11 @@ function ConversationScreenView({
 	// composer's place because no input can reach that generation.
 	const harnessFailed =
 		conversation != null && conversation.status.type === "systemError" && !!conversation.failureTitle;
+	// Each diagnostic source keys its own details, so a report that replaces
+	// another in the reconnect bar mounts fresh with its disclosure closed.
 	const savedHarnessFailure = conversation?.harnessFailure ? (
 		<HarnessDiagnosticDetails
+			key="saved-failure"
 			diagnostic={conversation.harnessFailure.diagnostic}
 			text={conversation.harnessFailure.text}
 			testID="thread-harness-diagnostic"
@@ -4198,6 +4201,7 @@ function ConversationScreenView({
 								/>
 								{controlsState?.lastAction === "resume" && controlsState.harnessDiagnostic ? (
 									<HarnessDiagnosticDetails
+										key="resume-failure"
 										diagnostic={controlsState.harnessDiagnostic.diagnostic}
 										text={controlsState.harnessDiagnostic.text}
 										testID="resume-harness-diagnostic"

@@ -43,7 +43,7 @@ func TestServeACPWirePeer(t *testing.T) {
 	mode := os.Args[len(os.Args)-1]
 	resumable := mode == "acp-wire-resumable-peer"
 	mcpHelper := mode == "acp-wire-mcp-peer"
-	if !resumable && !mcpHelper && mode != "acp-wire-peer" {
+	if !resumable && !mcpHelper && mode != "acp-wire-peer" && mode != "acp-wire-queue-peer" {
 		return
 	}
 	if os.WriteFile("peer-pid", []byte(strconv.Itoa(os.Getpid())), 0600) != nil {
@@ -51,7 +51,10 @@ func TestServeACPWirePeer(t *testing.T) {
 	}
 	scan := bufio.NewScanner(os.Stdin)
 	scan.Buffer(nil, 2<<20)
+	var sendMu sync.Mutex
 	send := func(message map[string]any) {
+		sendMu.Lock()
+		defer sendMu.Unlock()
 		message["jsonrpc"] = "2.0"
 		if json.NewEncoder(os.Stdout).Encode(message) != nil {
 			os.Exit(2)
@@ -156,6 +159,26 @@ func TestServeACPWirePeer(t *testing.T) {
 			}
 			fmt.Fprintln(f, text)
 			f.Close()
+			if raw, err := json.Marshal(text); err == nil {
+				if logFile, err := os.OpenFile("prompt-texts.jsonl", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+					_, _ = logFile.Write(append(raw, '\n'))
+					_ = logFile.Close()
+				}
+			}
+			if token, ok := strings.CutPrefix(text, "hold:"); ok {
+				active = msg.ID
+				go func(id json.RawMessage, token string) {
+					deadline := time.Now().Add(5 * time.Minute)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat("release-" + token); err == nil {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					reply(id, map[string]string{"stopReason": "end_turn"})
+				}(msg.ID, token)
+				continue
+			}
 			send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": "vendor-wire-id", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "echo:" + text}}}})
 			switch text {
 			case "permission":
@@ -351,7 +374,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
+		if !initialized.Features.TurnSteer || initialized.Features.ModelList || initialized.Features.FileInput || !initialized.Features.ThreadTurnsList {
 			t.Fatal(initialized.Features)
 		}
 		return client
@@ -413,7 +436,7 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		}
 		return r.Thread
 	}
-	if row := read(); row.Evener.Harness != "fixture" || !row.Evener.Capabilities.Send || row.Evener.Capabilities.Steer || row.CWD != wd {
+	if row := read(); row.Evener.Harness != "fixture" || !row.Evener.Capabilities.Send || !row.Evener.Capabilities.Steer || !row.Evener.Capabilities.Queue || row.CWD != wd {
 		t.Fatal(row)
 	}
 	profile, err := acpprofile.Lookup(root, "fixture")
@@ -489,13 +512,9 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err := peer.Signal(syscall.Signal(0)); err != nil {
 			t.Fatalf("peer not running before admission: %v", err)
 		}
-		// Begin's first journal write is the admission boundary. An empty
+		// The input journal's first write is the admission boundary. An empty
 		// directory at its destination rejects the rename without disk growth.
-		dir, err := schema.SessionDir(state, entry.SessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		journal := filepath.Join(dir, "acp.json")
+		journal := filepath.Join(state, "mutations", entry.SessionID+".json")
 		if err := os.Rename(journal, journal+".saved"); err != nil {
 			t.Fatal(err)
 		}
@@ -586,13 +605,10 @@ func testServeACPWireConversation(t *testing.T, mode int) {
 		if err := peer.Signal(syscall.Signal(0)); err != nil {
 			t.Fatalf("peer not running before settlement: %v", err)
 		}
-		// Both prompts have been admitted. An empty directory at the journal
-		// destination rejects the next journal rename without consuming disk space.
-		dir, err := schema.SessionDir(state, entry.SessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		journal := filepath.Join(dir, "acp.json")
+		// Both prompts have been admitted. An empty directory at the input
+		// journal's destination rejects the next journal rename without
+		// consuming disk space.
+		journal := filepath.Join(state, "mutations", entry.SessionID+".json")
 		if err := os.Rename(journal, journal+".saved"); err != nil {
 			t.Fatal(err)
 		}
@@ -1465,6 +1481,29 @@ func TestACPResumeSuccessClearsThreadDiagnostic(t *testing.T) {
 	row := readOwnerThread(t, connectOwner(t, entry), entry)
 	if !row.Evener.Capabilities.Send || row.Evener.HarnessFailure != nil || row.Evener.HarnessFailureText != "" {
 		t.Fatalf("resumed thread: send=%t harness failure %+v, text %d bytes", row.Evener.Capabilities.Send, row.Evener.HarnessFailure, len(row.Evener.HarnessFailureText))
+	}
+	stopWorker(t, done, stop)
+}
+
+// A failed resume that builds no diagnostic leaves the thread without the
+// diagnostic an earlier exit saved, so an old report does not sit beside the
+// new failure title.
+func TestACPResumeWithoutADiagnosticClearsTheEarlierOne(t *testing.T) {
+	r := newACPStartRun(t)
+	r.registerWirePeer(t)
+	fresh, done, stop := r.startRegistered(t, "--acp-harness", "fixture")
+	stopWorker(t, done, stop)
+	if err := acpbridge.SaveHarnessFailure(r.state, fresh.SessionID, acpdiag.Diagnostic{ID: "fixture", Class: acpdiag.ClassExited, Launcher: acpdiag.LauncherSession}); err != nil {
+		t.Fatal(err)
+	}
+	// With no state root the resumed worker's open cannot build a diagnostic.
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("HOME", "")
+	entry, done, stop := r.startRegistered(t, "--resume", fresh.SessionID, "--acp-harness", "fixture")
+	requireNoHarnessFailure(t, r.state, entry.SessionID)
+	row := readOwnerThread(t, connectOwner(t, entry), entry)
+	if row.Status.Type != appwire.ThreadStatusSystemError || row.Evener.Failure == nil || row.Evener.Failure.Title == "" || row.Evener.HarnessFailure != nil {
+		t.Fatalf("resumed thread: status %s, failure %+v, harness failure %+v", row.Status.Type, row.Evener.Failure, row.Evener.HarnessFailure)
 	}
 	stopWorker(t, done, stop)
 }

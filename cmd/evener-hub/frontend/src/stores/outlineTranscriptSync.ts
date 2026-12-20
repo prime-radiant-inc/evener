@@ -139,9 +139,19 @@ function discardLegacyIndexedDBTranscriptCache(): void {
 
 /** The native bridge on an iPhone host, IndexedDB on every other client. */
 function defaultTranscriptCachePort(): TranscriptCachePort {
-  if (!hasIPhoneSQLiteCache()) return new IndexedDBTranscriptCachePort();
+  if (!hasIPhoneSQLiteCache()) return new IndexedDBTranscriptCachePort({ archiveLookup: outlineCacheArchiveLookup });
   discardLegacyIndexedDBTranscriptCache();
   return new IOSQLiteTranscriptCachePort();
+}
+
+/** Resolves cached-session archive state from the installed navigation reader. */
+export function outlineCacheArchiveLookup(meta: CachedSessionMeta): boolean | undefined {
+  if (meta.hubScope !== transcriptCacheHubScope()) return undefined;
+  for (const ref of [meta.sessionId, ...meta.requestedRefs]) {
+    const archived = archivedReader(ref);
+    if (archived !== undefined) return archived;
+  }
+  return undefined;
 }
 
 let portInstance: TranscriptCachePort | undefined;

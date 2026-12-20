@@ -594,7 +594,7 @@ func mergePastMetadataForList(ctx context.Context, cfg hubcore.WebConfig, source
 		if cfg.Past == nil || id == "" {
 			continue
 		}
-		entry, ok = cfg.Past.Find(id)
+		entry, ok = cfg.Past.FindForRead(id)
 		if ok {
 			break
 		}

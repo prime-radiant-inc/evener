@@ -5,7 +5,13 @@
 //   parked them;
 // - your messages not yet reflected;
 // - anything the phone couldn't confirm, or the hub refused.
-import { isQueueParked, sessionControls, type ThreadModel } from "@evener/appwire-client";
+import {
+	hasForeignHarness,
+	isQueueParked,
+	isTurnActive,
+	sessionControls,
+	type ThreadModel,
+} from "@evener/appwire-client";
 import {
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
@@ -60,7 +66,7 @@ export interface Ghost {
 	showDraftAttachments?: boolean;
 }
 
-export type GhostSource = Pick<ThreadModel, "status" | "capabilities" | "queue">;
+export type GhostSource = Pick<ThreadModel, "status" | "capabilities" | "queue" | "harness">;
 
 export interface LocalQueuedEditReadiness {
 	/** The current DraftDocument snapshot, or null when unavailable. */
@@ -144,7 +150,13 @@ export function ghosts(
 	const confirmButtons: GhostAction[] = connected ? ["check", "discard"] : ["discard"];
 	const steering = (entry: PendingTurnEntry) =>
 		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed");
-	const out: Ghost[] = own.filter(steering).map((entry) => pendingGhost(entry, "steering", []));
+	const steeringCaption =
+		session !== null && hasForeignHarness(session)
+			? isTurnActive(session.status.type)
+				? "Steering · sends when this turn ends"
+				: "Steering · sends with the next turn"
+			: CAPTIONS.steering;
+	const out: Ghost[] = own.filter(steering).map((entry) => pendingGhost(entry, "steering", [], steeringCaption));
 	// A queued message this phone is steering with shows once, as its steer:
 	// a promote names its message, and a drain takes the queue at the revision
 	// it names (anything queued after that is still queued).
@@ -300,12 +312,17 @@ function queueGhosts(session: GhostSource): Ghost[] {
 	});
 }
 
-function pendingGhost(entry: PendingTurnEntry, state: GhostState, buttons: GhostAction[]): Ghost {
+function pendingGhost(
+	entry: PendingTurnEntry,
+	state: GhostState,
+	buttons: GhostAction[],
+	caption = CAPTIONS[state],
+): Ghost {
 	return {
 		key: `pending:${entry.id}`,
 		state,
 		text: pendingEntryPreview(entry) || "Message",
-		caption: CAPTIONS[state],
+		caption,
 		buttons,
 		menu: [],
 		origin: { kind: "pending", clientMutationId: entry.id },

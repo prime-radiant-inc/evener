@@ -18,6 +18,9 @@ public struct TranscriptRow: Hashable, Sendable, Identifiable {
     public var turnId: String?
     /// When the item was recorded: its start, else its end.
     public var timestamp: Date? = nil
+    /// A row the level hides that Find shows because it holds the words.
+    /// Its stretch lists it and never counts it.
+    public var revealedByFind = false
 
     public enum Content: Hashable, Sendable {
         case user(UserMessage)

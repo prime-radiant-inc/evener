@@ -58,6 +58,10 @@ public final class SessionTranscript {
     public private(set) var rows: [TranscriptRow] = []
     private(set) var searchRows: [TranscriptRow]?
     public private(set) var verbosity: TranscriptVerbosity = .tools
+    /// `TranscriptDisplayStore.phoneLevelChanges` as of `verbosity`. The two
+    /// are projected together, so an arrangement never sees a new count
+    /// beside the level it replaces.
+    private(set) var phoneLevelChanges = 0
     /// Nil until the conversation is in front and its thread has loaded.
     public private(set) var opening: TranscriptOpening?
 
@@ -90,6 +94,22 @@ public final class SessionTranscript {
         /// The block of the anchor's row the person settled on, finer than
         /// the row for a long reply.
         var anchorBlock: String?
+        var folds: Folds?
+    }
+
+    /// What the person opened or closed, and the previews they grew, as of
+    /// a count of the phone's own level changes.
+    struct Folds: Codable, Equatable {
+        /// `TranscriptDisplayStore.phoneLevelChanges` when these were set.
+        /// Once it has moved, the phone changed the level since.
+        var phoneLevelChanges: Int
+        /// Whether the person opened (true) or closed (false) each
+        /// disclosure they set, by `TranscriptBlock.id`. Any other stands at
+        /// the level's default.
+        var opened: [String: Bool] = [:]
+        /// How far the person grew each Show more of an opened call's
+        /// preview, by `TranscriptBlock.id`, then by its place there.
+        var grown: [String: [String: Int]] = [:]
     }
 
     init(
@@ -149,6 +169,18 @@ public final class SessionTranscript {
         saveReading()
     }
 
+    /// What the person opened or closed in this conversation, saved as it
+    /// is set with the place they read, so leaving, a relaunch or another
+    /// session in between loses nothing.
+    var folds: Folds? {
+        get { reading.folds }
+        set {
+            guard newValue != reading.folds else { return }
+            reading.folds = newValue
+            saveReading()
+        }
+    }
+
     /// The row for a tool call's evidence, by its `TranscriptRow.key`:
     /// searched among the steps a run folded and the members of a cluster as
     /// well as the rows on their own.
@@ -177,9 +209,10 @@ public final class SessionTranscript {
         }
     }
 
-    func project(verbosity selected: TranscriptVerbosity? = nil) {
+    func project(verbosity selected: TranscriptVerbosity? = nil, phoneLevelChanges count: Int? = nil) {
         let changed = selected != nil && selected != verbosity
         if let selected, changed { verbosity = selected }
+        if let count, count != phoneLevelChanges { phoneLevelChanges = count }
         let deleted = thread.readFailure?.targetDeleted == true
         let model = deleted ? nil : thread.model
         let wasSaved = savedCheckpoint != nil

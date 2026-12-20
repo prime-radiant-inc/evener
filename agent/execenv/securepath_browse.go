@@ -480,6 +480,12 @@ func (a *grepAccum) finish() string {
 	return out
 }
 
+// structured packages rendered grep text with the exact rows and incompleteness
+// state accumulated alongside it.
+func (a *grepAccum) structured(text string) StructuredGrepResult {
+	return StructuredGrepResult{Text: text, Rows: a.rows, Truncated: a.resultTruncated()}
+}
+
 // finishNotes renders the accumulated results and the notes the search owes
 // about them: the truncation notes when a cap — results or retained bytes —
 // left some out.
@@ -706,6 +712,11 @@ func (w grepTreeWalk) isMasked(abs string) bool { return w.masked != nil && w.ma
 func (w grepTreeWalk) run() (string, error) {
 	excludedByIgnore, oversized, err := w.runCounts()
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// The deadline interrupted the walk after earlier files may already
+			// have emitted rows; render those rather than the empty walk text.
+			return w.acc.finish(), err
+		}
 		return "", err
 	}
 	return w.acc.finishWalk(excludedByIgnore, oversized), nil
@@ -1082,9 +1093,9 @@ type grepCtxFile struct {
 // grepReadStallTimeout bounds how long one file's capped read may take: an
 // admitted stream with no writer — an idle pty master, a device nobody
 // feeds — would otherwise hold the read forever, because the byte cap only
-// counts bytes that arrive (#4574 round 3, HIGH). A multiple of the 10s
-// subprocess timeout the ripgrep arm used to give these targets, so the
-// native bound is never the tighter one.
+// counts bytes that arrive (#4574 round 3, HIGH). Matches the 30s ordinary
+// grep budget so the native bound is never the tighter one; the confined
+// search's 10s caller deadline still cancels the read earlier.
 var grepReadStallTimeout = 30 * time.Second
 
 // errGrepStreamStalled reports a read that hit grepReadStallTimeout without

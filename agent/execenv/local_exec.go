@@ -415,9 +415,11 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 	}
 
 	exitCode := 0
+	exitStatusKnown := waitErr == nil
 	if waitErr != nil {
 		if code, ok := cmd.ExitCode(waitErr); ok {
 			exitCode = code
+			exitStatusKnown = true
 		} else if timedOut {
 			exitCode = 124
 		} else if errors.Is(waitErr, context.Canceled) {
@@ -435,6 +437,7 @@ func (e *LocalExecutionEnvironment) runCommandStdout(ctx context.Context, cmd co
 		DurationMS:      time.Since(start).Milliseconds(),
 		StdoutTruncated: stdout.Truncated(),
 		StderrTruncated: stderr.Truncated(),
+		exitStatusKnown: exitStatusKnown,
 	}, waitErr
 }
 

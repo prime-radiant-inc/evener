@@ -377,10 +377,11 @@ export function NotificationCard({
   // Find opens the same keys (notificationText's identity rule).
   const scopedNotificationId = notificationDisclosureId(notification, sessionRef, disclosureId);
   const rawNotificationId = rawDisclosureId(scopedNotificationId);
+  const completedDelegate = notification.type === "delegate" && notification.outcome === "completed";
   const disclosure = useTranscriptDisclosure({
     scope: disclosureScope,
     id: scopedNotificationId,
-    defaultOpen: expandDetailsByDefault(context.config),
+    defaultOpen: completedDelegate || expandDetailsByDefault(context.config),
   });
   // The head's open affordance is the SUBAGENT control, so only a delegate
   // notification earns it: its transcript_ref, when a frame carries one,

@@ -407,18 +407,15 @@ func continueLiveTranscriptWindowOwned(
 		candidates = loaded.Result
 		read.Thread = loaded.Thread
 	}
-	fetchOrigin := appitempaging.FetchCursorOriginServingDaemon
-	appliedBy := transcriptWindowAppliedByServingDaemon
-	if hubCompatibility {
-		appliedBy = transcriptWindowAppliedByHubCompat
-		fetchOrigin = appitempaging.FetchCursorOriginHubCompat
-	} else if _, remote := source.(*appsource.RemoteHubSource); remote {
-		fetchOrigin = appitempaging.FetchCursorOriginRemoteSource
-	}
-	options := transcriptWindowOptionsFor(candidates, params.ThreadWindowParams, itemLimit, appliedBy, fetchOrigin)
+	appliedBy, fetchOrigin := transcriptWindowOrigin(source, hubCompatibility)
+	var options transcriptWindowPackOptions
 	if owner != nil {
-		options = owner.canonicalWindowOptions(source, read.Thread, candidates, params.ThreadWindowParams, itemLimit, appliedBy, fetchOrigin)
+		options = owner.canonicalWindowOptions(
+			source, read.Thread, candidates, params.ThreadWindowParams, itemLimit, appliedBy, fetchOrigin,
+			strings.TrimSpace(params.ThreadID),
+		)
 	} else {
+		options = transcriptWindowOptionsFor(candidates, params.ThreadWindowParams, itemLimit, appliedBy, fetchOrigin)
 		options.CanonicalizeCandidates = func(candidates []appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error) {
 			return canonicalizeTranscriptItemCandidates(source, read.Thread, candidates)
 		}

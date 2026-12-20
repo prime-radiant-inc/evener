@@ -1,4 +1,5 @@
 import AppWireTypes
+import Foundation
 import Testing
 @testable import EvenerCore
 
@@ -63,6 +64,88 @@ import Testing
         })
     }
 
+    @Test func aQuietJobsReminderFoldsOnItsOwnBesideAJobsEnding() async throws {
+        // The launch-time conversation, by the ref the UI tests launch it with.
+        let (harness, presentation) = try await transcriptRows(at: .intent, ref: "local:56cebc86a2563f2e8ba968")
+        defer { withExtendedLifetime(harness) {} }
+        let steer = try #require(presentation.blocks.first { block in
+            guard let notifications = notice(in: block)?.notifications else { return false }
+            return notifications.count == 2
+        })
+        let notifications = try #require(notice(in: steer)?.notifications).compactMap { fragment in
+            if case .notification(let notification) = fragment { return notification }
+            return nil
+        }
+        // A job's ending goes to the job's log; the reminder, which lists the
+        // quiet jobs and goes nowhere, folds.
+        try #require(notifications.count == 2)
+        let ending = try #require(notifications.firstIndex { $0.source == .job })
+        let reminder = try #require(notifications.firstIndex { NotificationRowFacts($0).isNotice })
+        #expect(notifications[ending].jobId?.isEmpty == false)
+        #expect(!NotificationRowFacts(notifications[ending]).isNotice)
+        presentation.toggle(steer.notificationFoldID(reminder))
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [reminder])
+        presentation.toggle(steer.notificationFoldID(reminder))
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
+
+        // Find opens the reminder when it holds the words, and ending Find
+        // puts back what the person set.
+        presentation.beginFind()
+        presentation.setFindQuery("xcrun simctl launch", near: nil)
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [reminder])
+        // Words of the ending match its row, which has nothing to open.
+        presentation.setFindQuery("Launch_Tidewater", near: nil)
+        #expect(presentation.find?.results.contains { $0.id.block == steer.id } == true)
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
+        presentation.endFind()
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
+    }
+
+    /// The job whose ending the launch-time conversation's steer delivers
+    /// is one of the conversation's jobs, started no earlier than the
+    /// conversation and ended no later than the steer arrived.
+    @Test func theLaunchTimeSteersEndedJobRanWithinTheConversationBeforeTheSteer() throws {
+        let world = DemoWorld(clock: SteppedClock(), wallOrigin: 1_800_000_000_000)
+        DemoScenario.idle.build(in: world)
+        let session = try #require(world.sessions[
+            DemoWorld.sessionID(title: "Profile launch time on older devices", in: DemoProjects.tidewater)])
+        let steer = try #require(session.turns.flatMap(\.items).first {
+            $0.steeringKind == SteeringKind.notification.rawValue
+        })
+        let arrived = try #require(steer.startedAt)
+        let endingJobID = try #require(parseSteeringNotifications(steer.text).lazy.compactMap { fragment in
+            if case .notification(let notification) = fragment, notification.source == .job { return notification.jobId }
+            return nil
+        }.first)
+        let ended = try #require(session.jobs.first { $0.row.jobId == endingJobID })
+        let ms = { (time: String?) throws -> Int in
+            let date = try Date.ISO8601FormatStyle().parse(try #require(time))
+            return Int(date.timeIntervalSince1970 * 1000)
+        }
+        #expect(try ms(ended.row.startedAt) >= session.createdAt)
+        #expect(try ms(ended.row.endedAt) <= arrived)
+    }
+
+    @Test func aFailedLinkCheckReturnsMoreProseThanAPreviewShows() async throws {
+        // The docs-move conversation, by the ref the UI tests launch it with.
+        let (harness, presentation) = try await transcriptRows(at: .intent, ref: "local:03d57ca6c08a971992a95c")
+        defer { withExtendedLifetime(harness) {} }
+        let checks = presentation.blocks.compactMap { block -> Activity? in
+            guard let row = row(in: block), case .activity(let activity) = row.content,
+                  activity.toolName?.hasSuffix("check_links") == true else { return nil }
+            return activity
+        }
+        let check = try #require(checks.first)
+        let payload = ToolPayload(check.item)
+        #expect(check.state == .failed)
+        // A failure that is not all words opens as recorded parts, whose
+        // prose shows its first 8,000 characters before Show more and the
+        // next 8,000 after it. The report fits in one Show more.
+        #expect(payload.isError)
+        #expect(payload.result.contains { if case .text(let text) = $0 { (8_001...16_000).contains(text.count) } else { false } })
+        #expect(payload.result.contains { if case .attachment = $0 { true } else { false } })
+    }
+
     /// Custom settings that change which rows a stretch opens to.
     nonisolated static let customSettings: [TranscriptVerbosity] = {
         func custom(intent: Bool, calls: Bool, hookExits: TranscriptHookExitDetail = .noneValue) -> TranscriptVerbosity {
@@ -108,9 +191,13 @@ import Testing
 
     /// The transcript-rows conversation arranged at `level`, with the
     /// harness that keeps its app alive while the test reads it.
-    private func transcriptRows(at level: TranscriptVerbosity) async throws -> (AppHarness, TranscriptPresentation) {
+    /// The transcript-rows scenario's conversation `ref`, its own by default,
+    /// arranged at `level`.
+    private func transcriptRows(
+        at level: TranscriptVerbosity, ref: String = DemoHub.transcriptRowsRef
+    ) async throws -> (AppHarness, TranscriptPresentation) {
         let (harness, hub) = try await AppHarness.exploring(.transcriptRows)
-        harness.app.router.open(DemoHub.transcriptRowsRef)
+        harness.app.router.open(ref)
         let scope = try #require(hub.conversation)
         let presentation = scope.presentation
         try await settled("the transcript is arranged") { presentation.isReady }
@@ -135,5 +222,51 @@ import Testing
     private func notice(in block: TranscriptBlock) -> Notice? {
         guard let row = row(in: block), case .notice(let notice) = row.content else { return nil }
         return notice
+    }
+
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func findRevealsWhatTheLevelHidesWithoutChangingACount(_ level: TranscriptVerbosity) async throws {
+        let (harness, presentation) = try await transcriptRows(at: level)
+        defer { withExtendedLifetime(harness) {} }
+        let scope = try #require(harness.app.hub?.conversation)
+        func counts() -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: presentation.blocks.compactMap { block in
+                block.actionTally.map { (block.id, $0.count) }
+            })
+        }
+        let before = counts()
+        try #require(!before.isEmpty)
+
+        func everyRow(_ rows: [TranscriptRow]) -> [TranscriptRow] {
+            rows.flatMap { row -> [TranscriptRow] in
+                if case .run(let run) = row.content { return run.steps }
+                return [row]
+            }
+        }
+        presentation.beginFind()
+        // Any words make Find read every row, the hidden ones included.
+        presentation.setFindQuery("e", near: nil)
+        let shown = Set(everyRow(scope.transcript.rows).map(\.key))
+        let hidden = everyRow(scope.transcript.searchRows ?? []).filter { !shown.contains($0.key) }
+        try #require(!hidden.isEmpty)
+        for row in hidden {
+            // The row's own first words find it.
+            guard let words = row.searchText(isOpen: true).split(separator: "\n").first.map({ String($0.prefix(40)) }),
+                  !words.trimmingCharacters(in: .whitespaces).isEmpty
+            else { continue }
+            presentation.setFindQuery(words, near: nil)
+            let during = counts()
+            #expect(during.filter { before[$0.key] != nil } == before, "revealing \(row.key)")
+            #expect(Set(during.keys).isSuperset(of: before.keys), "revealing \(row.key) renames no group")
+            // Inside a stretch that is open it is a member; a closed stretch
+            // stays closed and the row stands on its own.
+            if row.joinsActionStretch, let revealed = presentation.blocks.first(where: { $0.rowKey == row.key }),
+               revealed.actionTally == nil
+            {
+                #expect((revealed.memberOf != nil) == level.actionGroupOpensByDefault, "revealing \(row.key) lists it in its stretch")
+            }
+        }
+        presentation.endFind()
+        #expect(counts() == before)
     }
 }

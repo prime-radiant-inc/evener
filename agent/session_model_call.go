@@ -1340,18 +1340,21 @@ func (s *Session) projectToolResultMediaFor(profile *provider.Profile, messages 
 	return out
 }
 
-// projectUserImagesForTarget returns messages with user-message image bytes
-// removed for a target whose row declares no image input. The in-flight turn's
-// attachments — the input it accepted, and any steering message admitted after
-// it started — keep their places so the provider can answer them with its
-// actionable refusal; every older image leaves the outbound copy while the
-// transcript keeps it. Without that split, an image-free follow-up after a
-// switch to a text-only model is rejected for history that model never saw
-// (#7629).
+// projectUserImagesForTarget omits historical images from the outbound copy
+// for targets that exclude or have rejected image input. Opening and steered
+// attachments stay in the request so the provider can answer or refuse them.
 func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages []llm.Message, turns []schema.Turn, scope replayScope) []llm.Message {
-	if !targetRulesOutImageHistory(profile) || !slices.ContainsFunc(messages, func(m llm.Message) bool {
-		return m.Role == llm.RoleUser && messageHasUserImage(m)
-	}) {
+	if profile == nil {
+		return messages
+	}
+	s.mu.Lock()
+	rejected := s.rejectedUserImages[nativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()}]
+	carries := s.turnInputCarriesImages
+	s.mu.Unlock()
+	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
+		return messages
+	}
+	if !slices.ContainsFunc(messages, messageHasUserImage) {
 		return messages
 	}
 	// from is the message index just past the opening prompt of the in-flight
@@ -1361,34 +1364,27 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	// keep below, while steering images after it stay at i >= from.
 	from := len(expandHistory(turns[:min(max(scope.boundaries.image, 0), len(turns))], scope))
 	keep := -1
-	if s != nil {
-		s.mu.Lock()
-		carries := s.turnInputCarriesImages
-		s.mu.Unlock()
-		if carries {
-			for i := from - 1; i >= 0; i-- {
-				if messages[i].Role == llm.RoleUser && messageHasUserImage(messages[i]) {
-					keep = i
-					break
-				}
+	if carries {
+		for i := from - 1; i >= 0; i-- {
+			if messageHasUserImage(messages[i]) {
+				keep = i
+				break
 			}
 		}
 	}
+	return withoutHistoricalUserImages(messages, from, keep)
+}
+
+func withoutHistoricalUserImages(messages []llm.Message, from, keep int) []llm.Message {
 	var out []llm.Message
 	for i := range messages {
-		if i >= from || i == keep || messages[i].Role != llm.RoleUser || !messageHasUserImage(messages[i]) {
-			if out != nil {
-				out = append(out, messages[i])
-			}
+		if i >= from || i == keep || !messageHasUserImage(messages[i]) {
 			continue
 		}
-		// Allocate the projected list on the first payload that has to go:
-		// most histories carry no user images, and this runs on every request.
 		if out == nil {
-			out = make([]llm.Message, 0, len(messages))
-			out = append(out, messages[:i]...)
+			out = slices.Clone(messages)
 		}
-		out = append(out, withoutUserImageParts(messages[i]))
+		out[i] = withoutUserImageParts(messages[i])
 	}
 	if out == nil {
 		return messages
@@ -1396,24 +1392,42 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	return out
 }
 
-// targetRulesOutImageHistory reports whether the target's resolved row
-// positively declares an input modality list that excludes images. A row
-// without one states no facts — an unmanaged gateway's ids and a fallback row
-// the catalog cannot describe both resolve that way — so its history images
-// keep flowing and the generic media estimate still prices them. Only a
-// declared text-only row is the shape whose provider refuses a request
-// carrying an attachment (#7629).
-func targetRulesOutImageHistory(profile *provider.Profile) bool {
-	if profile == nil {
-		return false
-	}
-	return llm.RowRulesOutImages(profile.Resolved())
-}
-
 func messageHasUserImage(m llm.Message) bool {
-	return slices.ContainsFunc(m.Content, func(p llm.ContentPart) bool {
+	return m.Role == llm.RoleUser && slices.ContainsFunc(m.Content, func(p llm.ContentPart) bool {
 		return p.Kind == llm.ContentImage && p.Image != nil
 	})
+}
+
+// A mixed request gets the tool-result recovery first. Only a refusal with
+// user images alone establishes that the target rejects attachments.
+func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target registry.Resolved, source roundFallbackSource) bool {
+	if len(source.turns) == 0 || !isUnsupportedImageRejection(err) {
+		return false
+	}
+	if !slices.ContainsFunc(req.Messages, messageHasUserImage) || hasToolResultImage(*req) {
+		return false
+	}
+	// Refusing one format says nothing about other attachments in history.
+	text := sanitizedProviderErrorText(err)
+	if strings.Contains(text, "image format") || strings.Contains(text, "image_format") {
+		return false
+	}
+	key := nativeImageUnsupportedKey{Provider: target.Instance, Model: target.ModelID}
+	s.mu.Lock()
+	if s.rejectedUserImages == nil {
+		s.rejectedUserImages = make(map[nativeImageUnsupportedKey]bool)
+	}
+	s.rejectedUserImages[key] = true
+	carries := s.turnInputCarriesImages
+	s.mu.Unlock()
+	// The opening prompt and steering admitted since it started belong to
+	// this request. A retry without either would answer a different question.
+	from := min(max(source.scope.boundaries.image, 0), len(source.turns))
+	if carries || slices.ContainsFunc(source.turns[from:], func(t schema.Turn) bool { return messageHasUserImage(t.Message) }) {
+		return false
+	}
+	req.Messages = withoutHistoricalUserImages(req.Messages, len(req.Messages), -1)
+	return true
 }
 
 // withoutUserImageParts copies m without its image payloads. A message that
@@ -1834,7 +1848,7 @@ func (s *Session) evictToolResultImages(ids []string) {
 // "maximum number of images: 16"/"max_images=16". Every branch requires an
 // explicit limit keyword so unrelated errors like "invalid image: 400" never
 // match.
-var imageCountLimitPattern = regexp.MustCompile(`(?:(?:max(?:imum)?|limit|at most|up to|no more than)(?:\s+(?:number|count|of|allowed|per|request|is))*\s*[:=]?\s*(\d+)\s+images?|(?:max(?:imum)?|limit)(?:[\s_]+(?:number|count|of|allowed|per|request))*[\s_]+images?\s*(?:is\s*)?[:=]\s*(\d+))`)
+var imageCountLimitPattern = regexp.MustCompile(`(?:(?:max(?:imum)?|limit|at most|up to|(?:no|not support) more than)(?:\s+(?:number|count|of|allowed|per|request|is))*\s*[:=]?\s*(\d+)\s+images?|(?:max(?:imum)?|limit)(?:[\s_]+(?:number|count|of|allowed|per|request))*[\s_]+images?\s*(?:is\s*)?[:=]\s*(\d+))`)
 
 // imageCountLimitPhrases name a per-request image cap without a number.
 var imageCountLimitPhrases = []string{
@@ -2568,15 +2582,35 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	// pointer across an append) so a later group's growth cannot relocate an
 	// earlier one under a caller holding it.
 	recorder := s.roundSalvageRecorder()
-	var primaryRecord groupRecord
+	// OnReset clears partial output within one callModel invocation. Between
+	// groups, check again because any group can stream before failing.
+	resetGroup := func() {
+		if _, from := recorder.BestSalvage(); from != nil {
+			s.emit(events.AssistantTextResetData{})
+		}
+		s.resetCommunicatePreviews(previewCalls)
+	}
+	call := func(route roundRoute, request *llm.Request) (sessionModelResponse, error) {
+		send := func() (sessionModelResponse, error) {
+			var record groupRecord
+			resp, err := s.callModel(callCtx, policy, route, *request, &record)
+			rememberPreviews(resp)
+			recorder.Groups = append(recorder.Groups, record)
+			return resp, err
+		}
+		resp, err := send()
+		if err != nil && s.recoverUserImageHistory(err, request, route.resolved, fallbackSource) {
+			resetGroup()
+			return send()
+		}
+		return resp, err
+	}
 	// usedProfile names the model the round's outcome belongs to: the primary,
 	// unless a fallback answered. Everything downstream that describes the
 	// request's model — the context window, compaction pressure, the usage
 	// warning — must describe that same model.
 	usedProfile := profile
-	modelResp, err := s.callModel(callCtx, policy, primaryRoute, req, &primaryRecord)
-	rememberPreviews(modelResp)
-	recorder.Groups = append(recorder.Groups, primaryRecord)
+	modelResp, err := call(primaryRoute, &req)
 	// Context disagreement belongs to the outer lifecycle, which owns the one
 	// force-compaction/rebuild retry. Do not let the permanent-error fallback
 	// chain route around a request that should be retried against the same model
@@ -2596,24 +2630,13 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 		if budgetErr == nil {
 			s.warnOutputReduction(profile, budget)
 		}
-		// Group-transition reset: the primary group's error usually arrives
-		// open-phase (nothing streamed), but an in-band mid-stream
-		// "response.failed" can leave real salvage on primaryRecord — this
-		// retry is still a new group streaming over whatever the primary
-		// already showed. See the matching guard before the fallback loop
-		// below for the full rationale.
-		if _, from := recorder.BestSalvage(); from != nil {
-			s.emit(events.AssistantTextResetData{})
-		}
-		s.resetCommunicatePreviews(previewCalls)
-		var recoveryRecord groupRecord
+		resetGroup()
 		if budgetErr != nil {
 			err = budgetErr
+			recorder.Groups = append(recorder.Groups, groupRecord{})
 		} else {
-			modelResp, err = s.callModel(callCtx, policy, primaryRoute, retryReq, &recoveryRecord)
+			modelResp, err = call(primaryRoute, &retryReq)
 		}
-		rememberPreviews(modelResp)
-		recorder.Groups = append(recorder.Groups, recoveryRecord)
 		if err == nil {
 			req = retryReq
 			attempt.RequestModel = retryReq.Model
@@ -2693,25 +2716,13 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 				}
 				s.warnOutputReduction(fbProfile, budget)
 			}
-			// Group-transition reset (spec: "Group-transition reset"): OnReset
-			// only discards partial output between attempts WITHIN one callModel
-			// invocation, so a chain walk away from a group that already
-			// delivered partial output leaves that partial rendered above this
-			// fallback's output. Recomputed from the recorder rather than a
-			// local flag, so a later fallback that also streams and dies gets
-			// its own reset before the next one runs.
-			if _, from := recorder.BestSalvage(); from != nil {
-				s.emit(events.AssistantTextResetData{})
-			}
-			s.resetCommunicatePreviews(previewCalls)
-			var fallbackRecord groupRecord
+			resetGroup()
 			if budgetErr != nil {
 				err = budgetErr
+				recorder.Groups = append(recorder.Groups, groupRecord{})
 			} else {
-				modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &fallbackRecord)
+				modelResp, err = call(fallbackRoute, &fbReq)
 			}
-			rememberPreviews(modelResp)
-			recorder.Groups = append(recorder.Groups, fallbackRecord)
 			if err != nil && isUnsupportedImageRejection(err) {
 				if images := toolResultImagesInRequest(fbReq); len(images) > 0 {
 					fbProv := cmp.Or(strings.TrimSpace(fbReq.Provider), strings.TrimSpace(fbProfile.ID()))
@@ -2734,16 +2745,15 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 						}
 						s.mu.Unlock()
 						if len(appended) > 0 {
+							// The retry and any later fallback must see the same fresh steering.
+							fallbackSource.turns = slices.Concat(fallbackSource.turns, appended)
 							extra := expandHistory(appended, replayScope{})
 							fbReq.Messages = append(fbReq.Messages, extra...)
 							if fbReq.UncachedTailMessages > 0 {
 								fbReq.UncachedTailMessages += len(extra)
 							}
 						}
-						var retryRecord groupRecord
-						modelResp, err = s.callModel(callCtx, policy, fallbackRoute, fbReq, &retryRecord)
-						rememberPreviews(modelResp)
-						recorder.Groups = append(recorder.Groups, retryRecord)
+						modelResp, err = call(fallbackRoute, &fbReq)
 					}
 				}
 				if err != nil {

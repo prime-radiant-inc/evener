@@ -1,7 +1,7 @@
 // Find over a steer's notification cards, mounted in the real session: the
 // card, its outer disclosure, its raw disclosure and Find's marks are all the
-// production ones. Tools level leaves the cards collapsed, so a card Find had
-// to open is a card the reader never touched.
+// production ones. Tools leaves job cards collapsed. The reader can also
+// collapse a completed delegate report before searching it.
 import { makeTranscriptDisplayConfig, type ThreadItem } from "@evener/appwire-client";
 import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -55,8 +55,6 @@ beforeEach(() => {
   resetPendingTurnsStoreForTests();
   setMutationStorageForTests(new MutationOutboxIndexedDB());
   localStorage.clear();
-  // Collapsed cards, so every disclosure the assertions read was opened by
-  // Find rather than by the display preset.
   transcriptDisplayStore.getState().setLocal(transcriptDisplayStore.getState().viewport, TOOLS);
   offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
@@ -110,10 +108,14 @@ const cardOpen = (card: HTMLElement) => (card.querySelector("details") as HTMLDe
 
 test("a delegate card's report is a match and opens the card, while the words only its frame holds are not", async () => {
   renderSession([steer("steer_1", notificationWireItem("delegate-reported").text ?? "")]);
+  const card = await screen.findByTestId("notification-card");
+  const summary = card.querySelector("summary");
+  if (!summary) throw new Error("missing summary");
+  fireEvent.click(summary);
+  expect(cardOpen(card)).toBe(false);
   await search("the settle pass now waits for the drain");
 
   expect(barCount()).toBe("1");
-  const card = cards()[0] as HTMLElement;
   await waitFor(() => expect(cardOpen(card)).toBe(true));
   expect(screen.getByTestId("notification-message").textContent).toContain("settle pass now waits");
   await waitFor(() => expect(marked()).not.toBeNull());

@@ -182,7 +182,7 @@ func newNavigationBuildStores(t *testing.T) navigationBuildStores {
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/w"},
 	})
 	indexStore := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "projects", "*"), dbPath))
-	if _, err := indexStore.Rebuild(); err != nil {
+	if _, err := indexStore.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	indexStore.openDB = countingOpen

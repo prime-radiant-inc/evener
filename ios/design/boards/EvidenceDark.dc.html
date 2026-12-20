@@ -226,7 +226,7 @@ body{margin:0}
 <li><b>A one-file edit's block does not repeat the path.</b> Why: the subject line directly above it is the path.</li>
 <li><b>The job log has the same head</b> as a command: command, intent, state. Its title is "Job log". Why: today the title is the intent, cut off.</li>
 <li><b>The file reader's path reads from the working directory.</b> Why: the root-of-disk prefix is the same on every file.</li>
-<li><b>An agent's status moves to the facts line</b> with its ring. Why: today it is a field at the bottom under "Result".</li>
+<li><b>An agent's status moves to the facts line:</b> the ring and Running while it works, the diamond and Failed, plain Stopped with no mark when its run was stopped, and plain Finished with no mark once it is done. Why: today it is a field at the bottom under "Result". Every ending is said in words because the line also says nothing of the agent when the app does not know its state, so silence cannot mean done.</li>
 </ul>
 </div>
 <div class="pan">
@@ -245,11 +245,17 @@ body{margin:0}
 <ul class="ul">
 <li>None new. The working directory the file reader needs is already on Session info.</li>
 <li>Not proposed: grouping search results by file. The app has the tool's text, not parsed matches.</li>
+<li>A removed link's label or address. The call carries only the link's id and the list no longer has the link, so its page has no subject.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Evidence/</code>. The agent's transcript is the frame's (board 18).</li>
+<li>The head is one view shared by <code>EvidenceView</code>, <code>JobLogView</code> and the agent evidence.</li>
 </ul>
 </div>
 <div class="pan">
 <p class="h">Titles</p>
-<p class="w">A title is always a short past-tense phrase. A tool's raw name is a machine's word, so it goes in the subject line in SF Mono and never in the title.</p>
+<p class="w">A title is always a short past-tense phrase. A tool the app has no page of its own for is titled "Used a tool". Its raw name is a machine's word, so it goes in the subject line in SF Mono and never in the title.</p>
 <table class="tk">
 <thead><tr><th scope="col">Today</th><th scope="col">Proposed</th></tr></thead>
 <tbody>
@@ -262,10 +268,13 @@ body{margin:0}
 </tbody>
 </table>
 <p class="w">"Started a delegate" is the one place these pages say delegate; everywhere else the app says agent. Decided: the page reads "Started an agent".</p>
-<p class="h" style="padding-top:8px">For the implementer</p>
+<p class="h" style="padding-top:8px">The subject line</p>
 <ul class="ul">
-<li>Folder: <code>EvenerUI/Evidence/</code>. The agent's transcript is the frame's (board 18).</li>
-<li>The head is one view shared by <code>EvidenceView</code>, <code>JobLogView</code> and the agent evidence.</li>
+<li>The subject is the thing the call is about, by a name a person would know it by: a path, a command, a pattern, an address, a skill's or an agent's name.</li>
+<li>A job checked or stopped: the job's command, found in the session's jobs by the id the call names. For an agent's job, the agent's name.</li>
+<li>A watch inspected or cleared: its note or, with no note, a readable name for what it watches: a job's command, an agent's name, "This session" or "The session that started this one". An inspect's result carries the note and what it watches. A clear's result carries no note, so the app finds the watch among the session's watches by its id, when exactly one has it. If it no longer knows the watch, the subject is the readable name of what it watched. When all the app has for a watch is an id, the page has no subject line. Session details may title such a watch's row with that id; a call's page does not.</li>
+<li>A message: the recipient's name. A launch that names its agent: that name from the moment the call starts, read from the call's arguments.</li>
+<li>An id is never the subject of a call's page. A tool's raw name is the subject only on a "Used a tool" page; it never stands in for a missing subject on a page whose title already says what the call did. When the app cannot name the thing, the page has no subject line: the head is the intent and the facts, and the id stays under Arguments. A job list with no filter is "Listed jobs" with no subject. The job log is the one exception: it is a page about one job, and with no known command it is headed by that job's id.</li>
 </ul>
 </div>
 </div>
@@ -383,6 +392,9 @@ body{margin:0}
 </div>
 <ul class="ul lo">
 <li>The agent's name is the subject. Its state sits on the facts line with the ring, and the "Result / Status" field goes.</li>
+<li>The launch call's own state comes first: while the call runs or when it failed, the line says that, whatever is known of the agent.</li>
+<li>After a clean launch the line says the agent's state. Once the agent is done it reads "Finished", plain words with no mark, where Running sits here. A run that was stopped reads "Stopped" the same way, the word Session details uses.</li>
+<li>If the app does not know the agent's state, only the agent's word is left out. After a clean launch the line then holds the facts alone.</li>
 <li>Both rows are the one link row. Today their chevrons differ in weight and colour.</li>
 </ul>
 </section>

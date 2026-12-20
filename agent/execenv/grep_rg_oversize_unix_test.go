@@ -3,6 +3,8 @@
 package execenv
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,51 @@ import (
 
 	"primeradiant.com/evener/agent/searchresult"
 )
+
+// TestRgArmCappedSearchStillDisclosesFilesPastTheReadCap: hitting the retained
+// output cap stops the match subprocess, but the existing best-effort oversized
+// file listing still runs within the remaining search budget so the model is
+// told a file was skipped and can be searched directly.
+func TestRgArmCappedSearchStillDisclosesFilesPastTheReadCap(t *testing.T) {
+	// Not parallel: shrinks package-wide grep caps.
+	stubGrepRetainedBytes(t, 512)
+	stubGrepMaxFileBytes(t, 64)
+	root := t.TempDir()
+	small := filepath.Join(root, "small.txt")
+	big := filepath.Join(root, "big.log")
+	if err := os.WriteFile(small, []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(big, bytes.Repeat([]byte("b"), 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stream bytes.Buffer
+	record := small + "\x001:needle\n"
+	for stream.Len() < 256<<10 {
+		stream.WriteString(record)
+	}
+	rec := filepath.Join(t.TempDir(), "records.bin")
+	if err := os.WriteFile(rec, stream.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "rg")
+	writeExecFixture(t, exe, "#!/bin/sh\nfiles=0\nfor arg in \"$@\"; do [ \"$arg\" = \"--files\" ] && files=1; done\nif [ \"$files\" = 1 ]; then\n  printf '%s\\000%s\\000' "+shellQuotePath(small)+" "+shellQuotePath(big)+"\n  exit 0\nfi\ncat "+shellQuotePath(rec)+"\n")
+	env := NewLocalExecutionEnvironment(root)
+	t.Cleanup(env.Cleanup)
+	env.lookPath = func(string) (string, error) { return exe, nil }
+
+	got, err := env.Grep(context.Background(), "needle", root, "", false, 100, "content")
+	if err != nil {
+		t.Fatalf("Grep: %v", err)
+	}
+	_, notes := searchresult.Split(got)
+	if !strings.Contains(notes, "retained-output cap") {
+		t.Fatalf("capped result did not disclose the retained cap: %q", notes)
+	}
+	if !strings.Contains(notes, grepOversizeNote(1)) {
+		t.Fatalf("capped result omitted the oversized-file notice: %q", notes)
+	}
+}
 
 // writeFakeRg writes a shell-script ripgrep whose --files listings honor
 // --max-filesize exactly the way the real one does — the over-cap big.log

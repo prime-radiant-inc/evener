@@ -693,9 +693,9 @@ func TestSystemPromptDiagramGuidanceClaimsNoRendering(t *testing.T) {
 }
 
 // TestSystemPromptTier1DelegateAndTaskListAlignment verifies structural prompt
-// gating: delegate, task_list, and job_watch follow CallableTools directly,
-// delegate omits tool_search indirection, and task_list folds inline into the
-// core ethos without adding a standalone bullet or appearing when unavailable.
+// gating: delegate and task_list follow CallableTools directly, delegate omits
+// tool_search indirection, and task_list folds inline into the core ethos
+// without adding a standalone bullet or appearing when unavailable.
 func TestSystemPromptTier1DelegateAndTaskListAlignment(t *testing.T) {
 	t.Parallel()
 	agents := []agentEntry{{Name: "reviewer", Description: "Reviews code."}}
@@ -718,8 +718,8 @@ func TestSystemPromptTier1DelegateAndTaskListAlignment(t *testing.T) {
 	if !strings.Contains(upfrontBody, "`delegate`") || strings.Contains(upfrontBody, "`tool_search`") {
 		t.Errorf("upfront delegate prompt should name `delegate` directly without `tool_search`:\n%s", upfrontBody)
 	}
-	if !strings.Contains(upfrontBody, "`task_list`") || !strings.Contains(upfrontBody, "`job_watch`") {
-		t.Errorf("upfront prompt missing `task_list` or `job_watch`:\n%s", upfrontBody)
+	if !strings.Contains(upfrontBody, "`task_list`") {
+		t.Errorf("upfront prompt missing `task_list`:\n%s", upfrontBody)
 	}
 	if !strings.Contains(withUpfront, "<available_agents>") {
 		t.Errorf("upfront delegate prompt missing <available_agents>:\n%s", withUpfront)
@@ -739,8 +739,8 @@ func TestSystemPromptTier1DelegateAndTaskListAlignment(t *testing.T) {
 		t.Fatalf("render without task_list/job_watch: %v", err)
 	}
 	withoutBody := operationalPromptBody(t, withoutTaskAndWatch)
-	if strings.Contains(withoutBody, "`task_list`") || strings.Contains(withoutBody, "`job_watch`") {
-		t.Errorf("prompt without task_list/job_watch must not mention them:\n%s", withoutBody)
+	if strings.Contains(withoutBody, "`task_list`") {
+		t.Errorf("prompt without task_list must not mention it:\n%s", withoutBody)
 	}
 	if upfrontBullets, withoutBullets := strings.Count(upfrontBody, "\n- "), strings.Count(withoutBody, "\n- "); upfrontBullets != withoutBullets {
 		t.Errorf("adding task_list changed bullet count (%d vs %d); fold task_list inline into Bullet 3:\n%s", upfrontBullets, withoutBullets, upfrontBody)

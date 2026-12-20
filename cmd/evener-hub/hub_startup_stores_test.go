@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"io"
 	"os"
@@ -65,11 +66,17 @@ func TestOpenStoresIsolatesSessionSearchMirror(t *testing.T) {
 		t.Fatalf("durable index %q contains a session-search FTS table", durable)
 	}
 	searchDB := sessionSearchDBPath(r.pastIndexDB)
-	if !sqliteHasTable(t, searchDB, "past_sessions_fts") {
-		t.Fatalf("session-search mirror %q has no FTS table", searchDB)
-	}
 	if searchDB != mirror {
 		t.Fatalf("resolved session-search path = %q, want %q", searchDB, mirror)
+	}
+	if sqliteHasTable(t, searchDB, "past_sessions_fts") {
+		t.Fatalf("session-search mirror %q was written before the startup publish", searchDB)
+	}
+	if _, err := r.past.RebuildContext(context.Background()); err != nil {
+		t.Fatalf("publish session-search mirror: %v", err)
+	}
+	if !sqliteHasTable(t, searchDB, "past_sessions_fts") {
+		t.Fatalf("session-search mirror %q has no FTS table after publish", searchDB)
 	}
 
 	holder, err := sql.Open("sqlite", "file:"+searchDB+"?_pragma=busy_timeout(0)&_txlock=immediate")
@@ -146,6 +153,11 @@ func TestOpenStoresReclaimsLegacySessionSearch(t *testing.T) {
 	closeStores, err := r.openStores()
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Reclamation drops the legacy tables from the durable index; the sibling
+	// mirror's tables exist once the deferred publish writes them.
+	if _, err := r.past.RebuildContext(context.Background()); err != nil {
+		t.Fatalf("publish session-search mirror: %v", err)
 	}
 	closeStores()
 	after, err := os.Stat(durable)

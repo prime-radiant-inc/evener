@@ -211,6 +211,16 @@ describe("messages on their way", () => {
 		for (const ghost of list) expect(ghost.caption).not.toBe("");
 	});
 
+	it("names the ACP steering boundary while leaving native steering copy untouched", () => {
+		const steer = pending({ id: "acp-steer", method: "steer", state: "accepted", text: "steered" });
+		const acp = ghosts(session("active", [], { harness: "pi" }), [steer], null, [], true);
+		expect(acp[0]?.caption).toBe("Steering · sends when this turn ends");
+		const native = ghosts(session("active"), [steer], null, [], true);
+		expect(native[0]?.caption).toBe("Steering · arrives at the next step");
+		const parked = ghosts(session("idle", [], { harness: "pi" }), [steer], null, [], true);
+		expect(parked[0]?.caption).toBe("Steering · sends with the next turn");
+	});
+
 	it("asks you to check a send whose answer was lost", () => {
 		const [ghost] = ghosts(session("idle"), [pending({ state: "blockedUnknown" })], null, [], true);
 		expect(ghost).toMatchObject({

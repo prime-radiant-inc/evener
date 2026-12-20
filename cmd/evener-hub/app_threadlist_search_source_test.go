@@ -87,7 +87,7 @@ func TestThreadListFindsALiveLocalPromptMatchBeyondTheTitle(t *testing.T) {
 		t.Fatalf("save meta: %v", err)
 	}
 	idx := closeOnCleanup(t, hubcore.NewPastIndexWithDB(filepath.Join(root, "projects", "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	id := idx.Rows()[0].ID

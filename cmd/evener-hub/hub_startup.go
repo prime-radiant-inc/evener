@@ -201,10 +201,8 @@ type hubRuntime struct {
 	// makes the persister and startup reconnect no-ops.
 	attachedHostsStore     *hubcore.AttachedHostsStore
 	attachedHostsPersister *attachedHostsPersister
-	// opsUnavailable marks a hub whose operation store failed to open: it serves
-	// its hosts and refuses host changes until it is started with a store that
-	// opens. openOps opens the store (a test replaces it).
-	opsUnavailable bool
+	// opsOpenErr is the last failure after all startup retries.
+	opsOpenErr error
 	// recordsUnreadable marks a start that could not read hub.toml's record
 	// sections (see hubcore.WebConfig.RemoteHostRecordsUnreadable).
 	recordsUnreadable bool
@@ -427,7 +425,10 @@ func (r *hubRuntime) openStores() (func(), error) {
 	}
 
 	r.past = hubcore.NewPastIndexWithDB(r.stateGlob, sessionSearchDBPath(r.pastIndexDB))
-	if _, err := r.past.Rebuild(); err != nil {
+	// Resident rows only: a mirror write here is a whole-table rewrite that
+	// would hold the listener dark for as long as it takes. Searches answer
+	// from these rows until startBackground publishes the mirror.
+	if _, err := r.past.RebuildResident(); err != nil {
 		r.logf("past index rebuild: %v", err)
 	}
 	r.archive = hubcore.NewArchiveStore(r.pastIndexDB)
@@ -834,7 +835,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		RemoteHostSSHManager:        sshManager,
 		RemoteHostConfigPath:        r.opts.configPath,
 		RemoteHostOpsStore:          r.opsStore,
-		RemoteHostOpsUnavailable:    r.opsUnavailable,
+		RemoteHostOpsOpenErr:        r.opsOpenErr,
 		RemoteHostRecordsUnreadable: r.recordsUnreadable,
 		// A host change that retires a registration drops its startup-reconnect
 		// record, so the next boot does not revive the identity it replaced.
@@ -1195,7 +1196,7 @@ func (r *hubRuntime) openOpsStore() {
 		store, err = r.openOps()
 	}
 	if err != nil {
-		r.opsUnavailable = true
+		r.opsOpenErr = err
 		r.logf("host operation store unavailable; hosts keep serving and host changes stay paused until the hub is started with a store that opens: %v", err)
 		return
 	}

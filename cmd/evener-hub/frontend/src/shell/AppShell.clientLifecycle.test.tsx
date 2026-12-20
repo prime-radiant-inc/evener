@@ -1,8 +1,17 @@
-import type { InitializeResponse, NavigationReadParams } from "@evener/appwire-client";
-import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription } from "@evener/appwire-client";
+import type {
+  CachedSessionMeta,
+  InitializeResponse,
+  NavigationProjectResource,
+  NavigationReadParams,
+  NavigationSessionSummary,
+  OutlineCacheWrite,
+  ThreadItem,
+} from "@evener/appwire-client";
+import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription, wireItemToModel } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { completeSession, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -11,12 +20,15 @@ import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } fr
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { archivedListKey, archivedListStore } from "../stores/archivedList";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import * as backgroundTranscriptsModule from "../stores/backgroundTranscripts";
 import { connectionStore } from "../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import {
+  currentTranscriptCachePort,
+  outlineCacheKey,
   outlineSessionForTests,
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
@@ -29,7 +41,13 @@ import * as threadsModule from "../stores/threads";
 import { resetThreadsStoreForTests, threadsStore } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
-import { installLocationForRoute, installMobileViewport, navClient, warmRoute } from "./appShellTestUtils";
+import {
+  installLocationForRoute,
+  installMobileViewport,
+  navClient,
+  navigationRead,
+  warmRoute,
+} from "./appShellTestUtils";
 import { paletteStore } from "./palette/paletteController";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -271,6 +289,180 @@ test("two mounted panes and an activity holder survive background ownership rele
     owners.restore();
   }
 });
+
+test.each([
+  { includeRecentRow: true, expectedArchived: false },
+  { includeRecentRow: false, expectedArchived: true },
+])(
+  "resolves a cached archive flag from settled project Recent state (row=$includeRecentRow)",
+  async ({ includeRecentRow, expectedArchived }) => {
+    resetNavigationStoreForTests();
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    setTranscriptCachePortForTests(undefined);
+    const cache = currentTranscriptCachePort();
+    const ref = "local:s1";
+    const hub = transcriptCacheHubScope();
+    const fence = await cache.readFence(hub, [ref]);
+    const cacheKey = outlineCacheKey(hub, ref, "inc-1");
+    const item = wireItemToModel({
+      id: "item_cached",
+      turnId: "turn_0",
+      type: "agentMessage",
+      text: "cached hello",
+      position: { entry: 1, item: 0 },
+      transcriptKey: "key_cached",
+      version: 1,
+    } as ThreadItem);
+    const meta: CachedSessionMeta = {
+      cacheKey,
+      hubScope: hub,
+      hostId: hub,
+      sessionId: ref,
+      requestedRefs: [ref],
+      resolvedIdentity: { hubScope: hub, hostId: hub, sessionId: ref, incarnation: "inc-1" },
+      incarnation: "inc-1",
+      bootGeneration: "1",
+      epoch: 1,
+      snapshotLength: 40,
+      outlineComplete: true,
+      cachedHeader: {
+        ref,
+        threadId: "thr_local:s1",
+        name: "Cached",
+        modelProvider: "fake",
+        model: "fake-model",
+        savedAt: 1,
+      },
+      savedAt: 1,
+      accessedAt: 1,
+      archived: true,
+      outlineBytes: 0,
+      bodyBytes: 0,
+    };
+    const write: OutlineCacheWrite = {
+      hubScope: hub,
+      cacheKey,
+      mode: "replace",
+      fence,
+      sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: "inc-1", snapshotLength: 40 },
+      meta,
+      items: [
+        {
+          transcriptKey: "key_cached",
+          position: { entry: 1, item: 0 },
+          version: 1,
+          item: { ...item, transcriptKey: "key_cached", position: { entry: 1, item: 0 }, version: 1 },
+        },
+      ],
+      turns: [{ turnId: "turn_0", version: 1, metadata: {} as never }],
+    };
+    expect(await cache.putOutline(write)).toBe("applied");
+    expect((await cache.getSessionByRef(hub, ref)).session?.meta.archived).toBe(true);
+
+    const archivedRow = completeSession({
+      ref,
+      title: "Archived session",
+      project: "proj1",
+      state: "ended",
+      live: false,
+      archived: true,
+    }) as unknown as NavigationSessionSummary;
+    const archivedListName = archivedListKey("archived_projects", "proj1");
+    const recentRow = { ...archivedRow, archived: false };
+    const liveRow = completeSession({
+      ref: "local:live-other",
+      title: "Live session",
+      project: "proj1",
+      state: "idle",
+      live: true,
+    }) as unknown as NavigationSessionSummary;
+    const client = navClient();
+    client.on("evener/navigation/read", (params) => {
+      if (params.resource === "section" && params.section === "live") {
+        return wireSnapshot(
+          params,
+          {
+            sessions: [liveRow],
+            remaining: 0,
+            truncated: false,
+          },
+          '"test"',
+        );
+      }
+      if (params.resource === "catalog" && params.catalog === "projects") {
+        return wireSnapshot(
+          params,
+          {
+            projects: [
+              { key: "proj1", name: "Project one", session_count: 1, default_expanded: true, working_dir: "" },
+            ],
+            remaining: 0,
+          },
+          '"test"',
+        );
+      }
+      if (params.resource === "project") {
+        return wireSnapshot(
+          params,
+          {
+            key: "proj1",
+            current: { sessions: [], remaining: 0 },
+            recent: { sessions: includeRecentRow ? [recentRow] : [], remaining: 0 },
+            archived: { sessions: [], remaining: 0 },
+            truncated: false,
+          },
+          '"test"',
+        );
+      }
+      return navigationRead(params);
+    });
+    const view = render(<AppShell client={client} />);
+    try {
+      await waitFor(() => {
+        expect(connectionStore.getState().state).toBe("ready");
+        const project = [...navigationStore.getState().resources.values()].find(
+          (resource) => resource.key.kind === "project" && resource.key.projectKey === "proj1",
+        );
+        expect(project?.data).not.toBeNull();
+        expect(project?.stale).toBe(false);
+        const recent = (project?.data as NavigationProjectResource | null | undefined)?.recent.sessions ?? [];
+        expect(recent.map((row) => row.ref).includes(ref)).toBe(includeRecentRow);
+        const live = [...navigationStore.getState().resources.values()].find(
+          (resource) => resource.key.kind === "section" && resource.key.section === "live",
+        );
+        const liveRefs = (
+          (live?.data as { sessions?: NavigationSessionSummary[] } | null | undefined)?.sessions ?? []
+        ).map((row) => row.ref);
+        expect(liveRefs).toContain("local:live-other");
+        expect(liveRefs).not.toContain(ref);
+      });
+      act(() => {
+        archivedListStore.setState({
+          lists: {
+            [archivedListName]: {
+              rows: [archivedRow],
+              total: 1,
+              loaded: true,
+              loading: false,
+              error: null,
+            },
+          },
+        });
+      });
+      await waitFor(async () => {
+        const session = await cache.getSessionByRef(hub, ref);
+        const archivedList = archivedListStore.getState().lists[archivedListName];
+        expect(archivedList?.rows.map((row) => row.ref)).toContain(ref);
+        expect(session.session?.meta.archived).toBe(expectedArchived);
+      });
+    } finally {
+      view.unmount();
+      setTranscriptCachePortForTests(undefined);
+      archivedListStore.setState({ lists: {} });
+    }
+  },
+);
 
 // A coherent completed-entry read carrying `literal`; final release re-reads
 // and checkpoints it. Distinct successor bytes carry a newer item version.

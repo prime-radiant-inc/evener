@@ -872,6 +872,7 @@ func (s *Session) composeHubWatchTool() {
 	registered.Definition = managerWatchDefinition(registered.Definition)
 	registered.Schema = nil
 	registered.Execute = nil
+	registered.PreValidate = nil
 	registered.Exec = func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 		if _, ok := args["hub"]; ok {
 			return s.configureHubWatchRuntime(ctx, args)

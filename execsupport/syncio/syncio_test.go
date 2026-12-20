@@ -9,6 +9,20 @@ import (
 	"primeradiant.com/evener/execsupport/syncio"
 )
 
+// TestNewWriterIsIdempotent pins one lock per destination: wrapping a writer
+// that already carries the lock returns it, so a second caller cannot stack a
+// lock the first one's writers bypass.
+func TestNewWriterIsIdempotent(t *testing.T) {
+	var buf bytes.Buffer
+	w := syncio.NewWriter(&buf)
+	if again := syncio.NewWriter(w); again != w {
+		t.Fatal("NewWriter wrapped an already-serialized writer in a second lock")
+	}
+	if got := w.Unwrap(); got != &buf {
+		t.Fatalf("Unwrap() = %v, want the destination it wraps", got)
+	}
+}
+
 // TestWriterSerializesConcurrentWrites drives many goroutines writing to a
 // shared bytes.Buffer (not safe for concurrent use on its own) through one
 // syncio.Writer. Run with -race: this is the reproduction for the DATA RACE

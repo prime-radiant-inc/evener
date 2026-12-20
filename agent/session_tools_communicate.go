@@ -437,12 +437,12 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 			if err != nil || work {
 				return err
 			}
-			return errQuietYieldWithoutWake
+			return s.oneShotNoWakeRefusal()
 		}
 		if s.hasWakeableWork() {
 			return nil
 		}
-		return errQuietYieldWithoutWake
+		return fmt.Errorf("nothing can wake this turn. Start the work or arm a wake source before yielding, or report the result with `%s` (next=\"send_and_end_turn\", content and any required output)", s.resultToolName())
 	}
 	if s.communicatedUnblocked() || ctx.Value(keepingDelegateReportKey{}) == s {
 		return nil
@@ -472,7 +472,14 @@ func (s *Session) canQuietlyYield(ctx context.Context) error {
 	if work, err := s.subagentHasDrainableWork(); work || err != nil {
 		return err
 	}
-	return errors.New("nothing can wake this turn, and you have not sent your report yet. Start the work, or send your final report with the result tool")
+	if s.cfg.TurnEndsProcess {
+		return s.oneShotNoWakeRefusal()
+	}
+	return fmt.Errorf("nothing can wake this turn, and you have not sent your report yet. Start the work, or report the result with `%s` (next=\"send_and_end_turn\", content and any required output)", s.resultToolName())
+}
+
+func (s *Session) oneShotNoWakeRefusal() error {
+	return fmt.Errorf("nothing can wake this turn. Start the needed work, or report the result and any pending handoff with `%s(next=\"send_and_end_turn\", content=\"...\")`, including any required `output`", s.resultToolName())
 }
 
 // unmarshalCommunicateArguments keeps the structured output's numbers exact.

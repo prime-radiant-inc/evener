@@ -11,8 +11,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
+
+	"primeradiant.com/evener/execsupport/syncio"
 )
 
 // New returns a logger that writes "[component] message key=value ..." lines to
@@ -24,19 +25,12 @@ func New(component string) *slog.Logger {
 
 // NewWriter is New with an explicit destination.
 func NewWriter(component string, w io.Writer) *slog.Logger {
-	return slog.New(&handler{prefix: "[" + component + "] ", out: &lockedWriter{w: w}})
-}
-
-// lockedWriter is shared by every handler derived from one logger so records
-// from different goroutines do not interleave.
-type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	return slog.New(&handler{prefix: "[" + component + "] ", out: syncio.NewWriter(w)})
 }
 
 type handler struct {
 	prefix string
-	out    *lockedWriter
+	out    *syncio.Writer
 	group  string // qualified-key prefix from WithGroup, "" or ending in "."
 	bound  []boundAttr
 }
@@ -62,9 +56,7 @@ func (h *handler) Handle(_ context.Context, r slog.Record) error {
 		return true
 	})
 	b.WriteByte('\n')
-	h.out.mu.Lock()
-	defer h.out.mu.Unlock()
-	_, err := io.WriteString(h.out.w, b.String())
+	_, err := io.WriteString(h.out, b.String())
 	return err
 }
 

@@ -48,7 +48,7 @@ func (s *Session) SetHumanNote(clientMutationID, note string) (appwire.NotesHuma
 			rejectClientMutation(record, appwire.Conflict("turn interrupt is pending"))
 			return nil
 		}
-		projection := applyHumanNoteCommit(snapshot, record, stored, changed, false)
+		projection := applyHumanNoteCommit(snapshot, record, stored, changed)
 		response := appwire.NotesHumanSetResponse{Note: stored, Receipt: mutationReceipt(s.ID(), *record, appwire.MutationDispositionApplied, projection)}
 		result, err := json.Marshal(response)
 		if err != nil {
