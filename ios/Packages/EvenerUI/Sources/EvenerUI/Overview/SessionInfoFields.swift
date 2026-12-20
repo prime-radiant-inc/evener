@@ -325,8 +325,10 @@ struct SessionInfoValue: View {
     let label: Text
     let value: Text
     var valueInk = Theme.ink
-    /// `chevron.forward` for a row that goes to a page,
-    /// `chevron.up.chevron.down` for one that picks a value in place.
+    /// The mark at the trailing edge: `chevron.forward` for a row that goes
+    /// to a page, `chevron.up.chevron.down` for one that picks a value in
+    /// place. A forward chevron right after a row's words instead, as on
+    /// Session actions, means it opens here.
     var symbol: String? = nil
 
     var body: some View {
