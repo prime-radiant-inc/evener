@@ -215,6 +215,17 @@ func TestAnswerWithoutSessionIDAfterUnreadableLineIsUncertain(t *testing.T) {
 	}
 }
 
+// An authentication error after a line Evener cannot read may not be the
+// answer to session/new, so the start is not the refused authentication start.
+func TestAuthenticationErrorAfterUnreadableLineIsUncertain(t *testing.T) {
+	cmd := command(t, "noise-then-reject:session/new")
+	rejectWith(cmd, "-32000")
+	le, err := openFailure(deadline(t), t, cmd, "")
+	if errors.Is(err, ErrStartAuthRequired) || le.SessionNew != SessionNewPending || le.Refused() {
+		t.Fatalf("auth-required %v session/new %v refused %v", errors.Is(err, ErrStartAuthRequired), le.SessionNew, le.Refused())
+	}
+}
+
 func TestUndecodableSuccessReplyIsUncertain(t *testing.T) {
 	le, _ := openFailure(deadline(t), t, command(t, "undecodable-session-id"), "")
 	if le.SessionNew != SessionNewPending || le.Refused() {
@@ -617,12 +628,15 @@ func TestLateCloseAfterTheHarnessEndedDoesNotWaitForStderr(t *testing.T) {
 	waitDone(t, s)
 	// The grace is measured from the reap, so a Close after it has elapsed has
 	// nothing left to wait for even though the descendant still holds stderr.
-	time.Sleep(stderrWait + 100*time.Millisecond)
+	testwait.Until(t, "the stderr grace after the reap to pass", func() bool {
+		return time.Now().After(s.reapedAt.Add(stderrWait))
+	})
 	begin := time.Now()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Well under the 500 ms grace; a fresh wait would take all of it.
+	// A tripwire, not a timing measurement: a Close that waited afresh would
+	// take the whole 500 ms grace, so any elapsed time near it fails.
 	if elapsed := time.Since(begin); elapsed > 300*time.Millisecond {
 		t.Fatalf("close took %v", elapsed)
 	}

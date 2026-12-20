@@ -293,7 +293,9 @@ func (s *Session) launchError(begin time.Time, err, ctxErr, closeErr error, fres
 		le.Exit = s.exit
 		le.Exit.Confirmed = true
 	}
-	if fresh && closeErr == nil && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
+	// Only a refused start (provably no session) is the authentication
+	// refusal the worker reports as exit 80; a doubted one stays uncertain.
+	if le.Refused() && ctxErr == nil && errors.Is(err, ErrAuthenticationRequired) {
 		le.cause = ErrStartAuthRequired
 	} else {
 		le.cause = errors.Join(err, ctxErr, closeErr)

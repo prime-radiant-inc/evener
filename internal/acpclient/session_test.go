@@ -95,7 +95,10 @@ func peer(mode string) int {
 		if mode == "options-gate" {
 			peerTrace(f.Method)
 		}
-		if mode == "reject:"+f.Method {
+		if mode == "reject:"+f.Method || mode == "noise-then-reject:"+f.Method {
+			if mode[0] == 'n' {
+				fmt.Fprintln(os.Stdout, "starting harness")
+			}
 			peerMessage := "peer-message-canary"
 			if echoed := os.Getenv("EVENER_ACP_TEST_MESSAGE"); echoed != "" {
 				peerMessage = echoed
