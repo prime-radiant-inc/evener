@@ -7,9 +7,13 @@ import SwiftUI
 /// (`UnifiedDiff(path:edits:)`) alike.
 public struct DiffView: View {
     private let diff: UnifiedDiff
+    private let showsPaths: Bool
 
-    public init(_ diff: UnifiedDiff) {
+    /// - Parameter showsPaths: Whether each file's header names its path.
+    ///   A page whose subject is already the one path leaves it out.
+    public init(_ diff: UnifiedDiff, showsPaths: Bool = true) {
         self.diff = diff
+        self.showsPaths = showsPaths
     }
 
     public var body: some View {
@@ -17,7 +21,7 @@ public struct DiffView: View {
         VStack(alignment: .leading, spacing: 10) {
             // A diff's files have no identity but their order in it.
             ForEach(files.indices, id: \.self) { index in
-                DiffFileView(files[index])
+                DiffFileView(files[index], showsPath: showsPaths)
             }
         }
     }
@@ -31,12 +35,15 @@ public struct DiffView: View {
 /// put while long lines scroll sideways.
 public struct DiffFileView: View {
     private let file: DiffFile
+    private let showsPath: Bool
 
     @State private var isExpanded = false
     @Environment(\.blocksShowEveryLine) private var showsEveryLine
 
-    public init(_ file: DiffFile) {
+    /// - Parameter showsPath: Whether the header names the file's path.
+    public init(_ file: DiffFile, showsPath: Bool = true) {
         self.file = file
+        self.showsPath = showsPath
     }
 
     public var body: some View {
@@ -53,7 +60,7 @@ public struct DiffFileView: View {
             lineCount: rows.count,
             isExpanded: $isExpanded
         ) {
-            DiffFileLabel(path: file.path, change: file.change, additions: file.additions, deletions: file.deletions)
+            DiffFileLabel(path: showsPath ? file.path : nil, change: file.change, additions: file.additions, deletions: file.deletions)
         } content: {
             DiffLines(rows: shown)
                 .readingCodeSize()

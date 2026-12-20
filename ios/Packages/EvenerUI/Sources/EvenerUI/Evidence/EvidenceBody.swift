@@ -43,7 +43,8 @@ struct EvidenceBody: View {
     var body: some View {
         switch evidence {
         case .edit(_, let diff, _):
-            DiffView(diff)
+            // The subject line above is the edit's one path.
+            DiffView(diff, showsPaths: false)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.diff")
             fileReceipt()
@@ -51,7 +52,7 @@ struct EvidenceBody: View {
             ForEach(patchFiles.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: Space.s) {
                     OpenWorkingFileRow(scope: scope, path: patchFiles[index].path)
-                    DiffFileView(patchFiles[index])
+                    DiffFileView(patchFiles[index], showsPath: patchFiles.count > 1)
                 }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("evidence.diff.file.\(index)")
