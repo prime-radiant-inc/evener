@@ -76,16 +76,22 @@ func hasNotification[T any](r *resumeNotificationRecorder, method string, match 
 	return false
 }
 
-// startResumableOptedInRoot starts one opted-in root over a harness that
-// supports session/resume, completes one turn so the binding is committed and
-// its post-turn session meta settle has landed, and returns the fixture, the
-// live client, and the root's registration. The caller closes the owner before
-// seeding the saved state it wants the resumed root to serve.
-func startResumableOptedInRoot(t *testing.T) (*acpMCPFixture, *appwire.Client, rendezvous.Entry, func()) {
+// startResumableOptedInRoot starts one opted-in root for the harness over a
+// harness that supports session/resume, completes one turn so the binding is
+// committed and its post-turn session meta settle has landed, and returns the
+// fixture, the live client, and the root's registration. The caller closes the
+// owner before seeding the saved state it wants the resumed root to serve.
+func startResumableOptedInRoot(t *testing.T, harness string) (*acpMCPFixture, *appwire.Client, rendezvous.Entry, func()) {
 	t.Helper()
 	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + "\n[mcp.fixture]\ntools = true\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	overlay := "\n[mcp." + harness + "]\ntools = true\n"
+	if harness == "pi" {
+		f.installManagedPi("acp-wire-resumable-peer")
+		f.writeHarnesses(overlay)
+	} else {
+		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
+	}
+	client, entry, closeOwner := f.boot("--acp-harness", harness)
 	f.completeTurn(client, entry, "resume-seed")
 	// The completed turn is observable before the worker's post-turn settle
 	// updates the session meta. Wait for the settle's turn count before any
@@ -113,7 +119,7 @@ func (f *acpMCPFixture) resumeOptedInRoot(t *testing.T, sessionID string) (*appw
 // records their carriers; the task leg is the red leg, since no resume seed
 // samples the task store.
 func TestServeACPMCPResumeFirstReadShowsPersistedState(t *testing.T) {
-	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	f, _, entry, closeOwner := startResumableOptedInRoot(t, "fixture")
 	closeOwner()
 
 	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
@@ -184,7 +190,7 @@ func TestServeACPMCPResumeFirstReadShowsPersistedState(t *testing.T) {
 // evener/task/updated: an update the event stream rejects for want of a seeded
 // epoch/revision cursor never leaves the owner.
 func TestServeACPMCPResumeAcceptsTaskUpdatePush(t *testing.T) {
-	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	f, _, entry, closeOwner := startResumableOptedInRoot(t, "fixture")
 	closeOwner()
 	seeded := seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{
 		{Type: taskpkg.TaskTypeImplement, Description: "resume current task", Prompt: "work it"},
@@ -283,76 +289,45 @@ func TestServeACPMCPFreshSessionTaskUpdatePush(t *testing.T) {
 // reaches the saved whiteboard through the headless journal, not through the
 // harness.
 func TestServeACPMCPHistoryOnlyResumeServesHumanVerbs(t *testing.T) {
-	f, _, entry, closeOwner := startResumableOptedInRoot(t)
-	closeOwner()
-	// A registry without the fixture harness makes the resume's profile
-	// lookup fail before the MCP service could start, which is exactly the
-	// history-only leg under test.
-	f.writeHarnesses("")
-	client, resumed, closeResumed := f.boot("--resume", entry.SessionID)
-	defer closeResumed()
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f, _, entry, closeOwner := startResumableOptedInRoot(t, harness)
+			closeOwner()
+			if harness == "pi" {
+				// Replace the resumable adapter with one that refuses
+				// session/resume, so the resumed Pi root serves saved state
+				// without a harness session.
+				f.installManagedPi("acp-wire-peer")
+			} else {
+				// A registry without the fixture harness makes the resume's profile
+				// lookup fail before the MCP service could start, which is exactly the
+				// history-only leg under test.
+				f.writeHarnesses("")
+			}
+			client, resumed, closeResumed := f.boot("--resume", entry.SessionID)
+			defer closeResumed()
 
-	const note = "edited from the history-only worker"
-	response, err := client.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
-		Ref:                resumed.WorkspaceRef,
-		ExpectedInstanceID: resumed.SessionID,
-		ClientMutationID:   "mcp-history-only-notes",
-		Note:               note,
-	})
-	if err != nil {
-		t.Fatalf("notes/human/set on a history-only resumed root: %v", err)
-	}
-	if response.Note != note {
-		t.Fatalf("notes/human/set answered note %q, want the submitted %q", response.Note, note)
-	}
-	canonical, present, err := agent.ReadCanonicalHumanNote(f.state, entry.SessionID)
-	if err != nil {
-		t.Fatalf("read canonical human note: %v", err)
-	}
-	if !present || canonical != note {
-		t.Fatalf("saved canonical human note = %q (present=%t), want the submitted note persisted", canonical, present)
-	}
-}
-
-// TestServeACPMCPHistoryOnlyResumeServesHumanVerbsForPi pins that a Pi root
-// which opted in keeps its saved-state human verbs when resume cannot restore
-// the harness, using the same persisted opt-in rule as any other profile.
-func TestServeACPMCPHistoryOnlyResumeServesHumanVerbsForPi(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.installManagedPi("acp-wire-resumable-peer")
-	f.writeHarnesses("[mcp.pi]\ntools = true\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "pi")
-	f.completeTurn(client, entry, "pi-resume-seed")
-	testwait.Until(t, "the worker's post-turn session meta settle", func() bool {
-		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
-		return err == nil && meta.TurnCount >= 1
-	})
-	closeOwner()
-	// Replace the resumable adapter with one that refuses session/resume, so
-	// the resumed Pi root serves saved state without a harness session.
-	f.installManagedPi("acp-wire-peer")
-	resumedClient, resumed, closeResumed := f.boot("--resume", entry.SessionID)
-	defer closeResumed()
-
-	const note = "edited from the history-only pi worker"
-	response, err := resumedClient.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
-		Ref:                resumed.WorkspaceRef,
-		ExpectedInstanceID: resumed.SessionID,
-		ClientMutationID:   "mcp-history-only-pi-notes",
-		Note:               note,
-	})
-	if err != nil {
-		t.Fatalf("notes/human/set on a history-only resumed pi root: %v", err)
-	}
-	if response.Note != note {
-		t.Fatalf("notes/human/set answered note %q, want the submitted %q", response.Note, note)
-	}
-	canonical, present, err := agent.ReadCanonicalHumanNote(f.state, entry.SessionID)
-	if err != nil {
-		t.Fatalf("read canonical human note: %v", err)
-	}
-	if !present || canonical != note {
-		t.Fatalf("saved canonical human note = %q (present=%t), want the submitted note persisted", canonical, present)
+			const note = "edited from the history-only worker"
+			response, err := client.NotesHumanSet(t.Context(), appwire.NotesHumanSetParams{
+				Ref:                resumed.WorkspaceRef,
+				ExpectedInstanceID: resumed.SessionID,
+				ClientMutationID:   "mcp-history-only-notes",
+				Note:               note,
+			})
+			if err != nil {
+				t.Fatalf("notes/human/set on a history-only resumed %s root: %v", harness, err)
+			}
+			if response.Note != note {
+				t.Fatalf("notes/human/set answered note %q, want the submitted %q", response.Note, note)
+			}
+			canonical, present, err := agent.ReadCanonicalHumanNote(f.state, entry.SessionID)
+			if err != nil {
+				t.Fatalf("read canonical human note: %v", err)
+			}
+			if !present || canonical != note {
+				t.Fatalf("saved canonical human note = %q (present=%t), want the submitted note persisted", canonical, present)
+			}
+		})
 	}
 }
 
@@ -363,7 +338,7 @@ func TestServeACPMCPHistoryOnlyResumeServesHumanVerbsForPi(t *testing.T) {
 // and urls/remove. The task arm is pinned by
 // TestServeACPMCPResumeAcceptsTaskUpdatePush.
 func TestServeACPMCPResumeSurfaceUpdatesReachSubscriber(t *testing.T) {
-	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	f, _, entry, closeOwner := startResumableOptedInRoot(t, "fixture")
 	closeOwner()
 
 	meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
@@ -463,7 +438,7 @@ func TestServeACPMCPResumeSurfaceUpdatesReachSubscriber(t *testing.T) {
 // client-mutation journal rather than an older note left in session metadata,
 // serving that canonical note on both thread/read and MCP notes_read.
 func TestServeACPMCPResumePrefersCanonicalJournalHumanNoteOverStaleMeta(t *testing.T) {
-	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	f, _, entry, closeOwner := startResumableOptedInRoot(t, "fixture")
 	closeOwner()
 
 	// Write a stale human note in meta.json, then commit a newer canonical note
@@ -518,7 +493,7 @@ func TestServeACPMCPResumePrefersCanonicalJournalHumanNoteOverStaleMeta(t *testi
 // recovers editing on the next call once the journal file is repaired without
 // restarting the harness.
 func TestServeACPMCPResumeSurvivesUnreadableNotesJournalAndRecovers(t *testing.T) {
-	f, _, entry, closeOwner := startResumableOptedInRoot(t)
+	f, _, entry, closeOwner := startResumableOptedInRoot(t, "fixture")
 	closeOwner()
 
 	seeded := seedTaskStore(t, f.state, entry.SessionID, []taskpkg.TaskInput{

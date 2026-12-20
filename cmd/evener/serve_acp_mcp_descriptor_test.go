@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener/internal/rvreg"
 	"primeradiant.com/evener/envvars/userdirs"
+	"primeradiant.com/evener/internal/acpprofile"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/rendezvous"
@@ -122,8 +123,8 @@ func (f *acpMCPFixture) installPiAdapter(mode string) {
 func (f *acpMCPFixture) installManagedPi(mode string) {
 	f.t.Helper()
 	f.installPiAdapter(mode)
-	if err := os.WriteFile(filepath.Join(f.root, "acp-harnesses-managed.toml"), []byte("enabled=['pi']\n"), 0600); err != nil {
-		f.t.Fatal(err)
+	if err := acpprofile.Enable(f.root, "pi"); err != nil {
+		f.t.Fatalf("enable the installed pi adapter: %v", err)
 	}
 }
 
@@ -340,137 +341,148 @@ func assertNoDescriptor(t *testing.T, servers []acp.McpServer) {
 }
 
 func TestServeACPMCPDescriptorEmittedOnOptIn(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = true\n")
-	_, _, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	assertSingleEvenerDescriptor(t, f.recordedServers("session-new-mcp.json"))
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			overlay := "\n[mcp." + harness + "]\ntools = true\n"
+			if harness == "pi" {
+				f.installManagedPi("acp-wire-peer")
+				f.writeHarnesses(overlay)
+			} else {
+				f.writeHarnesses(f.wireHarness("acp-wire-peer") + overlay)
+			}
+			_, _, closeOwner := f.boot("--acp-harness", harness)
+			defer closeOwner()
+			assertSingleEvenerDescriptor(t, f.recordedServers("session-new-mcp.json"))
+		})
+	}
 }
 
 func TestServeACPMCPDescriptorOnSupportedResume(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + "\n[mcp.fixture]\ntools = true\n")
-	_, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	closeOwner()
-	_, _, closeResumed := f.boot("--resume", entry.SessionID)
-	defer closeResumed()
-	assertSingleEvenerDescriptor(t, f.recordedServers("session-resume-mcp.json"))
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			overlay := "\n[mcp." + harness + "]\ntools = true\n"
+			if harness == "pi" {
+				f.installManagedPi("acp-wire-resumable-peer")
+				f.writeHarnesses(overlay)
+			} else {
+				f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
+			}
+			_, entry, closeOwner := f.boot("--acp-harness", harness)
+			closeOwner()
+			_, _, closeResumed := f.boot("--resume", entry.SessionID)
+			defer closeResumed()
+			assertSingleEvenerDescriptor(t, f.recordedServers("session-resume-mcp.json"))
+		})
+	}
 }
 
 func TestServeACPMCPOptInMarkerAndProjectPersisted(t *testing.T) {
-	t.Run("opted in", func(t *testing.T) {
-		f := newACPMCPFixture(t)
-		f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = true\n")
-		client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-		defer closeOwner()
-		f.completeTurn(client, entry, "opt-in-marker")
-		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !meta.MCPToolsEnabled {
-			t.Fatalf("session meta MCPToolsEnabled = false, want true after an opted-in start")
-		}
-		if meta.Config.MemoryProjectID == "" {
-			t.Fatalf("session meta MemoryProjectID is empty after an opted-in start")
-		}
-	})
-	t.Run("plain start persists neither", func(t *testing.T) {
-		f := newACPMCPFixture(t)
-		f.writeHarnesses(f.wireHarness("acp-wire-peer"))
-		client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-		defer closeOwner()
-		f.completeTurn(client, entry, "plain-marker")
-		meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if meta.MCPToolsEnabled {
-			t.Fatalf("session meta MCPToolsEnabled = true, want false on a plain start")
-		}
-		if meta.Config.MemoryProjectID != "" {
-			t.Fatalf("session meta MemoryProjectID = %q, want empty on a plain start", meta.Config.MemoryProjectID)
-		}
-	})
-}
-
-func TestServeACPMCPDescriptorAbsentWithoutOptIn(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer"))
-	_, _, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
-}
-
-func TestServeACPMCPDescriptorAbsentOnMalformedOverlay(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-peer") + "\n[mcp.fixture]\ntools = 'yes'\n")
-	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	defer closeOwner()
-	f.completeTurn(client, entry, "malformed-overlay")
-	assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
-}
-
-func TestServeACPMCPDescriptorAbsentOnUngrantedRootResume(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer"))
-	_, entry, closeOwner := f.boot("--acp-harness", "fixture")
-	closeOwner()
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + "\n[mcp.fixture]\ntools = true\n")
-	_, _, closeResumed := f.boot("--resume", entry.SessionID)
-	defer closeResumed()
-	assertNoDescriptor(t, f.recordedServers("session-resume-mcp.json"))
-}
-
-// TestServeACPMCPDescriptorPiOptIn pins that a Settings-managed Pi root obeys
-// the generic overlay opt-in: no overlay and a malformed overlay emit no
-// helper, while tools = true emits the single evener descriptor and records
-// the opt-in in session meta.
-func TestServeACPMCPDescriptorPiOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		harness     string
 		overlay     string
 		wantOptedIn bool
 	}{
-		{name: "no opt-in", overlay: "", wantOptedIn: false},
-		{name: "tools disabled", overlay: "[mcp.pi]\ntools = false\n", wantOptedIn: false},
-		{name: "malformed overlay", overlay: "[mcp.pi]\ntools = 'yes'\n", wantOptedIn: false},
-		{name: "tools opt-in", overlay: "[mcp.pi]\ntools = true\n", wantOptedIn: true},
+		{name: "opted in", harness: "fixture", overlay: "\n[mcp.fixture]\ntools = true\n", wantOptedIn: true},
+		{name: "plain start persists neither", harness: "fixture"},
+		{name: "pi opted in", harness: "pi", overlay: "[mcp.pi]\ntools = true\n", wantOptedIn: true},
+		{name: "pi plain start persists neither", harness: "pi"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newACPMCPFixture(t)
-			f.installManagedPi("acp-wire-peer")
-			f.writeHarnesses(tc.overlay)
-			client, entry, closeOwner := f.boot("--acp-harness", "pi")
-			defer closeOwner()
-			f.completeTurn(client, entry, "pi-session")
-			if tc.wantOptedIn {
-				assertSingleEvenerDescriptor(t, f.recordedServers("session-new-mcp.json"))
+			if tc.harness == "pi" {
+				f.installManagedPi("acp-wire-peer")
+				f.writeHarnesses(tc.overlay)
 			} else {
-				assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+				f.writeHarnesses(f.wireHarness("acp-wire-peer") + tc.overlay)
 			}
+			client, entry, closeOwner := f.boot("--acp-harness", tc.harness)
+			defer closeOwner()
+			f.completeTurn(client, entry, "opt-in-marker")
 			meta, err := schema.LoadSessionMeta(f.state, entry.SessionID)
 			if err != nil {
-				t.Fatalf("LoadSessionMeta: %v", err)
+				t.Fatal(err)
 			}
 			if meta.MCPToolsEnabled != tc.wantOptedIn {
 				t.Fatalf("session meta MCPToolsEnabled = %t, want %t", meta.MCPToolsEnabled, tc.wantOptedIn)
+			}
+			if tc.wantOptedIn && meta.Config.MemoryProjectID == "" {
+				t.Fatalf("session meta MemoryProjectID is empty after an opted-in start")
+			}
+			if !tc.wantOptedIn && meta.Config.MemoryProjectID != "" {
+				t.Fatalf("session meta MemoryProjectID = %q, want empty on a plain start", meta.Config.MemoryProjectID)
 			}
 		})
 	}
 }
 
-// TestServeACPMCPDescriptorPiUngrantedResume pins that a Pi root started
-// without an opt-in gains no helper when a later resume overlay opts in: the
-// saved grant, not the current overlay alone, decides the binding.
-func TestServeACPMCPDescriptorPiUngrantedResume(t *testing.T) {
-	f := newACPMCPFixture(t)
-	f.installManagedPi("acp-wire-resumable-peer")
-	f.writeHarnesses("")
-	_, entry, closeOwner := f.boot("--acp-harness", "pi")
-	closeOwner()
-	f.writeHarnesses("[mcp.pi]\ntools = true\n")
-	_, _, closeResumed := f.boot("--resume", entry.SessionID)
-	defer closeResumed()
-	assertNoDescriptor(t, f.recordedServers("session-resume-mcp.json"))
+func TestServeACPMCPDescriptorAbsentWithoutOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		harness string
+		overlay string
+	}{
+		{name: "fixture", harness: "fixture"},
+		{name: "pi", harness: "pi"},
+		{name: "pi tools disabled", harness: "pi", overlay: "[mcp.pi]\ntools = false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			if tc.harness == "pi" {
+				f.installManagedPi("acp-wire-peer")
+				f.writeHarnesses(tc.overlay)
+			} else {
+				f.writeHarnesses(f.wireHarness("acp-wire-peer") + tc.overlay)
+			}
+			_, _, closeOwner := f.boot("--acp-harness", tc.harness)
+			defer closeOwner()
+			assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+		})
+	}
+}
+
+func TestServeACPMCPDescriptorAbsentOnMalformedOverlay(t *testing.T) {
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			overlay := "\n[mcp." + harness + "]\ntools = 'yes'\n"
+			if harness == "pi" {
+				f.installManagedPi("acp-wire-peer")
+				f.writeHarnesses(overlay)
+			} else {
+				f.writeHarnesses(f.wireHarness("acp-wire-peer") + overlay)
+			}
+			client, entry, closeOwner := f.boot("--acp-harness", harness)
+			defer closeOwner()
+			f.completeTurn(client, entry, "malformed-overlay")
+			assertNoDescriptor(t, f.recordedServers("session-new-mcp.json"))
+		})
+	}
+}
+
+func TestServeACPMCPDescriptorAbsentOnUngrantedRootResume(t *testing.T) {
+	for _, harness := range []string{"fixture", "pi"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newACPMCPFixture(t)
+			if harness == "pi" {
+				f.installManagedPi("acp-wire-resumable-peer")
+				f.writeHarnesses("")
+			} else {
+				f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer"))
+			}
+			_, entry, closeOwner := f.boot("--acp-harness", harness)
+			closeOwner()
+			overlay := "\n[mcp." + harness + "]\ntools = true\n"
+			if harness == "pi" {
+				f.writeHarnesses(overlay)
+			} else {
+				f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
+			}
+			_, _, closeResumed := f.boot("--resume", entry.SessionID)
+			defer closeResumed()
+			assertNoDescriptor(t, f.recordedServers("session-resume-mcp.json"))
+		})
+	}
 }
