@@ -147,6 +147,9 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 
 ## Look
 
+- Read [the design system guide](design/README.md) before adding or
+  changing UI. The boards in `design/boards/` are the design; the guide
+  maps them to `EvenerDesign`.
 - Colors come from `EvenerDesign`. No color literals in feature code.
 - Match the roles in `appwire-client/typescript/palette.ts`. Use indigo for
   primary actions, links and selection, with the fixed indigo fill for delivered
