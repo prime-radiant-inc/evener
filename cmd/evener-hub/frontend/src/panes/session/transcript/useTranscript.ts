@@ -467,6 +467,7 @@ function useTranscriptInternal(
     onVisiblePosition:
       session && tailTurns
         ? (visibleStart, visibleEnd, measuredEnd = false) => {
+            const previousStart = firstVisible.current?.position;
             firstVisible.current = visibleStart ? { position: visibleStart, measuredEnd } : null;
             // Keep the first viewport even if a single live batch rolls past
             // the entire shared tail before the reader asks for another page.
@@ -474,12 +475,11 @@ function useTranscriptInternal(
             if (offEnd !== (held?.offEnd ?? false)) {
               setPage(held ? { ...held, offEnd } : holdPage(session, viewId, tailTurns, false));
             }
-            // Chat can hide rows beyond the outline midpoint, so the last
-            // visible position may never cross it while the port is at its
-            // measured end. The measured end is the additional forward-paging
-            // trigger for that view.
+            // A prepend can move the midpoint behind a stationary reader.
+            // At the measured end, hidden rows can advance only the boundary.
             const crossedMidpoint =
               visibleEnd !== undefined &&
+              (!previousStart || (visibleStart && comparePositions(visibleStart, previousStart) > 0)) &&
               !shouldPrefetchOlderOutline({
                 oldest: first,
                 newest: last,

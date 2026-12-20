@@ -785,8 +785,8 @@ describe("cached outline open", () => {
     return keys;
   }
 
-  it.each(["midpoint", "end", "retry"])("keeps the reading line across a forward page: %s", async (trigger) => {
-    const hidden = trigger !== "midpoint" ? { from: 19, to: 40 } : undefined;
+  it.each(["midpoint", "end", "hidden", "retry"])("keeps the reading line on forward paging: %s", async (trigger) => {
+    const hidden = trigger !== "midpoint" ? { from: 19, to: trigger === "hidden" ? 59 : 40 } : undefined;
     const keys = await seedLocalPages(60, false, new IDBFactory(), [], hidden);
     await previewCachedThread(REF);
     liveSession().readerPageSize = 20;
@@ -857,6 +857,11 @@ describe("cached outline open", () => {
       view.rerender(body());
       await act(async () => geometry.notify());
       expect(captureElementView(port)).toMatchObject({ anchorId, anchorOffset });
+      if (trigger === "hidden") {
+        // The page did not add any visible rows. Reach the last message without another scroll.
+        await waitFor(() => expect(result.current.hasNewer).toBe(false));
+        expect(result.current.model?.turns[0]?.items.at(-1)?.id).toBe(keys[59]);
+      }
     } finally {
       cleanup();
       geometry.restore();
@@ -864,7 +869,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it("does not request older history after a forward page trims the older boundary", async () => {
+  it("does not reverse a page when restoring the reading line in either direction", async () => {
     const keys = await seedLocalPages(80);
     await previewCachedThread(REF);
     liveSession().readerPageSize = 20;
@@ -964,9 +969,23 @@ describe("cached outline open", () => {
       expect(start).toBeLessThan(40);
       expect(anchorOffset).toBeLessThan(0);
       expect(shown()).toEqual(keys.slice(start, start + 40));
-      // A fresh upward scroll still asks for older history.
+      // Restoring the reading line after an upward scroll must leave the
+      // requested page available, even with the midpoint now behind it.
+      const disk = currentTranscriptCachePort();
+      if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+      const reads = vi.spyOn(disk, "readOutlineWindow");
       await scroll(-100, Math.max(0, port.scrollTop - 100));
-      await waitFor(() => expect(olderLoads).toBeGreaterThan(0));
+      await waitFor(() => expect(shown()[0]).toBe(keys[start - 20]));
+      expect(olderLoads).toBeGreaterThan(0);
+      await act(async () => geometry.notify());
+      await waitFor(() => expect(transcript.loadingOlder).toBe(false));
+      expect(shown()).toEqual(keys.slice(start - 20, start + 20));
+      expect(captureElementView(port).anchorId).toBe(keys[start]);
+      await scroll(-100, port.scrollTop - 100);
+      expect(captureElementView(port).anchorId).toBe(keys[start - 1]);
+      expect(reads.mock.calls.map((call) => call[3])).toEqual([{ before: { entry: start, item: 0 } }]);
+      await scroll(100, port.scrollTop + 100);
+      await waitFor(() => expect(shown()).toEqual(keys.slice(start, start + 40)));
     } finally {
       cleanup();
       geometry.restore();
