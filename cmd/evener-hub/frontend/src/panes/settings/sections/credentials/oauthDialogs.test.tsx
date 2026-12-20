@@ -84,7 +84,14 @@ describe("OAuthRedirectDialog", () => {
     if (!(cancel instanceof HTMLButtonElement)) throw new Error("redirect dialog has no cancel action");
     expect(cancel.disabled).toBe(true);
     const dialog = screen.getByRole("dialog");
-    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    await waitFor(() => {
+      const focused = document.activeElement;
+      expect(focused).not.toBe(submit);
+      if (!(focused instanceof HTMLElement)) throw new Error("focus left the document");
+      expect(dialog.contains(focused)).toBe(true);
+      expect(focused.matches(":disabled")).toBe(false);
+      expect(focused.matches("a[href], button, input, select, textarea")).toBe(true);
+    });
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(onCancel).not.toHaveBeenCalled();
