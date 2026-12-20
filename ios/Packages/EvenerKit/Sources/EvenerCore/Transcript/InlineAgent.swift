@@ -23,26 +23,34 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
     /// not name exactly one entry for it. A delegate id alone can repeat
     /// under two child sessions; a child session cannot.
     public func state(in roster: [SessionDelegate]) -> ActivityRowState? {
+        entry(in: roster).map(subagentState)
+    }
+
+    /// Whether the agent's roster entry (see `state(in:)`) ended in a stop.
+    public func endedInStop(in roster: [SessionDelegate]) -> Bool {
+        entry(in: roster).map(EvenerCore.endedInStop) ?? false
+    }
+
+    private func entry(in roster: [SessionDelegate]) -> SessionDelegate? {
         let entries = roster.filter { entry in
             switch target {
             case .transcript(let ref): entry.childRef == ref
             case .delegateID(let id): entry.delegateId == id
             }
         }
-        guard entries.count == 1, let entry = entries.first else { return nil }
-        return subagentState(entry)
+        return entries.count == 1 ? entries.first : nil
     }
 }
 
 /// What a launching call's page says about the call and its agent.
 public enum LaunchedAgentPageState: Hashable, Sendable {
-    case callRunning, callFailed, agentRunning, agentFailed, clean
+    case callRunning, callFailed, agentRunning, agentFailed, agentStopped, clean
 }
 
 /// The state a launch's page shows. The launch's own run or failure comes
 /// first; once it has run cleanly, its state is its agent's, when the
 /// roster lists the agent.
-public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState?) -> LaunchedAgentPageState {
+public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState?, agentStopped: Bool) -> LaunchedAgentPageState {
     switch call {
     case .running: return .callRunning
     case .failed: return .callFailed
@@ -50,7 +58,8 @@ public func launchedAgentPageState(call: Activity.State, agent: ActivityRowState
         switch agent {
         case .running: return .agentRunning
         case .failed: return .agentFailed
-        case .done, nil: return .clean
+        case .done: return agentStopped ? .agentStopped : .clean
+        case nil: return .clean
         }
     }
 }

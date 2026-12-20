@@ -53,6 +53,8 @@ enum StateWords {
         "Needs a restart", comment: "Why a session needs the person: it must be restarted.")
     static let stopped = LocalizedStringResource(
         "Its turn ended", comment: "A notification's text when a session stopped without a message to show.")
+    /// A delegate whose run a stop ended.
+    static var agentStopped: Text { Text("Stopped", comment: "A delegate's run was stopped.") }
 }
 
 extension BoardRow {

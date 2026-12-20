@@ -34,16 +34,39 @@ import Testing
     @Test func aLaunchsOwnRunOrFailureOutranksItsAgentsState() {
         let agentStates: [ActivityRowState?] = [.running, .failed, .done, nil]
         for agent in agentStates {
-            #expect(launchedAgentPageState(call: .running, agent: agent) == .callRunning)
-            #expect(launchedAgentPageState(call: .failed, agent: agent) == .callFailed)
+            #expect(launchedAgentPageState(call: .running, agent: agent, agentStopped: false) == .callRunning)
+            #expect(launchedAgentPageState(call: .failed, agent: agent, agentStopped: false) == .callFailed)
         }
     }
 
     @Test func aCleanLaunchTakesItsAgentsState() {
-        #expect(launchedAgentPageState(call: .completed, agent: .running) == .agentRunning)
-        #expect(launchedAgentPageState(call: .completed, agent: .failed) == .agentFailed)
-        #expect(launchedAgentPageState(call: .completed, agent: .done) == .clean)
-        #expect(launchedAgentPageState(call: .completed, agent: nil) == .clean)
+        #expect(launchedAgentPageState(call: .completed, agent: .running, agentStopped: false) == .agentRunning)
+        #expect(launchedAgentPageState(call: .completed, agent: .failed, agentStopped: false) == .agentFailed)
+        #expect(launchedAgentPageState(call: .completed, agent: .done, agentStopped: false) == .clean)
+        #expect(launchedAgentPageState(call: .completed, agent: nil, agentStopped: false) == .clean)
+    }
+
+    @Test func aLaunchsOwnRunOrFailureOutranksItsAgentBeingStopped() {
+        #expect(launchedAgentPageState(call: .running, agent: .done, agentStopped: true) == .callRunning)
+        #expect(launchedAgentPageState(call: .failed, agent: .done, agentStopped: true) == .callFailed)
+        #expect(launchedAgentPageState(call: .completed, agent: .done, agentStopped: true) == .agentStopped)
+    }
+
+    @Test func aLaunchedAgentIsStoppedWhenItsRosterEntryEndedInAStop() {
+        // As recorded for a user's stop (agent/testdata/subagentwire/outcomes.json).
+        var stopped = activityDelegate("dlg_stopped", childRef: "work:stopped")
+        stopped.outcome = DelegateOutcome.cancelled.rawValue
+        stopped.status = "idle"
+        let finished = activityDelegate("dlg_done", childRef: "work:done")
+        let roster = [stopped, finished]
+        #expect(InlineAgent(target: .transcript("work:stopped"), name: "stopped").endedInStop(in: roster))
+        #expect(InlineAgent(target: .delegateID("dlg_stopped"), name: "stopped").endedInStop(in: roster))
+        #expect(!InlineAgent(target: .transcript("work:done"), name: "done").endedInStop(in: roster))
+        #expect(!InlineAgent(target: .transcript("work:gone"), name: "gone").endedInStop(in: roster))
+        // A stopped entry that is still winding down is running, not stopped.
+        var winding = activityDelegate("dlg_wind", childRef: "work:wind", terminal: false)
+        winding.outcome = DelegateOutcome.stopped.rawValue
+        #expect(!InlineAgent(target: .transcript("work:wind"), name: "wind").endedInStop(in: [winding]))
     }
 
     @Test func aLaunchedAgentTakesItsStateFromTheRosterEntryItNames() {

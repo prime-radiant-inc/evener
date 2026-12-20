@@ -105,7 +105,9 @@ private struct EvidencePage: View, Equatable {
         let files: [DiffFile] = if case .patch(_, let diff, _) = evidence { diff.files } else { [] }
         let agents = scope.inlineAgents(for: activity.item)
         let launched = isLaunch ? agents.first : nil
-        let agentState = launched?.state(in: scope.delegates.delegates.rows)
+        let rosterRows = scope.delegates.delegates.rows
+        let agentState = launched?.state(in: rosterRows)
+        let agentStopped = launched?.endedInStop(in: rosterRows) ?? false
         let content = EvidenceBody(scope: scope, activity: activity, evidence: evidence, patchFiles: files,
                                    jobs: jobs, agents: agents, agentState: agentState)
         ScrollViewReader { reader in
@@ -115,7 +117,7 @@ private struct EvidencePage: View, Equatable {
                 VStack(alignment: .leading, spacing: Space.s) {
                     VStack(alignment: .leading, spacing: 0) {
                         EvidenceHeader(activity: activity, evidence: evidence, summary: summary,
-                                       agent: launched, agentState: agentState)
+                                       agent: launched, agentState: agentState, agentStopped: agentStopped)
                         EvidenceDestinations(scope: scope, activity: activity, evidence: evidence)
                     }
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -208,6 +210,8 @@ private struct EvidenceHeader: View {
     let agent: InlineAgent?
     /// That agent's state as the session's roster lists it.
     let agentState: ActivityRowState?
+    /// Whether that agent's run ended in a stop.
+    let agentStopped: Bool
 
     var body: some View {
         let subject = self.subject
@@ -251,7 +255,7 @@ private struct EvidenceHeader: View {
     /// comes first; once a launch has run cleanly, its state is its agent's,
     /// when the roster lists the agent.
     private var state: EvidenceStateWords? {
-        let pageState = launchedAgentPageState(call: activity.state, agent: agentState)
+        let pageState = launchedAgentPageState(call: activity.state, agent: agentState, agentStopped: agentStopped)
         if pageState == .callRunning {
             return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the tool call has not finished."))
         }
@@ -272,6 +276,9 @@ private struct EvidenceHeader: View {
             return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the agent the call started is working."))
         case .agentFailed:
             return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the agent the call started failed."))
+        case .agentStopped:
+            // A stop is neither working nor failing, so it carries no mark.
+            return EvidenceStateWords(word: StateWords.agentStopped)
         case .clean:
             return nil
         }
