@@ -149,7 +149,7 @@ struct SessionInfoFields: View {
     @ViewBuilder private func goalState(_ words: LocalizedStringKey) -> some View {
         Text(verbatim: "·")
             .textStyle(.groupLabel)
-            .foregroundStyle(Theme.inkTertiary)
+            .foregroundStyle(Theme.inkSecondary)
             .accessibilityHidden(true)
         GroupLabel(words, isHeading: false)
     }
