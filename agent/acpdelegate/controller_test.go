@@ -22,8 +22,8 @@ func (driverStub) Close(context.Context, string) error  { return nil }
 func (driverStub) ReconcileChild(context.Context, Child, bool) (bool, error) {
 	return false, nil
 }
-func (driverStub) CheckAdmission(context.Context, string) (LaunchState, error) {
-	return LaunchReady, nil
+func (driverStub) CheckAdmission(context.Context, string) (LaunchCheck, error) {
+	return LaunchCheck{State: LaunchReady}, nil
 }
 
 // settledDriver reports one completed run with fixed text and no vendor session.
@@ -611,5 +611,36 @@ func TestSendReChecksAdmissionAfterResume(t *testing.T) {
 				t.Fatalf("driver.Close calls for leaked resumed child = %d, want 1", got)
 			}
 		})
+	}
+}
+
+// notInstalledDriver refuses every harness as not installed with a next step.
+type notInstalledDriver struct {
+	settledDriver
+	nextStep string
+}
+
+func (d notInstalledDriver) CheckAdmission(context.Context, string) (LaunchCheck, error) {
+	return LaunchCheck{State: LaunchNotInstalled, NextStep: d.nextStep}, nil
+}
+
+// TestStartNotInstalledRefusalCarriesTheDriversNextStep: the refusal answers
+// not_installed and its message carries the driver's next step.
+func TestStartNotInstalledRefusalCarriesTheDriversNextStep(t *testing.T) {
+	const sentinel = "NEXT-STEP-SENTINEL"
+	c, err := New(controllerOptions(t, notInstalledDriver{nextStep: sentinel}))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = c.Start(testContext(t), StartRequest{
+		Harness: "probe-harness", Name: "probe", Brief: "report something",
+		RequestID: "req-not-installed", ParentTurnID: "t_probe",
+	})
+	var refusal *RefusalError
+	if !errors.As(err, &refusal) || refusal.Code != RefusalNotInstalled {
+		t.Fatalf("Start error = %v, want a %q refusal", err, RefusalNotInstalled)
+	}
+	if !strings.Contains(refusal.Message, sentinel) {
+		t.Fatalf("refusal message %q does not carry the driver's next step", refusal.Message)
 	}
 }

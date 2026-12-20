@@ -258,25 +258,25 @@ func (o *acpDelegateObserver) Permission(_ context.Context, r acp.RequestPermiss
 // CheckAdmission resolves the pinned environment tail: a missing installation,
 // then a blocked launch, then a launch configuration the ACP owner cannot
 // enforce. Native-harness and allowlist refusals are the controller's.
-func (d *acpDelegateDriver) CheckAdmission(_ context.Context, harness string) (acpdelegate.LaunchState, error) {
+func (d *acpDelegateDriver) CheckAdmission(_ context.Context, harness string) (acpdelegate.LaunchCheck, error) {
 	root, err := userdirs.DefaultStateRoot()
 	if err != nil {
-		return "", err
+		return acpdelegate.LaunchCheck{}, err
 	}
 	entry, found, err := acpprofile.Inspect(root, harness)
 	if err != nil {
-		return "", err
+		return acpdelegate.LaunchCheck{}, err
 	}
 	if !found || !entry.Installed || !entry.Registered {
-		return acpdelegate.LaunchNotInstalled, nil
+		return acpdelegate.LaunchCheck{State: acpdelegate.LaunchNotInstalled, NextStep: missingProgramNextStep(harness, entry, found)}, nil
 	}
 	if entry.LaunchBlocked {
-		return acpdelegate.LaunchBlocked, nil
+		return acpdelegate.LaunchCheck{State: acpdelegate.LaunchBlocked}, nil
 	}
 	if _, err := launchconfig.AdmitACPLaunch(delegateLaunchConfigRoot(), d.workingDir); err != nil {
-		return acpdelegate.LaunchRefused, nil //nolint:nilerr // a launch-config refusal is the typed LaunchRefused state the controller maps onto the tool envelope, not an operational error
+		return acpdelegate.LaunchCheck{State: acpdelegate.LaunchRefused}, nil //nolint:nilerr // a launch-config refusal is the typed LaunchRefused state the controller maps onto the tool envelope, not an operational error
 	}
-	return acpdelegate.LaunchReady, nil
+	return acpdelegate.LaunchCheck{State: acpdelegate.LaunchReady}, nil
 }
 
 // delegateLaunchConfigRoot resolves the user launch layer the way the hub
@@ -982,4 +982,14 @@ func (d *acpDelegateDriver) launchFailure(ctx context.Context, in acplaunch.Inpu
 func (d *acpDelegateDriver) recordLaunchFailure(ctx context.Context, in acplaunch.Input) (acpdiag.Diagnostic, bool) {
 	in.Launcher = acpdiag.LauncherDelegate
 	return recordLaunchDiagnostic(ctx, d.diagnosticOut, in)
+}
+
+// missingProgramNextStep names the program a registered harness needs and
+// where to install it, the same step a program_missing diagnostic gives. It is
+// empty when nothing is missing (an unknown or merely disabled harness).
+func missingProgramNextStep(harness string, entry acpprofile.InventoryEntry, found bool) string {
+	if !found || entry.Missing == nil {
+		return ""
+	}
+	return acpdiag.NextStep(acpdiag.Diagnostic{ID: harness, Class: acpdiag.ClassProgramMissing, Resolution: acpdiag.ResolutionFrom(entry)})
 }
