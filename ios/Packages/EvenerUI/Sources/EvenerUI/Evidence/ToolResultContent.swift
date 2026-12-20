@@ -50,7 +50,7 @@ struct ToolResultContent: View {
                             : Text(verbatim: window)
                         output.textStyle(.code).lineLimit(3)
                     } else {
-                        CodeBlockView(code: text, surface: .plain)
+                        CodeBlockView(code: text)
                     }
                 case .message(let role, let text):
                     VStack(alignment: .leading, spacing: 3) {
@@ -107,13 +107,7 @@ struct ToolValueContent: View {
                         }
                     }
                     if !compact, !primary.isEmpty, !context.isEmpty {
-                        DisclosureGroup("Identifiers") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(context, id: \.self) { key in
-                                    if let child = fields[key] { property(key, child) }
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
-                        }.tint(Theme.inkSecondary)
+                        IdentifiersFold(fields: fields.filter { context.contains($0.key) })
                     }
                 }
             }
