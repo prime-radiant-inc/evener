@@ -19,17 +19,25 @@ struct OverviewInfo: View {
 
     var body: some View {
         let row = scope.boardRow?.summary ?? location?.session ?? (boardRow?.ref == scope.ref ? boardRow : nil)
-        SessionInfoFields(scope: scope, hub: hub, row: row, pinID: $pinID)
-            .task(id: hub.reach) { await loadLocation() }
-        if let locationError {
-            Text(verbatim: locationError).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+        // The hairline between the settings and Session actions sets the
+        // actions apart.
+        Section {
+            SessionInfoFields(scope: scope, hub: hub, row: row, pinID: $pinID)
+                .task(id: hub.reach) { await loadLocation() }
+            if let locationError {
+                Text(verbatim: locationError).textStyle(.supporting).foregroundStyle(Theme.inkSecondary)
+            }
+            SessionInfoActions(scope: scope, hub: hub, row: row, allowsArchive: allowsArchive)
         }
-        SessionInfoActions(scope: scope, hub: hub, row: row, allowsArchive: allowsArchive)
+        .overviewSection()
         if let model = scope.thread.model {
             workspace(model, host: row.flatMap { LaunchHost.isLocal($0.hostId) ? app.hubName : $0.hostId })
-            OverviewDisclosure(isExpanded: $showsTechnical, leading: Metrics.pageMargin, label: Text("Technical details"))
-                .accessibilityIdentifier("overview.info.technical")
-            if showsTechnical { technical(model) }
+            Section {
+                OverviewDisclosure(isExpanded: $showsTechnical, leading: Metrics.pageMargin, label: Text("Technical details"))
+                    .accessibilityIdentifier("overview.info.technical")
+                if showsTechnical { technical(model) }
+            }
+            .overviewSection()
         }
     }
 
@@ -71,6 +79,7 @@ struct OverviewInfo: View {
                 .accessibilityIdentifier("overview.info.share")
             }
         }
+        .overviewSection()
         .task(id: request) {
             guard let request, let response = await scope.readRepository(request), !Task.isCancelled else { return }
             checkout = (request, response)

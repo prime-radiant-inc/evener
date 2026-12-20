@@ -26,6 +26,7 @@ struct OverviewJobs<SearchStatus: View>: View {
                     .accessibilityIdentifier("overview.more.jobs")
                 }
             }
+            .overviewSection()
         }
         if query.isActive { searchStatus(!jobs.isEmpty) }
     }
@@ -47,22 +48,25 @@ struct OverviewWatches: View {
         let watches = store.watches.rows.map {
             WatchRow($0, jobs: store.jobs.rows, delegates: scope.delegates.delegates.rows)
         }
-        ForEach(watches, id: \.id) { watch in
-            NavigationLink {
-                WatchDetail(scope: scope, receiverRef: watch.watch.receiverRef, id: watch.watch.watch.id)
-            } label: {
-                WatchRowView(row: watch, goes: true)
+        Section {
+            ForEach(watches, id: \.id) { watch in
+                NavigationLink {
+                    WatchDetail(scope: scope, receiverRef: watch.watch.receiverRef, id: watch.watch.watch.id)
+                } label: {
+                    WatchRowView(row: watch, goes: true)
+                }
+                .navigationLinkIndicatorVisibility(.hidden)
+                .accessibilityIdentifier("overview.watch")
+                .overviewRow()
             }
-            .navigationLinkIndicatorVisibility(.hidden)
-            .accessibilityIdentifier("overview.watch")
-            .overviewRow()
-        }
-        if store.watches.hasMore {
-            MoreActivity(title: "More watches", loading: store.watches.read.loading) {
-                await store.loadMore(.watches)
+            if store.watches.hasMore {
+                MoreActivity(title: "More watches", loading: store.watches.read.loading) {
+                    await store.loadMore(.watches)
+                }
+                .accessibilityIdentifier("overview.more.watches")
             }
-            .accessibilityIdentifier("overview.more.watches")
         }
+        .overviewSection()
     }
 }
 
@@ -276,9 +280,13 @@ struct WatchDetail: View {
                     Section("Recorded watch") {
                         WatchToolRows(result: recorded, scope: scope, showsDestinations: false)
                     }
+                    .overviewSection()
                 }
                 if let watchedJob {
-                    WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+                    Section {
+                        WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
+                    }
+                    .overviewSection()
                 }
             }
         }
@@ -317,6 +325,7 @@ private struct WatchDetailRows: View {
             FactRow(label: "Ended", value: row.watch.watch.endReason, identifier: "overview.watch.ended",
                     copyable: false)
         }
+        .overviewSection()
         if let outputRule = row.outputMatch {
             Section {
                 Text(verbatim: outputRule)
@@ -333,6 +342,7 @@ private struct WatchDetailRows: View {
             } header: {
                 GroupLabel("Output rule")
             }
+            .overviewSection()
         }
         if !row.watch.watch.cadence.isEmpty {
             Section {
@@ -350,6 +360,7 @@ private struct WatchDetailRows: View {
             } header: {
                 GroupLabel("Conditions")
             }
+            .overviewSection()
         }
         if !row.deliveryTimes.isEmpty {
             Section {
@@ -363,6 +374,7 @@ private struct WatchDetailRows: View {
                     GroupLabel("Deliveries")
                 }
             }
+            .overviewSection()
         }
     }
 

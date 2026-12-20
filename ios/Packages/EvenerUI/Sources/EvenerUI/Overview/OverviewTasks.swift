@@ -19,14 +19,17 @@ struct OverviewTasks: View {
 
     var body: some View {
         let finished = tasks.filter(\.isFinished)
-        taskRows(tasks.filter { $0.status == .inProgress })
-        taskRows(tasks.filter { $0.status != .inProgress && !$0.isFinished })
-        if !finished.isEmpty {
-            OverviewDisclosure(
-                isExpanded: $finishedExpanded, label: Text("^[\(finished.count) finished task](inflect: true)"))
-            .accessibilityIdentifier("overview.tasks.finished")
-            if finishedExpanded { taskRows(finished) }
+        Section {
+            taskRows(tasks.filter { $0.status == .inProgress })
+            taskRows(tasks.filter { $0.status != .inProgress && !$0.isFinished })
+            if !finished.isEmpty {
+                OverviewDisclosure(
+                    isExpanded: $finishedExpanded, label: Text("^[\(finished.count) finished task](inflect: true)"))
+                .accessibilityIdentifier("overview.tasks.finished")
+                if finishedExpanded { taskRows(finished) }
+            }
         }
+        .overviewSection()
     }
 
     private func taskRows(_ tasks: [WireTask]) -> some View {

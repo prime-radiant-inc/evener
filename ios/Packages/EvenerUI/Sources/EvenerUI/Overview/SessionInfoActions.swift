@@ -86,7 +86,6 @@ struct SessionInfoActions: View {
             } message: { Text($0.message(deletesChildren: row?.deletesChildren == true)) }
             .padding(.horizontal, Metrics.pageMargin)
             .overviewRow(textInset: Metrics.pageMargin)
-            .listRowSeparator(.hidden, edges: .bottom)
             .task(id: canCheckArchive) { await archiveOffer() }
         }
         if !skipped.isEmpty {

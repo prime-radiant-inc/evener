@@ -207,6 +207,13 @@ extension View {
         modifier(InspectorRowPadding(standard: standard))
     }
 
+    /// A section of the Overview's list: hairlines only between its rows.
+    /// A plain list draws the lines above the first row and under the last
+    /// as the section's own separators, so hiding those leaves the rest.
+    func overviewSection() -> some View {
+        listSectionSeparator(.hidden)
+    }
+
     /// A row of the Overview's list: flat on the paper, edge to edge so the
     /// row brings its own margins, its separator starting at the row text.
     func overviewRow(textInset: CGFloat = Metrics.rowTextInset) -> some View {

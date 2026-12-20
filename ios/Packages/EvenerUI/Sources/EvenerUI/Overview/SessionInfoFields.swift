@@ -38,8 +38,6 @@ struct SessionInfoFields: View {
         .padding(.horizontal, Metrics.pageMargin)
         .padding(.vertical, 8)
         .overviewRow(textInset: Metrics.pageMargin)
-        // The hairline under the settings sets Session actions apart.
-        .listRowSeparator(.hidden, edges: .top)
     }
 
     private var nameControl: some View {

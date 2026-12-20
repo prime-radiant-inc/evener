@@ -152,6 +152,7 @@ private struct OverviewPage: View {
         } header: {
             GroupLabel(title)
         }
+        .overviewSection()
     }
 
     private func directoryRow(_ title: Text, symbol: String, count: Text? = nil) -> some View {

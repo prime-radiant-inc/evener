@@ -42,6 +42,7 @@ struct OverviewAgents<SearchStatus: View>: View {
                     if finishedExpanded { agentRows(finished) }
                 }
             }
+            .overviewSection()
             .confirmationDialog(
                 Text("Stop this agent?", comment: "Title of the confirmation before stopping a delegate."),
                 item: $confirming,

@@ -24,6 +24,7 @@ struct OverviewNotes: View {
                     .overviewRow()
             }
         }
+        .overviewSection()
         .onChange(of: focused) { _, focused in
             if focused { notes.focus() } else { notes.blur() }
         }
@@ -45,6 +46,7 @@ struct OverviewLinks: View {
                     .overviewRow()
             }
         }
+        .overviewSection()
         .alert(
             LocalizedStringResource("Couldn't remove the link", comment: "Title when removing a session link failed."),
             item: $removalFailed
