@@ -218,7 +218,7 @@ Titles and labels (board 15):
 | A session's or agent's name over its conversation, and on Session info | New York 22 bold | `TextStyle.heading1` |
 | A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
 | A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Never a second line under it. | The system's |
-| A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel` |
+| A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
 
 New York is for a name someone gave something, at the top of the screen
 that is about it. SF is for the app naming its own pages. Headings inside a
@@ -340,7 +340,7 @@ working, unread, then the row's glyph.
 | Amber dot | Needs you: a question, an approval, a warning, a report with concerns | 11 pt circle, `--amber`, 1 pt `--rim` inside; 20 pt at the largest size | `StatusMark(.needsYou)`: circle inset 11.5% from a 13 pt side, rim 0.07 × side |
 | Green ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--green`, a green arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)`: 13 pt side, stroke 0.155 × side, track at 30%, arc of 0.3 turn, one turn in 2.4 s, still under Reduce Motion |
 | Ink dot | Unread | 8 pt circle, `--ink`; 20 pt at the largest size | `UnreadDot`: 8 pt, capped at 12 |
-| Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | Not in `EvenerDesign` |
+| Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | Not in `EvenerDesign`. `TaskRow` (`EvenerUI`'s `Overview/OverviewTasks.swift`) sets SF Symbols in `MarkColumn.glyphFont` |
 | Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it; 20 pt at the largest size | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
 
 `StatusMark` is 13 pt at the default text size and stops at 20.
@@ -425,7 +425,8 @@ The Board, search, and every list in Session details use one row (board
 
 In code `MarkedRow` places a mark and content this way. The lines are not
 named in `EvenerDesign`, and `TextStyle.rowTitle` and `TextStyle.supporting`
-set no leading.
+set no leading. Session details lays them out in `OverviewRowLines`
+(`EvenerUI`'s `Overview/OverviewParts.swift`).
 
 ### End-of-row marks
 
@@ -454,7 +455,10 @@ words are in secondary ink and the chevron in tertiary."
 A hairline is one pixel in `Theme.hairline` (`Hairline`). Between list rows
 it runs from the text edge to the trailing edge, with none above the first
 row or under the last (`RowSeparator` starts at `Metrics.rowTextInset`, so
-a mark is never underlined). A card has a hairline edge. A stretch's rail is
+a mark is never underlined). Session details' lists are the system's list:
+`overviewRow(textInset:)` starts a row's separator at its text edge, and
+`overviewSection()` hides the lines above a section's first row and under
+its last. A card has a hairline edge. A stretch's rail is
 one hairline in the mark column. The Board's jump strip sits between two
 hairlines.
 
@@ -651,7 +655,7 @@ the same change.
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
-| Task marks | Not in `EvenerDesign` |
+| Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |
 
 Corners set outside the `Radius` scale (every file under
 `ios/Packages/EvenerUI/Sources` that sets one by a number, or by a
@@ -661,7 +665,7 @@ constant that is not a `Radius` step):
 |---|---|---|
 | `EvenerDesign/Buttons.swift` (`OptionButtonStyle`) | 14 | block, 12 |
 | `EvenerDesign/Markdown/BlockSurface.swift` (`BlockSurface.corner`, also used by `MermaidBlockView`) | 12 | block |
-| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`, `SessionInfoFields.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
+| `EvenerDesign/Layout.swift` (`Metrics.surfaceCorner`, used by `Surfaces.swift`, `DockLayout.swift`, `ConnectionState.swift`, `ComparisonCodeView.swift`, `CodeScanner.swift`) | 22 | surface; board 15 replaces it with `Radius.surface` |
 | `EvenerDesign/Gallery/GalleryConversation.swift` | 17 | |
 | `EvenerDesign/Gallery/GalleryFrameRecorder.swift` | 14 | block, 12 |
 | `EvenerDesign/Gallery/GalleryParts.swift` | 12 and 8 | block for the 12 |
