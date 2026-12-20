@@ -193,32 +193,27 @@ func TestServeACPMCPLivePromptRefusedOnIdleParent(t *testing.T) {
 	f.cancelHeldTurn(client, entry, hold.Turn)
 }
 
-// resumeOptedInRootWithOverlay starts one opted-in resumable root, retires it,
-// then resumes it under the overlay body the caller supplies. It returns the
-// resumed fixture, the descriptor list the peer saw on session/resume, and a
-// once-only owner close.
-func resumeOptedInRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMCPFixture, []acp.McpServer, func()) {
+// resumeOptedInRootWithOverlay starts one opted-in resumable root for the
+// harness, retires it, then resumes it under the overlay body the caller
+// supplies. It returns the resumed fixture, the descriptor list the peer saw
+// on session/resume, and a once-only owner close.
+func resumeOptedInRootWithOverlay(t *testing.T, harness, resumedOverlay string) (*acpMCPFixture, []acp.McpServer, func()) {
 	t.Helper()
 	f := newACPMCPFixture(t)
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + "\n[mcp.fixture]\ntools = true\n")
-	_, entry, closeOwner := f.boot("--acp-harness", "fixture")
+	overlay := "\n[mcp." + harness + "]\ntools = true\n"
+	if harness == "pi" {
+		f.installManagedPi("acp-wire-resumable-peer")
+		f.writeHarnesses(overlay)
+	} else {
+		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + overlay)
+	}
+	_, entry, closeOwner := f.boot("--acp-harness", harness)
 	closeOwner()
-	f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + resumedOverlay)
-	_, _, closeResumed := f.boot("--resume", entry.SessionID)
-	servers := f.recordedServers("session-resume-mcp.json")
-	return f, servers, closeResumed
-}
-
-// resumePiOptedInRootWithOverlay starts one opted-in Settings-managed Pi root,
-// retires it, then resumes it under the overlay body the caller supplies.
-func resumePiOptedInRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMCPFixture, []acp.McpServer, func()) {
-	t.Helper()
-	f := newACPMCPFixture(t)
-	f.installManagedPi("acp-wire-resumable-peer")
-	f.writeHarnesses("[mcp.pi]\ntools = true\n")
-	_, entry, closeOwner := f.boot("--acp-harness", "pi")
-	closeOwner()
-	f.writeHarnesses(resumedOverlay)
+	if harness == "pi" {
+		f.writeHarnesses(resumedOverlay)
+	} else {
+		f.writeHarnesses(f.wireHarness("acp-wire-resumable-peer") + resumedOverlay)
+	}
 	_, _, closeResumed := f.boot("--resume", entry.SessionID)
 	servers := f.recordedServers("session-resume-mcp.json")
 	return f, servers, closeResumed
@@ -229,17 +224,10 @@ func resumePiOptedInRootWithOverlay(t *testing.T, resumedOverlay string) (*acpMC
 // supplied on resume (the binding was recorded), the helper still answers and
 // lists the exact ten-tool surface, but every call is refused as no admitted
 // binding.
-func assertRevokedPolicyRefusesEveryTool(t *testing.T, resumedOverlay string) {
+func assertRevokedPolicyRefusesEveryTool(t *testing.T, harness, resumedOverlay string) {
 	t.Helper()
-	_, servers, closeResumed := resumeOptedInRootWithOverlay(t, resumedOverlay)
+	_, servers, closeResumed := resumeOptedInRootWithOverlay(t, harness, resumedOverlay)
 	defer closeResumed()
-	assertRevokedServersRefuseEveryTool(t, servers)
-}
-
-// assertRevokedServersRefuseEveryTool drives the resumed helper of a
-// marker-true root whose overlay no longer opts in.
-func assertRevokedServersRefuseEveryTool(t *testing.T, servers []acp.McpServer) {
-	t.Helper()
 	// (a) The recorded binding outlives the overlay: the descriptor is still
 	// supplied on the resume.
 	stdio := requireEvenerStdio(t, servers)
@@ -277,7 +265,7 @@ func assertRevokedServersRefuseEveryTool(t *testing.T, servers []acp.McpServer) 
 // it keeps the revoked mode from over-triggering on a still-opted-in root.
 func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 	t.Helper()
-	_, servers, closeResumed := resumeOptedInRootWithOverlay(t, "\n[mcp.fixture]\ntools = true\n")
+	_, servers, closeResumed := resumeOptedInRootWithOverlay(t, "fixture", "\n[mcp.fixture]\ntools = true\n")
 	defer closeResumed()
 
 	stdio := requireEvenerStdio(t, servers)
@@ -318,23 +306,19 @@ func assertOptedInPolicyKeepsNormalSurface(t *testing.T) {
 // binding (-32010) even though the descriptor is supplied.
 func TestServeACPMCPRevokedPolicyRefusesEverySurfaceTool(t *testing.T) {
 	t.Run("overlay removed", func(t *testing.T) {
-		assertRevokedPolicyRefusesEveryTool(t, "")
+		assertRevokedPolicyRefusesEveryTool(t, "fixture", "")
 	})
 	t.Run("overlay invalid", func(t *testing.T) {
-		assertRevokedPolicyRefusesEveryTool(t, "\n[mcp.fixture]\ntools = 'yes'\n")
+		assertRevokedPolicyRefusesEveryTool(t, "fixture", "\n[mcp.fixture]\ntools = 'yes'\n")
 	})
 	t.Run("overlay still opts in", func(t *testing.T) {
 		assertOptedInPolicyKeepsNormalSurface(t)
 	})
 	t.Run("pi overlay removed", func(t *testing.T) {
-		_, servers, closeResumed := resumePiOptedInRootWithOverlay(t, "")
-		defer closeResumed()
-		assertRevokedServersRefuseEveryTool(t, servers)
+		assertRevokedPolicyRefusesEveryTool(t, "pi", "")
 	})
 	t.Run("pi overlay invalid", func(t *testing.T) {
-		_, servers, closeResumed := resumePiOptedInRootWithOverlay(t, "\n[mcp.pi]\ntools = 'yes'\n")
-		defer closeResumed()
-		assertRevokedServersRefuseEveryTool(t, servers)
+		assertRevokedPolicyRefusesEveryTool(t, "pi", "\n[mcp.pi]\ntools = 'yes'\n")
 	})
 }
 

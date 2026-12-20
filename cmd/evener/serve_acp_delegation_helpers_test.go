@@ -36,23 +36,12 @@ import (
 // the success path, so the failure-only defers never run there.
 func bootDelegationRoot(t *testing.T, f *acpMCPFixture, mutationIDs ...string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
 	t.Helper()
-	return bootDelegationRootWithArgs(t, f, []string{"--acp-harness", "fixture"}, mutationIDs...)
-}
-
-// bootDelegationRootWithArgs boots the serve process with the supplied boot
-// arguments, starts the held parent turn, launches the MCP helper bound to
-// that turn and initializes it. The returned close tears those down in the
-// same order a test that spelled the steps out deferred them, so the caller
-// uses it as `defer closeRoot()`. An empty mutationIDs list names the default
-// held turn.
-func bootDelegationRootWithArgs(t *testing.T, f *acpMCPFixture, bootArgs []string, mutationIDs ...string) (*appwire.Client, rendezvous.Entry, *mcpSession, func()) {
-	t.Helper()
 	mutationID := "mcp-hold"
 	if len(mutationIDs) > 0 {
 		mutationID = mutationIDs[0]
 	}
 	var ok bool
-	client, entry, closeOwner := f.boot(bootArgs...)
+	client, entry, closeOwner := f.boot("--acp-harness", "fixture")
 	defer func() {
 		if !ok {
 			closeOwner()
@@ -66,11 +55,7 @@ func bootDelegationRootWithArgs(t *testing.T, f *acpMCPFixture, bootArgs []strin
 		}
 	}()
 
-	descriptor := "session-new-mcp.json"
-	if slices.Contains(bootArgs, "--resume") {
-		descriptor = "session-resume-mcp.json"
-	}
-	stdio := requireEvenerStdio(t, f.recordedServers(descriptor))
+	stdio := requireEvenerStdio(t, f.recordedServers("session-new-mcp.json"))
 	session := launchMCPHelperAfterBinding(t, stdio)
 	defer func() {
 		if !ok {
