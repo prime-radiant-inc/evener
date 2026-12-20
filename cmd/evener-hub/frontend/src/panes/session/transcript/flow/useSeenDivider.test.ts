@@ -149,6 +149,16 @@ test("on unmount, writes the current last turn's id as the new watermark", () =>
   expect(readSeenWatermark("local:01AAA")).toBe("t2");
 });
 
+test("closing in scrollback records the latest settled live turn while the divider stays on the reader page", () => {
+  writeSeenWatermark("local:01AAA", "t1");
+  const page = model([turn("t1"), turn("t2")]);
+  const tail = model([turn("t3"), running("t4")], "t4");
+  const { result, unmount } = renderHook(() => useSeenDivider("local:01AAA", page, tail));
+  expect(result.current.dividerTurnId).toBe("t2");
+  unmount();
+  expect(readSeenWatermark("local:01AAA")).toBe("t3");
+});
+
 test("on unmount with new turns having streamed in since mount, writes the LATEST last turn (not the mount-time one)", () => {
   const { rerender, unmount } = renderHook(({ m }: { m: ThreadModel }) => useSeenDivider("local:01AAA", m), {
     initialProps: { m: model([turn("t1")]) },

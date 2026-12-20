@@ -8,6 +8,7 @@ import type {
   EvictionPlan,
   EvictionSession,
   OutlineCacheWrite,
+  ThreadItemPosition,
   TranscriptOutlineRow,
   TranscriptTurnRow,
 } from "@evener/appwire-client";
@@ -77,6 +78,19 @@ export interface TranscriptCachePort {
     ref: string,
     readerOpened?: boolean,
   ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }>;
+  /**
+   * Reads at most `limit` outline rows from the stored position order. Absent
+   * `edge` reads the newest rows; `before` and `after` exclude the full
+   * boundary position. Rows are chronological and `more` reports another local
+   * row in the requested direction. Only IndexedDB implements this bounded read.
+   */
+  readOutlineWindow?(
+    hubScope: string,
+    ref: string,
+    limit: number,
+    edge?: { before: ThreadItemPosition } | { after: ThreadItemPosition },
+    readerOpened?: boolean,
+  ): Promise<{ fence: CacheFence; window?: CachedSessionOutline; more: boolean }>;
   putOutline(write: OutlineCacheWrite): Promise<CacheWriteOutcome>;
   getBodies(hubScope: string, cacheKey: string, keys: readonly string[]): Promise<Map<string, CachedItemBody>>;
   putBodies(

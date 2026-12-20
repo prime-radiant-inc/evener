@@ -843,7 +843,18 @@ export interface CachedSessionMeta {
   readonly epoch: number;
   readonly snapshotLength: number;
   readonly outlineComplete: boolean;
+  /** Every stored row is complete, and the durable outline covers a contiguous
+   * range through the snapshot tail. A replacement sets it; later writes carry
+   * it only while they stay contiguous and free of identity-only rows. */
+  readonly outlineValidated?: boolean;
+  /** Turn IDs whose scalar metadata is stored without any item yet, so a
+   * windowed read can still return them without enumerating every turn. */
+  readonly scalarOnlyTurnIds?: readonly string[];
+  /** Turn IDs whose items arrived before their scalar metadata, so a later
+   * scalar-only write must not mistake them for empty turns. */
+  readonly provisionalTurnIds?: readonly string[];
   readonly oldestOutlinePosition?: ThreadItemPosition;
+  readonly newestOutlinePosition?: ThreadItemPosition;
   readonly cachedHeader?: CachedSessionHeader;
   readonly savedAt: number;
   readonly accessedAt: number;

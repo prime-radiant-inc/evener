@@ -454,10 +454,15 @@ For a task update, the row keeps up to 160 bytes of its folded label. Readers
 can see a status change or a new note offline; successful read-only calls and
 calls that only repeat the current status stay hidden.
 
-A background-held outline session keeps its slim outline in memory while the
-body hydrator reclaims heavy tool outputs, arguments, reasoning, and oversized
-prose on tab leave, so every Chat, Intent, and Tools summary survives and
-returning to the session is immediate. A legacy background session without an
+With IndexedDB, each Live session keeps the newest 40 committed outline items
+warm. The browser publishes live changes first and releases older rows only
+after the matching write succeeds. A visible delegate card's watch with turns
+keeps one bounded outline page, up to the 1,000-item page it requested, in its
+watched model through committed writes and a same-cut cached reopen. A
+background owner keeps the subscription and updates stored versions even when
+no pane is open. The body hydrator can
+reclaim heavy tool outputs, arguments, reasoning and oversized prose when the
+reader leaves. A legacy background session without an
 outline normalizes the same heavy payloads in place without dropping summaries,
 messages, or event kinds. A cached row written by an older build that held only
 identity-only placeholders never becomes a read baseline: the client fetches a
@@ -489,6 +494,10 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
+After Clear, an open pane can still retrieve trimmed rows from a hub that
+supports position reads. It asks for the page before the first item in
+memory and leaves cache writes suppressed.
+
 Opening a conversation immediately protects it from local eviction. The lookup
 is read-only. On a hit from an earlier hour, the browser queues the preview's
 fence check before the separate last-access write. That write checks
@@ -516,12 +525,21 @@ still fill an empty pane. Those rows stay visible if the connection drops.
 A late result can supply the original write fence but cannot replace newer
 history or cross a Clear or deletion.
 
+An IndexedDB open reads the newest 40 items, their turn metadata and turns
+still waiting for their first item. The stored range, not the size of this
+preview, determines whether the browser can offer a snapshot. The range must
+have passed validation and the final position must match. Otherwise the
+browser can display the preview while asking the hub for a fresh page.
+If the cached outline lacks validation markers, the browser replaces that
+outline with the fresh page even when the snapshot is unchanged. Older pages
+remain on the hub and become available offline again as the reader fetches them.
+
 An empty `deltaOnly` response confirms the held snapshot in place; a non-empty
 delta writes only the rows the hub names. Items can arrive before their turn
 metadata. They reopen in position order without implying that the turn has
 finished.
 
-Confirmation of the same snapshot preserves older pages on disk, plus any
+Confirmation of a validated snapshot preserves older pages on disk, plus any
 visible scrollback and its cursor. A compatible saved-index fallback adds to
 that view even if the online fence check timed out. An authoritative replacement
 or a different incarnation starts a fresh outline on a cold open. A terminal
@@ -532,11 +550,20 @@ pauses the session and requests a repair read instead of writing a gap. The
 reader's older-page midpoint prefetches the next outline chunk into the cache,
 so that page can paint locally when the reader asks for it.
 
-Older-page demand is a live-UI promise. The sync prefetches the next older
-outline chunk when the first visible row crosses the oldest loaded chunk's
-midpoint, deduplicated per chunk, so a reader usually asks for a page the cache
-already holds; beyond the cached outline the request uses an existing server
-cursor or a supported position-based request for missing ranges. The paging
+Each pane walks the local range in either direction, even offline. Its window
+holds at most two chunks of 1,000 items each, selected by transcript position
+across turns before body hydration, folding or anchor calculation. An edit
+updates the readers holding that row. Only the live tail supplies temporary
+previews. The pane keeps its window across layout changes and drops it on a
+jump to Live. Selecting a palette match asks Find to restore that item in the
+destination pane. Closing Find cancels only Find's demand. A local page must
+still belong to the same reader, session, committed snapshot and alias fences
+when it arrives.
+
+Beyond the cached outline the request uses an existing server cursor or a
+supported position-based request for missing ranges. If storage is full, the
+requesting reader can display the returned page in memory. The durable cursor
+stays in place until the retry commits that page. The paging
 scheduler (`HistoryPaging` in
 [`historyPaging.ts`](../../appwire-client/typescript/historyPaging.ts)) and the
 pane's load-older control are part of the guarantee, not just the sync and
@@ -606,8 +633,10 @@ to older history.
 Moving to another match is the only action that reads bodies. An older step
 sweeps the unread searchable bodies between the current match and the next
 older known match, newest to oldest, then drains unloaded older outline chunks
-and continues. A newer step sweeps older to newer inside the loaded outline
-and never pages older history. Each body is read from the cache first and then
+and continues. A newer step scans toward the tail across locally cached chunks
+and never pages older history. Find searches adjacent chunks in a temporary
+window. Only a match moves the reader to that window. A miss or cancellation
+leaves the reader in place. Each body is read from the cache first and then
 from `thread/items/fetch`, following `remainingPositions` across split
 responses in scan order. Reads are transient: they do not evict the viewport's
 resident bodies, and they reach the cache only when the write is accepted.

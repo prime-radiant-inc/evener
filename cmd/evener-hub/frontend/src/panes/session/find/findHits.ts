@@ -119,7 +119,7 @@ export function isOverlay(itemId: string): boolean {
  * message of the same call. */
 export function indexOfMatch(
   hits: readonly FindHit[],
-  chosen: { key: string; itemId: string; roundId?: string | null },
+  chosen: { key: string | null; itemId: string; roundId?: string | null },
 ): number {
   const same = hits.findIndex((hit) => hit.itemId === chosen.itemId);
   if (same >= 0) return same;

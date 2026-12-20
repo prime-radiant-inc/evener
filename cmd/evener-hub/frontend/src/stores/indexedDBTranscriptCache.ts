@@ -5,6 +5,7 @@ import type {
   CacheFence,
   CacheWriteOutcome,
   OutlineCacheWrite,
+  ThreadItemPosition,
 } from "@evener/appwire-client";
 import { comparePositions, isCompleteChat, isTranscriptChat } from "@evener/appwire-client";
 import { normalizeItemToOutline } from "./bodyHydrator";
@@ -44,6 +45,14 @@ const MESSAGE_TEXT_STORE = "messageText";
 const SESSION_RANGE_STORES = [OUTLINE_ITEM_STORE, TURN_STORE, ITEM_BODY_STORE, MESSAGE_TEXT_STORE] as const;
 const DERIVED_TRANSCRIPT_STORES = [SESSION_META_STORE, SESSION_REF_STORE, ...SESSION_RANGE_STORES] as const;
 const TRANSCRIPT_CACHE_STORES = [CACHE_STATE_STORE, REF_GENERATION_STORE, ...DERIVED_TRANSCRIPT_STORES] as const;
+const SESSION_READ_STORES = [
+  CACHE_STATE_STORE,
+  REF_GENERATION_STORE,
+  SESSION_REF_STORE,
+  SESSION_META_STORE,
+  OUTLINE_ITEM_STORE,
+  TURN_STORE,
+] as const;
 
 // Every store version 4 or earlier could have left behind. The cache is
 // rebuilt from the server, so the upgrade discards these instead of migrating.
@@ -408,38 +417,116 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     });
   }
 
+  async #readRefSession<T>(
+    hubScope: string,
+    ref: string,
+    readerOpened: boolean,
+    read: (transaction: IDBTransaction, meta: CachedSessionMeta) => Promise<T>,
+  ): Promise<{ fence: CacheFence; meta?: CachedSessionMeta; value?: T }> {
+    if (readerOpened) this.#isForeground = (meta) => meta.hubScope === hubScope && meta.requestedRefs.includes(ref);
+    const now = this.#now();
+    return this.#read([...SESSION_READ_STORES], async (transaction, complete) => {
+      const refRow = (await requestResult(transaction.objectStore(SESSION_REF_STORE).get([hubScope, ref]))) as
+        | TranscriptSessionRefRow
+        | undefined;
+      const meta =
+        refRow === undefined
+          ? undefined
+          : ((await requestResult(transaction.objectStore(SESSION_META_STORE).get(refRow.cacheKey))) as
+              | CachedSessionMeta
+              | undefined);
+      const fence = await this.#fenceIn(transaction, hubScope, meta?.requestedRefs ?? [ref]);
+      if (meta === undefined || meta.hubScope !== hubScope) {
+        await complete;
+        return { fence };
+      }
+      const value = await read(transaction, meta);
+      const bumped = readerOpened && now > meta.accessedAt ? this.#touch(meta, now) : meta;
+      await complete;
+      if (bumped !== meta) void this.#recordOpen(transaction.db, ref, bumped, fence).catch(() => {});
+      return { fence, meta: bumped, value };
+    });
+  }
+
   async getSessionByRef(
     hubScope: string,
     ref: string,
     readerOpened = false,
   ): Promise<{ fence: CacheFence; session?: CachedSessionOutline }> {
-    if (readerOpened) this.#isForeground = (meta) => meta.hubScope === hubScope && meta.requestedRefs.includes(ref);
-    const now = this.#now();
-    return this.#read(
-      [CACHE_STATE_STORE, REF_GENERATION_STORE, SESSION_REF_STORE, SESSION_META_STORE, OUTLINE_ITEM_STORE, TURN_STORE],
-      async (transaction, complete) => {
-        const refRow = (await requestResult(transaction.objectStore(SESSION_REF_STORE).get([hubScope, ref]))) as
-          | TranscriptSessionRefRow
-          | undefined;
-        const meta =
-          refRow === undefined
-            ? undefined
-            : ((await requestResult(transaction.objectStore(SESSION_META_STORE).get(refRow.cacheKey))) as
-                | CachedSessionMeta
-                | undefined);
-        const fence = await this.#fenceIn(transaction, hubScope, meta?.requestedRefs ?? [ref]);
-        if (meta === undefined || meta.hubScope !== hubScope) {
-          await complete;
-          return { fence };
+    const result = await this.#readRefSession(hubScope, ref, readerOpened, async (transaction, meta) => ({
+      items: await this.#outlineRows(transaction, meta.cacheKey),
+      turns: await this.#turnRows(transaction, meta.cacheKey),
+    }));
+    if (result.meta === undefined || result.value === undefined) return { fence: result.fence };
+    return { fence: result.fence, session: { meta: result.meta, ...result.value } };
+  }
+
+  #windowOutlineRows(
+    transaction: IDBTransaction,
+    cacheKey: string,
+    limit: number,
+    edge: { before: ThreadItemPosition } | { after: ThreadItemPosition } | undefined,
+  ): Promise<{ items: TranscriptOutlineRow[]; more: boolean }> {
+    const keyOf = (position: ThreadItemPosition): IDBValidKey => [
+      cacheKey,
+      position.entry,
+      position.item,
+      position.sub ?? 0,
+    ];
+    let range: IDBKeyRange;
+    let direction: IDBCursorDirection;
+    if (edge === undefined) {
+      range = this.#keyRange.bound([cacheKey], [cacheKey, []], false, true);
+      direction = "prev";
+    } else if ("before" in edge) {
+      range = this.#keyRange.bound([cacheKey], keyOf(edge.before), false, true);
+      direction = "prev";
+    } else {
+      range = this.#keyRange.bound(keyOf(edge.after), [cacheKey, []], true, true);
+      direction = "next";
+    }
+    return new Promise((resolve, reject) => {
+      const rows: TranscriptOutlineRow[] = [];
+      const request = transaction.objectStore(OUTLINE_ITEM_STORE).openCursor(range, direction);
+      request.addEventListener("error", () => reject(request.error), { once: true });
+      request.addEventListener("success", () => {
+        const cursor = request.result;
+        if (cursor === null || rows.length >= limit) {
+          resolve({ items: direction === "prev" ? rows.reverse() : rows, more: cursor !== null });
+          return;
         }
-        const items = await this.#outlineRows(transaction, meta.cacheKey);
-        const turns = await this.#turnRows(transaction, meta.cacheKey);
-        const bumped = readerOpened && now > meta.accessedAt ? this.#touch(meta, now) : meta;
-        await complete;
-        if (bumped !== meta) void this.#recordOpen(transaction.db, ref, bumped, fence).catch(() => {});
-        return { fence, session: { meta: bumped, items, turns } };
-      },
-    );
+        rows.push(cursor.value as TranscriptOutlineRow);
+        cursor.continue();
+      });
+    });
+  }
+
+  async readOutlineWindow(
+    hubScope: string,
+    ref: string,
+    limit: number,
+    edge?: { before: ThreadItemPosition } | { after: ThreadItemPosition },
+    readerOpened = false,
+  ): Promise<{ fence: CacheFence; window?: CachedSessionOutline; more: boolean }> {
+    const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+    const result = await this.#readRefSession(hubScope, ref, readerOpened, async (transaction, meta) => {
+      const window = await this.#windowOutlineRows(transaction, meta.cacheKey, max, edge);
+      const turnIds = new Set<string>();
+      for (const row of window.items) turnIds.add(row.item.turnId);
+      for (const turnId of meta.scalarOnlyTurnIds ?? []) turnIds.add(turnId);
+      const turns = await pointRows<TranscriptTurnRow>(
+        transaction.objectStore(TURN_STORE),
+        [...turnIds].map((turnId) => [meta.cacheKey, turnId]),
+      );
+      turns.sort((left, right) => left.turnId.localeCompare(right.turnId));
+      return { items: window.items, turns, more: window.more };
+    });
+    if (result.meta === undefined || result.value === undefined) return { fence: result.fence, more: false };
+    return {
+      fence: result.fence,
+      window: { meta: result.meta, items: result.value.items, turns: result.value.turns },
+      more: result.value.more,
+    };
   }
 
   async getSession(hubScope: string, cacheKey: string): Promise<{ fence: CacheFence; session?: CachedSessionOutline }> {
@@ -501,12 +588,18 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           itemStore,
           write.items.map(({ position: p }) => [cacheKey, p.entry, p.item, p.sub ?? 0]),
         );
+        const turnIds = [
+          ...new Set([
+            ...write.turns.map((t) => t.turnId),
+            ...write.items.filter((row) => row.item.ephemeralFlush !== true).map((row) => row.item.turnId),
+          ]),
+        ];
         const storedTurns =
           write.mode === "replace"
             ? []
             : await pointRows<TranscriptTurnRow>(
                 turnStore,
-                write.turns.map((t) => [cacheKey, t.turnId]),
+                turnIds.map((turnId) => [cacheKey, turnId]),
               );
         const generations = fence.refGenerations;
         const plan = planOutlineWrite({

@@ -1,7 +1,17 @@
+import type { TurnModel } from "@evener/appwire-client";
 import type { PaneLifetime } from "../../../shell/paneLifetime";
+import type { OutlineSession } from "../../../stores/outlineTranscriptSync";
 import { type CapturedTranscriptView, captureTranscriptView } from "./flow/transcriptViewRegistry";
 
 export type TranscriptReadRole = "session" | "transcript" | "cascade";
+/** The bounded outline page a reader has walked away from the warm tail. */
+export interface TranscriptReaderPage {
+  readonly session: OutlineSession;
+  readonly viewId: string;
+  readonly turns: TurnModel[];
+  readonly hasNewer: boolean;
+  readonly offEnd: boolean;
+}
 export interface TranscriptReadView {
   readonly id: string;
   readonly paneId: string;
@@ -15,6 +25,8 @@ export interface TranscriptReadView {
   subscribe(listener: (beforeOffset?: number) => void): () => void;
   getCapture(): CapturedTranscriptView | undefined;
   setCapture(value: CapturedTranscriptView): void;
+  getReaderPage(): TranscriptReaderPage | undefined;
+  setReaderPage(value: TranscriptReaderPage | undefined): void;
   setReadable(value: boolean): void;
   dispose(): void;
 }
@@ -30,6 +42,7 @@ export function retainedTranscriptReadView(
   let alive = lifetime.alive;
   let readable = false;
   let capture: CapturedTranscriptView | undefined;
+  let readerPage: TranscriptReaderPage | undefined;
   let positioningRevision = 0;
   const listeners = new Set<(beforeOffset?: number) => void>();
   const publish = (beforeOffset?: number) => {
@@ -70,6 +83,10 @@ export function retainedTranscriptReadView(
       if (alive && (value.positioningRevision === undefined || value.positioningRevision === positioningRevision))
         capture = value;
     },
+    getReaderPage: () => (alive ? readerPage : undefined),
+    setReaderPage: (value) => {
+      if (alive) readerPage = value;
+    },
     setReadable(value) {
       if (!alive || readable === value) return;
       if (!value) capture = captureTranscriptView(view.id) ?? capture;
@@ -82,6 +99,7 @@ export function retainedTranscriptReadView(
       readable = false;
       positioningRevision += 1;
       capture = undefined;
+      readerPage = undefined;
       publish();
       listeners.clear();
       if (lifetime.readViews.get(key) === view) lifetime.readViews.delete(key);

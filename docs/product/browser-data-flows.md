@@ -88,8 +88,10 @@ Navigation rows carry status and tallies. Opening a project does not request
 its sessions' activity collections.
 
 **Search has two sources.** The [palette](../../cmd/evener-hub/frontend/src/shell/palette/CommandPalette.tsx)
-filters local commands and can scan the current display, including resident
-bodies. Its debounced workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
+filters local commands and scans the session's latest messages, including
+resident bodies. Search Older pages through a private window. Editing the
+query starts again at the live tail without moving the pane. The debounced
+workspace query separately calls [hub search](../../cmd/evener-hub/app_search.go)
 for live, past and indexed transcript matches. A query token rejects late
 results. Selecting a hit routes to its session. Roster updates and reads of
 saved history update the hub's [session index](../../cmd/evener-hub/internal/hubcore/past.go)
@@ -98,8 +100,12 @@ changes and uses the resident index if the database is still out of date.
 
 In-session [Find](history-content.md#two-phase-find)
 scans loaded previews and resident text locally. Stepping through matches
-reads omitted bodies in order; stepping older can also page history. Changing
-the query or closing Find cancels the sweep and releases its match pin.
+reads omitted bodies in order. Older can fetch more history. Newer searches
+cached pages even when the current page has no match. When scrolling pushes
+the selected match out of the loaded window, Find clears the selection and
+keeps the query open. A refresh restores the selected match if it still
+exists. Changing the query or closing Find cancels the sweep and releases
+its match pin.
 
 ## Who holds a conversation?
 
@@ -145,9 +151,12 @@ for the background queue.
 1. **Choose the history to confirm.** `readThreadHydration` prefers usable
    history in memory. On a cold open it shares one outline lookup with the
    offline preview. Once connected it allows up to 50 ms for that lookup and
-   validation, including time spent waiting before a pane joins. A hit supplies
-   both the rows to display and their `heldSnapshot`. The source can confirm
-   those rows, send changes or replace the window. A miss, error or timeout
+   validation, including time spent waiting before a pane joins. IndexedDB
+   reads the newest 40 outline items. Only a validated range with a matching
+   tail supplies a `heldSnapshot`. The source can confirm
+   those rows, send changes or replace the window. Readers keep their offline
+   scrollback when the source confirms the preview or sends a delta. A
+   replacement retires those pages. A miss, error or timeout
    starts a latest-page request without a snapshot. A late hit can fill a
    still-empty pane while the request is pending. It cannot change the
    request, authorize a send or overwrite the answer.
@@ -180,25 +189,43 @@ for the background queue.
    A resync or gap can request another read. `history/updated` publishes a
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
-   their anchors. The [shared reducer](../../appwire-client/typescript/reducer.ts)
+   their anchors. In scrollback, notices follow their recorded neighbors;
+   live previews and streams stay at the tail. The jump button counts new
+   items at the live tail even as older items roll off. Paging through history
+   leaves that count alone. If a live turn fails, the button follows the
+   turn's identity back to its displayed row.
+   The [shared reducer](../../appwire-client/typescript/reducer.ts)
    applies stream changes in memory. The browser groups display notifications
    for deltas and derives background display turns on first access. The
    [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts)
-   applies display choices, folds rows and renders a window around the reader.
+   bounds each reader's outline before hydration, row folding and layout.
 4. **Save confirmed rows.** [Outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
-   in memory. A missed write can require another read from the committed cut.
+   in memory. After commit the shared model keeps the latest 40 items; open
+   panes keep their own scrollback. If a write fails, readers keep those
+   pages. New page requests skip disk until the cache recovers from the
+   committed cut.
    Quota pressure sheds optional detail before whole cold sessions. Clear-cache
    and deletion fences reject late writes. See [cache recovery](history-content.md#browser-transcript-cache).
-5. **Extend or expand.** Visible scroll demand, short pages and explicit older
-   reads use [HistoryPaging](../../appwire-client/typescript/historyPaging.ts).
-   Outline prefetch can satisfy the next page locally. Missing ranges use
+5. **Extend or expand.** Each pane pages through IndexedDB first, including
+   offline, keeping up to two adjacent 1,000-item chunks. Missing ranges share
+   [HistoryPaging](../../appwire-client/typescript/historyPaging.ts). A stored
+   hub page advances the shared cursor without moving other panes. Restoring
+   the reading line after a page change does not count as scrolling in either
+   direction. Older lookahead resumes on upward input, and newer lookahead
+   resumes when the reading line moves forward. At the bottom, the reader
+   keeps paging forward through rows hidden by the display settings. Reads use
    a cursor or supported position read. A stale cursor refreshes the latest
    window. [BodyHydrator](../../cmd/evener-hub/frontend/src/stores/bodyHydrator.ts)
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
    protect detail; failed reads leave summaries available for another attempt.
+   If a local page fails to load in either direction, the reader keeps its
+   place. Retry requests the same range without another scroll. Search Older
+   can also retry a failed older page.
+   If Find cannot read a local page, it reports an incomplete search and
+   keeps the current match until the reader retries.
 
 ## Sending and recovering work
 

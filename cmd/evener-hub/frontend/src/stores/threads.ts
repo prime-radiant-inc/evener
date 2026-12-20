@@ -50,6 +50,7 @@ import {
   canonicalSkillNames,
   collectAuthoritativeMutationIds,
   compareBootGeneration,
+  comparePositions,
   DAEMONLESS_BOOT_GENERATION,
   ErrorTranscriptHistoryFailed,
   errorText,
@@ -79,6 +80,7 @@ import {
   wireRejectionPayload,
   wireThreadSubscriptions,
   withDisplay,
+  withOlderFrontier,
 } from "@evener/appwire-client";
 import {
   COMPOSER_METHODS,
@@ -159,6 +161,7 @@ import {
   cachedModel,
   captureOutlineHistory,
   captureOutlineOverlay,
+  clearedOutlineGap,
   clearOutlineCache,
   closeOutlineSession,
   commitOutlineRead,
@@ -168,6 +171,8 @@ import {
   hasOutlineSession,
   hasTranscriptCachePort,
   hydrateOmittedAskUser,
+  limitOutlineTurns,
+  localOutlineSession,
   noteOutlineUnsupported,
   OUTLINE_ITEM_LIMIT,
   openCachedOutline,
@@ -181,11 +186,13 @@ import {
   prefetchOlderOutlineChunk,
   reclaimOutlineBodiesForBackground,
   resetOutlineTranscriptSyncForTests,
+  setOutlineCommitListener,
   setOutlineRepairRequester,
   setOutlineWriteSuppressionReader,
   settleOutlineWritesForTests,
   stashOlderOutlinePage,
   subscribeOutlineCacheWrites,
+  TRANSCRIPT_ITEM_PAGE_SIZE,
   takePrefetchedOlderPage,
   waitForOutlineBase,
 } from "./outlineTranscriptSync";
@@ -4013,10 +4020,6 @@ const watchIncludeTurns = new Map<string, boolean>();
 // was released before either response arrived.
 const watchHydratedIncludeTurns = new Map<string, boolean>();
 
-// Both hydrate paths retain transcript window and response-cut parameters;
-// the shared lease owns only wire membership and additive subscribe ordering.
-const TRANSCRIPT_ITEM_PAGE_SIZE = 40;
-
 // heldSnapshot lets the server answer with HistoryChanges instead of a full
 // re-read when nothing outside the client's window changed (spec "Reads":
 // "Later completions of held items"). Sent whenever the request carries a
@@ -4353,6 +4356,7 @@ async function readThreadHydration(
         preview,
         readerOpened: foregroundHolds(ref) > 0,
         stillValid,
+        ...(tracked ? {} : { windowLimit: OUTLINE_ITEM_LIMIT }),
       });
       const opened = await waitForOutlineBase(cachedOpen);
       if (opened === "timeout") {
@@ -4667,12 +4671,11 @@ async function cancelUnattemptedMutations(ref: string): Promise<void> {
 // cursor-free from the oldest held row instead, and the live continuation is
 // left untouched for recovery.
 function savedFallbackPageParams(
-  model: ThreadModel | undefined,
+  model: ThreadModel,
   ref: string,
-  before: ThreadItemPosition | undefined,
 ): { ref: string; itemsView: "full"; itemLimit: number; before: ThreadItemPosition } | undefined {
-  if (model?.servingFacts?.servedFrom !== "saved-index" || model.servingFacts.fallbackReason === undefined)
-    return undefined;
+  if (!historyFallback(model.servingFacts)) return undefined;
+  const before = oldestHeldPosition(model);
   if (before === undefined) return undefined;
   return { ref, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE, before };
 }
@@ -4697,11 +4700,17 @@ function oldestHeldPosition(model: ThreadModel | undefined): ThreadItemPosition 
   return oldest;
 }
 
-function olderItemsParams(ref: string, cursor: string, client?: AppwireClientLike) {
-  if (client !== undefined && outlineProtocolEnabled(client) && !outlineReadsDisabled(ref)) {
-    return { ref, cursor, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT } as const;
+function olderItemsParams(
+  ref: string,
+  cursor: string | undefined,
+  client: AppwireClientLike,
+  before?: ThreadItemPosition,
+) {
+  const edge = { ref, ...(cursor ? { cursor } : {}), ...(before ? { before } : {}) };
+  if (outlineProtocolEnabled(client) && !outlineReadsDisabled(ref)) {
+    return { ...edge, itemsView: "outline", itemLimit: OUTLINE_ITEM_LIMIT } as const;
   }
-  return { ref, cursor, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE } as const;
+  return { ...edge, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE } as const;
 }
 
 function attachmentBlob(attachment: InputAttachment): Blob {
@@ -8903,6 +8912,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       const capturedRef = model.ref;
       const capturedCursor = model.olderCursor;
       const capturedFrontier = model.olderFrontier;
+      const gap = clearedOutlineGap(ref, model);
       const capturedHydrations = threadsStore.getState().hydrations.get(ref) ?? 0;
       const capturedPageGeneration = olderPageGeneration(ref);
       // The same ownership/epoch/generation guard the server path uses, applied
@@ -8916,6 +8926,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
           current.ref === capturedRef &&
           current.olderCursor === capturedCursor &&
           current.olderFrontier === capturedFrontier &&
+          comparePositions(clearedOutlineGap(ref, current)?.before, gap?.before) === 0 &&
           (threadsStore.getState().hydrations.get(ref) ?? 0) === capturedHydrations &&
           olderPageGeneration(ref) === capturedPageGeneration &&
           !pendingThreadHydrations.has(ref) &&
@@ -8924,9 +8935,12 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       };
       if (!stillOwned()) return;
       // Never manufacture a wire cursor from a display-only boundary.
-      if (!capturedCursor) return;
-      const prefetched = takePrefetchedOlderPage(ref, capturedCursor);
-      if (prefetched !== undefined) {
+      if (!capturedCursor && !gap) return;
+      const savedPageRequest = savedFallbackPageParams(model, ref);
+      const prefetched =
+        !capturedCursor || gap || savedPageRequest ? undefined : takePrefetchedOlderPage(ref, capturedCursor);
+      const local = localOutlineSession(ref);
+      if (prefetched !== undefined && !local) {
         const current = threadsStore.getState().threads.get(ref);
         if (!current || !stillOwned()) return;
         const merged = mergeOlderItemPage(current, prefetched);
@@ -8943,27 +8957,16 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         }
       }
       let resp: ThreadTurnsListResponse;
-      let savedPageRequest: ReturnType<typeof savedFallbackPageParams>;
       try {
-        savedPageRequest = savedFallbackPageParams(model, ref, oldestHeldPosition(model));
-        resp = await client.request(
-          "thread/turns/list",
-          savedPageRequest ?? olderItemsParams(ref, capturedCursor, client),
-        );
+        resp =
+          (local && prefetched) ??
+          (await client.request(
+            "thread/turns/list",
+            savedPageRequest ?? olderItemsParams(ref, capturedCursor, client, gap?.before),
+          ));
       } catch (error) {
         if (isStaleCursorError(error)) {
-          const current = threadsStore.getState().threads.get(ref);
-          if (
-            !current ||
-            getWiredClient() !== client ||
-            getReadyEpoch() !== capturedEpoch ||
-            current.ref !== capturedRef ||
-            current.olderCursor !== capturedCursor ||
-            (threadsStore.getState().hydrations.get(ref) ?? 0) !== capturedHydrations ||
-            olderPageGeneration(ref) !== capturedPageGeneration ||
-            pendingThreadHydrations.has(ref)
-          )
-            return;
+          if (!stillOwned()) return;
           await refreshTrackedThread(client, capturedEpoch, capturedRef, true);
           return;
         }
@@ -8973,26 +8976,34 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       // was in flight; don't resurrect it. Re-read (rather than reusing
       // `model`) so a live notification that arrived during the await isn't
       // clobbered by prepending onto a stale snapshot.
-      const current = threadsStore.getState().threads.get(ref);
-      if (
-        !current ||
-        getWiredClient() !== client ||
-        getReadyEpoch() !== capturedEpoch ||
-        current.ref !== capturedRef ||
-        current.olderCursor !== capturedCursor ||
-        (threadsStore.getState().hydrations.get(ref) ?? 0) !== capturedHydrations ||
-        olderPageGeneration(ref) !== capturedPageGeneration ||
-        threadsStore.getState().deletedRefs.has(ref) ||
-        pendingThreadHydrations.has(ref)
-      )
+      if (!stillOwned()) return;
+      // Saved and post-Clear pages extend the display without writing the cache.
+      if (gap || savedPageRequest || historyFallback(resp)) {
+        const current = threadsStore.getState().threads.get(ref);
+        if (!current) return;
+        const merged = mergeOlderItemPage(current, resp);
+        // An accepted page now names the display's own cursor or end.
+        if (gap && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
+          gap.session.oldest = undefined;
+        advanceOlderPageGeneration(ref, capturedPageGeneration);
+        putThreadModel(ref, merged);
         return;
+      }
+      // The hub page borders the durable range, not necessarily the live tail.
+      // Once stored, only the requesting reader walks across that boundary.
+      const stash = stashOlderOutlinePage(ref, resp, capturedCursor).catch(() => undefined);
+      const outcome = local && (await stash);
+      const current = threadsStore.getState().threads.get(ref);
+      if (!current || !stillOwned() || (local && localOutlineSession(ref) !== local)) return;
+      if (local && outcome !== "applied") {
+        // An unchanged cursor keeps the pager's demand alive. Reuse a page
+        // refused by storage, but fetch again if its authority was rejected.
+        if (outcome === "skipped" && capturedCursor)
+          local.prefetchedOlder.set(capturedCursor, { response: resp, requested: true });
+        return;
+      }
       advanceOlderPageGeneration(ref, capturedPageGeneration);
-      putThreadModel(ref, mergeOlderItemPage(current, resp));
-      // The page lands in the outline cache too, so a reopen paints these rows
-      // before any network read answers.
-      void stashOlderOutlinePage(ref, resp, capturedCursor).catch(() => {
-        // A missed stash is only a slower reopen, never a lost page.
-      });
+      putThreadModel(ref, local ? withOlderFrontier(current, resp.nextCursor) : mergeOlderItemPage(current, resp));
       // One idle chunk past the page the reader asked for: the next scroll-back
       // finds its outline already stored while the reader is still here.
       const nextCursor = threadsStore.getState().threads.get(ref)?.olderCursor;
@@ -10014,6 +10025,36 @@ export function resetThreadsStoreForTests(): void {
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
   setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
+  setOutlineCommitListener(({ ref, storedAuthority, olderCursor }, prefetchedCursor) => {
+    const trim = (model: ThreadModel | undefined, limit: number) => {
+      const history = model?.history;
+      if (
+        !model ||
+        !history ||
+        history.incarnation !== storedAuthority.incarnation ||
+        history.length < storedAuthority.snapshotLength ||
+        history.epoch !== storedAuthority.epoch ||
+        history.bootGeneration !== storedAuthority.bootGeneration
+      )
+        return;
+      if (prefetchedCursor !== undefined) {
+        // Live appends grow the tail without superseding the latest read's older frontier.
+        if ((history.readLength ?? history.length) > storedAuthority.snapshotLength) return;
+        if (model.olderCursor === prefetchedCursor) return withOlderFrontier(model, olderCursor);
+        return;
+      }
+      if (history.length !== storedAuthority.snapshotLength) return;
+      const turns = limitOutlineTurns(history.turns, limit, "newest");
+      if (turns !== history.turns) return withDisplay(model, { ...history, turns }, model.overlay ?? {});
+    };
+    const state = threadsStore.getState();
+    const thread = trim(state.threads.get(ref), TRANSCRIPT_ITEM_PAGE_SIZE);
+    const watched = trim(
+      state.watchedThreads.get(ref),
+      watchIncludeTurns.get(ref) === true ? OUTLINE_ITEM_LIMIT : TRANSCRIPT_ITEM_PAGE_SIZE,
+    );
+    if (thread || watched) putThreadModels(ref, thread, watched);
+  });
   setOutlineRepairRequester((client, ref) => {
     const epoch = getReadyEpoch();
     const repair = canonicalThreadOwnerActive(ref)
