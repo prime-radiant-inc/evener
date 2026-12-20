@@ -65,7 +65,7 @@ struct EvidenceBody: View {
                     if content.isEmpty { Text("Empty file") }
                     else {
                         let preview = content.prefix(8_001)
-                        CodeBlockView(code: String(preview.prefix(8_000)), language: codeLanguage(of: path), surface: .plain)
+                        CodeBlockView(code: String(preview.prefix(8_000)), language: codeLanguage(of: path))
                         if preview.count > 8_000 { Text("Showing the first 8,000 characters. Copy the contents for the full source.").textStyle(.caption) }
                     }
                 }
@@ -79,7 +79,7 @@ struct EvidenceBody: View {
             CommandEvidenceView(command: command, running: activity.state == .running)
         case .file(let path, let content, let images):
             if let content, !content.isEmpty {
-                CodeBlockView(code: content, language: codeLanguage(of: path), surface: .plain)
+                CodeBlockView(code: content, language: codeLanguage(of: path))
                     .accessibilityIdentifier("evidence.code")
             } else if images.isEmpty, activity.images.isEmpty, activity.state != .running {
                 EvidenceNote(Text("The file is empty", comment: "Evidence: a file read that returned nothing."))
