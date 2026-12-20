@@ -55,12 +55,17 @@ export const TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
 export const TRANSCRIPT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS = 5_000;
 
+/** Resolves a cached session's current archive state from live navigation. */
+export type TranscriptCacheArchiveLookup = (meta: CachedSessionMeta) => boolean | undefined;
+
 export interface TranscriptCachePortOptions {
   /** Disk target for cleanup; excess may live between passes. */
   maxBytes?: number;
   ttlMs?: number;
   now?: () => number;
   lookupDeadlineMs?: number;
+  /** Live archive state; stored metadata is the fallback when this returns undefined. */
+  archiveLookup?: TranscriptCacheArchiveLookup;
 }
 
 /**
@@ -147,6 +152,22 @@ interface MemorySession {
 
 function refKey(hubScope: string, ref: string): string {
   return JSON.stringify([hubScope, ref]);
+}
+
+export function effectiveArchived(
+  meta: CachedSessionMeta,
+  lookup: TranscriptCacheArchiveLookup | undefined,
+): boolean | undefined {
+  const live = lookup?.(meta);
+  return live === undefined ? meta.archived : live;
+}
+
+export function withEffectiveArchived(
+  meta: CachedSessionMeta,
+  lookup: TranscriptCacheArchiveLookup | undefined,
+): CachedSessionMeta {
+  const archived = effectiveArchived(meta, lookup);
+  return archived === meta.archived ? meta : { ...meta, archived };
 }
 
 /**

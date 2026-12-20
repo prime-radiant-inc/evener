@@ -22,11 +22,14 @@ import type {
   TranscriptTurnRow,
 } from "./transcriptCachePort";
 import {
+  effectiveArchived,
   planOutlineWrite,
   positionKey,
   TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS,
+  type TranscriptCacheArchiveLookup,
   transcriptCacheFence,
   transcriptFenceHolds,
+  withEffectiveArchived,
 } from "./transcriptCachePort";
 
 /** The v6 schema. Derived stores from older versions are reset, never migrated. */
@@ -153,6 +156,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
   readonly #now: () => number;
   readonly #lookupDeadlineMs: number;
   readonly #maxBytes: number;
+  readonly #archiveLookup?: TranscriptCacheArchiveLookup;
   readonly #listeners = new Set<() => void>();
   #housekeepingTimer: ReturnType<typeof setTimeout> | undefined;
   #quotaCleanup: Promise<void> | undefined;
@@ -167,6 +171,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
     this.#now = options.now ?? Date.now;
     this.#lookupDeadlineMs = options.lookupDeadlineMs ?? TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS;
     this.#maxBytes = options.maxBytes ?? TRANSCRIPT_CACHE_SOFT_TARGET_BYTES;
+    this.#archiveLookup = options.archiveLookup;
     this.#connection = new IDBConnection({
       indexedDB,
       databaseName: options.databaseName ?? SESSION_CACHE_DATABASE_NAME,
@@ -360,7 +365,13 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
           let total = order.reduce((sum, meta) => sum + meta.outlineBytes + meta.bodyBytes, 0);
           const goal = pressure ? Math.min(this.#maxBytes, Math.floor(total * 0.9)) : this.#maxBytes;
           if (total <= goal) return complete;
-          order.sort((a, b) => Number(!!b.archived) - Number(!!a.archived) || a.accessedAt - b.accessedAt);
+          const archived = new Map(
+            order.map((meta) => [meta.cacheKey, effectiveArchived(meta, this.#archiveLookup) === true]),
+          );
+          order.sort(
+            (a, b) =>
+              Number(archived.get(b.cacheKey)) - Number(archived.get(a.cacheKey)) || a.accessedAt - b.accessedAt,
+          );
           let victims = 0;
           for (const meta of order) {
             if (total <= goal || victims >= HOUSEKEEPING_MAX_SESSIONS) break;
@@ -444,7 +455,7 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
       const bumped = readerOpened && now > meta.accessedAt ? this.#touch(meta, now) : meta;
       await complete;
       if (bumped !== meta) void this.#recordOpen(transaction.db, ref, bumped, fence).catch(() => {});
-      return { fence, meta: bumped, value };
+      return { fence, meta: withEffectiveArchived(bumped, this.#archiveLookup), value };
     });
   }
 
@@ -549,7 +560,10 @@ export class IndexedDBTranscriptCachePort implements TranscriptCachePort {
         const bumped = this.#touch(meta, now);
         if (bumped !== meta) transaction.objectStore(SESSION_META_STORE).put(bumped);
         await complete;
-        return { fence, session: { meta: bumped, items, turns } };
+        return {
+          fence,
+          session: { meta: withEffectiveArchived(bumped, this.#archiveLookup), items, turns },
+        };
       },
     );
   }

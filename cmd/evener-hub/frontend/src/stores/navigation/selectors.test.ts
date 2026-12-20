@@ -246,6 +246,20 @@ test("a top-level archived location resolves archived", () => {
   expect(selectSessionArchived("root", navigationState([topLevel]))).toBe(true);
 });
 
+test("a bare location ref matches its canonical session ref", () => {
+  const canonical = locationResource("local:s1", {
+    tier: "recent",
+    session: sessionSummary("local:s1", { archived: true }),
+  });
+  const bare = locationResource("s1", {
+    tier: "recent",
+    session: sessionSummary("s1", { archived: true }),
+  });
+
+  expect(selectSessionArchived("s1", navigationState([canonical]))).toBe(true);
+  expect(selectSessionArchived("local:s1", navigationState([bare]))).toBe(true);
+});
+
 test("an archived list answers before a location lands", () => {
   const lists = {
     list: archivedList([
@@ -254,6 +268,17 @@ test("an archived list answers before a location lands", () => {
   };
 
   expect(selectSessionArchived("child", navigationState(), lists)).toBe(true);
+});
+
+test("an archived list whose refresh failed does not answer archive state", () => {
+  const lists = {
+    list: {
+      ...archivedList([sessionSummary("child", { archived: true })]),
+      error: "hub unavailable",
+    },
+  };
+
+  expect(selectSessionArchived("child", navigationState(), lists)).toBeUndefined();
 });
 
 test("settled navigation beats a stale archived-list row", () => {
