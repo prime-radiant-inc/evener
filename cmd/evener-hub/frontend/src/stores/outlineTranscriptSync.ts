@@ -385,8 +385,8 @@ export interface OutlineSession {
   /** The display scalars and overlay the next write commits. */
   header: CachedSessionHeader | undefined;
   hydrator: BodyHydrator;
-  /** Older pages a prefetch already read, keyed by the cursor they answered. */
-  prefetchedOlder: Map<string, ThreadTurnsListResponse>;
+  /** Only a requested page refused by storage may appear before it commits. */
+  prefetchedOlder: Map<string, { response: ThreadTurnsListResponse; requested: boolean }>;
   readerPageSize: number;
   readonly readers: Set<(changes?: { items: ItemModel[]; turns: TurnModel[] }) => void>;
   pending: PendingLive;
@@ -1021,7 +1021,7 @@ export function takePrefetchedOlderPage(ref: string, cursor: string): ThreadTurn
   const page = pages.get(cursor);
   if (page === undefined) return undefined;
   pages.delete(cursor);
-  return page;
+  return page.response;
 }
 
 /** Whether a v5 outline session (a cache-backed display) exists for the ref. */
@@ -1585,7 +1585,7 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     // Hold the prefetched page by its cursor so the upcoming scroll-back
     // applies it directly instead of re-fetching the same page from the wire;
     // loadOlderTurns validates it through page admission and falls through if stale.
-    session.prefetchedOlder.set(cursor, response);
+    session.prefetchedOlder.set(cursor, { response, requested: false });
     while (session.prefetchedOlder.size > 3) {
       const oldest = session.prefetchedOlder.keys().next().value;
       if (oldest === undefined) break;

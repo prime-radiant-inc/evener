@@ -1003,7 +1003,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["direct", "prefetch", "quota", "prefetch-quota"])(
+  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {
       resetThreadsStoreForTests();
@@ -1046,12 +1046,19 @@ describe("cached outline open", () => {
         if (mode === "quota") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await act(async () => {
           if (mode.startsWith("prefetch")) await prefetchOlderOutlineChunk(REF, "earlier");
+          else if (mode === "find-quota") result.current[0].findWindow?.step("older");
           else await result.current[0].loadOlder();
           await settleOutlineWritesForTests();
         });
+        if (mode === "find-quota") {
+          await waitFor(() => expect(result.current[0].findWindow?.model?.turns[0]?.items[0]?.id).toBe(rows[0]?.id));
+          act(() => result.current[0].cancelFindOlder());
+        }
         if (mode.endsWith("quota")) {
           expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
-          expect(shown(0)).toEqual(rows.slice(5).map((row) => row.id));
+          expect(shown(0)).toEqual(rows.slice(mode === "quota" ? 0 : 5).map((row) => row.id));
+          expect(liveSession().oldest?.entry).toBe(5);
+          expect(liveSession().olderCursor).toBe("earlier");
           expect(result.current[0].hasOlder).toBe(true);
           await act(async () => {
             if (mode === "quota") await vi.advanceTimersByTimeAsync(1000);
@@ -1062,8 +1069,9 @@ describe("cached outline open", () => {
         }
         expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
         expect(liveSession().prefetchedOlder.size).toBe(0);
-        expect(result.current[0].hasOlder).toBe(true);
-        act(() => result.current[0].findOlder());
+        expect(liveSession().oldest?.entry).toBe(0);
+        expect(result.current[0].hasOlder).toBe(mode !== "quota");
+        if (mode !== "quota") act(() => result.current[0].findOlder());
         await waitFor(() => expect(shown(0)).toEqual(rows.map((row) => row.id)));
         expect(result.current[0].hasOlder).toBe(false);
         expect(cursors).toEqual(["earlier"]);

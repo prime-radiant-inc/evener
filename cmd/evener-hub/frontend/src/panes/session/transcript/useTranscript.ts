@@ -7,6 +7,7 @@ import {
   comparePositions,
   historyFallback,
   mergeHistory,
+  mergeOlderItemPage,
   mergeTranscriptReaderWindow,
   positionKey,
   sessionActionError,
@@ -227,6 +228,25 @@ function useTranscriptInternal(
   const online = connection === "ready";
   const ready = reader !== null && model !== undefined && (online || !!session);
   const findConsumer = `${viewId}:find`;
+  const probing = !!searching;
+  useLayoutEffect(() => {
+    if (!session || !tail?.history || !tail.olderCursor || state.loading || !state.pending) return;
+    const page = session.prefetchedOlder.get(tail.olderCursor);
+    if (!page?.requested) return;
+    // Keep the durable cursor for retry. A hub response borders the requesting
+    // window, which can be many pages away from another pane's live tail.
+    const history = tail.history;
+    const prepend = (current?: ReaderPage) => {
+      const held = forThisView(current);
+      const base = held ? { ...tail, history: { ...history, turns: held.turns } } : tail;
+      const merged = mergeOlderItemPage(base, page.response).history?.turns;
+      if (!merged || merged === base.history?.turns) return current;
+      const turns = limitOutlineTurns(merged, 2 * session.readerPageSize, "oldest");
+      return { session, viewId, turns, offEnd: true, hasNewer: !!held?.hasNewer || turns !== merged };
+    };
+    if (paging.hasDemand(viewId) || (!probing && paging.hasDemand(findConsumer))) setPage(prepend);
+    if (probing && paging.hasDemand(findConsumer)) setProbe(prepend);
+  }, [session, tail, state, forThisView, paging, viewId, findConsumer, probing]);
   useLayoutEffect(() => {
     view?.setReadable(true);
     return () => view?.setReadable(false);
@@ -439,10 +459,12 @@ function useTranscriptInternal(
         if (!readerActive) return;
         const local = readPage(findConsumer, direction, true);
         if (local) void local.catch(() => {});
-        else if (direction === "older")
+        else if (direction === "older") {
+          if (!searching && tailTurns) setProbe(held ?? { session, viewId, turns: tailTurns, offEnd: true, hasNewer });
           void committedEntry()
             .paging.request(findConsumer)
             .catch(() => {});
+        }
       },
       land() {
         if (searching) setPage(searching);

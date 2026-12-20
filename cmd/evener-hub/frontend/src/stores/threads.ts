@@ -8994,7 +8994,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (local && outcome !== "applied") {
         // An unchanged cursor keeps the pager's demand alive. Reuse a page
         // refused by storage, but fetch again if its authority was rejected.
-        if (outcome === "skipped") local.prefetchedOlder.set(capturedCursor, resp);
+        if (outcome === "skipped") local.prefetchedOlder.set(capturedCursor, { response: resp, requested: true });
         return;
       }
       advanceOlderPageGeneration(ref, capturedPageGeneration);
