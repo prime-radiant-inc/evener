@@ -471,6 +471,53 @@ func TestServeACPInputStopParksQueueAndSteeringUntilFreshTurn(t *testing.T) {
 	p.awaitItem("steering", "user", "parked steer")
 }
 
+func (p *inputPeer) awaitPendingMutation(id string, want bool) {
+	p.t.Helper()
+	testwait.Until(p.t, "pending mutation "+id, func() bool {
+		for _, mutation := range p.thread().Evener.PendingMutations {
+			if mutation.ClientMutationID == id {
+				return want
+			}
+		}
+		return !want
+	})
+}
+
+func TestServeACPInputQueueProjectionClearsWhenQueuedTurnStarts(t *testing.T) {
+	p := newInputPeer(t)
+	p.subscribe()
+	if _, err := p.start("start-a", "hold:a"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitPrompts("hold:a")
+	if _, err := p.queue("queue-hold", "hold:q"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitQueue(1, "hold:q")
+	p.release("a")
+	p.awaitPrompts("hold:a", "hold:q")
+	p.awaitQueue(0)
+	p.awaitQueueNotification(0)
+	p.release("q")
+}
+
+func TestServeACPInputSteeringPendingMutationClearsWhenDelivered(t *testing.T) {
+	p := newInputPeer(t)
+	p.subscribe()
+	if _, err := p.start("start-a", "hold:a"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitPrompts("hold:a")
+	if _, err := p.steer("steer-hold", "hold:steer"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitPendingMutation("steer-hold", true)
+	p.release("a")
+	p.awaitPrompts("hold:a", "hold:steer")
+	p.awaitPendingMutation("steer-hold", false)
+	p.release("steer")
+}
+
 func TestServeACPMCPHumanNoteSteeringReachesHarness(t *testing.T) {
 	f := newOptedInFixture(t)
 	client, entry, closeOwner := f.boot("--acp-harness", "fixture")

@@ -42,6 +42,8 @@ func acpHumanActor() schema.SessionActor {
 // stay readable, and the next input call retries the open so a repaired file
 // recovers without restarting the harness.
 func (w *acpWorker) openInputStore() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if _, err := w.ensureInputLocked(); err != nil {
 		serveLogf(w.serveDiag, w.id, "ACP input journal: %v", err)
 	}
@@ -343,16 +345,21 @@ func (w *acpWorker) afterInputLocked(consumed []string) {
 	w.publishQueueLocked(consumed...)
 }
 
-func acpQueueSignature(queue appwire.QueueState) string {
-	return fmt.Sprintf("%d|%d|%v", queue.Depth, queue.Revision, queue.ClientMutationIDs)
+func acpQueueSignature(queue appwire.QueueState, pending []appwire.PendingMutation) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%d|%v", queue.Depth, queue.Revision, queue.ClientMutationIDs)
+	for _, mutation := range pending {
+		fmt.Fprintf(&b, "|%s:%s:%s:%s", mutation.ClientMutationID, mutation.Method, mutation.ExecutionState, mutation.ProjectionState)
+	}
+	return b.String()
 }
 
 func (w *acpWorker) seedQueueSignature() {
 	if w.input == nil {
 		return
 	}
-	queue, _ := w.input.QueueProjection()
-	w.lastQueueSignature = acpQueueSignature(queue)
+	queue, pending := w.input.QueueProjection()
+	w.lastQueueSignature = acpQueueSignature(queue, pending)
 	w.queueSigSeeded = true
 }
 
@@ -363,8 +370,8 @@ func (w *acpWorker) publishQueueLocked(consumed ...string) {
 	if w.input == nil {
 		return
 	}
-	queue, _ := w.input.QueueProjection()
-	signature := acpQueueSignature(queue)
+	queue, pending := w.input.QueueProjection()
+	signature := acpQueueSignature(queue, pending)
 	if !w.queueSigSeeded {
 		w.lastQueueSignature = signature
 		w.queueSigSeeded = true
@@ -473,6 +480,7 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 		fail(err)
 		return
 	}
+	w.publishQueueLocked()
 
 	promptText := acpClaimPromptText(claim)
 	stop := make(chan struct{})
@@ -535,7 +543,11 @@ func (w *acpWorker) recoverInputs() error {
 		if outcome.Status == "interrupted" {
 			status = acpbridge.StatusInterrupted
 		}
-		if outcome.WriteUserText != "" {
+		mark, hasMark := index.Turns[outcome.ClientMutationID]
+		recordedUser := hasMark && mark.User && (mark.StableTurnID == "" || mark.StableTurnID == outcome.TurnID)
+		_, completed := index.Completions[outcome.TurnID]
+		switch {
+		case outcome.WriteUserText != "" && !recordedUser && !completed:
 			if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
@@ -546,10 +558,13 @@ func (w *acpWorker) recoverInputs() error {
 			if err := w.store.FinishPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
-			continue
+		case !completed:
+			if err := w.store.FinishRecoveredPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
+				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
+			}
 		}
-		if err := w.store.FinishRecoveredPromptTurn(outcome.TurnID, status, outcome.Reason); err != nil {
-			return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
+		if err := w.input.AcknowledgeRecoveryOutcome(outcome); err != nil {
+			return fmt.Errorf("acknowledge ACP recovery outcome %s: %w", outcome.TurnID, err)
 		}
 	}
 	return nil

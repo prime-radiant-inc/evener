@@ -214,12 +214,12 @@ func (w *acpWorker) settleLocked(run *acpRun, result acpclient.PromptResult) {
 	w.emit(events.New(events.ExecutionEndedData{TurnID: run.id, Status: acpWireTurnStatus(status)}))
 	w.active = nil
 	close(run.done)
-	w.publishQueueLocked()
 	started := false
 	if !w.dead && !w.shuttingDown.Load() && w.ctx.Err() == nil {
 		w.startNextLocked()
 		started = w.active != nil
 	}
+	w.publishQueueLocked()
 	if !started {
 		w.setProcessing(false)
 	}
@@ -254,8 +254,8 @@ func (w *acpWorker) clientMutationStatus(keys []string) []appwire.MutationReceip
 		legacy = w.store.MutationStatus(keys)
 	}
 	var native []appwire.MutationReceipt
-	if w.input != nil {
-		native = acpReplayedReceipts(w.input.MutationStatus(keys))
+	if input := w.inputProjection.Load(); input != nil {
+		native = acpReplayedReceipts(input.MutationStatus(keys))
 	}
 	return agent.MergeMutationReceipts(keys, legacy, native)
 }
@@ -315,7 +315,7 @@ func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams
 	}
 	if active != nil {
 		sample.ExecutionTurnID = active.id
-		sample.CancelAndWait = func() { w.cancelActiveAndWait(active) }
+		sample.CancelAndWait = w.cancelActiveAndWait
 	}
 	input := w.input
 	w.mu.Unlock()
@@ -342,13 +342,15 @@ func (w *acpWorker) interrupt(ctx context.Context, p appwire.TurnInterruptParams
 	return response, nil
 }
 
-// cancelActiveAndWait cancels the prompt that was running when a Stop arrived
-// and waits for it to settle, so the Stop can finalize its fence. The latch and
-// the cancel signal happen before any child drain, matching the native worker's
-// parent-first order.
-func (w *acpWorker) cancelActiveAndWait(active *acpRun) {
+// cancelActiveAndWait cancels the prompt that is running when Stop's cancel
+// callback runs and waits for it to settle, so a turn that started between the
+// sample and the fence is the one cancelled. The latch and the cancel signal
+// happen before any child drain, matching the native worker's parent-first
+// order.
+func (w *acpWorker) cancelActiveAndWait() {
 	w.mu.Lock()
-	if w.active != active {
+	active := w.active
+	if active == nil {
 		w.mu.Unlock()
 		return
 	}

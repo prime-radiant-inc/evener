@@ -445,6 +445,11 @@ func validateClientMutationSnapshot(snapshot clientMutationSnapshot, sessionID s
 		}
 		seenDaemon[entry.ID] = true
 	}
+	for _, outcome := range snapshot.RecoveryOutcomes {
+		if outcome.TurnID == "" || outcome.Status == "" {
+			return fmt.Errorf("recovery outcome is incomplete: %+v", outcome)
+		}
+	}
 	return nil
 }
 

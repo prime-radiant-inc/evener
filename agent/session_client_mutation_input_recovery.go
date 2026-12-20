@@ -36,13 +36,13 @@ type HeadlessTranscriptIndex struct {
 // when WriteUserText is non-empty, the missing user row first) for a turn the
 // previous owner left open.
 type HeadlessRecoveredOutcome struct {
-	TurnID           string
-	ClientMutationID string
+	TurnID           string `json:"turn_id"`
+	ClientMutationID string `json:"client_mutation_id,omitempty"`
 	// Status is the engine execution state the turn settles to:
 	// "uncertain" or "interrupted".
-	Status        string
-	Reason        string
-	WriteUserText string
+	Status        string `json:"status"`
+	Reason        string `json:"reason,omitempty"`
+	WriteUserText string `json:"write_user_text,omitempty"`
 }
 
 // HeadlessRecovery is the result of reconciling a reopened snapshot against
@@ -59,6 +59,7 @@ type HeadlessRecovery struct {
 func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscriptIndex) (HeadlessRecovery, error) {
 	var recovery HeadlessRecovery
 	err := s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		recovery.Outcomes = append(recovery.Outcomes, snapshot.RecoveryOutcomes...)
 		recordedSteering := func(id string) string {
 			turn, ok := index.Turns[id]
 			if !ok {
@@ -90,6 +91,17 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		})
 		// A Stop fence left by the previous owner finalizes from the transcript.
 		if snapshot.InterruptFence != nil {
+			fence := *snapshot.InterruptFence
+			type fencedTarget struct {
+				id      string
+				pending appwire.PendingMutation
+			}
+			var fencedTargets []fencedTarget
+			for id, pending := range snapshot.PendingExecutions {
+				if pending.TurnID == fence.ExpectedTurnID && !slices.Contains(snapshot.SteeringOrder, id) {
+					fencedTargets = append(fencedTargets, fencedTarget{id: id, pending: pending})
+				}
+			}
 			claimedRecorded := map[string]bool{}
 			for id, turn := range index.Turns {
 				if turn.User {
@@ -98,6 +110,43 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			}
 			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.sessionID, recordedSteering, claimedRecorded); err != nil {
 				return err
+			}
+			for _, target := range fencedTargets {
+				record := snapshot.Journal[target.id]
+				if record.ExecutionState != "interrupted" {
+					continue
+				}
+				mark, hasMark := index.Turns[target.id]
+				recordedUser := hasMark && mark.User && (mark.StableTurnID == "" || mark.StableTurnID == target.pending.TurnID)
+				if recordedUser || (hasMark && mark.Steering) {
+					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
+						TurnID:           fence.ExpectedTurnID,
+						ClientMutationID: target.id,
+						Status:           "interrupted",
+						Reason:           "owner stopped before completion",
+					})
+					continue
+				}
+				if target.pending.Method == clientMutationMethodStart {
+					text := queuedInputFromClientMutation(clientMutationQueueEntry{Input: target.pending.Input}).Text
+					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
+						TurnID:           fence.ExpectedTurnID,
+						ClientMutationID: target.id,
+						Status:           "interrupted",
+						Reason:           "owner stopped before dispatch",
+						WriteUserText:    text,
+					})
+				}
+			}
+			for id, mark := range index.Turns {
+				if mark.Steering && mark.TurnID == fence.ExpectedTurnID {
+					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
+						TurnID:           fence.ExpectedTurnID,
+						ClientMutationID: id,
+						Status:           "interrupted",
+						Reason:           "owner stopped before completion",
+					})
+				}
 			}
 		}
 
@@ -225,9 +274,18 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				Reason:           "owner stopped after dispatch became possible",
 			})
 		}
-		recovery.Outcomes = slices.CompactFunc(recovery.Outcomes, func(a, b HeadlessRecoveredOutcome) bool {
-			return a.TurnID == b.TurnID && a.ClientMutationID == b.ClientMutationID
-		})
+		seenOutcomes := make(map[string]bool, len(recovery.Outcomes))
+		uniqueOutcomes := recovery.Outcomes[:0]
+		for _, outcome := range recovery.Outcomes {
+			key := outcome.TurnID + "\x00" + outcome.ClientMutationID
+			if seenOutcomes[key] {
+				continue
+			}
+			seenOutcomes[key] = true
+			uniqueOutcomes = append(uniqueOutcomes, outcome)
+		}
+		recovery.Outcomes = uniqueOutcomes
+		snapshot.RecoveryOutcomes = slices.Clone(recovery.Outcomes)
 
 		// A dangling active slot names no pending start or queue turn.
 		if snapshot.ActiveTurnID != "" {
@@ -255,4 +313,16 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		return cmp.Compare(a.ClientMutationID, b.ClientMutationID)
 	})
 	return recovery, nil
+}
+
+// AcknowledgeRecoveryOutcome drops one durable recovery outcome after the
+// owner wrote its transcript rows. A crash or write fault before the ack
+// replays the outcome on the next recovery instead of losing the rows.
+func (s *HeadlessClientMutationStore) AcknowledgeRecoveryOutcome(outcome HeadlessRecoveredOutcome) error {
+	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		snapshot.RecoveryOutcomes = slices.DeleteFunc(snapshot.RecoveryOutcomes, func(existing HeadlessRecoveredOutcome) bool {
+			return existing.TurnID == outcome.TurnID && existing.ClientMutationID == outcome.ClientMutationID
+		})
+		return nil
+	})
 }

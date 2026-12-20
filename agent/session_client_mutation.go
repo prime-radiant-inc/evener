@@ -288,6 +288,10 @@ type clientMutationSnapshot struct {
 	// DaemonSteering holds daemon-authored steering (task reminders and the
 	// like) that rides the next turn boundary or becomes its own carrier.
 	DaemonSteering []headlessDaemonSteering `json:"daemon_steering,omitempty"`
+	// RecoveryOutcomes keeps transcript recovery rows pending until the owner
+	// confirms it wrote them, so a crash or write fault mid-recovery replays
+	// them instead of losing the rows.
+	RecoveryOutcomes []HeadlessRecoveredOutcome `json:"recovery_outcomes,omitempty"`
 }
 
 // headlessDaemonSteering is one durable daemon steering entry: its synthetic
@@ -2724,6 +2728,7 @@ func cloneClientMutationSnapshot(src clientMutationSnapshot) clientMutationSnaps
 	}
 	dst.SteeringOrder = append([]string(nil), src.SteeringOrder...)
 	dst.DaemonSteering = append([]headlessDaemonSteering(nil), src.DaemonSteering...)
+	dst.RecoveryOutcomes = append([]HeadlessRecoveredOutcome(nil), src.RecoveryOutcomes...)
 	return dst
 }
 

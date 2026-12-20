@@ -177,6 +177,7 @@ type clientMutationStoreFile struct {
 	PendingExecutions      map[string]clientMutationStorePending `json:"pending_executions"`
 	SteeringOrder          []string                              `json:"steering_order"`
 	DaemonSteering         []clientMutationStoreDaemonSteering   `json:"daemon_steering"`
+	RecoveryOutcomes       []json.RawMessage                     `json:"recovery_outcomes"`
 }
 
 type clientMutationStoreDaemonSteering struct {

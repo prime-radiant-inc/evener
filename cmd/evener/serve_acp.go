@@ -595,6 +595,7 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	}
 	w.mu.Lock()
 	w.startNextLocked()
+	w.publishQueueLocked()
 	w.mu.Unlock()
 	return serveOwnerHTTP(ctx, cancel, deps, srv, listener, listenerLifetime, w.closeAndReleaseStore)
 }
