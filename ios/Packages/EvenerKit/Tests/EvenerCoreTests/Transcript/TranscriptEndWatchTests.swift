@@ -8,6 +8,9 @@ struct TranscriptEndWatchTests {
     /// A reader who read back 90 points from the end of 1,590 points of
     /// content, under an 85-point heading.
     let readingBack = TranscriptEndWatch(readableTop: 1000, readableBottom: 1500, contentHeight: 1590)
+    /// A reader away from the end who has it in sight without having
+    /// scrolled there: the heading gave its room to the list.
+    let endInSight = TranscriptEndWatch(readableTop: 1000, readableBottom: 1585, contentHeight: 1590)
 
     @Test func theHeadingHidingAboveAReaderDoesNotBringThemToTheEnd() {
         // The heading gives its room to the list, which keeps the reader's
@@ -16,8 +19,9 @@ struct TranscriptEndWatchTests {
         #expect(roomy.atEnd)
         #expect(!roomy.reachedEnd(from: readingBack))
         // The list may instead keep its offset and show the room above.
-        let revealedAbove = TranscriptEndWatch(readableTop: 915, readableBottom: 1500, contentHeight: 1590)
-        #expect(!revealedAbove.reachedEnd(from: readingBack))
+        let revealedAbove = TranscriptEndWatch(readableTop: 915, readableBottom: 1585, contentHeight: 1590)
+        #expect(revealedAbove.atEnd)
+        #expect(!revealedAbove.reachedEnd(from: endInSight))
     }
 
     @Test func roomGivenBackBelowDoesNotBringAReaderToTheEnd() {
@@ -52,5 +56,16 @@ struct TranscriptEndWatchTests {
         // Rows measured above move the offset with the content's height.
         let measured = TranscriptEndWatch(readableTop: 1000, readableBottom: 1500, contentHeight: 1620)
         #expect(!measured.scrolledBack(from: atEnd))
+    }
+
+    @Test func theEndIsInSightUntilALineOfItIsHidden() {
+        #expect(TranscriptEndWatch(readableTop: 1000, readableBottom: 1566.5, contentHeight: 1590).atEnd)
+        #expect(!TranscriptEndWatch(readableTop: 1000, readableBottom: 1566, contentHeight: 1590).atEnd)
+    }
+
+    @Test func barsTallerThanTheScreenLeaveNoReadableHeight() {
+        let covered = TranscriptEndWatch(readableTop: 1000, viewportHeight: -40, contentHeight: 1590)
+        #expect(covered.viewportHeight == 0)
+        #expect(covered.readableBottom == 1000)
     }
 }

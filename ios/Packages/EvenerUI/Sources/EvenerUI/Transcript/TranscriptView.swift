@@ -556,7 +556,6 @@ private struct TranscriptPage: View {
         }
     }
 
-
     /// Finger velocity still gives the reading direction while a title animation
     /// or an older page arriving above the reader moves the content underneath.
     private func headingFollowsFinger(_ value: DragGesture.Value) {
@@ -665,7 +664,7 @@ private extension TranscriptEndWatch {
         // The visible rect runs under the bars once the scroll view
         // extends beneath them; their heights are its content insets.
         self.init(readableTop: geometry.visibleRect.minY + geometry.contentInsets.top,
-                  readableBottom: geometry.visibleRect.maxY - geometry.contentInsets.bottom,
+                  viewportHeight: geometry.visibleRect.height - geometry.contentInsets.top - geometry.contentInsets.bottom,
                   contentHeight: geometry.contentSize.height)
     }
 }

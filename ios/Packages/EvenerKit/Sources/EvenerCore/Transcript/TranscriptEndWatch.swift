@@ -3,20 +3,26 @@ import CoreGraphics
 /// Where the readable part of the transcript's screen stands to its live
 /// end, in the content's own coordinates. The readable part is what lies
 /// between the bars at the top and the dock at the bottom.
-public struct TranscriptEndWatch: Hashable, Sendable {
+public struct TranscriptEndWatch: Equatable, Sendable {
     /// Where in the content the readable part of the screen begins.
     public var readableTop: CGFloat
-    /// Where in the content the readable part of the screen ends.
-    public var readableBottom: CGFloat
+    public var viewportHeight: CGFloat
     public var contentHeight: CGFloat
 
-    public init(readableTop: CGFloat, readableBottom: CGFloat, contentHeight: CGFloat) {
+    /// The scroll view's own measures: the bars' heights are its insets,
+    /// so the readable height is never negative.
+    public init(readableTop: CGFloat, viewportHeight: CGFloat, contentHeight: CGFloat) {
         self.readableTop = readableTop
-        self.readableBottom = readableBottom
+        self.viewportHeight = max(0, viewportHeight)
         self.contentHeight = contentHeight
     }
 
-    public var viewportHeight: CGFloat { max(0, readableBottom - readableTop) }
+    public init(readableTop: CGFloat, readableBottom: CGFloat, contentHeight: CGFloat) {
+        self.init(readableTop: readableTop, viewportHeight: readableBottom - readableTop, contentHeight: contentHeight)
+    }
+
+    /// Where in the content the readable part of the screen ends.
+    public var readableBottom: CGFloat { readableTop + viewportHeight }
 
     /// The last of the content is in sight, or all but a line of it.
     public var atEnd: Bool { contentHeight - readableBottom < 24 }
