@@ -1580,7 +1580,7 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota"])(
+  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota", "direct-saved", "prefetch-saved"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {
       resetThreadsStoreForTests();
@@ -1605,7 +1605,16 @@ describe("cached outline open", () => {
         );
         client.on("thread/turns/list", ({ cursor }) => {
           cursors.push(cursor);
-          return { data: turnsFromRows(rows.slice(0, 5)), bootGeneration: "1", epoch: 1, snapshot };
+          const page = { data: turnsFromRows(rows.slice(0, 5)), snapshot };
+          return mode.endsWith("saved")
+            ? {
+                ...page,
+                bootGeneration: "daemonless",
+                epoch: 0,
+                servedFrom: "saved-index",
+                fallbackReason: "live-read-failed",
+              }
+            : { ...page, bootGeneration: "1", epoch: 1 };
         });
       });
       await threadsStore.getState().ensureThread(REF);
@@ -1619,6 +1628,8 @@ describe("cached outline open", () => {
         await act(() => result.current[0].loadOlder());
         expect(shown(0)).toEqual(rows.slice(5).map((row) => row.id));
         expect(cursors).toEqual([]);
+        const pinLivePane = () => result.current[1].onVisiblePosition?.(rows[51]?.position, rows[70]?.position);
+        if (mode === "prefetch-saved") act(pinLivePane);
         if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
         if (mode === "quota") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await act(async () => {
@@ -1630,6 +1641,28 @@ describe("cached outline open", () => {
         if (mode === "find-quota") {
           await waitFor(() => expect(result.current[0].findWindow?.model?.turns[0]?.items[0]?.id).toBe(rows[0]?.id));
           act(() => result.current[0].cancelFindOlder());
+        }
+        if (mode.endsWith("saved")) {
+          if (mode === "prefetch-saved") await act(() => result.current[0].loadOlder());
+          const cached = (await disk.getSessionByRef(HUB, REF)).session;
+          expect(cached?.meta).toMatchObject({
+            bootGeneration: "1",
+            epoch: 1,
+            cachedHeader: { olderCursor: "earlier" },
+          });
+          expect(liveSession().oldest?.entry).toBe(5);
+          expect(liveSession().olderCursor).toBe("earlier");
+          expect(shown(0)).toEqual(rows.map((row) => row.id));
+          expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
+          expect(result.current[0].hasOlder).toBe(false);
+          expect(result.current[1].hasOlder).toBe(true);
+          act(pinLivePane);
+          expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
+          await act(() => result.current[1].loadOlder());
+          expect(shown(1)).toEqual(rows.map((row) => row.id));
+          expect(result.current[1].hasOlder).toBe(false);
+          expect(cursors).toEqual(["earlier"]);
+          return;
         }
         if (mode.endsWith("quota")) {
           expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));

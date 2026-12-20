@@ -547,8 +547,10 @@ history error over a readable preview leaves the conversation on screen and
 ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
-reader's older-page midpoint prefetches the next outline chunk into the cache,
-so that page can paint locally when the reader asks for it.
+reader's older-page midpoint prefetches the next outline chunk. An authoritative
+page goes into the cache. A saved fallback waits in memory for demand and leaves
+the live snapshot and cursor intact. Each pane reaches the oldest cached row
+before it shows the saved prefix, so it can still page through the middle.
 
 Each pane walks the local range in either direction, even offline. Its window
 holds at most two chunks of 1,000 items each, selected by transcript position

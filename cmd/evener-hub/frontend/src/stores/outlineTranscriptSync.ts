@@ -1506,15 +1506,6 @@ export function shouldPrefetchOlderOutline(input: {
   return comparePositions(input.firstVisible, midpoint) <= 0;
 }
 
-/** The page fields both an outline read and a turns-list page carry. */
-export interface OlderOutlinePage {
-  readonly data: readonly Turn[];
-  readonly nextCursor?: string;
-  readonly bootGeneration?: string;
-  readonly epoch?: number;
-  readonly snapshot?: SnapshotIdentity;
-}
-
 /**
  * Prepends one older chunk already read from the source to the ref's outline
  * rows. The scroll-back page and the idle prefetch both land here, so a reopen
@@ -1522,9 +1513,11 @@ export interface OlderOutlinePage {
  */
 export async function stashOlderOutlinePage(
   ref: string,
-  page: OlderOutlinePage,
+  page: ThreadTurnsListResponse,
   cursor?: string,
 ): Promise<CacheWriteOutcome | undefined> {
+  // A saved fallback can extend the display but cannot advance the live cursor.
+  if (historyFallback(page)) return undefined;
   const session = sessions.get(ref);
   if (session === undefined || session.outlineComplete || session.oldest === undefined) return undefined;
   if (suppressionReader(ref)) return undefined;
@@ -1533,7 +1526,7 @@ export async function stashOlderOutlinePage(
 
 async function writeOlderOutlinePage(
   session: OutlineSession,
-  page: OlderOutlinePage,
+  page: ThreadTurnsListResponse,
   cursor?: string,
 ): Promise<CacheWriteOutcome | undefined> {
   const authority = authorityOf(page);
@@ -1597,17 +1590,7 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     cursor,
   });
   if (sessions.get(ref) !== session) return;
-  const outcome = await stashOlderOutlinePage(
-    ref,
-    {
-      data: response.data,
-      ...(response.nextCursor === undefined ? {} : { nextCursor: response.nextCursor }),
-      bootGeneration: response.bootGeneration,
-      epoch: response.epoch,
-      snapshot: response.snapshot,
-    },
-    cursor,
-  );
+  const outcome = await stashOlderOutlinePage(ref, response, cursor);
   if (sessions.get(ref) === session && !suppressionReader(ref)) {
     if (outcome === "applied" && localOutlineSession(ref) === session) {
       onCommitted?.(session, cursor);
