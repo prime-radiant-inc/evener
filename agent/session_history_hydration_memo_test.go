@@ -276,7 +276,7 @@ func TestPreparationPublishesAnInPlaceStrategyRewrite(t *testing.T) {
 	// swap reports a zero net delta.
 	s.mu.Lock()
 	s.turnBaselineCaptured = true
-	s.turnHistoryBaseline = len(s.history)
+	s.turnBoundaries.inFlight = len(s.history)
 	s.mu.Unlock()
 
 	prepareRequestHistoryRound(t, s)

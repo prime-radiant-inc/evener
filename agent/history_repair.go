@@ -168,18 +168,14 @@ func (s *Session) repairOrphanedToolResults(ctx context.Context, reason string) 
 		s.history = repaired
 		// A synthetic turn spliced at or before the N4 boundary shifts every
 		// in-flight turn right by one, so the boundary moves with them —
-		// atomically with the mutation, in this same locked section. "At or
-		// before" is deliberate: a synthetic landing exactly at the boundary
-		// completes the pre-boundary call it repairs
-		// (a call at or after the boundary always yields a synthetic
-		// strictly past it), so the boundary must still move past the
-		// insertion. insertedAt ascends in post-repair coordinates, matching
-		// this incremental comparison.
-		for _, idx := range insertedAt {
-			if idx <= s.turnHistoryBaseline {
-				s.turnHistoryBaseline++
-			}
-		}
+		// atomically with the mutation, in this same locked section. The
+		// image-ownership baseline moves by the same rule. "At or before" is
+		// deliberate: a synthetic landing exactly at the boundary completes
+		// the pre-boundary call it repairs (a call at or after the boundary
+		// always yields a synthetic strictly past it), so the boundary must
+		// still move past the insertion. insertedAt ascends in post-repair
+		// coordinates, matching this incremental comparison.
+		s.turnBoundaries.grow(insertedAt, true)
 		// Repair splices a synthetic turn wherever the orphaned tool call
 		// was, not just at the end — a fold snapshotted before this must not
 		// be able to publish over it.
