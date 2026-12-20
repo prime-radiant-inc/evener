@@ -719,9 +719,6 @@ func TestServeACPDelegationStartRefusalMatrix(t *testing.T) {
 		runDelegationStartRefusal(t, nil, "opencode", "not_installed", func(f *acpMCPFixture) {
 			// No PATH entry resolves the recipe's executable.
 			t.Setenv("PATH", t.TempDir())
-		if err := acpprofile.Enable(f.root, "opencode"); err != nil {
-			t.Fatalf("enable opencode: %v", err)
-		}
 			if row := inventoryRow(t, f.root, "opencode"); row.Installed {
 				t.Fatalf("fixture registry still resolves opencode from %+v", row)
 			}

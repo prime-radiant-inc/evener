@@ -112,9 +112,11 @@ func (e *LaunchError) Refused() bool {
 // read, so only the wire tells a harness that answered from one that did not.
 // It decodes each frame as the SDK does, so a frame the SDK drops is neither
 // counted nor judged. Judging refuses only what it can prove: once session/new
-// is sent, a line it cannot read an id from (not JSON, not an object, or
-// longer than maxWatchedLine) or a dropped frame naming session/new's id ends
-// judging without a verdict, because that line may have been the answer.
+// is sent, a line it cannot read an id from (not JSON, a JSON value that is
+// neither an object nor null, or longer than maxWatchedLine) or a dropped
+// frame naming session/new's id ends judging without a verdict, because that
+// line may have been the answer. A null line decodes as a message with no id,
+// which the SDK also ignores.
 type replyWatcher struct {
 	r       io.Reader
 	partial []byte
@@ -127,8 +129,9 @@ type replyWatcher struct {
 	requests     *promptPipe
 	errorReplies atomic.Int64
 	// sessionNewReplied is set by the first response the SDK may route to
-	// session/new, or by a frame naming its id that the SDK drops; only the
-	// reader goroutine touches it.
+	// session/new, by a frame naming its id that the SDK drops, or by doubt()
+	// (an unreadable line after session/new, or the newline ending an overlong
+	// line); only the reader goroutine touches it.
 	sessionNewReplied bool
 	// sessionNewDeclined means that response was an error or a result without a
 	// session id.

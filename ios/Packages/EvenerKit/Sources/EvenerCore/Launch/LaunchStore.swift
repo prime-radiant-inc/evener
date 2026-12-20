@@ -586,7 +586,8 @@ public final class LaunchStore {
     private func reconciledRetryProblem() -> LaunchProblem? {
         guard unconfirmedCreation, isUnconfirmedDraft(), !lastStartBlocked else { return nil }
         if clientMutationId != nil, supportsStartIdempotency {
-            // A refresh of the sources keeps what the start itself reported.
+            // A sources refresh and a reconnect (bind) both keep the hub message and
+            // diagnostic the start itself reported.
             if case .uncertain(let hubMessage, _, let diagnostic, let diagnosticText) = problem {
                 return .uncertain(
                     hubMessage: hubMessage, retrySafe: true, diagnostic: diagnostic, diagnosticText: diagnosticText)

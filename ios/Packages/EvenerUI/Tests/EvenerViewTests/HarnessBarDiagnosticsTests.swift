@@ -35,7 +35,7 @@ import Testing
         #expect(bars.reconnect == nil)
     }
 
-    @Test func noStateShowsADiagnosticOnBothBars() throws {
+    @Test func everyStateRoutesTheDiagnosticToExactlyTheBarItBelongsOn() throws {
         let resume: [ShownHarnessDiagnostic?] = [nil, try shown(id: "refused", text: nil)]
         let thread: [ShownHarnessDiagnostic?] = [nil, try shown(id: "saved", text: "saved-text")]
         for needsReconnect in [true, false] {
@@ -44,7 +44,8 @@ import Testing
                     let bars = HarnessBarDiagnostics.choose(
                         needsHarnessReconnect: needsReconnect,
                         resumeFailure: resumeFailure, threadFailure: threadFailure)
-                    #expect(bars.reconnect == nil || bars.failure == nil)
+                    #expect(bars.reconnect == (needsReconnect ? (resumeFailure ?? threadFailure) : nil))
+                    #expect(bars.failure == (needsReconnect ? nil : threadFailure))
                 }
             }
         }

@@ -581,8 +581,9 @@ func serveACP(ctx context.Context, cancel context.CancelFunc, deps serveDeps, pr
 	if resume != "" && !resumeFailed {
 		// A restored session supersedes the failure an earlier binding left,
 		// and a failed resume that built no diagnostic must not leave that
-		// failure beside its own. The clear precedes the failure status, so a
-		// client that re-reads finds neither.
+		// failure beside its own. The clear precedes every failure the worker
+		// publishes: a restored session shows no failure, and a failed resume
+		// shows its own title with only the diagnostic it built, if any.
 		if err := acpbridge.ClearHarnessFailure(stateDir, id); err != nil {
 			serveLogf(deps.serveDiag, id, "ACP resume: could not clear the thread's harness failure: %v", err)
 		}

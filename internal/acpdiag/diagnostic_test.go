@@ -11,8 +11,6 @@ func TestSummaryHasNoDetail(t *testing.T) {
 		Class: ClassHarnessError, Step: "session_new", PATH: "/bin", Account: "me", NextStep: "step", Error: "err",
 		DeclaredEnv: []EnvName{{Name: "KEY", Set: true}}, Peer: &PeerError{Message: "m"}, Stderr: "e",
 	}
-	wantResolution := d.Resolution
-	wantResolution.RegistryError = ""
 	s := d.Summary()
 	if s.Stderr != "" || s.PATH != "" || s.Account != "" || s.Peer != nil || s.DeclaredEnv != nil || s.Error != "" {
 		t.Fatalf("Summary kept detail: %+v", s)

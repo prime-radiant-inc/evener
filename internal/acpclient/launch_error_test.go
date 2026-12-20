@@ -594,17 +594,16 @@ func TestCloseAfterTheHarnessEndedWaitsForItsStderr(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitDone(t, s)
-	begin := time.Now()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	elapsed := time.Since(begin)
+	returned := time.Now()
 	// A descendant holds stderr open after the harness exited on its own, so
-	// Close waits out the grace period and no longer. The descendant sleeps far
-	// longer than the bound, so the upper bound still proves the grace limits
-	// the wait, with slack for a loaded runner.
-	if elapsed < 400*time.Millisecond || elapsed > 10*time.Second {
-		t.Fatalf("close took %v", elapsed)
+	// Close waits out the grace period, counted from the reap, and no longer.
+	// The descendant sleeps far longer than the bound, so the upper bound still
+	// proves the grace limits the wait, with slack for a loaded runner.
+	if returned.Before(s.reapedAt.Add(400*time.Millisecond)) || returned.Sub(s.reapedAt) > 10*time.Second {
+		t.Fatalf("close returned %v after the reap", returned.Sub(s.reapedAt))
 	}
 }
 
