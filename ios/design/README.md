@@ -675,7 +675,7 @@ the same change.
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
-| Touch and hold on an opened notice copies the whole notice, as on a sent message (board 3) | `FoldedNotice` (`NoticeViews.swift`) relies on `textSelection(.enabled)` on its opened words and does not apply `messageMenu` (`MessageBubbles.swift`), the Copy and Share menu a sent message has |
+| Touch and hold on an opened notice copies the whole notice, as on a sent message (board 3) | `FoldedNotice` (`NoticeViews.swift`) draws a long notice that opens in its own line (`NoticeWords.opensInPlace`) as the label of its fold `Button`, with no `textSelection` and no menu; a notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body; neither applies `messageMenu` (`MessageBubbles.swift`), the Copy and Share menu a sent message has |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks | Not in `EvenerDesign` |
