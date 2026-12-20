@@ -31,6 +31,21 @@ import Testing
         #expect(router.selectedSession == scope.ref)
     }
 
+    @Test func aLaunchsOwnRunOrFailureOutranksItsAgentsState() {
+        let agentStates: [ActivityRowState?] = [.running, .failed, .done, nil]
+        for agent in agentStates {
+            #expect(launchedAgentPageState(call: .running, agent: agent) == .callRunning)
+            #expect(launchedAgentPageState(call: .failed, agent: agent) == .callFailed)
+        }
+    }
+
+    @Test func aCleanLaunchTakesItsAgentsState() {
+        #expect(launchedAgentPageState(call: .done, agent: .running) == .agentRunning)
+        #expect(launchedAgentPageState(call: .done, agent: .failed) == .agentFailed)
+        #expect(launchedAgentPageState(call: .done, agent: .done) == .clean)
+        #expect(launchedAgentPageState(call: .done, agent: nil) == .clean)
+    }
+
     @Test func aLaunchedAgentTakesItsStateFromTheRosterEntryItNames() {
         let running = activityDelegate("dlg_survey", childRef: "work:survey", terminal: false)
         var failed = activityDelegate("dlg_review", childRef: "work:review")

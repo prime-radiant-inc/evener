@@ -251,7 +251,8 @@ private struct EvidenceHeader: View {
     /// comes first; once a launch has run cleanly, its state is its agent's,
     /// when the roster lists the agent.
     private var state: EvidenceStateWords? {
-        if activity.state == .running {
+        let pageState = launchedAgentPageState(call: activity.state, agent: agentState)
+        if pageState == .callRunning {
             return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the tool call has not finished."))
         }
         if case .command(let command) = evidence {
@@ -262,15 +263,16 @@ private struct EvidenceHeader: View {
                 return EvidenceStateWords(signal: .failed, word: Text("Exited with status \(code)", comment: "Evidence state: the command failed. The variable is its exit status."))
             }
         }
-        if activity.state == .failed {
+        switch pageState {
+        case .callRunning:
+            return nil
+        case .callFailed:
             return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the tool call failed."))
-        }
-        switch agentState {
-        case .running:
+        case .agentRunning:
             return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the agent the call started is working."))
-        case .failed:
+        case .agentFailed:
             return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the agent the call started failed."))
-        case .done, nil:
+        case .clean:
             return nil
         }
     }

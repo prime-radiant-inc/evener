@@ -34,6 +34,27 @@ public struct InlineAgent: Hashable, Identifiable, Sendable {
     }
 }
 
+/// What a launching call's page says about the call and its agent.
+public enum LaunchedAgentPageState: Hashable, Sendable {
+    case callRunning, callFailed, agentRunning, agentFailed, clean
+}
+
+/// The state a launch's page shows. The launch's own run or failure comes
+/// first; once it has run cleanly, its state is its agent's, when the
+/// roster lists the agent.
+public func launchedAgentPageState(call: ActivityRowState, agent: ActivityRowState?) -> LaunchedAgentPageState {
+    switch call {
+    case .running: return .callRunning
+    case .failed: return .callFailed
+    case .done:
+        switch agent {
+        case .running: return .agentRunning
+        case .failed: return .agentFailed
+        case .done, nil: return .clean
+        }
+    }
+}
+
 extension SessionScope {
     private var agentResolver: InlineAgentResolver { InlineAgentResolver(ref: ref, model: thread.model) }
 
