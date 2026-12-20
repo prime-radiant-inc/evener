@@ -1,0 +1,664 @@
+# The Evener for iPhone design system
+
+## What this is
+
+The boards in [boards/](boards/) are the design of the iPhone app. The
+`EvenerDesign` module
+([ios/Packages/EvenerUI/Sources/EvenerDesign/](../Packages/EvenerUI/Sources/EvenerDesign/))
+is the design in code. This guide says the boards' rules in words and maps
+each board name and value to the code that carries it.
+
+When a board and the code disagree, the board is the intent and the
+difference is a gap to close. Every table below shows the board's value
+beside the code's, and [Where the code differs](#where-the-code-differs)
+collects the gaps in one place. "Not in code" means no `EvenerDesign`
+symbol carries the value.
+
+Read this before adding or changing UI. The rules in
+[ios/AGENTS.md](../AGENTS.md) ("Look") still apply.
+
+## Looking at a board
+
+Each board is one HTML file with its CSS inline. Open it in a browser
+straight from disk. Boards are drawn at a fixed width (1320 to 2684 px), so
+scroll sideways on a narrow window. A phone on a board is 402 px wide, and
+one CSS pixel is one point.
+
+[boards/canvas.json](boards/canvas.json) lists every board with its number,
+title, size and place on the design canvas. Boards 3 and 4 have dark copies
+(5 and 6), and boards 16 to 21 have dark copies (22 to 27). On the canvas
+the dark copies sit beside or under their light boards.
+
+Two things do not load from disk:
+
+- `./support.js`, the design canvas's own runtime. Every board asks for it.
+  The board renders without it.
+- The captures of the app. Boards 1, 8, 14, 16, 17, 18, 19, 20, 21 and 22
+  show 43 screenshots, marked "Today" or "Current build", through addresses
+  of the form `/_blob/<id>`. They resolve only inside the design canvas.
+  Each image's `alt` text says what it shows.
+
+The CSS at the top of a board is its specification: sizes, insets and
+colours are written there as numbers. The colour values are CSS custom
+properties on the classes `.L` (light) and `.D` (dark).
+
+## The boards
+
+| # | Title | File | Dark copy | What it settles |
+|---|---|---|---|---|
+| 1 | Diagnosis | [Main.dc.html](boards/Main.dc.html) | | Two transcript screens of the app beside the same rows redrawn, and the six problems the row system answers. |
+| 2 | Foundations | [Foundations.dc.html](boards/Foundations.dc.html) | | Type, the two left edges, space, radius and vertical rhythm, chevrons, and where colour is allowed. |
+| 3 | Rows that open in place | [RowsFold.dc.html](boards/RowsFold.dc.html) | 5 | The five row types, and every transcript event drawn as a fold row or a plain row, folded and opened. |
+| 4 | Link rows, markers, cards | [RowsLinks.dc.html](boards/RowsLinks.dc.html) | 6 | Job, watch and agent link rows, the markers between turns, the three cards, and tool glyphs. |
+| 5 | Rows that open in place, dark | [RowsFoldDark.dc.html](boards/RowsFoldDark.dc.html) | | Board 3 in dark. |
+| 6 | Link rows, markers, cards, dark | [RowsLinksDark.dc.html](boards/RowsLinksDark.dc.html) | | Board 4 in dark. |
+| 7 | The agent speaking outside a reply | [Voice.dc.html](boards/Voice.dc.html) | | A quiet note is drawn as a reply in secondary ink; who speaks sets the face and who listens sets the size. |
+| 8 | Decided: levels stay, taps as today | [Decided.dc.html](boards/Decided.dc.html) | | The transcript levels in Settings stay, and they set how rows arrive; the taps are the app's existing taps. |
+| 9 | Option A: folds only | [OptionA.dc.html](boards/OptionA.dc.html) | | A weighed option with no setting. Not built as drawn. |
+| 10 | Option B: one switch | [OptionB.dc.html](boards/OptionB.dc.html) | | A weighed option with one "Show steps" switch. Not chosen. |
+| 11 | Option C: three levels | [OptionC.dc.html](boards/OptionC.dc.html) | | A weighed option with three levels in the conversation. Not chosen. |
+| 12 | State: what stays put | [State.dc.html](boards/State.dc.html) | | What stays open, what may reset it, and what a stretch of work holds and counts. |
+| 13 | Largest text size | [LargestText.dc.html](boards/LargestText.dc.html) | | The transcript rows, a report and a card at the largest accessibility size. |
+| 14 | Today beside the proposal | [Compare.dc.html](boards/Compare.dc.html) | | Eight pairs of the app's rows beside the same rows redrawn, and every change in four lists. |
+| 15 | Foundations addendum | [FoundationsTwo.dc.html](boards/FoundationsTwo.dc.html) | | Spacing steps, the radius scale, surfaces, the list row, end-of-row marks, titles, buttons, the bottom of a conversation, and marking a match. |
+| 16 | The Board | [Board.dc.html](boards/Board.dc.html) | 22 | The Board's rows and cards, the jump strip, the notification offer, empty states, search and archive. |
+| 17 | Composer and dock | [Composer.dc.html](boards/Composer.dc.html) | 23 | The composer at rest and focused, completions, attachments, a queued message, the question card and a failed turn. |
+| 18 | Conversation frame | [Frame.dc.html](boards/Frame.dc.html) | 24 | The heading, the toolbar's inline title, the liveness line, Jump to latest, and Find. |
+| 19 | Evidence pages | [Evidence.dc.html](boards/Evidence.dc.html) | 25 | One shape for every evidence page: title, subject, intent, facts line, labelled blocks. |
+| 20 | Session details | [Details.dc.html](boards/Details.dc.html) | 26 | Every list in Session details uses the Board's row; weight means running; Session info's rows. |
+| 21 | The Board at the largest text size | [BoardLargest.dc.html](boards/BoardLargest.dc.html) | 27 | Cards and rows on the Board at the largest accessibility size. |
+| 22 | The Board, dark | [BoardDark.dc.html](boards/BoardDark.dc.html) | | Board 16's proposed phones in dark. |
+| 23 | Composer and dock, dark | [ComposerDark.dc.html](boards/ComposerDark.dc.html) | | Board 17's proposed phones in dark. |
+| 24 | Conversation frame, dark | [FrameDark.dc.html](boards/FrameDark.dc.html) | | Board 18's proposed phones in dark. |
+| 25 | Evidence pages, dark | [EvidenceDark.dc.html](boards/EvidenceDark.dc.html) | | Board 19's proposed phones in dark. |
+| 26 | Session details, dark | [DetailsDark.dc.html](boards/DetailsDark.dc.html) | | Board 20's proposed phones in dark. |
+| 27 | The Board at the largest text size, dark | [BoardLargestDark.dc.html](boards/BoardLargestDark.dc.html) | | Board 21's proposed phones in dark. |
+
+Boards 9, 10 and 11 are a record of what was weighed. Build from the
+others. Each screen board (16 to 21) opens with three panels: what changes
+and why, what stays and what data the app may not have, and the decisions
+and notes for the implementer. Each scene on it puts a capture of the app
+beside the proposed phone.
+
+## Foundations
+
+The values here come from board 2, from board 15, and from the stylesheet
+shared by boards 15 to 27 ([src/shared.css](src/shared.css)). Code symbols
+are in [Theme.swift](../Packages/EvenerUI/Sources/EvenerDesign/Theme.swift),
+[TextStyle.swift](../Packages/EvenerUI/Sources/EvenerDesign/TextStyle.swift),
+[Layout.swift](../Packages/EvenerUI/Sources/EvenerDesign/Layout.swift),
+[StatusMark.swift](../Packages/EvenerUI/Sources/EvenerDesign/StatusMark.swift),
+[Surfaces.swift](../Packages/EvenerUI/Sources/EvenerDesign/Surfaces.swift)
+and [Buttons.swift](../Packages/EvenerUI/Sources/EvenerDesign/Buttons.swift).
+
+### Colour roles
+
+Ink carries everything by default. Red is a failure, amber is a concern or a
+decision, green is only the working ring, and indigo is only action: the
+person's bubble, a primary button, and links. There are no tinted row titles
+and no coloured glyphs. Red always comes with its shape (the diamond), and a
+section label is never red.
+
+| Board property | Light | Dark | Role on the boards | `EvenerDesign` |
+|---|---|---|---|---|
+| `--paper` | `#F6F7F9` | `#111214` | The page. Rows sit straight on it. | `Theme.paper` (same) |
+| `--raised` | `#FFFFFF` | `#1D2025` | A card. | `Theme.raised` (same) |
+| `--inset` | `#F2F4F7` | `#191C21` | A block: what a machine wrote. | `Theme.inset` (same) |
+| `--wash` | `#E7EAEF` | `#252931` | The fill of a control you can press, and a selected row. | `Theme.wash` (same) |
+| `--hair` | `#D5D9E0` | `#333842` | Hairlines, a card's edge. | `Theme.hairline` (same) |
+| `--edge` | `#A7AEBA` | `#4C535F` | A field's outline, the sheet grabber. | `Theme.edge` (same) |
+| `--ink` | `#1A1D23` | `#F1F3F6` | Replies, names, code. | `Theme.ink` (same) |
+| `--ink2` | `#555B66` | `#B2B7C0` | Quiet notes, asides, a row's words. | `Theme.inkSecondary` (same) |
+| `--ink3` | `#5C626D` | `#9AA1AC` | Labels, chevrons, glyphs, output lines under a link row. | `Theme.inkTertiary` (same) |
+| `--accent` | `#4F5BF5` | `#8A96FF` | A primary button, the current match in Find. | `Theme.accent` (same) |
+| `--onaccent` | `#FFFFFF` | `#111214` | Words on the accent fill. | `Theme.onAccent` (same) |
+| `--link` | `#3A44D6` | `#96A1FF` | Links. | `Theme.accentInk` (same) |
+| bubble fill | `#4F5BF5` | `#4F5BF5` | The person's message bubble, with white words. | `Theme.accentFill` (same), `Theme.onFill` |
+| `--amber` | `#F59E0B` | `#F68F3C` | The needs-you dot. | `Signal.needsYou.mark` (same) |
+| `--rim` | `#B36C00` | `#F68F3C` | The needs-you dot's rim. | `Signal.needsYouRim` (same, internal) |
+| `--amberink` | `#9C4908` | `#F68F3C` | Amber words: a warning, a card's state word. | `Signal.needsYou.ink` (same) |
+| `--green` | `#189A4D` | `#3DBB72` | The working ring and the pulse trace. | `Signal.working.mark` (same) |
+| `--red` | `#E3474C` | `#EE5C61` | The failed diamond. | `Signal.failed.mark` (same) |
+| `--redink` | `#BD1B21` | `#F17478` | Red words: "failed", "exit 1", "Job failed". | `Signal.failed.ink` (same) |
+| `--add` | `#DCEFE4` | `#16261B` | Behind an added diff line. | `Theme.diffAdded` (same) |
+| `--del` | `#F3DFE8` | `#261722` | Behind a removed diff line. | `Theme.diffRemoved` (same) |
+| `--sel` | `#B1C2FF` | `#454C74` | Behind a matched word. | `Theme.selection` (same) |
+| `--glass` | `rgba(255,255,255,.82)` | `rgba(37,41,49,.86)` | What floats over scrolling content. | Not a colour in code: the system's Liquid Glass (`glassEffect`) in `ComposerCapsule`, `AlertBanner` and `GlassIconButton` |
+| `--desk` | `#E9ECF1` | `#060607` | The board's own background behind the phones. | Not an app colour |
+
+`Theme` also carries Increase Contrast variants of most roles, and roles the
+boards do not draw: `onInk`, `selectedRow`, `cameraBackdrop`,
+`destructiveAction`, `secondaryAction`, each `Signal`'s `tint`, and
+`Signal.working.ink` (`#0F6E36` light). The boards draw no green words and no
+tinted grounds.
+
+### Type
+
+The face says who wrote it: New York for an agent, SF for the app or the
+person, SF Mono for what a machine printed. The size says who it is for: 17
+is said to someone, 15 is the work, 13 is a label. Sizes are the iOS
+defaults at the Large text size, and every style sits on a Dynamic Type text
+style.
+
+| Role | Board token | Face | Text style | Size / leading | Weight | Used for | `EvenerDesign` |
+|---|---|---|---|---|---|---|---|
+| Voice | `prose` | New York | body | 17 / 25.5 | regular | Replies, quiet notes, question prompts. Ink for a reply, `inkSecondary` for a quiet note. | `TextStyle.prose` (same) |
+| Aside | `aside` | New York | subheadline | 15 / 21 | regular; italic on a one-line label | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. | `TextStyle.aside` (regular, 1.4 leading; no italic variant). `TextStyle.rowAside` sets New York on a row's 20 pt line. |
+| Person | `message` | SF | body | 17 / 23.5 | regular | What the person wrote: bubbles, the composer. | `TextStyle.message` (same) |
+| Row | `row` | SF | subheadline | 15 / 20 | regular | The app's words on a row. Event words in `inkSecondary`, names in `ink`. | `TextStyle.row` (same) |
+| Row, strong | `state` | SF | subheadline | 15 / 20 | semibold | The state word that heads a card. Nowhere else in the transcript. | `TextStyle.state` (sets no leading) |
+| Label | `caption` | SF, tabular digits | footnote | 13 / 18 | regular; semibold for a field name | Times, counts, field names. Never a sentence. | `TextStyle.caption` (sets no leading) |
+| Code | `code` | SF Mono | footnote | 13 / 19.5 | regular | Paths, commands, output, diffs. Follows the code size. | `TextStyle.code` (same) |
+| Chevron | `mark` | SF Symbols | footnote | 13 | semibold | Every chevron and row glyph, so it scales with the words beside it. | `TextStyle.mark` (same) |
+
+Titles and headings (board 15):
+
+| Where | Style | `EvenerDesign` |
+|---|---|---|
+| The hub's name on the Board | New York 34 bold | `TextStyle.largeTitle` |
+| A session's or agent's name over its conversation, and on Session info | New York 22 bold | `TextStyle.heading1` |
+| A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
+| A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Never a second line under it. | The system's |
+| A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | Not in code. Board 15 names it `TextStyle.groupLabel` (footnote, semibold). |
+
+New York is for a name someone gave something, at the top of the screen
+that is about it. SF is for the app naming its own pages. Headings inside a
+reply keep `heading1` to `heading4`. A list row's title is `message`, or
+`rowTitle` (`TextStyle.rowTitle`, SF 17 semibold) when the thing is live,
+unread or needs the person.
+
+At the default text size the boards use no size outside 34, 22, 20, 17, 15
+and 13. Board 2 retires SF 12,
+SF Mono 12, SF 11, New York 13 and SF 17 for agent text from the
+transcript.
+
+### Space
+
+Space comes in seven steps on a 4 pt scale.
+
+| Step | Points | Used for (board 15) | `EvenerDesign` |
+|---|---|---|---|
+| xxs | 2 | Between the lines of one row | Not in code. Board 15 names it `Space.xxs`. |
+| xs | 4 | Under a section title; between a label and its value; prose to a row | `Space.xs` |
+| s | 8 | Between the parts of a card; between cards in the dock; between a mark and words | `Space.s` |
+| m | 12 | Above and below a row's words; between two buttons | `Space.m` |
+| l | 16 | The inside of a card, on all four sides | Not in code. Board 15 names it `Space.l`. |
+| xl | 24 | Above a section title; turn to turn | `Space.xl` |
+| xxl | 32 | Between an empty state and the next group; a change of day; the unread divider | `Space.xxl` |
+
+Board 2 says every step scales with body text and takes the Compact spacing
+multiplier. In code `Space` holds fixed numbers.
+
+A card's inside (16) is the same number as the page margin and a different
+thing, so it has its own name.
+
+### Fixed measures
+
+The **voice edge** is 16 pt from the screen's edge. What is said starts
+there: prose, headings, markers, cards. The **work edge** (also called the
+text edge) is 36 pt in. Every row's words, and everything a row opens,
+start there. The 20 pt between them is the **mark column**: it holds at
+most one mark, a tool glyph or a status mark, and a mark never pushes words
+sideways.
+
+| Measure | Board | `EvenerDesign` |
+|---|---|---|
+| Voice edge, page margin | 16 | `Metrics.pageMargin` 16 |
+| Work edge, row text inset | 36 | `Metrics.rowTextInset` 36 |
+| Mark column | 20, grows with the text to 28 | `MarkColumn.width` 20, capped at 28 |
+| Box a glyph stands in | 14, grows to 20 | `MarkColumn.markSide` 14, capped at 20 |
+| Trailing edge | 16. A link chevron's right side sits on it. | Not named (`MarkedRow` pads its trailing edge by `Metrics.pageMargin`) |
+| A row's slot | 44: 12 + a 20 pt line + 12 | `Metrics.rowLineInset` 12 above and below; `TextStyle.row` line 20 |
+| Smallest tap target | 44 | `Metrics.minimumTarget` 44 |
+| Room ahead of a bubble | 44 | `BubbleMetrics.leadingRoom` 44 (private to `EvenerUI`'s `MessageBubbles.swift`) |
+
+Board 2 removes three older indents: `Metrics.listMemberIndent` (14),
+`StepColumn` (16 + 6), and a 21 pt mark shift. None of them is in
+`EvenerDesign`.
+
+Vertical rhythm in the transcript (board 2):
+
+| Between | Value | Why |
+|---|---|---|
+| Row and row | 0 | Slots touch; the slot's own 12 + 12 is the air. |
+| Prose and a row | 4 (`xs`) | With the slot's padding it reads as 16. |
+| What a row opens | Starts 4 under the line, ends 12 above the next slot | The opened part belongs to its line. |
+| Turn and turn | 24 (`xl`) | Above a person's message, above a time marker. |
+| A change of day, the unread divider | 32 (`xxl`) | The only larger break. |
+
+Markers (board 4): a time has 24 above and 8 below; a change of day or the
+unread line has 32 above; a turn's numbers sit 8 under the turn's last line;
+a bubble's own caption sits 4 under the bubble at the trailing edge.
+Markdown spacing inside a reply is not set by the boards.
+
+### Radius
+
+All corners are continuous. A shape inside a card uses block or chip, never
+the card's own 22.
+
+| Step | Points | Used for (board 15) | `EvenerDesign` |
+|---|---|---|---|
+| chip | 8 | Attachment chips and thumbnails, small tags inside a line | Not in code (attachment chips in `EvenerUI` use 12) |
+| block | 12 | Code, diff and output blocks, images, option rows, a field, a selected row's wash, an opened row | `BlockSurface.corner` 12 (internal). `OptionButtonStyle` uses 14. |
+| bubble | 20 | Message bubbles | `BubbleMetrics.corner` 20 (private to `EvenerUI`) |
+| surface | 22 | Cards, banners, dock cards, the composer | `Metrics.surfaceCorner` 22; `ComposerCapsule` uses `Metrics.minimumTarget / 2` (22) |
+| capsule | | Every button and anything that floats | `Capsule()` in `InkButtonStyle` and `QuietButtonStyle`; `Circle()` in the round buttons |
+
+Board 15 names the steps `Radius.chip`, `Radius.block`, `Radius.bubble` and
+`Radius.surface`. There is no `Radius` in code.
+
+### Surfaces
+
+Five surfaces, each with one job (board 15). No card sits inside a card.
+
+| Surface | Job | `EvenerDesign` |
+|---|---|---|
+| Paper | The page. Rows sit straight on it, split by a hairline that starts at the text edge. Lists get no cards and no grouped ground. | `Theme.paper` |
+| Raised | A card: something you act on. Hairline edge, `surface` radius, 16 inside. | `Theme.raised`; `NeedsYouCard` |
+| Inset | A block: what a machine wrote. `block` radius. It can sit on paper or in a card. | `Theme.inset`; `BlockSurface` |
+| Wash | The fill of a control you can press: a quiet button, an option row, a chip, a selected row. | `Theme.wash` |
+| Glass | Only what floats over content that scrolls: toolbar buttons, the composer, the liveness capsule, Jump to latest, Needs you, the Find bar. Nothing that scrolls with the page is glass. | The system's `glassEffect` |
+
+### Status marks and glyphs
+
+A status mark says what state a thing is in. Each has its own shape, so the
+marks read apart without colour. The mark column holds one mark. When a row
+could carry several, the first that applies wins: failed, needs you,
+working, unread, then the row's glyph.
+
+| Mark | Means | Board drawing | `EvenerDesign` |
+|---|---|---|---|
+| Red diamond | Failed | A 9 pt square turned 45°, corner 1.5, `--red`; 16 pt at the largest size | `StatusMark(.failed)`: square of 0.68 × the mark's side, corner 0.16 × its edge |
+| Amber dot | Needs you: a question, an approval, a warning, a report with concerns | 11 pt circle, `--amber`, 1 pt `--rim` inside; 20 pt at the largest size | `StatusMark(.needsYou)`: circle inset 11.5% from a 13 pt side, rim 0.07 × side |
+| Green ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--green`, a green arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)`: 13 pt side, stroke 0.155 × side, track at 30%, arc of 0.3 turn, one turn in 2.4 s, still under Reduce Motion |
+| Ink dot | Unread | 8 pt circle, `--ink`; 20 pt at the largest size | `UnreadDot`: 8 pt, capped at 12 |
+| Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | Not in `EvenerDesign` |
+| Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
+
+`StatusMark` is 13 pt at the default text size and stops at 20.
+
+Every tool call has a glyph, from the app's set (board 4 counts nineteen),
+including starting an agent and sending a message. Rows that report (a job
+finished, a watch matched, an agent reported or finished, hook and goal
+notices) are not calls and have none. The line that names the tool, one
+tap deeper, has none either. A failed diamond or a working ring takes the
+glyph's place.
+
+Only three things move: the working ring, the pulse trace (`PulseTrace`, at
+the end of a working row's title line on the Board) and the streaming caret
+(`StreamingCaret`). All three stop under Reduce Motion.
+
+### The transcript's rows
+
+Everything in a conversation that is not a chat message is one of five row
+types (board 3):
+
+- A **fold row** is what the agent thought or did, or a notice with more to
+  say. One line, with a chevron after the words. It opens in place.
+- A **plain row** is a fold row with nothing behind it: same slot, same
+  type, no chevron, not a button.
+- A **link row** is something that lives elsewhere: a job, a watch, an
+  agent. What happened, then the name, with a chevron at the trailing edge.
+  One tap, one destination.
+- A **marker** is a 13 pt line on the voice edge that separates: a time, a
+  change of day, unread, a turn's numbers. It is not a row and takes no
+  slot. Markers are the only 13 pt lines in the list.
+- A **card** is the only container. It exists while something needs the
+  person, then leaves a row behind.
+
+A **stretch** is the work between two things the agent said, inside one
+turn. Its **count line** heads it ("3 actions", with "· 1 failed" when
+something failed). Members stay on the work edge, joined by a one-hairline
+**rail** in the mark column. The count includes tool calls, hook results and
+notes handed over; thoughts, nudges and reminders sit inside uncounted. A
+fold never hides a failure: the diamond and the failure count come up to
+the count line. A running call is in the list from its start, with the
+working ring, in start order.
+
+A row's words never truncate in the middle of an event word. An intent is
+one line, cut at the tail. A path is cut in the middle, keeping the file
+name. A job's name and an output line are cut at the tail. A thought's
+token count never truncates; its words give way first.
+
+### The list row
+
+The Board, search, and every list in Session details use one row (board
+15). It is board 2's row with a title line.
+
+- The mark at 16, the words at 36, the trailing end at 16.
+- Lines: a title in `message`, or `rowTitle` when the thing is live, unread
+  or needs the person. Then at most one line in `supporting` and one in
+  `caption`.
+- The trailing end of the title line holds one short fact in `caption`: an
+  age, a count, a state.
+- Height: 12 above and below the words, 2 between lines, never under 44.
+- No icon inside the words. A glyph goes in the mark column or nowhere.
+- On the Board, the density setting makes the space above and below a row
+  12 or 8 (board 16).
+
+In code `MarkedRow` places a mark and content this way. The lines are not
+named in `EvenerDesign`.
+
+### End-of-row marks
+
+Every end-of-row mark is in tertiary ink at the size of `TextStyle.mark`.
+None is accent blue: a mark says what a tap does, and the row is the
+control.
+
+| Mark | Where | Promises | Symbol | `EvenerDesign` |
+|---|---|---|---|---|
+| Chevron after the words | In the line of text, so it wraps and truncates with the words | Opens here | `chevron.forward` | `TextStyle.mark` |
+| The same chevron turned down | In the same place | Open; tap to close | | `TextStyle.mark` |
+| Chevron at the trailing edge | On the first line, at the trailing edge | Goes to another page. One destination per row. | `chevron.forward` | `TextStyle.mark`. `NeedsYouCard` draws its chevron in `.caption` semibold. |
+| Arrow up and to the right | Trailing edge | Leaves Evener: Safari, another app | `arrow.up.right` | Not in `EvenerDesign` |
+| Up-down chevron after a value | After the value | Picks a value in place | `chevron.up.chevron.down` | Not in `EvenerDesign` |
+| Down chevron after a title | After the title | The title is a menu. Only the hub's name and an agent's name draw it. | | Not in `EvenerDesign` |
+| No chevron | | Nothing more to show. The row is not a button. | | |
+
+A session row on the Board has no chevron: every row there opens its
+session. A fold row's words are in secondary ink and its chevron in
+tertiary ink.
+
+### Hairlines
+
+A hairline is one pixel in `Theme.hairline` (`Hairline`). Between list rows
+it runs from the text edge to the trailing edge, with none above the first
+row or under the last (`RowSeparator` starts at `Metrics.rowTextInset`, so
+a mark is never underlined). A card has a hairline edge. A stretch's rail is
+one hairline in the mark column. The jump strip on the Board sits between
+two hairlines.
+
+### Cards and rows
+
+A card is for something you act on. In a conversation there are three: a
+question, an approval, and a failed turn that can be retried. On the Board,
+a failure with Retry and the notification offer are cards; questions and
+approvals are rows. Everything else is a row.
+
+A card is raised, with a hairline edge, `surface` radius, 16 inside and 8
+between its parts. It sits on the voice edge and opens with a state word in
+`state` style and signal ink, beside its status mark. Two cards in a row
+keep 8 between them; a card and a row keep the row's own 12. When a card
+resolves it leaves a row: an answered question leaves a fold row, an
+approval leaves a plain row ("Allowed once · …/billing/v2/invoice.proto"),
+and a failed turn leaves a fold row with the diamond.
+
+In code `NeedsYouCard` is the card: raised, a 1 pt hairline edge,
+`Metrics.surfaceCorner`, 16 inside, the mark and state word 7 apart, 8
+between its header lines and 14 above its actions.
+
+### Inset blocks
+
+What a machine wrote sits in an inset block: `Theme.inset`, `block` radius,
+10 above and below and 12 at the sides. Code, diffs and command output are
+set in `code` and cut at the edge; they never wrap in the transcript. An
+error message is machine text, so it is set in `code` and wraps.
+
+An opened step is one block holding the call's line (kind, target, a file
+name in link ink), a short preview, and a "Full details" link row that goes
+to the evidence page. The preview stops at six lines and says how many more
+("· 1 more line"). Output keeps its last three lines when it is cut. A
+result that is prose previews up to three wrapped lines. A patch shows a
+diff, and where it touches several files each file's path is one quiet line
+between them, with no patch markers.
+
+On an evidence page (board 19), every block is shown whole, command output
+and search results included. In code `BlockSurface` draws the block, with
+its header, copy control and the control that shows the rest.
+
+### Folds
+
+A tap opens one row one step deeper and never opens or closes another.
+Closing a stretch keeps what was open inside it. What the person opened
+stays open per conversation on the phone, across leaving, reopening and a
+relaunch. Each notice folds alone. Only a level change made on the phone
+resets what is open.
+
+The taps are: a stretch's count line opens to its intents; an intent opens
+its tool call and body together; the "Full details" row opens the evidence
+page. The intent row is the step's one fold control, and a file's name
+opens the working file. A thought folded shows its opening words in italic
+New York with its estimated token count ("· ~20 tokens"); opened, its line
+reads "Thought".
+
+A fold on another page ("Arguments", "Result details", "1 finished agent")
+takes the same chevron after the words, at the text edge.
+
+### Buttons
+
+| Button | Look | When | `EvenerDesign` |
+|---|---|---|---|
+| Primary | Accent fill, `onAccent` words | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board. One per surface. | `.ink` (`InkButtonStyle`) |
+| Quiet | Wash fill, ink words | Everything else, offers included: Deny, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
+| Option | A full-width row on wash at `block` radius | Picking one answer | `.option` (`OptionButtonStyle`, corner 14) |
+
+All three are 44 pt high. Primary and quiet are capsules that hug their
+words, 20 at the sides. At accessibility sizes they take the full width and
+may wrap. Two buttons side by side sit at the trailing end, the primary
+last; at the largest sizes they stack full width, the primary first. There
+is no red button: deleting and stopping live in menus, swipe actions and
+dialogs, which are the system's. No button is drawn as accent-blue words on
+the page; words alone that go somewhere are a row with its mark.
+
+The round buttons are `GlassIconButton` (44 pt glass circle, for controls
+that float) and `InkIconButton` (a 34 pt accent disc in a 44 pt target, the
+composer's Send and Stop). Both keep their size at every text size and show
+the large content viewer on a long press.
+
+### The bottom of a conversation
+
+From the bottom edge up (board 15):
+
+1. The composer, or the question card in its place. Never both. An approval
+   card is the transcript's last item; while it waits there is no composer.
+2. Queued messages, each a dock card, oldest at the top.
+3. What floats: Jump to latest, centred, and Needs you at the trailing edge.
+   On glass, 8 above whatever is under them.
+
+Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
+in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
+corner the `surface` radius.
+
+### Marking a match
+
+| What | Drawn as | `EvenerDesign` |
+|---|---|---|
+| A match (Find, Find's results, Board search) | The words on the selection ground, ink unchanged | `Theme.selection` |
+| The current match | The words on the accent fill, in `onAccent` ink | `Theme.accent`, `Theme.onAccent` |
+| The current match's block | On wash at `block` radius, so the eye finds the paragraph first | `Theme.wash` |
+
+Bold is not a match mark: on the Board, bold means unread.
+
+### Where the code differs
+
+| Board | Code |
+|---|---|
+| `Space.xxs` 2 and `Space.l` 16 | Not in `Space` |
+| Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
+| A radius scale: chip 8, block 12, bubble 20, surface 22 | No `Radius`. `OptionButtonStyle` 14; attachment chips 12 (`EvenerUI`); `BubbleMetrics.corner` is private to `EvenerUI` |
+| A group label style, SF 13 semibold | Not in `TextStyle` |
+| `aside` is italic on a one-line label | `aside` and `rowAside` are regular |
+| `state` on a 20 pt line, `caption` on 18 | Neither style sets a leading |
+| A selected row is wash | `Theme.selectedRow` (`#E1E8FF` light, `#2B3041` dark, mixed 20% with paper) |
+| No warning chip and no tint grounds (board 2) | `SignalChip` and `Signal.tint` |
+| Status marks: dot 11, diamond 9 square, ring 11 with 1.8 stroke | `StatusMark` side 13 with proportional shapes (see the marks table) |
+| Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
+| Card: 8 between its parts, mark and state word 8 apart | `NeedsYouCard`: 14 above its actions, 7 between mark and state word |
+| One chevron, `TextStyle.mark` | `NeedsYouCard`'s chevron is `.caption` semibold |
+| Option row: 12 inside at the sides, `block` radius | `OptionButtonStyle`: 16 at the sides, corner 14 |
+| Primary and quiet buttons take the full width at accessibility sizes | The flat button styles hug their label at every size |
+| Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
+| The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
+| Task marks | Not in `EvenerDesign` |
+
+## Largest text sizes
+
+Boards 13 and 21 draw iOS accessibility size 5: body 53, subheadline 49,
+footnote 44. Every role follows its text style, so nothing is a special
+case in the type. What changes is layout.
+
+- A row's words wrap to three lines before they truncate. The slot keeps 12
+  above and below, and its height follows the lines.
+- A fold chevron is part of the text run, so it follows the last word onto
+  whatever line that is. A link chevron stays at the trailing edge, on the
+  first line.
+- A folded thought shows its first words, cut at a word so the chevron is
+  never truncated away, and leaves its token count for the opened line.
+- Status marks and tool glyphs grow to 20 pt and stop, so the mark column is
+  28 and the work edge 44. The voice edge stays 16, and the rail one
+  hairline. In code: `MarkColumn` caps at 28 and 20, `StatusMark` at 20,
+  and `Metrics.rowLineInset` stays 12.
+- Previews keep their line counts: an agent's words three lines, an output
+  line one.
+- In a card, buttons stack full width with the primary first, and a path
+  breaks at a slash or a dot, never inside a word.
+- On the Board, a row gives its width to its title. The age and the pulse
+  trace leave the title line and join the row's last line. A title stops at
+  three lines on a card and two on a row, then ends in an ellipsis.
+- A card's state line holds only the mark and the state word; the project
+  and age move to a line under the reason.
+- The Board's jump strip becomes one menu, labelled "Sections".
+- An empty state scrolls, so its button is always reachable. The
+  notification offer has no icon beside its sentence, and its close control
+  becomes a second quiet button with words.
+- Toolbar buttons keep their 44 pt size; the system shows them large on a
+  long press.
+- Feature code switches on `dynamicTypeSize.isAccessibilitySize` and sets no
+  point sizes.
+
+## Words
+
+- The app says "agent". An evidence page that starts one is titled "Started
+  an agent".
+- An evidence page's title is a short past-tense phrase: "Ran a command",
+  "Sent a message", "Edited a file", "Read a file", "Searched files". A
+  tool's raw name is a machine's word: it goes in the subject line in SF
+  Mono, never in a title, and a page for a tool without its own title reads
+  "Used a tool". The job's page is titled "Job log".
+- A raw reference or id is never shown as a value. If the app cannot name
+  what it points to (for a watch's "Notifies": "This session", or the
+  session's title), the row is left out.
+- A path or command never shows a character that is not in it. A path is
+  cut in the middle, keeping the file name, and wraps at its slashes, never
+  inside a name. The file reader's path reads from the session's working
+  directory; a file outside it keeps its full path.
+- A caption is never a sentence. A row's event words are in secondary ink
+  and the name after them in ink: "Job finished Repeat the dead-letter
+  tests".
+- A failure is one word on the row ("failed", "exit 1", "Job failed") in
+  the failed ink, with the diamond. Never a second line.
+- A count line reads "N actions", with "· N failed" when something failed.
+- A quiet note has no label. "Ended the turn quietly" is a plain row shown
+  only when the agent ended its turn with nothing written.
+- "Now" and "Next" in a note are labels, with no accent colour.
+- Empty-state prose is in SF: the app is speaking. "Nothing needs you." shows
+  when nothing does.
+- Evidence section names are Output, Results, Assignment, Result, Recorded
+  result, Arguments and Error.
+
+## Settled questions
+
+### Decided by Jesse
+
+- The transcript levels stay, and so does everything under Settings,
+  Transcript verbosity: Chat, Intent, Tools, Activity, Full, Custom and its
+  five switches, the three scopes, "Use mobile default", editing the hub's
+  defaults, and Diagnostics.
+- The level sets how a stretch arrives. Chat: its count line. Intent: its
+  intents. Tools: each intent with its tool call. Activity: each step opened
+  to its call and preview. Full: the same, with thoughts opened. Custom:
+  what its switches say.
+- The taps are unchanged: actions open to their intents, an intent opens
+  its tool call and body together, and the call opens its full details.
+- At Tools and deeper a stretch keeps its count line, opened.
+- A level change made on the phone applies at once and resets every row. It
+  is the only thing that resets what was opened.
+- A level change from the hub (the Mobile default saved on another device,
+  or the first read after connecting) applies the next time a conversation
+  is opened, never while one is being read.
+- A quiet note is drawn as a reply in `inkSecondary`. Full ink is the
+  fallback if it reads too faint.
+- A failed turn that can be retried is a card with Retry, because retrying
+  is an action.
+- Tool glyphs stay on step rows, one per tool call. Starting an agent and
+  sending a message carry one.
+- A hook that added context, a notes hand-over and a failed hook are counted
+  members of their stretch. A failed hook counts as a failure on the count
+  line.
+- "Started agent" keeps its own row: it ends the stretch before it, is not
+  counted, and is hidden at Chat. "Message to" is a counted member of its
+  stretch. Both are one link row with a glyph, one tap to the agent.
+- An opened call with no file or command to name (an MCP tool, a job call,
+  an unknown tool) shows its arguments, capped at a few lines.
+- On the Board, questions and approvals in Needs you are rows; a card is
+  kept only for a failure's Retry.
+- The Board's jump strip counts are SF.
+- A queued message shows once, in the dock. There is no copy in the
+  transcript.
+- Jump to latest sits centred above the composer, with Needs you alone at
+  the trailing edge.
+- The evidence page for starting an agent reads "Started an agent".
+- At the largest text size a title stops at three lines on a card and two on
+  a row, then ends in an ellipsis.
+
+### Ruled while building
+
+- A stretch counts the rows it opens to under the current level and
+  settings, so Chat, which hides hook context and handed-over notes, does
+  not count them. A failure is never hidden by a level or setting: "A hook
+  failed" stays in its stretch at Chat and counts as a failure.
+- A failed or interrupted call's error is windowed like output when opened:
+  six lines at most, keeping the last three, with terminal escapes not
+  shown raw. The whole error is on the details page.
+- An opened call with no target heads its block with the tool's name alone.
+- An opened call that returns images shows them in the block's preview slot,
+  above the "Full details" row, with loading and tap-to-zoom.
+- At accessibility sizes a path on a call's line is drawn one part per line,
+  each cut in the middle if too long, and VoiceOver reads it whole.
+- At accessibility sizes a count line's parts wrap whole, and a part that
+  starts a line has no dot.
+- "A hook failed" inside a stretch carries the red diamond and red words.
+
+## Changing the design
+
+A change to the look starts on a board. The checked-in boards and sources
+change in the same pull request as the code that builds them. A value the
+boards name is added to `EvenerDesign` under the board's name, with a
+caller, and the tables in this guide are updated in the same change.
+
+Boards 1 to 14 have no sources: edit the `.dc.html` file itself. Boards 5
+and 6 are copies of 3 and 4 with the root class `sheet L` changed to
+`sheet D` and the title and heading marked dark; make them again after any
+edit to 3 or 4.
+
+Boards 15 to 27 are built from [src/](src/):
+
+- [src/shared.css](src/shared.css) is the stylesheet every one of these
+  boards carries.
+- Each `<Name>.body.html` is one board's body. Its first line is a metadata
+  comment: `title`, `width`, `height` and `dark` (`yes` or `no`), and for a
+  board with a dark copy, `dark-title`, `dark-width` and `dark-height`. The
+  root element's size is written `{W}` and `{H}`.
+- [src/fragments.html](src/fragments.html) holds named fragments. Each
+  starts with a `<!-- frag: NAME -->` line, and its text is the lines up to
+  the next marker. A body pulls one in by writing `@@NAME@@`. Fragments
+  include icons, the toolbars, the composer, and the capture addresses
+  (`u-…`).
+
+A built board is `<Name>.dc.html`: a doctype and `<head>` with the board's
+`<title>` and `<script src="./support.js">`, then
+`<x-dc><helmet><style>`, `shared.css` inlined unchanged,
+`</style></helmet>`, the body with `{W}`, `{H}` and every `@@NAME@@`
+expanded, `</x-dc>`, and a `<script type="text/x-dc" data-dc-script>` whose
+`data-props` give `$preview` the board's width and height.
+
+The light board drops elements marked `data-dark-only`. The dark copy is
+`<Name>Dark.dc.html`: its root has class `sheet D` instead of `sheet L`, it
+uses the dark title and size, and it drops elements marked `data-today` or
+`data-light-only`. Those two attributes go only on elements that fit on one
+line; a block of several lines that the dark copy hides carries the class
+`lo`, which `shared.css` hides under `.D`.
+
+Every board has an entry in [boards/canvas.json](boards/canvas.json): its
+file name, a title that starts with the board's number, its place (`x`,
+`y`) and size (`w`, `h`) on the canvas, and its place in `order`.
