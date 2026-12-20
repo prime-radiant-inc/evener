@@ -146,6 +146,7 @@ Dev tooling and test rigs declare these themselves.
 
 | Variable | Doc row | Consumer |
 |---|---|---|
+| `CODEX_PATH` | none | `internal/acpprofile` |
 | `EVENER_FUZZ_PERSIST` | [developing-evener/fuzzing.md](../developing-evener/fuzzing.md) | `fuzz/promoter` |
 | `EVENER_HUB_LIVE_STACK_BIN` | none | `internal/devtool/shardrun` |
 | `EVENER_HUB_LIVE_STACK_WARM` | none | `internal/devtool/shardrun` |

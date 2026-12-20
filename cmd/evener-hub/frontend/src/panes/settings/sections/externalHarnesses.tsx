@@ -216,6 +216,11 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
                       )}
                     </div>
                   )}
+                  {entry.configuredCommand && (
+                    <div data-configured-command>
+                      Command <code>{entry.configuredCommand}</code>
+                    </div>
+                  )}
                   {entry.agent && (
                     <div data-agent>
                       Agent {entry.agent}
