@@ -1429,6 +1429,29 @@ final class TranscriptTests: EvenerUITestCase {
             && mark.minX >= line.minX - 0.5 && mark.maxX <= line.minX + Self.markColumn + 0.5
     }
 
+    /// At the largest size a count line that wraps is still one button with
+    /// one label, so VoiceOver reads it once.
+    func testAWrappedCountLineIsOneElementAtTheLargestTextSize() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows",
+               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+        waitFor("transcript")
+        // A tap on the status bar takes the transcript to its start; the
+        // first count line is a screen or two after it at this size.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 10)).tap()
+        waitUntilStill(waitFor("transcript"), "the transcript is at its start")
+        for _ in 0..<12 where onScreen("transcript.actionGroup") == nil {
+            let point = waitFor("transcript").coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6))
+            point.press(forDuration: 0.05, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -200)),
+                        withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        let header = try XCTUnwrap(onScreen("transcript.actionGroup"))
+        shot("count-line-largest")
+        XCTAssertEqual(header.elementType, .button)
+        XCTAssertFalse(header.label.isEmpty)
+        XCTAssertEqual(header.descendants(matching: .staticText).count, 0)
+        XCTAssertEqual(header.descendants(matching: .button).count, 0)
+    }
+
     func testAClosedStretchShowsItsFailureOnItsCountLine() throws {
         let header = try openFailingActionGroup("chat")
         shot("failure-on-closed-count-line")
