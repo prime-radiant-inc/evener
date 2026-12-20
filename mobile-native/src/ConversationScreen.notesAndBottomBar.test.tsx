@@ -376,6 +376,41 @@ describe("a session that can't take a message yet (ruling 20)", () => {
 		expect(renderedText(tree)).toContain("HEADLINE-MARKER");
 	});
 
+	it("a failed harness generation's opened report shrinks within the bottom bar", async () => {
+		const ref = "ref-acp-harness-failed-report-shrinks";
+		const served = thread(ref, "idle");
+		served.evener.harness = "pi";
+		Object.assign(served, { status: { type: "systemError" } });
+		Object.assign(served.evener, {
+			capabilities: { ...CAPABILITIES, send: false, steer: false, queue: false, goal: false },
+			failure: { title: "FAILURE-TITLE-MARKER" },
+			harnessFailure: {
+				id: "diag-shrinks",
+				launcher: "hub",
+				class: "exited",
+				headline: "HEADLINE-MARKER",
+				nextStep: "NEXT-STEP-MARKER",
+				elapsedMs: 10,
+				exit: {},
+				resolution: {},
+			},
+			harnessFailureText: "TEXT-MARKER",
+		});
+		const { tree } = await mount(served);
+		await settle();
+		const toggle = tree.root
+			.findByProps({ testID: "thread-harness-diagnostic" })
+			.findAll((node) => String(node.type) === "Pressable" && typeof node.props.onPress === "function");
+		expect(toggle).toHaveLength(1);
+		act(() => toggle[0].props.onPress());
+		await settle();
+		const scroll = tree.root.findByProps({ testID: "thread-harness-diagnostic-scroll" });
+		expect(flatStyle(scroll).flexShrink).toBe(1);
+		const above = viewsUpToBottomArea(scroll);
+		expect(above.length).toBeGreaterThan(0);
+		for (const style of above) expect(style.flexShrink).toBe(1);
+	});
+
 	it("shows a diagnostic published after the conversation opened once the thread resyncs", async () => {
 		const ref = "ref-acp-harness-late-diagnostic";
 		const served = thread(ref, "idle");

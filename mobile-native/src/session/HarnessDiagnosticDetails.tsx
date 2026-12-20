@@ -23,7 +23,7 @@ export function HarnessDiagnosticDetails({
 	const scale = useTextScale();
 	const [open, setOpen] = useState(false);
 	return (
-		<View testID={testID} style={{ gap: 4, paddingHorizontal: 16 }}>
+		<View testID={testID} style={{ flexShrink: 1, gap: 4, paddingHorizontal: 16 }}>
 			<Copy color={palette.inkHi}>{diagnostic.headline}</Copy>
 			<Copy muted>{diagnostic.nextStep}</Copy>
 			{text !== "" ? (
@@ -38,7 +38,7 @@ export function HarnessDiagnosticDetails({
 					{open ? (
 						<ScrollView
 							testID={testID ? `${testID}-scroll` : undefined}
-							style={{ maxHeight: REPORT_MAX_HEIGHT }}
+							style={{ flexShrink: 1, maxHeight: REPORT_MAX_HEIGHT }}
 							nestedScrollEnabled
 						>
 							<Text
