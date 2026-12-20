@@ -1331,15 +1331,15 @@ func (o *sessionOperations) readMetadata(ctx context.Context, params appwire.Thr
 	return resp, nil
 }
 
-// retainedFetchRead answers a fetch-cursor read from the exact canonical
-// encoding this hub retained when it minted the cursor. A controller retaining
-// a remote window's item asks the owning hub for the bytes behind the returned
-// token; serving the retained entry, rather than a fresh source read, makes
-// those bytes identical to the encoding the cursor named even if a file-backed
-// descriptor changed meanwhile without an item-version change. The local,
-// saved-index, and hub-compatibility fetch arrangements are untouched: only the
-// remote-source cursor this hub itself retained is answered here, and a token
-// it no longer holds falls through to the ordinary read unchanged.
+// retainedFetchRead answers ref-based fetch-cursor reads before the ordinary
+// read path. A controller retaining a remote window's item asks the owning hub
+// for the bytes behind the returned token; serving the retained entry, rather
+// than a fresh source read, makes those bytes identical to the encoding the
+// cursor named even if a file-backed descriptor changed meanwhile without an
+// item-version change. A hub-compatibility cursor goes through fetch so its
+// journal lookup and Before recovery follow the same path as Manager fetches.
+// Local and saved-index cursors, and a remote-source token this hub no longer
+// holds, fall through to the ordinary read unchanged.
 func (o *sessionOperations) retainedFetchRead(ctx context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return appwire.ThreadReadResponse{}, true, err
@@ -1356,6 +1356,16 @@ func (o *sessionOperations) retainedFetchRead(ctx context.Context, params appwir
 	cursor, identity, err := appitempaging.DecodeFetchCursorForRef(params.FetchCursor, params.Ref)
 	if err != nil {
 		return appwire.ThreadReadResponse{}, true, appwire.TranscriptItemCursorStale()
+	}
+	if cursor.Origin == appitempaging.FetchCursorOriginHubCompat {
+		fetched, err := o.fetch(ctx, appwire.SessionFetchRequest{Ref: params.Ref, FetchCursor: params.FetchCursor})
+		if err != nil {
+			return appwire.ThreadReadResponse{}, true, err
+		}
+		return appwire.ThreadReadResponse{
+			Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: identity.ThreadRef}},
+			Fetch:  &fetched,
+		}, true, nil
 	}
 	if cursor.Origin != appitempaging.FetchCursorOriginRemoteSource {
 		return appwire.ThreadReadResponse{}, false, nil
