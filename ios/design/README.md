@@ -504,9 +504,12 @@ false a line scrolls sideways, where it is true the line wraps.
   result is inline Markdown capped at three lines.
 - An error's text in an opened call: set in `code`, and "wraps" (board 3).
   Windowing limits how many lines show, not how a long line is drawn.
-- An evidence page (board 19): every line wraps. The board does not rule on
-  a long line; it says only that "here nothing is cut", about the lines
-  shown.
+- An evidence page (board 19): the lines of code, diff and command output
+  blocks wrap (`EvidenceView.swift` sets `wrapsToolContent`). The board does
+  not rule on a long line; it says only that "here nothing is cut", about
+  the lines shown. A diff's header is the exception: its path stays on one
+  line and is cut at the front (`BlockLabel`, `BlockSurface.swift`), as it
+  is in a reply. The board does not rule on this.
 
 An opened step is one block holding the call's line (kind, target, a file
 name in link ink), a short preview, and a "Full details" link row that goes
@@ -516,8 +519,13 @@ result that is prose previews up to three wrapped lines. A patch shows a
 diff, and where it touches several files each file's path is one quiet line
 between them, with no patch markers.
 
-On an evidence page (board 19), every block is shown whole, command output
-and search results included, with long lines wrapped.
+On an evidence page (board 19), the transcript's line window does not
+apply: "The six-line windows are the transcript's; here nothing is cut."
+Code, diffs, command output and search results show every line
+(`blocksShowEveryLine`, set by `EvidenceView.swift`). Two cuts remain. A
+diff header's path is cut at the front when it is too long for the line. The
+"Submitted source" of a file write shows its first 8,000 characters and
+says so (`EvidenceBody.swift`); the board does not rule on this.
 
 Two views draw blocks in code. The block a call opens in the transcript is
 `BlockUnderRow` in `EvenerUI`'s `Transcript/RowSlot.swift`: `Theme.inset`,
@@ -702,7 +710,6 @@ constant that is not a `Radius` step):
 | `EvenerUI/Composer/ComposerBar.swift` (the Steer control) | 17 | capsule: board 15 makes Steer a 44 pt quiet button |
 | `EvenerUI/Composer/QuestionDock.swift` | 14 | block, 12 |
 | `EvenerUI/Evidence/EvidenceImages.swift` | 12 | block |
-| `EvenerUI/Evidence/JobLogView.swift` | 12 | block |
 | `EvenerUI/Shell/CommandPalette.swift` | 12 | block |
 | `EvenerUI/Transcript/MessageBubbles.swift` (`BubbleMetrics.corner`) | 20 | bubble |
 | `EvenerUI/Transcript/RowSlot.swift` (`BlockUnderRow`) | 12 | block |
@@ -759,7 +766,9 @@ case in the type. What changes is layout.
 - An evidence page's title is a short past-tense phrase: "Ran a command",
   "Sent a message", "Edited a file", "Read a file", "Searched files". A
   tool's raw name is a machine's word: it goes in the subject line in SF
-  Mono, never in a title, and a page for a tool without its own title reads
+  Mono (`EvidenceHead`, `EvenerUI/Evidence/EvidenceHead.swift`, which
+  sets the subject, the intent in italic and the facts line), never in a
+  title (`EvidenceWords.swift`), and a page for a tool without its own title reads
   "Used a tool". The job's page is titled "Job log".
 - On a watch's details, the "Notifies" row names the session ("This
   session", or its title). A raw reference id is never shown there; if the
