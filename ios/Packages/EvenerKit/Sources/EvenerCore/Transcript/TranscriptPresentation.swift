@@ -45,6 +45,10 @@ public final class TranscriptPresentation {
     public private(set) var isReady = false
     /// Find, while it is open.
     public private(set) var find: TranscriptFind?
+    /// How many times the presentation opened Find with its own words (an
+    /// unavailable board hit hands its query to Find). Words the person
+    /// types do not count.
+    public private(set) var findsOpenedWithOwnWords = 0
     public private(set) var resultReveals = 0
     public private(set) var boardHitAnchor: String?
     public private(set) var readingPassage: TranscriptMatch?
