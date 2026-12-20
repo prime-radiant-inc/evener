@@ -263,10 +263,10 @@ A parent spends at most four children over its lifetime and keeps at most two of
 them inside a run at once. A child takes one follow-up; its second generation is
 its last, and the spent child closes. A start must name an allowlisted, installed
 harness that the effective configuration can launch; each failure answers its own
-refusal, as do a stale or unknown run receipt and a spent limit. An enabled
-harness whose program the host lacks is refused with that program's name and
-where to install it. A harness that is not enabled, and a manual registry entry
-whose command does not resolve, get the bare refusal. A refusal writes no record. A child that
+refusal, as do a stale or unknown run receipt and a spent limit. The refusal
+names the program and where to install it only when an enabled harness lacks a
+program it needs; every other not-installed refusal carries no install step.
+A refusal writes no record. A child that
 ended without advertising ACP `session/resume` cannot be resumed after its
 process exits, so the follow-up is refused and the child stays closed.
 
