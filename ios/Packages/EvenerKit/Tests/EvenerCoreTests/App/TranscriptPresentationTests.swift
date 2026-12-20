@@ -551,6 +551,188 @@ struct TranscriptPresentationTests {
         #expect(presentation.blocks.contains { $0.position == boundary.position })
     }
 
+    /// Find opens a folded warning with no place in a turn when the words it
+    /// hides match, and folds it again when Find ends.
+    @Test func findOpensAWarningWithNoPlaceToTheWordsItHides() async throws {
+        let (wire, hub, handle) = try await indexedSearchConversation()
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        wire.notify(.warning, WarningParams(threadId: Kit.threadId, ref: Kit.ref, message: "The disk is nearly full",
+                                            title: "Low disk space", hint: "Free space on the host"))
+        func warning() -> (id: String, isOpen: Bool)? {
+            for block in presentation.blocks {
+                if case .warning(_, let isOpen) = block.content { return (block.id, isOpen) }
+            }
+            return nil
+        }
+        try await settled("the warning is arranged") { warning() != nil }
+        #expect(warning()?.isOpen == false)
+
+        presentation.beginFind()
+        presentation.setFindQuery("free space", near: nil)
+        let id = try #require(warning()?.id)
+        #expect(warning()?.isOpen == true)
+        #expect(presentation.find?.matches.contains(id) == true)
+
+        presentation.endFind()
+        #expect(warning()?.isOpen == false)
+    }
+
+    /// A located window paged later to the conversation's end shows its
+    /// failed latest turn as the failure Retry acts on, on its card.
+    @Test(arguments: [TranscriptVerbosity.chat, .tools])
+    func aLocatedWindowAtTheEndKeepsTheRetryableFailure(_ level: TranscriptVerbosity) async throws {
+        let latest = Kit.item("latest", 30)
+        var failed = Kit.turn("latest", 31, [latest], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        let (wire, hub, handle) = try await indexedSearchConversation(
+            positioned: true, turnWindows: true, latestTurn: failed)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        func retryable() -> [TranscriptBlock] { presentation.blocks.filter(\.isRetryableFailure) }
+        try #require(retryable().count == 1, "the live transcript offers no Retry")
+
+        let target = Kit.item("target", 2)
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: target.transcriptKey, position: try #require(target.position)),
+                                    query: "entry 2")
+        wire.reply(await wire.next(pages), Kit.page([]))
+        wire.fail(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name), code: -32601)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([Kit.turn("target", 3, [target])], incarnation: turnWindowIncarnation))
+        try await settled("the located window is open") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory)
+        #expect(retryable().isEmpty)
+
+        presentation.pageLocatedHistory(earlier: false)
+        let middle = Kit.item("latest", 20)
+        var reaching = Kit.turn("latest", 31, [middle, latest], status: "failed")
+        reaching.error = failed.error
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([reaching], incarnation: turnWindowIncarnation))
+        var head = reaching
+        head.items = [middle]
+        wire.reply(await wire.next(pages), Kit.page([Kit.turn("target", 3, [target]), head]))
+        try await settled("the window reaches the end") {
+            presentation.blocks.contains { $0.position == latest.position } && !presentation.locatedHistoryHasLater
+        }
+        #expect(presentation.showingLocatedHistory)
+        #expect(retryable().count == 1)
+        #expect(retryable().first?.turnId == failed.id)
+    }
+
+    /// At Chat, Find hides the failed turn's Retry with the composer, and
+    /// closing Find brings it back. At every other level the card keeps it
+    /// while Find is open.
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func findHidesTheFailedTurnsRetryOnlyAtChat(_ level: TranscriptVerbosity) async throws {
+        let latest = Kit.item("latest", 30)
+        var failed = Kit.turn("latest", 31, [latest], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        let (_, hub, handle) = try await indexedSearchConversation(
+            positioned: true, turnWindows: true, latestTurn: failed)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        try #require(presentation.blocks.contains { $0.isRetryableFailure }, "the live transcript holds no card")
+        #expect(handle.scope.failedTurnOffersRetry)
+
+        presentation.beginFind()
+        #expect(handle.scope.failedTurnOffersRetry == (level != .chat))
+
+        presentation.endFind()
+        #expect(handle.scope.failedTurnOffersRetry)
+    }
+
+    /// A located window whose hit lies partway through the failed latest
+    /// turn shows that turn's failure on its card. At Chat the card offers
+    /// Retry only with the composer on screen, so not in the window, even
+    /// paged to the live end, and again once located history is left. At
+    /// every other level the card offers it throughout.
+    @Test(arguments: [TranscriptVerbosity.chat, .tools])
+    func aLocatedWindowInsideTheFailedTurnOffersRetryAtChatOnlyWithTheComposer(
+        _ level: TranscriptVerbosity
+    ) async throws {
+        let middle = Kit.item("latest", 20)
+        let latest = Kit.item("latest", 30)
+        var failed = Kit.turn("latest", 31, [middle, latest], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        // The live read holds only the failed turn's tail, so the hit in its
+        // middle opens in a located window.
+        var tail = failed
+        tail.items = [latest]
+        tail.hasEarlierItems = true
+        let (wire, hub, handle) = try await indexedSearchConversation(
+            positioned: true, turnWindows: true, latestTurn: tail)
+        defer { handle.release(); hub.shutDown() }
+        let presentation = handle.scope.presentation
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { presentation.arrangedVerbosity == level }
+        func cards() -> [TranscriptBlock] { presentation.blocks.filter(\.isRetryableFailure) }
+        try #require(cards().count == 1, "the live transcript holds no card")
+        #expect(handle.scope.failedTurnOffersRetry)
+
+        let pages = WireMethod.evenerThreadHistoryTurnsList.name
+        presentation.revealBoardHit(SearchHit(transcriptKey: middle.transcriptKey, position: try #require(middle.position)),
+                                    query: "entry 20")
+        wire.reply(await wire.next(pages), Kit.page([]))
+        wire.fail(await wire.next(WireMethod.evenerThreadHistoryItemsFetch.name), code: -32601)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([failed], incarnation: turnWindowIncarnation))
+        try await settled("the located window is open") { presentation.boardHitAnchor != nil }
+        #expect(presentation.showingLocatedHistory && presentation.locatedHistoryHasLater)
+        #expect(cards().map(\.turnId) == [failed.id])
+        #expect(handle.scope.failedTurnOffersRetry == (level != .chat))
+
+        presentation.pageLocatedHistory(earlier: false)
+        wire.reply(await wire.next(WireMethod.evenerThreadHistoryRead.name),
+                   Kit.read([failed], incarnation: turnWindowIncarnation))
+        var head = failed
+        head.items = [middle]
+        wire.reply(await wire.next(pages), Kit.page([head]))
+        try await settled("the window reaches the end") {
+            presentation.blocks.contains { $0.position == latest.position } && !presentation.locatedHistoryHasLater
+        }
+        #expect(presentation.showingLocatedHistory)
+        #expect(cards().map(\.turnId) == [failed.id])
+        #expect(handle.scope.failedTurnOffersRetry == (level != .chat))
+
+        presentation.leaveLocatedHistory()
+        #expect(!presentation.showingLocatedHistory)
+        #expect(cards().map(\.turnId) == [failed.id])
+        #expect(handle.scope.failedTurnOffersRetry)
+    }
+
+    /// At Chat the failed turn's card offers no Retry while the conversation
+    /// waits on its own approval, as the composer is away; at every other
+    /// level it keeps it.
+    @Test(arguments: [TranscriptVerbosity.chat, .intent])
+    func anApprovalWaitingHidesTheFailedTurnsRetryOnlyAtChat(_ level: TranscriptVerbosity) async throws {
+        var failed = Kit.turn("latest", 31, [Kit.item("latest", 30)], status: "failed")
+        failed.error = TurnError(message: "model call failed")
+        let (wire, hub, handle) = try await indexedSearchConversation(latestTurn: failed)
+        defer { handle.release(); hub.shutDown() }
+        let scope = handle.scope
+        hub.transcriptDisplay.setLocal(level)
+        try await settled("the transcript uses the requested level") { scope.presentation.arrangedVerbosity == level }
+        try #require(scope.presentation.blocks.contains { $0.isRetryableFailure }, "the live transcript holds no card")
+        #expect(scope.failedTurnOffersRetry)
+
+        var approval = SandboxEscalationRequested()
+        approval.threadId = Kit.threadId
+        approval.ref = Kit.ref
+        approval.escalationId = "approval"
+        approval.tool = "exec"
+        approval.command = "cat /outside"
+        wire.notify(.evenerSandboxEscalationRequested, approval)
+        try await settled("the approval waits") { scope.awaitsQuestionOrApproval }
+        #expect(scope.presentation.blocks.contains { $0.isRetryableFailure })
+        #expect(scope.failedTurnOffersRetry == (level != .chat))
+    }
+
     private func unreadActionGroups(withGap: Bool = false) async throws -> (HubScope, SessionScope, TranscriptBlock, TranscriptBlock) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
@@ -782,8 +964,10 @@ struct TranscriptPresentationTests {
         #expect(!presentation.showingLocatedHistory)
     }
 
-    private func indexedSearchConversation(positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false) async throws
-        -> (BoardHarness, HubScope, SessionScopeHandle) {
+    private func indexedSearchConversation(
+        positioned: Bool = false, turnWindows: Bool = false, saved: Bool = false,
+        latestTurn: Turn = Kit.turn("latest", 31, [Kit.item("latest", 30)])
+    ) async throws -> (BoardHarness, HubScope, SessionScopeHandle) {
         let wire = try BoardHarness()
         let storage = InMemoryPersistence()
         let hub = HubScope(hub: wire.session.hub, isDemo: false, session: wire.session, persistence: storage,
@@ -792,8 +976,7 @@ struct TranscriptPresentationTests {
         let handle = hub.open(Kit.ref)
         let frame = try #require(await wire.next(WireMethod.evenerThreadHistoryRead.name))
         let params = try frame.params(as: ThreadReadParams.self)
-        var read = Kit.read([Kit.turn("latest", 31, [Kit.item("latest", 30)])],
-                            requestGeneration: params.requestGeneration, olderCursor: "page-0")
+        var read = Kit.read([latestTurn], requestGeneration: params.requestGeneration, olderCursor: "page-0")
         read.thread.evener.capabilities.pageBefore = positioned
         read.thread.evener.capabilities.windowRead = turnWindows
         if saved {

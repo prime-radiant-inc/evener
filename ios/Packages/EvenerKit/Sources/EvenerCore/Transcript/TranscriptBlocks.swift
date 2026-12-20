@@ -56,8 +56,9 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         case pending(PendingRow)
         /// How many queued messages wait beyond the ones shown.
         case moreQueued(Int)
-        /// A warning the thread could not place in a turn.
-        case warning(UnplacedWarning)
+        /// A warning the thread could not place in a turn, and whether it is
+        /// open to what to do about it.
+        case warning(UnplacedWarning, isOpen: Bool)
     }
 
     /// Stable from a block's first appearance to its last: a list keys by it.
@@ -82,6 +83,14 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
     /// Whether the block is the last one its open action group lists, where
     /// the line that joins the group's members ends.
     public internal(set) var isLastMember = false
+    /// Whether the block is a failed turn's row that Retry can still act
+    /// on: the failure of the conversation's latest turn. An older failure
+    /// is false. Whether Retry can be pressed right now is the session's
+    /// `retryEligibility`.
+    public var isRetryableFailure: Bool {
+        guard case .row(let row, _) = content, case .failure(let failure) = row.content else { return false }
+        return failure.isRetryable
+    }
 
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
@@ -121,24 +130,45 @@ extension TranscriptBlock.Content {
     /// Whether the block is a row: one line of the conversation's work in a
     /// slot a tap target tall, which brings the space above and below its
     /// words. A machinery line is one, and so is a notice, whether or not
-    /// it folds. A notice that needs attention is an amber chip.
+    /// it folds, a warning, whether or not the thread placed it, and an older
+    /// failed turn. The failed turn Retry can act on is a card. A quiet note
+    /// is the agent speaking, set as a reply is.
     public var takesSlot: Bool {
-        if isMachinery { return true }
+        if isMachinery || isWarning || isOlderFailedTurn { return true }
         guard case .row(let row, _) = self, case .notice(let notice) = row.content else { return false }
-        return !notice.needsAttention
+        return !notice.isQuietNote
     }
 
     /// Whether the block is a small thing beside the conversation: a
-    /// thought, a call or an action group, a notice or notification, the
-    /// person's note, a turn's metrics, a time marker. A notice that needs
-    /// attention is an amber chip, which stands apart as a warning does.
+    /// thought, a call or an action group, a notice or notification, a
+    /// warning, an older failed turn, the person's note, a turn's metrics, a
+    /// time marker. A quiet note stands apart as a reply does.
     var isAside: Bool {
-        if isMachinery { return true }
+        if isMachinery || isWarning || isOlderFailedTurn { return true }
         guard case .row(let row, _) = self else { return false }
         switch row.content {
-        case .notice(let notice): return !notice.needsAttention
+        case .notice(let notice): return !notice.isQuietNote
         case .note, .metrics, .time: return true
         case .user, .assistant, .activity, .failure, .attachments, .run, .question: return false
+        }
+    }
+
+    /// Whether the block is a failed turn Retry no longer acts on.
+    private var isOlderFailedTurn: Bool {
+        guard case .row(let row, _) = self, case .failure(let failure) = row.content, case .turn = failure.kind
+        else { return false }
+        return !failure.isRetryable
+    }
+
+    /// Whether the block is a warning: one the thread could not place in a
+    /// turn, or a warning item. A notice that needs attention is a notice.
+    public var isWarning: Bool {
+        switch self {
+        case .warning: return true
+        case .row(let row, _):
+            guard case .failure(let failure) = row.content, case .warning = failure.kind else { return false }
+            return true
+        default: return false
         }
     }
 }
@@ -183,6 +213,7 @@ extension TranscriptBlock {
     ///     divider shows.
     ///   - pending: what waits to reach the agent.
     ///   - warnings: the warnings the thread could not place in a turn.
+    ///   - retryableFailureTurnId: the turn whose failure Retry can act on.
     ///   - reply: the parsed Markdown of the reply with a row key. A reply
     ///     with no parsed rows has no blocks yet.
     @MainActor
@@ -194,6 +225,7 @@ extension TranscriptBlock {
         dividerTurnId: String? = nil,
         pending: PendingRows? = nil,
         warnings: [UnplacedWarning] = [],
+        retryableFailureTurnId: String? = nil,
         reply: (String) -> MarkdownContent?
     ) -> [TranscriptBlock] {
         var blocks: [TranscriptBlock] = []
@@ -213,10 +245,8 @@ extension TranscriptBlock {
         func lead(_ joins: Group?, _ content: Content, startsStretch: Bool = false) -> Lead {
             guard let above = blocks.last?.content else { return .first }
             if let joins, joins.continues(group) { return .continues }
-            if !startsStretch, content.isAside, above.isAside {
-                return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
-            }
-            return Self.apart(under: above)
+            if startsStretch { return Self.apart(under: above) }
+            return Self.lead(of: content, under: above)
         }
 
         func append(_ id: String, _ content: Content, row: TranscriptRow?, joins: Group, startsStretch: Bool = false) {
@@ -266,11 +296,16 @@ extension TranscriptBlock {
                 let opens = activity.family == .reasoning
                     ? verbosity.vector.thinkingOpenByDefault : verbosity.stepDetailsOpenByDefault
                 append(row.key, .row(row, isOpen: isOpen(row.key, byDefault: opens)), row: row, joins: .machinery(row.turnId))
-            case .failure(let failure):
+            case .failure(var failure):
                 // A thought its turn cut short is still a thought.
                 let joins: Group
                 if case .thought = failure.kind { joins = .machinery(row.turnId) } else { joins = .other }
-                append(row.key, .row(row, isOpen: isOpen(row.key)), row: row, joins: joins)
+                var shown = row
+                if case .turn = failure.kind, row.turnId != nil, row.turnId == retryableFailureTurnId {
+                    failure.isRetryable = true
+                    shown.content = .failure(failure)
+                }
+                append(row.key, .row(shown, isOpen: isOpen(row.key)), row: shown, joins: joins)
             case .attachments(let attachments):
                 // Images name the row they belong to by its transcript key,
                 // and a row without one by its id, which their own id holds.
@@ -352,19 +387,20 @@ extension TranscriptBlock {
         for (index, warning) in placed.enumerated().sorted(by: { ($0.element.index, $0.offset) > ($1.element.index, $1.offset) })
             .map(\.element)
         {
-            var placedWarning = Self.warning(warning, under: index > 0 ? blocks[index - 1].content : nil)
+            var placedWarning = Self.warning(
+                warning, isOpen: isOpen(warning.blockID), under: index > 0 ? blocks[index - 1].content : nil)
             // Between two of an open group's members it stands among them.
             if index < blocks.count, let group = blocks[index - 1].memberOf, blocks[index].memberOf == group {
                 placedWarning.memberOf = group
             }
             // What stood under the item now stands under a warning.
             if index < blocks.count {
-                blocks[index].lead = .follows
+                blocks[index].lead = Self.lead(of: blocks[index].content, under: placedWarning.content)
             }
             blocks.insert(placedWarning, at: index)
         }
         for warning in trailing {
-            blocks.append(Self.warning(warning, under: blocks.last?.content))
+            blocks.append(Self.warning(warning, isOpen: isOpen(warning.blockID), under: blocks.last?.content))
         }
         if !trailing.isEmpty { group = nil }
 
@@ -379,10 +415,23 @@ extension TranscriptBlock {
         return blocks
     }
 
-    private static func warning(_ warning: UnplacedWarning, under above: Content?) -> TranscriptBlock {
-        TranscriptBlock(
-            id: "warning:\(warning.id)", rowKey: nil, turnId: nil, content: .warning(warning),
-            lead: above.map(apart(under:)) ?? .first)
+    private static func warning(
+        _ warning: UnplacedWarning, isOpen: Bool, under above: Content?
+    ) -> TranscriptBlock {
+        let content = Content.warning(warning, isOpen: isOpen)
+        return TranscriptBlock(
+            id: warning.blockID, rowKey: nil, turnId: nil, content: content,
+            lead: above.map { lead(of: content, under: $0) } ?? .first)
+    }
+
+    /// How a block that does not continue the one above it leads: small
+    /// things sit close under each other, closer still beside a row, and
+    /// anything else stands apart.
+    private static func lead(of content: Content, under above: Content) -> Lead {
+        if content.isAside, above.isAside {
+            return content.takesSlot || above.takesSlot ? .besideRow : .followsAside
+        }
+        return apart(under: above)
     }
 
     /// How a block that stands apart from `above` leads: a row above it
@@ -626,11 +675,23 @@ extension TranscriptBlock {
             return step.searchText(isOpen: isOpen)
         case .pending(let pending):
             return pending.text
-        case .warning(let warning):
-            return [warning.text, warning.warning.title, warning.warning.hint].compactMap { $0 }.joined(separator: "\n")
+        case .warning(let warning, _):
+            return warning.searchText
         case .actionGroup, .seenDivider, .moreQueued:
             return ""
         }
+    }
+}
+
+extension UnplacedWarning {
+    /// The id of the warning's block.
+    var blockID: String { "warning:\(id)" }
+
+    /// What the warning says, folded or open; Find opens it to what it
+    /// hides (`TranscriptPresentation`).
+    var searchText: String {
+        guard let facts else { return "" }
+        return [facts.title, facts.message, facts.hint].compactMap { $0 }.joined(separator: "\n")
     }
 }
 
@@ -677,6 +738,8 @@ extension TranscriptRow {
                 case .quietYield(_, let commentary): fields.append(commentary)
                 case .pluginLoaded(let name, _): fields.append(name)
                 case .approvalDecision(let decision): fields += [decision.tool, decision.deniedPath]
+                // A warning's title is its row's line.
+                case .attentionWarning(let warning): fields.insert(warning.title, at: 0)
                 default: break
                 }
                 return fields.compactMap { $0 }.joined(separator: "\n")

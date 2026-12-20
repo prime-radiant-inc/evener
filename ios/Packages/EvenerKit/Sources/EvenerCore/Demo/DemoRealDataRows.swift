@@ -4,8 +4,9 @@ import Foundation
 // A session shaped like a real hub's transcript, where the rows are less
 // tidy than the authored stories: a failed call inside an action group, a
 // hook that exited nonzero, notices in a run, a watch whose note is a whole
-// sentence, and a job's ending that starts a turn of its own. Only the
-// `transcriptRows` scenario holds it.
+// sentence, a job's ending that starts a turn of its own, a quiet note, a
+// notice too long for one line beside a short one, and a warning with no
+// place in a turn. Only the `transcriptRows` scenario holds it.
 
 extension DemoHub {
     /// The ref of the transcript-rows scenario's session.
@@ -69,7 +70,53 @@ extension DemoWorld {
         DemoTurnScript(input: .none, rounds: [
             DemoRound(preface: [Self.jobEnded(session.jobs.last!)],
                       prose: "The race run has ended; endpoint 07 is its only failure."),
-        ])])
+        ]),
+        // The agent ends a turn quietly, with a note and its commentary.
+        DemoTurnScript(input: .none, rounds: [DemoRound(preface: [quietNote])]),
+        // A system notice too long for one line, then a short one, an error
+        // in a turn that went on, and a warning.
+        DemoTurnScript(input: .none, rounds: [DemoRound(preface: [longNotice, shortNotice, errorNotice, warningNotice])]),
+        ])
         markSeen(session)
+    }
+
+    /// An error the session reported in a turn that did not fail, as the
+    /// hub's overlay records one (internal/appoverlay/notices.go).
+    private var errorNotice: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage, text: "The race run's log could not be copied to the hub.",
+            description: "Log copy failed", status: DemoValue.completed, eventKind: .error)
+    }
+
+    /// A warning the session raised in a turn, as the hub's overlay records
+    /// one: its message as the text, its title and hint on raw.warning.
+    private var warningNotice: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage, text: "The host's disk is 96% full.", description: "Low disk space",
+            status: DemoValue.completed,
+            raw: ["warning": ["source": "daemon", "title": "Low disk space",
+                              "hint": "Free space on the host before the next build."]],
+            eventKind: .warning)
+    }
+
+    private var quietNote: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage, text: "The race run is at 40 of 100 passes with no failures. Nothing to do yet.",
+            status: DemoValue.completed,
+            raw: ["commentary": "Two tests are skipped on purpose; neither touches the retry budget."],
+            eventKind: .quietYield)
+    }
+
+    private var longNotice: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage,
+            text: "The daemon restarted while this turn was running, so it cannot tell whether the last tool call finished; check the hook notes before trusting the edit.",
+            status: DemoValue.completed, eventKind: .turnUncertain)
+    }
+
+    private var shortNotice: ThreadItem {
+        ThreadItem(
+            type: DemoValue.systemMessage, text: "Stopped by the person.", status: DemoValue.completed,
+            eventKind: .interrupted)
     }
 }

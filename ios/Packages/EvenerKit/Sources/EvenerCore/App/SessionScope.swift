@@ -154,6 +154,19 @@ public final class SessionScope {
             || (attention == nil && boardRow?.state == .question)
     }
 
+    /// Whether the composer is on screen: the person is at the live
+    /// transcript, with Find closed and no located history showing, and no
+    /// question or approval of this conversation's own waits on them.
+    public var showsComposer: Bool {
+        presentation.find == nil && !presentation.showingLocatedHistory && !awaitsQuestionOrApproval
+    }
+
+    /// Whether the failed turn's card offers Retry. At Chat, Retry comes and
+    /// goes with the composer; at every other level the card keeps it.
+    public var failedTurnOffersRetry: Bool {
+        presentation.arrangedVerbosity?.chatOnly != true || showsComposer
+    }
+
     /// A pending approval stands in for Stop while the hub can take its
     /// Deny: Deny is the way out of the decision, and Stop returns with the
     /// composer once it is answered. A Deny pressed while the app connects

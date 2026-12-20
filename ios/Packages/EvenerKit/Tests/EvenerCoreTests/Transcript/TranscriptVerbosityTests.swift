@@ -81,11 +81,48 @@ import Testing
             }
         })
 
-        let failed = makeTurn([reply], status: "failed", error: TurnError(message: "The turn failed"))
-        let failureRows = TranscriptTimelineCache().timeline(turns: [failed], verbosity: .chat)
-        #expect(failureRows.allSatisfy { row in
-            if case .failure = row.content { false } else { true }
-        })
+    }
+
+    @Test func chatKeepsWhatThePersonMustNotMiss() {
+        let user = makeItem("user", "userMessage", text: "Fix the parser")
+        let decision = makeItem("decision", "systemMessage") { $0.eventKind = .approvalDecision }
+        let warning = makeItem("warning", "warning", text: "Rate limited")
+        let error = makeItem("error", "systemMessage", text: "The sandbox refused a write") { $0.eventKind = .error }
+        let attention = makeItem("attention", "systemMessage", text: "The context window is almost full") {
+            $0.eventKind = .warning
+        }
+        let quiet = makeItem("quiet", "systemMessage", text: "Nothing to do yet.") { $0.eventKind = .quietYield }
+        let failedHook = makeItem("failed-hook", "systemMessage", text: "exit 127") {
+            $0.eventKind = .hookCompleted
+            $0.exitCode = 127
+        }
+        let hook = makeItem("hook", "systemMessage", text: "ok") {
+            $0.eventKind = .hookCompleted
+            $0.exitCode = 0
+        }
+        let context = makeItem("context", "steering", text: "Run make lint.") {
+            $0.steeringKind = SteeringKind.hookContext.rawValue
+        }
+        let handoff = makeItem("handoff", "steering", text: "Keep it short.") {
+            $0.steeringKind = SteeringKind.noteHandoff.rawValue
+        }
+        let plugin = makeItem("plugin", "systemMessage") { $0.eventKind = .pluginLoaded }
+        let turn = makeTurn(
+            [user, decision, warning, error, attention, quiet, failedHook, hook, context, handoff, plugin],
+            status: "failed", error: TurnError(message: "The model provider is overloaded"))
+        var allHooks = TranscriptVerbosity.chat
+        allHooks.advanced.hookExits = .all
+
+        for chat in [TranscriptVerbosity.chat, allHooks] {
+            let rows = TranscriptTimelineCache().timeline(turns: [turn], verbosity: chat)
+            // Decisions, warnings, errors and quiet notes stay; so does a hook
+            // that failed. Hook context, handed-over notes, a hook that
+            // succeeded and routine notices stay out, as before.
+            #expect(rows.map(\.id) == [
+                user.id, decision.id, warning.id, error.id, attention.id, quiet.id, failedHook.id,
+                failureRowID(turnId: turn.id),
+            ])
+        }
     }
 
     @Test func aFailedCallAtChatIsTheRowIntentShows() throws {

@@ -64,6 +64,24 @@ private struct RowFirstLine: View {
     }
 }
 
+/// A status mark in the column ahead of a row's words, drawn beside the
+/// row's button rather than inside it, so it is an element of its own that
+/// VoiceOver reads and a test finds. It is drawn in a mark column of its own
+/// over the button's empty one, so its frame is the mark's and not the
+/// row's. Stack it under the row's button, aligned to their top leading
+/// corners.
+struct RowSlotMark: View {
+    let signal: Signal
+    let identifier: String
+
+    var body: some View {
+        RowMarkColumn {
+            StatusMark(signal).accessibilityIdentifier(identifier)
+        }
+        .padding(.top, Metrics.rowLineInset)
+    }
+}
+
 /// The glyph of a kind of work, in the mark column.
 struct RowGlyph: View {
     let symbol: String

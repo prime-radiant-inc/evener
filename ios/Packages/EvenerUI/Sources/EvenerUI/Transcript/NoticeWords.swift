@@ -21,23 +21,42 @@ struct NoticeWords {
 
     /// Whether the folded text is a command's own output, set as code.
     var foldedIsLiteral = false
+    /// Whether the caption is the notice's whole text, too long for one
+    /// line: folded, the line shows its first words; open, the line itself
+    /// shows the rest, with nothing under it.
+    var opensInPlace = false
+    /// Whether the folded text is notes an agent wrote for an agent, set in
+    /// the agent's face.
+    var foldedIsAgentNotes = false
+    /// The status mark in the column ahead of the words: the failed mark on
+    /// a hook that failed, whether or not it printed anything to open.
+    var mark: Signal?
+
+    /// Whether the notice has anything to open.
+    var opens: Bool { folded != nil || opensInPlace }
 
     init(_ notice: Notice) {
+        // Read once per notice: a folded text can be a whole system prompt.
+        let foldedText = notice.foldedText
         switch notice.origin {
-        case .system: self = Self.system(notice)
+        case .system: self = Self.system(notice, folding: foldedText)
         case .steering: self = Self.steering(notice)
         }
-        folded = notice.foldedText
+        if !opensInPlace { folded = foldedText }
         foldedIsLiteral = notice.foldedIsLiteral
+        foldedIsAgentNotes = notice.labelledSteeringKind == .noteHandoff
+        mark = notice.failedHook ? .failed : nil
     }
 
-    private init(caption: Text, target: String? = nil, body: String? = nil) {
+    private init(caption: Text, target: String? = nil, body: String? = nil, opensInPlace: Bool = false) {
         self.caption = caption
         self.target = target
         self.body = body
+        self.opensInPlace = opensInPlace
     }
 
-    private static func system(_ notice: Notice) -> NoticeWords {
+    /// - Parameter folded: the notice's `foldedText`.
+    private static func system(_ notice: Notice, folding folded: String?) -> NoticeWords {
         switch notice.event {
         case .pluginLoaded(let name, let text):
             if let name {
@@ -77,14 +96,21 @@ struct NoticeWords {
         case .attentionWarning(let warning):
             return NoticeWords(caption: Text(verbatim: warning.message))
         case .other(let kind, let text):
-            if notice.failedHook { return NoticeWords(caption: Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")) }
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, !trimmed.contains("\n"), trimmed.count <= 140 {
-                return NoticeWords(caption: Text(verbatim: trimmed))
+            if notice.failedHook {
+                return NoticeWords(
+                    caption: Text("A hook failed", comment: "Transcript caption: a hook exited with a failure status. Its raw detail opens behind it.")
+                        .foregroundStyle(Signal.failed.ink))
             }
-            // Long text is the agent's to read; the caption names it and
-            // the text opens behind it (`Notice.foldedText`).
-            return NoticeWords(caption: eventKind(kind))
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let opensInItsLine = notice.opensInItsLine(folding: folded)
+            // A long prompt or environment is named, and its text opens
+            // under the name (`Notice.opensInItsLine(folding:)`).
+            if trimmed.isEmpty || (folded != nil && !opensInItsLine) {
+                return NoticeWords(caption: eventKind(kind))
+            }
+            // Any other notice is its own words, whatever their length:
+            // long ones fold behind their first words.
+            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: opensInItsLine)
         case nil:
             // An informational warning.
             return NoticeWords(caption: Text(verbatim: notice.text))
