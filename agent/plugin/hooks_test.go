@@ -224,7 +224,7 @@ func TestDiscoverPluginHooks_FromFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hooks, _, _, err := discoverPluginHooksDiag(dir, nil, "test-plugin")
+	hooks, _, _, err := discoverPluginHooksDiag(dir, nil, "test-plugin", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestDiscoverPluginHooks_NoFile(t *testing.T) {
 	dir := t.TempDir()
 	dir, _ = filepath.EvalSymlinks(dir)
 
-	hooks, _, _, err := discoverPluginHooksDiag(dir, nil, "test-plugin")
+	hooks, _, _, err := discoverPluginHooksDiag(dir, nil, "test-plugin", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

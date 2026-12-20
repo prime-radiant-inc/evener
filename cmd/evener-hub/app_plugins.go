@@ -359,6 +359,13 @@ func (c *hubPluginsController) RegistryStamp() plugins.RegistryStamp {
 	return c.mgr.RegistryStamp()
 }
 
+// NoticePlugins answers the notices pulse's plugin leg with each installed
+// plugin's validation read set, which the gate keys its cached answer on.
+// Ordinary ListPlugins validates with Load and records no read set.
+func (c *hubPluginsController) NoticePlugins(ctx context.Context) ([]plugins.ListItem, error) {
+	return c.mgr.ListWithReadSet(ctx)
+}
+
 func (c *hubPluginsController) listPlugins(ctx context.Context) (appwire.PluginListResponse, error) {
 	items, err := c.mgr.List(ctx)
 	if err != nil {

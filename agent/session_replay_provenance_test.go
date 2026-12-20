@@ -176,7 +176,7 @@ func TestExpandHistory_Anthropic_SameModel_ThinkingReplays(t *testing.T) {
 	turns := []schema.Turn{assistantThinkingTurn("anthropic", "claude-opus-4-6", "claude-opus-4-6-20260101")}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("same-model thinking was stripped; want it replayed")
@@ -191,7 +191,7 @@ func TestExpandHistory_Anthropic_DifferentModel_ThinkingAbsent(t *testing.T) {
 	turns := []schema.Turn{assistantThinkingTurn("anthropic", "claude-opus-4-6", "claude-opus-4-6-20260101")}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-sonnet-4-5", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("G12: different-model thinking replayed; want it stripped from the outgoing request")
@@ -206,7 +206,7 @@ func TestExpandHistory_Anthropic_DifferentProvider_ThinkingAbsent(t *testing.T) 
 	turns := []schema.Turn{assistantThinkingTurn("openai", "gpt-5.4", "gpt-5.4")}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("cross-provider thinking replayed into anthropic; want it stripped")
@@ -227,7 +227,7 @@ func TestExpandHistory_Anthropic_EmptyRequestModel_CanonicalFallback(t *testing.
 	turns := []schema.Turn{assistantThinkingTurn("anthropic", "", "claude-opus-4-6-20260101")}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf, canonicalModel: canon,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf, canonicalModel: canon,
 	})
 	if !hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("canonical ResponseModel fallback should treat dated snapshot as same model")
@@ -235,7 +235,7 @@ func TestExpandHistory_Anthropic_EmptyRequestModel_CanonicalFallback(t *testing.
 
 	mismatch := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-sonnet-4-5", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf, canonicalModel: canon,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf, canonicalModel: canon,
 	})
 	if hasContentKind(mismatch, llm.ContentThinking) {
 		t.Fatal("canonical fallback must still strip a genuinely different model")
@@ -249,7 +249,7 @@ func TestExpandHistory_EmptyProvenance_ThinkingReplays(t *testing.T) {
 	turns := []schema.Turn{assistantThinkingTurn("", "", "")}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("empty-provenance (legacy) thinking must remain replay-eligible")
@@ -282,14 +282,14 @@ func TestExpandHistory_Google_InstanceAndWireIDProvenance(t *testing.T) {
 	turns := []schema.Turn{googleTurn("google", "gemini-3.8-flash")}
 	same := expandHistory(turns, replayScope{
 		Instance: "google", Model: "alias-to-38", WireID: "gemini-3.8-flash", Protocol: registry.ProtocolGoogle,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(same, llm.ContentThinking) {
 		t.Fatal("same (Instance, WireID) including alias must replay GoogleInteraction thinking")
 	}
 	diffWire := expandHistory(turns, replayScope{
 		Instance: "google", Model: "gemini-4-neon", WireID: "gemini-4-neon", Protocol: registry.ProtocolGoogle,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(diffWire, llm.ContentThinking) {
 		t.Fatal("different WireID on same Google instance must strip GoogleInteraction thinking")
@@ -301,7 +301,7 @@ func TestExpandHistory_Google_DifferentProvider_ThinkingAbsent(t *testing.T) {
 	turns := []schema.Turn{assistantThinkingTurn("anthropic", "claude-opus-4-6", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "google", Model: "gemini-3-pro", Protocol: registry.ProtocolGoogle,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("cross-provider thinking replayed into google; want it stripped")
@@ -320,7 +320,7 @@ func TestExpandHistory_OpenAIResponses_SameProviderDifferentModel_ThinkingReplay
 	turns := []schema.Turn{assistantThinkingTurn("openai", "gpt-5.4", "gpt-5.4")}
 	out := expandHistory(turns, replayScope{
 		Instance: "openai", Model: "gpt-5.6", Protocol: registry.ProtocolOpenAIResponses,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("openai same-provider thinking must replay across models")
@@ -332,7 +332,7 @@ func TestExpandHistory_OpenAIResponses_DifferentProvider_ThinkingAbsent(t *testi
 	turns := []schema.Turn{assistantThinkingTurn("anthropic", "claude-opus-4-6", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "openai", Model: "gpt-5.4", Protocol: registry.ProtocolOpenAIResponses,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("openai cross-provider thinking replayed; want it stripped (a bare Text projection never rides)")
@@ -358,7 +358,7 @@ func TestExpandHistory_OpenAIResponses_DifferentProvider_RedactedThinkingAbsent(
 	}}
 	out := expandHistory(turns, replayScope{
 		Instance: "openai", Model: "gpt-5.4", Protocol: registry.ProtocolOpenAIResponses,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentRedThinking) {
 		t.Fatal("openai cross-provider redacted_thinking replayed; want it stripped")
@@ -376,7 +376,7 @@ func TestExpandHistory_OpenAIChat_KeepsThinking(t *testing.T) {
 	turns := []schema.Turn{assistantThinkingTurn("anthropic", "claude-opus-4-6", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "work", Model: "kimi-k2", Protocol: registry.ProtocolOpenAIChat,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("expandHistory must not strip thinking for OpenAIChat")
@@ -394,7 +394,7 @@ func TestExpandHistory_RecordedProtocolBeatsInstanceLookup(t *testing.T) {
 	turns := []schema.Turn{turn}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("a turn produced over another protocol replayed; the recorded protocol must decide")
@@ -409,7 +409,7 @@ func TestExpandHistory_UnconfiguredInstance_ThinkingAbsent(t *testing.T) {
 	turns := []schema.Turn{assistantThinkingTurn("retired-instance", "claude-opus-4-6", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "retired-instance", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("thinking from an instance that is no longer configured replayed; want it stripped")
@@ -426,8 +426,8 @@ func TestExpandHistory_WebSearch_SameFamilyReplays(t *testing.T) {
 	turns := []schema.Turn{assistantWebSearchTurn("anthropic", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic-2", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns),
-		protocolOf:   protocolResolver(map[string]string{"anthropic": registry.ProtocolAnthropic, "anthropic-2": registry.ProtocolAnthropic}),
+		boundaries: turnBoundaries{inFlight: len(turns)},
+		protocolOf: protocolResolver(map[string]string{"anthropic": registry.ProtocolAnthropic, "anthropic-2": registry.ProtocolAnthropic}),
 	})
 	if !hasContentKind(out, llm.ContentWebSearch) {
 		t.Fatal("web_search within the anthropic family must replay verbatim")
@@ -443,8 +443,8 @@ func TestExpandHistory_WebSearch_AcrossAnthropicInstancesReplays(t *testing.T) {
 	turns := []schema.Turn{assistantWebSearchTurn("anthropic", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "kimi", Model: "kimi-for-coding", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns),
-		protocolOf:   protocolResolver(map[string]string{"anthropic": registry.ProtocolAnthropic, "kimi": registry.ProtocolAnthropic}),
+		boundaries: turnBoundaries{inFlight: len(turns)},
+		protocolOf: protocolResolver(map[string]string{"anthropic": registry.ProtocolAnthropic, "kimi": registry.ProtocolAnthropic}),
 	})
 	if !hasContentKind(out, llm.ContentWebSearch) {
 		t.Fatal("anthropic→kimi web_search must replay verbatim (both speak the anthropic protocol)")
@@ -458,8 +458,8 @@ func TestExpandHistory_WebSearch_CrossFamilyDropped(t *testing.T) {
 	turns := []schema.Turn{assistantWebSearchTurn("anthropic", "claude-opus-4-6")}
 	out := expandHistory(turns, replayScope{
 		Instance: "openai", Model: "gpt-5.4", Protocol: registry.ProtocolOpenAIResponses,
-		InFlightFrom: len(turns),
-		protocolOf:   protocolResolver(map[string]string{"anthropic": registry.ProtocolAnthropic, "openai": registry.ProtocolOpenAIResponses}),
+		boundaries: turnBoundaries{inFlight: len(turns)},
+		protocolOf: protocolResolver(map[string]string{"anthropic": registry.ProtocolAnthropic, "openai": registry.ProtocolOpenAIResponses}),
 	})
 	if hasContentKind(out, llm.ContentWebSearch) {
 		t.Fatal("G13: cross-family web_search replayed; want the raw block dropped")
@@ -474,8 +474,8 @@ func TestExpandHistory_WebSearch_OpenAISameFamilyReplays(t *testing.T) {
 	turns := []schema.Turn{assistantWebSearchTurn("openai", "gpt-5.4")}
 	out := expandHistory(turns, replayScope{
 		Instance: "openai", Model: "gpt-5.6", Protocol: registry.ProtocolOpenAIResponses,
-		InFlightFrom: len(turns),
-		protocolOf:   protocolResolver(map[string]string{"openai": registry.ProtocolOpenAIResponses}),
+		boundaries: turnBoundaries{inFlight: len(turns)},
+		protocolOf: protocolResolver(map[string]string{"openai": registry.ProtocolOpenAIResponses}),
 	})
 	if !hasContentKind(out, llm.ContentWebSearch) {
 		t.Fatal("openai↔openai web_search must replay verbatim across models")
@@ -505,7 +505,7 @@ func TestExpandHistory_ToolIdsReplayVerbatim_AcrossModelChange(t *testing.T) {
 	}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-sonnet-4-5", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("thinking should be stripped on the model change")
@@ -539,7 +539,7 @@ func TestExpandHistory_InFlightTurn_NotFiltered(t *testing.T) {
 	}
 	out := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: 1, protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: 1}, protocolOf: replayProtocolOf,
 	})
 	var thinkingCount int
 	for _, m := range out {
@@ -563,7 +563,7 @@ func TestExpandHistory_StoredTranscriptUntouched(t *testing.T) {
 
 	stripped := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-sonnet-4-5", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if hasContentKind(stripped, llm.ContentThinking) {
 		t.Fatal("thinking should be stripped for the switched-to model")
@@ -575,7 +575,7 @@ func TestExpandHistory_StoredTranscriptUntouched(t *testing.T) {
 	// Switching back restores full replay.
 	back := expandHistory(turns, replayScope{
 		Instance: "anthropic", Model: "claude-opus-4-6", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: len(turns), protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: len(turns)}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(back, llm.ContentThinking) {
 		t.Fatal("switching back to the producing model must restore thinking replay")
@@ -595,7 +595,7 @@ func reasoningNative(text string) []llm.ResponsesReasoningPart {
 func responsesWire(t *testing.T, turns []schema.Turn, instance string, from int) (string, []llm.Message) {
 	t.Helper()
 	out := expandHistory(turns, replayScope{Instance: instance, Model: "gpt-5.4",
-		Protocol: registry.ProtocolOpenAIResponses, InFlightFrom: from, protocolOf: replayProtocolOf})
+		Protocol: registry.ProtocolOpenAIResponses, boundaries: turnBoundaries{inFlight: from}, protocolOf: replayProtocolOf})
 	res := registry.Resolved{Instance: "openai", ModelID: "gpt-5.4", WireID: "gpt-5.4", Protocol: replayProtocolOf("openai")}
 	msgs := append([]llm.Message{{Role: llm.RoleUser}}, out...)
 	body, err := (&responses.Protocol{}).BuildBody(llm.ShapeRequest(llm.Request{Model: "gpt-5.4", Messages: msgs}, res), res)

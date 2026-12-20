@@ -263,6 +263,16 @@ func evenerFailure() Info {
 	}
 }
 
+// CloseBudgetInfo is the neutral classification for a close-budget warning.
+// Log outcome wording is appended by the emitter once the write result is known.
+func CloseBudgetInfo() Info {
+	return Info{
+		Source: SourceEvener,
+		Title:  "Session close budget expired",
+		Hint:   "The session's close time budget expired before teardown finished; late events may be dropped.",
+	}
+}
+
 func isEvenerConfiguration(message string) bool {
 	return strings.Contains(message, "unknown provider") ||
 		strings.Contains(message, "configuration error") ||

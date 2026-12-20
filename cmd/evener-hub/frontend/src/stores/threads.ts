@@ -4209,11 +4209,13 @@ function readErrorBootGeneration(err: unknown): string | undefined {
   });
 }
 
-// Clear and deletion suppression gate every outline cache write while live
-// reads and the body hydrator keep working.
-function outlineWritesSuppressed(ref: string): boolean {
+// A pending Clear fences storage immediately. Retire displayed pages only
+// when the Clear commits, even if a pane renders during the transaction.
+function outlineWritesSuppressed(ref: string, access: "display" | "storage" = "storage"): boolean {
   const state = threadsStore.getState();
-  return state.clearInFlight !== undefined || state.cacheLifetimes.get(ref)?.suppressed === true;
+  return (
+    (access === "storage" && state.clearInFlight !== undefined) || state.cacheLifetimes.get(ref)?.suppressed === true
+  );
 }
 
 async function readThreadHydration(
@@ -4673,9 +4675,10 @@ async function cancelUnattemptedMutations(ref: string): Promise<void> {
 function savedFallbackPageParams(
   model: ThreadModel,
   ref: string,
+  gapBefore?: ThreadItemPosition,
 ): { ref: string; itemsView: "full"; itemLimit: number; before: ThreadItemPosition } | undefined {
   if (!historyFallback(model.servingFacts)) return undefined;
-  const before = oldestHeldPosition(model);
+  const before = gapBefore ?? oldestHeldPosition(model);
   if (before === undefined) return undefined;
   return { ref, itemsView: "full", itemLimit: TRANSCRIPT_ITEM_PAGE_SIZE, before };
 }
@@ -8936,7 +8939,7 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
       if (!stillOwned()) return;
       // Never manufacture a wire cursor from a display-only boundary.
       if (!capturedCursor && !gap) return;
-      const savedPageRequest = savedFallbackPageParams(model, ref);
+      const savedPageRequest = savedFallbackPageParams(model, ref, gap?.before);
       const prefetched =
         !capturedCursor || gap || savedPageRequest ? undefined : takePrefetchedOlderPage(ref, capturedCursor);
       const local = localOutlineSession(ref);
@@ -8982,8 +8985,8 @@ export const threadsStore = createStore<ThreadsStoreState>(() => ({
         const current = threadsStore.getState().threads.get(ref);
         if (!current) return;
         const merged = mergeOlderItemPage(current, resp);
-        // An accepted page now names the display's own cursor or end.
-        if (gap && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
+        // A short page can still leave a gap between the saved prefix and the tail.
+        if (gap && !resp.nextCursor && merged !== current && merged.history?.invalidatedAtGeneration === undefined)
           gap.session.oldest = undefined;
         advanceOlderPageGeneration(ref, capturedPageGeneration);
         putThreadModel(ref, merged);
@@ -10024,8 +10027,8 @@ export function resetThreadsStoreForTests(): void {
 // The outline cache module never imports the store. The store installs the
 // state it needs to gate writes and to ask for an authoritative repair.
 function installOutlineCacheHooks(): void {
-  setOutlineWriteSuppressionReader((ref) => outlineWritesSuppressed(ref));
-  setOutlineCommitListener(({ ref, storedAuthority, olderCursor }, prefetchedCursor) => {
+  setOutlineWriteSuppressionReader(outlineWritesSuppressed);
+  setOutlineCommitListener(({ ref, storedAuthority, olderCursor, oldest }, prefetchedCursor) => {
     const trim = (model: ThreadModel | undefined, limit: number) => {
       const history = model?.history;
       if (
@@ -10044,7 +10047,13 @@ function installOutlineCacheHooks(): void {
         return;
       }
       if (history.length !== storedAuthority.snapshotLength) return;
-      const turns = limitOutlineTurns(history.turns, limit, "newest");
+      // The saved prefix has no copy on disk for a reader to page back to.
+      const turns = limitOutlineTurns(
+        history.turns,
+        limit,
+        "newest",
+        historyFallback(model.servingFacts) ? oldest : undefined,
+      );
       if (turns !== history.turns) return withDisplay(model, { ...history, turns }, model.overlay ?? {});
     };
     const state = threadsStore.getState();

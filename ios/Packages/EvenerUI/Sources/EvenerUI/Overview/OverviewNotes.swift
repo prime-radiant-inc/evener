@@ -36,13 +36,14 @@ struct OverviewNotes: View {
 struct OverviewLinks: View {
     let notes: NotesController
     let links: [SessionURL]
+    let model: ThreadModel
     let writable: Bool
     @State private var removalFailed: SessionURL?
 
     var body: some View {
         Section {
             ForEach(links, id: \.id) { link in
-                LinkRow(link: link, remove: writable ? { remove(link) } : nil)
+                LinkRow(link: link, model: model, remove: writable ? { remove(link) } : nil)
                     .overviewRow()
             }
         }
@@ -222,42 +223,23 @@ private struct AgentNote: View {
 /// removes it.
 private struct LinkRow: View {
     let link: SessionURL
+    let model: ThreadModel
     /// Nil while the session cannot take a removal.
     let remove: (() -> Void)?
 
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        Button {
-            if let url = URL(string: link.url) { openURL(url) }
-        } label: {
-            MarkedRow {
-                RowGlyph(symbol: OverviewSection.links.symbol)
-            } content: {
-                // The end mark, not an accent title, says where a tap goes.
-                // A link saved without a label is titled by its address, set
-                // as the address line is, and the address is not repeated.
-                let titledByAddress = title == link.url
-                OverviewRowLines(end: end) {
-                    Text(verbatim: title)
-                        .textStyle(titledByAddress ? .code : .rowTitle)
-                        .fontWeight(.regular)
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                } lines: {
-                    if !titledByAddress {
-                        Text(verbatim: link.url)
-                            .textStyle(.code)
-                            .foregroundStyle(Theme.inkTertiary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
+        // A link that opens nothing is a plain row, so it does not announce
+        // itself as a button or a link.
+        Group {
+            if let url = destinationURL {
+                Button { openURL(url) } label: { rowLabel }
+                    .buttonStyle(.plain)
+            } else {
+                rowLabel
             }
-            .inspectorRowPadding()
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if let remove {
                 Button(action: remove) { removeLabel }
@@ -272,7 +254,7 @@ private struct LinkRow: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isLink)
+        .accessibilityAddTraits(destinationURL == nil ? [] : .isLink)
         .accessibilityActions {
             Button(action: copy) { copyLabel }
             if let remove {
@@ -282,18 +264,57 @@ private struct LinkRow: View {
         .accessibilityIdentifier("overview.link")
     }
 
+    private var rowLabel: some View {
+        MarkedRow {
+            RowGlyph(symbol: OverviewSection.links.symbol)
+        } content: {
+            // The end mark, not an accent title, says where a tap goes.
+            // A link saved without a label is titled by its address, set
+            // as the address line is, and the address is not repeated.
+            let titledByAddress = title == link.url
+            OverviewRowLines(end: end) {
+                Text(verbatim: title)
+                    .textStyle(titledByAddress ? .code : .rowTitle)
+                    .fontWeight(.regular)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(2)
+            } lines: {
+                if !titledByAddress {
+                    Text(verbatim: link.url)
+                        .textStyle(.code)
+                        .foregroundStyle(Theme.inkTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        }
+        .inspectorRowPadding()
+        .contentShape(Rectangle())
+    }
+
     /// The label the link was saved with, else its address.
     private var title: String {
         let label = link.label.trimmingCharacters(in: .whitespacesAndNewlines)
         return label.isEmpty ? link.url : label
     }
 
-    /// The session link handler this page sits under hands an external
-    /// address to the system and keeps every other one inside Evener, so the
-    /// mark asks the handler's own question.
+    /// What a tap opens, decided by the session link handler this page sits
+    /// under, so the mark and the tap cannot disagree.
+    private var destination: SessionLinkDestination? {
+        URL(string: link.url).flatMap { SessionLinkDestination($0, model: model) }
+    }
+
+    /// The address a tap hands to the handler; nil when it opens nothing.
+    private var destinationURL: URL? {
+        destination == nil ? nil : URL(string: link.url)
+    }
+
     private var end: OverviewRowEnd {
-        guard let url = URL(string: link.url), !MarkdownLinks.isExternal(url) else { return .leaves }
-        return .push
+        switch destination {
+        case .outside: .leaves
+        case .entity, .file: .push
+        case nil: .none
+        }
     }
 
     private func copy() {

@@ -195,7 +195,7 @@ func ParseAgent(data []byte, pluginName string) (Agent, error) {
 // and returns agents namespaced as "pluginName:agentName". A file that cannot be
 // read or parsed is skipped and reported, so one bad file leaves the plugin's
 // other agents usable.
-func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, pluginName string) (map[string]Agent, []SkippedComponent, error) {
+func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, pluginName string, rec *readRecorder) (map[string]Agent, []SkippedComponent, error) {
 	var override any
 	if len(agentsOverride) > 0 {
 		if err := json.Unmarshal(agentsOverride, &override); err != nil {
@@ -203,7 +203,7 @@ func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, plug
 		}
 	}
 
-	files, err := componentMarkdownFiles(resolveComponentDirs(pluginDir, "agents", override))
+	files, err := componentMarkdownFilesWithReadSet(resolveComponentDirs(pluginDir, "agents", override, rec), rec)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -211,7 +211,7 @@ func discoverPluginAgents(pluginDir string, agentsOverride json.RawMessage, plug
 	agents := map[string]Agent{}
 	var skipped []SkippedComponent
 	for _, file := range files {
-		data, err := pluginReadFile(file)
+		data, err := rec.readFile(file)
 		if err != nil {
 			skipped = append(skipped, SkippedComponent{Kind: "agent", File: file, Reason: err.Error()})
 			continue

@@ -1,7 +1,7 @@
 package agent
 
 // Tests pinning the fold publication transaction: every piece of coupled
-// state -- orphaned-tool-result repair, the turnHistoryBaseline update, the
+// state -- orphaned-tool-result repair, the paired boundary update, the
 // pinned note claim, compaction transcript entries, and
 // EventContextCompaction -- must commit inside, or in strict order with, the
 // locked history-publication section, never through an unlocked window of its
@@ -402,7 +402,7 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 	snapRevision := s.historyRevision
 	_, publishedCompeting := s.publishFoldedHistory(snapLen, snapRevision, competingResult)
 	if publishedCompeting {
-		s.shrinkTurnHistoryBaseline(snapLen, len(competingResult), 0)
+		s.turnBoundaries.shrink(snapLen, len(competingResult), turnBoundaries{})
 	}
 	s.mu.Unlock()
 	if !publishedCompeting {
@@ -416,14 +416,14 @@ func TestPrepareModelRequest_BaselineAppliedAtomicallyWithPublication(t *testing
 
 	live := currentHistory(t, s)
 	s.mu.Lock()
-	gotBaseline := s.turnHistoryBaseline
+	gotBaseline := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 	// Round 0's baseline points at the first turn of the in-flight turn --
 	// nothing has been appended for it yet, so after the competitor's fold
 	// (and its shrink translating the boundary) it must sit exactly at the
 	// end of the live history, never past it.
 	if gotBaseline != len(live) {
-		t.Fatalf("turnHistoryBaseline = %d with live history of %d turns; the inline path's late baseline write clobbered the competing fold's atomically-corrected boundary", gotBaseline, len(live))
+		t.Fatalf("turnBoundaries.inFlight = %d with live history of %d turns; the inline path's late baseline write clobbered the competing fold's atomically-corrected boundary", gotBaseline, len(live))
 	}
 }
 
@@ -633,20 +633,20 @@ func TestFoldPublication_TurnRecordedDuringFoldSurvivesRestart(t *testing.T) {
 	}
 }
 
-// assertBaselineTracksMarkedTurn asserts turnHistoryBaseline points at the
+// assertBoundariesTrackMarkedTurn asserts both paired boundaries point at the
 // marked in-flight turn's ACTUAL position in the current history — the
 // ground-truth-by-content convention this branch's baseline tests share.
-func assertBaselineTracksMarkedTurn(t *testing.T, s *Session, markerText string) {
+func assertBoundariesTrackMarkedTurn(t *testing.T, s *Session, markerText string) {
 	t.Helper()
 	want := indexOfTurnText(currentHistory(t, s), markerText)
 	if want < 0 {
 		t.Fatalf("marked in-flight turn %q missing from history — test setup invalid", markerText)
 	}
 	s.mu.Lock()
-	got := s.turnHistoryBaseline
+	got := s.turnBoundaries
 	s.mu.Unlock()
-	if got != want {
-		t.Fatalf("turnHistoryBaseline = %d, want %d (the marked in-flight turn's actual position) — the mid-history mutation shifted in-flight indexes without moving the N4 boundary", got, want)
+	if got.inFlight != want || got.image != want {
+		t.Fatalf("boundaries = (in-flight %d, image %d), want %d (the marked in-flight turn's actual position) — the mid-history mutation shifted indexes without moving both boundaries", got.inFlight, got.image, want)
 	}
 }
 
@@ -676,13 +676,13 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 			schema.NewTurn(schema.TurnUserInput, llm.User("in-flight tail")),
 		}
-		s.turnHistoryBaseline = 2 // the marked turn opens the in-flight region
+		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2} // the marked turn opens the in-flight region
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
 			t.Fatalf("repairs = %d, want 1 — test setup invalid", repairs)
 		}
-		assertBaselineTracksMarkedTurn(t, s, marker)
+		assertBoundariesTrackMarkedTurn(t, s, marker)
 	})
 
 	t.Run("insertion exactly at the boundary", func(t *testing.T) {
@@ -696,68 +696,154 @@ func TestHistoryRepair_InsertionBeforeBaselineShiftsBaseline(t *testing.T) {
 			orphanTurn(),
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
-		s.turnHistoryBaseline = 1
+		s.turnBoundaries = turnBoundaries{inFlight: 1, image: 1}
 		s.mu.Unlock()
 
 		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
 			t.Fatalf("repairs = %d, want 1 — test setup invalid", repairs)
 		}
-		assertBaselineTracksMarkedTurn(t, s, marker)
+		assertBoundariesTrackMarkedTurn(t, s, marker)
+	})
+
+	t.Run("insertion after the image boundary leaves image", func(t *testing.T) {
+		t.Parallel()
+		s := newTestSession(t)
+		s.mu.Lock()
+		s.history = []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User("opening")),
+			orphanTurn(),
+			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
+		}
+		// Opening sits at index 0, so image stays one past it (index 1); the
+		// synthetic result lands at index 2, before the in-flight marker.
+		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 1}
+		s.mu.Unlock()
+
+		if repairs := s.repairOrphanedToolResults(context.Background(), "baseline shift test"); repairs != 1 {
+			t.Fatalf("repairs = %d, want 1 — test setup invalid", repairs)
+		}
+		history := currentHistory(t, s)
+		wantInFlight := indexOfTurnText(history, marker)
+		if wantInFlight < 0 {
+			t.Fatalf("marked in-flight turn %q missing from history — test setup invalid", marker)
+		}
+		s.mu.Lock()
+		got := s.turnBoundaries
+		s.mu.Unlock()
+		if got.inFlight != wantInFlight || got.image != 1 {
+			t.Fatalf("boundaries after repair = (in-flight %d, image %d), want (%d, 1)", got.inFlight, got.image, wantInFlight)
+		}
 	})
 }
 
-// TestAttentionRemoval_DeletionBeforeBaselineShiftsBaseline pins the deletion
-// half of boundary tracking: removing an unverified delegate-attention turn
-// that sits before the N4 boundary shifts every in-flight turn left by
-// one; the revision bump protects concurrent folds, but the baseline stayed
-// put. The decrement must happen atomically with the deletion, in the same
-// locked section — and only for deletions strictly before the boundary
-// (deleting the first in-flight turn leaves the boundary correct).
-func TestAttentionRemoval_DeletionBeforeBaselineShiftsBaseline(t *testing.T) {
+// TestAttentionTurnBoundaryShifts pins paired-boundary tracking for delegate
+// attention history mutations: restoring a missing attention turn inserts it
+// at its delivery-order position, and removing an unverified one deletes it.
+// Each mutation must move the N4 in-flight boundary and the image-ownership
+// baseline atomically, in the same locked section (a revision bump only
+// protects concurrent folds) — and only for a shift strictly before the given
+// boundary (an insertion at image or deletion of the first in-flight turn
+// leaves that boundary correct).
+func TestAttentionTurnBoundaryShifts(t *testing.T) {
 	t.Parallel()
 	const marker = "in-flight marker turn"
-	attentionTurn := func() schema.Turn {
-		turn := schema.NewTurn(schema.TurnSteering, llm.User("unverified delegate attention"))
-		turn.AttentionID = "att-r6"
+	attentionTurn := func(id, text string) schema.Turn {
+		turn := schema.NewTurn(schema.TurnSteering, llm.User(text))
+		turn.AttentionID = id
 		return turn
 	}
+
+	t.Run("insertion strictly before both boundaries", func(t *testing.T) {
+		t.Parallel()
+		s := newTestSession(t)
+		resident := attentionTurn("resident", "resident attention")
+		incoming := attentionTurn("incoming", "incoming attention")
+		s.mu.Lock()
+		s.history = []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User("older")),
+			resident,
+			schema.NewTurn(schema.TurnUserInput, llm.User("opening")),
+			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
+		}
+		// Opening sits at index 2; both boundaries start one past it (index 3).
+		s.turnBoundaries = turnBoundaries{inFlight: 3, image: 3}
+		s.mu.Unlock()
+
+		if err := s.retainDelegateAttentionTurn(incoming, resident); err != nil {
+			t.Fatalf("retainDelegateAttentionTurn: %v", err)
+		}
+		assertBoundariesTrackMarkedTurn(t, s, marker)
+		if got := indexOfTurnText(currentHistory(t, s), "opening"); got < 0 || got+1 != 4 {
+			t.Fatalf("opening turn at %d, want index 3 (one past it at 4) — test setup invalid", got)
+		}
+	})
+
+	t.Run("insertion at the image boundary leaves image", func(t *testing.T) {
+		t.Parallel()
+		s := newTestSession(t)
+		resident := attentionTurn("resident", "resident attention")
+		incoming := attentionTurn("incoming", "incoming attention")
+		s.mu.Lock()
+		s.history = []schema.Turn{
+			schema.NewTurn(schema.TurnUserInput, llm.User("opening")),
+			resident,
+			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
+		}
+		// The image boundary sits one past opening (index 1); the in-flight
+		// boundary opens past resident at the marked turn (index 2).
+		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 1}
+		s.mu.Unlock()
+
+		if err := s.retainDelegateAttentionTurn(incoming, resident); err != nil {
+			t.Fatalf("retainDelegateAttentionTurn: %v", err)
+		}
+		history := currentHistory(t, s)
+		wantInFlight := indexOfTurnText(history, marker)
+		wantImage := indexOfTurnText(history, "opening") + 1
+		s.mu.Lock()
+		got := s.turnBoundaries
+		s.mu.Unlock()
+		if got.inFlight != wantInFlight || got.image != wantImage {
+			t.Fatalf("boundaries after insertion = (in-flight %d, image %d), want (%d, %d)", got.inFlight, got.image, wantInFlight, wantImage)
+		}
+	})
 
 	t.Run("deletion strictly before the boundary", func(t *testing.T) {
 		t.Parallel()
 		s := newTestSession(t)
-		unverified := attentionTurn()
+		unverified := attentionTurn("att-r6", "unverified delegate attention")
 		s.mu.Lock()
 		s.history = []schema.Turn{
 			schema.NewTurn(schema.TurnUserInput, llm.User("start")),
 			unverified,
 			schema.NewTurn(schema.TurnUserInput, llm.User(marker)),
 		}
-		s.turnHistoryBaseline = 2
+		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
 		s.mu.Unlock()
 
 		s.removeUnverifiedDelegateAttentionTurn(unverified)
-		assertBaselineTracksMarkedTurn(t, s, marker)
+		assertBoundariesTrackMarkedTurn(t, s, marker)
 	})
 
 	t.Run("deletion at the boundary leaves it alone", func(t *testing.T) {
 		t.Parallel()
 		s := newTestSession(t)
-		unverified := attentionTurn()
+		unverified := attentionTurn("att-r6", "unverified delegate attention")
 		s.mu.Lock()
 		s.history = []schema.Turn{
 			schema.NewTurn(schema.TurnUserInput, llm.User("start")),
 			schema.NewTurn(schema.TurnUserInput, llm.User("pre-boundary tail")),
 			unverified, // the first in-flight turn
 		}
-		s.turnHistoryBaseline = 2
+		s.turnBoundaries = turnBoundaries{inFlight: 2, image: 2}
 		s.mu.Unlock()
 
 		s.removeUnverifiedDelegateAttentionTurn(unverified)
 		s.mu.Lock()
-		got := s.turnHistoryBaseline
+		got := s.turnBoundaries
 		s.mu.Unlock()
-		if got != 2 {
-			t.Fatalf("turnHistoryBaseline = %d after deleting the first in-flight turn, want 2 (unchanged: the boundary still opens the in-flight region)", got)
+		if got.inFlight != 2 || got.image != 2 {
+			t.Fatalf("boundaries = (in-flight %d, image %d) after deleting the first in-flight turn, want (2, 2) (unchanged)", got.inFlight, got.image)
 		}
 	})
 }
@@ -1315,7 +1401,7 @@ func TestFoldPublication_OlderFoldFlushSuppressedByNewerPublication(t *testing.T
 // would reopen the publish/claim/transcript races the transaction closes.
 // Keeping it out of the production surface makes that caller impossible;
 // production publishers use stageCompactionEffects + publishFoldTransaction.
-func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn) (context.Context, func(events.EventKind, events.EventData), func(), func() int) {
+func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn) (context.Context, func(events.EventKind, events.EventData), func(), func() foldInjection) {
 	ctx, emitFn, commit, foldInjected := s.stageCompactionEffects(ctx, history, triggerAuto, "")
 	commitNow := func() {
 		s.mu.Lock()
@@ -1328,7 +1414,7 @@ func (s *Session) compactionEmitFunc(ctx context.Context, history *[]schema.Turn
 		s.attentionMu.Unlock()
 		commit.flush()
 	}
-	return ctx, emitFn, commitNow, func() int {
+	return ctx, emitFn, commitNow, func() foldInjection {
 		injected, _ := foldInjected()
 		return injected
 	}

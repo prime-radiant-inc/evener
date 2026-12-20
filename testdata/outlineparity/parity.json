@@ -481,6 +481,42 @@
       }
     },
     {
+      "name": "shell oversized output keeps its background receipt",
+      "full": {
+        "type": "commandExecution",
+        "id": "item_shell_background",
+        "position": {
+          "entry": 14,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "shell",
+        "argumentsJson": "{\"command\":\"sleep 100\"}",
+        "output": "working\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\nworking\n[running in background as job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5]\n13132 bytes",
+        "status": "completed",
+        "version": 2
+      },
+      "outlined": {
+        "type": "commandExecution",
+        "id": "item_shell_background",
+        "position": {
+          "entry": 14,
+          "item": 0
+        },
+        "turnId": "turn_1",
+        "toolName": "shell",
+        "argumentsJson": "{\"command\":\"sleep 100\"}",
+        "output": "[running in background as job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5]",
+        "bodyOmitted": true,
+        "bodyBytes": 878,
+        "outlineMeta": {
+          "summaryTarget": "sleep 100"
+        },
+        "status": "completed",
+        "version": 2
+      }
+    },
+    {
       "name": "agentMessage keeps its first substantive line",
       "full": {
         "type": "agentMessage",

@@ -98,7 +98,11 @@ without the feature clamps it to the 40-item page limit. An outline row keeps
 its identity, lifecycle and scalar fields, replaces stripped bodies with
 `bodyOmitted` and `bodyBytes`, and carries `outlineMeta` with the display
 summary the collapsed row needs (`summaryTarget`, `summaryDetail`, watch
-records, first substantive line). A file tool's `summaryTarget` is a workspace
+records, first substantive line). A stripped shell row whose output carried a
+background job receipt keeps that bounded receipt (its `running in background
+as job_…` or `still running as job_…` footer) as `output` while `bodyOmitted`
+stays set, so the collapsed row can resolve its job until the full body
+hydrates on expansion. A file tool's `summaryTarget` is a workspace
 path only when the call named one; a call whose arguments the daemon could not
 read leaves it unset rather than naming the tool, so a collapsed row never
 offers to open a file the call never named. A stripped `use_skill` call keeps
@@ -135,7 +139,7 @@ present. Full delegate, job, and watch history stays on the
 
 `transcriptindex` schema version 9 stores the outline sidecar the view serves.
 A stored outline belongs to the projection that produced it, so a projection
-bump that changes a row's summary target rebuilds the index from the journal
+bump that changes a stored outline rebuilds the index from the journal
 and transcript instead of serving the older row.
 When the serving peer omits `HistoryOutlineV1`, a client asks for a full or
 fragment read instead of an outline view. A hub forwarding an outline request
@@ -444,8 +448,10 @@ one full copy separately once it receives the text, so opening a session
 doesn't load offscreen replies. Replaying a preview cannot shorten that copy.
 The journal records tool calls and results separately; one outline row shows
 the intent and outcome. Even short arguments and output stay out of that
-row. A folded shell row keeps the first line of its command. When the browser
-receives the arguments, it keeps the skill name and optional companion document
+row, except a shell row's bounded background job receipt so its collapsed
+status can follow the job. A folded shell row keeps the first line of its
+command. When the browser receives the arguments, it keeps the skill name and
+optional companion document
 path for a skill call, or the scoped path for a memory read. Each label field
 holds up to 120 UTF-8 bytes and works offline. A completed compaction with an
 omitted result still offers a disclosure. Opening it shows the cached detail
@@ -494,9 +500,12 @@ refuses a write whose fence no longer holds, so a late write cannot resurrect
 cleared rows. Fences survive eviction and schema resets. A reset drops only
 reconstructible transcript data. Drafts and the outbox are separate.
 
-After Clear, an open pane can still retrieve trimmed rows from a hub that
-supports position reads. It asks for the page before the first item in
-memory and leaves cache writes suppressed.
+While Clear is pending, open panes keep their pages and live writes wait.
+If the transaction aborts, local paging resumes and queued edits commit in
+order. After a successful Clear, an open pane can retrieve trimmed rows from
+a hub that supports position reads. It pages back from the first item in
+the contiguous tail. Earlier saved rows stay out of view until the intervening
+rows arrive. Cache writes remain suppressed.
 
 Opening a conversation immediately protects it from local eviction. The lookup
 is read-only. On a hit from an earlier hour, the browser queues the preview's
@@ -547,15 +556,27 @@ history error over a readable preview leaves the conversation on screen and
 ends its automatic retry.
 A delta whose predecessor rows are missing
 pauses the session and requests a repair read instead of writing a gap. The
-reader's older-page midpoint prefetches the next outline chunk into the cache,
-so that page can paint locally when the reader asks for it.
+reader's older-page midpoint prefetches the next outline chunk. An authoritative
+page goes into the cache. A saved fallback waits in memory for demand and leaves
+the live snapshot and cursor intact. Each pane reaches the oldest cached row
+before it shows the saved prefix, so it can still page through the middle.
+Only the pane asking for older rows trades newer rows for saved history.
+Other panes keep any saved rows that fit, so a live append preserves the
+reading line. Each pane can scroll back through that history in memory and
+continue forward from the cache without fetching the same page again.
 
 Each pane walks the local range in either direction, even offline. Its window
 holds at most two chunks of 1,000 items each, selected by transcript position
 across turns before body hydration, folding or anchor calculation. An edit
 updates the readers holding that row. Only the live tail supplies temporary
 previews. The pane keeps its window across layout changes and drops it on a
-jump to Live. Selecting a palette match asks Find to restore that item in the
+jump to Live. If the cache advanced while the pane was away, the pane rereads
+its window on return and pages through any intervening rows before rejoining
+the live tail. If the last subscriber left, the snapshot and fences must also
+match. The pane keeps saved rows only if they still border the same cached
+range. If a replacement no longer covers that range, the pane shows the fresh
+tail instead of restoring superseded rows.
+Selecting a palette match asks Find to restore that item in the
 destination pane. Closing Find cancels only Find's demand. A local page must
 still belong to the same reader, session, committed snapshot and alias fences
 when it arrives.

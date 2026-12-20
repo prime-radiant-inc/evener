@@ -705,24 +705,27 @@ func ResolveProjectMap(metas []schema.SessionMeta, live []LiveEntry) map[string]
 	return projects
 }
 
-// ResolveProjectMapStrict resolves the same working-directory identities as
-// ResolveProjectMap, but returns an error if any non-empty path cannot be
-// resolved. Destructive callers use this form so they cannot act on a partial
-// view of canonical project membership.
-func ResolveProjectMapStrict(metas []schema.SessionMeta, live []LiveEntry) (map[string]identifier.Project, error) {
+// ResolveProjectMapSkippingMissing resolves the same working-directory
+// identities as ResolveProjectMap, but returns an error if a non-empty path
+// fails to resolve for any reason other than the path itself being absent
+// (fs.ErrNotExist from lstat). An absent path names no project and is omitted
+// from the map; a dangling symlink or an existing worktree whose gitdir target
+// is missing stays fatal.
+func ResolveProjectMapSkippingMissing(metas []schema.SessionMeta, live []LiveEntry) (map[string]identifier.Project, error) {
 	return resolveProjectMap(nil, metas, live, true)
 }
 
-func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live []LiveEntry, strict bool) (map[string]identifier.Project, error) {
-	return resolveProjectMapInputs(cache, ProjectMapInputsFor(metas, live), strict)
+func resolveProjectMap(cache *ProjectMapCache, metas []schema.SessionMeta, live []LiveEntry, skipMissing bool) (map[string]identifier.Project, error) {
+	return resolveProjectMapInputs(cache, ProjectMapInputsFor(metas, live), skipMissing)
 }
 
 // resolveProjectMapInputs is the one resolution walk every form shares.
-func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, strict bool) (map[string]identifier.Project, error) {
+func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, skipMissing bool) (map[string]identifier.Project, error) {
 	projects := make(map[string]identifier.Project)
-	// failedPaths records paths whose non-strict resolution failed earlier in
-	// this call, so a missing path repeated across many entries costs one
-	// resolution attempt. Successful paths are already represented by projects.
+	// failedPaths records paths whose resolution failed and was tolerated
+	// earlier in this call, so a missing path repeated across many entries
+	// costs one resolution attempt. Successful paths are already represented
+	// by projects.
 	// The set lives here, not in a package-level cache, so a directory recreated
 	// between captures resolves on the next capture; a nil cache keeps that
 	// freshness for every capture, and a ProjectMapCache preserves it by
@@ -737,7 +740,7 @@ func resolveProjectMapInputs(cache *ProjectMapCache, inputs ProjectMapInputs, st
 		}
 		project, err := resolveProjectForMap(cache, path)
 		if err != nil {
-			if strict {
+			if skipMissing && !pathAbsentFailure(path, err) {
 				return fmt.Errorf("resolve project %q: %w", path, err)
 			}
 			if failedPaths == nil {

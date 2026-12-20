@@ -83,7 +83,7 @@ import {
   transcriptCacheHubScope,
 } from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_NAME } from "./sessionCacheSchema";
-import { holdNextTransaction } from "./testing/stalledIndexedDB";
+import { CACHE_STATE_STORE, holdNextTransaction } from "./testing/stalledIndexedDB";
 import {
   acquireBackgroundThread,
   clearCachedSessions,
@@ -559,6 +559,27 @@ function featureClient(): never {
 }
 
 describe("cached outline open", () => {
+  function outlineRow(entry: number, version = 1) {
+    return itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
+  }
+
+  function versionedRow(entry: number, version = 1) {
+    return { ...outlineRow(entry, version), text: `${entry}:${version}` };
+  }
+
+  function savedPage(rows: ThreadItem[], end: number) {
+    const start = Math.max(end - 40, 0);
+    return {
+      data: turnsFromRows(rows.slice(start, end)),
+      nextCursor: start ? `before_${start}` : undefined,
+      snapshot: { incarnation: INCARNATION, length: rows.length },
+      bootGeneration: "daemonless",
+      epoch: 0,
+      servedFrom: "saved-index",
+      fallbackReason: "live-read-failed",
+    } as const;
+  }
+
   async function seedLocalPages(
     count: number,
     identityOnly = false,
@@ -674,8 +695,9 @@ describe("cached outline open", () => {
     }
   });
 
-  it("keeps a retained reader's bounded page across a host remount", async () => {
-    const keys = await seedLocalPages(85);
+  it.each(["warm", "closed", "edited", "cleared"])("restores a retained reader on remount: %s", async (state) => {
+    const disk = new IDBFactory();
+    const keys = await seedLocalPages(85, false, disk, [], state === "edited" ? { from: 2, to: 3 } : undefined);
     await previewCachedThread(REF);
     const pane: OpenPaneRecord = { id: "host-remount", type: "session", params: { ref: REF }, slot: "main" };
     const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
@@ -691,9 +713,20 @@ describe("cached outline open", () => {
       } finally {
         first.unmount();
       }
+      if (state !== "warm") {
+        releaseCachedThreadPreview(REF);
+        expect(outlineSessionForTests(REF)).toBeUndefined();
+      }
+      if (state === "cleared") await clearOutlineCache();
+      if (state === "edited" || state === "cleared") await seedLocalPages(85, false, disk);
       const remounted = renderHook(() => useTranscript(REF, view));
       try {
-        expect(shown(remounted.result.current)).toEqual(keys);
+        if (state !== "warm") {
+          await act(() => previewCachedThread(REF));
+          await waitFor(() => expect(remounted.result.current.model).toBeDefined());
+        }
+        expect(shown(remounted.result.current)).toEqual(state === "cleared" ? keys.slice(-40) : keys);
+        if (state === "edited") expect(remounted.result.current.model?.turns[0]?.items[2]?.type).toBe("agentMessage");
         act(() => {
           remounted.result.current.returnToLive?.();
         });
@@ -784,6 +817,110 @@ describe("cached outline open", () => {
     liveSession().readerPageSize = 50;
     return keys;
   }
+
+  async function abortSettingsClear(whilePending?: () => void) {
+    let aborted = false;
+    const put = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+      this: IDBObjectStore,
+      value,
+      key,
+    ) {
+      const request = put.call(this, value, key);
+      if (this.name === CACHE_STATE_STORE && value.hubScope === HUB) {
+        this.transaction.addEventListener("abort", () => {
+          aborted = true;
+        });
+        request.addEventListener("success", () => this.transaction.abort());
+      }
+      return request;
+    });
+    try {
+      let clearing!: ReturnType<typeof clearCachedSessions>;
+      act(() => {
+        clearing = clearCachedSessions();
+      });
+      whilePending?.();
+      await act(async () => expect(await clearing).toEqual({ committed: false }));
+      expect(aborted).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it.each([false, true])(
+    "keeps offline scrollback usable after an aborted Settings Clear (rerender: %s)",
+    async (rerenders) => {
+      resetThreadsStoreForTests();
+      const keys = await openPagedReader(145);
+      const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+      const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+      try {
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys.slice(55));
+        await abortSettingsClear(rerenders ? rerender : undefined);
+        if (rerenders) rerender();
+        expect(shown()).toEqual(keys.slice(55));
+        expect(result.current.hasOlder).toBe(true);
+        await act(() => result.current.loadOlder());
+        expect(shown()).toEqual(keys.slice(5, 105));
+
+        await act(async () => expect(await clearCachedSessions()).toEqual({ committed: true }));
+        expect(result.current.model).toBeUndefined();
+        expect((await currentTranscriptCachePort().getSessionByRef(HUB, REF)).session).toBeUndefined();
+      } finally {
+        unmount();
+        releaseCachedThreadPreview(REF);
+      }
+    },
+  );
+
+  it.each(["before", "during"])("pages through an edit queued %s an aborted Settings Clear", async (when) => {
+    resetThreadsStoreForTests();
+    const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+    setTranscriptCachePortForTests(disk);
+    const rows = Array.from({ length: 125 }, (_, entry) => outlineRow(entry));
+    const client = connectOutlineClient((fake) =>
+      fake.on("thread/read", () =>
+        responseFixture({ turns: turnsFromRows(rows), snapshot: { incarnation: INCARNATION, length: rows.length } }),
+      ),
+    );
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    liveSession().readerPageSize = 50;
+    const { result, rerender, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
+    const shown = () => result.current.model?.turns.flatMap((turn) => turn.items);
+    const edit = () =>
+      act(() => {
+        emitHistory(client, { length: 126, items: [outlineRow(2, 2)] });
+        client.emitStateChange("reconnecting");
+      });
+    try {
+      await act(() => result.current.loadOlder());
+      expect(shown()?.[0]?.id).toBe(rows[35]?.id);
+      if (when === "before") edit();
+      await abortSettingsClear(() => {
+        if (when === "during") {
+          edit();
+          void flushLiveWrite(liveSession());
+        }
+      });
+      rerender();
+      expect(result.current.hasOlder).toBe(true);
+      await act(() => result.current.loadOlder());
+      expect(shown()?.map((item) => item.id)).toEqual(rows.slice(0, 100).map((item) => item.id));
+      expect(result.current.hasOlder).toBe(false);
+      await act(async () => {
+        await flushLiveWrite(liveSession());
+      });
+      expect(shown()?.[2]?.version).toBe(2);
+      expect((await disk.getSessionByRef(HUB, REF)).session?.meta.snapshotLength).toBe(126);
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+      disk.close();
+    }
+  });
 
   it.each(["midpoint", "end", "hidden", "retry"])("keeps the reading line on forward paging: %s", async (trigger) => {
     const hidden = trigger !== "midpoint" ? { from: 19, to: trigger === "hidden" ? 59 : 40 } : undefined;
@@ -1390,17 +1527,16 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each([undefined, "earlier"])("pages back trimmed rows after Settings Clear (cursor: %s)", async (olderCursor) => {
+  it.each([undefined, "earlier", "saved"])("pages trimmed rows after Settings Clear (%s)", async (olderCursor) => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
-    const row = (entry: number, version = 1) =>
-      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 }, version });
-    const rows = Array.from({ length: 85 }, (_, entry) => row(entry));
+    const saved = olderCursor === "saved";
+    const rows = Array.from({ length: 85 }, (_, entry) => outlineRow(entry));
     const snapshot = { incarnation: INCARNATION, length: rows.length };
     const initial = responseFixture({
       snapshot,
-      turns: turnsFromRows(olderCursor ? rows.slice(5) : rows),
+      turns: turnsFromRows(olderCursor ? rows.slice(1) : rows),
       response: olderCursor ? { olderCursor } : {},
     });
     initial.thread.evener.capabilities = { ...initial.thread.evener.capabilities, pageBefore: true };
@@ -1409,7 +1545,9 @@ describe("cached outline open", () => {
       fake.on("thread/read", () => initial);
       fake.on("thread/turns/list", ({ before, cursor }) => {
         requests.push({ before, cursor });
-        return { data: turnsFromRows(rows.slice(0, before?.entry ?? 5)), bootGeneration: "1", epoch: 1, snapshot };
+        const end = before?.entry ?? 1;
+        if (saved) return savedPage(rows, end);
+        return { data: turnsFromRows(rows.slice(0, end)), bootGeneration: "1", epoch: 1, snapshot };
       });
     });
     await threadsStore.getState().ensureThread(REF);
@@ -1418,13 +1556,28 @@ describe("cached outline open", () => {
     const shown = () => result.current.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
     try {
       expect(shown()).toEqual(rows.slice(45).map((row) => row.id));
+      if (saved) {
+        await act(() => result.current.loadOlder());
+        await act(() => result.current.loadOlder());
+        await act(async () => {
+          emitHistory(client, { length: 86, items: [outlineRow(80, 2)] });
+          await flushLiveWrite(liveSession());
+        });
+        await abortSettingsClear();
+        expect(shown()).toEqual(rows.map((row) => row.id));
+        expect(result.current.hasOlder).toBe(false);
+        expect(requests.splice(0)).toEqual([{ cursor: "saved" }]);
+      }
       await act(async () => expect((await clearCachedSessions()).committed).toBe(true));
-      expect(result.current.hasOlder).toBe(true);
-      await act(() => result.current.loadOlder());
-      expect(requests).toEqual([{ before: { entry: 45, item: 0 }, cursor: olderCursor }]);
+      for (const entry of saved ? [45, 5] : [45]) {
+        expect(result.current.hasOlder).toBe(true);
+        expect(shown()).toEqual(rows.slice(entry).map((row) => row.id));
+        await act(() => result.current.loadOlder());
+        expect(requests.splice(0)).toEqual([{ before: { entry, item: 0 }, cursor: saved ? undefined : olderCursor }]);
+      }
       expect(shown()).toEqual(rows.map((row) => row.id));
       await act(async () => {
-        emitHistory(client, { length: 86, items: [row(84, 2)] });
+        emitHistory(client, { length: 87, items: [outlineRow(84, 2)] });
         await settleOutlineWritesForTests();
       });
       expect(result.current.model?.turns[0]?.items.at(-1)?.version).toBe(2);
@@ -1437,18 +1590,114 @@ describe("cached outline open", () => {
     }
   });
 
+  it.each([
+    ["background", 0, false],
+    ["background", 45, false],
+    ["background", 45, true],
+    ["closed", 0, true],
+    ["replaced", 0, false],
+    ["replaced", 45, false],
+  ] as const)(
+    "restores a %s reader on remount after edits and %i appends (saved prefix: %s)",
+    async (owner, count, saved) => {
+      resetThreadsStoreForTests();
+      const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+      setTranscriptCachePortForTests(disk);
+      const row = versionedRow;
+      const rows = Array.from({ length: 85 }, (_, index) => row(index));
+      const snapshot = { incarnation: INCARNATION, length: rows.length };
+      const client = connectOutlineClient((fake) => {
+        fake.on("thread/read", () =>
+          responseFixture({
+            turns: turnsFromRows(saved ? rows.slice(1) : rows),
+            response: saved ? { olderCursor: "earlier" } : {},
+            snapshot,
+          }),
+        );
+        fake.on("thread/turns/list", () => savedPage(rows, 1));
+      });
+      const pane: OpenPaneRecord = { id: "background-return", type: "session", params: { ref: REF }, slot: "main" };
+      const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
+      await threadsStore.getState().ensureThread(REF);
+      const lease = owner === "closed" ? undefined : acquireBackgroundThread(REF);
+      await lease?.ready;
+      await settleOutlineWritesForTests();
+      const session = liveSession();
+      const first = renderHook(() => useTranscript(REF, view));
+      try {
+        await act(() => first.result.current.loadOlder());
+        if (saved) await act(() => first.result.current.loadOlder());
+        expect(first.result.current.model?.turns[0]?.items[2]).toMatchObject({ id: "row_2", version: 1 });
+        view.setCapture({ anchorId: "row_2", anchorOffset: -120, normalizedOffset: 0, followingBottom: false });
+      } finally {
+        first.unmount();
+        threadsStore.getState().releaseThread(REF);
+      }
+      expect(session.readers.size).toBe(0);
+      const appended = Array.from({ length: count }, (_, i) => row(85 + i));
+      const replacement = [...rows, ...appended].slice(-40);
+      if (owner === "replaced") {
+        client.on("thread/read", (params) =>
+          responseFixture({
+            turns: turnsFromRows(replacement),
+            response: {
+              requestGeneration: params.requestGeneration,
+              replacedHeldHistory: true,
+              olderCursor: "earlier",
+            },
+            snapshot: { ...snapshot, length: 86 + count },
+          }),
+        );
+        await threadsStore.getState().refreshThread(REF);
+      } else if (lease) {
+        emitHistory(client, { length: 86 + count, items: [row(2, 2), row(84, 2), ...appended] });
+        await flushLiveWrite(session);
+      } else {
+        expect(outlineSessionForTests(REF)).toBeUndefined();
+        rows[2] = row(2, 2);
+        rows[84] = row(84, 2);
+        await threadsStore.getState().ensureThread(REF);
+        expect(liveSession()).not.toBe(session);
+      }
+      await settleOutlineWritesForTests();
+      const stored = await disk.readOutlineWindow(HUB, REF, 1, { after: { entry: 1, item: 0 } });
+      if (owner === "replaced") expect(stored.window?.items[0]?.transcriptKey).toBe(replacement[0]?.id);
+      else expect(stored.window?.items[0]).toMatchObject({ transcriptKey: "row_2", version: 2 });
+      if (lease) {
+        await threadsStore.getState().ensureThread(REF);
+        expect(liveSession()).toBe(session);
+      }
+      const returned = renderHook(() => useTranscript(REF, view));
+      try {
+        const shown = () => returned.result.current.model?.turns[0]?.items;
+        await waitFor(() => expect(shown()).toBeDefined());
+        if (owner === "replaced") {
+          expect(shown()?.map((item) => item.id)).toEqual(replacement.map((item) => item.id));
+          expect(returned.result.current.hasOlder).toBe(true);
+          return;
+        }
+        if (count) {
+          act(() => returned.result.current.onVisiblePosition?.(rows[80]?.position, rows[84]?.position, true));
+          await waitFor(() => expect(shown()?.at(-1)?.id).toBe(appended.at(-1)?.id));
+        }
+        expect(shown()?.map((item) => item.id)).toEqual([...rows, ...appended].map((item) => item.id));
+        for (const entry of [2, 84]) {
+          expect(shown()?.[entry]).toMatchObject({ id: `row_${entry}`, version: 2, text: row(entry, 2).text });
+        }
+      } finally {
+        returned.unmount();
+        view.dispose();
+        threadsStore.getState().releaseThread(REF);
+        await lease?.release();
+      }
+    },
+  );
+
   it("finishes a local older step during a live edit and keeps later edits and appends current", async () => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
     setTranscriptCachePortForTests(disk);
-    const row = (entry: number, version = 1) =>
-      itemFixture({
-        id: `row_${entry}`,
-        turnId: "turn",
-        position: { entry, item: 0 },
-        version,
-        text: `${entry}:${version}`,
-      });
+    const row = versionedRow;
     const client = connectOutlineClient((fake) =>
       fake.on("thread/read", () =>
         responseFixture({
@@ -1580,7 +1829,68 @@ describe("cached outline open", () => {
     }
   });
 
-  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota"])(
+  it("scrolls both ways across a full reader of saved and cached pages", async () => {
+    resetThreadsStoreForTests();
+    setTranscriptCachePortForTests(new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() }));
+    const rows = Array.from({ length: 210 }, (_, entry) =>
+      itemFixture({ id: `row_${entry}`, turnId: "turn", position: { entry, item: 0 } }),
+    );
+    const snapshot = { incarnation: INCARNATION, length: rows.length };
+    const requests: number[] = [];
+    connectOutlineClient((client) => {
+      client.on("thread/read", () =>
+        responseFixture({ response: { olderCursor: "earlier" }, turns: turnsFromRows(rows.slice(125)), snapshot }),
+      );
+      client.on("thread/turns/list", ({ before }) => {
+        const end = before?.entry ?? 125;
+        requests.push(end);
+        return savedPage(rows, end);
+      });
+    });
+    await threadsStore.getState().ensureThread(REF);
+    await settleOutlineWritesForTests();
+    liveSession().readerPageSize = 43;
+    const { result, unmount } = renderHook(
+      () => [useTranscript(REF, "first"), useTranscript(REF, "second"), useTranscript(REF, "pinned")] as const,
+    );
+    const shown = (pane = 0) => result.current[pane]?.model?.turns.flatMap((turn) => turn.items.map((item) => item.id));
+    const ids = rows.map((row) => row.id);
+    try {
+      await act(() => result.current[2].loadOlder());
+      await act(() => result.current[2].loadOlder());
+      act(() => result.current[2].onVisiblePosition?.(rows[160]?.position, rows[170]?.position));
+      for (const start of [127, 125, 85, 45, 5, 0]) {
+        await act(() => result.current[0].loadOlder());
+        expect(shown()).toEqual(ids.slice(start, start + 86));
+      }
+      expect(result.current[0].hasOlder).toBe(false);
+      expect(shown(2)).toContain(ids[160]);
+      for (const [end, next] of [
+        [86, 125],
+        [125, 168],
+        [168, 210],
+      ] as const) {
+        await act(async () => {
+          result.current[0].onVisiblePosition?.(rows[end - 6]?.position, rows[end - 1]?.position, true);
+        });
+        await waitFor(() => expect(shown()).toEqual(ids.slice(next - 86, next)));
+      }
+      expect(result.current[0].hasNewer).toBe(false);
+      expect(result.current[0].hasOlder).toBe(true);
+      await act(() => result.current[0].loadOlder());
+      expect(shown()).toEqual(ids.slice(81, 167));
+      for (const start of [127, 125, 82, 39, 0]) {
+        await act(() => result.current[1].loadOlder());
+        expect(shown(1)).toEqual(ids.slice(start, start + 86));
+      }
+      expect(requests).toEqual([125, 85, 45, 5]);
+    } finally {
+      unmount();
+      threadsStore.getState().releaseThread(REF);
+    }
+  });
+
+  it.each(["direct", "prefetch", "quota", "prefetch-quota", "find-quota", "direct-saved", "prefetch-saved"])(
     "keeps hub backfill out of another pane's live tail (%s)",
     async (mode) => {
       resetThreadsStoreForTests();
@@ -1595,7 +1905,7 @@ describe("cached outline open", () => {
       );
       const snapshot = { incarnation: INCARNATION, length: rows.length };
       const cursors: unknown[] = [];
-      connectOutlineClient((client) => {
+      const client = connectOutlineClient((client) => {
         client.on("thread/read", () =>
           responseFixture({
             response: { olderCursor: "earlier" },
@@ -1605,11 +1915,21 @@ describe("cached outline open", () => {
         );
         client.on("thread/turns/list", ({ cursor }) => {
           cursors.push(cursor);
-          return { data: turnsFromRows(rows.slice(0, 5)), bootGeneration: "1", epoch: 1, snapshot };
+          const page = { data: turnsFromRows(rows.slice(0, 5)), snapshot };
+          return mode.endsWith("saved")
+            ? {
+                ...page,
+                bootGeneration: "daemonless",
+                epoch: 0,
+                servedFrom: "saved-index",
+                fallbackReason: "live-read-failed",
+              }
+            : { ...page, bootGeneration: "1", epoch: 1 };
         });
       });
       await threadsStore.getState().ensureThread(REF);
       await settleOutlineWritesForTests();
+      if (mode.endsWith("saved")) liveSession().readerPageSize = 46;
       const { result, unmount } = renderHook(
         () => [useTranscript(REF, "scrollback"), useTranscript(REF, "live")] as const,
       );
@@ -1619,6 +1939,8 @@ describe("cached outline open", () => {
         await act(() => result.current[0].loadOlder());
         expect(shown(0)).toEqual(rows.slice(5).map((row) => row.id));
         expect(cursors).toEqual([]);
+        const pinLivePane = () => result.current[1].onVisiblePosition?.(rows[51]?.position, rows[70]?.position);
+        if (mode === "prefetch-saved") act(pinLivePane);
         if (mode.endsWith("quota")) vi.spyOn(disk, "putOutline").mockResolvedValueOnce("skipped");
         if (mode === "quota") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await act(async () => {
@@ -1630,6 +1952,48 @@ describe("cached outline open", () => {
         if (mode === "find-quota") {
           await waitFor(() => expect(result.current[0].findWindow?.model?.turns[0]?.items[0]?.id).toBe(rows[0]?.id));
           act(() => result.current[0].cancelFindOlder());
+        }
+        if (mode.endsWith("saved")) {
+          if (mode === "prefetch-saved") await act(() => result.current[0].loadOlder());
+          const cached = (await disk.getSessionByRef(HUB, REF)).session;
+          expect(cached?.meta).toMatchObject({
+            bootGeneration: "1",
+            epoch: 1,
+            cachedHeader: { olderCursor: "earlier" },
+          });
+          expect(liveSession().oldest?.entry).toBe(5);
+          expect(liveSession().olderCursor).toBe("earlier");
+          expect(shown(0)).toEqual(rows.map((row) => row.id));
+          expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));
+          expect(result.current[0].hasOlder).toBe(false);
+          expect(result.current[1].hasOlder).toBe(true);
+          act(pinLivePane);
+          const next = itemFixture({ id: "row_90", turnId: "turn", position: { entry: 90, item: 0 } });
+          await act(async () => {
+            emitHistory(client, { length: 91, items: [{ ...rows[89]!, version: 2 }, next] });
+            await flushLiveWrite(liveSession());
+            await settleOutlineWritesForTests();
+          });
+          const ids = [...rows, next].map((row) => row.id);
+          expect(result.current[0].model?.turns.at(-1)?.items.at(-2)?.version).toBe(2);
+          expect(shown(0)).toEqual(ids);
+          expect(shown(1)).toEqual(ids.slice(50));
+          expect(result.current[0].tail?.turns.flatMap((turn) => turn.items.map((item) => item.id))).toEqual([
+            ...ids.slice(0, 5),
+            ...ids.slice(-40),
+          ]);
+          await act(() => result.current[1].loadOlder());
+          expect(shown(1)).toEqual(ids);
+          expect(result.current[1].hasOlder).toBe(false);
+          act(() => result.current[1].onVisiblePosition?.(rows[0]?.position, rows[10]?.position));
+          await act(async () => {
+            emitHistory(client, { length: 93, items: [versionedRow(91), versionedRow(92)] });
+            await flushLiveWrite(liveSession());
+          });
+          expect(shown(1)).toEqual([...ids, "row_91"]);
+          expect(result.current[1].hasNewer).toBe(true);
+          expect(cursors).toEqual(["earlier"]);
+          return;
         }
         if (mode.endsWith("quota")) {
           expect(shown(1)).toEqual(rows.slice(-40).map((row) => row.id));

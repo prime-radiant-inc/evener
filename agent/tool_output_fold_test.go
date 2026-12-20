@@ -830,7 +830,7 @@ func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T)
 			},
 		},
 	)
-	sess.turnHistoryBaseline = inFlightBase
+	sess.turnBoundaries.inFlight = inFlightBase
 	sess.pendingToolPreviews = map[string]string{
 		"evicted_old_call": "OLD_PREVIEW_DROPPED",
 		"surviving_call":   "SURVIVING_FULL_PREVIEW_BODY",

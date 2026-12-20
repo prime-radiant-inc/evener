@@ -167,7 +167,7 @@ func TestFinalHistorySnapshotPairsBaselineWithHistory(t *testing.T) {
 	inFlight := assistantThinkingTurn("anthropic", "claude-haiku-4-5", "claude-haiku-4-5")
 	s.mu.Lock()
 	s.history = []schema.Turn{prior, inFlight}
-	s.turnHistoryBaseline = 1
+	s.turnBoundaries.inFlight = 1
 	s.mu.Unlock()
 	// Simulate the G4 interleave directly against the production pairing:
 	// capture historyTurns, then let a competing compaction shrink history
@@ -175,20 +175,20 @@ func TestFinalHistorySnapshotPairsBaselineWithHistory(t *testing.T) {
 	// final snapshot does (both under one lock).
 	s.mu.Lock()
 	s.history = []schema.Turn{inFlight}
-	s.shrinkTurnHistoryBaseline(2, 1, 0)
+	s.turnBoundaries.shrink(2, 1, turnBoundaries{})
 	s.mu.Unlock()
 	// Fixed behavior: the final copy re-pairs the boundary with the history
 	// it guards.
 	s.mu.Lock()
 	historyTurns := append([]schema.Turn{}, s.history...)
-	inFlightFrom := s.turnHistoryBaseline
+	inFlightFrom := s.turnBoundaries.inFlight
 	s.mu.Unlock()
 	if inFlightFrom != 0 {
 		t.Fatalf("re-paired baseline = %d, want 0 (the in-flight turn's position in the shrunk history)", inFlightFrom)
 	}
 	out := expandHistory(historyTurns, replayScope{
 		Instance: "anthropic", Model: "claude-sonnet-4-5", Protocol: registry.ProtocolAnthropic,
-		InFlightFrom: inFlightFrom, protocolOf: replayProtocolOf,
+		boundaries: turnBoundaries{inFlight: inFlightFrom}, protocolOf: replayProtocolOf,
 	})
 	if !hasContentKind(out, llm.ContentThinking) {
 		t.Fatal("in-flight thinking was stripped: the stale boundary escaped the exemption")

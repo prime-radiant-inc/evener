@@ -1,6 +1,7 @@
 package acpprofile
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -194,7 +195,8 @@ type InventoryEntry struct {
 	LaunchBlocked                          bool
 	Connector, ConnectorVersion            string
 	Agent, AgentPath, AgentSource          string
-	// ConfiguredCommand is what a manual entry names when it does not resolve.
+	// ConfiguredCommand is a manual entry's command: the resolved executable
+	// when it exists, otherwise the path the entry names.
 	ConfiguredCommand string
 	Node              string
 	Shadowed          []Candidate
@@ -279,11 +281,8 @@ func inventoryEntry(root string, row registryRow) InventoryEntry {
 	if row.manual {
 		entry.ConfigPath = filepath.Join(root, "acp-harnesses.toml")
 		entry.AgentSource = "manual"
-		if row.Command != "" {
-			entry.Agent, entry.AgentPath = filepath.Base(row.Command), row.Command
-		} else {
-			entry.ConfiguredCommand = row.configured
-		}
+		entry.Agent, entry.AgentPath = row.Agent, row.agentPath
+		entry.ConfiguredCommand = cmp.Or(row.Command, row.configured)
 		return entry
 	}
 	entry.Agent, entry.AgentPath, entry.AgentSource = row.Agent, row.agentPath, "path"

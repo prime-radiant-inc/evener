@@ -50,6 +50,7 @@ struct OverviewInfo: View {
                     used: model.contextUsed, window: model.contextWindow, assumed: model.contextAssumed
                 )
                 .overviewRow(textInset: Metrics.pageMargin)
+                .listRowSeparator(.hidden)
             }
             GroupLabel("Workspace")
                 .frame(maxWidth: .infinity, alignment: .leading)

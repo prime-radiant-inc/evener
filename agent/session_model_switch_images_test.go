@@ -18,6 +18,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
@@ -621,7 +622,7 @@ func TestImageBlindTargetKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T) 
 
 	sess.mu.Lock()
 	history := append([]schema.Turn(nil), sess.history...)
-	baseline := sess.turnHistoryBaseline
+	baseline := sess.turnBoundaries.inFlight
 	sess.mu.Unlock()
 	if got := userImagesInHistory(history); len(got) != 2 {
 		t.Fatalf("live history carries %d user image(s), want the original plus the steering one: the request projection must not mutate stored turns", len(got))
@@ -919,7 +920,8 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
 	}
 	sess.mu.Lock()
-	sess.turnHistoryBaseline = len(sess.history) - 1
+	sess.turnBoundaries.inFlight = len(sess.history) - 1
+	sess.turnBoundaries.image = len(sess.history) - 1
 	// One pending delivery obligation whose skill this session cannot follow
 	// appends a typed failure notification, so the round rebuilds through
 	// rebuildForAppendedSkillTurns.
@@ -961,5 +963,175 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 	sess.mu.Unlock()
 	if images := userImagesInHistory(history); len(images) != 2 {
 		t.Fatalf("live history carries %d user image(s), want the original plus the steering one", len(images))
+	}
+}
+
+// quotaWaitImageSwitchResult is the session and retry request produced by
+// runQuotaWaitImageSwitch, together with the current-turn image payloads.
+type quotaWaitImageSwitchResult struct {
+	sess                       *Session
+	retry                      llm.Request
+	promptImage, steeringImage []byte
+}
+
+// runQuotaWaitImageSwitch drives one vision-model turn whose opening prompt
+// and mid-turn steering both carry images. Its second round hits a usage limit;
+// the user switches to an image-blind model while the call waits. When withOODA
+// is true, an orientation marker is seeded before the turn so it sits between
+// the image and replay boundaries after the switch. Returns the retry request
+// the image-blind target received.
+func runQuotaWaitImageSwitch(t *testing.T, withOODA bool) quotaWaitImageSwitchResult {
+	t.Helper()
+	vision := newAnthropicProfile("claude-opus-4-6")
+	if !vision.AcceptsImageInput() {
+		t.Fatal("test premise: vision profile must accept image input")
+	}
+	blind := newMiniMaxProfile("MiniMax-M2.7")
+	if blind.AcceptsImageInput() {
+		t.Fatal("test premise: blind profile must reject image input")
+	}
+	oldImage := []byte("old-history-png")
+	promptImage := []byte("prompt-png")
+	steeringImage := []byte("steering-png")
+
+	var sess *Session
+	anthropic := newFakeErrAdapter("anthropic", []func(req llm.Request) (llm.Response, error){
+		func(req llm.Request) (llm.Response, error) {
+			if got := sess.consumeSteeringMessage(steeringMessage{
+				Text:   "and this one",
+				Images: []ImageAttachment{{MediaType: "image/png", Data: steeringImage}},
+			}); got != steeringDelivered {
+				t.Errorf("consumeSteeringMessage = %v, want steeringDelivered", got)
+			}
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID: "round-one", Name: "task_list", Arguments: []byte(`{}`), Type: "function",
+			}), nil
+		},
+		func(req llm.Request) (llm.Response, error) {
+			return llm.Response{}, usageLimitError(t, "anthropic", quotaResetAt)
+		},
+	})
+	minimax := newFakeAdapter("minimax", func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCall("done", "ok"))
+	})
+	dir := t.TempDir()
+	policy := llm.RetryPolicy{MaxRetries: 0}
+	clk := agenttest.NewFakeClock()
+	cfg := SessionConfig{
+		StateDir:       dir,
+		LLMRetryPolicy: &policy,
+		ResolveProfile: testResolverFull,
+		clock:          clk,
+	}
+	if withOODA {
+		cfg.ContextStrategy = "ooda"
+	}
+	sess = newSession(t,
+		withAdapter(anthropic),
+		withAdapter(minimax),
+		withProfile(vision),
+		withDir(dir),
+		withStateDir(dir),
+		withConfig(cfg),
+	)
+	sess.appendTurn(schema.TurnUserInput, buildUserInputMessage("what was in the old image?", []ImageAttachment{{
+		MediaType: "image/png", Data: oldImage,
+	}}, nil))
+	if withOODA {
+		mc, ok := sess.strategy.(*contextmgr.OODAStrategy)
+		if !ok {
+			t.Fatalf("expected *contextmgr.OODAStrategy, got %T", sess.strategy)
+		}
+		if err := mc.AfterAction(context.Background(), currentHistory(t, sess), sess.client); err != nil {
+			t.Fatalf("AfterAction: %v", err)
+		}
+	}
+	serveSession(t, sess)
+
+	ctx := tripwireCtx(t)
+	trip := ctx.Done()
+	run := startInput(ctx, sess, "look at this", EntryUserInput, ImageAttachment{MediaType: "image/png", Data: promptImage})
+	run.awaitQuotaWait(t, sess)
+	if withOODA {
+		sess.mu.Lock()
+		history := append([]schema.Turn(nil), sess.history...)
+		imageBaseline := sess.turnBoundaries.image
+		sess.mu.Unlock()
+		markerIdx := indexOfSteeringMarker(history, "[SESSION ORIENTATION]")
+		if markerIdx < 0 {
+			t.Fatal("ooda orientation marker missing before the quota-wait switch — test setup invalid")
+		}
+		if markerIdx < imageBaseline {
+			t.Fatalf("orientation marker at index %d sits before image baseline %d — test setup invalid", markerIdx, imageBaseline)
+		}
+	}
+	if err := sess.SetModel("", "minimax/MiniMax-M2.7"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	run.awaitEnd(t, trip, "the model switch resumes the call")
+	if run.err != nil {
+		t.Fatalf("the input after the switch: %v", run.err)
+	}
+
+	all := append(append([]llm.Request{}, anthropic.Requests()...), minimax.Requests()...)
+	var retry *llm.Request
+	for i := range all {
+		if all[i].Model == "MiniMax-M2.7" {
+			r := all[i]
+			retry = &r
+		}
+	}
+	if retry == nil {
+		t.Fatalf("no retry request on MiniMax-M2.7; anthropic=%d minimax=%d", len(anthropic.Requests()), len(minimax.Requests()))
+	}
+	return quotaWaitImageSwitchResult{
+		sess:          sess,
+		retry:         *retry,
+		promptImage:   promptImage,
+		steeringImage: steeringImage,
+	}
+}
+
+// TestQuotaWaitModelSwitchKeepsCurrentTurnUserImages reproduces #7719: an
+// opening prompt image plus an in-flight steering image are both current-turn
+// attachments when the user switches to a text-only model during a quota wait.
+// Moving the replay-provenance baseline past this turn's rounds must not move
+// the image-ownership boundary: the retry still carries both current-turn
+// images while older history stays projected out, and neither stored history
+// nor the transcript loses an attachment.
+func TestQuotaWaitModelSwitchKeepsCurrentTurnUserImages(t *testing.T) {
+	res := runQuotaWaitImageSwitch(t, false)
+	got := userMessageImages(res.retry)
+	if len(got) != 2 || !bytes.Equal(got[0], res.promptImage) || !bytes.Equal(got[1], res.steeringImage) {
+		t.Fatalf("retry on text-only target received %d user image(s); want both the opening prompt and steering images, with older history projected out", len(got))
+	}
+	res.sess.mu.Lock()
+	history := append([]schema.Turn(nil), res.sess.history...)
+	res.sess.mu.Unlock()
+	if live := userImagesInHistory(history); len(live) != 3 {
+		t.Fatalf("live history carries %d user image(s), want the older historical, opening prompt, and steering images", len(live))
+	}
+	data, err := readTranscriptFull(context.Background(), res.sess.TranscriptPath(), "")
+	if err != nil {
+		t.Fatalf("readTranscriptFull: %v", err)
+	}
+	if persisted := userImagesInHistory(ResumeHistory(data.Entries)); len(persisted) != 3 {
+		t.Fatalf("persisted history carries %d user image(s), want the older historical, opening prompt, and steering images", len(persisted))
+	}
+}
+
+// TestQuotaWaitModelSwitchWithOODAMarkerDoesNotMoveImageBaseline reproduces the
+// reviewer-found divergence in #7719: when ooda refreshes its orientation
+// marker during a full fold, the marker sits between the image-ownership
+// boundary (still at the opening prompt) and the replay boundary (moved to
+// len(history) by the quota-wait switch). The marker removal shifts the replay
+// boundary by one, but must not decrement the image boundary past the opening
+// prompt and let an older historical image survive the image-blind retry
+// projection.
+func TestQuotaWaitModelSwitchWithOODAMarkerDoesNotMoveImageBaseline(t *testing.T) {
+	res := runQuotaWaitImageSwitch(t, true)
+	got := userMessageImages(res.retry)
+	if len(got) != 2 || !bytes.Equal(got[0], res.promptImage) || !bytes.Equal(got[1], res.steeringImage) {
+		t.Fatalf("retry on text-only target received %d user image(s): %q; want only the opening prompt and steering images, with older history projected out", len(got), got)
 	}
 }

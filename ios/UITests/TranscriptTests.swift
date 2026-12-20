@@ -1052,6 +1052,76 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
     }
 
+    /// The long notice, open in its own line, offers on touch and hold the
+    /// menu a message offers: Quote in reply, Select text…, Copy and Share.
+    /// Holding it does not fold it, and a tap folds it after the menu has
+    /// been put away unused and after Copy. It stays one button for
+    /// VoiceOver.
+    func testALongNoticeOpenInItsLineOffersCopyAndStillFoldsOnATap() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        let notices = onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+            .filter { $0.frame.maxY <= warning.frame.minY + 0.5 }
+        XCTAssertGreaterThanOrEqual(notices.count, 2, "the last turn's notices are not on screen")
+        let long = notices[notices.count - 2]
+        let line = long.buttons.firstMatch
+        let folded = try XCTUnwrap(line.value as? String)
+        let open = {
+            line.tap()
+            self.waitUntil("the long notice opens") { line.value as? String != folded }
+            self.waitUntilStill(self.waitFor("transcript"), "the transcript is at rest")
+        }
+        let fold = {
+            line.tap()
+            self.waitUntil("the long notice folds") { line.value as? String == folded }
+            XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
+        }
+
+        // Held, then the menu put away unused.
+        open()
+        XCTAssertEqual(long.buttons.count, 1, "the open notice is not one button for VoiceOver")
+        let opened = try XCTUnwrap(line.value as? String)
+        line.press(forDuration: 1.2)
+        let copy = waitFor("transcript.menu.copy")
+        waitFor("transcript.menu.share")
+        shot("notice-long-open-menu")
+        XCTAssertEqual(line.value as? String, opened, "holding the notice folded it")
+        // Put the menu away with a tap beside it, on the conversation's
+        // heading, which the menu's backdrop covers.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.27)).tap()
+        waitUntilGone(copy)
+        XCTAssertEqual(line.value as? String, opened, "putting the menu away folded the notice")
+        fold()
+
+        // Held again, and copied. The test runner is not allowed to read the
+        // app's pasteboard, so what Copy took is checked by hand.
+        open()
+        line.press(forDuration: 1.2)
+        tap("transcript.menu.copy")
+        waitUntilGone(element("transcript.menu.copy"))
+        XCTAssertEqual(line.value as? String, opened, "copying folded the notice")
+        XCTAssertEqual(long.buttons.count, 1, "the open notice is not one button for VoiceOver")
+        fold()
+    }
+
+    /// Select text… on the long notice opens the selection sheet with the
+    /// notice's words as its row draws them, Markdown punctuation and all.
+    func testSelectTextOnALongNoticeShowsTheWordsItsRowDraws() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        let notices = onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+            .filter { $0.frame.maxY <= warning.frame.minY + 0.5 }
+        XCTAssertGreaterThanOrEqual(notices.count, 2, "the last turn's notices are not on screen")
+        let line = notices[notices.count - 2].buttons.firstMatch
+        let drawn = line.label
+        line.press(forDuration: 1.2)
+        tap("transcript.menu.select")
+        let words = waitFor("quote.text")
+        XCTAssertEqual((words.value as? String) ?? words.label, drawn, "the sheet does not show the notice's words")
+    }
+
     /// At the largest text size the long notice, folded, keeps at most three
     /// lines of its words; open, it shows all of them.
     func testAtTheLargestSizeALongNoticeFoldsToThreeLines() throws {

@@ -21,10 +21,11 @@ struct NoticeWords {
 
     /// Whether the folded text is a command's own output, set as code.
     var foldedIsLiteral = false
-    /// Whether the caption is the notice's whole text, too long for one
-    /// line: folded, the line shows its first words; open, the line itself
-    /// shows the rest, with nothing under it.
-    var opensInPlace = false
+    /// The notice's whole text when the caption is that text, too long for
+    /// one line: folded, the line shows its first words; open, the line
+    /// itself shows the rest, with nothing under it.
+    var wholeText: String?
+    var opensInPlace: Bool { wholeText != nil }
     /// Whether the folded text is notes an agent wrote for an agent, set in
     /// the agent's face.
     var foldedIsAgentNotes = false
@@ -48,11 +49,11 @@ struct NoticeWords {
         mark = notice.failedHook ? .failed : nil
     }
 
-    private init(caption: Text, target: String? = nil, body: String? = nil, opensInPlace: Bool = false) {
+    private init(caption: Text, target: String? = nil, body: String? = nil, wholeText: String? = nil) {
         self.caption = caption
         self.target = target
         self.body = body
-        self.opensInPlace = opensInPlace
+        self.wholeText = wholeText
     }
 
     /// - Parameter folded: the notice's `foldedText`.
@@ -110,7 +111,7 @@ struct NoticeWords {
             }
             // Any other notice is its own words, whatever their length:
             // long ones fold behind their first words.
-            return NoticeWords(caption: Text(verbatim: trimmed), opensInPlace: opensInItsLine)
+            return NoticeWords(caption: Text(verbatim: trimmed), wholeText: opensInItsLine ? trimmed : nil)
         case nil:
             // An informational warning.
             return NoticeWords(caption: Text(verbatim: notice.text))

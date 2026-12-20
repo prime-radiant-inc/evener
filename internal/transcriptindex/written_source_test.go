@@ -358,6 +358,63 @@ func TestV22ProjectionSidecarRebuildsSkillOutlineTarget(t *testing.T) {
 	}
 }
 
+// TestV24ProjectionSidecarRebuildsShellBackgroundReceipt pins the v24 bump: a
+// v23 sidecar stored a shell row's cleared output, losing the bounded receipt
+// and job id a collapsed row resolves its job from, so opening it must rebuild
+// rather than serve the stale outline.
+func TestV24ProjectionSidecarRebuildsShellBackgroundReceipt(t *testing.T) {
+	jobID := "job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5"
+	output := strings.Repeat("working\n", 100) + "[running in background as " + jobID + "]\n13132 bytes"
+	want := "[running in background as " + jobID + "]"
+	fx := fixture{
+		name:   "v23-shell-background-receipt",
+		header: transcript.Header{SessionID: "v23-shell-background-receipt", CreatedAt: fixtureClock, ProfileID: "p", Model: "m"},
+		lines: []fixtureLine{
+			entryLine(opens("turn_bg", schema.TurnSpanExecution, user("start a job"))),
+			entryLine(inTurn("turn_bg", assistant(callRaw("shell_bg", "shell", `{"command":"sleep 100"}`)))),
+			entryLine(inTurn("turn_bg", results(result("shell_bg", "shell", output)))),
+		},
+	}
+	path := writeFixture(t, fx)
+	dir := t.TempDir()
+	x := openIndex(t, path, dir)
+	var stored appwire.ThreadItem
+	for _, item := range storedOutlineItems(t, x) {
+		if item.CallID == "shell_bg" {
+			stored = item
+			break
+		}
+	}
+	if stored.CallID == "" {
+		t.Fatal("shell background row has no stored outline")
+	}
+	if stored.Output != want || !stored.BodyOmitted || stored.BodyBytes != len(output) {
+		t.Fatalf("stored shell outline Output = %q, BodyOmitted = %v, BodyBytes = %d; want %q/%v/%d",
+			stored.Output, stored.BodyOmitted, stored.BodyBytes, want, true, len(output))
+	}
+	if err := x.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rewriteMetaField(t, dir, "projection",
+		strconv.Quote("transcript-read-model-v23:"+schemaID+":format"+strconv.Itoa(formatVersion)))
+
+	reopened := openIndex(t, path, dir)
+	if reopened.rebuilds != 1 {
+		t.Fatalf("builds = %d, want the v23 sidecar rebuilt, not served", reopened.rebuilds)
+	}
+	window, err := reopened.Outline(10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlined := findOutlineCandidate(t, window, func(item appwire.ThreadItem) bool {
+		return item.CallID == "shell_bg"
+	}).Item
+	if outlined.Output != want || !outlined.BodyOmitted || outlined.BodyBytes != len(output) {
+		t.Fatalf("rebuilt shell outline Output = %q, BodyOmitted = %v, BodyBytes = %d; want %q/%v/%d",
+			outlined.Output, outlined.BodyOmitted, outlined.BodyBytes, want, true, len(output))
+	}
+}
+
 func assertWatchDeliveryWarning(t *testing.T, label string, meta *appwire.ThreadItemOutlineMeta) {
 	t.Helper()
 	if meta == nil || len(meta.NotificationHeaders) != 1 {

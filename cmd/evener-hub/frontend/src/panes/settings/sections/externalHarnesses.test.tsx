@@ -430,6 +430,56 @@ test("a row reports the resolved connector and agent facts from the wire", async
   expect(action("remove")).toBeTruthy();
 });
 
+test("a manual row shows its configured command and reports an agent only when identified", async () => {
+  const fake = start(false);
+  fake.on(
+    "evener/host/request",
+    () =>
+      ({
+        host: "beta",
+        account,
+        entries: [
+          {
+            id: "codex",
+            label: "Codex manual fixture",
+            builtIn: true,
+            manual: true,
+            registered: true,
+            installed: true,
+            configuredCommand: "/opt/bin/codex-acp",
+            agent: "codex",
+            agentPath: "/usr/local/bin/codex",
+            agentSource: "manual",
+            agentVersion: "1.2.3",
+          },
+          {
+            id: "office",
+            label: "Office fixture",
+            builtIn: false,
+            manual: true,
+            registered: true,
+            installed: true,
+            configuredCommand: "/opt/agents/bin/claude-agent-acp",
+            agentSource: "manual",
+            configPath: "/srv/acp-harnesses.toml",
+          },
+        ],
+      }) as never,
+  );
+  mount();
+  await screen.findByText("Codex manual fixture");
+  const codex = row("codex");
+  expect(codex.querySelector("[data-configured-command] code")?.textContent).toBe("/opt/bin/codex-acp");
+  expect(codex.querySelector("[data-agent]")?.textContent).toContain("codex");
+  expect(codex.querySelector("[data-agent-version]")?.textContent).toBe("1.2.3");
+  expect(codex.querySelector("[data-agent-path]")?.textContent).toBe("/usr/local/bin/codex");
+  expect(codex.querySelector("[data-agent-source]")?.textContent).toContain("manual");
+  const office = row("office");
+  expect(office.querySelector("[data-configured-command] code")?.textContent).toBe("/opt/agents/bin/claude-agent-acp");
+  expect(office.querySelector("[data-agent]")).toBeNull();
+  expect(office.querySelector("[data-agent-path]")).toBeNull();
+});
+
 test("a remove operation names its own stage, including the failed stage", async () => {
   const remove = (id: string, stage: string, failedStage?: string) => ({
     ...pi,

@@ -10,6 +10,7 @@ import type {
   ThreadItemPosition,
 } from "@evener/appwire-client";
 import {
+  backgroundJobIdOf,
   htmlDisplayID,
   itemIsIdentityOnly,
   itemTextPresence,
@@ -577,6 +578,66 @@ describe("normalizeItemToOutline", () => {
     expect(outline.output).toBe("");
     expect(outline.bodyOmitted).toBe(true);
     expect(item.argumentsJSON).toBe(args);
+  });
+
+  test("preserves a shell background receipt when stripping output", () => {
+    const jobId = "job_03596RDbbLd3edN0mLdwAG_MVM479l0rYd5";
+    const output = `${"working\n".repeat(100)}[running in background as ${jobId}]\n13132 bytes`;
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "shell",
+        argumentsJson: JSON.stringify({ command: "sleep 100" }),
+        output,
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.output).toBe(`[running in background as ${jobId}]`);
+    expect(outline.bodyOmitted).toBe(true);
+    expect(outline.bodyBytes).toBe(new TextEncoder().encode(output).byteLength);
+    expect(backgroundJobIdOf(outline)).toBe(jobId);
+    expect(item.output).toBe(output);
+  });
+
+  test.each(["exec_command", "run_shell_command"])(
+    "keeps only the bounded shell receipt for an on-demand %s outline",
+    (toolName) => {
+      const jobId = "job_prom_wait";
+      const output =
+        `waited\n[the foreground wait ended after 2s · read_transcript(transcript_ref="job:${jobId}") · ` +
+        `completion arrives by notification — do not relaunch or poll · still running as ${jobId}]`;
+      const item = bodyOf(
+        wireItem(1, "", {
+          type: "commandExecution",
+          toolName,
+          argumentsJson: JSON.stringify({ cmd: "sleep 100" }),
+          output,
+        }),
+      );
+      const outline = normalizeItemToOutline(item, "on-demand");
+
+      expect(outline.output).toBe(`[still running as ${jobId}]`);
+      expect(outline.argumentsJSON).toBe("");
+      expect(outline.bodyOmitted).toBe(true);
+      expect(backgroundJobIdOf(outline)).toBe(jobId);
+    },
+  );
+
+  test("does not keep a receipt on a non-shell tool", () => {
+    const output = `${"working\n".repeat(100)}[running in background as job_not_shell]`;
+    const item = bodyOf(
+      wireItem(1, "", {
+        type: "commandExecution",
+        toolName: "read_file",
+        argumentsJson: JSON.stringify({ path: "a.go" }),
+        output,
+      }),
+    );
+    const outline = normalizeItemToOutline(item);
+
+    expect(outline.output).toBe("");
+    expect(outline.bodyOmitted).toBe(true);
   });
 
   test.each([

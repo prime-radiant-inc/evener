@@ -2686,9 +2686,11 @@ func (s *Session) acceptUserInputWithSkillSelection(ctx context.Context, input s
 	// UserPromptSubmit: a steer admitted while that hook blocks lands after
 	// this index, so it stays part of the in-flight turn and an image-blind
 	// target keeps its attachments in the first request. Round zero must not
-	// overwrite the boundary with one that already includes that steer.
+	// overwrite the boundary with one that already includes that steer. The
+	// image-ownership baseline is captured with it and stays put when a later
+	// model switch moves the replay boundary (#7719).
 	s.mu.Lock()
-	s.turnHistoryBaseline = len(s.history)
+	s.turnBoundaries.capture(len(s.history))
 	s.turnBaselineCaptured = true
 	s.mu.Unlock()
 	if queuedIdentity.ClientMutationID == "" {
