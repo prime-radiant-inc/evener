@@ -7,9 +7,12 @@ export type TranscriptReadRole = "session" | "transcript" | "cascade";
 /** The bounded outline page a reader has walked away from the warm tail. */
 export interface TranscriptReaderPage {
   readonly session: OutlineSession;
+  readonly storedAuthority: OutlineSession["storedAuthority"];
+  readonly oldestCached: OutlineSession["oldest"];
   readonly viewId: string;
   readonly turns: TurnModel[];
   readonly hasNewer: boolean;
+  readonly requestedOlder?: boolean;
   readonly offEnd: boolean;
 }
 export interface TranscriptReadView {

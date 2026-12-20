@@ -1726,7 +1726,7 @@ func stampHubThreadKind(cfg hubcore.WebConfig, thread appwire.Thread) appwire.Th
 	if err != nil || ref.SourceID != appwire.LocalSourceID {
 		return thread
 	}
-	entry, ok := cfg.Past.Find(ref.ThreadID)
+	entry, ok := cfg.Past.FindForRead(ref.ThreadID)
 	if !ok {
 		return thread
 	}

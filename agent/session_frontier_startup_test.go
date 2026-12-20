@@ -84,9 +84,9 @@ func TestExecutionFrontierStartupCleanup(t *testing.T) {
 			case "constructor-failure":
 				s.abortFrontierStartup()
 			case "close":
-				s.closeEventStream(tripwireCtx(t))
+				s.closeEventStream(tripwireCtx(t), s.observeEventStreamJoins())
 			case "start-after-close":
-				s.closeEventStream(tripwireCtx(t))
+				s.closeEventStream(tripwireCtx(t), s.observeEventStreamJoins())
 				s.descendantEvent = func(ev events.SessionEvent) { t.Errorf("closed stream forwarded event: %+v", ev) }
 				s.emitSessionStartEnvelope(events.SessionStartData{CurrentWork: &events.CurrentWorkSeedData{}}, nil)
 			case "cancel":
@@ -168,7 +168,7 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 		t.Fatalf("runtime record=%+v err=%v", rec, err)
 	}
 	await("turn_m603")
-	s.closeEventStream(tripwireCtx(t))
+	s.closeEventStream(tripwireCtx(t), s.observeEventStreamJoins())
 	select {
 	case ev := <-forwarded:
 		t.Fatalf("duplicate forwarded event after worker joined: %+v", ev)

@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"reflect"
@@ -49,7 +50,7 @@ func TestPastRowCarriesEveryShownMetaField(t *testing.T) {
 	writeMeta(t, proj, wantMeta)
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	rows, entries := idx.Rows(), idx.All()
@@ -87,7 +88,7 @@ func TestPastRowsPreserveOrderAndStateDir(t *testing.T) {
 	writeMeta(t, hubtest.ProjectDir(t, dir, "bravo"), schema.SessionMeta{ID: middle, UpdatedAt: time.Unix(1_700_000_100, 0).UTC()})
 
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	rows, entries := idx.Rows(), idx.All()
@@ -163,7 +164,7 @@ func TestSlimRowsDoNotRetainDetailFields(t *testing.T) {
 		TurnBudgetWarningEmitted: true,
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.ftsMu.Lock()
@@ -198,7 +199,7 @@ func TestFTSPublishBaselineSharesRows(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.ftsMu.Lock()
@@ -208,7 +209,7 @@ func TestFTSPublishBaselineSharesRows(t *testing.T) {
 		t.Fatalf("published baseline holds %d rows, index holds %d", len(published), idx.Len())
 	}
 	before := readFTSContent(t, dbPath)
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("second Rebuild: %v", err)
 	}
 	after := readFTSContent(t, dbPath)
@@ -232,7 +233,7 @@ func TestFTSSearchRepairSharesRows(t *testing.T) {
 	})
 	dbPath := filepath.Join(dir, "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	// A stale mirror is what Search repairs through ensureFTSFresh.
@@ -296,7 +297,7 @@ func TestMetaForLoadsTheOnDiskRevision(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0).UTC()
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "indexed", Revision: 1, UpdatedAt: base})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	entry, ok := idx.Find(id)
@@ -329,7 +330,7 @@ func TestMetaForDoesNotHoldTheIndexLock(t *testing.T) {
 	id := hubtest.SessionID(t)
 	writeMeta(t, proj, schema.SessionMeta{ID: id, Name: "lockfree", UpdatedAt: time.Unix(1_700_000_000, 0).UTC()})
 	idx := closeOnCleanup(t, NewPastIndex(filepath.Join(dir, "*")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	entry, ok := idx.Find(id)
@@ -359,7 +360,7 @@ func TestMetaForDoesNotHoldTheIndexLock(t *testing.T) {
 		if len(idx.Rows()) != 1 || idx.Len() != 1 {
 			t.Error("the index did not serve its rows while a detail load was blocked")
 		}
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Errorf("Rebuild while a detail load was blocked: %v", err)
 		}
 	}()
@@ -389,7 +390,7 @@ func TestFTSPublishBaselineSharesTheInstalledSlice(t *testing.T) {
 		EnvInfo:        schema.EnvironmentInfo{WorkingDir: "/work/share"},
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(dir, "*"), filepath.Join(dir, "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	before, ok := idx.Find(id)

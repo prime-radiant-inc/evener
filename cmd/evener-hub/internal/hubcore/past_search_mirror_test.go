@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -27,7 +28,7 @@ func searchContractIndex(t *testing.T, id, prompt string) (*PastIndex, string) {
 		UpdatedAt:      time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	return idx, id
@@ -98,7 +99,7 @@ func TestFTSReplacementsFollowSessionAcrossRankChanges(t *testing.T) {
 	writeMeta(t, project, a)
 	writeMeta(t, project, b)
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	assertOrder := func() {
@@ -204,7 +205,7 @@ func TestSearchKeepsASlashTermLiteral(t *testing.T) {
 		UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	results := idx.Search("work/repo", 10, 0)
@@ -310,7 +311,7 @@ func TestFTSDeltaRefreshesAPromptBeyondAnUnchangedPrefix(t *testing.T) {
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.UpdateMeta(id, schema.SessionMeta{
@@ -438,7 +439,7 @@ func TestFTSRefreshOneReusesCommittedDeltaDuringOverlap(t *testing.T) {
 				writeMeta(t, project, schema.SessionMeta{ID: id, OriginalPrompt: header + "старый"})
 			}
 			idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-			if _, err := idx.Rebuild(); err != nil {
+			if _, err := idx.RebuildContext(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			decodes := countRebuildDecodes(t)
@@ -570,7 +571,7 @@ func TestFTSRepairReadsTheNewestPrompt(t *testing.T) {
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	changed := strings.Repeat("filler words before the interesting part ", 40) + "needle-after-repair"
@@ -618,7 +619,7 @@ func TestFTSRepairRereadsTheMetadataInsteadOfTheMirror(t *testing.T) {
 	})
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	writeMeta(t, project, schema.SessionMeta{
@@ -663,7 +664,7 @@ func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
 		ID: id, OriginalPrompt: prompt, UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 	})
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	writeMeta(t, project, schema.SessionMeta{
@@ -677,7 +678,7 @@ func TestFTSRepairAfterAFailedPublishReadsTheNewestPrompt(t *testing.T) {
 	idx.mu.Lock()
 	idx.openDB = func(_, _ string) (*sql.DB, error) { return nil, errors.New("db unavailable") }
 	idx.mu.Unlock()
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	idx.mu.Lock()
@@ -723,7 +724,7 @@ func TestFTSRebuildPublishesTheScannedPromptWithoutMetaFor(t *testing.T) {
 		return previousScanLoad(stateDir, sessionID)
 	}
 	t.Cleanup(func() { loadSessionMetaForRebuild = previousScanLoad })
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	if got := scanLoads.Load(); got != 1 {
@@ -750,7 +751,7 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 			ID: id, Name: "Réconciliation", UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
 		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatalf("Rebuild: %v", err)
 		}
 		if results := idx.Search("re", 10, 0); !containsEntryID(results, id) {
@@ -770,7 +771,7 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 			ID: costume, OriginalPrompt: norm.NFD.String("의상"), UpdatedAt: time.Unix(1_700_000_100, 0).UTC(),
 		})
 		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatalf("Rebuild: %v", err)
 		}
 		results := idx.Search(norm.NFD.String("의사"), 10, 0)
@@ -791,7 +792,7 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
 		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatalf("Rebuild: %v", err)
 		}
 		if results := idx.Search("ui flicker", 10, 0); !containsEntryID(results, id) {
@@ -822,7 +823,7 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
 		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatalf("Rebuild: %v", err)
 		}
 		if results := idx.Search("☀️", 10, 0); !containsEntryID(results, id) {
@@ -842,7 +843,7 @@ func TestSearchFoldsTheResidentFallback(t *testing.T) {
 			UpdatedAt: time.Unix(1_700_000_000, 0).UTC(),
 		})
 		idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), filepath.Join(t.TempDir(), "index.db")))
-		if _, err := idx.Rebuild(); err != nil {
+		if _, err := idx.RebuildContext(context.Background()); err != nil {
 			t.Fatalf("Rebuild: %v", err)
 		}
 		if results := idx.Search("UI, settings", 10, 0); !containsEntryID(results, id) {
@@ -861,7 +862,7 @@ func TestFTSMirrorPublishesTheFoldedRowText(t *testing.T) {
 	project := hubtest.ProjectDir(t, root, "folded")
 	dbPath := filepath.Join(t.TempDir(), "index.db")
 	idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-	if _, err := idx.Rebuild(); err != nil {
+	if _, err := idx.RebuildContext(context.Background()); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	writeMeta(t, project, schema.SessionMeta{
@@ -922,7 +923,7 @@ tokenize='trigram')`,
 				t.Fatalf("close legacy mirror: %v", err)
 			}
 			idx := closeOnCleanup(t, NewPastIndexWithDB(filepath.Join(root, "*"), dbPath))
-			if _, err := idx.Rebuild(); err != nil {
+			if _, err := idx.RebuildContext(context.Background()); err != nil {
 				t.Fatalf("Rebuild: %v", err)
 			}
 			results, ok := idx.searchFTS("reconciliation")

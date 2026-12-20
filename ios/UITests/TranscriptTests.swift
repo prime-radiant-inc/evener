@@ -725,7 +725,7 @@ final class TranscriptTests: EvenerUITestCase {
     }
 
     func testAnOpenedImageReadShowsItsImageInsideTheBlockAboveItsDetailsRow() {
-        // The launch-time session opens with a read of an image.
+        // The launch-time session's first call is a read of an image.
         launch("-demo", "-session", "local:56cebc86a2563f2e8ba968", "-sheet", "settings")
         setTranscriptVerbosity("intent")
         waitFor("transcript.row.assistant")
@@ -1006,6 +1006,149 @@ final class TranscriptTests: EvenerUITestCase {
         XCTAssertLessThan(failed.frame.midY, hook.frame.minY + Self.rowSlot, "the failed mark left the hook's line")
     }
 
+    // MARK: What stays open
+
+    /// Opens the first call of the transcript-rows conversation's first
+    /// stretch at Chat, where the stretch arrives closed. Returns the
+    /// stretch's count line and the call.
+    private func openACallInAClosedStretch() throws -> (header: XCUIElement, call: XCUIElement) {
+        let header = try openFailingActionGroup("chat")
+        header.tap()
+        let call = element(waitFor(first("transcript.call.")).identifier)
+        call.buttons["transcript.step"].firstMatch.tap()
+        waitFor(first("transcript.step.evidence", in: call))
+        return (header, call)
+    }
+
+    /// Leaves the conversation for the Board and opens it again from its row.
+    private func leaveAndReturn() {
+        let title = waitFor("conversation.title").label
+        backToTheBoard()
+        openFromTheBoard(titled: title)
+    }
+
+    /// Opens the session titled `title` from its row on the Board.
+    private func openFromTheBoard(titled title: String) {
+        let row = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "board.row.", title)).firstMatch
+        // An older conversation's row is further down the Board.
+        waitFor("board")
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
+        waitFor(row).tap()
+        waitFor("transcript")
+    }
+
+    func testClosingAStretchKeepsWhatWasOpenInsideIt() throws {
+        let (header, call) = try openACallInAClosedStretch()
+        let details = first("transcript.step.evidence", in: call)
+        header.tap()
+        waitUntilGone(call)
+        header.tap()
+        // The call comes back open, its details under it.
+        waitFor(details)
+        shot("stretch-reopened-with-its-call-open")
+    }
+
+    func testWhatTheReaderOpenedStaysThroughLeavingUntilTheyPickALevel() throws {
+        let (_, call) = try openACallInAClosedStretch()
+        let identifier = call.identifier
+        let title = waitFor("conversation.title").label
+        leaveAndReturn()
+        // The stretch and the call inside it are open as they were left.
+        waitFor(first("transcript.step.evidence", in: element(identifier)))
+
+        backToTheBoard()
+        tap("board.settings")
+        setTranscriptVerbosity("intent")
+        openFromTheBoard(titled: title)
+        // A level picked on the phone sets every row to its defaults: at
+        // Intent the stretch is open and its calls are closed.
+        let reset = waitFor(element(identifier))
+        waitUntilStill(reset, "the transcript is at rest")
+        XCTAssertFalse(first("transcript.step.evidence", in: reset).exists, "the call stayed open under a new level")
+    }
+
+    /// The steer on screen that delivers a job's ending and a notification
+    /// that folds, read back to from the live end.
+    private func steerOfAnEndingAndAFold() throws -> XCUIElement {
+        let transcript = waitFor("transcript")
+        let folds = { (row: XCUIElement) in
+            row.buttons.count == 1 && !row.buttons.firstMatch.identifier.hasPrefix("transcript.")
+        }
+        for _ in 0..<16 {
+            waitUntilStill(transcript, "the transcript is at rest")
+            let room = readableArea().maxY - 200
+            let steer = onScreen(NSPredicate(format: "identifier == %@", "transcript.notifications")).first { steer in
+                let rows = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
+                    .allElementsBoundByIndex
+                return rows.count == 2 && rows.contains(where: folds)
+                    && steer.descendants(matching: .any)["transcript.go.job"].exists && steer.frame.maxY <= room
+            }
+            if let steer { return steer }
+            drag(transcript, by: 160)
+        }
+        return try XCTUnwrap(nil as XCUIElement?, "no steer delivers a job's ending beside a notification that folds")
+    }
+
+    func testAReminderDeliveredWithAJobsEndingFoldsOnItsOwn() throws {
+        // The launch-time conversation, which no other test counts.
+        launch("-demo", "transcript-rows", "-session", "local:56cebc86a2563f2e8ba968")
+        let steer = try steerOfAnEndingAndAFold()
+        let reminder = steer.descendants(matching: .any).matching(identifier: "transcript.notification")
+            .allElementsBoundByIndex.first { !$0.descendants(matching: .any)["transcript.go.job"].exists }
+        let fold = try XCTUnwrap(reminder).buttons.firstMatch
+        let opened = steer.descendants(matching: .any)["transcript.opened"].firstMatch
+        XCTAssertFalse(opened.exists)
+
+        // The job's ending still goes to its job's log. It is checked first:
+        // at the live end the opened reminder pushes the ending up, under
+        // the conversation's heading.
+        first("transcript.go.job", in: steer).tap()
+        waitFor("jobLog.command")
+        tap("BackButton")
+        waitFor(fold)
+        XCTAssertFalse(opened.exists)
+
+        fold.tap()
+        waitFor(opened)
+        XCTAssertEqual(steer.descendants(matching: .any).matching(identifier: "transcript.opened").count, 1,
+                       "opening the reminder opened another row")
+        shot("reminder-open-beside-a-jobs-ending")
+        // At the live end the opened words push the reminder's line up,
+        // under the conversation's heading; reading back brings it into view.
+        drag(waitFor("transcript"), by: 160)
+        fold.tap()
+        waitUntilGone(opened)
+        shot("reminder-folded-beside-a-jobs-ending")
+    }
+
+    func testAGrownPreviewStaysGrownAfterLeavingAndReturning() {
+        // The docs-move conversation, which no other test counts.
+        launch("-demo", "transcript-rows", "-session", "local:03d57ca6c08a971992a95c", "-sheet", "settings")
+        setTranscriptVerbosity("intent")
+        // The failed link check's report is longer than a preview shows.
+        let call = revealRecordedCall("docs__check_links")
+        let message = first("transcript.toolOutput", in: call)
+        let more = first("tool.showMore", in: call)
+        // Read on to the end of what the preview shows.
+        let transcript = waitFor("transcript")
+        for _ in 0..<40 where !(more.exists && more.frame.maxY < readableArea().maxY - 40 && more.isHittable) {
+            drag(transcript, by: -400)
+        }
+        waitUntilStill(waitFor(more), "the transcript is at rest")
+        let before = message.frame.height
+        more.tap()
+        waitUntil("the preview grows") { message.frame.height > before }
+        let grown = message.frame.height
+        shot("preview-grown")
+
+        leaveAndReturn()
+        let returned = first("transcript.toolOutput", in: element(call.identifier))
+        waitFor(returned)
+        XCTAssertEqual(returned.frame.height, grown, accuracy: 1, "the preview went back to its first length")
+        shot("preview-grown-after-returning")
+    }
+
     /// The transcript-rows conversation's last turn holds a system notice too
     /// long for one line, then a short one, then an error and a warning. The
     /// long one is a row that folds
@@ -1050,6 +1193,76 @@ final class TranscriptTests: EvenerUITestCase {
         line.tap()
         waitUntil("the long notice folds") { line.value as? String == folded }
         XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
+    }
+
+    /// The long notice, open in its own line, offers on touch and hold the
+    /// menu a message offers: Quote in reply, Select text…, Copy and Share.
+    /// Holding it does not fold it, and a tap folds it after the menu has
+    /// been put away unused and after Copy. It stays one button for
+    /// VoiceOver.
+    func testALongNoticeOpenInItsLineOffersCopyAndStillFoldsOnATap() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        let notices = onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+            .filter { $0.frame.maxY <= warning.frame.minY + 0.5 }
+        XCTAssertGreaterThanOrEqual(notices.count, 2, "the last turn's notices are not on screen")
+        let long = notices[notices.count - 2]
+        let line = long.buttons.firstMatch
+        let folded = try XCTUnwrap(line.value as? String)
+        let open = {
+            line.tap()
+            self.waitUntil("the long notice opens") { line.value as? String != folded }
+            self.waitUntilStill(self.waitFor("transcript"), "the transcript is at rest")
+        }
+        let fold = {
+            line.tap()
+            self.waitUntil("the long notice folds") { line.value as? String == folded }
+            XCTAssertEqual(long.frame.height, Self.rowSlot, accuracy: 0.5, "the notice does not fold back to one row")
+        }
+
+        // Held, then the menu put away unused.
+        open()
+        XCTAssertEqual(long.buttons.count, 1, "the open notice is not one button for VoiceOver")
+        let opened = try XCTUnwrap(line.value as? String)
+        line.press(forDuration: 1.2)
+        let copy = waitFor("transcript.menu.copy")
+        waitFor("transcript.menu.share")
+        shot("notice-long-open-menu")
+        XCTAssertEqual(line.value as? String, opened, "holding the notice folded it")
+        // Put the menu away with a tap beside it, on the conversation's
+        // heading, which the menu's backdrop covers.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.27)).tap()
+        waitUntilGone(copy)
+        XCTAssertEqual(line.value as? String, opened, "putting the menu away folded the notice")
+        fold()
+
+        // Held again, and copied. The test runner is not allowed to read the
+        // app's pasteboard, so what Copy took is checked by hand.
+        open()
+        line.press(forDuration: 1.2)
+        tap("transcript.menu.copy")
+        waitUntilGone(element("transcript.menu.copy"))
+        XCTAssertEqual(line.value as? String, opened, "copying folded the notice")
+        XCTAssertEqual(long.buttons.count, 1, "the open notice is not one button for VoiceOver")
+        fold()
+    }
+
+    /// Select text… on the long notice opens the selection sheet with the
+    /// notice's words as its row draws them, Markdown punctuation and all.
+    func testSelectTextOnALongNoticeShowsTheWordsItsRowDraws() throws {
+        launch("-demo", "transcript-rows", "-session", "transcript-rows")
+        let warning = waitFor("transcript.row.warning")
+        waitUntilStill(waitFor("transcript"), "the transcript is at rest")
+        let notices = onScreen(NSPredicate(format: "identifier == 'transcript.row.notice'"))
+            .filter { $0.frame.maxY <= warning.frame.minY + 0.5 }
+        XCTAssertGreaterThanOrEqual(notices.count, 2, "the last turn's notices are not on screen")
+        let line = notices[notices.count - 2].buttons.firstMatch
+        let drawn = line.label
+        line.press(forDuration: 1.2)
+        tap("transcript.menu.select")
+        let words = waitFor("quote.text")
+        XCTAssertEqual((words.value as? String) ?? words.label, drawn, "the sheet does not show the notice's words")
     }
 
     /// At the largest text size the long notice, folded, keeps at most three
@@ -2254,6 +2467,19 @@ final class TranscriptTests: EvenerUITestCase {
              timeout: Self.patience)
         XCTAssertTrue(passage.isHittable)
         shot("whole-transcript-match")
+    }
+
+    /// Typed in one burst right after launch and a level change, while the
+    /// first search is still settling, every key stays in Find's field.
+    func testFindKeepsEveryKeyTypedRightAfterLaunchAndALevelChange() {
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity("tools")
+        waitFor("transcript.row.assistant")
+        tap("conversation.find")
+        waitForKeyboard()
+        let typed = "maxAttempts"
+        type(typed, into: "find.field")
+        XCTAssertEqual(element("find.field").value as? String, typed)
     }
 
     func testFindStepsThroughTheMatches() {

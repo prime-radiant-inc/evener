@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -376,6 +377,100 @@ func coldReplacementTruncatedRead(t *testing.T) (*sessionOperations, string, app
 	return operations, ref, truncatedItemWithCursor(t, read)
 }
 
+// fetchedThreadItem drains a truncated item's fetch pages and decodes the item
+// they reassemble.
+func fetchedThreadItem(t *testing.T, operations *sessionOperations, ref, fetchCursor string) appwire.ThreadItem {
+	t.Helper()
+	return decodeFetchedThreadItem(t, fetchAllItemBytes(t, operations, ref, fetchCursor))
+}
+
+func decodeFetchedThreadItem(t *testing.T, fetched []byte) appwire.ThreadItem {
+	t.Helper()
+	var restored appwire.ThreadItem
+	if err := json.Unmarshal(fetched, &restored); err != nil {
+		t.Fatalf("fetched bytes are not an item: %v", err)
+	}
+	return restored
+}
+
+func requireFetchedReplacementItemBytes(t *testing.T, fetched []byte) {
+	t.Helper()
+	restored := decodeFetchedThreadItem(t, fetched)
+	want := strings.TrimSpace(coldReplacementWithheldItem)
+	if restored.Text != want {
+		t.Fatalf("fetched item text = %d bytes, want the replacement turn's %d withheld bytes", len(restored.Text), len(want))
+	}
+}
+
+// requireFetchedReplacementItem checks that fetchCursor reassembles the
+// replacement turn's truncated text.
+func requireFetchedReplacementItem(t *testing.T, operations *sessionOperations, ref, fetchCursor string) {
+	t.Helper()
+	requireFetchedReplacementItemBytes(t, fetchAllItemBytes(t, operations, ref, fetchCursor))
+}
+
+// retainedJournalForFetchCursor decodes fetchCursor and reports the journal
+// recorded for its retained entry and whether the entry is still retained.
+func retainedJournalForFetchCursor(t *testing.T, operations *sessionOperations, ref, fetchCursor string) (string, bool) {
+	t.Helper()
+	cursor, _, err := appitempaging.DecodeFetchCursorForRef(fetchCursor, ref)
+	if err != nil {
+		t.Fatalf("decode minted fetch cursor: %v", err)
+	}
+	return operations.canonicalItemStore().journalTarget(cursor.Token)
+}
+
+// requireRetainedJournal asserts that fetchCursor's retained entry still
+// exists and recorded want as its journal.
+func requireRetainedJournal(t *testing.T, operations *sessionOperations, ref, fetchCursor, want string) {
+	t.Helper()
+	got, ok := retainedJournalForFetchCursor(t, operations, ref, fetchCursor)
+	if !ok || got != want {
+		t.Fatalf("retained journal = %q (retained %t), want %q", got, ok, want)
+	}
+}
+
+func newCompatAppWireClient(t *testing.T, operations *sessionOperations) *appwire.Client {
+	t.Helper()
+	transport, err := operations.server.NewInProcessTransport(t.Context())
+	if err != nil {
+		t.Fatalf("in-process AppWire transport: %v", err)
+	}
+	client := appwire.NewClient(transport)
+	client.Start(t.Context())
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.Initialize(t.Context(), appwire.InitializeParams{}); err != nil {
+		t.Fatalf("initialize AppWire client: %v", err)
+	}
+	return client
+}
+
+// fetchThreadReadItemBytes drains a truncated item's fetch pages through the
+// registered AppWire thread/read handler and returns the reassembled bytes.
+func fetchThreadReadItemBytes(t *testing.T, client *appwire.Client, ref, fetchCursor string) []byte {
+	t.Helper()
+	var got []byte
+	for fetchCursor != "" {
+		response, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, FetchCursor: fetchCursor})
+		if err != nil {
+			t.Fatalf("thread/read fetch %s: %v", ref, err)
+		}
+		if response.Fetch == nil {
+			t.Fatal("thread/read fetch response omitted fetch payload")
+		}
+		fragment, err := base64.StdEncoding.DecodeString(response.Fetch.Data)
+		if err != nil {
+			t.Fatalf("decode thread/read fetch page: %v", err)
+		}
+		if response.Fetch.Offset != uint64(len(got)) {
+			t.Fatalf("thread/read fetch offset = %d, want %d", response.Fetch.Offset, len(got))
+		}
+		got = append(got, fragment...)
+		fetchCursor = response.Fetch.FetchCursor
+	}
+	return got
+}
+
 // A truncated item in a cold replacement read is fetchable with the workspace
 // ref alone. Clear keeps the client's ref while the replacement session takes a
 // new id, and a fetch cursor binds the ref the client requested, so the client
@@ -384,14 +479,7 @@ func coldReplacementTruncatedRead(t *testing.T) (*sessionOperations, string, app
 // rather than the one the ref alone names.
 func TestColdReplacementTruncatedItemFetchesWithWorkspaceRefAlone(t *testing.T) {
 	operations, ref, item := coldReplacementTruncatedRead(t)
-	fetched := fetchAllItemBytes(t, operations, ref, item.FetchCursor)
-	var restored appwire.ThreadItem
-	if err := json.Unmarshal(fetched, &restored); err != nil {
-		t.Fatalf("fetched bytes are not an item: %v", err)
-	}
-	if restored.Text != strings.TrimSpace(coldReplacementWithheldItem) {
-		t.Fatalf("fetched item text = %d bytes, want the replacement turn's %d withheld bytes", len(restored.Text), len(strings.TrimSpace(coldReplacementWithheldItem)))
-	}
+	requireFetchedReplacementItem(t, operations, ref, item.FetchCursor)
 }
 
 // A controller forwards a ref-only fetch for a truncated item from a cold
@@ -405,13 +493,146 @@ func TestColdPeerTruncatedItemFetchWithWorkspaceRef(t *testing.T) {
 	ref := "peer:" + coldPreClearThreadID
 	read := coldWindowedTruncatedItem(t, controller, ref, coldReplacementThreadID)
 	item := truncatedItemWithCursor(t, read)
-	fetched := fetchAllItemBytes(t, controller, ref, item.FetchCursor)
-	var restored appwire.ThreadItem
-	if err := json.Unmarshal(fetched, &restored); err != nil {
-		t.Fatalf("fetched bytes are not an item: %v", err)
+	requireFetchedReplacementItem(t, controller, ref, item.FetchCursor)
+}
+
+// localDaemonCompatOperations builds hub operations backed by an old daemon
+// that does not advertise window reads. Its single live entry is the
+// replacement journal under the pre-Clear workspace ref, and register installs
+// the daemon's RPC handlers.
+func localDaemonCompatOperations(t *testing.T, register func(*appserver.Server)) (*sessionOperations, string) {
+	t.Helper()
+	daemon := appserver.NewServer(appserver.ServerConfig{ServerName: "old-daemon", SourceID: "local"})
+	register(daemon)
+	daemonHTTP := httptest.NewServer(http.HandlerFunc(daemon.ServeWebSocket))
+	t.Cleanup(daemonHTTP.Close)
+	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry {
+		return []appsource.LocalDaemonEntry{{
+			Entry: rendezvous.Entry{
+				Protocol: appwire.ProtocolVersion, Endpoint: "ws" + strings.TrimPrefix(daemonHTTP.URL, "http"),
+				SourceID: "local", ThreadID: coldReplacementThreadID, SessionID: coldReplacementThreadID,
+				WorkspaceRef: "local:" + coldPreClearThreadID,
+			},
+			CapabilitiesKnown: true,
+		}}
+	}, http.DefaultClient)
+	sources := appsource.NewRegistry()
+	sources.Add(source)
+	cfg := hubcore.WebConfig{HubStateRoot: t.TempDir(), Past: hubcore.NewPastIndex("")}
+	server := appserver.NewServer(appserver.ServerConfig{ServerName: "hub", Version: "test", SourceID: "local"})
+	operations := &sessionOperations{
+		cfg: cfg, sources: sources,
+		server: server, relays: newHubRelay(server, cfg, sources),
 	}
-	if restored.Text != strings.TrimSpace(coldReplacementWithheldItem) {
-		t.Fatalf("fetched item text = %d bytes, want the replacement turn's %d withheld bytes", len(restored.Text), len(strings.TrimSpace(coldReplacementWithheldItem)))
+	appserver.HandleTyped(server.Router(), appwire.MethodThreadRead, operations.Read)
+	return operations, "local:" + coldPreClearThreadID
+}
+
+type hubCompatReplacementState struct {
+	readCalls    atomic.Int64
+	readThreadID atomic.Value
+}
+
+// hubCompatReplacementFixture serves the cleared pair from an old daemon that
+// does not advertise window reads. Like a v0.3.30 daemon after an identity
+// swap, it resolves its stable workspace ref to the replacement session, so
+// tests assert the exact threadId the hub sends on compatibility rereads.
+func hubCompatReplacementFixture(t *testing.T) (*sessionOperations, string, *hubCompatReplacementState) {
+	t.Helper()
+	replacementPosition := appwire.ThreadItemPosition{Entry: 1}
+	replacementTurn := appwire.Turn{
+		ID: "turn_replacement", Status: appwire.TurnStatusCompleted, ItemsView: appwire.TurnItemsViewFull,
+		Items: []appwire.ThreadItem{{
+			ID: "replacement-message", Type: "agentMessage", TurnID: "turn_replacement",
+			TranscriptKey: "replacement-message", Text: coldReplacementWithheldItem,
+			Position: &replacementPosition, Version: 1,
+		}},
+	}
+	state := &hubCompatReplacementState{}
+	operations, ref := localDaemonCompatOperations(t, func(daemon *appserver.Server) {
+		appserver.HandleTyped(daemon.Router(), appwire.MethodThreadRead, func(_ context.Context, params appwire.ThreadReadParams) (appwire.ThreadReadResponse, error) {
+			state.readCalls.Add(1)
+			state.readThreadID.Store(strings.TrimSpace(params.ThreadID))
+			if params.TurnWindow != nil {
+				return appwire.ThreadReadResponse{}, appwire.InvalidParams("older daemon rejected window fields")
+			}
+			return appwire.ThreadReadResponse{
+				Thread: appwire.Thread{
+					ID: coldReplacementThreadID, SessionID: coldReplacementThreadID,
+					Evener: appwire.EvenerThread{Ref: params.Ref}, Turns: []appwire.Turn{replacementTurn},
+				},
+				Snapshot: &appwire.SnapshotIdentity{Incarnation: "replacement-incarnation", Length: 1},
+			}, nil
+		})
+	})
+	return operations, ref, state
+}
+
+// A windowed hub-compat read of the replacement journal truncates an item and
+// mints a fetch cursor whose journal is the threadId the request named. A
+// client spends that cursor with the workspace ref alone; the hub-compat fetch
+// must reread the source naming that journal as ThreadID.
+func TestHubCompatTruncatedItemFetchReadsTheNamedReplacementJournal(t *testing.T) {
+	operations, ref, state := hubCompatReplacementFixture(t)
+	client := newCompatAppWireClient(t, operations)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, ThreadID: coldReplacementThreadID, IncludeTurns: true, ItemLimit: 1,
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"agentMessage"}, MessageBytes: 64,
+	})
+	if err != nil {
+		t.Fatalf("windowed hub-compat read: %v", err)
+	}
+	if read.Thread.ID != coldReplacementThreadID {
+		t.Fatalf("hub-compat read served %q, want the replacement session %q", read.Thread.ID, coldReplacementThreadID)
+	}
+	item := truncatedItemWithCursor(t, read)
+	readsBefore := state.readCalls.Load()
+	requireFetchedReplacementItemBytes(t, fetchThreadReadItemBytes(t, client, ref, item.FetchCursor))
+	if state.readCalls.Load() == readsBefore {
+		t.Fatal("hub-compat fetch did not reread the source")
+	}
+	if got, _ := state.readThreadID.Load().(string); got != coldReplacementThreadID {
+		t.Fatalf("compatibility reread ThreadID = %q, want %q", got, coldReplacementThreadID)
+	}
+	requireRetainedJournal(t, operations, ref, item.FetchCursor, coldReplacementThreadID)
+}
+
+// An evicted hub-compat token can no longer name the journal the cursor was
+// minted from, so the fetch rejects it before spending source RPCs on that
+// lookup.
+func TestHubCompatEvictedTokenReturnsStaleBeforeSourceCalls(t *testing.T) {
+	operations, ref, state := hubCompatReplacementFixture(t)
+	client := newCompatAppWireClient(t, operations)
+	read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{
+		Ref: ref, ThreadID: coldReplacementThreadID, IncludeTurns: true, ItemLimit: 1,
+		TurnWindow: &appwire.ThreadTurnWindow{Latest: 1}, ItemTypes: []string{"agentMessage"}, MessageBytes: 64,
+	})
+	if err != nil {
+		t.Fatalf("windowed hub-compat read: %v", err)
+	}
+	item := truncatedItemWithCursor(t, read)
+	requireRetainedJournal(t, operations, ref, item.FetchCursor, coldReplacementThreadID)
+	store := operations.canonicalItemStore()
+	store.mu.Lock()
+	limit := store.maxBytes
+	store.maxBytes = 0
+	store.mu.Unlock()
+	store.put("evict", []byte("x"))
+	store.mu.Lock()
+	store.maxBytes = limit
+	store.mu.Unlock()
+	if _, ok := retainedJournalForFetchCursor(t, operations, ref, item.FetchCursor); ok {
+		t.Fatal("evicted fetch token is still retained")
+	}
+	readsBefore := state.readCalls.Load()
+	_, err = client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref, FetchCursor: item.FetchCursor})
+	wire := requireWireError(t, err, appwire.CodeInvalidParams)
+	data, ok := appwire.DecodedErrorData(wire.Data)
+	if !ok || data.EvenerErrorInfo != appwire.ErrorTranscriptItemCursorStale {
+		t.Fatalf("fetch with evicted token error data = %#v, want stale cursor", wire.Data)
+	}
+	if got := state.readCalls.Load() - readsBefore; got != 0 {
+		t.Fatalf("evicted-token fetch made %d source reads, want 0", got)
 	}
 }
 
@@ -509,18 +730,8 @@ func TestPeerTurnsContinuationRetainsOnlyTheNamedThread(t *testing.T) {
 				t.Fatal("continuation page carries no window")
 			}
 			item := truncatedItemWithCursor(t, appwire.ThreadReadResponse{Thread: appwire.Thread{Turns: page.Data}})
-			cursor, _, err := appitempaging.DecodeFetchCursorForRef(item.FetchCursor, ref)
-			if err != nil {
-				t.Fatalf("decode minted fetch cursor: %v", err)
-			}
-			if got := controller.canonicalItemStore().journalTarget(cursor.Token); got != tc.threadID {
-				t.Fatalf("retained journal = %q, want %q", got, tc.threadID)
-			}
-			fetched := fetchAllItemBytes(t, controller, ref, item.FetchCursor)
-			var restored appwire.ThreadItem
-			if err := json.Unmarshal(fetched, &restored); err != nil {
-				t.Fatalf("fetched bytes are not an item: %v", err)
-			}
+			requireRetainedJournal(t, controller, ref, item.FetchCursor, tc.threadID)
+			restored := fetchedThreadItem(t, controller, ref, item.FetchCursor)
 			if !strings.Contains(restored.Text, tc.marker) {
 				t.Fatalf("fetched item text = %q, want the %s journal's turn", restored.Text, tc.marker)
 			}
@@ -544,18 +755,8 @@ func TestColdPeerRefOnlyWindowKeepsTheFetchRefOnly(t *testing.T) {
 		t.Fatalf("ref-only forwarded read: %v", err)
 	}
 	item := truncatedItemWithCursor(t, read)
-	cursor, _, err := appitempaging.DecodeFetchCursorForRef(item.FetchCursor, ref)
-	if err != nil {
-		t.Fatalf("decode minted fetch cursor: %v", err)
-	}
-	if got := controller.canonicalItemStore().journalTarget(cursor.Token); got != "" {
-		t.Fatalf("retained journal = %q, want the ref-only fetch the request asked for", got)
-	}
-	fetched := fetchAllItemBytes(t, controller, ref, item.FetchCursor)
-	var restored appwire.ThreadItem
-	if err := json.Unmarshal(fetched, &restored); err != nil {
-		t.Fatalf("fetched bytes are not an item: %v", err)
-	}
+	requireRetainedJournal(t, controller, ref, item.FetchCursor, "")
+	restored := fetchedThreadItem(t, controller, ref, item.FetchCursor)
 	if !strings.Contains(restored.Text, coldPreClearMarker) {
 		t.Fatalf("fetched item text = %q, want the pre-Clear journal's turn", restored.Text)
 	}

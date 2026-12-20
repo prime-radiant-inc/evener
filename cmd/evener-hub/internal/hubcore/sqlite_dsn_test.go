@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -102,7 +103,7 @@ func TestSharedStoresOpenWithSynchronousNormal(t *testing.T) {
 				level = readSynchronous(t, db)
 				return db, nil
 			}
-			if err := index.rebuildFTS(nil, nil); err != nil {
+			if err := index.rebuildFTS(context.Background(), nil, nil); err != nil {
 				t.Fatalf("rebuildFTS: %v", err)
 			}
 			return level
@@ -223,7 +224,7 @@ func TestSharedStoresOpenDatabaseInWALMode(t *testing.T) {
 		}},
 		{"past_fts", func(t *testing.T, dbPath string) {
 			t.Helper()
-			if err := NewPastIndexWithDB("", dbPath).rebuildFTS(nil, nil); err != nil {
+			if err := NewPastIndexWithDB("", dbPath).rebuildFTS(context.Background(), nil, nil); err != nil {
 				t.Fatalf("rebuildFTS: %v", err)
 			}
 		}},

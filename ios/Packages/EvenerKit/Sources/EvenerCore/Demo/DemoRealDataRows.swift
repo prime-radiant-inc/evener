@@ -110,7 +110,7 @@ extension DemoWorld {
     private var longNotice: ThreadItem {
         ThreadItem(
             type: DemoValue.systemMessage,
-            text: "The daemon restarted while this turn was running, so it cannot tell whether the last tool call finished; check the hook notes before trusting the edit.",
+            text: "The daemon restarted while this turn was running, so it cannot tell whether the last tool call finished; run `git diff` on the hook notes before trusting the edit.",
             status: DemoValue.completed, eventKind: .turnUncertain)
     }
 

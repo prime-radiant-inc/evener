@@ -96,7 +96,7 @@ struct TranscriptPresentationTests {
     }
 
     @Test(arguments: [TranscriptVerbosity.chat, .intent])
-    func closingAnActionGroupFoldsItsMembersAgain(_ level: TranscriptVerbosity) async throws {
+    func closingAnActionGroupKeepsWhatWasOpenInside(_ level: TranscriptVerbosity) async throws {
         let (harness, hub) = try await AppHarness.exploring()
         harness.app.router.open(DemoHub.ref(of: .long))
         let scope = try #require(hub.conversation)
@@ -132,7 +132,8 @@ struct TranscriptPresentationTests {
         #expect(members().isEmpty)
 
         presentation.toggle(group.id)
-        #expect(members().allSatisfy { stepIsOpen($0) == false })
+        #expect(members().first?.id == member.id)
+        #expect(members().first.flatMap(stepIsOpen) == true)
     }
 
     @Test func findOpensOnlyTheMatchingToolStepAtTools() async throws {

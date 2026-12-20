@@ -16,12 +16,13 @@ const transcriptCanonicalStoreMaxBytes = 256 << 20
 type transcriptCanonicalStoreEntry struct {
 	key    string
 	triple string
-	// journal names the saved session whose index answered the read that minted
-	// this entry's cursor. A fetch binds the ref the client requested, and that
-	// ref can outlive the session it was minted for (Clear keeps the client's
-	// ref while the replacement session takes a new id), so the fetch opens this
-	// journal instead of re-resolving by ref alone. Empty when the entry came
-	// from a read with no saved journal behind it.
+	// journal names the session that answered the read that minted this entry's
+	// cursor: the saved session whose index answered, or the threadId a live
+	// forwarded or hub-compatible read named. A fetch binds the ref the client
+	// requested, and that ref can outlive the session it was minted for (Clear
+	// keeps the client's ref while the replacement session takes a new id), so
+	// the fetch opens this journal instead of re-resolving by ref alone. Empty
+	// when the entry came from a read with no named journal behind it.
 	journal string
 	data    []byte
 }
@@ -101,16 +102,18 @@ func (s *transcriptCanonicalStore) remoteToken(key string) (string, bool) {
 	return token, ok
 }
 
-// journalTarget returns the saved journal recorded for a retained entry, so a
-// fetch opens that journal rather than the one the requested ref alone names.
-func (s *transcriptCanonicalStore) journalTarget(key string) string {
+// journalTarget returns the journal recorded for a retained entry and whether
+// the entry is still retained, so a fetch opens that journal rather than the
+// one the requested ref alone names and refuses an evicted token before asking
+// a source to serve it.
+func (s *transcriptCanonicalStore) journalTarget(key string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	element := s.entries[key]
 	if element == nil {
-		return ""
+		return "", false
 	}
-	return element.Value.(*transcriptCanonicalStoreEntry).journal
+	return element.Value.(*transcriptCanonicalStoreEntry).journal, true
 }
 
 // putItem retains the canonical encoding of the item a token was minted for.

@@ -6,18 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	agentplugin "primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
-	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/plugins"
 )
 
@@ -36,10 +35,10 @@ const snapshotInterval = 5 * time.Second
 type hubNotices struct {
 	refreshProviders func() bool
 	auth             func() (appwire.AuthListResponse, error)
-	plugins          func(context.Context) (appwire.PluginListResponse, error)
+	plugins          func(context.Context) ([]plugins.ListItem, error)
 	// pluginStamp names the installed-plugin registry's stat identity. The
-	// plugin leg re-reads the plugin world only when that identity or an
-	// installed directory's identity moves; the auth and host legs read live
+	// plugin leg re-reads the plugin world only when that identity or
+	// validation's recorded read set moves; the auth and host legs read live
 	// state and stay fresh on every read.
 	pluginStamp func() plugins.RegistryStamp
 	sources     *appsource.Registry
@@ -90,109 +89,21 @@ func (n *hubNotices) committed(change noticeCommitted) {
 	n.hook.FireOutside(true, n.commitMu.Unlock, change)
 }
 
-// pluginGate caches the plugin leg's answer under the identity it was
-// verified against: the registry file's stamp and each installed
-// directory's walked file identity. stable says a derive confirmed the tree
-// held still while the cached answer was read; an unstable walk is
-// remembered only so the next read can verify against it, never served.
+// pluginGate caches the plugin leg's answer under the identity validation
+// verified it against: the registry file's stamp and the recorded read set of
+// every path validation consulted, including failed stats and paths outside
+// the install directory. stable says a derive verified that read set held
+// still after validation; an unverified answer is never cached.
 type pluginGate struct {
 	stable  bool
 	stamp   plugins.RegistryStamp
-	dirs    []pluginDirStamp
+	reads   []pluginEntryStamp
 	notices []appwire.HubNotice
 }
 
-// pluginEntryStamp is one filesystem entry's identity inside an installed
-// plugin directory — file or directory: its path, mode, modification
-// time, size, and the inode's change time. Validation parses these files
-// and reads through these directories, so a component edited in place —
-// which moves the file's own stat, not its directory's — changes the
-// broken-plugin answer, and so does a permission change, which moves the
-// mode while leaving time and size alone, and so does an ownership repair,
-// which moves none of those and only the change time.
-type pluginEntryStamp struct {
-	path  string
-	mode  os.FileMode
-	mtime time.Time
-	size  int64
-	// ctime names the inode's change time the way the rest of the hub
-	// names it (apptranscript.FileChangeIdentity): metadata mutations that
-	// leave mode, mtime, and size alone — a chown repair, a hard link —
-	// still change what validation reads.
-	ctime string
-}
-
-// pluginDirStamp is one installed plugin directory's identity: the walk of
-// every entry under it — files and directories — following symlinked
-// directories the way validation reads them. A directory that cannot be
-// walked reports ok=false, which never matches a stored ok=true, so a
-// directory whose walk fails — missing, unreadable, holding a broken
-// symlink — is never served from the gate.
-type pluginDirStamp struct {
-	path    string
-	ok      bool
-	entries []pluginEntryStamp
-}
-
-// pluginWalkDepth bounds the identity walk so a symlinked tree that cycles
-// cannot recurse forever. Reaching the bound fails the walk: the prefix it
-// saw is not the tree's identity, so a deeper tree validates on every read
-// instead of caching on a truncated one.
-const pluginWalkDepth = 16
-
-// statPluginDir walks dir and returns its identity.
-func statPluginDir(dir string) pluginDirStamp {
-	var entries []pluginEntryStamp
-	if err := walkPluginFiles(dir, 0, func(path string, info os.FileInfo) {
-		entries = append(entries, pluginEntryStamp{path: path, mode: info.Mode(), mtime: info.ModTime(), size: info.Size(), ctime: apptranscript.FileChangeIdentity(info)})
-	}); err != nil {
-		return pluginDirStamp{path: dir}
-	}
-	return pluginDirStamp{path: dir, ok: true, entries: entries}
-}
-
-// walkPluginFiles visits every entry under dir — files and directories,
-// directories before their contents — following symlinks to their targets
-// the way validation reads them and visiting each level's entries in
-// lexical order, so two walks of an unchanged tree produce equal
-// sequences. A walk that cannot complete is an error: the identity it was
-// building cannot be confirmed.
-func walkPluginFiles(dir string, depth int, visit func(path string, info os.FileInfo)) error {
-	if depth >= pluginWalkDepth {
-		return fmt.Errorf("plugin identity walk exceeded depth %d at %s", pluginWalkDepth, dir)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		path := filepath.Join(dir, entry.Name())
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		// The directory's own stat is part of the identity: validation
-		// reads through it, so a directory losing or gaining search
-		// permission changes the answer even while every file inside it
-		// holds still.
-		visit(path, info)
-		if info.IsDir() {
-			if err := walkPluginFiles(path, depth+1, visit); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// pathsOf lists the walked directories' paths, in walk order.
-func pathsOf(stamps []pluginDirStamp) []string {
-	paths := make([]string, 0, len(stamps))
-	for _, stamp := range stamps {
-		paths = append(paths, stamp.path)
-	}
-	return paths
-}
+// pluginEntryStamp is the shared stat identity the plugin loader records and
+// the notices gate compares.
+type pluginEntryStamp = agentplugin.ReadStamp
 
 // dispatchNoticeCommitted is the one sink that turns a notice commit into the
 // wire broadcasts: auth/updated first, so a providers pane refreshes a sign-in
@@ -361,57 +272,64 @@ func (n *hubNotices) lastSeenLiveSessionsBySource() map[string]int {
 	return counts
 }
 
-// pluginDirsWalked reports whether every directory's walk succeeded. A
-// walk that fails is a constant identity — it compares equal to itself
-// while the tree behind it changes — so it must never cache or gate: a
-// plugin world the walk cannot see validates on every read.
-func pluginDirsWalked(dirs []pluginDirStamp) bool {
-	for _, dir := range dirs {
-		if !dir.ok {
+// pluginReadStampsMatch reports whether every recorded stamp still matches a
+// fresh stat of its path: existing files move on content, permission, or
+// metadata changes, and failed stats move between error classes or on
+// recovery. An empty identity matches.
+func pluginReadStampsMatch(stamps []pluginEntryStamp) bool {
+	for _, stamp := range stamps {
+		info, err := os.Stat(stamp.Path)
+		if agentplugin.NewReadStamp(stamp.Path, info, err) != stamp {
 			return false
 		}
 	}
 	return true
 }
 
-// samePluginDirs reports whether two directory identity lists describe the
-// same trees, path for path and file for file.
-func samePluginDirs(a, b []pluginDirStamp) bool {
-	return len(a) == len(b) && slices.EqualFunc(a, b, func(x, y pluginDirStamp) bool {
-		return x.path == y.path && x.ok == y.ok && slices.Equal(x.entries, y.entries)
-	})
+// pluginReadStamps flattens the validation read sets the listed plugins
+// carry into one path-ordered identity: every path validation consulted and
+// the stat it recorded at read time. Shared paths across plugins appear once.
+func pluginReadStamps(items []plugins.ListItem) []pluginEntryStamp {
+	seen := map[string]bool{}
+	var out []pluginEntryStamp
+	for _, item := range items {
+		for _, read := range item.ReadSet {
+			if seen[read.Path] {
+				continue
+			}
+			seen[read.Path] = true
+			out = append(out, read)
+		}
+	}
+	slices.SortFunc(out, func(a, b pluginEntryStamp) int { return cmp.Compare(a.Path, b.Path) })
+	return out
 }
 
 // pluginNotices names every installed plugin evener/plugin/list reports
 // broken, in that list's order (plugin, then marketplace). The plugin world
-// only file changes move, so a read whose registry stamp and walked directory
-// identities match a verified answer returns it without the registry read
-// and per-plugin validation the full derive pays. The verification is the
-// discipline: the identity is read and the last-known directories walked
-// before the derive, and the answer is cached only when the stamp and the
-// walks held still across the derive — an edit that lands while validation
-// is reading the files must not be pinned as the answer's identity.
+// only file changes move, so a read whose registry stamp and recorded
+// validation read-set identity match fresh stats returns the cached answer
+// without the registry read and per-plugin validation the full derive pays.
+// After a derive the recorded read set is re-statted before the answer is
+// cached, so an edit landing while validation reads the files is not pinned
+// as the answer's identity.
 func (n *hubNotices) pluginNotices(ctx context.Context) ([]appwire.HubNotice, error) {
 	if n.plugins == nil {
 		return nil, nil
 	}
 	var stamp plugins.RegistryStamp
-	var preWalk []pluginDirStamp
 	if n.pluginStamp != nil {
 		stamp = n.pluginStamp()
-		preWalk = statPluginDirs(pathsOf(n.pluginGate.dirs))
-		if n.pluginGate.stable && n.pluginGate.stamp == stamp && pluginDirsWalked(preWalk) && samePluginDirs(preWalk, n.pluginGate.dirs) {
+		if n.pluginGate.stable && n.pluginGate.stamp == stamp && pluginReadStampsMatch(n.pluginGate.reads) {
 			return n.pluginGate.notices, nil
 		}
 	}
-	list, err := n.plugins(ctx)
+	items, err := n.plugins(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var notices []appwire.HubNotice
-	var paths []string
-	for _, plugin := range list.Plugins {
-		paths = append(paths, plugin.InstallPath)
+	for _, plugin := range items {
 		if !plugin.Broken {
 			continue
 		}
@@ -425,27 +343,13 @@ func (n *hubNotices) pluginNotices(ctx context.Context) ([]appwire.HubNotice, er
 	if n.pluginStamp == nil {
 		return notices, nil
 	}
-	// An unstable walk is remembered without its answer, so the next read
-	// verifies against it; a stable one caches the answer it was derived
-	// with. The registry stamp is read again so an install landing during
-	// the derive is caught the same way an edit is.
-	postWalk := statPluginDirs(paths)
-	if n.pluginStamp() == stamp && pluginDirsWalked(preWalk) && pluginDirsWalked(postWalk) && samePluginDirs(preWalk, postWalk) {
-		n.pluginGate = pluginGate{stable: true, stamp: stamp, dirs: postWalk, notices: notices}
+	recorded := pluginReadStamps(items)
+	if n.pluginStamp() == stamp && pluginReadStampsMatch(recorded) {
+		n.pluginGate = pluginGate{stable: true, stamp: stamp, reads: recorded, notices: notices}
 	} else {
-		n.pluginGate = pluginGate{stamp: stamp, dirs: postWalk}
+		n.pluginGate = pluginGate{}
 	}
 	return notices, nil
-}
-
-// statPluginDirs walks each installed plugin directory, in the order the
-// paths are listed.
-func statPluginDirs(paths []string) []pluginDirStamp {
-	dirs := make([]pluginDirStamp, 0, len(paths))
-	for _, path := range paths {
-		dirs = append(dirs, statPluginDir(path))
-	}
-	return dirs
 }
 
 func registerNoticesHandler(server *appserver.Server, notices *hubNotices) {

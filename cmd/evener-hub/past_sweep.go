@@ -102,7 +102,7 @@ func (s *hubPastSweep) sweepRebuild(ctx context.Context) {
 		componentlog.New("hub").Info("past sweep: session tree stamp", "err", err)
 	}
 	if !s.seeded || err != nil || stamp != s.lastStamp {
-		s.rebuild(stamp)
+		s.rebuild(ctx, stamp)
 	}
 }
 
@@ -122,11 +122,21 @@ func (s *hubPastSweep) rebuildCount() int64 { return s.rebuildsCount.Load() }
 // leaves the digest unrecorded, so the next tick takes it again and re-scans;
 // that is the whole of what a tick did before the gate existed, paid only by a
 // tick whose rebuild the tree still owes work to.
-func (s *hubPastSweep) rebuild(stamp uint64) {
+func (s *hubPastSweep) rebuild(ctx context.Context, stamp uint64) {
 	s.rebuildsCount.Add(1)
-	_, _ = s.past.Rebuild()
+	seeded := s.seeded
+	_, _ = s.past.RebuildContext(ctx)
 	if s.past.RebuildCoveredTree() {
+		if !s.past.SearchMirrorCurrent() {
+			// The scan covered the tree but the mirror write did not land: keep
+			// the gate open so the next tick retries the publish.
+			s.seeded = false
+			return
+		}
 		s.lastStamp, s.seeded = stamp, true
+		if !seeded {
+			componentlog.New("hub").Info("past sweep: session search mirror published", "sessions", len(s.past.All()))
+		}
 		return
 	}
 	// Close the gate outright. Leaving a previous rebuild's digest in place
@@ -146,24 +156,32 @@ func (s *hubPastSweep) run(ctx context.Context, interval time.Duration) {
 		return
 	}
 	firstRebuild := make(chan struct{})
+	var closeFirst sync.Once
+	firstPassDone := func() { closeFirst.Do(func() { close(firstRebuild) }) }
 	var loops sync.WaitGroup
 	loops.Add(2)
 	go func() {
 		defer loops.Done()
-		s.runRebuilds(ctx, interval, firstRebuild)
+		s.runRebuilds(ctx, interval, firstPassDone)
 	}()
 	go func() {
 		defer loops.Done()
 		s.runRefreshes(ctx, interval, firstRebuild)
 	}()
+	// Startup already scanned the tree before the sweep began, so the refresh has
+	// a resident session list to read and must not wait for the first rebuild's
+	// mirror write.
+	if s.past.RebuildCoveredTree() {
+		firstPassDone()
+	}
 	loops.Wait()
 }
 
-// runRebuilds rebuilds on every interval until ctx ends, and closes
-// firstPassDone once the index names sessions.
-func (s *hubPastSweep) runRebuilds(ctx context.Context, interval time.Duration, firstPassDone chan struct{}) {
+// runRebuilds rebuilds on every interval until ctx ends, and reports its first
+// pass once the index names sessions.
+func (s *hubPastSweep) runRebuilds(ctx context.Context, interval time.Duration, firstPassDone func()) {
 	s.sweepRebuild(ctx)
-	close(firstPassDone)
+	firstPassDone()
 	ticks, stop := hubTicker(interval)
 	defer stop()
 	for {

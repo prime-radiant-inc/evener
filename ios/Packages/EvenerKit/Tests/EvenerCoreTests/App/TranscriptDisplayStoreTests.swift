@@ -91,7 +91,8 @@ import Testing
         store.save(.mobile)
         let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
         #expect(try request.params(as: TranscriptDisplayDefaultsPatchParams.self).expectedRevision == 0)
-        #expect(store.effective == .intent && store.draft(.mobile) == .chat)
+        // What this phone saved is what it shows, before the hub confirms it.
+        #expect(store.effective == .chat && store.confirmed(.mobile).config == .intent && store.draft(.mobile) == .chat)
 
         harness.notify(.evenerSettingsTranscriptDisplayChanged, .init(layout: .mobile, revision: 1, config: .chat))
         try await settled("the writer observed its commit before its reply") { store.draft(.mobile) == nil }
@@ -104,5 +105,106 @@ import Testing
         #expect(store.draft(.mobile) == nil && !store.failed.contains(.mobile))
         store.close()
         await harness.close()
+    }
+
+    /// A store connected to a scripted hub whose defaults it has read: Intent
+    /// on mobile, at revision 0.
+    private func connectedStore() async throws -> (BoardHarness, TranscriptDisplayStore) {
+        let harness = try BoardHarness(features: #"{"transcriptDisplaySettings":true}"#)
+        let disk = InMemoryPersistence()
+        let store = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        store.start()
+        try await harness.connect()
+        harness.reply(await harness.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                      TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent)))
+        try await settled("the defaults are read") { store.online }
+        return (harness, store)
+    }
+
+    @Test func aFailedSaveKeepsTheLevelAndItsChangeCountTogether() async throws {
+        let harness = try BoardHarness(features: #"{"transcriptDisplaySettings":true}"#)
+        let disk = RefusesTheDisplayRecord()
+        let store = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        let before = store.effective
+        try #require(before != .full)
+        store.setLocal(.full)
+        #expect(store.storageFailed)
+
+        let relaunched = TranscriptDisplayStore(session: harness.session, settings: AppSettings(persistence: disk), persistence: disk)
+        #expect(relaunched.effective == before)
+        #expect(relaunched.phoneLevelChanges == 0)
+        await harness.close()
+    }
+
+    @Test func aSaveTheHubRefusesStopsShowingOnThisPhone() async throws {
+        let (harness, store) = try await connectedStore()
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(store.effective == .chat)
+        harness.fail(request)
+        try await settled("the refusal lands") { store.failed.contains(.mobile) }
+        #expect(store.effective == .intent)
+        #expect(store.draft(.mobile) == .chat)
+        store.close()
+        await harness.close()
+    }
+
+    @Test func aSaveThatMeetsAnotherDevicesDefaultShowsTheHubs() async throws {
+        let (harness, store) = try await connectedStore()
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(store.effective == .chat)
+        harness.fail(request, data: TranscriptDisplayConflictData(
+            evenerErrorInfo: .conflict, layout: .mobile, current: .init(revision: 3, config: .full)))
+        try await settled("the conflict lands") { store.conflicted(.mobile) }
+        #expect(store.effective == .full)
+        #expect(store.draft(.mobile) == .chat)
+        store.close()
+        await harness.close()
+    }
+
+    @Test func aSaveMadeOfflineShowsUntilTheHubConfirmsIt() async throws {
+        let (harness, store) = try await connectedStore()
+        await harness.drop()
+        store.edit(.mobile, .chat)
+        store.save(.mobile)
+        #expect(store.waitingToSave(.mobile))
+        #expect(store.effective == .chat)
+
+        try await harness.connect()
+        harness.reply(await harness.next(WireMethod.evenerSettingsTranscriptDisplayGet.name),
+                      TranscriptDisplayDefaults(desktop: .init(config: .tools), mobile: .init(config: .intent)))
+        let request = try #require(await harness.next(WireMethod.evenerSettingsTranscriptDisplayPatch.name))
+        #expect(store.effective == .chat)
+        harness.reply(request, TranscriptDisplayPatchResponse(layout: .mobile, revision: 1, config: .chat))
+        try await settled("the hub confirms the save") { store.draft(.mobile) == nil && store.saving.isEmpty }
+        #expect(store.effective == .chat)
+        #expect(store.confirmed(.mobile).config == .chat)
+        store.close()
+        await harness.close()
+    }
+}
+
+/// Persistence that refuses every save of a hub's transcript display
+/// settings record and keeps every other record.
+private final class RefusesTheDisplayRecord: Persistence {
+    struct Refused: Error {}
+    private let inner = InMemoryPersistence()
+
+    func load<T: Decodable>(_ type: T.Type, forKey key: String) throws -> T? {
+        try inner.load(type, forKey: key)
+    }
+
+    func save<T: Encodable>(_ value: T, forKey key: String) throws {
+        if key.hasPrefix("transcriptDisplay."), !key.dropFirst("transcriptDisplay.".count).contains(".") {
+            throw Refused()
+        }
+        try inner.save(value, forKey: key)
+    }
+
+    func remove(forKey key: String) throws {
+        try inner.remove(forKey: key)
     }
 }

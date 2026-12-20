@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"primeradiant.com/evener/execsupport/syncio"
 )
 
 func TestRecordCarriesComponentMessageAndAttrs(t *testing.T) {
@@ -102,5 +105,32 @@ func TestDelimitersInValuesCannotForgeFields(t *testing.T) {
 	}
 	if got, err := strconv.Unquote(quoted); err != nil || got != value {
 		t.Fatalf("value = %q, %v; want %q as one quoted field", got, err, value)
+	}
+}
+
+// TestLoggersSharingOneWriterKeepRecordsIntact pins that loggers sharing a
+// serialized destination keep every record one whole line tagged with its own
+// component, even when components log concurrently.
+func TestLoggersSharingOneWriterKeepRecordsIntact(t *testing.T) {
+	var buf bytes.Buffer
+	shared := syncio.NewWriter(&buf)
+	alpha, beta := NewWriter("alpha", shared), NewWriter("beta", shared)
+	const writes = 100
+	var wg sync.WaitGroup
+	for i := range writes {
+		wg.Go(func() { alpha.Info("tick", "i", i) })
+		wg.Go(func() { beta.Info("tick", "i", i) })
+	}
+	wg.Wait()
+
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 2*writes {
+		t.Fatalf("got %d lines from %d records", len(lines), 2*writes)
+	}
+	record := regexp.MustCompile(`^\[(alpha|beta)\] tick i=\d+$`)
+	for _, line := range lines {
+		if !record.MatchString(line) {
+			t.Fatalf("interleaved record: %q", line)
+		}
 	}
 }

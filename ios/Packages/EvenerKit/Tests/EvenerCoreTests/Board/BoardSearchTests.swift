@@ -65,6 +65,30 @@ struct BoardSearchTests {
         #expect(presentation.boardHitAnchor == nil)
     }
 
+    /// Find's bar keeps the words it was typed; it is rebuilt from the
+    /// presentation's words only when the presentation opens Find with them
+    /// itself, as an unavailable hit does while Find is already open.
+    @Test func anUnavailableHitOpeningFindWithItsWordsIsCountedButTheBarsOwnQueriesAreNot() async throws {
+        let (harness, hub) = try await AppHarness.exploring(.idle)
+        let ref = DemoHub.ref(of: .working)
+        harness.app.openSearchResult(ref: ref, hit: nil, query: "")
+        let presentation = try #require(hub.conversation?.presentation)
+        try await settled("the conversation is arranged") { presentation.isReady }
+        presentation.beginFind()
+        presentation.setFindQuery("budget", near: nil)
+        let opened = presentation.findsOpenedWithOwnWords
+        presentation.beginFind()
+        presentation.setFindQuery("budget window", near: nil)
+        #expect(presentation.findsOpenedWithOwnWords == opened)
+
+        let query = "sliding ten-minute window"
+        let hit = SearchHit(transcriptKey: "missing-item", snippet: [SearchSnippetPart(text: "window", match: true)])
+        harness.app.openSearchResult(ref: ref, hit: hit, query: query)
+        try await settled("Find opens with the unavailable hit's words") { presentation.boardHitUnavailable }
+        #expect(presentation.find?.query == query)
+        #expect(presentation.findsOpenedWithOwnWords == opened + 1)
+    }
+
     @Test func coldDemoSearchLandsOnAMarkdownListItemFromEarlierHistory() async throws {
         let (harness, hub) = try await AppHarness.exploring(.idle)
         let ref = DemoHub.ref(of: .long)

@@ -619,7 +619,7 @@ color: green
 # B
 `)
 
-	agents, _, err := discoverPluginAgents(dir, nil, "my-plugin")
+	agents, _, err := discoverPluginAgents(dir, nil, "my-plugin", nil)
 	if err != nil {
 		t.Fatalf("discoverPluginAgents error: %v", err)
 	}
@@ -649,7 +649,7 @@ color: green
 
 func TestDiscoverPluginAgents_NoDir(t *testing.T) {
 	dir := t.TempDir()
-	agents, _, err := discoverPluginAgents(dir, nil, "p")
+	agents, _, err := discoverPluginAgents(dir, nil, "p", nil)
 	if err != nil {
 		t.Fatalf("discoverPluginAgents error: %v", err)
 	}
@@ -666,7 +666,7 @@ func TestDiscoverPluginAgents_BadAgentFile(t *testing.T) {
 not yaml: [}
 ---
 `), 0644)
-	agents, skipped, err := discoverPluginAgents(dir, nil, "p")
+	agents, skipped, err := discoverPluginAgents(dir, nil, "p", nil)
 	if err != nil {
 		t.Fatalf("a bad agent file must be skipped, not fail discovery: %v", err)
 	}

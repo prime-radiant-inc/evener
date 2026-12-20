@@ -92,6 +92,23 @@ public struct TranscriptBlock: Identifiable, Equatable, Sendable {
         return failure.isRetryable
     }
 
+    /// On a steer that delivers notifications, the indexes into its
+    /// `Notice.notifications` of the ones that are open. Only a notification
+    /// that folds (`NotificationRowFacts.isNotice`, such as the reminder about
+    /// quiet jobs) has a fold, apart from the others; the block's own
+    /// `isOpen` does not apply to them.
+    public internal(set) var openNotifications: Set<Int> = []
+
+    /// What `TranscriptPresentation.toggle(_:)` takes to open or fold the
+    /// notification at `index` of this block's steer.
+    public func notificationFoldID(_ index: Int) -> String {
+        Self.notificationFoldID(steer: id, index)
+    }
+
+    static func notificationFoldID(steer: String, _ index: Int) -> String {
+        "\(steer)#notification\(index)"
+    }
+
     /// Whether the block is a call, ordinary or failed. A thought is not.
     public var isCall: Bool { callDetailsOpen != nil }
 
@@ -207,7 +224,8 @@ extension TranscriptBlock {
     ///
     /// - Parameters:
     ///   - rows: `SessionTranscript.rows`.
-    ///   - opened: the disclosures the person toggled away from the preset's default.
+    ///   - opened: whether the person opened (true) or closed (false) each
+    ///     disclosure they set. Any other stands at the preset's default.
     ///   - findDisclosures: temporary open or folded state for matching Find results.
     ///   - dividerTurnId: the first turn not seen to its end, when the seen
     ///     divider shows.
@@ -219,7 +237,7 @@ extension TranscriptBlock {
     @MainActor
     static func arrange(
         rows: [TranscriptRow],
-        opened: Set<String> = [],
+        opened: [String: Bool] = [:],
         findDisclosures: [String: Bool] = [:],
         verbosity: TranscriptVerbosity = .tools,
         dividerTurnId: String? = nil,
@@ -237,7 +255,7 @@ extension TranscriptBlock {
         var dividerPlaced = dividerTurnId == nil
 
         func isOpen(_ id: String, byDefault: Bool = false) -> Bool {
-            findDisclosures[id] ?? (byDefault != opened.contains(id))
+            findDisclosures[id] ?? opened[id] ?? byDefault
         }
 
         /// How a block of `joins` showing `content` stands to the block
@@ -323,6 +341,12 @@ extension TranscriptBlock {
                 append(
                     row.key, .row(row, isOpen: isOpen(row.key)), row: row,
                     joins: .message(row.transcriptKey ?? row.id))
+                if case .notice(let notice) = row.content, let fragments = notice.notifications {
+                    let steer = blocks.count - 1
+                    blocks[steer].openNotifications = Set(fragments.indices.filter { index in
+                        isOpen(blocks[steer].notificationFoldID(index))
+                    })
+                }
             }
             if blocks.count > first { lastBlock[row.transcriptKey ?? row.id] = blocks.count - 1 }
         }
@@ -350,12 +374,16 @@ extension TranscriptBlock {
                 let call = members.first { $0.countsAsAction } ?? head
                 append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
-                for member in members {
-                    guard open else {
-                        // A closed group stands for everything it hides.
-                        lastBlock[member.transcriptKey ?? member.id] = header
-                        continue
+                guard open else {
+                    // A closed group stands for everything it hides. Its
+                    // rows only Find reveals stand after it on their own.
+                    for member in members { lastBlock[member.transcriptKey ?? member.id] = header }
+                    for member in members where member.revealedByFind {
+                        if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
                     }
+                    continue
+                }
+                for member in members {
                     let first = blocks.count
                     if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
                     for index in first..<blocks.count {
@@ -539,19 +567,43 @@ func actionGroupID(_ key: String) -> String {
 /// call, a call that is a row of its own, the end of its turn. A stretch
 /// with no action leaves its rows as they are. A lone action is a group
 /// too, so a second one changes only its count.
+///
+/// A row only Find reveals that would end a stretch ends none: it is listed
+/// in place, uncounted, when the stretch goes on after it, and otherwise
+/// stands after the stretch on its own.
 func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
     var arranged: [ArrangedRow] = []
     // The stretch so far, and its id once a call has joined it.
     var stretch: [TranscriptRow] = []
     var id: String?
+    // Rows only Find reveals after the stretch so far, until it goes on.
+    var held: [ArrangedRow] = []
     func close() {
         if let id {
             arranged.append(.group(id: id, members: stretch))
         } else {
-            arranged += stretch.map(ArrangedRow.row)
+            // No counted member: a call only Find reveals stays a call.
+            arranged += stretch.map { $0.isOrdinaryAction ? ArrangedRow.step($0) : ArrangedRow.row($0) }
         }
+        arranged += held
         stretch = []
+        held = []
         id = nil
+    }
+    func join(_ row: TranscriptRow) {
+        stretch += held.map(\.firstRow)
+        held = []
+        if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
+        stretch.append(row)
+    }
+    // A row that would end the stretch: held while only Find reveals it.
+    func breaks(_ row: ArrangedRow) {
+        if row.firstRow.revealedByFind, !stretch.isEmpty {
+            held.append(row)
+        } else {
+            close()
+            arranged.append(row)
+        }
     }
     for row in rows {
         // A stretch belongs to one turn, so the unread divider, which
@@ -559,23 +611,15 @@ func arrangedRows(_ rows: [TranscriptRow]) -> [ArrangedRow] {
         if let last = stretch.last, row.turnId != last.turnId { close() }
         // An ordinary call is always a step of a run, below.
         if row.joinsActionStretch {
-            if id == nil, row.countsAsAction { id = actionGroupID(row.key) }
-            stretch.append(row)
+            join(row)
             continue
         }
         guard case .run(let run) = row.content else {
-            close()
-            arranged.append(.row(row))
+            breaks(.row(row))
             continue
         }
         for step in run.steps {
-            guard step.isOrdinaryAction else {
-                close()
-                arranged.append(.step(step))
-                continue
-            }
-            if id == nil { id = actionGroupID(step.key) }
-            stretch.append(step)
+            if step.isOrdinaryAction { join(step) } else { breaks(.step(step)) }
         }
     }
     close()
@@ -607,7 +651,12 @@ extension TranscriptRow {
     var joinsActionStretch: Bool { isOrdinaryAction || isStretchNotice || isThought }
 
     /// Whether the row is one of the actions its stretch's count line counts.
-    var countsAsAction: Bool {
+    /// A row Find reveals is listed in its stretch and never counted.
+    var countsAsAction: Bool { isActionKind && !revealedByFind }
+
+    /// Whether the row is the kind of action a count line counts: an
+    /// ordinary call, a hook's result or handed-over notes.
+    private var isActionKind: Bool {
         if isOrdinaryAction { return true }
         guard case .notice(let notice) = content else { return false }
         return notice.isHookResult || notice.isNotesHandOver
@@ -624,7 +673,7 @@ extension TranscriptRow {
     /// nudge or a reminder.
     fileprivate var isStretchNotice: Bool {
         guard case .notice(let notice) = content else { return false }
-        return countsAsAction || notice.isNudgeOrReminder
+        return isActionKind || notice.isNudgeOrReminder
     }
 
     /// A call or thought still at work.
@@ -685,7 +734,14 @@ extension TranscriptBlock {
 
 extension UnplacedWarning {
     /// The id of the warning's block.
-    var blockID: String { "warning:\(id)" }
+    var blockID: String { Self.blockIDPrefix + String(id) }
+
+    /// Whether `blockID` names an unplaced warning's block. Its id counts
+    /// up from zero in each thread store, so it names nothing past that
+    /// store's life.
+    static func isBlockID(_ blockID: String) -> Bool { blockID.hasPrefix(blockIDPrefix) }
+
+    private static let blockIDPrefix = "warning:"
 
     /// What the warning says, folded or open; Find opens it to what it
     /// hides (`TranscriptPresentation`).

@@ -78,6 +78,11 @@ func browserLoginURL(record hubendpoint.Record, hostname func() (string, error),
 }
 
 func isTerminalWriter(w io.Writer) bool {
+	// The hub serializes its diagnostics destination, so look through that
+	// wrapper to the descriptor the terminal check needs.
+	if wrapped, ok := w.(interface{ Unwrap() io.Writer }); ok {
+		w = wrapped.Unwrap()
+	}
 	file, ok := w.(*os.File)
 	return ok && file != nil && term.IsTerminal(int(file.Fd()))
 }

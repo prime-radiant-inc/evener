@@ -41,7 +41,7 @@ export {
 } from "@evener/appwire-client/state/navigation";
 export { relativeAge, selectSessionSummary };
 
-/** Effective archived state from settled navigation, falling back to the archived list while it lands. */
+/** Effective archived state from navigation, falling back to the archived list while it lands. */
 export function selectSessionArchived(
   ref: string,
   state: NavigationStoreState,
@@ -59,7 +59,9 @@ export function selectSessionArchived(
   const summary = selectSessionSummary(ref, state);
   if (summary !== null) return summary.archived === true;
   if (archivedLists !== undefined) {
-    const stack = Object.values(archivedLists).flatMap((list) => [...list.rows]);
+    const stack = Object.values(archivedLists)
+      .filter((list) => list.error === null)
+      .flatMap((list) => [...list.rows]);
     for (let row = stack.pop(); row !== undefined; row = stack.pop()) {
       if (row.ref === ref) return row.archived === true;
       stack.push(...row.children);
@@ -81,8 +83,8 @@ export function selectProjectSessionRefs(projectKey: string, state: NavigationSt
   for (const { key, data, error } of state.resources.values()) {
     if (key.kind === "project" && key.projectKey === projectKey) {
       const project = data as NavigationProjectResource | null;
-      add(project?.current.sessions ?? [], project?.recent.sessions ?? [], project?.archived.sessions ?? []);
-    } else if (key.kind === "project_page" && key.projectKey === projectKey) {
+      add(project?.current.sessions ?? [], project?.recent.sessions ?? []);
+    } else if (key.kind === "project_page" && key.projectKey === projectKey && key.tier !== "archived") {
       add((data as { sessions?: NavigationSessionSummary[] } | null)?.sessions ?? []);
     } else if (key.kind === "location" && !isNavigationUnavailable(error)) {
       const location = data as NavigationSessionLocation | null;

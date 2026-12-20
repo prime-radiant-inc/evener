@@ -1332,6 +1332,9 @@ func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOu
 		if toolName == "grep" && reason == TruncatedByChars {
 			out += "\n[The size cap cut this search; raising max_results will not return more. Narrow the path or glob_filter.]"
 		}
+		if toolName == "grep" && !isErr && grepTimeoutNoteClipped(full, out) {
+			out += "\n" + searchresult.GrepTimeoutNote
+		}
 	}
 	return ExecResult{
 		ToolName:          toolName,
@@ -1344,6 +1347,29 @@ func truncateResult(toolName, callID, full string, isErr bool, lim schema.ToolOu
 		OmittedLines:      omitted,
 		IsError:           isErr,
 	}
+}
+
+// grepTimeoutNoteClipped reports whether full's trailing note is the grep
+// timeout warning and clipping dropped that exact line. Only notes are
+// inspected, never match text.
+func grepTimeoutNoteClipped(full, clipped string) bool {
+	if !HasTrailingGrepTimeoutNote(full) {
+		return false
+	}
+	_, clippedNotes := searchresult.Split(clipped)
+	return !slices.Contains(strings.Split(clippedNotes, "\n"), searchresult.GrepTimeoutNote)
+}
+
+// HasTrailingGrepTimeoutNote reports whether the notes block of a formatted
+// grep result ends with the exact timeout warning line. Intermediate note
+// lines (including raw tail records) cannot trigger it.
+func HasTrailingGrepTimeoutNote(text string) bool {
+	_, notes := searchresult.Split(text)
+	last := notes
+	if i := strings.LastIndexByte(last, '\n'); i >= 0 {
+		last = last[i+1:]
+	}
+	return last == searchresult.GrepTimeoutNote
 }
 
 // rejectedResult is truncateResult for a call a pre-execution gate refused.
@@ -1515,7 +1541,7 @@ func truncateLines(s string, limit int) (string, bool) {
 }
 
 // grepNoteLines is the room past max_results that a grep result's blank line
-// and trailing notes (result cap, retained-output cap, overlong lines) need.
+// and up to three trailing producer notes need.
 const grepNoteLines = 4
 
 // dispatchLimit is the output limit for one call. grep's max_results counts

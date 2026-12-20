@@ -260,9 +260,11 @@ type transcriptWindowPackOptions struct {
 	// fetchTokens lets a store-backed view owner assign the non-reused retained
 	// entry token each fetch cursor carries.
 	fetchTokens *transcriptWindowFetchTokens
-	// JournalTarget names the saved session whose index answered this page. A
-	// saved read can name a journal the requested ref does not, so the retained
-	// entry records it and a later fetch opens that journal instead of
+	// JournalTarget names the session that answered this page when it differs
+	// from the one the requested ref names: the saved session whose index
+	// answered a saved read, or the threadId a live forwarded or hub-compatible
+	// read named. That read can name a journal the ref does not, so the
+	// retained entry records it and a later fetch opens that journal instead of
 	// re-resolving the ref alone.
 	JournalTarget          string
 	CanonicalizeCandidates func([]appitempaging.TranscriptItemCandidate) ([]appitempaging.TranscriptItemCandidate, error)

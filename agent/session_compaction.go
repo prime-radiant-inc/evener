@@ -112,7 +112,7 @@ func (s *Session) Compact(ctx context.Context) error {
 //
 // The merged-in turns are, by definition, appended after everything the fold
 // measured, so they never move where an earlier turn lands — a caller
-// computing shrinkTurnHistoryBaseline's arguments from the fold's own
+// computing the paired boundary shrink's arguments from the fold's own
 // pre/post lengths (not the published result's) needn't adjust for them.
 //
 // Callers must hold s.mu across this call and, on success, whatever baseline
@@ -720,7 +720,7 @@ func mergeFoldReplayTail(retained, pending []schema.Turn, concurrent map[uint64]
 // (a round-tail dispatch's pending forced operation); unrelated manual folds
 // pass nil and can therefore claim nothing. On success, the winning
 // publication claims the captured generation (inside the transaction) and
-// applies shrinkTurnHistoryBaseline atomically with the publish (using the
+// applies the paired boundary shrink atomically with the publish (using the
 // fold's own pre/post lengths, never the merged-in result — see
 // publishFoldedHistory) and returns ok=true. On ok=false, both attempts lost
 // the publish race: s.history is whatever the winning competitor left it as,
@@ -791,7 +791,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		injected, _ := foldInjected()
 
 		ok, refused := s.publishFoldTransaction(snapLen, snapRevision, snapAppends, histCopy, commit, func(_ []schema.Turn, restoredAt []int) {
-			s.rebaseTurnHistoryBaselineAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
+			s.turnBoundaries.rebaseAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
 		})
 		if ok {
 			return true, nil
@@ -1031,7 +1031,12 @@ func registerNoteClaim(ctx context.Context, claim pinnedNoteClaim) bool {
 	return true
 }
 
-func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (int, bool)) {
+// foldInjection is the per-boundary injected-turn correction reported after a
+// fold; it uses the same paired shape as turnBoundaries so a quota-wait
+// divergence is carried through compaction (#7719).
+type foldInjection = turnBoundaries
+
+func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (foldInjection, bool)) {
 	preCompactRan := false
 	artifactProduced := false
 	var existingArtifacts []schema.Turn
@@ -1043,11 +1048,11 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 		}
 	}
 	var pendingSteering []steeringTurnRecord
-	strategyInjected := 0
+	strategyInjected := foldInjection{}
 	strategyReported := false
 
 	s.mu.Lock()
-	liveBaseline := s.turnHistoryBaseline
+	liveBoundaries := s.turnBoundaries
 	// Capture before the fold runs: it can remove the turns carrying these
 	// tools' recorded schema disclosures, and the next call should not have
 	// to fail to relearn them.
@@ -1083,22 +1088,27 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 			artifactProduced = true
 		}
 	})
-	// A non-default Strategy (ooda) can
-	// append its own steering turn AFTER its fold layers run, inside its own
-	// ManageContext — not through runPreCompactHook below, so it needs its own
-	// reporting channel into the same injected-turn correction (issue #634).
-	// See contextmgr.WithPostFoldInjectionCallback.
-	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(n int) {
-		strategyInjected += n
+	// A non-default Strategy (ooda) can append its own steering turn AFTER
+	// its fold layers run, inside its own ManageContext — not through
+	// runPreCompactHook below, so it needs its own reporting channel into the
+	// same injected-turn correction (issue #634). Its marker removals are
+	// counted separately per boundary because the in-flight and image-ownership
+	// boundaries can diverge after a quota-wait model switch (#7719). See
+	// contextmgr.WithPostFoldInjectionCallback.
+	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(injected contextmgr.TurnBoundaries) {
+		strategyInjected.inFlight += injected.InFlight
+		strategyInjected.image += injected.Image
 		strategyReported = true
 	})
-	// liveBaseline lets a self-injecting Strategy tell whether the marker
-	// turn it's about to replace sits before or after the N4 boundary — the
+	// liveBoundaries lets a self-injecting Strategy tell whether the marker
+	// turn it's about to replace sits before or after each boundary — the
 	// net-delta report above can't see a marker-before-baseline removal (it
-	// nets to zero against the marker's own re-append), so it needs the
+	// nets to zero against the marker's own re-append), so it needs each
 	// boundary's CURRENT position, translated for every fold layer this
 	// compaction has already run. See contextmgr.WithBaselineQuery.
-	ctx = contextmgr.WithBaselineQuery(ctx, func() (int, bool) { return liveBaseline, true })
+	ctx = contextmgr.WithBaselineQuery(ctx, func() (contextmgr.TurnBoundaries, bool) {
+		return contextmgr.TurnBoundaries{InFlight: liveBoundaries.inFlight, Image: liveBoundaries.image}, true
+	})
 	// noteCommit performs runPreCompactHook's deferred side effects (plugin
 	// hook user-message delivery; the note claim itself is registered above
 	// and runs inside the publication transaction instead) — see there for
@@ -1119,12 +1129,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	emitFn := func(kind events.EventKind, data events.EventData) {
 		if kind == events.EventContextCompaction {
 			if ccd, ok := data.(events.ContextCompactionData); ok {
-				if shrink := ccd.TurnsBefore - ccd.TurnsAfter; shrink > 0 {
-					liveBaseline -= shrink
-					if liveBaseline < 0 {
-						liveBaseline = 0
-					}
-				}
+				liveBoundaries.shrink(ccd.TurnsBefore, ccd.TurnsAfter, turnBoundaries{})
 				pendingCompactionEvents = append(pendingCompactionEvents, ccd)
 			}
 			if !preCompactRan {
@@ -1351,20 +1356,29 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// during this call from either source: runPreCompactHook (pinned-note
 	// handoff, PreCompact plugin hook output, goal-objective steering —
 	// appendSteeringMessagesToHistory above) or a Strategy's own post-fold
-	// injection reported via WithPostFoldInjectionCallback (ooda). Both land strictly after whatever the fold
-	// preserved, so a caller that nets them against the fold's own removal (a
-	// plain before/after turn-count delta) under-shrinks the N4 in-flight-turn
-	// boundary by exactly this many turns (issue #634 Finding 1) — adding this
-	// back recovers the count the fold actually removed. Safe to read any
-	// time after the fold call returns:
+	// injection reported via WithPostFoldInjectionCallback (ooda). Both land
+	// strictly after whatever the fold preserved, so a caller that nets them
+	// against the fold's own removal (a plain before/after turn-count delta)
+	// under-shrinks each boundary by exactly this many turns (issue #634
+	// Finding 1) — adding this back recovers the count the fold actually
+	// removed. The ooda-reported count is tracked separately for the in-flight
+	// and image-ownership boundaries because their positions can diverge after
+	// a quota-wait model switch (#7719). Safe to read any time after the fold
+	// call returns:
 	// runPreCompactHook fires at most once per compactionEmitFunc instance, on
-	// the first EventContextCompaction, and strategyInjected accumulates
-	// across however many times a strategy reports (ordinarily once).
+	// the first EventContextCompaction, and the strategy-injection accumulators
+	// add across however many times a strategy reports (ordinarily once).
 	//
 	// The second result says a strategy reported at all, which includes a
 	// one-for-one marker replacement whose net delta is zero: the count alone
 	// cannot tell a caller whether history content changed.
-	foldInjected := func() (int, bool) { return len(pendingSteering) + strategyInjected, strategyReported }
+	foldInjected := func() (foldInjection, bool) {
+		hookInjected := len(pendingSteering)
+		return foldInjection{
+			inFlight: hookInjected + strategyInjected.inFlight,
+			image:    hookInjected + strategyInjected.image,
+		}, strategyReported
+	}
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }
 	commit.claimCompactionLocked = func() { s.claimCompactionLocked(commit) }
 	commit.claimNoteLocked = func() {

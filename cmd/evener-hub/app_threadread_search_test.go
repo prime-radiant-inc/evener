@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -41,7 +42,7 @@ func TestHistoryReadDoesNotWaitForFTSWriter(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := past.Rebuild(); err != nil {
+			if _, err := past.RebuildContext(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			meta.OriginalPrompt += "новый"

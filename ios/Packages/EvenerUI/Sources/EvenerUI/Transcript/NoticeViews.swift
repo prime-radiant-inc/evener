@@ -9,33 +9,30 @@ import SwiftUI
 // turn as a card or a row, time markers, and the seen divider.
 
 /// A system notice or a steer: a row. One that holds text for the agent
-/// opens to it in place.
+/// opens to it in place. Each notification a steer delivers is a row of its
+/// own, and one that folds opens apart from the others.
 struct NoticeView: View {
     let notice: Notice
     let isOpen: Bool
     let toggle: () -> Void
+    /// Of a steer's notifications, the indexes into its fragments of the
+    /// ones open.
+    let openNotifications: Set<Int>
+    let toggleNotification: (Int) -> Void
     /// The session's activity, which knows what its jobs run.
     let scope: SessionScope
     let openDelegate: (InlineAgent) -> Void
     let openJob: (String) -> Void
 
     var body: some View {
-        if let fragments = notice.notifications {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(fragments.enumerated()), id: \.offset) { _, fragment in
-                    switch fragment {
-                    case .notification(let notification):
-                        NotificationRow(
-                            notification: notification, isOpen: isOpen, toggle: toggle, scope: scope,
-                            openDelegate: openDelegate, openJob: openJob)
-                    case .text(let text):
-                        RowSlot {
-                            SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
-                                .foregroundStyle(Theme.inkSecondary)
-                        }
-                    }
-                }
-            }
+        if let fragments = notice.notifications, fragments.count > 1 {
+            notifications(fragments)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("transcript.notifications")
+        } else if let fragments = notice.notifications {
+            // A container over a single row takes the row's own identifier,
+            // so a steer of one fragment has none.
+            notifications(fragments)
         } else if case .quietYield(let note?, let commentary) = notice.event {
             QuietNote(note: note, commentary: commentary)
         } else if notice.needsAttention {
@@ -46,6 +43,27 @@ struct NoticeView: View {
             FoldingCaption(words: NoticeWords(notice), isOpen: isOpen, toggle: toggle)
                 // A hook that failed is a counted failure of its stretch.
                 .accessibilityIdentifier(notice.failedHook ? "transcript.row.notice.failedHook" : "transcript.row.notice")
+        }
+    }
+
+    /// A steer's fragments: each notification a row of its own, and the text
+    /// between them.
+    private func notifications(_ fragments: [SteeringFragment]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(fragments.enumerated()), id: \.offset) { index, fragment in
+                switch fragment {
+                case .notification(let notification):
+                    NotificationRow(
+                        notification: notification, isOpen: openNotifications.contains(index),
+                        toggle: { toggleNotification(index) }, scope: scope,
+                        openDelegate: openDelegate, openJob: openJob)
+                case .text(let text):
+                    RowSlot {
+                        SessionMarkdownText(text.trimmingCharacters(in: .whitespacesAndNewlines), style: .row)
+                            .foregroundStyle(Theme.inkSecondary)
+                    }
+                }
+            }
         }
     }
 
@@ -131,7 +149,8 @@ private struct FoldingCaption: View {
             if words.opens {
                 FoldedNotice(
                     caption: words.caption, folded: words.folded, isLiteral: words.foldedIsLiteral,
-                    isAgentNotes: words.foldedIsAgentNotes, mark: words.mark, isOpen: isOpen, toggle: toggle)
+                    isAgentNotes: words.foldedIsAgentNotes, mark: words.mark, wholeText: words.wholeText,
+                    isOpen: isOpen, toggle: toggle)
             } else {
                 PlainNotice(text: words.caption, target: words.target, mark: words.mark)
                 if let body = words.body {
@@ -161,6 +180,8 @@ private struct FoldedNotice: View {
     var isAgentNotes = false
     /// The status mark in the column ahead of the line, if any.
     var mark: Signal?
+    /// The notice's whole text, when the line is that text opening in place.
+    var wholeText: String?
     let isOpen: Bool
     let toggle: () -> Void
 
@@ -170,14 +191,16 @@ private struct FoldedNotice: View {
                 if let mark {
                     RowSlotMark(signal: mark, identifier: mark.markIdentifier)
                 }
-                Button(action: toggle) {
-                    // Folded at accessibility sizes, a notice keeps at most
-                    // three lines of its words.
-                    RowSlot { FoldLine(words: caption, isOpen: isOpen, foldedLines: 3) }
+                if let wholeText {
+                    // A line that is the notice's own words offers on touch
+                    // and hold what a message offers: Copy takes the whole
+                    // notice, and Select text picks a range of it. The
+                    // context menu holds no selection once it closes, so
+                    // the next tap reaches the button and folds the line.
+                    line.messageMenu(text: wholeText, drawnVerbatim: true)
+                } else {
+                    line
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(caption)
-                .accessibilityValue(foldedValue(isOpen))
             }
             if isOpen, let folded {
                 // What a failed hook printed is code in full ink; notes an
@@ -202,6 +225,18 @@ private struct FoldedNotice: View {
                 .underRow()
             }
         }
+    }
+
+    /// The fold line: one button that opens and folds the notice.
+    private var line: some View {
+        Button(action: toggle) {
+            // Folded at accessibility sizes, a notice keeps at most three
+            // lines of its words.
+            RowSlot { FoldLine(words: caption, isOpen: isOpen, foldedLines: 3) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(caption)
+        .accessibilityValue(foldedValue(isOpen))
     }
 }
 
@@ -287,8 +322,8 @@ struct AlertRow: View {
 /// watch to its details, which reach the job it watches.
 struct NotificationRow: View {
     let notification: SteeringNotification
-    /// The fold state of the notice it is in, which a row that is a notice
-    /// folds by.
+    /// Whether a row that is a notice is open, apart from the other
+    /// notifications of its steer.
     let isOpen: Bool
     let toggle: () -> Void
     let scope: SessionScope

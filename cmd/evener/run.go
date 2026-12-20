@@ -788,6 +788,9 @@ func drainEventsHuman(eventCh <-chan events.SessionEvent, w io.Writer) <-chan st
 				if d, ok := ev.Data.(events.WarningData); ok {
 					if d.Code != "" {
 						fmt.Fprintf(w, "[warning:%s] %s\n", d.Code, d.Message) //nolint:errcheck
+						if d.Code == events.WarningCodeSessionCloseBudget && strings.TrimSpace(d.Hint) != "" {
+							fmt.Fprintf(w, "[warning:%s] hint: %s\n", d.Code, d.Hint) //nolint:errcheck
+						}
 					} else {
 						fmt.Fprintf(w, "[warning] %s\n", d.Message) //nolint:errcheck
 					}

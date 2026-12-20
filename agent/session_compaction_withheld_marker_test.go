@@ -689,7 +689,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	inFlight := assistantThinkingTurn("other-work", "gpt-5.2", "gpt-5.2")
 	inFlight.Message.Content[1].Text = leasedInFlightText
 	s.history = append(s.history, inFlight)
-	s.turnHistoryBaseline = len(s.history) - 1
+	s.turnBoundaries.inFlight = len(s.history) - 1
 	s.mu.Unlock()
 
 	// The snapshot hook spawns the fold only after the round's first capture,
@@ -717,7 +717,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 		cfg.afterModelHistorySnapshot = func() {
 			s.mu.Lock()
 			beforeFoldTurns = len(s.history)
-			beforeFoldBaseline = s.turnHistoryBaseline
+			beforeFoldBaseline = s.turnBoundaries.inFlight
 			s.mu.Unlock()
 			go func() { compactDone <- s.Compact(context.Background()) }()
 			<-inWindow
@@ -814,17 +814,17 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	// projection here would confirm the session's own bookkeeping, which the
 	// fold corrects either way; this check proves the two captures disagree.
 	projection := s.delegateModelHistorySnapshotWithCoverage()
-	if projection.inFlightFrom < 0 || projection.inFlightFrom > len(projection.turns) {
-		t.Fatalf("leased projection boundary %d does not index its own snapshot of %d turns", projection.inFlightFrom, len(projection.turns))
+	if projection.boundaries.inFlight < 0 || projection.boundaries.inFlight > len(projection.turns) {
+		t.Fatalf("leased projection boundary %d does not index its own snapshot of %d turns", projection.boundaries.inFlight, len(projection.turns))
 	}
 	if len(projection.turns) >= beforeFoldTurns {
 		t.Fatalf("the fold did not shrink the snapshot (%d turns, before %d): the two captures agree, so this window proves nothing about re-pairing the boundary", len(projection.turns), beforeFoldTurns)
 	}
-	if projection.inFlightFrom >= beforeFoldBaseline {
-		t.Fatalf("the fold left the boundary where the round's first capture put it (%d, was %d) while shrinking the snapshot to %d turns: a boundary borrowed from the earlier capture indexes a turn this snapshot no longer holds, so the window never opens", projection.inFlightFrom, beforeFoldBaseline, len(projection.turns))
+	if projection.boundaries.inFlight >= beforeFoldBaseline {
+		t.Fatalf("the fold left the boundary where the round's first capture put it (%d, was %d) while shrinking the snapshot to %d turns: a boundary borrowed from the earlier capture indexes a turn this snapshot no longer holds, so the window never opens", projection.boundaries.inFlight, beforeFoldBaseline, len(projection.turns))
 	}
-	if at := indexOfTurnText(projection.turns, leasedInFlightText); at != projection.inFlightFrom {
-		t.Fatalf("projection boundary %d does not open at the in-flight turn's position %d", projection.inFlightFrom, at)
+	if at := indexOfTurnText(projection.turns, leasedInFlightText); at != projection.boundaries.inFlight {
+		t.Fatalf("projection boundary %d does not open at the in-flight turn's position %d", projection.boundaries.inFlight, at)
 	}
 }
 

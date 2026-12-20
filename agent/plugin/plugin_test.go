@@ -381,7 +381,7 @@ func TestResolveComponentDirs_DefaultOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dirs := resolveComponentDirs(dir, "commands", nil)
+	dirs := resolveComponentDirs(dir, "commands", nil, nil)
 	if len(dirs) != 1 {
 		t.Fatalf("got %d dirs, want 1", len(dirs))
 	}
@@ -399,7 +399,7 @@ func TestResolveComponentDirs_DefaultPlusCustomString(t *testing.T) {
 	os.MkdirAll(defaultDir, 0755)
 	os.MkdirAll(customDir, 0755)
 
-	dirs := resolveComponentDirs(dir, "commands", "./my-cmds")
+	dirs := resolveComponentDirs(dir, "commands", "./my-cmds", nil)
 	if len(dirs) != 2 {
 		t.Fatalf("got %d dirs, want 2: %v", len(dirs), dirs)
 	}
@@ -422,7 +422,7 @@ func TestResolveComponentDirs_DefaultPlusCustomArray(t *testing.T) {
 	os.MkdirAll(custom2, 0755)
 
 	override := []any{"./extra1", "./extra2"}
-	dirs := resolveComponentDirs(dir, "agents", override)
+	dirs := resolveComponentDirs(dir, "agents", override, nil)
 	if len(dirs) != 3 {
 		t.Fatalf("got %d dirs, want 3: %v", len(dirs), dirs)
 	}
@@ -442,7 +442,7 @@ func TestResolveComponentDirs_CustomDirDoesNotExist(t *testing.T) {
 	dir, _ = filepath.EvalSymlinks(dir)
 
 	// No default dir, custom doesn't exist either — caller decides what to do
-	dirs := resolveComponentDirs(dir, "commands", "./nonexistent")
+	dirs := resolveComponentDirs(dir, "commands", "./nonexistent", nil)
 	if len(dirs) != 1 {
 		t.Fatalf("got %d dirs, want 1: %v", len(dirs), dirs)
 	}
@@ -527,7 +527,7 @@ func TestResolveComponentDirs_MissingDefaultDir(t *testing.T) {
 	customDir := filepath.Join(dir, "my-agents")
 	os.MkdirAll(customDir, 0755)
 
-	dirs := resolveComponentDirs(dir, "agents", "./my-agents")
+	dirs := resolveComponentDirs(dir, "agents", "./my-agents", nil)
 	// Default doesn't exist on disk, so only custom is returned
 	if len(dirs) != 1 {
 		t.Fatalf("got %d dirs, want 1: %v", len(dirs), dirs)

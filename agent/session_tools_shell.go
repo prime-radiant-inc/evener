@@ -1216,6 +1216,7 @@ func execFileGrep(ctx context.Context, env execenv.ExecutionEnvironment, args ma
 			Value: map[string]any{
 				"matches":   matches,
 				"truncated": res.Truncated || sizeTruncated,
+				"timed_out": tool.HasTrailingGrepTimeoutNote(res.Text),
 			},
 		}, nil
 	}

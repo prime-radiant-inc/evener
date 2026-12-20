@@ -76,6 +76,10 @@ func TestGrepRgCaptureBoundsASingleFileSearchAndKeepsTheTail(t *testing.T) {
 	if !strings.Contains(notes, "retained-output cap") {
 		t.Fatalf("the bounded result did not disclose the byte truncation: %q", notes)
 	}
+	if !strings.Contains(notes, fmt.Sprintf("the stream's last %d records:", rgTailRecords)) ||
+		strings.Contains(notes, "collected before the search stopped") {
+		t.Fatalf("completed search tail note = %q, want the completed-stream label", notes)
+	}
 	// The stream's last five records are the capture's tail: the model sees how
 	// the match stream ends instead of reading a head-only cut.
 	for i := records - 4; i <= records; i++ {
@@ -242,9 +246,8 @@ func TestRgCaptureNeverPresentsACutRecordFragment(t *testing.T) {
 	}
 }
 
-// TestGrepRgFailedSearchDiagnosticIsBounded: a failed search shows its stdout
-// beside its stderr, and that diagnostic is a bounded prefix — a firehose of
-// bytes on a failing rg cannot reach the model whole.
+// TestGrepRgFailedSearchDiagnosticIsBounded: a failed search reports a bounded
+// one-line summary of stderr, never its raw NUL-framed stdout.
 func TestGrepRgFailedSearchDiagnosticIsBounded(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -267,9 +270,11 @@ func TestGrepRgFailedSearchDiagnosticIsBounded(t *testing.T) {
 	if !strings.Contains(got, "oops") {
 		t.Fatalf("the diagnostic dropped rg's stderr: %q", got)
 	}
-	if len(got) > rgCaptureDiagnosticBytes+len("\noops\n") {
-		t.Fatalf("the diagnostic kept %d bytes of a failing rg's stdout, past its %d-byte bound",
-			len(got), rgCaptureDiagnosticBytes)
+	if len(got) > grepFailureSummaryBytes {
+		t.Fatalf("the diagnostic kept %d bytes, past its %d-byte bound", len(got), grepFailureSummaryBytes)
+	}
+	if strings.ContainsAny(got, "\x00\n\r") || strings.Contains(got, "0:"+strings.Repeat("n", 3)) {
+		t.Fatalf("the diagnostic leaked stdout or raw framing: %q", got)
 	}
 }
 
@@ -332,8 +337,8 @@ func TestRgCaptureAccountsRetainedSourceBytes(t *testing.T) {
 		t.Fatalf("a stream that dropped records reported %d omitted bytes (%d slots retained of source records)",
 			view.omitted, len(view.tail))
 	}
-	if !strings.Contains(rgTailNote(view), "bytes omitted") {
-		t.Fatalf("the disclosure note states no omission: %q", rgTailNote(view))
+	if !strings.Contains(rgTailNote(view, false), "bytes omitted") {
+		t.Fatalf("the disclosure note states no omission: %q", rgTailNote(view, false))
 	}
 }
 
@@ -869,26 +874,23 @@ func TestRgCaptureTailSlotDoesNotSplitARune(t *testing.T) {
 	}
 }
 
-// TestRgCaptureDiagnosticsDoesNotSplitARune: the diagnostic prefix is cut at an
-// arbitrary byte offset, so a rune straddling it must not be left dangling.
-func TestRgCaptureDiagnosticsDoesNotSplitARune(t *testing.T) {
+// TestGrepFailureSummarySanitizesAndCutsDoesNotSplitARune: the summary replaces
+// controls including NUL, collapses whitespace, and cuts a long multibyte
+// detail without leaving a dangling rune.
+func TestGrepFailureSummarySanitizesAndCutsDoesNotSplitARune(t *testing.T) {
 	t.Parallel()
-	// A four-byte rune opens exactly at the last byte the diagnostic keeps.
-	prefix := bytes.Repeat([]byte("a"), rgCaptureDiagnosticBytes-1)
-	stream := append(append(append([]byte(nil), prefix...), []byte("😀")...), bytes.Repeat([]byte("b"), 32)...)
-	c := newRgCapture("/base", false, len(stream))
-	if _, err := c.Write(stream); err != nil {
-		t.Fatal(err)
+	got := grepFailureSummary("bad\x00\u202eline\nwith\tcontrol "+strings.Repeat("界", grepFailureSummaryBytes), errors.New("fallback"))
+	if strings.ContainsAny(got, "\x00\n\r\t") {
+		t.Fatalf("summary kept control characters: %q", got)
 	}
-	if len(c.head) <= rgCaptureDiagnosticBytes {
-		t.Fatalf("the fixture head is %d bytes, want past the %d-byte bound", len(c.head), rgCaptureDiagnosticBytes)
+	if !strings.HasPrefix(got, "grep failed: bad line with control ") || !strings.HasSuffix(got, "...") {
+		t.Fatalf("summary detail = %q, want sanitized prefix with ellipsis", got)
 	}
-	got := c.diagnostics()
-	if got != string(prefix) {
-		t.Fatalf("diagnostics(stream with a rune across the cut) = %q, want %q", got, prefix)
+	if len(got) > grepFailureSummaryBytes {
+		t.Fatalf("summary is %d bytes, want at most %d", len(got), grepFailureSummaryBytes)
 	}
 	if !utf8.ValidString(got) {
-		t.Fatalf("the diagnostic prefix is not valid UTF-8: %q", got)
+		t.Fatalf("summary is not valid UTF-8: %q", got)
 	}
 }
 
@@ -908,17 +910,51 @@ func TestCapTailSlotAtOrUnderTheCapIsByteIdentical(t *testing.T) {
 	}
 }
 
-// TestRgCaptureDiagnosticsUnderTheBoundIsByteIdentical: a head at or under the
-// diagnostic bound is returned untouched — there is no cut of the capture's to
-// trim, so even a byte the stream itself left dangling passes through.
-func TestRgCaptureDiagnosticsUnderTheBoundIsByteIdentical(t *testing.T) {
+// TestGrepFailureSummaryFallsBackToError: empty stderr uses the error message,
+// still sanitized into one line.
+func TestGrepFailureSummaryFallsBackToError(t *testing.T) {
 	t.Parallel()
-	stream := []byte("/base/a.txt\x001:n\n\x80")
-	c := newRgCapture("/base", false, 1<<20)
-	if _, err := c.Write(stream); err != nil {
+	got := grepFailureSummary("  \n", errors.New("exit status 2\nbad\tthing"))
+	if got != "grep failed: exit status 2 bad thing" {
+		t.Fatalf("summary = %q, want fallback error detail", got)
+	}
+	got = grepFailureSummary("\x00\u202e\n", errors.New("fallback\u202e error"))
+	if got != "grep failed: fallback error" {
+		t.Fatalf("summary after sanitized-empty stderr = %q, want sanitized error fallback", got)
+	}
+	// A huge control/format-only stderr prefix must be cut to the bounded
+	// sanitize window, sanitize empty, and still fall back to the error.
+	got = grepFailureSummary(strings.Repeat("\u202e", 4*grepFailureDetailBytes), errors.New("fallback"))
+	if got != "grep failed: fallback" {
+		t.Fatalf("summary after huge format-only stderr = %q, want fallback", got)
+	}
+}
+
+// TestRgCaptureCallsStopOnceAtThreshold pins the cap-stop callback to its
+// byte threshold and ensures further writes neither call it again nor grow the
+// capture past its retained bound.
+func TestRgCaptureCallsStopOnceAtThreshold(t *testing.T) {
+	t.Parallel()
+	calls := 0
+	c := newRgCapture("/base", false, 512)
+	c.stop = func() { calls++ }
+	chunk := bytes.Repeat([]byte("/base/a.txt\x001:needle\n"), 64)
+	for wrote := 0; c.total < c.capBytes+rgTailWindowBytes && wrote < 1000; wrote++ {
+		if _, err := c.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || !c.capped() {
+		t.Fatalf("stop calls = %d, capped=%v; want one stop at threshold", calls, c.capped())
+	}
+	total := c.total
+	if _, err := c.Write(chunk); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.diagnostics(); got != string(stream) {
-		t.Fatalf("diagnostics under the bound = %q, want the stream's own bytes %q", got, stream)
+	if calls != 1 || c.total != total {
+		t.Fatalf("after cap: stop calls = %d, total = %d (want %d unchanged)", calls, c.total, total)
+	}
+	if held := c.heldBytes(); held > c.capBytes+rgTailWindowBytes {
+		t.Fatalf("capped capture holds %d bytes, want at most %d", held, c.capBytes+rgTailWindowBytes)
 	}
 }
