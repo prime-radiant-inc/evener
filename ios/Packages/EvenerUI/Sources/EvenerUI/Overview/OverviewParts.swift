@@ -112,31 +112,32 @@ enum OverviewRowEnd {
     case leaves
 }
 
-/// The first line of an Overview row: its title, one short fact (an age, a
-/// count, a state) at the trailing end, and the mark of where a tap goes.
-/// At the accessibility text sizes the fact moves under the title, so the
-/// title keeps the width.
-struct OverviewTitleLine<Title: View, Fact: View>: View {
+/// The words of an Overview row: the title line, then the row's other
+/// lines. The title line carries one short fact (an age, a count, a state)
+/// and, at the trailing edge, the mark of where a tap goes.
+///
+/// At the accessibility text sizes the title needs the line's width, so the
+/// fact leaves it for the row's last line. The end mark stays on the first
+/// line at every size: its place is what tells it from a fold's chevron.
+struct OverviewRowLines<Title: View, Fact: View, Lines: View>: View {
     var end: OverviewRowEnd = .none
     @ViewBuilder let title: () -> Title
     @ViewBuilder var fact: () -> Fact
+    @ViewBuilder var lines: () -> Lines
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                title()
-                styledFact
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
+        let factOnTitleLine = !dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: Space.xxs) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 title()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                styledFact
+                if factOnTitleLine { styledFact }
                 endMark
             }
+            lines()
+            if !factOnTitleLine { styledFact }
         }
     }
 
@@ -159,9 +160,27 @@ struct OverviewTitleLine<Title: View, Fact: View>: View {
     }
 }
 
-extension OverviewTitleLine where Fact == EmptyView {
+extension OverviewRowLines where Lines == EmptyView {
+    init(
+        end: OverviewRowEnd = .none, @ViewBuilder title: @escaping () -> Title,
+        @ViewBuilder fact: @escaping () -> Fact
+    ) {
+        self.init(end: end, title: title, fact: fact) { EmptyView() }
+    }
+}
+
+extension OverviewRowLines where Fact == EmptyView {
+    init(
+        end: OverviewRowEnd = .none, @ViewBuilder title: @escaping () -> Title,
+        @ViewBuilder lines: @escaping () -> Lines
+    ) {
+        self.init(end: end, title: title, fact: { EmptyView() }, lines: lines)
+    }
+}
+
+extension OverviewRowLines where Fact == EmptyView, Lines == EmptyView {
     init(end: OverviewRowEnd = .none, @ViewBuilder title: @escaping () -> Title) {
-        self.init(end: end, title: title) { EmptyView() }
+        self.init(end: end, title: title, fact: { EmptyView() }, lines: { EmptyView() })
     }
 }
 
@@ -223,19 +242,14 @@ private struct InspectorRowPadding: ViewModifier {
     }
 }
 
-/// The chevron at the trailing edge of a row that pushes a screen. At the
-/// accessibility text sizes the row's text needs the width more, so it is
-/// left out.
+/// The chevron at the trailing edge of a row that pushes a screen, kept at
+/// every text size: its place at the edge is what tells it from a fold's.
 struct PushChevron: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
-        if !dynamicTypeSize.isAccessibilitySize {
-            Image(systemName: "chevron.forward")
-                .font(.system(.footnote, design: .default, weight: .semibold))
-                .foregroundStyle(Theme.inkTertiary)
-                .accessibilityHidden(true)
-        }
+        Image(systemName: "chevron.forward")
+            .textStyle(.mark)
+            .foregroundStyle(Theme.inkTertiary)
+            .accessibilityHidden(true)
     }
 }
 

@@ -54,7 +54,7 @@ private struct TaskRow: View {
                 .foregroundStyle(task.isFinished ? Theme.inkTertiary : Theme.ink)
                 .accessibilityHidden(true)
         } content: {
-            OverviewTitleLine(end: goes ? .push : .none) {
+            OverviewRowLines(end: goes ? .push : .none) {
                 // Semibold only while it is in progress.
                 Text(verbatim: task.description)
                     .textStyle(.rowTitle)

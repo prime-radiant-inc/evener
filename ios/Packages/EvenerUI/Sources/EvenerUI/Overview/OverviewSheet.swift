@@ -158,7 +158,7 @@ private struct OverviewPage: View {
         MarkedRow {
             RowGlyph(symbol: symbol)
         } content: {
-            OverviewTitleLine(end: .push) {
+            OverviewRowLines(end: .push) {
                 title
                     .textStyle(.rowTitle)
                     .fontWeight(.regular)

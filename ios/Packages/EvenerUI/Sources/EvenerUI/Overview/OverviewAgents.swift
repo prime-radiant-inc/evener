@@ -184,17 +184,16 @@ private struct AgentRow: View {
             MarkedRow {
                 mark
             } content: {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    OverviewTitleLine(end: target != nil ? .push : .none) {
-                        // Semibold only while it runs.
-                        Text(verbatim: row.title)
-                            .textStyle(.rowTitle)
-                            .fontWeight(row.state == .running ? .semibold : .regular)
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(3)
-                    } fact: {
-                        if row.state == .running { RunningAge(row: row) }
-                    }
+                OverviewRowLines(end: target != nil ? .push : .none) {
+                    // Semibold only while it runs.
+                    Text(verbatim: row.title)
+                        .textStyle(.rowTitle)
+                        .fontWeight(row.state == .running ? .semibold : .regular)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(3)
+                } fact: {
+                    if row.state == .running { RunningAge(row: row) }
+                } lines: {
                     if let doing {
                         doing
                             .textStyle(.supporting)

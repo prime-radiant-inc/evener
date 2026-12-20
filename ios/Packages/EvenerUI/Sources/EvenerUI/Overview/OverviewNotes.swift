@@ -232,15 +232,14 @@ private struct LinkRow: View {
             MarkedRow {
                 RowGlyph(symbol: OverviewSection.links.symbol)
             } content: {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    // The arrow, not an accent title, says a tap leaves Evener.
-                    OverviewTitleLine(end: .leaves) {
-                        Text(verbatim: title)
-                            .textStyle(.rowTitle)
-                            .fontWeight(.regular)
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(2)
-                    }
+                // The arrow, not an accent title, says a tap leaves Evener.
+                OverviewRowLines(end: .leaves) {
+                    Text(verbatim: title)
+                        .textStyle(.rowTitle)
+                        .fontWeight(.regular)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(2)
+                } lines: {
                     if title != link.url {
                         Text(verbatim: link.url)
                             .textStyle(.code)

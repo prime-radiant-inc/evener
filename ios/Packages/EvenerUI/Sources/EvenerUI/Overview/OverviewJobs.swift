@@ -82,17 +82,16 @@ private struct JobRow: View {
                 case .done: EmptyView()
                 }
             } content: {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    OverviewTitleLine(end: .push) {
-                        // Semibold only while it runs.
-                        Text(verbatim: row.title)
-                            .textStyle(.rowTitle)
-                            .fontWeight(row.state == .running ? .semibold : .regular)
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(3)
-                    } fact: {
-                        if row.state == .running { JobAge(row: row) }
-                    }
+                OverviewRowLines(end: .push) {
+                    // Semibold only while it runs.
+                    Text(verbatim: row.title)
+                        .textStyle(.rowTitle)
+                        .fontWeight(row.state == .running ? .semibold : .regular)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(3)
+                } fact: {
+                    if row.state == .running { JobAge(row: row) }
+                } lines: {
                     if let command {
                         Text(verbatim: command)
                             .textStyle(.code)
@@ -178,22 +177,21 @@ private struct WatchRowView: View {
         MarkedRow {
             RowGlyph(symbol: row.armed ? "eye" : "eye.slash")
         } content: {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                OverviewTitleLine(end: goes ? .push : .none) {
-                    // An armed watch is live, so only it is semibold.
-                    Group {
-                        if let note = row.note {
-                            Text(verbatim: note)
-                                .lineLimit(showsWholeNote ? nil : 3)
-                        } else {
-                            subject
-                                .lineLimit(3)
-                        }
+            OverviewRowLines(end: goes ? .push : .none) {
+                // An armed watch is live, so only it is semibold.
+                Group {
+                    if let note = row.note {
+                        Text(verbatim: note)
+                            .lineLimit(showsWholeNote ? nil : 3)
+                    } else {
+                        subject
+                            .lineLimit(3)
                     }
-                    .textStyle(.rowTitle)
-                    .fontWeight(row.armed ? .semibold : .regular)
-                    .foregroundStyle(Theme.ink)
                 }
+                .textStyle(.rowTitle)
+                .fontWeight(row.armed ? .semibold : .regular)
+                .foregroundStyle(Theme.ink)
+            } lines: {
                 if row.note != nil, showsSubject {
                     subject
                         .textStyle(.supporting)
