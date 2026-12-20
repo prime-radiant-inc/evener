@@ -7,7 +7,8 @@ import SwiftUI
 // beside it. The stores give the facts; the wording lives here.
 
 extension ToolSummary {
-    /// The kind of tool call. The body carries the full input and targets.
+    /// The kind of tool call, as a short past-tense phrase. A tool's own
+    /// name is a machine's word: the page's subject line carries it.
     var evidenceTitle: Text {
         switch self {
         case .readFile:
@@ -25,7 +26,7 @@ extension ToolSummary {
         case .applyPatch:
             return Text("Applied a patch", comment: "Evidence title: the agent applied a patch to files.")
         case .shell:
-            return Text("Command", comment: "Evidence title for a shell command.")
+            return Text("Ran a command", comment: "Evidence title: the agent ran a shell command.")
         case .webFetch:
             return Text("Fetched a page", comment: "Evidence title: the agent fetched a web page.")
         case .webSearch:
@@ -46,18 +47,14 @@ extension ToolSummary {
             return Text("Stopped a job", comment: "Evidence title: the agent stopped a background job.")
         case .jobWatch(let operation, _):
             return Text(verbatim: WatchToolWords.summary(operation: operation, result: nil))
-        case .job(let toolName, _):
-            return Text(verbatim: toolName)
+        case .job, .mcp, .other:
+            return Text("Used a tool", comment: "Evidence title: the agent called a tool, whose own name is on the page.")
         case .delegate:
-            return Text("Started a delegate", comment: "Evidence title: the agent handed work to a delegate.")
+            return Text("Started an agent", comment: "Evidence title: the agent handed work to another agent.")
         case .message:
-            return Text("Message")
+            return Text("Sent a message", comment: "Evidence title: the agent sent a message to another agent.")
         case .housekeeping(.updateNote, _), .housekeeping(.clearNote, _):
             return Text("Whiteboard")
-        case .mcp(let name):
-            return Text("\(name.tool) on \(name.server)", comment: "Evidence title: the agent called a tool of a connected server. The variables are the tool and the server.")
-        case .other(let toolName):
-            return Text(verbatim: toolName)
         case .housekeeping(let action, _):
             return Text(action.words.settled)
         }

@@ -14,6 +14,8 @@ struct EvidenceBody: View {
     let patchFiles: [DiffFile]
     let jobs: RecordedJobList?
     let agents: [InlineAgent]
+    /// The state of the agent a launch started, which the head shows.
+    let agentState: ActivityRowState?
     @Environment(AppModel.self) private var app
 
     var showsAssignmentRequest: Bool {
@@ -21,11 +23,18 @@ struct EvidenceBody: View {
         return false
     }
 
+    /// The agents the call names, under the agents' glyph in the mark
+    /// column.
     @ViewBuilder var agentRows: some View {
         if jobs == nil, !agents.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                AgentTranscriptRows(agents: agents, area: "evidence") { agent in
-                    Task { await app.router.open(agent, from: scope) }
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                RowMarkColumn {
+                    RowGlyph(symbol: OverviewSection.agents.symbol)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    AgentTranscriptRows(agents: agents, area: "evidence") { agent in
+                        Task { await app.router.open(agent, from: scope) }
+                    }
                 }
             }
         }
@@ -33,16 +42,15 @@ struct EvidenceBody: View {
 
     var body: some View {
         switch evidence {
-        case .edit(let path, let diff, _):
-            openFile(path)
+        case .edit(_, let diff, _):
             DiffView(diff)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("evidence.diff")
             fileReceipt()
         case .patch:
             ForEach(patchFiles.indices, id: \.self) { index in
-                VStack(alignment: .leading, spacing: 8) {
-                    openFile(patchFiles[index].path)
+                VStack(alignment: .leading, spacing: Space.s) {
+                    OpenWorkingFileRow(scope: scope, path: patchFiles[index].path)
                     DiffFileView(patchFiles[index])
                 }
                     .accessibilityElement(children: .contain)
@@ -51,7 +59,6 @@ struct EvidenceBody: View {
             }
             fileReceipt()
         case .written(let path, let content):
-            openFile(path)
             if activity.state == .completed, let content {
                 EvidenceSection(Text("Submitted source")) {
                     if content.isEmpty { Text("Empty file") }
@@ -70,7 +77,6 @@ struct EvidenceBody: View {
         case .command(let command):
             CommandEvidenceView(command: command, running: activity.state == .running)
         case .file(let path, let content, let images):
-            openFile(path)
             if let content, !content.isEmpty {
                 CodeBlockView(code: content, language: codeLanguage(of: path), surface: .plain)
                     .accessibilityIdentifier("evidence.code")
@@ -80,8 +86,8 @@ struct EvidenceBody: View {
             EvidenceImages(scope: scope, images: Self.uniqueImages(images + activity.images.map(\.image)))
         case .search(let search):
             SearchEvidenceView(search: search)
-        case .fetch(let url, _, let text):
-            FetchEvidenceView(url: url, text: text)
+        case .fetch(_, _, let text):
+            FetchEvidenceView(text: text)
         case .skill(let skill):
             SkillEvidenceView(skill: skill)
         case .taskList(let touches, let tasks):
@@ -100,14 +106,6 @@ struct EvidenceBody: View {
                 }
             }
         case .raw:
-            if let job = scope.recordedJobStatus(for: activity.item), let destination = job.destination, case .log = destination {
-                Button {
-                    Task { await app.router.open(destination, from: scope) }
-                } label: {
-                    Label("Open job log", systemImage: "terminal")
-                }
-                .accessibilityIdentifier("evidence.job.\(job.id)")
-            }
             recordedCall
         case .housekeeping(let fields):
             housekeeping(fields)
@@ -158,6 +156,9 @@ struct EvidenceBody: View {
         } else if let jobs {
             RecordedJobRows(list: jobs, scope: scope)
             if let raw = activity.item.raw { recordedResult(raw) }
+        } else if showsAssignmentRequest, !payload.isError, parts.count == 1,
+                  case .value(.object(let receipt)) = parts[0] {
+            launchReceipt(receipt)
         } else if !parts.isEmpty, activity.item.error?.isEmpty != false {
             EvidenceSection(payload.isError ? Text("Error") : Text("Result")) {
                 ToolResultContent(parts: parts, scope: scope)
@@ -174,6 +175,22 @@ struct EvidenceBody: View {
         }
         if jobs == nil, !payload.metadata.isEmpty {
             DisclosureGroup("Result details") { ToolValueContent(value: .object(payload.metadata)) }
+        }
+    }
+
+    /// What a launch recorded: its ids folded under one row, and anything
+    /// else it said as its result. The agent's status is the head's once
+    /// the roster lists the agent.
+    @ViewBuilder private func launchReceipt(_ receipt: [String: JSONValue]) -> some View {
+        let ids = receipt.filter { ToolValueContent.identityKeys.contains($0.key) }
+        let rest = receipt.filter { key, _ in
+            !ToolValueContent.identityKeys.contains(key) && !(key == "status" && agentState != nil)
+        }
+        if !ids.isEmpty { IdentifiersFold(fields: ids) }
+        if !rest.isEmpty {
+            EvidenceSection(Text("Result")) { ToolValueContent(value: .object(rest)) }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("evidence.output")
         }
     }
 
@@ -243,16 +260,6 @@ struct EvidenceBody: View {
     }
 
     /// Images in their first order, each once.
-    @ViewBuilder private func openFile(_ path: String?) -> some View {
-        if let path, let model = scope.thread.model, let file = WorkingFile(path: path, model: model) {
-            Button { app.router.push(.document(file)) } label: {
-                Label("Open working file", systemImage: "doc.text")
-            }
-            .frame(minHeight: Metrics.minimumTarget)
-            .accessibilityIdentifier("evidence.openFile")
-        }
-    }
-
     private static func uniqueImages(_ images: [ItemImage]) -> [ItemImage] {
         var seen: Set<String> = []
         return images.filter { seen.insert($0.src).inserted }
@@ -272,6 +279,95 @@ private struct EvidenceMarkdown: View {
             MarkdownView(content, compactHeadings: true)
                 .task(id: shown) { await content.update(shown, isStreaming: false).value }
             if !expanded, preview != source { Button("Show full text") { expanded = true } }
+        }
+    }
+}
+
+// MARK: Destinations
+
+/// The rows under the head that go where the call's subject lives: the
+/// working file, the fetched page, the job's log.
+struct EvidenceDestinations: View {
+    let scope: SessionScope
+    let activity: Activity
+    let evidence: ToolEvidence
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        switch evidence {
+        case .edit(let path, _, _):
+            OpenWorkingFileRow(scope: scope, path: path)
+        case .written(let path, _), .file(let path, _, _):
+            OpenWorkingFileRow(scope: scope, path: path)
+        case .fetch(let url?, _, _):
+            if let link = URL(string: url), link.scheme?.hasPrefix("http") == true {
+                Link(destination: link) {
+                    EvidenceLinkRow(
+                        symbol: "safari",
+                        words: Text("Open in Safari", comment: "Row on a fetch's evidence: opens the fetched page in the browser."),
+                        end: .leaves)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("evidence.openPage")
+            }
+        case .raw:
+            if let job = scope.recordedJobStatus(for: activity.item), let destination = job.destination, case .log = destination {
+                Button {
+                    Task { await app.router.open(destination, from: scope) }
+                } label: {
+                    EvidenceLinkRow(symbol: OverviewSection.jobs.symbol, words: Text("Open job log"))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("evidence.job.\(job.id)")
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
+/// The row that opens the current working file at `path`, when the session
+/// can read it.
+private struct OpenWorkingFileRow: View {
+    let scope: SessionScope
+    let path: String?
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        if let path, let model = scope.thread.model, let file = WorkingFile(path: path, model: model) {
+            Button { app.router.push(.document(file)) } label: {
+                EvidenceLinkRow(symbol: "doc.text", words: Text("Open working file"))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("evidence.openFile")
+        }
+    }
+}
+
+/// The ids a launch recorded, folded under one row until asked for. They
+/// unfold in place, so the chevron follows the words.
+private struct IdentifiersFold: View {
+    let fields: [String: JSONValue]
+    @State private var isOpen = false
+    private let column = MarkColumn()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                isOpen.toggle()
+            } label: {
+                EvidenceRow(symbol: "info.circle") {
+                    FoldLine(words: Text("Identifiers"), isOpen: isOpen)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? Text("Expanded") : Text("Collapsed"))
+            .accessibilityIdentifier("evidence.identifiers")
+            if isOpen {
+                ToolValueContent(value: .object(fields))
+                    .padding(.leading, column.width)
+                    .padding(.bottom, Space.m)
+            }
         }
     }
 }
@@ -308,7 +404,7 @@ struct EvidenceSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             title
-                .font(.subheadline.weight(.semibold))
+                .textStyle(.groupLabel)
                 .foregroundStyle(Theme.inkSecondary)
                 .accessibilityAddTraits(.isHeader)
             content
@@ -356,9 +452,11 @@ private struct CommandEvidenceView: View {
                 EvidenceNote(Text("No output"))
             }
         } else {
-            CommandOutputView(TerminalOutput(parsing: command.output.text), title: "Output")
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("evidence.output")
+            EvidenceSection(Text("Output")) {
+                CommandOutputView(TerminalOutput(parsing: command.output.text))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("evidence.output")
         }
         if command.output.windowed {
             EvidenceNote(Text("The output was long, so only its start and end were kept", comment: "Evidence: the shell tool kept only the two ends of a command's output."))
@@ -371,39 +469,25 @@ private struct CommandEvidenceView: View {
 
 // MARK: Search
 
+/// What a search found. Its pattern and where it looked are on the head.
 private struct SearchEvidenceView: View {
     let search: SearchEvidence
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let pattern = search.pattern, !pattern.isEmpty {
-                EvidenceParameter(name: patternName, value: pattern)
-            }
-            if search.tool != .webSearch {
-                EvidenceParameter(name: Text("In", comment: "Evidence: where a search looked."), value: search.path.flatMap { $0.isEmpty ? nil : $0 } ?? ".")
-            }
-            if let glob = search.globFilter, !glob.isEmpty {
-                EvidenceParameter(name: Text("Files matching", comment: "Evidence: the file filter a search used."), value: glob)
-            }
+        if let glob = search.globFilter, !glob.isEmpty {
+            EvidenceParameter(name: Text("Files matching", comment: "Evidence: the file filter a search used."), value: glob)
         }
-        .accessibilityIdentifier("evidence.parameters")
         if search.lines.isEmpty {
             EvidenceNote(Text("Nothing found", comment: "Evidence: a search that returned nothing."))
         } else if search.tool == .webSearch {
             EvidenceSection(Text("Results")) { ToolProse(source: search.lines.joined(separator: "\n"), compact: false) }
                 .accessibilityIdentifier("evidence.output")
         } else {
-            CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")), title: "Results")
-                .accessibilityIdentifier("evidence.output")
-        }
-    }
-
-    private var patternName: Text {
-        switch search.tool {
-        case .grep: Text("Pattern", comment: "Evidence: the pattern a file search looked for.")
-        case .glob: Text("Glob", comment: "Evidence: the glob pattern a file search matched.")
-        case .listDir: Text("Pattern", comment: "Evidence: the pattern a folder listing filtered by.")
-        case .webSearch: Text("Query", comment: "Evidence: what a web search asked.")
+            EvidenceSection(Text("Results")) {
+                CommandOutputView(TerminalOutput(parsing: search.lines.joined(separator: "\n")))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("evidence.output")
         }
     }
 }
@@ -411,24 +495,11 @@ private struct SearchEvidenceView: View {
 // MARK: Fetch
 
 private struct FetchEvidenceView: View {
-    let url: String?
     let text: String?
 
     @State private var content = MarkdownContent()
 
     var body: some View {
-        if let url, let link = URL(string: url), link.scheme?.hasPrefix("http") == true {
-            Link(destination: link) {
-                Label {
-                    Text("Open in Safari", comment: "Button on a fetch's evidence: opens the fetched page in the browser.")
-                } icon: {
-                    Image(systemName: "safari")
-                }
-                .textStyle(.control)
-            }
-            .buttonStyle(.quiet)
-            .accessibilityIdentifier("evidence.openPage")
-        }
         if let text, !text.isEmpty {
             EvidenceSection(Text("What it read", comment: "Evidence: heading over the text a web fetch returned.")) {
                 MarkdownView(content)

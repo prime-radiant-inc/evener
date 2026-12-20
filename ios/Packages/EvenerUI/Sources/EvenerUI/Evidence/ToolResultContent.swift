@@ -153,7 +153,7 @@ struct ToolValueContent: View {
     private func visible(_ count: Int) -> Int { min(count, compact ? (depth == 0 ? 3 : 1) : limit) }
 
     private static let titleKeys = ["title", "name", "subject", "summary", "description", "task", "command"]
-    private static let identityKeys: Set<String> = ["id", "job_id", "delegate_id", "work_id", "session_id", "watch_id", "transcript_ref"]
+    static let identityKeys: Set<String> = ["id", "job_id", "delegate_id", "work_id", "session_id", "watch_id", "transcript_ref"]
 
     private func property(_ key: String, _ child: JSONValue) -> some View {
         VStack(alignment: .leading, spacing: 2) {
