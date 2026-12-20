@@ -36,6 +36,7 @@ type HarnessEntry struct {
 	Inspecting        bool               `json:"inspecting,omitempty"`
 	Connector         string             `json:"connector,omitempty"`
 	ConnectorVersion  string             `json:"connectorVersion,omitempty"`
+	ConfiguredCommand string             `json:"configuredCommand,omitempty"`
 	Agent             string             `json:"agent,omitempty"`
 	AgentPath         string             `json:"agentPath,omitempty"`
 	AgentSource       string             `json:"agentSource,omitempty"`

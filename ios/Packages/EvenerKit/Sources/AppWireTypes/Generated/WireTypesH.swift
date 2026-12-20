@@ -628,6 +628,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
     public var inspecting: Bool
     public var connector: String
     public var connectorVersion: String
+    public var configuredCommand: String
     public var agent: String
     public var agentPath: String
     public var agentSource: String
@@ -656,6 +657,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         inspecting: Bool = false,
         connector: String = "",
         connectorVersion: String = "",
+        configuredCommand: String = "",
         agent: String = "",
         agentPath: String = "",
         agentSource: String = "",
@@ -683,6 +685,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.inspecting = inspecting
         self.connector = connector
         self.connectorVersion = connectorVersion
+        self.configuredCommand = configuredCommand
         self.agent = agent
         self.agentPath = agentPath
         self.agentSource = agentSource
@@ -712,6 +715,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         case inspecting
         case connector
         case connectorVersion
+        case configuredCommand
         case agent
         case agentPath
         case agentSource
@@ -746,6 +750,7 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         self.inspecting = try container.decodeIfPresent(Bool.self, forKey: .inspecting) ?? false
         self.connector = try container.decodeIfPresent(String.self, forKey: .connector) ?? ""
         self.connectorVersion = try container.decodeIfPresent(String.self, forKey: .connectorVersion) ?? ""
+        self.configuredCommand = try container.decodeIfPresent(String.self, forKey: .configuredCommand) ?? ""
         self.agent = try container.decodeIfPresent(String.self, forKey: .agent) ?? ""
         self.agentPath = try container.decodeIfPresent(String.self, forKey: .agentPath) ?? ""
         self.agentSource = try container.decodeIfPresent(String.self, forKey: .agentSource) ?? ""
@@ -795,6 +800,9 @@ public struct HarnessEntry: Codable, Hashable, Sendable {
         }
         if !self.connectorVersion.isEmpty {
             try container.encode(self.connectorVersion, forKey: .connectorVersion)
+        }
+        if !self.configuredCommand.isEmpty {
+            try container.encode(self.configuredCommand, forKey: .configuredCommand)
         }
         if !self.agent.isEmpty {
             try container.encode(self.agent, forKey: .agent)

@@ -1,6 +1,7 @@
 import {
   friendlyErrorMessage,
   HOST_CHANGED_MESSAGE,
+  HOST_ENTRY_FIELD_ORDER,
   HOST_ENTRY_FIELD_TEXT,
   HOST_POLL_MS,
   type HostDiagnostic,
@@ -8,6 +9,7 @@ import {
   type HostPlan,
   type HostRow,
   hostChangedSinceOpened,
+  hostEntryAddress,
   hostFieldError,
   type NormalizedHostDiagnostic,
   normalizeHostDiagnostic,
@@ -950,14 +952,16 @@ function HostSheet({
   );
 }
 
-// HostEntryDialog is the one Add/Edit dialog (spec §3.5, §13): every mutable
-// HostConfig field under the wire's own spelling — the spelling a refusal's
-// field uses, so a message lands on the input it names — plus slice 1's Key path
-// control. Add carries the name; Edit does not, because a name is immutable and
-// the host being edited is named in the title. A refusal the hub blames on an
-// input is placed in that row's own error slot; anything else is form-level.
-// In Add mode the footer splits the commit: Add only writes the registry entry,
-// while Add & provision continues into the new host's provision dialog.
+// HostEntryDialog is the one Add/Edit dialog (spec §3.5, §13): every field the
+// form exposes under the wire's own spelling — the spelling a refusal's field
+// uses, so a message lands on the input it names. The SSH address is the only
+// SSH-user surface: hostEntryAddress folds a hand-edited separate user into it,
+// and the save clears the separate user. Add carries the name; Edit does not,
+// because a name is immutable and the host being edited is named in the title.
+// A refusal the hub blames on an input is placed in that row's own error slot;
+// anything else is form-level. In Add mode the footer splits the commit: Add
+// only writes the registry entry, while Add & provision continues into the new
+// host's provision dialog.
 interface HostEntryDialogProps {
   mode: "add" | "edit";
   row?: HostRow;
@@ -967,14 +971,14 @@ interface HostEntryDialogProps {
   onSubmit: (entry: HostEntry, provision: boolean) => Promise<void>;
 }
 
-// The address is the form's only SSH-user surface: a hand-edited row that
-// still names its login user separately is shown as ssh's own user@host form
-// and saved back that way.
-function hostEntryAddress(row?: HostRow): string {
-  const address = row?.address ?? "";
-  const user = row?.user ?? "";
-  return user !== "" && !address.includes("@") ? `${user}@${address}` : address;
-}
+// A backend refusal may name an input a mode deliberately omits (notably
+// immutable name in Edit and the retired separate User field). Only rendered
+// fields get an inline slot; every other blamed field falls back to the
+// form-level alert instead of vanishing.
+const RENDERED_FIELDS: Record<HostEntryDialogProps["mode"], ReadonlySet<string>> = {
+  add: new Set<string>(["name", ...HOST_ENTRY_FIELD_ORDER]),
+  edit: new Set<string>(HOST_ENTRY_FIELD_ORDER),
+};
 
 function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps) {
   const [name, setName] = useState("");
@@ -990,19 +994,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   // dialog, rendered as the form alert's `data-reason`.
   const [error, setError] = useState<{ field: string | null; message: string; reason?: "stale-entry" } | null>(null);
 
-  // A backend refusal may name an input this mode deliberately omits (notably
-  // immutable name in Edit, and the retired separate User field). Only
-  // rendered fields get an inline slot; every
-  // other blamed field falls back to the form-level alert instead of vanishing.
-  const renderedFields = new Set<string>([
-    ...(mode === "add" ? ["name"] : []),
-    "address",
-    "keyPath",
-    "evenerPath",
-    "configPath",
-    "addr",
-    "roots",
-  ]);
+  const renderedFields = RENDERED_FIELDS[mode];
 
   const fieldError = (field: string): string | undefined =>
     error !== null && error.field === field ? error.message : undefined;

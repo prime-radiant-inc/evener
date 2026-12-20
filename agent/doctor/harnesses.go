@@ -15,7 +15,8 @@ import (
 // admission facts a launch checks. RecordError holds the read error when the
 // record exists but cannot be loaded, so one damaged record never hides the
 // other profiles. ShellDiffers is true when this process resolves the
-// connector, the agent, or PATH differently than the recorded failure did.
+// connector, the command, the agent, or PATH differently than the recorded
+// failure did.
 type HarnessProfileReport struct {
 	ID           string              `json:"id"`
 	Registered   bool                `json:"registered"`
@@ -66,8 +67,18 @@ func harnessProfile(root string, entry acpprofile.InventoryEntry) HarnessProfile
 		p.RecordError = err.Error()
 	case found:
 		p.LastFailure = &failure
+		historicalCommand := failure.Resolution.Command
+		agentPathUnknown := false
+		if failure.Resolution.Source == "manual" && historicalCommand == "" {
+			// Saved manual failures before ConfiguredCommand stored the command
+			// in AgentPath with no Command; treat that as the historical command
+			// and leave the historical agent path unknown.
+			historicalCommand = failure.Resolution.AgentPath
+			agentPathUnknown = true
+		}
 		p.ShellDiffers = p.Resolution.Connector != failure.Resolution.Connector ||
-			p.Resolution.AgentPath != failure.Resolution.AgentPath ||
+			(!agentPathUnknown && p.Resolution.AgentPath != failure.Resolution.AgentPath) ||
+			p.Resolution.Command != historicalCommand ||
 			launchPath() != failure.PATH
 	}
 	return p

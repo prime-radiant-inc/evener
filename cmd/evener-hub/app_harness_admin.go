@@ -42,6 +42,7 @@ func harnessEntry(e acpprofile.InventoryEntry) appwire.HarnessEntry {
 	r.LoginCommand = e.LoginCommand
 	r.LaunchBlocked = e.LaunchBlocked
 	r.Connector, r.ConnectorVersion = e.Connector, e.ConnectorVersion
+	r.ConfiguredCommand = e.ConfiguredCommand
 	r.Agent, r.AgentPath, r.AgentSource = e.Agent, e.AgentPath, e.AgentSource
 	r.Leftover = e.Leftover
 	r.Shadowed = diagwire.Candidates(e.Shadowed)

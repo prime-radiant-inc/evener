@@ -1783,6 +1783,7 @@ Underlying Go kind: `string` (no struct fields).
 | `inspecting` | bool | yes |  |
 | `connector` | string | yes |  |
 | `connectorVersion` | string | yes |  |
+| `configuredCommand` | string | yes |  |
 | `agent` | string | yes |  |
 | `agentPath` | string | yes |  |
 | `agentSource` | string | yes |  |
