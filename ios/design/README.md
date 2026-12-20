@@ -215,7 +215,7 @@ Titles and labels (board 15):
 | Where | Style | `EvenerDesign` |
 |---|---|---|
 | The hub's name on the Board | New York 34 bold | `TextStyle.largeTitle` |
-| A session's or agent's name over its conversation, and on Session info | New York 22 bold | `TextStyle.heading1` |
+| A session's or agent's name over its conversation, and on Session info | New York 22 bold; over the conversation, "up to two lines" (board 18) | `TextStyle.heading1`; `ConversationTitle` sets it with `lineLimit(2)` |
 | A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
 | A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Never a second line under it. | The system's |
 | A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel` |
@@ -484,10 +484,14 @@ between its header lines and 14 above its actions.
 ### Inset blocks
 
 What a machine wrote sits in an inset block: `Theme.inset`, `block` radius,
-10 above and below and 12 at the sides (`shared.css`). Code, diffs and
-command output are set in `code` and cut at the edge; they never wrap in
-the transcript. An error message is machine text, so it is set in `code`
-and wraps.
+10 above and below and 12 at the sides (`shared.css`). In an opened tool
+call's preview, code, diffs and command output are set in `code` and cut
+at the edge: "code lines are cut at the edge and no longer wrap" (board
+14). Code and diff blocks in a reply keep how they are drawn today (board
+14 lists "Your messages, replies, Markdown and code blocks" as not
+changed): a long line scrolls sideways. In code `CodeBlockView` does this
+through `SidewaysScroll` and `DiffView` through a horizontal `ScrollView`.
+An error message is machine text, so it is set in `code` and wraps.
 
 An opened step is one block holding the call's line (kind, target, a file
 name in link ink), a short preview, and a "Full details" link row that goes
@@ -605,7 +609,11 @@ control in the dock, as today, even with an approval waiting" (board 18).
 
 Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
 in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
-corner 22.
+corner 22. Board 17 keeps "the six-line cap" on the draft. In code
+`ComposerBar` lets the field grow to six lines and then scroll at ordinary
+text sizes in a window of regular height, and to fewer at accessibility
+sizes or in a short window; board 13 leaves the composer out of the
+largest sizes.
 
 ### Marking a match
 
