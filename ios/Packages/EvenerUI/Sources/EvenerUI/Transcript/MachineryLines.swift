@@ -434,20 +434,9 @@ struct ActionGroupLine: View {
 struct CountLineWords: View {
     let tally: ActionTally
     let isOpen: Bool
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        if textSize.isAccessibilitySize, let failed = Self.failed(tally), let dotted {
-            ViewThatFits(in: .horizontal) {
-                FoldLine.text(Text("\(Self.count(tally)) \(dotted)"), isOpen: isOpen)
-                VStack(alignment: .leading, spacing: 0) {
-                    Self.count(tally).textStyle(.row).foregroundStyle(Theme.inkSecondary)
-                    FoldLine.text(failed, isOpen: isOpen)
-                }
-            }
-        } else {
-            FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen)
-        }
+        FoldLine(words: Self.count(tally), failure: Self.failed(tally), isOpen: isOpen)
     }
 
     /// How many actions the stretch holds.
@@ -463,15 +452,6 @@ struct CountLineWords: View {
         return Text(
             "\(tally.failed) failed",
             comment: "An action group's count line in the transcript: how many of its actions failed. The variable is that number.")
-            .foregroundStyle(Signal.failed.ink)
-    }
-
-    /// The failed part after a dot, on the same line as the count.
-    private var dotted: Text? {
-        Self.failed(tally).map {
-            Text("· \($0)", comment: "After an action group's count in the transcript, before how many of its actions failed.")
-                .foregroundStyle(Signal.failed.ink)
-        }
     }
 }
 
@@ -484,7 +464,9 @@ struct CountLineWords: View {
 /// its dot, then the chevron. An open row shows all of its words. At
 /// accessibility sizes, where a line holds only a few, a folded row's words
 /// wrap to `foldedLines` before they are cut. Words that wrap and are not
-/// cut carry the chevron after the last of them.
+/// cut carry the chevron after the last of them. A row with a failure that
+/// does not fit one line there gives its words the whole width, and the
+/// failure starts the next line with no dot, the chevron after it.
 struct FoldLine: View {
     let words: Text
     /// How the row failed, in the app's own voice: "failed", "2 failed".
@@ -502,7 +484,21 @@ struct FoldLine: View {
     private static let spacing: CGFloat = 5
 
     var body: some View {
-        if isOpen {
+        if textSize.isAccessibilitySize, let failure {
+            // The run is one line, dot and all, when it fits. Otherwise the
+            // words take the whole width and the failure starts the line
+            // under them, so no line starts with a dot.
+            ViewThatFits(in: .horizontal) {
+                Self.text(run, style: style, isOpen: isOpen)
+                VStack(alignment: .leading, spacing: 0) {
+                    words.textStyle(style)
+                        .lineLimit(isOpen ? nil : foldedLines)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Self.text(failure.foregroundStyle(Signal.failed.ink), isOpen: isOpen)
+                }
+            }
+        } else if isOpen {
             whole
         } else if textSize.isAccessibilitySize {
             // Unseen, the whole run held to its lines sets the room the row
