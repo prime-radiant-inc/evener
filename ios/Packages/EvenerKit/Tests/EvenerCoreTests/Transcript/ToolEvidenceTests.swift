@@ -158,6 +158,21 @@ import Testing
         #expect(web.subject == nil)
     }
 
+    @Test func aSkillCompanionDocumentIsStillAboutTheSkillItWasAskedFor() throws {
+        let item = makeItem("doc", "commandExecution") {
+            $0.toolName = "use_skill"
+            $0.argumentsJSON = #"{"skill_name":"systematic-debugging","doc":"notes.md"}"#
+            $0.output = #"<skill-doc>{"path":"notes.md"}</skill-doc>"#
+        }
+        let evidence = ToolEvidence(item)
+        #expect(evidence.subject == nil)
+        #expect(evidence.subject(requestedBy: ToolSummary(item)) == "systematic-debugging")
+        // The canonical name wins when the skill itself was loaded.
+        let loaded = try self.evidence("call_use_skill")
+        let requested = ToolSummary.useSkill(name: "alias")
+        #expect(loaded.subject(requestedBy: requested) == loaded.subject)
+    }
+
     @Test func taskListsShowWhatChangedAndTheList() throws {
         guard case .taskList(let touches, let tasks) = try evidence("call_task_list_done") else {
             Issue.record("not a task list")

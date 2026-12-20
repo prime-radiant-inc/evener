@@ -74,6 +74,16 @@ extension ToolEvidence {
     }
 }
 
+extension ToolEvidence {
+    /// `subject`, or for a skill call whose result is not the skill itself (a
+    /// companion document), the skill name the call asked for.
+    public func subject(requestedBy summary: ToolSummary) -> String? {
+        if let subject { return subject }
+        if case .useSkill(let name) = summary { return name }
+        return nil
+    }
+}
+
 /// A search step's parameters and results.
 public struct SearchEvidence: Equatable, Sendable {
     public enum Tool: Equatable, Sendable {

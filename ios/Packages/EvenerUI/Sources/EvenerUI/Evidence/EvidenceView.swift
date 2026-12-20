@@ -231,12 +231,15 @@ private struct EvidenceHeader: View {
     /// What the call acted on. A tool the app has no page of its own for is
     /// named by its raw name here, never in the title.
     private var subject: (text: String, copyLabel: LocalizedStringResource?)? {
-        if let subject = evidence.subject { return (subject, evidence.subjectCopyLabel) }
+        if let subject = evidence.subject(requestedBy: summary) {
+            if case .useSkill = summary { return (subject, Self.copyName) }
+            return (subject, evidence.subjectCopyLabel)
+        }
         switch summary {
         case .delegate:
             // An agent known only by its id has no name to show.
             guard let agent, agent.name != agent.id else { return nil }
-            return (agent.name, LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the agent a call started."))
+            return (agent.name, Self.copyName)
         case .job, .other, .mcp:
             guard let toolName = activity.toolName else { return nil }
             return (toolName, nil)
@@ -244,6 +247,8 @@ private struct EvidenceHeader: View {
             return nil
         }
     }
+
+    private static let copyName = LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the skill or agent a call started.")
 
     private func intent(besides subject: String?) -> String? {
         guard let intent = activity.intent?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -367,7 +372,6 @@ extension ToolEvidence {
         switch self {
         case .command: LocalizedStringResource("Copy command", comment: "Menu item: copies the command a tool call ran.")
         case .fetch: LocalizedStringResource("Copy address", comment: "Menu item: copies the address a tool call fetched.")
-        case .skill: LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the skill a call loaded.")
         case .search(let search) where search.pattern?.isEmpty == false:
             LocalizedStringResource("Copy pattern", comment: "Menu item: copies what a search looked for.")
         default: LocalizedStringResource("Copy path", comment: "Menu item: copies the path of the file a tool call acted on.")
