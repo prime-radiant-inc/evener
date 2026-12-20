@@ -281,6 +281,14 @@ func installAvailableHarness(ctx context.Context, root, id string) error {
 	return appwire.InvalidParams("Installation is unavailable.")
 }
 
+// clearDiagnostic deletes the profile's latest failure record. A failure to
+// delete is logged and never fails the action that triggered it.
+func (h *harnessAdmin) clearDiagnostic(root, id string) {
+	if err := acpdiag.Clear(root, id); err != nil {
+		hubLogFor(h.cfg).Warn("Could not clear the harness diagnostic", "id", id, "error", err)
+	}
+}
+
 func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.HarnessOperation) {
 	id := entry.ID
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -319,6 +327,9 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 	case "disable":
 		stage("disabling")
 		err = acpprofile.Disable(root, id)
+		if err == nil {
+			h.clearDiagnostic(root, id)
+		}
 	case "check":
 		stage("checking")
 		if entry.Recipe != nil {
@@ -336,9 +347,7 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 		outcome, diagnostic, record := probeResolvedHarness(ctx, h.cfg, p)
 		log := hubLogFor(h.cfg)
 		if outcome == "opened" {
-			if clearErr := acpdiag.Clear(root, id); clearErr != nil {
-				log.Warn("Could not clear the harness diagnostic", "id", id, "error", clearErr)
-			}
+			h.clearDiagnostic(root, id)
 		} else if record {
 			if recordErr := acpdiag.Record(root, diagnostic); recordErr != nil {
 				log.Warn("Could not record the harness diagnostic", "id", id, "error", recordErr)
@@ -375,6 +384,7 @@ func (h *harnessAdmin) run(root string, entry appwire.HarnessEntry, op appwire.H
 			delete(h.inspections, id)
 			delete(h.checks, id)
 			h.mu.Unlock()
+			h.clearDiagnostic(root, id)
 		}
 	}
 	if err != nil {
