@@ -76,6 +76,7 @@ One Go type and one AppWire type, `HarnessDiagnostic`, in two tiers. `Summary()`
 - The `PATH` the harness received, the host account, and the profile's declared `env` names marked set or unset (never values).
 - `peerError`: JSON-RPC code, message, data (data capped at 4 KiB).
 - `stderrTail`: the last 16 KiB of stderr.
+- `registryError`: the registry's read error, which can quote a mistyped value from a manual entry.
 
 **Classes.** A class names a distinct next step. First match wins:
 

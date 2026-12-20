@@ -41,7 +41,9 @@ type Resolution struct {
 	Missing       *acpprofile.MissingFact `json:"missing,omitempty"`
 	LaunchBlocked bool                    `json:"launch_blocked,omitempty"`
 	Shadowed      []acpprofile.Candidate  `json:"shadowed,omitempty"`
-	RegistryError string                  `json:"registry_error,omitempty"`
+	// RegistryError is the registry's read error. It is Detail tier: the
+	// parser can quote a mistyped manual-entry value.
+	RegistryError string `json:"registry_error,omitempty"`
 }
 
 // ResolutionFrom reads the resolution facts out of an inventory entry.
@@ -117,10 +119,12 @@ type Diagnostic struct {
 // field it keeps, so a field added to Diagnostic stays out of summary surfaces
 // until it is added here.
 func (d Diagnostic) Summary() Diagnostic {
+	resolution := d.Resolution
+	resolution.RegistryError = ""
 	return Diagnostic{
 		ID: d.ID, Time: d.Time, Launcher: d.Launcher, WorkingDir: d.WorkingDir,
 		Class: d.Class, NextStep: d.NextStep, Step: d.Step, ElapsedMS: d.ElapsedMS,
-		Exit: d.Exit, Resolution: d.Resolution,
+		Exit: d.Exit, Resolution: resolution,
 		InitializeName: d.InitializeName, InitializeVersion: d.InitializeVersion,
 		AgentVersion: d.AgentVersion,
 	}
