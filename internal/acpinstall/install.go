@@ -26,7 +26,13 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-type artifact struct{ name, version, url, sha256, member, format string }
+type artifact struct {
+	name, version, url, sha256, member, format string
+	// replaceOnly marks a release that cannot replace an older receipt-backed
+	// publication in place; an old receipt is repairable damage that requires
+	// explicit removal before installation.
+	replaceOnly bool
+}
 
 // Recipe lists each component to disclose before installing it on this host.
 type Recipe struct {
@@ -79,11 +85,6 @@ func (h *platform) describe(id string) (Recipe, bool) {
 	}
 	var r Recipe
 	arts := catalogs[id](id, h.os, h.arch)
-	if id == "pi" && len(arts) > 0 {
-		for _, p := range piAdapterPackages[1:] {
-			arts = append(arts, piPackage(p))
-		}
-	}
 	for _, a := range arts {
 		r.Packages = append(r.Packages, a.name)
 		r.Versions = append(r.Versions, a.version)
@@ -234,7 +235,16 @@ func LaunchBlocked(stateDir, id string) bool {
 	if _, err := os.Lstat(filepath.Join(dst, "receipt.json")); errors.Is(err, os.ErrNotExist) && !known {
 		return false // Operator-provided executable without an installer receipt.
 	}
-	for _, a := range components(id) {
+	arts := components(id)
+	// A receipt written for an earlier release of a replace-only recipe stays
+	// refused before launch until it is replaced. Reading only the receipt
+	// avoids hashing retired dependency files on the launch path.
+	if sums, err := readReceipt(dst); err == nil {
+		if replaceOnlyPublication(arts, sums) != nil {
+			return true
+		}
+	}
+	for _, a := range arts {
 		if _, err := exec.LookPath(filepath.Join(dst, "bin", a.name)); err != nil {
 			if !known {
 				damaged.LoadOrStore(dst, observedDamage(stateDir, id, nil))
@@ -244,27 +254,14 @@ func LaunchBlocked(stateDir, id string) bool {
 	}
 	// A first launch can arrive before Settings has ever inspected the
 	// installation, and intact executable names do not make it launchable:
-	// a receipt-recorded file the vendor needs at startup — the Pi adapter's
-	// entrypoint — must still be present and readable by this account, or
-	// the start dies mid-launch and the keyed draft stays blocked after the
-	// file is restored. The check is the same readable recorded shape the
-	// ambient scan compares.
+	// every receipt-recorded file must still be present and readable by this
+	// account, or the start dies mid-launch and the keyed draft stays blocked
+	// after the file is restored. The check is the same readable recorded
+	// shape the ambient scan compares.
 	if RecordedFilesFingerprint(stateDir, id) == "" {
 		return true
 	}
 	if !known {
-		// A first launch can arrive before Settings has ever inspected the
-		// installation, and the recorded shape above is stat-only, so a
-		// pre-upgrade bundle still carrying its private-node launcher would
-		// execute the bundled Node the connector split retired. The same
-		// single-file comparison Inspect runs refuses that launcher before it
-		// can execute and shares the recorded-damage guards, so the row routes
-		// to repair; a launcher in the current PATH-based shape stays eligible
-		// without a prior Settings visit.
-		if err := verifyLauncher(filepath.Join(dst, "bin"), components(id)); err != nil {
-			damaged.LoadOrStore(dst, observedDamage(stateDir, id, err))
-			return true
-		}
 		return false
 	}
 	d := previous.(damage)
@@ -339,12 +336,6 @@ func install(ctx context.Context, dst string, arts []artifact) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if a.format == "npm-lock" {
-			if err := installLockedPi(ctx, bin); err != nil {
-				return fmt.Errorf("install %s: %w", a.name, err)
-			}
-			continue
-		}
 		archive := filepath.Join(work, a.sha256)
 		if _, err := os.Stat(archive); errors.Is(err, os.ErrNotExist) {
 			if err := download(ctx, a, archive); err != nil {
@@ -399,11 +390,11 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	got, err := snapshot(bin, arts)
-	if err != nil {
+	if err := replaceOnlyPublication(arts, sums); err != nil {
 		return false, err
 	}
-	if err := verifyLauncher(bin, arts); err != nil {
+	got, err := snapshot(bin, arts)
+	if err != nil {
 		return false, err
 	}
 	stale := removedReceipt(arts, sums)
@@ -413,7 +404,7 @@ func inspect(dst string, arts []artifact) (bool, error) {
 		if got[name] != sum {
 			mismatch := fmt.Errorf("changed component: %s", name)
 			for _, a := range arts {
-				if name == a.name || (a.format == "npm-lock" && strings.HasPrefix(name, "node_modules/")) {
+				if name == a.name {
 					mismatch = repair(a.name)
 					break
 				}
@@ -443,23 +434,22 @@ func inspect(dst string, arts []artifact) (bool, error) {
 	return true, nil
 }
 
-// verifyLauncher pins a connector whose executable bytes the installer writes
-// rather than extracts. A pre-split Pi receipt matches its own private-node
-// launcher, so only a comparison with the current shape finds it and routes
-// the installation to repair.
-func verifyLauncher(bin string, arts []artifact) error {
-	if len(arts) == 0 || arts[0].format != "npm-lock" {
-		return nil
+// replaceOnlyPublication rejects a receipt written for an earlier release of a
+// replace-only recipe. The retired Pi npm-lock adapter pins a different
+// tarball, and both it and the pre-split private-Node bundle name removed
+// components; their launchers are not the release executable the ZIP extracts.
+// Reading only the receipt refuses the publication before any dependency bytes
+// are hashed.
+func replaceOnlyPublication(arts []artifact, sums map[string]string) error {
+	for _, a := range arts {
+		if !a.replaceOnly {
+			continue
+		}
+		if sums["@"+a.name] != a.sha256 || removedReceipt([]artifact{a}, sums) {
+			return repair(a.name)
+		}
 	}
-	path := filepath.Join(bin, arts[0].name)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return &absentFileError{repair(arts[0].name), path}
-	}
-	if string(data) == piLauncher {
-		return nil
-	}
-	return &changedFileError{repair(arts[0].name), path, fmt.Sprintf("%x", sha256.Sum256(data))}
+	return nil
 }
 
 // removedReceipt reports whether the receipt names a component the current

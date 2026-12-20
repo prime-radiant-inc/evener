@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -116,26 +117,28 @@ func TestKnownNestedDamageStaysCheapWhileBytesHold(t *testing.T) {
 	}
 }
 
-const piEntryPoint = "node_modules/pi-acp/dist/index.js"
+const managedPiBody = "pi-acp release executable"
 
-// seedManagedPi writes the managed-Pi shape the launch-admission tests use:
-// the launcher the installer writes, the recorded entrypoint the vendor reads
-// at startup, and a receipt covering both.
-func seedManagedPi(t *testing.T) (root, entry string) {
+// seedManagedPi writes a current managed Pi publication: the release
+// executable and the receipt covering it.
+func seedManagedPi(t *testing.T) (root, executable string) {
 	t.Helper()
+	arts := components("pi")
+	if len(arts) == 0 {
+		t.Skip("pi connector is unavailable on this platform")
+	}
 	root = t.TempDir()
 	bin := filepath.Join(root, "harnesses", "pi", "bin")
-	entry = filepath.Join(bin, piEntryPoint)
-	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
-	receipt := map[string]string{"@pi-acp": "pin"}
-	for name, data := range map[string]string{"pi-acp": piLauncher, piEntryPoint: piEntryPoint} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(data), 0700); err != nil {
-			t.Fatal(err)
-		}
-		receipt[name] = sum(data)
+	executable = filepath.Join(bin, "pi-acp")
+	if err := os.WriteFile(executable, []byte(managedPiBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+	receipt := map[string]string{
+		"@pi-acp": arts[0].sha256,
+		"pi-acp":  fmt.Sprintf("%x", sha256.Sum256([]byte(managedPiBody))),
 	}
 	data, err := json.Marshal(receipt)
 	if err != nil {
@@ -144,25 +147,23 @@ func seedManagedPi(t *testing.T) (root, entry string) {
 	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return root, entry
+	return root, executable
 }
 
 func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
-	root, entry := seedManagedPi(t)
+	root, executable := seedManagedPi(t)
 	if LaunchBlocked(root, "pi") {
 		t.Fatal("healthy managed Pi blocked before any scan")
 	}
-	// The executables survive but the recorded entrypoint is gone: a first
-	// launch that arrives before Settings has scanned the installation must
-	// not be admitted, or the vendor dies mid-start and the keyed draft stays
-	// blocked after the file is restored.
-	if err := os.Remove(entry); err != nil {
+	// The recorded executable is gone: a first launch that arrives before
+	// Settings has scanned the installation must not be admitted.
+	if err := os.Remove(executable); err != nil {
 		t.Fatal(err)
 	}
 	if !LaunchBlocked(root, "pi") {
-		t.Fatal("first launch admitted without the recorded entrypoint")
+		t.Fatal("first launch admitted without the recorded executable")
 	}
-	if err := os.WriteFile(entry, []byte(piEntryPoint), 0700); err != nil {
+	if err := os.WriteFile(executable, []byte(managedPiBody), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if LaunchBlocked(root, "pi") {
@@ -176,7 +177,7 @@ func TestLaunchBlockedRequiresRecordedFilesBeforeFirstScan(t *testing.T) {
 // reads the entrypoint as the same account and dies mid-start otherwise, and
 // the keyed draft stays blocked until the permissions are restored.
 func TestLaunchBlockedRefusesUnreadableRecordedFile(t *testing.T) {
-	root, entry := seedManagedPi(t)
+	root, executable := seedManagedPi(t)
 	// POSIX read enforcement probe, the testperm convention: root and
 	// CAP_DAC_OVERRIDE holders read through mode 000, so the admission gate
 	// is only asserted where the read is actually refused.
@@ -192,17 +193,17 @@ func TestLaunchBlockedRefusesUnreadableRecordedFile(t *testing.T) {
 		_ = f.Close()
 		t.Skip("POSIX read enforcement unavailable (root or CAP_DAC_OVERRIDE)")
 	}
-	if err := os.Chmod(entry, 0000); err != nil {
+	if err := os.Chmod(executable, 0000); err != nil {
 		t.Fatal(err)
 	}
 	if !LaunchBlocked(root, "pi") {
-		t.Fatal("first launch admitted with an unreadable recorded entrypoint")
+		t.Fatal("first launch admitted with an unreadable recorded executable")
 	}
-	if err := os.Chmod(entry, 0700); err != nil {
+	if err := os.Chmod(executable, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if LaunchBlocked(root, "pi") {
-		t.Fatal("blocked after the entrypoint became readable again")
+		t.Fatal("blocked after the executable became readable again")
 	}
 }
 
@@ -211,18 +212,18 @@ func TestLaunchBlockedRefusesUnreadableRecordedFile(t *testing.T) {
 // recorded file must alter the signal even though size and mtime are
 // unchanged, so the scan re-runs the full inspection instead of skipping it.
 func TestRecordedFilesFingerprintCarriesPermissionIdentity(t *testing.T) {
-	root, entry := seedManagedPi(t)
+	root, executable := seedManagedPi(t)
 	before := RecordedFilesFingerprint(root, "pi")
 	if before == "" {
 		t.Fatal("healthy installation has no readable recorded shape")
 	}
-	if err := os.Chmod(entry, 0640); err != nil {
+	if err := os.Chmod(executable, 0640); err != nil {
 		t.Fatal(err)
 	}
 	if got := RecordedFilesFingerprint(root, "pi"); got == before {
 		t.Fatal("permission change left the inspection signal unchanged")
 	}
-	if err := os.Chmod(entry, 0700); err != nil {
+	if err := os.Chmod(executable, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if got := RecordedFilesFingerprint(root, "pi"); got != before {
@@ -230,39 +231,64 @@ func TestRecordedFilesFingerprintCarriesPermissionIdentity(t *testing.T) {
 	}
 }
 
-// TestPreUpgradeReceiptComponentsAreLeftovers pins the migration contract: a
-// receipt naming components the current catalog no longer ships is inert. The
-// recorded pi and node files are never damage, whether the old bundle's files
-// are still on disk or already gone, and the recorded shape stays non-empty so
-// first-launch admission is not refused.
-func TestPreUpgradeReceiptComponentsAreLeftovers(t *testing.T) {
-	for _, keepLegacy := range []bool{true, false} {
-		t.Run(fmt.Sprintf("legacy-files-present=%t", keepLegacy), func(t *testing.T) {
-			extra := map[string]string(nil)
-			if keepLegacy {
-				extra = map[string]string{"pi": "agent", "node": "runtime"}
+func TestCurrentPiReceiptPassesInspectionAndLaunch(t *testing.T) {
+	root, _ := seedManagedPi(t)
+	if ok, err := Inspect(root, "pi"); !ok || err != nil {
+		t.Fatalf("current receipt failed inspection: ok=%v err=%v", ok, err)
+	}
+	if LaunchBlocked(root, "pi") {
+		t.Fatal("current receipt blocked its launch")
+	}
+	if Leftover(root, "pi") {
+		t.Fatal("current receipt reported as a leftover")
+	}
+}
+
+// TestOldPiReceiptsRequireReplacement pins the replacement contract: receipts
+// written for the retired npm-lock adapter, or for the pre-split private-Node
+// bundle, cannot be launched or upgraded in place. The cheap pre-launch check
+// and full inspection both refuse them with a repairable pi-acp component.
+func TestOldPiReceiptsRequireReplacement(t *testing.T) {
+	for name, seed := range map[string]func(*testing.T) string{
+		"npm-lock adapter": func(t *testing.T) string {
+			return seedOldPiNpmLock(t)
+		},
+		"npm-lock adapter with dependency files removed": func(t *testing.T) string {
+			root := seedOldPiNpmLock(t)
+			if err := os.RemoveAll(filepath.Join(root, "harnesses", "pi", "bin", "node_modules", "cross-spawn")); err != nil {
+				t.Fatal(err)
 			}
-			root := seedPiBundle(t, piLauncher, extra)
-			if ok, err := Inspect(root, "pi"); !ok || err != nil {
-				t.Fatalf("pre-upgrade receipt failed inspection: ok=%v err=%v", ok, err)
+			return root
+		},
+		"private-node bundle": func(t *testing.T) string {
+			return seedPiBundle(t, oldPiLauncher, map[string]string{"pi": "agent", "node": "runtime"})
+		},
+		"removed components with current launcher": func(t *testing.T) string {
+			return seedPiBundle(t, oldPiNpmLauncher, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := seed(t)
+			if !LaunchBlocked(root, "pi") {
+				t.Fatal("old receipt admitted before first inspection")
 			}
-			if RecordedFilesFingerprint(root, "pi") == "" {
-				t.Fatal("pre-upgrade receipt has no readable recorded shape")
+			ok, err := Inspect(root, "pi")
+			if ok || RepairComponent(err) != "pi-acp" || FailureReason(err) != "verification" {
+				t.Fatalf("old receipt inspected as ok=%v err=%v", ok, err)
 			}
-			if LaunchBlocked(root, "pi") {
-				t.Fatal("pre-upgrade receipt blocked its first launch")
+			if !LaunchBlocked(root, "pi") {
+				t.Fatal("old receipt admitted after inspection")
 			}
 		})
 	}
 }
 
-// TestPreUpgradeReceiptKeepsCurrentComponentDamage pins the other half: a
-// component the catalog still ships keeps every existing damage rule even
-// beside leftovers.
-func TestPreUpgradeReceiptKeepsCurrentComponentDamage(t *testing.T) {
-	root := seedPiBundle(t, piLauncher, map[string]string{"pi": "agent", "node": "runtime"})
-	path := filepath.Join(root, "harnesses", "pi", "bin", "pi-acp")
-	if err := os.WriteFile(path, []byte("tampered"), 0700); err != nil {
+func TestManagedPiComponentDamageRequiresRepair(t *testing.T) {
+	root, executable := seedManagedPi(t)
+	if ok, err := Inspect(root, "pi"); !ok || err != nil {
+		t.Fatalf("healthy managed Pi failed inspection: ok=%v err=%v", ok, err)
+	}
+	if err := os.WriteFile(executable, []byte("tampered"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := Inspect(root, "pi"); ok || RepairComponent(err) != "pi-acp" {
@@ -270,10 +296,91 @@ func TestPreUpgradeReceiptKeepsCurrentComponentDamage(t *testing.T) {
 	}
 }
 
+func TestOperatorPiWithoutReceiptStaysLaunchable(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "pi-acp"), []byte("operator pi-acp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if LaunchBlocked(root, "pi") {
+		t.Fatal("operator-provided Pi without a receipt was blocked")
+	}
+}
+
+func TestPiReplacementRequiresExplicitRemoveThenInstall(t *testing.T) {
+	arts := components("pi")
+	if len(arts) != 1 || arts[0].name != "pi-acp" || arts[0].member != "pi-acp" || arts[0].format != "zip" {
+		t.Fatalf("pi recipe = %+v, want one pi-acp ZIP executable", arts)
+	}
+	data := []byte("#!/bin/sh\nexit 0\n")
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	w, err := z.Create("pi-acp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write(data)
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := b.Bytes()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive) }))
+	defer srv.Close()
+	arts = slices.Clone(arts)
+	arts[0].url = srv.URL
+	arts[0].sha256 = fmt.Sprintf("%x", sha256.Sum256(archive))
+	root := seedOldPiNpmLock(t)
+	dst := filepath.Join(root, "harnesses", "pi")
+	if err := Install(t.Context(), root, "pi"); err == nil || RepairComponent(err) != "pi-acp" {
+		t.Fatalf("in-place install over retired receipt = %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "bin", "node_modules", "cross-spawn", "index.js")); err != nil || string(got) != "dependency" {
+		t.Fatalf("refused install changed the retired publication: %q, %v", got, err)
+	}
+	if err := install(t.Context(), dst, arts); err == nil || RepairComponent(err) != "pi-acp" {
+		t.Fatalf("in-place recipe install over retired receipt = %v", err)
+	}
+	if err := Remove(root, "pi"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Remove left the publication behind: %v", err)
+	}
+	if err := install(t.Context(), dst, arts); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := inspect(dst, arts); !ok || err != nil {
+		t.Fatalf("replacement verified=%v: %v", ok, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "bin", "pi-acp"))
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("installed executable = %q, %v", got, err)
+	}
+	sums, err := readReceipt(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"@pi-acp": arts[0].sha256,
+		"pi-acp":  fmt.Sprintf("%x", sha256.Sum256(data)),
+	}
+	if !maps.Equal(sums, want) {
+		t.Fatalf("replacement receipt = %v, want %v", sums, want)
+	}
+}
+
 func TestLeftoverReportsPreUpgradeBundleAndNativeDirectories(t *testing.T) {
 	t.Run("pre-upgrade receipt", func(t *testing.T) {
-		if root := seedPiBundle(t, piLauncher, map[string]string{"pi": "agent", "node": "runtime"}); !Leftover(root, "pi") {
+		if root := seedPiBundle(t, oldPiLauncher, map[string]string{"pi": "agent", "node": "runtime"}); !Leftover(root, "pi") {
 			t.Fatal("pre-upgrade components were not reported as leftovers")
+		}
+	})
+	t.Run("old npm-lock receipt", func(t *testing.T) {
+		if root := seedOldPiNpmLock(t); !Leftover(root, "pi") {
+			t.Fatal("old npm-lock components were not reported as leftovers")
 		}
 	})
 	t.Run("current catalog", func(t *testing.T) {
@@ -312,7 +419,7 @@ func TestLaunchBlockedIgnoresNativeHarness(t *testing.T) {
 
 func TestConnectorReportsTheCatalogAdapter(t *testing.T) {
 	for id, want := range map[string]struct{ name, version string }{
-		"pi":     {"pi-acp", "0.0.35"},
+		"pi":     {"pi-acp", "0.1.23"},
 		"claude": {"claude-agent-acp", "0.113.0"},
 		"codex":  {"codex-acp", "2.12.1"},
 	} {
@@ -459,9 +566,56 @@ func TestInstallLeavesUnmanagedDirectoryAlone(t *testing.T) {
 // bundle shipped beside the adapter.
 const oldPiLauncher = "#!/bin/sh\nexec \"${0%/*}/node\" \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
 
-// seedPiBundle writes one managed Pi directory with the given launcher and
-// extra recorded files, under a receipt that pins the connector plus the
-// removed pi and node components the old bundle shipped.
+// oldPiNpmLauncher is the retired npm-lock recipe's launcher: it runs the
+// adapter on the operator's Node from PATH.
+const oldPiNpmLauncher = "#!/bin/sh\nexec node \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
+
+const oldPiNpmSHA = "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e"
+
+const oldPiEntryPoint = "node_modules/pi-acp/dist/index.js"
+
+// seedOldPiNpmLock writes a managed Pi directory backed by the retired
+// npm-lock recipe: its npm adapter pin, dependency pins, launcher, and
+// extracted node_modules tree.
+func seedOldPiNpmLock(t *testing.T) (root string) {
+	t.Helper()
+	root = t.TempDir()
+	bin := filepath.Join(root, "harnesses", "pi", "bin")
+	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	files := map[string]string{
+		"pi-acp":                            oldPiNpmLauncher,
+		"node_modules/pi-acp/dist/index.js": "adapter",
+		"node_modules/cross-spawn/index.js": "dependency",
+	}
+	receipt := map[string]string{
+		"@pi-acp":                   oldPiNpmSHA,
+		"@@agentclientprotocol/sdk": "dependency-pin",
+		"@cross-spawn":              "dependency-pin",
+	}
+	for name, data := range files {
+		path := filepath.Join(bin, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0700); err != nil {
+			t.Fatal(err)
+		}
+		receipt[name] = sum(data)
+	}
+	encoded, err := json.Marshal(receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harnesses", "pi", "receipt.json"), encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// seedPiBundle writes one managed Pi directory from the retired private-Node
+// bundle: its launcher and adapter entrypoint plus extra recorded files, under
+// a receipt that pins the connector plus the removed pi and node components
+// the bundle shipped.
 func seedPiBundle(t *testing.T, launcher string, extra map[string]string) (root string) {
 	t.Helper()
 	arts := components("pi")
@@ -472,7 +626,7 @@ func seedPiBundle(t *testing.T, launcher string, extra map[string]string) (root 
 	bin := filepath.Join(root, "harnesses", "pi", "bin")
 	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
 	receipt := map[string]string{"@pi-acp": arts[0].sha256, "@pi": "pin", "@node": "pin"}
-	files := map[string]string{"pi-acp": launcher, piEntryPoint: "entrypoint"}
+	files := map[string]string{"pi-acp": launcher, oldPiEntryPoint: "entrypoint"}
 	maps.Copy(files, extra)
 	for name, data := range files {
 		path := filepath.Join(bin, name)
@@ -494,43 +648,14 @@ func seedPiBundle(t *testing.T, launcher string, extra map[string]string) (root 
 	return root
 }
 
-// TestPreUpgradePiLauncherIsDamage pins the launcher repair: the old bundle's
-// receipt matches its own private-node launcher, so only a comparison against
-// the current launcher shape catches it and routes the row to repair.
-func TestPreUpgradePiLauncherIsDamage(t *testing.T) {
-	root := seedPiBundle(t, oldPiLauncher, nil)
-	if ok, err := Inspect(root, "pi"); ok || RepairComponent(err) != "pi-acp" {
-		t.Fatalf("pre-upgrade launcher: ok=%v err=%v", ok, err)
-	}
-	// The launcher the installer writes today is admitted.
-	current := seedPiBundle(t, piLauncher, nil)
-	if ok, err := Inspect(current, "pi"); !ok || err != nil {
-		t.Fatalf("current launcher: ok=%v err=%v", ok, err)
-	}
-}
-
-// TestPreUpgradePiLauncherBlocksFirstLaunch pins the launch-admission half of
-// the launcher rule: a first launch can arrive before Settings has ever
-// inspected the installation, and the recorded shape is stat-only, so the old
-// bundle's launcher would otherwise execute the bundled Node the split was
-// meant to retire. The refusal shares the recorded-damage guards, so a later
-// attempt stays blocked until the launcher is repaired.
-func TestPreUpgradePiLauncherBlocksFirstLaunch(t *testing.T) {
-	root := seedPiBundle(t, oldPiLauncher, map[string]string{"pi": "agent", "node": "runtime"})
-	if !LaunchBlocked(root, "pi") {
-		t.Fatal("first launch admitted with the pre-upgrade launcher")
-	}
-	if !LaunchBlocked(root, "pi") {
-		t.Fatal("pre-upgrade launcher admitted on a later attempt")
-	}
-}
-
-// TestPreUpgradePiTarballTreeFilesAreLeftovers pins the migration classification:
-// the old pi tarball unpacked its own package tree at the managed bin root, and
-// none of those files belongs to a component the catalog still ships. Deleting
-// or rewriting one is inert, so it never blocks the connector.
-func TestPreUpgradePiTarballTreeFilesAreLeftovers(t *testing.T) {
-	root := seedPiBundle(t, piLauncher, map[string]string{
+// TestPreUpgradePiTarballTreeIsALeftoverThatStillRequiresReplacement pins the
+// migration classification: the old pi tarball unpacked its own package tree
+// at the managed bin root, and none of those files belongs to a component the
+// catalog still ships. Deleting or rewriting one is inert in the recorded
+// shape, but the retired receipt still backs an older Pi publication and must
+// be replaced explicitly.
+func TestPreUpgradePiTarballTreeIsALeftoverThatStillRequiresReplacement(t *testing.T) {
+	root := seedPiBundle(t, oldPiLauncher, map[string]string{
 		"package.json":           "{}",
 		"photon_rs_bg.wasm":      "wasm",
 		"README.md":              "readme",
@@ -549,9 +674,6 @@ func TestPreUpgradePiTarballTreeFilesAreLeftovers(t *testing.T) {
 	if before == "" {
 		t.Fatal("pre-split tree has no readable recorded shape")
 	}
-	if ok, err := Inspect(root, "pi"); !ok || err != nil {
-		t.Fatalf("current connector with a pre-split tree: ok=%v err=%v", ok, err)
-	}
 	bin := filepath.Join(root, "harnesses", "pi", "bin")
 	for _, name := range []string{"package.json", "assets/logo.png", "node_modules/@mariozechner/packages/package.json"} {
 		if err := os.Remove(filepath.Join(bin, name)); err != nil {
@@ -564,8 +686,8 @@ func TestPreUpgradePiTarballTreeFilesAreLeftovers(t *testing.T) {
 	if got := RecordedFilesFingerprint(root, "pi"); got != before {
 		t.Fatal("a leftover changed the recorded shape")
 	}
-	if ok, err := Inspect(root, "pi"); !ok || err != nil {
-		t.Fatalf("a leftover was treated as damage: ok=%v err=%v", ok, err)
+	if ok, err := Inspect(root, "pi"); ok || RepairComponent(err) != "pi-acp" {
+		t.Fatalf("retired receipt inspected as ok=%v err=%v", ok, err)
 	}
 }
 
@@ -614,6 +736,12 @@ func TestPreUpgradeCodexAgentFileIsALeftover(t *testing.T) {
 	}
 	if ok, err := Inspect(root, "codex"); !ok || err != nil {
 		t.Fatalf("the old agent package was treated as damage: ok=%v err=%v", ok, err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "codex-acp"), []byte("tampered"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := Inspect(root, "codex"); ok || RepairComponent(err) != "codex-acp" {
+		t.Fatalf("changed codex connector beside a leftover: ok=%v err=%v", ok, err)
 	}
 }
 
