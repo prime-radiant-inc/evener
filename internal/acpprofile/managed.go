@@ -208,7 +208,7 @@ type InventoryEntry struct {
 
 var loginCommands = map[string][]string{
 	"opencode":    {"opencode", "auth", "login"},
-	"pi":          {"pi-acp", "--terminal-login"},
+	"pi":          {"pi"},
 	"antigravity": {"agy", "acp", "--login"},
 	"claude":      {"claude", "auth", "login"},
 	"codex":       {"codex", "login"},
@@ -220,15 +220,7 @@ func (p Profile) loginCommand(dirs []string) string {
 		return ""
 	}
 	args = slices.Clone(args)
-	if p.binDir != "" && filepath.Base(p.Command) == args[0] {
-		// The login tool is the connector itself, so the managed copy runs by
-		// its absolute path. Its companions still come from the operator's
-		// PATH alone: a runtime or agent left in the managed directory must
-		// never shadow an operator-installed one.
-		args[0] = p.Command
-	} else {
-		args[0] = resolveCommand(args[0], dirs)
-	}
+	args[0] = resolveCommand(args[0], dirs)
 	if args[0] == "" {
 		return ""
 	}

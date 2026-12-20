@@ -125,14 +125,9 @@ func harnessRow(t *testing.T, h *harnessAdmin, id string) func() appwire.Harness
 	}
 }
 
-const piMain = "node_modules/pi-acp/dist/index.js"
+const piRelease = "fa6cb4db168a0f850f8416b2a13de9d0969aa1811f4ab6018cc21f26546889ef"
 
-// piLauncherFixture mirrors the launcher acpinstall publishes for the pinned
-// adapter. Inspection compares the connector's bytes with that shape, so this
-// fixture must match it.
-const piLauncherFixture = "#!/bin/sh\nexec node \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"
-
-func managedPi(t *testing.T) (root, bin string) {
+func managedPi(t *testing.T) (root, entrypoint string) {
 	t.Helper()
 	acpTestHost(t)
 	stageOperatorPATH(t, "pi", "node")
@@ -140,31 +135,11 @@ func managedPi(t *testing.T) (root, bin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "harnesses", "pi")
-	entrypoint := filepath.Join(dir, "bin", piMain)
-	if err := os.MkdirAll(filepath.Dir(entrypoint), 0700); err != nil {
-		t.Fatal(err)
-	}
-	receipt := map[string]string{"@pi-acp": "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e"}
-	for name, body := range map[string]string{"pi-acp": piLauncherFixture, piMain: piMain} {
-		if err := os.WriteFile(filepath.Join(dir, "bin", name), []byte(body), 0700); err != nil {
-			t.Fatal(err)
-		}
-		receipt[name] = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
-	}
-	data, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "receipt.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	return root, filepath.Join(dir, "bin")
+	return root, stageManagedConnector(t, root, "pi", "pi-acp", piRelease, []byte("pi-acp"))
 }
 
-func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
-	_, bin := managedPi(t)
-	entrypoint := filepath.Join(bin, piMain)
+func TestHarnessInventoryDetectsMissingAndRestoredPiConnector(t *testing.T) {
+	_, entrypoint := managedPi(t)
 	synctest.Test(t, func(t *testing.T) {
 		row := harnessRow(t, new(harnessAdmin), "pi")
 		settled := func() appwire.HarnessEntry {
@@ -189,9 +164,9 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 		if e := settled(); !e.RepairRequired || e.RepairComponent != "pi-acp" {
-			t.Fatalf("missing nested runtime: %+v", e)
+			t.Fatalf("missing connector: %+v", e)
 		}
-		if err := os.WriteFile(entrypoint, []byte(piMain), 0700); err != nil {
+		if err := os.WriteFile(entrypoint, []byte("pi-acp"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chtimes(parent, st.ModTime(), st.ModTime()); err != nil {
@@ -200,24 +175,6 @@ func TestHarnessInventoryDetectsMissingAndRestoredPiRuntime(t *testing.T) {
 		if e := settled(); !e.Installed || e.RepairRequired || e.RepairComponent != "" {
 			t.Fatalf("repaired publication: %+v", e)
 		}
-	})
-}
-
-func TestHarnessInventoryDetectsInPlaceNestedDamage(t *testing.T) {
-	_, bin := managedPi(t)
-	entrypoint := filepath.Join(bin, piMain)
-	synctest.Test(t, func(t *testing.T) {
-		row := harnessRow(t, new(harnessAdmin), "pi")
-		settled := func() appwire.HarnessEntry {
-			t.Helper()
-			time.Sleep(10 * time.Second)
-			row()
-			synctest.Wait()
-			return row()
-		}
-		if e := settled(); !e.Installed || e.RepairRequired {
-			t.Fatalf("initial publication: %+v", e)
-		}
 		// Overwritten in place: the recorded name survives, the publication
 		// directory's own timestamps never move, and only the recorded
 		// shape changed. Ambient polls must still schedule the byte walk.
@@ -225,9 +182,9 @@ func TestHarnessInventoryDetectsInPlaceNestedDamage(t *testing.T) {
 			t.Fatal(err)
 		}
 		if e := settled(); !e.RepairRequired || e.RepairComponent != "pi-acp" {
-			t.Fatalf("in-place nested damage: %+v", e)
+			t.Fatalf("in-place damage: %+v", e)
 		}
-		if err := os.WriteFile(entrypoint, []byte(piMain), 0700); err != nil {
+		if err := os.WriteFile(entrypoint, []byte("pi-acp"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		if e := settled(); !e.Installed || e.RepairRequired || e.RepairComponent != "" {
@@ -237,7 +194,7 @@ func TestHarnessInventoryDetectsInPlaceNestedDamage(t *testing.T) {
 }
 
 func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
-	root, bin := managedPi(t)
+	root, _ := managedPi(t)
 	if err := acpprofile.Enable(root, "pi"); err != nil {
 		t.Fatal(err)
 	}
@@ -276,22 +233,20 @@ func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 		}
 	}
 	catalog("evener", "fixture", "pi")
-	entrypoint := filepath.Join(bin, piMain)
-	if err := os.Remove(entrypoint); err != nil {
-		t.Fatal(err)
-	}
+	// An enabled installation can still carry the npm adapter's receipt.
+	stageManagedConnector(t, root, "pi", "pi-acp", "c80baacb62975ab906a92063246eddfcfaa15d7b6bf7fe235a1ec40c8f3f709e", []byte("#!/bin/sh\nexec node \"${0%/*}/node_modules/pi-acp/dist/index.js\" \"$@\"\n"))
 	catalog("evener", "fixture")
-	if _, err := (&HubSpawner{EvenerBinary: "/bin/false", RunDir: runDir}).Resume(t.Context(), hubcore.ResumeRequest{ACPHarness: "pi", SessionID: sessionID, StateDir: root, WorkingDir: t.TempDir()}); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("resume owner admitted damaged Pi: %v", err)
-	}
 	params := appwire.ThreadStartParams{Harness: "pi", CWD: t.TempDir(), Input: []appwire.InputItem{{Type: "text", Text: "hello"}}}
-	t.Run("damaged start", func(t *testing.T) {
+	t.Run("outdated connector", func(t *testing.T) {
 		_, err := appwiretest.ThreadStart(t.Context(), client, params)
 		wire, data := wireErrorData(t, err)
 		if wire.Code != appwire.CodeUnavailable || data.MutationOutcome != appwire.MutationOutcomeNotAccepted || spawns.Load() != 0 {
 			t.Fatalf("refusal = %+v, data = %+v, spawns = %d", wire, data, spawns.Load())
 		}
 	})
+	if _, err := (&HubSpawner{EvenerBinary: "/bin/false", RunDir: runDir}).Resume(t.Context(), hubcore.ResumeRequest{ACPHarness: "pi", SessionID: sessionID, StateDir: root, WorkingDir: t.TempDir()}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resume owner admitted outdated Pi: %v", err)
+	}
 	testwait.Until(t, "Settings records repair without unregistering Pi", func() bool {
 		var inv appwire.HarnessInventoryResponse
 		if err := client.Request(t.Context(), appwire.MethodEvenerHarnessList, appwire.EmptyParams{}, &inv); err != nil {
@@ -299,17 +254,18 @@ func TestManagedPiLaunchAdmissionRecoversWithoutSettingsRefresh(t *testing.T) {
 		}
 		for _, e := range inv.Entries {
 			if e.ID == "pi" && !e.Inspecting {
-				if !e.Registered || !e.Installed || !e.LaunchBlocked || !e.RepairRequired {
-					t.Fatalf("damaged Pi inventory: %+v", e)
+				if !e.Registered || !e.Installed || !e.LaunchBlocked || !e.RepairRequired || !harnessActionAllowed(e, "remove") || harnessActionAllowed(e, "install") {
+					t.Fatalf("outdated Pi inventory: %+v", e)
 				}
 				return true
 			}
 		}
 		return false
 	})
-	if err := os.WriteFile(entrypoint, []byte(piMain), 0700); err != nil {
+	if err := acpinstall.Remove(root, "pi"); err != nil {
 		t.Fatal(err)
 	}
+	stageManagedConnector(t, root, "pi", "pi-acp", piRelease, []byte("pi-acp"))
 	started, err := appwiretest.ThreadStart(t.Context(), client, params)
 	if err != nil || started.Thread.ID != sessionID || spawns.Load() != 1 {
 		t.Fatalf("restored start: thread=%q spawns=%d err=%v", started.Thread.ID, spawns.Load(), err)

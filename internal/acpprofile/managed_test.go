@@ -59,7 +59,7 @@ func TestManagedConnectorResolvesPrivatelyWhileAgentUsesPath(t *testing.T) {
 	if !row.BuiltIn || !row.Registered || !row.Installed || !row.ManagedConnector || row.LaunchBlocked || row.Leftover {
 		t.Fatalf("managed pi row = %+v", row)
 	}
-	if row.Connector != connector || row.ConnectorVersion != "0.0.35" || row.Agent != "pi" || row.AgentPath != agent || row.AgentSource != "path" || row.Missing != nil {
+	if row.Connector != connector || row.ConnectorVersion != "0.1.23" || row.Agent != "pi" || row.AgentPath != agent || row.AgentSource != "path" || row.Missing != nil {
 		t.Fatalf("managed pi facts = %+v", row)
 	}
 
@@ -161,17 +161,10 @@ func TestLookupNamesTheMissingProgramBehindABlockedLaunch(t *testing.T) {
 	t.Setenv("PATH", pathDir)
 	bin := filepath.Join(root, "harnesses", "pi", "bin")
 	installAdapter(t, bin, "pi-acp")
-	if err := os.MkdirAll(filepath.Join(bin, "node_modules", "pi-acp", "dist"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	installAdapter(t, bin, "node_modules/pi-acp/dist/index.js")
-	// A receipt whose launcher bytes are not the shape the installer writes
-	// keeps the publication blocked on the launch path.
-	sum := func(data string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(data))) }
+	// The recorded bytes match the file, but the release pin is stale.
 	receipt, err := json.Marshal(map[string]string{
-		"@pi-acp":                           "pin",
-		"pi-acp":                            sum("not run during discovery"),
-		"node_modules/pi-acp/dist/index.js": sum("not run during discovery"),
+		"@pi-acp": "pin",
+		"pi-acp":  fmt.Sprintf("%x", sha256.Sum256([]byte("not run during discovery"))),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,29 +248,19 @@ func TestNodeConnectorReportsMissingNode(t *testing.T) {
 	}
 }
 
-func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T) {
+func TestLoginCommandResolvesAgentsFromPath(t *testing.T) {
 	root, pathDir := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", pathDir)
 	managedRoot := filepath.Join(root, "harnesses", "pi", "bin")
 	piConnector := installAdapter(t, managedRoot, "pi-acp")
-	installAdapter(t, pathDir, "pi")
+	pi := installAdapter(t, pathDir, "pi")
 	codexConnector := installAdapter(t, filepath.Join(root, "harnesses", "codex", "bin"), "codex-acp")
 	codex := installAdapter(t, pathDir, "codex")
 	opencode := installAdapter(t, pathDir, "opencode")
 
 	got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand(absolutePathEntries(os.Getenv("PATH")))
-	if !strings.Contains(got, piConnector) || !strings.Contains(got, "--terminal-login") || !strings.HasPrefix(got, "PATH=") {
+	if !strings.Contains(got, pi) || strings.Contains(got, piConnector) || !strings.HasPrefix(got, "PATH=") {
 		t.Fatalf("pi login = %q", got)
-	}
-	// The login tool runs by its absolute managed path, but PATH is the
-	// operator's alone: a leftover bundled runtime in the managed directory
-	// must not shadow the one the operator installed.
-	printedPath, _, _ := strings.Cut(strings.TrimPrefix(got, "PATH="), " ")
-	if strings.Contains(printedPath, managedRoot) {
-		t.Fatalf("managed directory on the login PATH: %q", got)
-	}
-	if !strings.Contains(printedPath, pathDir) {
-		t.Fatalf("operator PATH missing from the login command: %q", got)
 	}
 	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(absolutePathEntries(os.Getenv("PATH"))); !strings.Contains(got, codex) || strings.Contains(got, filepath.Dir(codexConnector)) {
 		t.Fatalf("codex login resolved outside PATH: %q", got)

@@ -84,3 +84,42 @@ func TestOwnerEnvironmentKeepsHarnessBinariesOutOfTheWorker(t *testing.T) {
 		t.Fatalf("parent command CODEX_PATH=%q, want %q", got, want)
 	}
 }
+
+func TestOwnerEnvironmentGuardsManagedPiSettings(t *testing.T) {
+	parent := Profile{ID: "pi", Label: "Pi", Command: "/managed/pi/bin/pi-acp", env: []string{"PI_ACP_SETTING"}, binDir: "/managed/pi/bin", agentPath: "/host/bin/pi"}
+	child := Profile{ID: "opencode", Label: "OpenCode", Command: "opencode", env: []string{"OPENCODE_TOKEN"}}
+	hostEnv := []string{
+		"PATH=/host/bin:/usr/bin",
+		"HOME=/home/user",
+		"PI_ACP_SETTING=keep",
+		"PI_ACP_PI_BIN=/wrong/pi",
+		"PI_ACP_SUBAGENTS=1",
+		"OPENCODE_TOKEN=child-secret",
+	}
+
+	ownerEnv := OwnerEnvironment(hostEnv, parent, []Profile{child})
+	owner := ownerEnvMap(ownerEnv)
+	if got, want := owner["PI_ACP_SETTING"], "keep"; got != want {
+		t.Fatalf("owner PI_ACP_SETTING=%q, want parent-declared %q", got, want)
+	}
+	for _, key := range []string{"PI_ACP_PI_BIN", "PI_ACP_SUBAGENTS"} {
+		if _, ok := owner[key]; ok {
+			t.Fatalf("owner environment injected %s: %v", key, ownerEnv)
+		}
+	}
+
+	parentEnv := ownerEnvMap(parent.Environment(ownerEnv))
+	if got, want := parentEnv["PI_ACP_PI_BIN"], "/host/bin/pi"; got != want {
+		t.Fatalf("parent PI_ACP_PI_BIN=%q, want the operator pi %q", got, want)
+	}
+	if got, want := parentEnv["PI_ACP_SUBAGENTS"], "0"; got != want {
+		t.Fatalf("parent PI_ACP_SUBAGENTS=%q, want %q", got, want)
+	}
+
+	childEnv := ownerEnvMap(child.Environment(ownerEnv))
+	for _, key := range []string{"PI_ACP_PI_BIN", "PI_ACP_SUBAGENTS"} {
+		if _, ok := childEnv[key]; ok {
+			t.Fatalf("child environment inherited %s: %v", key, childEnv)
+		}
+	}
+}
