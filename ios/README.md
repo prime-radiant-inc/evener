@@ -355,7 +355,8 @@ A notice is a row of its own words, however long: a short one is a plain
 row, and a long one folds to its first words and opens in its own line.
 What a notice opens to is set as a row's words, under its line. What says
 something failed is red with the red diamond in the column: an error, a
-hook that failed (which opens to what its command printed, as code), and a
+hook that failed (which opens to the hook's summary and exit status, as
+code), and a
 failed turn. A warning, where nothing has failed yet, placed in a turn or
 not, is a row with the amber needs-you dot in the column and its words in
 amber; its line opens to the rest of what it says and what to do about it.
