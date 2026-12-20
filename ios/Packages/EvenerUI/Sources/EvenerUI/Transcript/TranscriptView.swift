@@ -453,6 +453,9 @@ private struct TranscriptPage: View {
                 if !presentation.isFollowing, opening == nil, presentation.find == nil,
                    let scrollStart, let watch = readingWindow.watch, watch.reachedEnd(from: scrollStart) {
                     presentation.reachedEnd()
+                    // The per-tick path reveals the heading on reaching the
+                    // end; a drag too slow for it does so here.
+                    if !headingMoving { setHeadingHidden(false) }
                 }
                 if presentation.isFollowing {
                     // A move to the end that came to rest short of it, on
