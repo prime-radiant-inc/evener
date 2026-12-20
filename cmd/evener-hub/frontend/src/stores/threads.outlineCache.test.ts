@@ -1555,6 +1555,90 @@ describe("cached outline open", () => {
     }
   });
 
+  it.each([
+    [0, false],
+    [45, false],
+    [45, true],
+  ] as const)(
+    "refreshes a background-owned reader after edits and %i appends (saved prefix: %s)",
+    async (count, saved) => {
+      resetThreadsStoreForTests();
+      const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });
+      setTranscriptCachePortForTests(disk);
+      const row = (entry: number, version = 1) =>
+        itemFixture({
+          id: `row_${entry}`,
+          turnId: "turn",
+          position: { entry, item: 0 },
+          version,
+          text: `${entry}:${version}`,
+        });
+      const rows = Array.from({ length: 85 }, (_, index) => row(index));
+      const snapshot = { incarnation: INCARNATION, length: rows.length };
+      const client = connectOutlineClient((fake) => {
+        fake.on("thread/read", () =>
+          responseFixture({
+            turns: turnsFromRows(saved ? rows.slice(1) : rows),
+            response: saved ? { olderCursor: "earlier" } : {},
+            snapshot,
+          }),
+        );
+        fake.on("thread/turns/list", () => ({
+          data: turnsFromRows(rows.slice(0, 1)),
+          snapshot,
+          bootGeneration: "daemonless",
+          epoch: 0,
+          servedFrom: "saved-index",
+          fallbackReason: "live-read-failed",
+        }));
+      });
+      const pane: OpenPaneRecord = { id: "background-return", type: "session", params: { ref: REF }, slot: "main" };
+      const view = retainedTranscriptReadView(conversationPaneLifetime(pane), REF, "session");
+      await threadsStore.getState().ensureThread(REF);
+      const lease = acquireBackgroundThread(REF);
+      await lease.ready;
+      await settleOutlineWritesForTests();
+      const first = renderHook(() => useTranscript(REF, view));
+      try {
+        await act(() => first.result.current.loadOlder());
+        if (saved) await act(() => first.result.current.loadOlder());
+        expect(first.result.current.model?.turns[0]?.items[2]).toMatchObject({ id: "row_2", version: 1 });
+        view.setCapture({ anchorId: "row_2", anchorOffset: -120, normalizedOffset: 0, followingBottom: false });
+      } finally {
+        first.unmount();
+        threadsStore.getState().releaseThread(REF);
+      }
+      const session = liveSession();
+      expect(session.readers.size).toBe(0);
+      const appended = Array.from({ length: count }, (_, i) => row(85 + i));
+      emitHistory(client, { length: 86 + count, items: [row(2, 2), row(84, 2), ...appended] });
+      await flushLiveWrite(session);
+      await settleOutlineWritesForTests();
+      const stored = await disk.readOutlineWindow(HUB, REF, 1, { after: { entry: 1, item: 0 } });
+      expect(stored.window?.items[0]).toMatchObject({ transcriptKey: "row_2", version: 2 });
+      await threadsStore.getState().ensureThread(REF);
+      expect(liveSession()).toBe(session);
+      const returned = renderHook(() => useTranscript(REF, view));
+      try {
+        const shown = () => returned.result.current.model?.turns[0]?.items;
+        await waitFor(() => expect(shown()).toBeDefined());
+        if (count) {
+          act(() => returned.result.current.onVisiblePosition?.(rows[80]?.position, rows[84]?.position, true));
+          await waitFor(() => expect(shown()?.at(-1)?.id).toBe(appended.at(-1)?.id));
+        }
+        expect(shown()?.map((item) => item.id)).toEqual([...rows, ...appended].map((item) => item.id));
+        for (const entry of [2, 84]) {
+          expect(shown()?.[entry]).toMatchObject({ id: `row_${entry}`, version: 2, text: row(entry, 2).text });
+        }
+      } finally {
+        returned.unmount();
+        view.dispose();
+        threadsStore.getState().releaseThread(REF);
+        await lease.release();
+      }
+    },
+  );
+
   it("finishes a local older step during a live edit and keeps later edits and appends current", async () => {
     resetThreadsStoreForTests();
     const disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory() });

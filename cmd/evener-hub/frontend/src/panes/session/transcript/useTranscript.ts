@@ -25,7 +25,7 @@ import {
   restoreOutlinePage,
   shouldPrefetchOlderOutline,
 } from "../../../stores/outlineTranscriptSync";
-import { useThreadsStore } from "../../../stores/threads";
+import { threadsStore, useThreadsStore } from "../../../stores/threads";
 import type { TranscriptReaderPage as ReaderPage, TranscriptReadView } from "./transcriptReadView";
 
 export interface UseTranscriptResult {
@@ -111,7 +111,14 @@ export { resetTranscriptPagingForTests };
 // Only the live tail owns temporary previews. The next recorded item can
 // retire one without ever updating its position in a held page.
 function holdPage(session: ReaderPage["session"], viewId: string, turns: TurnModel[], hasNewer: boolean): ReaderPage {
-  return { session, viewId, turns: withoutEphemeralFlushRows(turns), offEnd: true, hasNewer };
+  return {
+    session,
+    storedAuthority: session.storedAuthority,
+    viewId,
+    turns: withoutEphemeralFlushRows(turns),
+    offEnd: true,
+    hasNewer,
+  };
 }
 
 // A detached page accepts edits to its own rows. A page joined to the tail
@@ -256,7 +263,11 @@ function useTranscriptInternal(
     (current?: ReaderPage) => (current?.session === readerSession && current?.viewId === viewId ? current : undefined),
     [readerSession, viewId],
   );
-  const [page, setPage] = useState(() => forThisView(view?.getReaderPage()));
+  const [page, setPage] = useState(() => {
+    const saved = forThisView(view?.getReaderPage());
+    // A background owner can commit edits while this reader is unmounted.
+    if (!session || saved?.storedAuthority === session.storedAuthority) return saved;
+  });
   const held = forThisView(page);
   // A remount can precede the cache open. Keep the pane's range until hydration
   // and avoid consuming its capture against a tail that lacks the anchor.
@@ -275,7 +286,14 @@ function useTranscriptInternal(
       .catch(() => undefined)
       .then((turns) => {
         if (!active) return;
-        setPage(turns && { ...restoring, session, turns });
+        if (turns) {
+          // The live tail may have rolled past the whole retained page.
+          const tail = threadsStore.getState().threads.get(session.ref)?.history?.turns;
+          const last = outlineBounds(turns).last;
+          const newest = tail && outlineBounds(tail).last;
+          const hasNewer = restoring.hasNewer || (!!newest && comparePositions(newest, last) > 0);
+          setPage({ ...restoring, session, storedAuthority: session.storedAuthority, turns, hasNewer });
+        } else if (restoring.session === session) setPage(restoring);
         setRetained(undefined);
       });
     return () => {

@@ -28,6 +28,7 @@ import {
   isTranscriptChat,
   itemIsIdentityOnly,
   itemTextPresence,
+  mergeHistory,
   readDisposition,
   threadModelFromCache,
   wireItemToModel,
@@ -707,9 +708,10 @@ export function clearedOutlineGap(ref: string, model: ThreadModel) {
 export async function readLocalOutlinePage(
   session: OutlineSession,
   edge: { before: ThreadItemPosition } | { after: ThreadItemPosition },
+  limit = session.readerPageSize,
 ) {
   const { ref, storedAuthority } = session;
-  const read = () => readFencedOutlinePage(session, edge);
+  const read = () => readFencedOutlinePage(session, edge, limit);
   const page = await read();
   if (localOutlineSession(ref) !== session) return;
   // A live write can advance the cut between the range and fence reads.
@@ -733,8 +735,13 @@ export async function restoreOutlinePage(previous: OutlineSession, session: Outl
   // The storage edge is exclusive. Include the last visible sub-item.
   const before = { ...last, sub: (last.sub ?? 0) + 1 };
   const limit = turns.reduce((count, turn) => count + turn.items.length, 0);
-  const result = await readFencedOutlinePage(session, { before }, limit);
+  const result = await readLocalOutlinePage(session, { before }, limit);
   if (!result) return;
+  // A warm pane can also hold a saved prefix with no copy on disk.
+  if (previous === session && comparePositions(first, session.oldest) < 0) {
+    const items = result.turns.flatMap((turn) => turn.items);
+    return mergeHistory(turns, { items, turns: result.turns }, true, false);
+  }
   const bounds = outlineBounds(result.turns);
   if (comparePositions(first, bounds.first) === 0 && comparePositions(last, bounds.last) === 0) return result.turns;
 }
@@ -742,7 +749,7 @@ export async function restoreOutlinePage(previous: OutlineSession, session: Outl
 async function readFencedOutlinePage(
   session: OutlineSession,
   edge: { before: ThreadItemPosition } | { after: ThreadItemPosition },
-  limit = session.readerPageSize,
+  limit: number,
 ) {
   const port = tryCurrentTranscriptCachePort();
   if (!port?.readOutlineWindow) return;
