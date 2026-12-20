@@ -53,6 +53,38 @@ public struct TranscriptEndWatch: Equatable, Sendable {
             && readableBottom > old.readableBottom + Self.leastScroll
     }
 
+    /// Who is moving the list.
+    public enum Motion: Sendable {
+        /// Nothing is scrolling it.
+        case still
+        /// The person's finger, or the coast after it.
+        case reader
+        /// Anything else, such as the app moving it to the end.
+        case other
+    }
+
+    /// What following the live end does now that the screen has changed.
+    public enum Following: Equatable, Sendable {
+        /// The reader is at the end and follows it.
+        case follow
+        /// The reader scrolled away from the end and stops following it.
+        case leave
+        /// The end moved away from a follower who stayed, because the list
+        /// measured rows it had only guessed at, a row grew, or the screen
+        /// got shorter. They are still at the end, and it comes back to them.
+        case bringBackEnd
+        case keep
+    }
+
+    /// A follower at the end stays one, whatever changed; anyone else
+    /// follows again only by reaching the end themselves.
+    public func following(from old: Self, isFollowing: Bool, motion: Motion) -> Following {
+        if isFollowing ? atEnd : reachedEnd(from: old) { return .follow }
+        guard isFollowing else { return .keep }
+        if motion == .reader || scrolledBack(from: old) { return .leave }
+        return motion == .still ? .bringBackEnd : .keep
+    }
+
     /// All of the content is in sight at once, or all but a line of it.
     var fitsScreen: Bool { contentHeight - viewportHeight < Self.endMargin }
 

@@ -405,24 +405,17 @@ private struct TranscriptPage: View {
                     }
                     return
                 }
-                // A reader away from the end follows again only when their
-                // own scroll takes them there. Room given back to the list,
-                // or rows that shrink below them, can show them the end
-                // without that, and their place stays theirs.
-                if new.atEnd, presentation.isFollowing || new.reachedEnd(from: old) {
-                    presentation.reachedEnd()
-                } else if !presentation.isFollowing {
-                    return
-                } else if phase == .interacting || phase == .decelerating || new.scrolledBack(from: old) {
-                    presentation.leftEnd()
-                } else if phase == .idle {
-                    // Nothing scrolled: the end moved away from a reader who
-                    // stayed, because the list measured rows it had only
-                    // guessed at, a row grew, or the screen got shorter.
-                    // They are still at the end, and it comes back to them.
-                    pinToEnd()
+                let motion: TranscriptEndWatch.Motion = switch phase {
+                case .idle: .still
+                case .interacting, .decelerating: .reader
+                default: .other
                 }
-                // Otherwise the app is moving the list to the end itself.
+                switch new.following(from: old, isFollowing: presentation.isFollowing, motion: motion) {
+                case .follow: presentation.reachedEnd()
+                case .leave: presentation.leftEnd()
+                case .bringBackEnd: pinToEnd()
+                case .keep: break
+                }
             }
             .onScrollGeometryChange(for: Bool.self, of: Self.isNearTop) { _, near in
                 nearTop = near

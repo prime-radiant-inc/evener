@@ -124,3 +124,42 @@ struct TranscriptEndWatchTests {
         #expect(covered.readableBottom == 1000)
     }
 }
+
+/// What following the live end does as the screen changes under a reader.
+struct TranscriptEndFollowingTests {
+    let atEnd = TranscriptEndWatch(readableTop: 1090, readableBottom: 1590, contentHeight: 1590)
+
+    @Test func aFollowerStaysOneThroughChangesTheyDidNotMake() {
+        // The heading hides and the list holds the end still.
+        let roomy = TranscriptEndWatch(readableTop: 1005, readableBottom: 1590, contentHeight: 1590)
+        #expect(roomy.following(from: atEnd, isFollowing: true, motion: .still) == .follow)
+        // A row arrives or grows: the end comes back to them.
+        let grown = TranscriptEndWatch(readableTop: 1090, readableBottom: 1590, contentHeight: 1700)
+        #expect(grown.following(from: atEnd, isFollowing: true, motion: .still) == .bringBackEnd)
+        // A row shrinks.
+        let shrunk = TranscriptEndWatch(readableTop: 1090, readableBottom: 1590, contentHeight: 1570)
+        #expect(shrunk.following(from: atEnd, isFollowing: true, motion: .still) == .follow)
+        // The keyboard comes up over the end.
+        let keyboard = TranscriptEndWatch(readableTop: 1090, readableBottom: 1290, contentHeight: 1590)
+        #expect(keyboard.following(from: atEnd, isFollowing: true, motion: .still) == .bringBackEnd)
+        // The app is taking them to the end itself.
+        #expect(grown.following(from: atEnd, isFollowing: true, motion: .other) == .keep)
+    }
+
+    @Test func aFollowerWhoScrollsBackLeavesTheEnd() {
+        let back = TranscriptEndWatch(readableTop: 1000, readableBottom: 1500, contentHeight: 1590)
+        #expect(back.following(from: atEnd, isFollowing: true, motion: .reader) == .leave)
+        // Before the scroll phase says so.
+        #expect(back.following(from: atEnd, isFollowing: true, motion: .still) == .leave)
+    }
+
+    @Test func aReaderAwayFromTheEndFollowsOnlyWhenTheyScrollThere() {
+        let back = TranscriptEndWatch(readableTop: 1000, readableBottom: 1500, contentHeight: 1590)
+        let roomy = TranscriptEndWatch(readableTop: 1000, readableBottom: 1585, contentHeight: 1590)
+        #expect(roomy.following(from: back, isFollowing: false, motion: .reader) == .keep)
+        let grown = TranscriptEndWatch(readableTop: 1000, readableBottom: 1500, contentHeight: 1700)
+        #expect(grown.following(from: back, isFollowing: false, motion: .still) == .keep)
+        let scrolled = TranscriptEndWatch(readableTop: 1085, readableBottom: 1585, contentHeight: 1590)
+        #expect(scrolled.following(from: back, isFollowing: false, motion: .reader) == .follow)
+    }
+}
