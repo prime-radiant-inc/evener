@@ -2391,6 +2391,19 @@ final class TranscriptTests: EvenerUITestCase {
         shot("whole-transcript-match")
     }
 
+    /// Typed in one burst right after launch and a level change, while the
+    /// first search is still settling, every key stays in Find's field.
+    func testFindKeepsEveryKeyTypedRightAfterLaunchAndALevelChange() {
+        launch("-demo", "idle", "-session", "working", "-sheet", "settings")
+        setTranscriptVerbosity("tools")
+        waitFor("transcript.row.assistant")
+        tap("conversation.find")
+        waitForKeyboard()
+        let typed = "maxAttempts"
+        type(typed, into: "find.field")
+        XCTAssertEqual(element("find.field").value as? String, typed)
+    }
+
     func testFindStepsThroughTheMatches() {
         openLongConversation()
         let draft = "Keep this draft"
