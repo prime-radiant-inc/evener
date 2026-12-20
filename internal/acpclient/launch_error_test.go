@@ -284,6 +284,10 @@ func TestReplyWatcherRecognizesAnswersThatCreateNoSession(t *testing.T) {
 		{"error reply after a line that is not JSON", "starting harness\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"error reply after a JSON value that is not an object", "[1]\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
 		{"error reply after a blank line", "   \n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
+		{"error reply after a session id with no id", `{"jsonrpc":"2.0","result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a session id under a null id", `{"jsonrpc":"2.0","id":null,"result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a session id under a string id", `{"jsonrpc":"2.0","id":"2","result":{"sessionId":"vendor-7"}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, false},
+		{"error reply after a notification", `{"jsonrpc":"2.0","method":"session/update","params":{}}` + "\n" + `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := &promptPipe{Writer: io.Discard}

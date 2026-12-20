@@ -130,8 +130,9 @@ type replyWatcher struct {
 	errorReplies atomic.Int64
 	// sessionNewReplied is set by the first response the SDK may route to
 	// session/new, by a frame naming its id that the SDK drops, or by doubt()
-	// (an unreadable line after session/new, or the newline ending an overlong
-	// line); only the reader goroutine touches it.
+	// (an unreadable line after session/new, a session id in a response the SDK
+	// cannot route, or the newline ending an overlong line); only the reader
+	// goroutine touches it.
 	sessionNewReplied bool
 	// sessionNewDeclined means that response was an error or a result without a
 	// session id.
@@ -206,7 +207,17 @@ func (w *replyWatcher) judge(line []byte) {
 		}
 		return
 	}
-	if f.Method != "" || !isJSONValue(f.ID) {
+	if f.Method != "" {
+		return
+	}
+	// A response carrying a session id that the SDK cannot route to
+	// session/new (no id, a null id, or an id spelled as another type) may
+	// have reported a session the SDK dropped, so a later error reply proves
+	// nothing.
+	if (!isJSONValue(f.ID) || !w.requests.routesToSessionNew(f.ID)) && !carriesNoSessionID(f.Result) {
+		w.doubt()
+	}
+	if !isJSONValue(f.ID) {
 		return
 	}
 	// Only an error reply routed to the binding request in flight is the
