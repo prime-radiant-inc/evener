@@ -179,6 +179,27 @@ func TestJobWatchTool_TimerRefusedWhenTurnEndsProcess(t *testing.T) {
 	}
 }
 
+func TestJobWatchTool_OneShotDelegateTimerRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.cfg.TurnEndsProcess = true
+	s.cfg.spawn.parentSessionID = "parent-session"
+	s.cfg.spawn.depth = 1
+	if !s.reportsToParent() {
+		t.Fatal("fixture is not a delegate session")
+	}
+	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
+		ID: "delegate-timer", Name: "job_watch",
+		Arguments: json.RawMessage(`{"operation":"create","repeat_seconds":300}`),
+	})
+	if !res.IsError {
+		t.Fatalf("one-shot delegate timer create succeeded: %+v", res)
+	}
+	if got := s.jobManager.watchCount(); got != 0 {
+		t.Fatalf("refused delegate timer installed %d watch(es)", got)
+	}
+}
+
 func TestJobWatchTool_OneShotAcceptsProgressWatch(t *testing.T) {
 	t.Parallel()
 	env := newHeldJobEnvironment(t.TempDir())

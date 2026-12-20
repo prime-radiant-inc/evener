@@ -67,7 +67,7 @@ func jobWatchToolWithContext(ctx context.Context, s *Session, args map[string]an
 	}
 	a.ResultTool = s.resultToolName()
 	if a.Operation == "create" && watchArgsIsTimer(a) && s.cfg.TurnEndsProcess {
-		return "", errors.New("invalid_request: timers need a session that outlives the turn. No timer was armed. Include the requested interval or cadence in your final result or handoff so your owner can arm it. Do not re-arm or yield quietly for this timer")
+		return "", errors.New("invalid_request: timers need a session that outlives the turn. No timer was armed. Include the requested timing and purpose in your final result or handoff so a persistent session can arm the timer. Do not re-arm or yield quietly for this timer")
 	}
 	var res watchResult
 	switch a.Operation {

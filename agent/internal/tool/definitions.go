@@ -817,7 +817,7 @@ const (
 func communicateDescription(audience, finalUse string) string {
 	return "Message " + audience +
 		". Default next=\"send_and_end_turn\" ENDS YOUR TURN IMMEDIATELY (use only " + finalUse +
-		"); use next=\"send_and_continue\" for mid-work updates, or next=\"log_quietly_and_end_turn\" (wait note only) when background work can wake this session; otherwise finish and report with next=\"send_and_end_turn\". " +
+		"); use next=\"send_and_continue\" for mid-work updates and keep working, or next=\"log_quietly_and_end_turn\" (wait note only) when background work can wake this session or a notification needs no user-facing reply. If a report is owed and no wake source remains, finish and report with next=\"send_and_end_turn\". " +
 		"Include `output` only on `send_and_end_turn` (required when a result schema is bound; omit on updates and quiet yields)."
 }
 
