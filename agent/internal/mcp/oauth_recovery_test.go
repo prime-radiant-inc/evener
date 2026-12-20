@@ -1176,7 +1176,6 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 		firstGetRelease := make(chan struct{})
 		var releaseFirstOnce sync.Once
 		releaseFirstGet := func() { releaseFirstOnce.Do(func() { close(firstGetRelease) }) }
-		t.Cleanup(releaseFirstGet)
 		loserSrv := newManagerTestMCPTLSServer(t, "http", newMultiToolServer("loser2", "w", "y"), func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
@@ -1200,6 +1199,8 @@ func TestManager_FailRegisterTeardownAndRefusalFencing(t *testing.T) {
 				next.ServeHTTP(w, r)
 			})
 		})
+		// The held GET must be released before the server closes, or a failing run blocks in Close.
+		t.Cleanup(releaseFirstGet)
 		endpoint := managerCanonicalEndpoint(t, loserSrv.URL)
 		oauth.serveMetadata(endpoint)
 		store, auth := newManagerAuth(t, oauth.srv, loserSrv)
