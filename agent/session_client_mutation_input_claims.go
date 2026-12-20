@@ -587,61 +587,59 @@ func (s *HeadlessClientMutationStore) InterruptTurn(
 	if err != nil {
 		return appwire.TurnInterruptResponse{}, err
 	}
-	for {
-		lookup, err := s.store.reservePrepared(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-			if snapshot.InterruptFence != nil {
-				rejectClientMutation(record, appwire.Conflict("turn interrupt is already pending"))
-				return nil
-			}
-			if sessionIsQuiesced(sample.Running, snapshot.ActiveTurnID) {
-				rejectClientMutation(record, appwire.Conflict("session is not processing"))
-				return nil
-			}
-			target := snapshot.ActiveTurnID
-			if (sample.SessionProcessing || sample.ExecutionRunning) && activeTurnIsUnrunReservation(snapshot) {
-				target = ""
-				if sample.ExecutionRunning && sample.ExecutionTurnID != "" &&
-					!pendingTurnIsUnrunReservation(snapshot, sample.ExecutionTurnID) {
-					target = sample.ExecutionTurnID
-				}
-			}
-			record.StableTurnID = target
-			record.ExecutionState = "interruptRequested"
-			snapshot.InterruptFence = &clientMutationInterruptFence{
-				ClientMutationID: params.ClientMutationID,
-				ExpectedTurnID:   target,
-			}
-			// Park the queue and pending steering from the moment the Stop is
-			// accepted, not when the fence finalizes.
-			snapshot.QueueHeld = true
-			snapshot.SteeringHeld = snapshotHasPendingUserSteering(snapshot)
+	lookup, err := s.store.reservePrepared(request, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
+		if snapshot.InterruptFence != nil {
+			rejectClientMutation(record, appwire.Conflict("turn interrupt is already pending"))
 			return nil
-		})
-		if err != nil {
-			return appwire.TurnInterruptResponse{}, err
 		}
-		if lookup.Record.OperationState == clientMutationOperationRejected {
-			return appwire.TurnInterruptResponse{}, clientMutationRejectionError(lookup.Record)
+		if sessionIsQuiesced(sample.Running, snapshot.ActiveTurnID) {
+			rejectClientMutation(record, appwire.Conflict("session is not processing"))
+			return nil
 		}
-		if lookup.Disposition == clientMutationDispositionReplayed {
-			s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
-			return interruptResponseFromRecord(lookup.Record, appwire.MutationDispositionReplayed)
+		target := snapshot.ActiveTurnID
+		if (sample.SessionProcessing || sample.ExecutionRunning) && activeTurnIsUnrunReservation(snapshot) {
+			target = ""
+			if sample.ExecutionRunning && sample.ExecutionTurnID != "" &&
+				!pendingTurnIsUnrunReservation(snapshot, sample.ExecutionTurnID) {
+				target = sample.ExecutionTurnID
+			}
 		}
-		if lookup.Disposition == clientMutationDispositionJoined {
-			// The original Stop is still cancelling its turn. A retry must not
-			// wait on it or cancel again; answer the already-admitted target
-			// turn immediately.
-			return appwire.TurnInterruptResponse{
-				Receipt: mutationReceipt(s.store.sessionID, lookup.Record, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected),
-			}, nil
+		record.StableTurnID = target
+		record.ExecutionState = "interruptRequested"
+		snapshot.InterruptFence = &clientMutationInterruptFence{
+			ClientMutationID: params.ClientMutationID,
+			ExpectedTurnID:   target,
 		}
-		if lookup.Lease == nil {
-			return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
-		}
-		response, err := s.finishInterruptMutation(ctx, lookup, params, sample)
-		lookup.Lease.Release()
-		return response, err
+		// Park the queue and pending steering from the moment the Stop is
+		// accepted, not when the fence finalizes.
+		snapshot.QueueHeld = true
+		snapshot.SteeringHeld = snapshotHasPendingUserSteering(snapshot)
+		return nil
+	})
+	if err != nil {
+		return appwire.TurnInterruptResponse{}, err
 	}
+	if lookup.Record.OperationState == clientMutationOperationRejected {
+		return appwire.TurnInterruptResponse{}, clientMutationRejectionError(lookup.Record)
+	}
+	if lookup.Disposition == clientMutationDispositionReplayed {
+		s.store.clearInterruptCallbackCompleted(params.ClientMutationID)
+		return interruptResponseFromRecord(lookup.Record, appwire.MutationDispositionReplayed)
+	}
+	if lookup.Disposition == clientMutationDispositionJoined {
+		// The original Stop is still cancelling its turn. A retry must not
+		// wait on it or cancel again; answer the already-admitted target
+		// turn immediately.
+		return appwire.TurnInterruptResponse{
+			Receipt: mutationReceipt(s.store.sessionID, lookup.Record, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected),
+		}, nil
+	}
+	if lookup.Lease == nil {
+		return appwire.TurnInterruptResponse{}, appwire.InternalError("interrupt mutation owner is missing")
+	}
+	response, err := s.finishInterruptMutation(ctx, lookup, params, sample)
+	lookup.Lease.Release()
+	return response, err
 }
 
 func (s *HeadlessClientMutationStore) finishInterruptMutation(

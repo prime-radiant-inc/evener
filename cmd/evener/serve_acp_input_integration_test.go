@@ -222,7 +222,7 @@ func readPromptTextsAt(t *testing.T, wd string) []string {
 		t.Fatal(err)
 	}
 	var texts []string
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		if line == "" {
 			continue
 		}
