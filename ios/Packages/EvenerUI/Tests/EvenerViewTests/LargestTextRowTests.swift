@@ -125,8 +125,44 @@ struct LargestTextRowTests {
         let wide: CGFloat = 2000
         let line = CountLineWords(tally: tally, isOpen: false)
         #expect(height(line, width: wide) == height(CountLineWords.count(tally).textStyle(.row), width: wide))
-        let failed = try #require(CountLineWords.failed(tally))
+        let failed = try #require(CountLineWords.failed(tally)).foregroundStyle(Signal.failed.ink)
         let undotted = FoldLine.text(Text("\(CountLineWords.count(tally)) \(failed)"), isOpen: false)
+        #expect(try rendered(line, width: wide) != rendered(undotted, width: wide))
+    }
+
+    /// How a step failed, as the step passes it.
+    private let failure = Text(verbatim: "failed")
+
+    @Test(arguments: [false, true])
+    func aLongFailedStepsWordsTakeTheWholeWidthOfTheirLines(isOpen: Bool) throws {
+        let long = words(40)
+        let line = try image(FoldLine(words: long, failure: failure, style: .rowAside, isOpen: isOpen))
+        let alone = try image(long.textStyle(.rowAside).lineLimit(isOpen ? nil : 3))
+        try #require(line.height > alone.height)
+        let wordsArea = CGRect(x: 0, y: 0, width: alone.width, height: alone.height)
+        #expect(try alpha(line, wordsArea) == alpha(alone, wordsArea))
+    }
+
+    @Test(arguments: [false, true])
+    func aLongFailedStepsFailureStartsTheLineUnderItsWordsWithNoDot(isOpen: Bool) throws {
+        let long = words(40)
+        let line = try image(FoldLine(words: long, failure: failure, style: .rowAside, isOpen: isOpen))
+        let alone = try image(long.textStyle(.rowAside).lineLimit(isOpen ? nil : 3))
+        let bare = try image(failure.textStyle(.row).foregroundStyle(Signal.failed.ink))
+        let width = try #require(inkedColumns(bare).last) + 1
+        try #require(line.height >= alone.height + bare.height)
+        let start = try alpha(line, CGRect(x: 0, y: alone.height, width: width, height: bare.height))
+        #expect(try start == alpha(bare, CGRect(x: 0, y: 0, width: width, height: bare.height)))
+    }
+
+    @Test func aFailedStepThatFitsIsOneLineWithItsDot() throws {
+        let wide: CGFloat = 2000
+        let short = words(2)
+        let step = FoldLine(words: short, failure: failure, style: .rowAside, isOpen: false)
+        #expect(height(step, width: wide) < height(short.textStyle(.rowAside), width: wide) * 1.5)
+        // In one style, so the dot is all that tells the two apart.
+        let line = FoldLine(words: short, failure: failure, isOpen: false)
+        let undotted = FoldLine.text(Text("\(short) \(failure.foregroundStyle(Signal.failed.ink))"), isOpen: false)
         #expect(try rendered(line, width: wide) != rendered(undotted, width: wide))
     }
 
