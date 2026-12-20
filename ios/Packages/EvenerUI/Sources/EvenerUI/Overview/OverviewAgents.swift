@@ -200,15 +200,7 @@ private struct AgentRow: View {
                             .foregroundStyle(row.state == .failed ? Signal.failed.ink : Theme.inkSecondary)
                             .lineLimit(4)
                     }
-                    if let nesting {
-                        nesting
-                            .textStyle(.caption)
-                            .foregroundStyle(Theme.inkTertiary)
-                            .lineLimit(2)
-                    }
-                    if row.state == .running {
-                        QuietFor(row: row)
-                    }
+                    AgentCaption(row: row, nesting: nesting)
                 }
             }
             .padding(.leading, indent)
@@ -296,18 +288,32 @@ private struct RunningAge: View {
     }
 }
 
-/// How long a running delegate has been quiet, once that is long enough to
-/// notice. Measured again every second.
-private struct QuietFor: View {
+/// A delegate row's one caption line: how long a running delegate has been
+/// quiet, once that is long enough to notice, else the delegate that
+/// started it. Quiet wins because it may mean the run is stuck; the row's
+/// indent still shows the nesting. Measured again every second.
+private struct AgentCaption: View {
     let row: SubagentRow
+    let nesting: Text?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
-            if let quiet = row.timing(now: context.date).quietFor, quiet >= delegateQuietAfter {
-                Text("Quiet for \(quiet.shortly)", comment: "How long a running delegate has been silent.")
-                    .textStyle(.caption)
-                    .foregroundStyle(Theme.inkTertiary)
+        if row.state == .running {
+            TimelineView(.periodic(from: .now, by: overviewClockTick)) { context in
+                if let quiet = row.timing(now: context.date).quietFor, quiet >= delegateQuietAfter {
+                    caption(Text("Quiet for \(quiet.shortly)", comment: "How long a running delegate has been silent."))
+                } else if let nesting {
+                    caption(nesting)
+                }
             }
+        } else if let nesting {
+            caption(nesting)
         }
+    }
+
+    private func caption(_ text: Text) -> some View {
+        text
+            .textStyle(.caption)
+            .foregroundStyle(Theme.inkTertiary)
+            .lineLimit(2)
     }
 }
