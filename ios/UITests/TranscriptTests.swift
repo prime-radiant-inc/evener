@@ -403,6 +403,8 @@ final class TranscriptTests: EvenerUITestCase {
         visibleTranscriptAction("transcript.watch.progress", searchEarlier: true).tap()
         let detail = waitFor("overview.watch.detail")
         waitFor("overview.watch.summary")
+        // The notice's watch is this session's own, so its details say whom it notifies.
+        waitFor("overview.watch.notifies")
         XCTAssertFalse(detail.descendants(matching: .any)["overview.watch.removed"].exists)
         shot("watch-notice-detail")
         tap("overview.watch.go.job")

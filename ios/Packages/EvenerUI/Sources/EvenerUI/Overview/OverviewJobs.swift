@@ -296,7 +296,6 @@ private struct WatchDetailRows: View {
     let scope: SessionScope
     /// The job a notification said the watch reported on.
     let watchedJob: String?
-    @Environment(AppModel.self) private var app
 
     var body: some View {
         Section {
@@ -367,22 +366,13 @@ private struct WatchDetailRows: View {
         }
     }
 
-    /// Whom the watch notifies, named from what this page already holds: this
-    /// session, or another the Board or the session's agents name. Nil, and
-    /// no row, when neither can.
+    /// Whom the watch notifies. A watch lives in its receiver's collection,
+    /// and this page reads the collection of the session it shows, so the
+    /// receiver is that session. Should that ever not hold, the fact is left
+    /// out: no row is right, and a raw reference or a wrong name is not.
     private var recipient: String? {
-        let recipient = WatchRecipient(receiverRef: row.watch.receiverRef, shownRef: scope.ref) { ref in
-            app.hub?.row(for: ref)?.title
-                ?? scope.delegates.delegates.rows.first { $0.childRef == ref }.map(subagentTitle)
-        }
-        switch recipient {
-        case .thisSession:
-            return String(localized: "This session", comment: "Whom a watch notifies: the session on screen.")
-        case .session(let title):
-            return title
-        case nil:
-            return nil
-        }
+        guard row.watch.receiverRef == scope.ref else { return nil }
+        return String(localized: "This session", comment: "Whom a watch notifies: the session on screen.")
     }
 
     /// Whether what the watch watches is a job, listed in the session or not.
