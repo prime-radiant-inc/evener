@@ -119,12 +119,10 @@ type Diagnostic struct {
 // field it keeps, so a field added to Diagnostic stays out of summary surfaces
 // until it is added here.
 func (d Diagnostic) Summary() Diagnostic {
-	resolution := d.Resolution
-	resolution.RegistryError = ""
 	return Diagnostic{
 		ID: d.ID, Time: d.Time, Launcher: d.Launcher, WorkingDir: d.WorkingDir,
 		Class: d.Class, NextStep: d.NextStep, Step: d.Step, ElapsedMS: d.ElapsedMS,
-		Exit: d.Exit, Resolution: resolution,
+		Exit: d.Exit, Resolution: d.Resolution.summary(),
 		InitializeName: d.InitializeName, InitializeVersion: d.InitializeVersion,
 		AgentVersion: d.AgentVersion,
 	}
@@ -139,4 +137,17 @@ func LookupEnv(env []string, name string) (value string, set bool) {
 		}
 	}
 	return value, set
+}
+
+// summary returns the Resolution fields a Summary keeps. It names each one, so
+// a field added to Resolution stays out of summary surfaces until it is added
+// here.
+func (r Resolution) summary() Resolution {
+	return Resolution{
+		Source: r.Source, RegistryPath: r.RegistryPath,
+		Connector: r.Connector, ConnectorVersion: r.ConnectorVersion,
+		Agent: r.Agent, AgentPath: r.AgentPath, Command: r.Command,
+		AgentRealPath: r.AgentRealPath, Node: r.Node, Missing: r.Missing,
+		LaunchBlocked: r.LaunchBlocked, Shadowed: r.Shadowed,
+	}
 }
