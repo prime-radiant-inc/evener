@@ -2855,11 +2855,7 @@ func (s *Session) logPluginLoadDiag(p plugin.Instance) {
 		Outcome: "success",
 	}
 	logPath := schema.SessionLogPath(s.stateDir, s.id)
-	log, err := sessionlog.NewSessionLog(logPath)
-	if err != nil {
-		return
-	}
-	_ = log.Append(entry)
+	_ = sessionlog.AppendEntry(logPath, entry)
 }
 
 // logSessionStartHookDispatch records every SessionStart hook dispatch to the
@@ -2901,11 +2897,7 @@ func (s *Session) logSessionStartHookDispatch(kind plugin.SessionStartKind, deli
 		Failures: failures,
 	}
 	logPath := schema.SessionLogPath(s.stateDir, s.id)
-	log, err := sessionlog.NewSessionLog(logPath)
-	if err != nil {
-		return
-	}
-	_ = log.Append(entry)
+	_ = sessionlog.AppendEntry(logPath, entry)
 }
 
 // conversationSignals reports the two numbers the re-injection detector weighs,

@@ -46,12 +46,6 @@ type SessionLog struct {
 	marshal func(any) ([]byte, error)
 	mu      sync.RWMutex
 	entries []SessionLogEntry
-	// tornTail records that the file ended in an unterminated final line when
-	// it was loaded — the residue of an interrupted append. The bytes are left
-	// on disk (malformed lines are tolerated), but the next append must first
-	// terminate that line so the new record is not concatenated onto it and
-	// silently lost by the following load.
-	tornTail bool
 }
 
 // NewSessionLog creates a new SessionLog that persists to the given path.
@@ -84,8 +78,8 @@ func newSessionLogFS(path string, fs afero.Fs) (*SessionLog, error) {
 }
 
 // loadFromDisk reads entries from the log file. Malformed lines are skipped to
-// tolerate partial writes; an unterminated final line (a torn write) is
-// recorded so the next append can separate itself from it.
+// tolerate partial writes; a torn final line is also skipped and the next
+// append separates itself from it by inspecting the file's final byte.
 func (l *SessionLog) loadFromDisk() error {
 	f, err := l.fs.Open(l.path)
 	if err != nil {
@@ -93,8 +87,7 @@ func (l *SessionLog) loadFromDisk() error {
 	}
 	defer func() { _ = f.Close() }() // read-only handle; close error is immaterial
 
-	tail := &tailReader{r: f}
-	scanner := bufio.NewScanner(tail)
+	scanner := bufio.NewScanner(f)
 	// bufio rejects a token of exactly the configured maximum, so the ceiling
 	// sits one byte above the writer's bound: a record of exactly maxRecordBytes
 	// scans back, and the framing newline is not part of the token.
@@ -118,30 +111,7 @@ func (l *SessionLog) loadFromDisk() error {
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-
-	// A file that does not end in a newline ends in an unterminated final
-	// line: an interrupted append whose bytes the scanner skipped as
-	// malformed. Record it so the next append terminates that line first,
-	// rather than concatenating onto it and losing the new record on reload.
-	l.tornTail = tail.n > 0 && tail.last != '\n'
 	return nil
-}
-
-// tailReader records the last byte it read, so loadFromDisk can tell whether
-// the log ended in an unterminated line without a second pass over the file.
-type tailReader struct {
-	r    io.Reader
-	last byte
-	n    int
-}
-
-func (t *tailReader) Read(p []byte) (int, error) {
-	n, err := t.r.Read(p)
-	if n > 0 {
-		t.last = p[n-1]
-		t.n += n
-	}
-	return n, err
 }
 
 // Append appends an entry to the in-memory list and persists to disk.
@@ -149,12 +119,9 @@ func (l *SessionLog) Append(entry SessionLogEntry) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	data, err := l.marshal(entry)
+	data, err := marshalEntry(entry, l.marshal)
 	if err != nil {
 		return err
-	}
-	if len(data) > maxRecordBytes {
-		return fmt.Errorf("session log record too large: %d bytes exceeds %d-byte limit", len(data), maxRecordBytes)
 	}
 
 	// Append to in-memory list
@@ -168,19 +135,53 @@ func (l *SessionLog) Append(entry SessionLogEntry) error {
 	return nil
 }
 
-// appendToDisk writes one marshaled entry to the log file.
-func (l *SessionLog) appendToDisk(data []byte) error {
-	if err := l.fs.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
+// AppendEntry appends one entry directly to the JSONL log at path in a single
+// O_APPEND write without loading or parsing existing entries. It enforces the
+// same record-size bound and torn-tail separator as SessionLog.Append.
+func AppendEntry(path string, entry SessionLogEntry) error {
+	data, err := marshalEntry(entry, json.Marshal)
+	if err != nil {
+		return err
+	}
+	return writeRecord(afero.NewOsFs(), path, data)
+}
+
+// writeRecord appends one marshaled entry to path. It is the single disk
+// writer for SessionLog.Append and AppendEntry: it opens the file with
+// O_APPEND, inspects the final byte on that handle to separate any torn tail,
+// and writes one length-bounded record.
+func writeRecord(fs afero.Fs, path string, data []byte) error {
+	if err := fs.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create log directory: %w", err)
 	}
-	f, err := l.fs.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := fs.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }() // best-effort observability log; the write error below is what matters
 
+	tornTail, err := fileEndsMidLine(f)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(encodeRecord(data, tornTail))
+	return err
+}
+
+func marshalEntry(entry SessionLogEntry, marshal func(any) ([]byte, error)) ([]byte, error) {
+	data, err := marshal(entry)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxRecordBytes {
+		return nil, fmt.Errorf("session log record too large: %d bytes exceeds %d-byte limit", len(data), maxRecordBytes)
+	}
+	return data, nil
+}
+
+func encodeRecord(data []byte, tornTail bool) []byte {
 	record := make([]byte, 0, len(data)+2)
-	if l.tornTail {
+	if tornTail {
 		// Terminate the torn tail so the new record starts on its own line.
 		// The torn bytes stay on disk as a malformed line, which load tolerates
 		// — consistent with the existing skip-malformed behavior.
@@ -188,16 +189,32 @@ func (l *SessionLog) appendToDisk(data []byte) error {
 	}
 	record = append(record, data...)
 	record = append(record, '\n')
-	// A failed write may leave a partial record on disk, so assume a torn tail
-	// until this write succeeds: the next append then separates itself from the
-	// residue instead of concatenating onto it. A spurious separator when no
-	// bytes were written is a blank line the loader skips.
-	l.tornTail = true
-	if _, err := f.Write(record); err != nil {
-		return err
+	return record
+}
+
+// fileEndsMidLine reports whether the file has bytes and its final byte is not
+// a newline, the residue of an interrupted append. It reads only that byte.
+func fileEndsMidLine(f afero.File) (bool, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
 	}
-	l.tornTail = false
-	return nil
+	if info.Size() == 0 {
+		return false, nil
+	}
+	if _, err := f.Seek(-1, io.SeekEnd); err != nil {
+		return false, err
+	}
+	var last [1]byte
+	if _, err := io.ReadFull(f, last[:]); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
+}
+
+// appendToDisk writes one marshaled entry to the log file.
+func (l *SessionLog) appendToDisk(data []byte) error {
+	return writeRecord(l.fs, l.path, data)
 }
 
 // Entries returns a copy of all entries.

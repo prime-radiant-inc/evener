@@ -8,8 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -150,10 +152,43 @@ func (s *Session) close(ctx context.Context, options closeOptions) {
 	_ = s.releaseRuntime(ctx, options, releaseTerminal)
 }
 
-// joinWithinCloseBudget waits for wg, giving up when the close cascade's shared
-// budget expires and saying so. The joins it replaces exist for DELIVERY
-// ORDERING — an in-flight tool's end event, a detached emitter's event, reaching
-// the stream before it closes — which is a nicety, not a safety property:
+// eventJoinSignals are the completion signals for the three event-stream
+// producer groups. observeEventStreamJoins starts them once admissions close,
+// before serial teardown can spend the close budget.
+type eventJoinSignals struct {
+	toolEvents <-chan struct{}
+	senders    <-chan struct{}
+	frontier   <-chan struct{}
+}
+
+// observeEventStreamJoins starts observing the three event-stream wait groups
+// and returns channels that close when each group drains. Call it right after
+// beginClosing shuts admissions, before serial teardown can spend the close
+// budget, and pass the result to closeEventStream as teardown-local state.
+func (s *Session) observeEventStreamJoins() eventJoinSignals {
+	return eventJoinSignals{
+		toolEvents: closedWhenDone(&s.toolEventsWG),
+		senders:    closedWhenDone(&s.sendersWG),
+		frontier:   closedWhenDone(&s.frontierEmitterWG),
+	}
+}
+
+func closedWhenDone(wg *sync.WaitGroup) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wg.Wait()
+	}()
+	return done
+}
+
+// joinWithinCloseBudget waits for joined, reporting false when the close
+// cascade's shared budget expires before the join completes. A ready completion
+// signal wins over a spent budget: a group that already drained must not be
+// reported abandoned just because teardown spent the budget before observing
+// the join. The joins exist for DELIVERY ORDERING — an in-flight tool's end
+// event, a detached emitter's event, reaching the stream before it closes —
+// which is a nicety, not a safety property:
 // sendEvent takes eventsMu and re-checks eventsClosed, so a straggler that
 // emits after this gives up is dropped, never a send on a closed channel.
 //
@@ -163,19 +198,132 @@ func (s *Session) close(ctx context.Context, options closeOptions) {
 // into an unbounded process. Losing an event that was never going to arrive is
 // the cheaper failure.
 //
-// The waiter goroutine is not leaked in any lasting sense: it holds nothing and
-// exits the moment the WaitGroup does drain.
-func (s *Session) joinWithinCloseBudget(ctx context.Context, wg *sync.WaitGroup, what string) {
-	joined := make(chan struct{})
-	go func() {
-		defer close(joined)
-		wg.Wait()
-	}()
+// The observation goroutine started by observeEventStreamJoins holds nothing
+// and exits the moment its WaitGroup drains.
+func (s *Session) joinWithinCloseBudget(ctx context.Context, joined <-chan struct{}) bool {
 	select {
 	case <-joined:
+		return true
+	default:
+	}
+	select {
+	case <-joined:
+		return true
 	case <-ctx.Done():
-		s.emit(events.WarningData{Message: fmt.Sprintf(
-			"close budget expired joining %s; their remaining events are dropped", what)})
+		select {
+		case <-joined:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// emitCloseBudgetWarning reports the close phases whose joins the spent close
+// budget abandoned. One close produces one diagnostic naming the session,
+// timestamp, and every abandoned phase. It stamps Source/Title/Hint explicitly
+// so downstream rendering needs no keyword classification, attempts to persist
+// the warning to the session event log independent of the transcript, and
+// appends the observed log outcome to the hint.
+func (s *Session) emitCloseBudgetWarning(budgetCtx context.Context, phases []string) {
+	message := fmt.Sprintf("session %s at %s: close budget expired; close stopped waiting for %s; late events may be dropped",
+		s.id, time.Now().UTC().Format(time.RFC3339), strings.Join(phases, ", "))
+	cutoff := time.Now().Add(closeBudgetLogWriteGrace)
+	if budgetCtx != nil {
+		if deadline, ok := budgetCtx.Deadline(); ok {
+			cutoff = deadline.Add(closeBudgetLogWriteGrace)
+		}
+	}
+	logPath, logErr := s.appendCloseBudgetLog(message, cutoff)
+	info := diagnostic.CloseBudgetInfo()
+	info.Hint = closeBudgetWarningHint(logPath, logErr)
+	s.emit(events.WarningData{
+		Message: message,
+		Source:  string(info.Source),
+		Code:    events.WarningCodeSessionCloseBudget,
+		Title:   info.Title,
+		Hint:    info.Hint,
+	})
+}
+
+// closeBudgetLogWriteGrace is added to the inherited close deadline to form the
+// shared cutoff for the best-effort session-log line. A small JSONL append
+// takes microseconds on healthy storage, and a stalled state directory must
+// not hold close open; sharing the cutoff keeps a cascade with several stalled
+// sessions from paying a fresh grace per serial teardown.
+const closeBudgetLogWriteGrace = time.Second
+
+var (
+	errSessionLogAppendTimeout = errors.New("session log append timed out")
+	errSessionLogAppendSkipped = errors.New("session log append skipped: grace period elapsed")
+)
+
+// closeBudgetWarningHint appends the log outcome the emitter actually knows:
+// the written path, a returned write failure, a skipped append when the grace
+// period had already elapsed, or an unconfirmed result when an in-flight
+// append outlived the grace deadline and could still complete.
+func closeBudgetWarningHint(logPath string, logErr error) string {
+	hint := diagnostic.CloseBudgetInfo().Hint
+	switch {
+	case errors.Is(logErr, errSessionLogAppendSkipped):
+		return hint + " The session log append was skipped because its grace period had already elapsed; no entry was written."
+	case errors.Is(logErr, errSessionLogAppendTimeout):
+		return hint + " The close warning's session log entry is unconfirmed at the deadline; check the session log at " + logPath + "."
+	case logErr != nil:
+		if reason := sanitizeWarningText(logErr.Error()); reason != "" {
+			return hint + " The close warning has no session log entry. The session log write failed: " + reason + "."
+		}
+		return hint + " The close warning has no session log entry."
+	default:
+		return hint + " The close warning was written to the session log at " + logPath + "."
+	}
+}
+
+// appendCloseBudgetLog records the warning in the session's event log with a
+// one-shot append, avoiding a reload of the existing log. It returns the log
+// path and nil when the entry was written; on failure it returns any known log
+// path with the error so the caller can distinguish a returned write failure,
+// a skipped append after the shared cutoff, and an unconfirmed in-flight write.
+func (s *Session) appendCloseBudgetLog(message string, cutoff time.Time) (string, error) {
+	if s.stateDir == "" {
+		return "", errors.New("session has no state directory")
+	}
+	if s.id == "" {
+		return "", errors.New("session has no id")
+	}
+	logPath := schema.SessionLogPath(s.stateDir, s.id)
+	entry := sessionlog.SessionLogEntry{
+		Kind:     "advisory",
+		Action:   "session_close_budget",
+		Summary:  message,
+		Outcome:  "failure",
+		Failures: []string{message},
+	}
+	if err := appendSessionLogWithinGrace(cutoff, func() error {
+		return sessionlog.AppendEntry(logPath, entry)
+	}); err != nil {
+		return logPath, fmt.Errorf("append session log: %w", err)
+	}
+	return logPath, nil
+}
+
+// appendSessionLogWithinGrace runs appendFn and returns its error, or a
+// timeout error once the shared cutoff passes. The buffered result channel
+// lets a late append goroutine exit without blocking.
+func appendSessionLogWithinGrace(cutoff time.Time, appendFn func() error) error {
+	remaining := time.Until(cutoff)
+	if remaining <= 0 {
+		return errSessionLogAppendSkipped
+	}
+	done := make(chan error, 1)
+	go func() { done <- appendFn() }()
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("%w at shared deadline", errSessionLogAppendTimeout)
 	}
 }
 
@@ -245,6 +393,7 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 		sessionEndReason = "other"
 	}
 	turns, emitEnd := s.beginClosing(options.forceTerminal, true)
+	joins := s.observeEventStreamJoins()
 
 	s.cancelTurnContext()
 	// Escalations can use a context independent of the turn. Deny their
@@ -407,7 +556,7 @@ func (s *Session) closeTerminal(ctx context.Context, options closeOptions) {
 	s.mu.Lock()
 	s.state = SessionClosed
 	s.mu.Unlock()
-	s.closeEventStream(budgetCtx)
+	s.closeEventStream(budgetCtx, joins)
 	// The livelock goes last: everything above is worktree-adjacent work a
 	// live process might still owe, and a reporting probe must not read this
 	// one as dead-looking until none of it can run anymore.
@@ -423,6 +572,7 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 	budgetCtx, cancelBudget := s.publishCloseBudget(ctx)
 	defer cancelBudget()
 	s.beginClosing(options.forceTerminal, false)
+	joins := s.observeEventStreamJoins()
 
 	s.cancelTurnContext()
 	s.stopLaneTimers()
@@ -464,7 +614,7 @@ func (s *Session) releaseForRetirement(ctx context.Context, options closeOptions
 	} else if err := s.closeAttachedTranscript(); err != nil {
 		releaseErr = errors.Join(releaseErr, fmt.Errorf("close transcript: %w", err))
 	}
-	s.closeEventStream(budgetCtx)
+	s.closeEventStream(budgetCtx, joins)
 	// The livelock goes last, as in the terminal close: a retired root has no
 	// live process, and its free flock is the dead-looking evidence probes
 	// report — with the resumability caution the docs' recipe carries.
@@ -745,9 +895,12 @@ func (s *Session) announceSessionEnd(budgetCtx context.Context, emitEnd bool, tu
 
 // closeEventStream joins the detached event producers and closes the events
 // channel.
-func (s *Session) closeEventStream(budgetCtx context.Context) {
+func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSignals) {
 	s.stopFrontierEmitter()
-	s.joinWithinCloseBudget(budgetCtx, &s.toolEventsWG, "in-flight tool events")
+	var abandoned []string
+	if !s.joinWithinCloseBudget(budgetCtx, joins.toolEvents) {
+		abandoned = append(abandoned, "in-flight tool events")
+	}
 	// Join detached event emitters (subagent runs, session namer) so their
 	// events are delivered before the channel closes. They are already
 	// cancelled above (child Close + cancelFunc), so this normally returns
@@ -756,8 +909,15 @@ func (s *Session) closeEventStream(budgetCtx context.Context) {
 	// forever, and an unbudgeted join here made the drain's give-up worthless
 	// because run.go prints its answer only after Close(). Both joins are
 	// therefore bounded by the shared close budget.
-	s.joinWithinCloseBudget(budgetCtx, &s.sendersWG, "detached event emitters")
-	s.joinWithinCloseBudget(budgetCtx, &s.frontierEmitterWG, "recorded execution emitter")
+	if !s.joinWithinCloseBudget(budgetCtx, joins.senders) {
+		abandoned = append(abandoned, "detached event emitters")
+	}
+	if !s.joinWithinCloseBudget(budgetCtx, joins.frontier) {
+		abandoned = append(abandoned, "recorded execution emitter")
+	}
+	if len(abandoned) > 0 {
+		s.emitCloseBudgetWarning(budgetCtx, abandoned)
+	}
 	s.releaseAPILogRoute()
 	// Close under eventsMu so a caller-owned emit() (the client-mutation queue
 	// handlers or the ProcessInput loop — goroutines the session cannot join)

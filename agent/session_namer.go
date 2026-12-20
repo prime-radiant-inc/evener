@@ -739,12 +739,7 @@ func (s *Session) appendSessionNamerLog(entry sessionlog.SessionLogEntry) {
 	entry.Kind = "advisory"
 	entry.Action = "session_namer"
 	logPath := schema.SessionLogPath(s.stateDir, s.id)
-	log, err := sessionlog.NewSessionLog(logPath)
-	if err != nil {
-		s.emit(events.WarningData{Message: fmt.Sprintf("session namer log open failed: %v", err)})
-		return
-	}
-	s.reportSessionNamerLogAppend(log.Append(entry))
+	s.reportSessionNamerLogAppend(sessionlog.AppendEntry(logPath, entry))
 }
 
 func (s *Session) reportSessionNamerLogAppend(err error) {
