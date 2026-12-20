@@ -233,14 +233,17 @@ private struct LinkRow: View {
                 RowGlyph(symbol: OverviewSection.links.symbol)
             } content: {
                 // The arrow, not an accent title, says a tap leaves Evener.
+                // A link saved without a label is titled by its address, set
+                // as the address line is, and the address is not repeated.
+                let titledByAddress = title == link.url
                 OverviewRowLines(end: .leaves) {
                     Text(verbatim: title)
-                        .textStyle(.rowTitle)
+                        .textStyle(titledByAddress ? .code : .rowTitle)
                         .fontWeight(.regular)
                         .foregroundStyle(Theme.ink)
                         .lineLimit(2)
                 } lines: {
-                    if title != link.url {
+                    if !titledByAddress {
                         Text(verbatim: link.url)
                             .textStyle(.code)
                             .foregroundStyle(Theme.inkTertiary)
