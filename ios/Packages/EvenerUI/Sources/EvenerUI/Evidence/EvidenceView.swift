@@ -252,19 +252,10 @@ private struct EvidenceHeader: View {
         return intent
     }
 
-    /// A call that ran cleanly carries no state word. A launch's state is
-    /// its agent's, once the roster lists the agent.
+    /// A call that ran cleanly carries no state word. The call's own state
+    /// comes first; once a launch has run cleanly, its state is its agent's,
+    /// when the roster lists the agent.
     private var state: EvidenceStateWords? {
-        switch agentState {
-        case .running:
-            return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the agent the call started is working."))
-        case .failed:
-            return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the agent the call started failed."))
-        case .done:
-            return nil
-        case nil:
-            break
-        }
         if activity.state == .running {
             return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the tool call has not finished."))
         }
@@ -279,7 +270,14 @@ private struct EvidenceHeader: View {
         if activity.state == .failed {
             return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the tool call failed."))
         }
-        return nil
+        switch agentState {
+        case .running:
+            return EvidenceStateWords(signal: .working, word: Text("Running", comment: "Evidence state: the agent the call started is working."))
+        case .failed:
+            return EvidenceStateWords(signal: .failed, word: Text("Failed", comment: "Evidence state: the agent the call started failed."))
+        case .done, nil:
+            return nil
+        }
     }
 
     /// The facts beside the call, joined: how many lines a read returned,
