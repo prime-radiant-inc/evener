@@ -296,6 +296,7 @@ private struct WatchDetailRows: View {
     let scope: SessionScope
     /// The job a notification said the watch reported on.
     let watchedJob: String?
+    @Environment(AppModel.self) private var app
 
     var body: some View {
         Section {
@@ -310,8 +311,7 @@ private struct WatchDetailRows: View {
                 // notification says which one.
                 WatchedJobRow(scope: scope, id: watchedJob, sourceRef: "")
             }
-            FactRow(label: "Notifies", value: row.watch.receiverRef, identifier: "overview.watch.notifies",
-                    copyable: false)
+            FactRow(label: "Notifies", value: recipient, identifier: "overview.watch.notifies", copyable: false)
             FactRow(label: "Created",
                     value: row.createdAt?.formatted(.dateTime.year().month().day().hour().minute()),
                     identifier: "overview.watch.created", copyable: false)
@@ -365,6 +365,24 @@ private struct WatchDetailRows: View {
                     GroupLabel("Deliveries")
                 }
             }
+        }
+    }
+
+    /// Whom the watch notifies, named from what this page already holds: this
+    /// session, or another the Board or the session's agents name. Nil, and
+    /// no row, when neither can.
+    private var recipient: String? {
+        let recipient = WatchRecipient(receiverRef: row.watch.receiverRef, shownRef: scope.ref) { ref in
+            app.hub?.row(for: ref)?.title
+                ?? scope.delegates.delegates.rows.first { $0.childRef == ref }.map(subagentTitle)
+        }
+        switch recipient {
+        case .thisSession:
+            return String(localized: "This session", comment: "Whom a watch notifies: the session on screen.")
+        case .session(let title):
+            return title
+        case nil:
+            return nil
         }
     }
 

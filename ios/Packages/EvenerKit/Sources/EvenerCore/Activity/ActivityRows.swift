@@ -553,6 +553,30 @@ public struct WatchRow: Hashable, Sendable {
     }
 }
 
+/// Whom a watch notifies, as the person knows it. Never a raw reference: a
+/// receiver the app cannot name has no recipient.
+public enum WatchRecipient: Hashable, Sendable {
+    /// The session the page is about.
+    case thisSession
+    /// Another session, by the title a store already loaded gives it.
+    case session(title: String)
+
+    /// `shownRef` is the session the page is about. `knownTitle` looks a
+    /// session up in stores already loaded, with no hub call; a title that
+    /// is blank or only the reference again does not name it.
+    public init?(receiverRef: String, shownRef: String, knownTitle: (String) -> String?) {
+        guard !receiverRef.isEmpty else { return nil }
+        if receiverRef == shownRef {
+            self = .thisSession
+            return
+        }
+        guard let title = knownTitle(receiverRef)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty, title != receiverRef
+        else { return nil }
+        self = .session(title: title)
+    }
+}
+
 /// What a watch watches, in the facts the hub gave. Never a watch's own id.
 public enum WatchSubject: Hashable, Sendable {
     case job(title: String)
