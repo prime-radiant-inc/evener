@@ -872,10 +872,16 @@ extension DemoWorld {
     /// notifications together: the ending of the job that recorded the launch
     /// trace, which goes to that job's log, and the reminder about two shell
     /// jobs gone quiet, which folds.
+    ///
+    /// The conversation is created 40 minutes before the person's first
+    /// message. Every job the steer names starts after the conversation does:
+    /// the quiet jobs 26 and 14 minutes before the steer, as the reminder
+    /// says, and the recording three minutes before it, ending just before.
+    /// The demo records no calls that started them.
     private func addLaunchTimeConversation(launchTraceRead: DemoTool) {
-        let session = addSession("Profile launch time on older devices", in: DemoProjects.tidewater, minutesAgo: 600)
+        let session = addSession("Profile launch time on older devices", in: DemoProjects.tidewater, minutesAgo: 640)
         addFinishedJob(to: session, command: "xcrun xctrace record --template 'App Launch' --launch Tidewater.app",
-                       intent: "Record a launch trace", minutesAgo: 640, output: """
+                       intent: "Record a launch trace", minutesAgo: 603, output: """
                        Starting recording with the App Launch template. Launching process: Tidewater.
                        Recording completed. Saving output file...
                        Output file saved as: Launch_Tidewater_2026-12-20.trace
@@ -894,7 +900,8 @@ extension DemoWorld {
 
                 """),
              ])],
-            answer: "The app decodes all 3,000 stations at launch. Loading saved stations first and the rest in the background brings launch to 0.8 seconds.")])
+            answer: "The app decodes all 3,000 stations at launch. Loading saved stations first and the rest in the background brings launch to 0.8 seconds.")],
+            startMinutes: 40)
         markSeen(session)
     }
 
