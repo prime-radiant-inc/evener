@@ -51,4 +51,25 @@ struct NoticeWordsTests {
         #expect(other.opensInPlace)
         #expect(other.folded == nil)
     }
+
+    /// The menu on a long notice that opens in its own line is given the
+    /// whole notice, trimmed and word for word; a short notice and a notice
+    /// whose text opens under its line give it nothing.
+    @Test func onlyALongNoticeOpeningInItsLineGivesItsWholeTextToTheMenu() throws {
+        let words = String(repeating: "Run `make lint` on **every** file. ", count: 8)
+            .trimmingCharacters(in: .whitespaces)
+        let long = NoticeWords(try notice(.turnUncertain, text: "\n  " + words + "  \n"))
+        #expect(long.wholeText == words)
+
+        #expect(NoticeWords(try notice(.interrupted, text: "Stopped by the person.")).wholeText == nil)
+
+        var promptNotice = try notice(.turnUncertain, text: words)
+        promptNotice.eventKind = .systemPrompt
+        promptNotice.event = .other(kind: .systemPrompt, text: words)
+        #expect(NoticeWords(promptNotice).wholeText == nil)
+
+        let hook = NoticeWords(try notice(.hookCompleted, text: "PostToolUse hook x command exit 127", exitCode: 127))
+        #expect(hook.opens)
+        #expect(hook.wholeText == nil)
+    }
 }
