@@ -195,6 +195,7 @@ func TestDroppedBranchesNameThisPRsMergeGroupRun(t *testing.T) {
 		{name: "unavailable reason", event: &DropEvent{CreatedAt: buildTime.Add(-time.Minute)}, class: DropReasonUnavailable},
 		{name: "unknown reason", event: &DropEvent{CreatedAt: buildTime.Add(-time.Minute), Reason: "merge_conflict"}, class: DropReasonOther},
 		{name: "stale event", event: &DropEvent{CreatedAt: buildTime.Add(-time.Hour), Reason: "failed_checks"}, class: DropEventStale},
+		{name: "stale merge", event: &DropEvent{CreatedAt: buildTime.Add(-time.Hour), Reason: "merged"}, class: DropEventStale},
 		{name: "unreadable event", err: errors.New("HTTP 500"), class: DropReasonUnreadable},
 	}
 	for _, tc := range cases {
@@ -235,6 +236,26 @@ func TestDroppedBranchesNameThisPRsMergeGroupRun(t *testing.T) {
 			// (the deleted shell suite checked those lines carried the URL).
 			if !strings.Contains(out.Reason, runURL) {
 				t.Fatalf("drop reason = %q, want it to name the run at %s", out.Reason, runURL)
+			}
+		})
+	}
+}
+
+func TestUnconfirmedMergeRemoval(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "PR still open"},
+		{name: "PR unreadable", err: errors.New("HTTP 500")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeClient{drop: &DropEvent{CreatedAt: now, Reason: "merged"}, mergedErr: tc.err}
+			out, exitErr := dropOutcome(context.Background(), opts(time.Minute), Status{State: "OPEN"}, c, func() time.Time { return now })
+			if exitErr == nil || exitErr.Kind != LookupFailed {
+				t.Fatalf("unconfirmed merge = (%+v, %v), want LookupFailed", out, exitErr)
 			}
 		})
 	}
@@ -2651,6 +2672,22 @@ func TestRunExitCodes(t *testing.T) {
 		{
 			name:   "merged",
 			c:      &fakeClient{statuses: []Status{{ID: "PR_6499", State: "MERGED", MergeCommit: &sha}}},
+			code:   0,
+			marker: "MERGEQ merged",
+			fields: []string{"sha=" + sha},
+		},
+		{
+			name: "merge first visible after queue removal",
+			c: &fakeClient{
+				statuses: []Status{
+					{ID: "PR_6499", State: "OPEN", Entry: queueEntry(1)},
+					{ID: "PR_6499", State: "OPEN", Base: "main"},
+				},
+				drop:           &DropEvent{CreatedAt: now, Reason: "merged"},
+				mergedFromCall: 3, // Startup and the poll both precede the removal event.
+				mergedSHA:      sha,
+			},
+			wait:   time.Minute,
 			code:   0,
 			marker: "MERGEQ merged",
 			fields: []string{"sha=" + sha},
