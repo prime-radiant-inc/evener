@@ -10,10 +10,7 @@ import (
 
 func newDaemonSteeringStore(t *testing.T) *HeadlessClientMutationStore {
 	t.Helper()
-	store, err := NewHeadlessClientMutationStore(t.TempDir(), headlessSessionID, HeadlessClientMutationConfig{})
-	if err != nil {
-		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
-	}
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
 	return store
 }
 
@@ -36,6 +33,9 @@ func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
 	turn := HeadlessSteeringTurn(steer, claim.TurnID)
 	if turn.SteeringKind != events.SteeringKindCurrentTask || turn.SteeringSource != "" {
 		t.Fatalf("daemon steering turn = %+v", turn)
+	}
+	if turn.Authorship != nil || len(turn.ConversationInputIDs) != 0 {
+		t.Fatalf("daemon steering turn carries human provenance: %+v", turn)
 	}
 	if err := store.IncorporateClaim(claim); err != nil {
 		t.Fatalf("IncorporateClaim: %v", err)
@@ -139,5 +139,8 @@ func TestHeadlessHumanNoteSteeringKeepsKindAndStripping(t *testing.T) {
 	turn := HeadlessSteeringTurn(steer, claim.TurnID)
 	if turn.SteeringKind != events.SteeringKindHumanNote || turn.SteeringSource != events.SteeringSourceUser {
 		t.Fatalf("note steering turn = %+v", turn)
+	}
+	if turn.Authorship == nil || len(turn.ConversationInputIDs) == 0 {
+		t.Fatalf("note steering turn lacks user provenance: %+v", turn)
 	}
 }

@@ -85,8 +85,8 @@ type Store struct {
 	// promptTurnID names the engine-owned prompt turn whose transcript rows
 	// this store is currently recording. Legacy Begin/Finish admissions keep
 	// using disk.Active; the two modes share one writer and never run together.
-	promptTurnID      string
-	transcriptIndex   ClientMutationTranscriptIndex
+	promptTurnID    string
+	transcriptIndex ClientMutationTranscriptIndex
 }
 
 // ProfileForSession returns the saved owner even when its journal cannot be

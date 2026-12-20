@@ -209,7 +209,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		for _, outcome := range recovery.Outcomes {
 			seenTurns[outcome.TurnID] = true
 		}
-		for _, id := range sortedKeysForRecovery(steerIDs) {
+		for _, id := range steerIDs {
 			mark := index.Turns[id]
 			if !mark.Steering || mark.TurnID == "" || dispatchedTurns[mark.TurnID] || seenTurns[mark.TurnID] {
 				continue
@@ -255,10 +255,4 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		return cmp.Compare(a.ClientMutationID, b.ClientMutationID)
 	})
 	return recovery, nil
-}
-
-// sortedKeysForRecovery keeps iteration deterministic; steerIDs is already
-// sorted, so this exists to make the contract explicit at the call site.
-func sortedKeysForRecovery(ids []string) []string {
-	return ids
 }

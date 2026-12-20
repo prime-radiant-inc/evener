@@ -438,11 +438,20 @@ func (s *HeadlessClientMutationStore) AcceptDaemonSteer(text, kind string) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.store.mutate(func(snapshot *clientMutationSnapshot) error {
-		snapshot.NextTurnSequence++
-		seq := snapshot.NextTurnSequence
+		var id, turnID string
+		for {
+			snapshot.NextTurnSequence++
+			seq := snapshot.NextTurnSequence
+			id = fmt.Sprintf("daemon-steer-%d", seq)
+			if _, used := snapshot.Journal[id]; used {
+				continue
+			}
+			turnID = appwire.ClientMutationTurnID(seq)
+			break
+		}
 		snapshot.DaemonSteering = append(snapshot.DaemonSteering, headlessDaemonSteering{
-			ID:     fmt.Sprintf("daemon-steer-%d", seq),
-			TurnID: appwire.ClientMutationTurnID(seq),
+			ID:     id,
+			TurnID: turnID,
 			Text:   text,
 			Kind:   kind,
 		})
@@ -485,7 +494,6 @@ func (s *HeadlessClientMutationStore) AcceptTurnSteer(params appwire.TurnSteerPa
 // AcceptTurnDrainAsSteer durably drains the queue as one steering message.
 func (s *HeadlessClientMutationStore) AcceptTurnDrainAsSteer(params appwire.TurnDrainAsSteerParams, actor schema.SessionActor) (appwire.TurnDrainAsSteerResponse, error) {
 	var response appwire.TurnDrainAsSteerResponse
-	var consumed []string
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
 		method:        clientMutationMethodDrain,
@@ -496,7 +504,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnDrainAsSteer(params appwire.Turn
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		return prepareDrainAsSteerInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyDrainAsSteerInput(s.store.sessionID, snapshot, record, &params, &response, &consumed)
+		return applyDrainAsSteerInput(s.store.sessionID, snapshot, record, &params, &response, nil)
 	})
 	if err != nil {
 		return appwire.TurnDrainAsSteerResponse{}, err
@@ -508,14 +516,12 @@ func (s *HeadlessClientMutationStore) AcceptTurnDrainAsSteer(params appwire.Turn
 		}
 		return replayed, nil
 	}
-	_ = consumed
 	return response, nil
 }
 
 // AcceptTurnPromoteQueuedAsSteer durably promotes one queued entry to steering.
 func (s *HeadlessClientMutationStore) AcceptTurnPromoteQueuedAsSteer(params appwire.TurnPromoteQueuedAsSteerParams, actor schema.SessionActor) (appwire.TurnPromoteQueuedAsSteerResponse, error) {
 	var response appwire.TurnPromoteQueuedAsSteerResponse
-	var consumed []string
 	lookup, err := s.acceptInput(headlessInputSpec{
 		actor:         actor,
 		method:        clientMutationMethodPromote,
@@ -525,7 +531,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnPromoteQueuedAsSteer(params appw
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		return preparePromoteQueuedInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyPromoteQueuedInput(s.store.sessionID, snapshot, record, &params, &response, &consumed)
+		return applyPromoteQueuedInput(s.store.sessionID, snapshot, record, &params, &response, nil)
 	})
 	if err != nil {
 		return appwire.TurnPromoteQueuedAsSteerResponse{}, err
@@ -537,14 +543,12 @@ func (s *HeadlessClientMutationStore) AcceptTurnPromoteQueuedAsSteer(params appw
 		}
 		return replayed, nil
 	}
-	_ = consumed
 	return response, nil
 }
 
 // AcceptTurnCancelQueued durably removes one queued entry without consuming it.
 func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
 	var response appwire.TurnCancelQueuedResponse
-	var consumed []string
 	lookup, err := s.acceptInput(headlessInputSpec{
 		method:               clientMutationMethodCancel,
 		id:                   params.ClientMutationID,
@@ -554,7 +558,7 @@ func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.Turn
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
 		return prepareCancelQueuedInput(snapshot, record, &params)
 	}, func(snapshot *clientMutationSnapshot, record *clientMutationRecord) error {
-		return applyCancelQueuedInput(s.store.sessionID, snapshot, record, &response, &consumed)
+		return applyCancelQueuedInput(s.store.sessionID, snapshot, record, &response, nil)
 	})
 	if err != nil {
 		return appwire.TurnCancelQueuedResponse{}, err
@@ -566,7 +570,6 @@ func (s *HeadlessClientMutationStore) AcceptTurnCancelQueued(params appwire.Turn
 		}
 		return replayed, nil
 	}
-	_ = consumed
 	return response, nil
 }
 

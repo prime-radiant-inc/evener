@@ -106,10 +106,12 @@ func HeadlessSteeringTurn(steer HeadlessSteeringInput, owningTurnID string) sche
 	turn.StableTurnID = steer.StableTurnID
 	turn.OwningTurnID = owningTurnID
 	turn.Actor = steer.Actor
-	if steer.ClientMutationID != "" {
-		turn.ConversationInputIDs = []string{"client:" + steer.ClientMutationID}
+	if steer.Source == events.SteeringSourceUser {
+		if steer.ClientMutationID != "" {
+			turn.ConversationInputIDs = []string{"client:" + steer.ClientMutationID}
+		}
+		turn.Authorship = humanTranscriptAuthorship()
 	}
-	turn.Authorship = humanTranscriptAuthorship()
 	return turn
 }
 
@@ -457,6 +459,9 @@ func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim)
 			}
 		}
 		for _, steer := range claim.Steering {
+			if steer.Source != events.SteeringSourceUser {
+				continue
+			}
 			if _, ok := snapshot.PendingExecutions[steer.ClientMutationID]; !ok {
 				continue
 			}
@@ -464,7 +469,9 @@ func (s *HeadlessClientMutationStore) IncorporateClaim(claim HeadlessInputClaim)
 		}
 		deliveredDaemon := make(map[string]bool)
 		for _, steer := range claim.Steering {
-			deliveredDaemon[steer.ClientMutationID] = true
+			if steer.Source != events.SteeringSourceUser {
+				deliveredDaemon[steer.ClientMutationID] = true
+			}
 		}
 		if len(deliveredDaemon) > 0 {
 			snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
@@ -484,29 +491,8 @@ func (s *HeadlessClientMutationStore) ReturnClaim(claim HeadlessInputClaim) erro
 		pending, ok := snapshot.PendingExecutions[claim.ClientMutationID]
 		if ok && pending.ExecutionState == "claimed" {
 			record := snapshot.Journal[claim.ClientMutationID]
-			switch pending.Method {
-			case clientMutationMethodQueue:
-				if err := returnClaimedQueuedMutation(snapshot, claim.ClientMutationID, pending, &record); err != nil {
-					return err
-				}
-				record.ExecutionState = "accepted"
-				snapshot.Journal[claim.ClientMutationID] = record
-				snapshot.QueueRevision++
-			case clientMutationMethodStart:
-				record.ExecutionState = "accepted"
-				projection := acceptedClientMutationProjection(record.Method)
-				record.ProjectionState = projection
-				pending.ExecutionState = "accepted"
-				pending.ProjectionState = projection
-				snapshot.Journal[claim.ClientMutationID] = record
-				snapshot.PendingExecutions[claim.ClientMutationID] = pending
-				if snapshot.AcceptedTurns > 0 {
-					snapshot.AcceptedTurns--
-				}
-				snapshot.BudgetReservations[claim.ClientMutationID] = clientMutationBudgetReservation{
-					TurnID: pending.TurnID,
-					Slots:  1,
-				}
+			if err := returnClaimedInput(snapshot, claim.ClientMutationID, pending, &record); err != nil {
+				return err
 			}
 		}
 		if snapshot.ActiveTurnID == claim.TurnID {
@@ -514,6 +500,36 @@ func (s *HeadlessClientMutationStore) ReturnClaim(claim HeadlessInputClaim) erro
 		}
 		return nil
 	})
+}
+
+// returnClaimedInput undoes one unrecorded claim: a queue entry returns to the
+// head with a fresh revision, and a start returns to accepted with its budget
+// reservation restored.
+func returnClaimedInput(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, record *clientMutationRecord) error {
+	switch pending.Method {
+	case clientMutationMethodQueue:
+		if err := returnClaimedQueuedMutation(snapshot, id, pending, record); err != nil {
+			return err
+		}
+		record.ExecutionState = "accepted"
+		snapshot.QueueRevision++
+	case clientMutationMethodStart:
+		record.ExecutionState = "accepted"
+		projection := acceptedClientMutationProjection(record.Method)
+		record.ProjectionState = projection
+		pending.ExecutionState = "accepted"
+		pending.ProjectionState = projection
+		snapshot.PendingExecutions[id] = pending
+		if snapshot.AcceptedTurns > 0 {
+			snapshot.AcceptedTurns--
+		}
+		snapshot.BudgetReservations[id] = clientMutationBudgetReservation{
+			TurnID: pending.TurnID,
+			Slots:  1,
+		}
+	}
+	snapshot.Journal[id] = *record
+	return nil
 }
 
 // CompleteTurn settles one claimed prompt turn. executionState is "terminal"
@@ -529,30 +545,10 @@ func (s *HeadlessClientMutationStore) CompleteTurn(claim HeadlessInputClaim, exe
 				if pending.ExecutionState == "claimed" {
 					// The transcript never recorded this turn, so it did not
 					// run: return the claim instead of spending it.
-					if pending.Method == clientMutationMethodQueue {
-						if err := returnClaimedQueuedMutation(snapshot, claim.ClientMutationID, pending, &record); err != nil {
-							return err
-						}
-						record.ExecutionState = "accepted"
-						snapshot.Journal[claim.ClientMutationID] = record
-						snapshot.QueueRevision++
-					} else {
-						record.ExecutionState = "accepted"
-						projection := acceptedClientMutationProjection(record.Method)
-						record.ProjectionState = projection
-						pending.ExecutionState = "accepted"
-						pending.ProjectionState = projection
-						snapshot.Journal[claim.ClientMutationID] = record
-						snapshot.PendingExecutions[claim.ClientMutationID] = pending
-						if snapshot.AcceptedTurns > 0 {
-							snapshot.AcceptedTurns--
-						}
-						snapshot.BudgetReservations[claim.ClientMutationID] = clientMutationBudgetReservation{
-							TurnID: pending.TurnID,
-							Slots:  1,
-						}
+					if err := returnClaimedInput(snapshot, claim.ClientMutationID, pending, &record); err != nil {
+						return err
 					}
-				} else if pending.Method == clientMutationMethodStart || pending.Method == clientMutationMethodQueue {
+				} else {
 					record.OperationState = clientMutationOperationTerminal
 					record.ExecutionState = executionState
 					if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID && executionState != "terminal" {

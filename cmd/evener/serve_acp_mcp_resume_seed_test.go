@@ -434,8 +434,7 @@ func TestServeACPMCPResumePrefersCanonicalJournalHumanNoteOverStaleMeta(t *testi
 	if err := schema.SaveSessionMeta(f.state, meta); err != nil {
 		t.Fatalf("save stale meta: %v", err)
 	}
-	headless, err := agent.NewHeadlessClientMutationStore(f.state, entry.SessionID, agent.HeadlessClientMutationConfig{
-	})
+	headless, err := agent.NewHeadlessClientMutationStore(f.state, entry.SessionID, agent.HeadlessClientMutationConfig{})
 	if err != nil {
 		t.Fatalf("open headless mutation store: %v", err)
 	}
