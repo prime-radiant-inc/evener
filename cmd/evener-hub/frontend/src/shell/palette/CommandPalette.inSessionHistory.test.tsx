@@ -450,8 +450,10 @@ test.each(["hub", "local", "intermediate"])("steps from an older %s palette matc
   expect(screen.queryByRole("dialog")).toBeNull();
 
   const bar = await screen.findByTestId("find-bar");
-  await waitFor(() => expect(bar.getAttribute("data-find-count")).toBe("2"));
-  expect(bar.getAttribute("data-find-status")).toBe("matches");
+  await waitFor(() => {
+    expect(bar.getAttribute("data-find-count")).toBe("2");
+    expect(bar.getAttribute("data-find-status")).toBe("matches");
+  });
   // FindBar positions are 1-based from newest: oldest of 2 is position 2.
   expect(bar.getAttribute("data-find-position")).toBe("2");
 
