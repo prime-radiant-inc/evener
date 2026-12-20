@@ -4,7 +4,7 @@ body{margin:0}
 .D [data-today],.D [data-light-only],.D .lo{display:none}
 .sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
 .sheet *{box-sizing:border-box}
-.sheet p,.sheet h1,.sheet h2,.sheet ul{margin:0}
+.sheet :where(p,h1,h2,ul){margin:0}
 .sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
 .T{font:700 34px/40px var(--ny)}
 .lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
@@ -153,6 +153,7 @@ body{margin:0}
 .ax .mh{font-size:58px;line-height:66px}
 .ax .sh{font-size:55px;line-height:62px;padding-top:28px}
 .ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
 .ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
 .ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
 .ax .ring{border-width:3px}

@@ -371,8 +371,16 @@ types (board 3):
 - **Card:** the only container. It exists while something needs the
   person, then leaves a row behind.
 
-A stretch holds its tool calls, its thoughts, and the notices that arrive
-in the middle of it. Its count line reads "3 actions", with "· 1 failed"
+"A stretch is the work between two things the agent said, inside one turn.
+Steps, thoughts and mid-turn notices (hook context, nudges, reminders)
+belong to it" (board 12), and so do notes handed over. A message to an
+agent is a call like any other: a link row inside its stretch, and
+counted. "What ends a stretch: the agent's words, a card, a started
+agent's row, a row that reports (job, watch, agent), or the end of the
+turn" (board 12). Those stay outside the fold, so a report's link row is
+never folded away and the calls on either side of it make two stretches.
+In code `arrangedRows` (`TranscriptBlocks.swift`) draws the same lines.
+Its count line reads "3 actions", with "· 1 failed"
 when something failed. Tool calls, hook results and notes handed over are
 counted; thoughts, nudges and reminders sit inside uncounted. The count
 covers only the rows the stretch opens to at the current level. Chat hides
@@ -561,14 +569,23 @@ the large content viewer on a long press.
 
 From the bottom edge up (board 15):
 
-1. The composer, or the question card in its place. Never both. An approval
-   card is the transcript's last item; while it waits there is no composer.
-2. Queued messages, each a dock card, oldest at the top.
+1. The composer.
+2. Queued messages, each a dock card, oldest at the top. "They stay here
+   under a waiting card."
 3. What floats: Jump to latest, centred, and Needs you at the trailing edge.
    On glass, 8 above whatever is under them.
 
-A question or approval replaces the composer, so Send and the Stop in its
-disc are away while a decision is up. At an approval card Deny is the way
+A question card or an approval card is not in this stack: "each is the
+transcript's last item and scrolls with it" (board 15). "While one waits
+the composer is hidden and nothing takes its place, except the separate
+Stop board 17 keeps" (board 15). A long question is read by scrolling, and
+the answer field and Send rise with the keyboard; the composer stays hidden
+until the last question clears (board 17). In code `TranscriptView` places
+`TranscriptApproval` and then `QuestionDock` as the last items of the
+transcript's own stack.
+
+With the composer hidden, Send and the Stop in its disc are away while a
+decision is up. At an approval card Deny is the way
 out, so no separate Stop takes room, and stopping the turn stays two taps
 (board 17). A separate Stop stays "wherever it shows today: reading with
 Find or in located history (board 18), when the hub cannot take a Deny,

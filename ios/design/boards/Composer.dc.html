@@ -15,7 +15,7 @@ body{margin:0}
 .D [data-today],.D [data-light-only],.D .lo{display:none}
 .sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
 .sheet *{box-sizing:border-box}
-.sheet p,.sheet h1,.sheet h2,.sheet ul{margin:0}
+.sheet :where(p,h1,h2,ul){margin:0}
 .sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
 .T{font:700 34px/40px var(--ny)}
 .lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
@@ -164,6 +164,7 @@ body{margin:0}
 .ax .mh{font-size:58px;line-height:66px}
 .ax .sh{font-size:55px;line-height:62px;padding-top:28px}
 .ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
 .ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
 .ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
 .ax .ring{border-width:3px}
@@ -209,7 +210,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 3140px">
+<div class="sheet L" style="width: 1800px; height: 3220px">
 <h1 class="T" data-light-only>Composer and dock</h1>
 <p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The dock is everything at the bottom edge of a conversation. It works well today, so most of it stays. The changes make its surfaces come from one set: <b>the composer is the one glass capsule, anything that asks for a decision is a card, and nothing is said twice.</b> Each phone below shows only the bottom of the screen.</p>
 <div class="pans lo">
@@ -230,8 +231,8 @@ body{margin:0}
 <li>The composer at rest and while a turn runs: + at the leading end, the placeholder, Send or Stop in the disc.</li>
 <li>Focused: the field above its footer row, the context ring, the six-line cap, the + menu.</li>
 <li>Completions for <code>/</code> and <code>@</code> inside the capsule, above the field.</li>
-<li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch.</li>
-<li><b>A question or approval replaces the composer</b>, so Send and the Stop in its disc are away while a decision is up. At an approval card Deny is the way out, so no separate Stop takes room either, and stopping the turn stays two taps.</li>
+<li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch. Each is the transcript's last item and scrolls with it; neither is in the dock.</li>
+<li><b>A question or approval hides the composer.</b> The card stays in the transcript and nothing takes the composer's place, so Send and the Stop in its disc are away while a decision is up. At an approval card Deny is the way out, so no separate Stop takes room either, and stopping the turn stays two taps.</li>
 <li><b>A separate Stop stays wherever it shows today:</b> reading with Find or in located history (board 18), when the hub cannot take a Deny, for a decision with no Deny, and where the dock has its own half of a divided window.</li>
 <li>The queued card's layout, Steer now, and its menu.</li>
 <li>The Needs you button at the trailing edge above the composer, and its hold menu.</li>
@@ -246,12 +247,12 @@ body{margin:0}
 <div class="pan">
 <p class="h">Decided</p>
 <ul class="ul">
-<li><b>A queued message.</b> <span class="pick">decided</span> Once, in the dock. Today.s second copy, the dashed bubble in the transcript, goes.</li>
+<li><b>A queued message.</b> <span class="pick">decided</span> Once, in the dock. Today's second copy, the dashed bubble in the transcript, goes.</li>
 </ul>
 <p class="h" style="padding-top:8px">For the implementer</p>
 <ul class="ul">
 <li>Folder: <code>EvenerUI/Composer/</code>.</li>
-<li>Two pieces drawn here live in <code>Transcript/</code>: the approval card (<code>TranscriptApproval.swift</code>) and the dashed pending bubble (<code>MessageBubbles.swift</code>). The integrator hands those two edits to the transcript's owner.</li>
+<li>Three pieces drawn here are placed by the transcript, not the dock. The approval card (<code>Transcript/TranscriptApproval.swift</code>) and the dashed pending bubble (<code>Transcript/MessageBubbles.swift</code>) live in <code>Transcript/</code>, and the integrator hands those two edits to the transcript's owner. The question card's file is this folder's <code>QuestionDock.swift</code>, but <code>TranscriptView</code> places it as its last item. Restyle it; do not move it.</li>
 <li>The liveness line's code is in this folder but it is drawn on the frame board (18).</li>
 <li>Card, button and radius rules: board 15. The failed turn's card: board 4.</li>
 </ul>
@@ -364,14 +365,14 @@ body{margin:0}
 <div class="cap" style="height:474px" data-today><img src="/_blob/5b34ab34391deac9e1f7b3f329e2bcae" style="margin-top:-400px" alt="Today: a queued message shown as a dashed bubble in the transcript and again as a card in the dock, under an approval card"></div>
 <div class="ph sp" style="padding-top:16px">
 <p class="p">Adding the field to the shared schema. That file lives outside this project, so the sandbox will ask you first.</p>
-<div class="dock">
-<div class="card">
+<div class="card" style="margin-top:8px">
 <p class="st"><span class="dot"></span><span class="amb">Approval needed</span><span class="m">1 more waiting</span></p>
 <p class="rt">Edit a file outside this project?</p>
 <p class="c">~/src/shared-schemas/billing/v2/tax.proto</p>
 <p class="s">Allows one edit to this file.</p>
 <div class="row end"><button class="btn">Deny</button><button class="btn go">Allow once</button></div>
 </div>
+<div class="dock">
 <div class="card">
 <p class="big" style="color:var(--ink)">Update the billing client changelog.</p><p class="m">Queued · sends when this turn ends</p><div class="row end"><button class="btn">Steer now</button><button class="btn sq" style="background:none" aria-label="More"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h.01M12 12h.01M18 12h.01" style="stroke-width:3"/></svg></button></div>
 </div>
@@ -380,7 +381,7 @@ body{margin:0}
 </div>
 <ul class="ul lo">
 <li>Today the message is in the transcript as a dashed bubble marked Queued and in the dock as a card. Proposed, the dock card is the only copy until it sends.</li>
-<li>The approval replaces the composer, as today. The queued card stays under it so Steer now is still reachable.</li>
+<li>The approval card is the transcript's last item, as today, and the composer is hidden while it waits. The queued card is in the dock under it, so Steer now is still reachable.</li>
 </ul>
 </section>
 <section class="sc">
@@ -392,7 +393,7 @@ body{margin:0}
 <div class="pr">
 <div class="cap" style="height:554px" data-today><img src="/_blob/1c64bdc64f5b99601d75c5e9c74c468a" style="margin-top:-320px" alt="Today: the question card with three options, a note field, Something else and Send answer"></div>
 <div class="ph sp" style="padding-top:16px">
-<div class="dock">
+<div style="padding-top:8px">
 <div class="card">
 <p class="st"><span class="dot"></span><span class="amb">Question</span></p>
 <p class="m">Cache policy</p>
@@ -410,6 +411,7 @@ body{margin:0}
 <ul class="ul lo">
 <li>The prompt stays New York: the agent wrote it. The caption above it is a label, SF 13.</li>
 <li>Option rows are wash at <code>Radius.block</code>. The one filled button answers the question.</li>
+<li>The card is the transcript's last item and scrolls with it, as today: a long question is read by scrolling, and the answer field and Send rise with the keyboard. The composer stays hidden until the last question clears.</li>
 </ul>
 </section>
 <section class="sc">
@@ -440,7 +442,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3140}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3220}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};

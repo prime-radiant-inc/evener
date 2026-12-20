@@ -1,4 +1,4 @@
-<!-- title: Composer and dock | width: 1800 | height: 3140 | dark: yes | dark-title: Composer and dock, dark | dark-width: 1800 | dark-height: 1250 -->
+<!-- title: Composer and dock | width: 1800 | height: 3220 | dark: yes | dark-title: Composer and dock, dark | dark-width: 1800 | dark-height: 1250 -->
 <div class="sheet L" style="width: {W}px; height: {H}px">
 <h1 class="T" data-light-only>Composer and dock</h1>
 <h1 class="T" data-dark-only>Composer and dock, dark</h1>
@@ -21,8 +21,8 @@
 <li>The composer at rest and while a turn runs: + at the leading end, the placeholder, Send or Stop in the disc.</li>
 <li>Focused: the field above its footer row, the context ring, the six-line cap, the + menu.</li>
 <li>Completions for <code>/</code> and <code>@</code> inside the capsule, above the field.</li>
-<li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch.</li>
-<li><b>A question or approval replaces the composer</b>, so Send and the Stop in its disc are away while a decision is up. At an approval card Deny is the way out, so no separate Stop takes room either, and stopping the turn stays two taps.</li>
+<li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch. Each is the transcript's last item and scrolls with it; neither is in the dock.</li>
+<li><b>A question or approval hides the composer.</b> The card stays in the transcript and nothing takes the composer's place, so Send and the Stop in its disc are away while a decision is up. At an approval card Deny is the way out, so no separate Stop takes room either, and stopping the turn stays two taps.</li>
 <li><b>A separate Stop stays wherever it shows today:</b> reading with Find or in located history (board 18), when the hub cannot take a Deny, for a decision with no Deny, and where the dock has its own half of a divided window.</li>
 <li>The queued card's layout, Steer now, and its menu.</li>
 <li>The Needs you button at the trailing edge above the composer, and its hold menu.</li>
@@ -37,12 +37,12 @@
 <div class="pan">
 <p class="h">Decided</p>
 <ul class="ul">
-<li><b>A queued message.</b> <span class="pick">decided</span> Once, in the dock. Today.s second copy, the dashed bubble in the transcript, goes.</li>
+<li><b>A queued message.</b> <span class="pick">decided</span> Once, in the dock. Today's second copy, the dashed bubble in the transcript, goes.</li>
 </ul>
 <p class="h" style="padding-top:8px">For the implementer</p>
 <ul class="ul">
 <li>Folder: <code>EvenerUI/Composer/</code>.</li>
-<li>Two pieces drawn here live in <code>Transcript/</code>: the approval card (<code>TranscriptApproval.swift</code>) and the dashed pending bubble (<code>MessageBubbles.swift</code>). The integrator hands those two edits to the transcript's owner.</li>
+<li>Three pieces drawn here are placed by the transcript, not the dock. The approval card (<code>Transcript/TranscriptApproval.swift</code>) and the dashed pending bubble (<code>Transcript/MessageBubbles.swift</code>) live in <code>Transcript/</code>, and the integrator hands those two edits to the transcript's owner. The question card's file is this folder's <code>QuestionDock.swift</code>, but <code>TranscriptView</code> places it as its last item. Restyle it; do not move it.</li>
 <li>The liveness line's code is in this folder but it is drawn on the frame board (18).</li>
 <li>Card, button and radius rules: board 15. The failed turn's card: board 4.</li>
 </ul>
@@ -140,14 +140,14 @@
 <div class="cap" style="height:474px" data-today><img src="@@u-c01@@" style="margin-top:-400px" alt="Today: a queued message shown as a dashed bubble in the transcript and again as a card in the dock, under an approval card"></div>
 <div class="ph sp" style="padding-top:16px">
 <p class="p">Adding the field to the shared schema. That file lives outside this project, so the sandbox will ask you first.</p>
-<div class="dock">
-<div class="card">
+<div class="card" style="margin-top:8px">
 <p class="st"><span class="dot"></span><span class="amb">Approval needed</span><span class="m">1 more waiting</span></p>
 <p class="rt">Edit a file outside this project?</p>
 <p class="c">~/src/shared-schemas/billing/v2/tax.proto</p>
 <p class="s">Allows one edit to this file.</p>
 <div class="row end"><button class="btn">Deny</button><button class="btn go">Allow once</button></div>
 </div>
+<div class="dock">
 <div class="card">
 <p class="big" style="color:var(--ink)">Update the billing client changelog.</p><p class="m">Queued · sends when this turn ends</p><div class="row end"><button class="btn">Steer now</button><button class="btn sq" style="background:none" aria-label="More">@@ic-more@@</button></div>
 </div>
@@ -156,7 +156,7 @@
 </div>
 <ul class="ul lo">
 <li>Today the message is in the transcript as a dashed bubble marked Queued and in the dock as a card. Proposed, the dock card is the only copy until it sends.</li>
-<li>The approval replaces the composer, as today. The queued card stays under it so Steer now is still reachable.</li>
+<li>The approval card is the transcript's last item, as today, and the composer is hidden while it waits. The queued card is in the dock under it, so Steer now is still reachable.</li>
 </ul>
 </section>
 <section class="sc">
@@ -165,7 +165,7 @@
 <div class="pr">
 <div class="cap" style="height:554px" data-today><img src="@@u-c04@@" style="margin-top:-320px" alt="Today: the question card with three options, a note field, Something else and Send answer"></div>
 <div class="ph sp" style="padding-top:16px">
-<div class="dock">
+<div style="padding-top:8px">
 <div class="card">
 <p class="st"><span class="dot"></span><span class="amb">Question</span></p>
 <p class="m">Cache policy</p>
@@ -183,6 +183,7 @@
 <ul class="ul lo">
 <li>The prompt stays New York: the agent wrote it. The caption above it is a label, SF 13.</li>
 <li>Option rows are wash at <code>Radius.block</code>. The one filled button answers the question.</li>
+<li>The card is the transcript's last item and scrolls with it, as today: a long question is read by scrolling, and the answer field and Send rise with the keyboard. The composer stays hidden until the last question clears.</li>
 </ul>
 </section>
 <section class="sc">

@@ -15,7 +15,7 @@ body{margin:0}
 .D [data-today],.D [data-light-only],.D .lo{display:none}
 .sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
 .sheet *{box-sizing:border-box}
-.sheet p,.sheet h1,.sheet h2,.sheet ul{margin:0}
+.sheet :where(p,h1,h2,ul){margin:0}
 .sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
 .T{font:700 34px/40px var(--ny)}
 .lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
@@ -164,6 +164,7 @@ body{margin:0}
 .ax .mh{font-size:58px;line-height:66px}
 .ax .sh{font-size:55px;line-height:62px;padding-top:28px}
 .ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
 .ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
 .ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
 .ax .ring{border-width:3px}
@@ -250,8 +251,8 @@ body{margin:0}
 <div class="pan">
 <p class="h">Decided</p>
 <ul class="ul">
-<li><b>Needs you.</b> <span class="pick">decided</span> Rows, with a card only for Retry, as drawn on the right of Standard and Busy. Today.s every entry a card, shown on the left, goes.</li>
-<li><b>Jump strip numerals.</b> <span class="pick">decided</span> SF, as drawn. Today.s New York bold, for comparison:</li>
+<li><b>Needs you.</b> <span class="pick">decided</span> Rows, with a card only for Retry, as drawn on the right of Standard and Busy. Today's every entry a card, shown on the left, goes.</li>
+<li><b>Jump strip numerals.</b> <span class="pick">decided</span> SF, as drawn. Today's New York bold, for comparison:</li>
 </ul>
 <div class="ph sp" style="padding:12px 16px;width:auto"><div class="stk"><span><b>3</b>Needs you</span><span><b>2</b>Working</span><span><b>1</b>Waiting</span><span><b>15</b>Recent</span><span><b>5</b>Projects</span></div></div>
 <p class="h" style="padding-top:8px">For the implementer</p>
