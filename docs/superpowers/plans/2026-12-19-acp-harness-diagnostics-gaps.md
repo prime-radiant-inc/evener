@@ -76,8 +76,8 @@ The parent session starts fine, because the hub skips that child on purpose so t
 - **G5 counts only error replies routed to the binding request in flight.** That request is `initialize`, `session/new` or `session/resume`, recorded by `promptPipe.Write` when written. This removes the misattribution the gap names. Not planned: when a peer's error reply and the bind deadline become ready together, the SDK can return its own context error and record that text as the peer's message. The class (`harness_error`) is still right. That case is not one of the 14 gaps and needs no harness that breaks JSON-RPC.
 - **G8: the hub's silent skip stays** (healthy parts keep working, `spawn.go:411-413`). The fix is at `delegate_start` admission, where the child is actually refused.
 - **G13 is fixed at the producer.** `Server.SetACPHarnessFailure` publishes the failure title, which is snapshot-only like the diagnostic, with only a `thread/status/changed` frame (`server/appwire_acp_status.go:10-25`). `SetACPHarnessDiagnostic` already sends `evener/thread/resync` for the same reason (`:27-46`). With a resync after the title too, the read that follows the later of the two publishes sees both on every client. The client failure bars keep requiring the title, and no client changes.
-- **G14: `Close` waits like `Ended`.** Once `Close` has confirmed the reap, a harness that ended on its own (`!exit.ByEvener`) gets the same bounded `awaitStderrEnd` before the read end is released. A harness `Close` itself ends does not wait. This is the design's own rule (`design:109`, "finalizing waits for stderr EOF or a 500 ms grace") applied to the settlement path. A deterministic test of the lost bytes would need a seam that pauses the drain. Instead, the test pins the wait the way `TestGrandchildHoldingStderrDoesNotDelayTeardown` does: with a lower bound on elapsed time.
-- **G7 carries the payload only where `reconciledRetryProblem` rebuilds a retry-safe problem.** Branch 1 (`LaunchStore.swift:575`) keeps the current uncertain problem's hub message and diagnostic. Branch 2's equality check (`:576`) is unchanged, so a bare problem from a reopened draft still turns into `earlierUnconfirmed`. Consequence: a carried problem that reconnects to a remote host keeps displaying "retry-safe" until the sources arrive, as a problem from the start's own catch already does today. Start gating reads `startMayRepeat` (`:434-438`), not the problem, so nothing can start twice.
+- **G14: `Close` waits like `Ended`.** Once `Close` has confirmed the reap, a harness that ended on its own (`!exit.ByEvener`) gets the same bounded `awaitStderrEnd` before the read end is released. A harness `Close` itself ends does not wait. The grace is measured from the reap, so a `Close` long after it returns at once and a later shutdown pays nothing. This is the design's own rule (`design:109`, "finalizing waits for stderr EOF or a 500 ms grace") applied to the settlement path. A deterministic test of the lost bytes would need a seam that pauses the drain. Instead, the test pins the wait the way `TestGrandchildHoldingStderrDoesNotDelayTeardown` does: with a lower bound on elapsed time.
+- **G7 is reachable only for the hub message.** The hub attaches a diagnostic to an uncertain start only with a blocked retry (`appwire.MutationUnknown`), and `reconciledRetryProblem` returns early for a blocked start, so a diagnostic was never dropped. Its retry-safe branch keeps what the start reported (a hub message) instead of rebuilding a bare problem. When an authoritative refresh removes retry support, a carried problem with failure details stops promising a safe retry (`retrySafe: false`); a bare problem from a reopened draft still turns into `earlierUnconfirmed`. Start gating reads `startMayRepeat`, not the problem, so nothing can start twice.
 - **G9 is style wiring only.** The geometry is not checked: there is no Android emulator on this host. This is the same limit `ConversationScreen.notesAndBottomBar.test.tsx:77-101` documents.
 - **G12 uses a pure value in EvenerUI,** the pattern `ConversationState` uses (`ios/Packages/EvenerUI/Tests/EvenerViewTests/ConversationStateTests.swift`). There is no view-inspection library in the package.
 
@@ -109,7 +109,7 @@ The parent session starts fine, because the hub skips that child on purpose so t
   - Change the fixture data in `diagfixture.go`. The existing Summary marker checks then cover the wire and the Settings row: `TestHarnessDiagnosticWireSummaryOmitsDetail` (`internal/acpdiag/diagwire/wire_test.go:135`) and `TestHarnessListCarriesTheLatestFailureSummary` (`cmd/evener-hub/app_harness_admin_test.go:716`).
   - `TestDoctorEvenerHarnessesReturnsSummaryOnly`: the recorded failure gains `Resolution: acpdiag.Resolution{RegistryError: "registry-error-marker"}`, and `"registry-error-marker"` joins the marker list at `:849`.
 - [ ] **Step 2: Run** `go test -count=1 ./internal/acpdiag/... ./cmd/evener-hub/ -run 'TestSummary|TestHarnessDiagnosticWire|TestHarnessList'`, then `go test -count=1 ./agent/ -run TestDoctorEvenerHarnessesReturnsSummaryOnly`. Expected: FAIL in the four tests named above.
-- [ ] **Step 3: Implement** in `Summary`: copy `d.Resolution` and clear `RegistryError` on the copy.
+- [ ] **Step 3: Implement** in `Summary`: build the Summary `Resolution` with `Resolution.summary()`, which names each field it keeps (every field except `RegistryError`), so a field added later stays out of summaries by default. `TestSummaryKeepsExactlyTheSummaryTier` also guards `Resolution`'s fields: one not named in the kept list must be zero in the Summary.
 - [ ] **Step 4: Run** Step 2's commands plus `go test -count=1 ./internal/acplaunch/ ./agent/doctor/ ./cmd/evener-doctor/ -run 'Harness|Diagnose|Registry'`. Expected: PASS. `TestDiagnoseUnreadableRegistryNamesFile` still reads `RegistryError` on the full diagnostic.
 - [ ] **Step 5: Edit docs** as listed in Files.
 - [ ] **Step 6: Commit**
@@ -164,14 +164,16 @@ The parent session starts fine, because the hub skips that child on purpose so t
 - Docs: `docs/product/acp-harnesses.md:116`
 
 **Interfaces (unexported, `acpclient`):**
-- `promptPipe.bindingID atomic.Pointer[json.RawMessage]`: the trimmed id of the last `initialize`, `session/new` or `session/resume` request written. It is recorded before the write, as `sessionNewID` is. Write's decode prefilter also matches frames containing `acp.AgentMethodInitialize` or `acp.AgentMethodSessionResume`.
-- `func routesTo(sent *json.RawMessage, id json.RawMessage) bool`: the float comparison `routesToSessionNew` does today. `routesToSessionNew(id)` becomes `routesTo(w.sessionNewID.Load(), id)`, and a new `routesToBindingRequest(id)` is `routesTo(w.bindingID.Load(), id)`.
-- `func (w *replyWatcher) doubt()`: sets `sessionNewReplied` when `w.requests.sessionNewID.Load() != nil`.
-- `scan` calls `doubt()` at the newline that ends an overlong line, in place of skipping silently.
+- `promptPipe.bindingID atomic.Pointer[json.RawMessage]`: the trimmed id of the last binding request written (`bindingMethods`: `initialize`, `session/new`, `session/resume`). It is recorded before the write, as `sessionNewID` is. Write's decode prefilter (`namesBindingMethod`) matches any binding method.
+- `func routesTo(sent *json.RawMessage, id json.RawMessage) bool`: the float comparison `routesToSessionNew` did. `routesToSessionNew(id)` is `routesTo(w.sessionNewID.Load(), id)`, and `routesToBindingRequest(id)` is `routesTo(w.bindingID.Load(), id)`.
+- `func (w *replyWatcher) doubt()`: sets `judgingEnded` (the field once named `sessionNewReplied`) when `w.requests.sessionNewID.Load() != nil`.
+- `scan` calls `doubt()` for a line longer than `maxWatchedLine`, however the reads split it: at the newline that ends a dropped overlong line, and for a complete line over the limit read in one chunk.
 - `judge`:
   - returns early on a whitespace-only line;
-  - calls `doubt()` when the `named` decode fails;
+  - calls `doubt()` when the `named` decode fails, when a malformed frame names session/new's id, and when a frame the SDK drops (malformed, or a response that does not route to session/new) carries a session id in its result;
   - counts `errorReplies` only when `w.requests.routesToBindingRequest(f.ID)`.
+- The watcher's verdict is authoritative for the delivered outcomes: `bind` marks `SessionNewAnswered` from `answeredWithoutSession()` alone, for an error reply and for a result without a session id.
+- `launchError` returns `ErrStartAuthRequired` only for a refused start (`le.Refused()`), so a doubted auth answer is uncertain. The hub's Settings Check reports `loginRequired` from `ErrAuthenticationRequired` itself, so a Check keeps its sign-in result either way.
 
 - [ ] **Step 1: Write the failing tests.**
   - New rows in `TestReplyWatcherRecognizesAnswersThatCreateNoSession`, where `errorReply` is the table's existing `{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"m"}}`:
@@ -218,6 +220,7 @@ The parent session starts fine, because the hub skips that child on purpose so t
 
 **Interfaces:**
 - `Close` keeps its signature. After `closeProcess` returns nil (done has closed, so `s.exit` is written), it calls `s.awaitStderrEnd()` when `!s.exit.ByEvener`, then `releaseStderr()`.
+- The grace is measured from the reap: `supervise` records `reapedAt` before closing `done`, and `awaitStderrEnd` waits at most until `reapedAt + stderrWait`. A `Close` right after the reap gets the rest of the grace; a `Close` that begins after it returns at once, and overlapping waits share one deadline. `TestLateCloseAfterTheHarnessEndedDoesNotWaitForStderr` covers the late `Close`.
 
 - [ ] **Step 1: Write the failing test.**
   - Peer mode `exit-after-bind-stderr-holder`:
@@ -372,8 +375,8 @@ The parent session starts fine, because the hub skips that child on purpose so t
 - Docs: `docs/product/acp-harnesses.md:118` (New Session shows a start's diagnostic only while the form keeps the host and harness that failed; on the web it also belongs to that draft)
 
 **Interfaces:**
-- iPhone: `var withoutDiagnostic: LaunchProblem` on `LaunchProblem`. It returns the same `notStarted` or `uncertain` case with `diagnostic` and `diagnosticText` nil, and returns every other case unchanged. Each setter that changes `source` or `harness` sets `problem = problem?.withoutDiagnostic` in its `update` block. `selectProject` does so only when the host changes.
-- iPhone, `reconciledRetryProblem`: in the retry-safe branch, when the current problem is `.uncertain(hubMessage, _, diagnostic, diagnosticText)`, return `.uncertain(hubMessage: hubMessage, retrySafe: true, diagnostic: diagnostic, diagnosticText: diagnosticText)`. The `earlierUnconfirmed` branch is unchanged (see Controller rulings).
+- iPhone: `var withoutDiagnostic: LaunchProblem` on `LaunchProblem`. It returns the same `notStarted` or `uncertain` case with `diagnostic` and `diagnosticText` nil, and returns every other case unchanged. Each setter that changes `source` or `harness` sets `problem = problem?.withoutDiagnostic` in its `update` block. `selectProject` does so only when the host changes. `applySetup` always does: iOS `LaunchSetup` has no harness, so it always resets the harness, and a native (empty-harness) start never carries an ACP diagnostic.
+- iPhone, `reconciledRetryProblem`: the hub attaches a diagnostic to an uncertain start only with a blocked retry (`appwire.MutationUnknown`), and a blocked start returns early (`!lastStartBlocked`), so its problem, diagnostic included, is never rebuilt. In the retry-safe branch, the current `.uncertain(hubMessage, _, diagnostic, diagnosticText)` keeps what the start reported (in practice a hub message) with `retrySafe: true`. When an authoritative refresh removes retry support, a carried `.uncertain(hubMessage, true, ...)` with failure details becomes `retrySafe: false`; a bare problem from a reopened draft still becomes `earlierUnconfirmed`.
 - Android: `selectHarness`, `changeHost` and `applySetup` set `diagnostic: null` when they change the host or the harness. `error` keeps its lifetime.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -438,34 +441,32 @@ The parent session starts fine, because the hub skips that child on purpose so t
 **Root cause:** the choice is inline in two SwiftUI bodies: the resume failure first, else the thread's (`ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessReconnectBar.swift:46-50`), and the thread's only when not waiting for Resume (`HarnessFailureBar.swift:23-25`). No test can reach it.
 
 **Files:**
-- Create: `ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessBarDiagnostics.swift`, `ios/Packages/EvenerUI/Tests/EvenerViewTests/HarnessBarDiagnosticsTests.swift`
+- Create: `ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessDiagnosticPlacement.swift`, `ios/Packages/EvenerUI/Tests/EvenerViewTests/HarnessDiagnosticPlacementTests.swift`
 - Modify: `HarnessReconnectBar.swift`, `HarnessFailureBar.swift`
 
 **Interfaces:**
 ```swift
-struct ShownHarnessDiagnostic: Equatable {
-    let diagnostic: HarnessDiagnostic
-    let text: String?
-}
-struct HarnessBarDiagnostics: Equatable {
-    var reconnect: ShownHarnessDiagnostic?
-    var failure: ShownHarnessDiagnostic?
-    static func choose(needsHarnessReconnect: Bool, resumeFailure: ShownHarnessDiagnostic?, threadFailure: ShownHarnessDiagnostic?) -> HarnessBarDiagnostics
+enum HarnessDiagnosticPlacement: Equatable {
+    case none
+    case reconnectBarRefusedResume
+    case reconnectBarSavedFailure
+    case failureBarSavedFailure
+    static func choose(needsHarnessReconnect: Bool, hasRefusedResume: Bool, hasSavedFailure: Bool) -> HarnessDiagnosticPlacement
 }
 ```
-- `reconnect` is `resumeFailure ?? threadFailure` when `needsHarnessReconnect`, else nil. `failure` is `threadFailure` when `!needsHarnessReconnect`, else nil.
-- Each bar renders `HarnessDiagnosticView(diagnostic:text:)` from its half. The reconnect bar passes its `@State` resume failure. The failure bar passes nil, which its half does not read.
+- With `needsHarnessReconnect`, the reconnect bar shows the refused Resume's diagnostic when there is one, else the saved failure, else nothing. Without it, the failure bar shows the saved failure if there is one. The two bars never both show one.
+- Each bar renders the diagnostic and text it already holds (`HarnessDiagnosticView(diagnostic:text:)`), so the selector carries no payload. The reconnect bar gives each source its own disclosure identity, so a newly shown report starts closed.
 
-- [ ] **Step 1: Write the tests** in `HarnessBarDiagnosticsTests` (`@Suite`, `import AppWireTypes`, with diagnostics decoded from JSON as `LaunchStoreTests` does):
+- [ ] **Step 1: Write the tests** in `HarnessDiagnosticPlacementTests` (`@Suite`):
   - `aThreadWaitingForResumeShowsItsSavedFailureOnTheReconnectBarOnly`;
   - `aRefusedResumesDiagnosticReplacesTheSavedFailure`;
   - `aFailedGenerationShowsItsFailureOnTheFailureBarOnly`;
-  - `noStateShowsADiagnosticOnBothBars`: over every combination of the three inputs, `reconnect` and `failure` are never both non-nil.
-- [ ] **Step 2: Implement** the type and switch both bars to it.
+  - `everyStateRoutesTheDiagnosticToExactlyTheBarItBelongsOn`: over every combination of the three inputs, the placement follows the rule above.
+- [ ] **Step 2: Implement** the enum and switch both bars to it.
 - [ ] **Step 3: Verify on CI:** the simulator step's `-only-testing:EvenerViewTests` passes on the PR (`ios/scripts/test-ci-simulator.sh SwiftSmoke -only-testing:EvenerViewTests` on a Mac).
 - [ ] **Step 4: Commit**
   ```bash
-  git add ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessBarDiagnostics.swift ios/Packages/EvenerUI/Tests/EvenerViewTests/HarnessBarDiagnosticsTests.swift ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessReconnectBar.swift ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessFailureBar.swift
+  git add ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessDiagnosticPlacement.swift ios/Packages/EvenerUI/Tests/EvenerViewTests/HarnessDiagnosticPlacementTests.swift ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessReconnectBar.swift ios/Packages/EvenerUI/Sources/EvenerUI/Composer/HarnessFailureBar.swift
   git commit -m "test(ios): choose each composer bar's harness diagnostic in one tested place"
   ```
 
