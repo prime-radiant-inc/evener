@@ -180,7 +180,6 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
   readonly #now: () => number;
   readonly #maxBytes: number;
   readonly #ttlMs: number;
-  readonly #archiveLookup?: TranscriptCacheArchiveLookup;
   readonly #clearEpochs = new Map<string, number>();
   readonly #refGenerations = new Map<string, number>();
   readonly #sessions = new Map<string, MemorySession>();
@@ -191,7 +190,6 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     this.#now = options.now ?? Date.now;
     this.#maxBytes = options.maxBytes ?? TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES;
     this.#ttlMs = options.ttlMs ?? TRANSCRIPT_CACHE_TTL_MS;
-    this.#archiveLookup = options.archiveLookup;
   }
 
   #generation(hubScope: string, ref: string): number {
@@ -246,7 +244,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
         outlineBytes: session.meta.outlineBytes,
         bodyBytes: session.meta.bodyBytes,
         accessedAt: session.meta.accessedAt,
-        archived: effectiveArchived(session.meta, this.#archiveLookup),
+        archived: session.meta.archived,
       });
       for (const row of session.bodies.values()) {
         bodies.push({
@@ -292,7 +290,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
 
   #snapshot(session: MemorySession): CachedSessionOutline {
     return {
-      meta: withEffectiveArchived(session.meta, this.#archiveLookup),
+      meta: session.meta,
       items: [...session.items.values()].sort(compareOutlineRows),
       turns: [...session.turns.values()],
     };
@@ -443,11 +441,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      const effective = {
-        archived: effectiveArchived(session.meta, this.#archiveLookup),
-        accessedAt: session.meta.accessedAt,
-      };
-      if (session.meta.hubScope === hubScope && !isExpiredSession(effective, now, this.#ttlMs, true)) {
+      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs, true)) {
         total += 1;
       }
     }

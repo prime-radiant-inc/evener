@@ -270,6 +270,17 @@ test("an archived list answers before a location lands", () => {
   expect(selectSessionArchived("child", navigationState(), lists)).toBe(true);
 });
 
+test("an archived list whose refresh failed does not answer archive state", () => {
+  const lists = {
+    list: {
+      ...archivedList([sessionSummary("child", { archived: true })]),
+      error: "hub unavailable",
+    },
+  };
+
+  expect(selectSessionArchived("child", navigationState(), lists)).toBeUndefined();
+});
+
 test("settled navigation beats a stale archived-list row", () => {
   const settled = locationResource("s1", {
     tier: "recent",

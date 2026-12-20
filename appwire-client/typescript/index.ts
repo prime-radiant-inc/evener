@@ -72,13 +72,12 @@ export {
 } from "./approvalDecision";
 export type {
   ArchivedList,
-  ArchivedListAddress,
   ArchivedListCatalog,
   ArchivedListClient,
   ArchivedListState,
   ArchivedListStore,
 } from "./archivedListStore";
-export { archivedListKey, createArchivedListStore, parseArchivedListKey } from "./archivedListStore";
+export { archivedListKey, createArchivedListStore } from "./archivedListStore";
 export type { AskAnswerItem, AskResolution } from "./askAnswers";
 export { composeAskAnswers } from "./askAnswers";
 export type {

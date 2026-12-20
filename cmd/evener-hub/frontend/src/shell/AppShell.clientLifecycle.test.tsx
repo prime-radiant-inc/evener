@@ -1,7 +1,9 @@
 import type {
   CachedSessionMeta,
   InitializeResponse,
+  NavigationProjectResource,
   NavigationReadParams,
+  NavigationSessionSummary,
   OutlineCacheWrite,
   ThreadItem,
 } from "@evener/appwire-client";
@@ -9,6 +11,7 @@ import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription, wireItemToModel } 
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
+import { completeSession, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -17,13 +20,14 @@ import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } fr
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { archivedListKey, archivedListStore } from "../stores/archivedList";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
 import * as backgroundTranscriptsModule from "../stores/backgroundTranscripts";
 import { connectionStore } from "../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import {
-  outlineCacheArchiveLookup,
+  currentTranscriptCachePort,
   outlineCacheKey,
   outlineSessionForTests,
   setTranscriptCachePortForTests,
@@ -41,7 +45,7 @@ import {
   installLocationForRoute,
   installMobileViewport,
   navClient,
-  setStoppedTreeSession,
+  navigationRead,
   warmRoute,
 } from "./appShellTestUtils";
 import { paletteStore } from "./palette/paletteController";
@@ -288,14 +292,10 @@ test("two mounted panes and an activity holder survive background ownership rele
 
 test("ignores a stale cached archive flag when settled navigation unarchives it", async () => {
   resetNavigationStoreForTests();
-  setStoppedTreeSession(true);
-  const cache = new IndexedDBTranscriptCachePort({
-    indexedDB: new IDBFactory(),
-    keyRange: IDBKeyRange,
-    databaseName: `appshell-archive-sync-${crypto.randomUUID()}`,
-    archiveLookup: outlineCacheArchiveLookup,
-  });
-  setTranscriptCachePortForTests(cache);
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  setTranscriptCachePortForTests(undefined);
+  const cache = currentTranscriptCachePort();
   const ref = "local:s1";
   const hub = transcriptCacheHubScope();
   const fence = await cache.readFence(hub, [ref]);
@@ -355,14 +355,63 @@ test("ignores a stale cached archive flag when settled navigation unarchives it"
   expect(await cache.putOutline(write)).toBe("applied");
   expect((await cache.getSessionByRef(hub, ref)).session?.meta.archived).toBe(true);
 
-  const view = render(<AppShell client={navClient()} />);
+  const archivedRow = completeSession({
+    ref,
+    title: "Archived session",
+    project: "proj1",
+    state: "ended",
+    live: false,
+    archived: true,
+  }) as unknown as NavigationSessionSummary;
+  archivedListStore.setState({
+    lists: {
+      [archivedListKey("archived_projects", "proj1")]: {
+        rows: [archivedRow],
+        total: 1,
+        loaded: true,
+        loading: false,
+        error: null,
+      },
+    },
+  });
+  const recentRow = { ...archivedRow, archived: false };
+  const client = navClient();
+  client.on("evener/navigation/read", (params) => {
+    if (params.resource === "catalog" && params.catalog === "projects") {
+      return wireSnapshot(
+        params,
+        {
+          projects: [{ key: "proj1", name: "Project one", session_count: 1, default_expanded: true, working_dir: "" }],
+          remaining: 0,
+        },
+        '"test"',
+      );
+    }
+    if (params.resource === "project") {
+      return wireSnapshot(
+        params,
+        {
+          key: "proj1",
+          current: { sessions: [], remaining: 0 },
+          recent: { sessions: [recentRow], remaining: 0 },
+          archived: { sessions: [], remaining: 0 },
+          truncated: false,
+        },
+        '"test"',
+      );
+    }
+    return navigationRead(params);
+  });
+  const view = render(<AppShell client={client} />);
   try {
     await waitFor(() => {
-      const live = [...navigationStore.getState().resources.values()].find(
-        (resource) => resource.key.kind === "section" && resource.key.section === "live",
+      const project = [...navigationStore.getState().resources.values()].find(
+        (resource) => resource.key.kind === "project" && resource.key.projectKey === "proj1",
       );
-      expect(live?.data).not.toBeNull();
-      expect(live?.stale).toBe(false);
+      expect(project?.data).not.toBeNull();
+      expect(project?.stale).toBe(false);
+      const recent = (project?.data as NavigationProjectResource | null | undefined)?.recent.sessions ?? [];
+      expect(recent.map((row) => row.ref)).toContain(ref);
     });
     await waitFor(async () => {
       expect((await cache.getSessionByRef(hub, ref)).session?.meta.archived).toBe(false);
@@ -370,7 +419,7 @@ test("ignores a stale cached archive flag when settled navigation unarchives it"
   } finally {
     view.unmount();
     setTranscriptCachePortForTests(undefined);
-    setStoppedTreeSession(false);
+    archivedListStore.setState({ lists: {} });
   }
 });
 

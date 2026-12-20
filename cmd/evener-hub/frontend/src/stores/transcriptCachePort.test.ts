@@ -479,28 +479,6 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     expect((await cache.getSessionByRef(HUB, "missing-ref")).session).toBeUndefined();
   });
 
-  it("uses a live archive lookup for lookups and falls back to the stored flag", async () => {
-    let live: boolean | undefined = false;
-    const hubs: string[] = [];
-    const cache = port({
-      archiveLookup: (meta) => {
-        hubs.push(meta.hubScope);
-        return meta.sessionId === SESSION ? live : undefined;
-      },
-    });
-    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
-    expect(
-      await cache.putOutline(
-        outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
-      ),
-    ).toBe("applied");
-    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(false);
-    expect((await cache.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(false);
-    live = undefined;
-    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(true);
-    expect(hubs).toContain(HUB);
-  });
-
   it("refuses writes captured before a ref deletion and keeps the tombstone across deletion", async () => {
     const cache = port();
     const beforeDelete = await cache.readFence(HUB, [REF]);
@@ -905,34 +883,6 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       expect((await cache.getSession(HUB, freshKey)).session).toBeDefined();
       expect(await cache.count(HUB)).toBe(2);
     });
-
-    it("uses the live archive lookup for TTL expiry and falls back to the stored flag", async () => {
-      let now = NOW;
-      let live: boolean | undefined = false;
-      const cache = port({
-        ttlMs: 1_000,
-        now: () => now,
-        archiveLookup: (meta) => (meta.sessionId === "session-archived" ? live : undefined),
-      });
-      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
-      const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
-      expect(
-        await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
-      ).toBe("applied");
-      expect(
-        await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
-      ).toBe("applied");
-      now = NOW + 5_000;
-      expect(await cache.count(HUB)).toBe(2);
-      live = undefined;
-      expect(await cache.count(HUB)).toBe(1);
-      const freshKey = transcriptCacheKey(HUB, HOST, "session-fresh", "inc-f");
-      expect(await cache.putOutline(otherSessionWrite(freshKey, "ref-fresh", "session-fresh", "inc-f"))).toBe(
-        "applied",
-      );
-      expect((await cache.getSession(HUB, archivedKey)).session).toBeUndefined();
-      expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
-    });
   }
 
   it("marks a cached session archived by ref and ignores uncached refs", async () => {
@@ -983,6 +933,28 @@ describe("IndexedDBTranscriptCachePort", () => {
     await hold.reached;
     hold.release();
   }
+
+  it("uses a live archive lookup for lookups and falls back to the stored flag", async () => {
+    let live: boolean | undefined = false;
+    const hubs: string[] = [];
+    const cache = port({
+      archiveLookup: (meta) => {
+        hubs.push(meta.hubScope);
+        return meta.sessionId === SESSION ? live : undefined;
+      },
+    });
+    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    expect(
+      await cache.putOutline(
+        outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
+      ),
+    ).toBe("applied");
+    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(false);
+    expect((await cache.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(false);
+    live = undefined;
+    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(true);
+    expect(hubs).toContain(HUB);
+  });
 
   it("drops every legacy v4 store on the v6 upgrade and opens usable v6 stores", async () => {
     expect(SESSION_CACHE_DATABASE_VERSION).toBe(6);

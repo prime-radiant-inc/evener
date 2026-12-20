@@ -5,15 +5,15 @@ import type {
   NavigationSessionSummary,
 } from "@evener/appwire-client";
 import {
-  canonicalResourceKey,
   isNavigationUnavailable,
   type NavigationStoreState,
   type NormalizedResource,
   navigationOwnedContainerKey,
   navigationViewScope,
   type ResourceKey,
-  selectGlobalRows,
-  selectPinSections,
+  relativeAge,
+  selectLocation,
+  selectSessionSummary,
 } from "@evener/appwire-client/state/navigation";
 import type { IsExpanded, RailSession, SessionRailNode } from "../../shell/rail/railNodes";
 
@@ -21,7 +21,6 @@ export {
   findSessionNode,
   type NavigationPinSectionSummary,
   type NavigationStoreState,
-  relativeAge,
   selectAttentionSummary,
   selectDisplaySources,
   selectExpanded,
@@ -38,77 +37,9 @@ export {
   selectProjectSummaries,
   selectSectionCanDemand,
   selectSectionRemaining,
-  selectSessionSummary,
   selectSources,
 } from "@evener/appwire-client/state/navigation";
-
-type SessionArchiveEntry = { ref: string; archived: boolean };
-
-function locationArchiveValue(location: NavigationSessionLocation): boolean | undefined {
-  if (location.session !== undefined) {
-    // A nested session carries its root's tier; its own flag is the archive decision.
-    return location.top_level && location.tier === "archived" ? true : location.session.archived === true;
-  }
-  if (location.top_level && location.tier !== undefined) return location.tier === "archived";
-  return undefined;
-}
-
-function* rowArchiveEntries(rows: readonly NavigationSessionSummary[] | undefined): Generator<SessionArchiveEntry> {
-  for (const row of rows ?? []) {
-    yield { ref: row.ref, archived: row.archived === true };
-    yield* rowArchiveEntries(row.children);
-  }
-}
-
-function canonicalLocationRef(ref: string): string {
-  const key = canonicalResourceKey({ kind: "location", ref });
-  return key.kind === "location" ? key.ref : ref;
-}
-
-function* locationArchiveEntries(state: NavigationStoreState): Generator<SessionArchiveEntry> {
-  for (const resource of state.resources.values()) {
-    if (resource.key.kind !== "location" || isNavigationUnavailable(resource.error)) continue;
-    const location = resource.data as NavigationSessionLocation | null;
-    if (!location) continue;
-    const archived = locationArchiveValue(location);
-    if (archived !== undefined) yield { ref: canonicalLocationRef(resource.key.ref), archived };
-  }
-}
-
-function* summaryArchiveEntries(state: NavigationStoreState): Generator<SessionArchiveEntry> {
-  yield* rowArchiveEntries([
-    ...selectGlobalRows(state),
-    ...selectPinSections(state).flatMap((section) => section.sessions),
-  ]);
-  // Match selectSessionSummary's resource pass order so both paths resolve duplicates identically.
-  for (const resource of state.resources.values()) {
-    if (resource.key.kind === "project_page") {
-      const data = resource.data as { sessions?: NavigationSessionSummary[] } | null;
-      yield* rowArchiveEntries(data?.sessions);
-    }
-    if (resource.key.kind === "project") {
-      const data = resource.data as {
-        current?: { sessions?: NavigationSessionSummary[] };
-        recent?: { sessions?: NavigationSessionSummary[] };
-      } | null;
-      for (const tier of [data?.current, data?.recent]) yield* rowArchiveEntries(tier?.sessions);
-    }
-    if (resource.key.kind === "location" && !isNavigationUnavailable(resource.error)) {
-      const data = resource.data as { session?: NavigationSessionSummary } | null;
-      if (data?.session) yield* rowArchiveEntries([data.session]);
-    }
-  }
-}
-
-function* archivedListArchiveEntries(
-  archivedLists: Readonly<Record<string, ArchivedList>>,
-): Generator<SessionArchiveEntry> {
-  const stack = Object.values(archivedLists).flatMap((list) => [...list.rows]);
-  for (let row = stack.pop(); row !== undefined; row = stack.pop()) {
-    yield { ref: row.ref, archived: row.archived === true };
-    stack.push(...row.children);
-  }
-}
+export { relativeAge, selectSessionSummary };
 
 /** Effective archived state from navigation, falling back to the archived list while it lands. */
 export function selectSessionArchived(
@@ -116,15 +47,25 @@ export function selectSessionArchived(
   state: NavigationStoreState,
   archivedLists?: Readonly<Record<string, ArchivedList>>,
 ): boolean | undefined {
-  const canonicalRef = canonicalLocationRef(ref);
-  for (const entry of locationArchiveEntries(state)) {
-    if (entry.ref === canonicalRef) return entry.archived;
+  const resource = selectLocation(ref)(state);
+  const location = isNavigationUnavailable(resource?.error)
+    ? undefined
+    : (resource?.data as NavigationSessionLocation | undefined);
+  if (location?.session !== undefined) {
+    // A nested session carries its root's tier; its own flag is the archive decision.
+    return location.top_level && location.tier === "archived" ? true : location.session.archived === true;
   }
-  for (const entry of summaryArchiveEntries(state)) {
-    if (entry.ref === ref) return entry.archived;
-  }
+  if (location?.top_level && location.tier !== undefined) return location.tier === "archived";
+  const summary = selectSessionSummary(ref, state);
+  if (summary !== null) return summary.archived === true;
   if (archivedLists !== undefined) {
-    for (const entry of archivedListArchiveEntries(archivedLists)) if (entry.ref === ref) return entry.archived;
+    const stack = Object.values(archivedLists)
+      .filter((list) => list.error === null)
+      .flatMap((list) => [...list.rows]);
+    for (let row = stack.pop(); row !== undefined; row = stack.pop()) {
+      if (row.ref === ref) return row.archived === true;
+      stack.push(...row.children);
+    }
   }
   return undefined;
 }
