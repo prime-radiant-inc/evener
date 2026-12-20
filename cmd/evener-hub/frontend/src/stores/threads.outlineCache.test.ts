@@ -34,12 +34,15 @@ import {
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { callsTo, type FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { nextMacrotask } from "@evener/appwire-client/testing/macrotask";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import { IDBFactory, IDBIndex, IDBObjectStore } from "fake-indexeddb";
-import { useMemo } from "react";
+import { createElement, createRef, useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useFindInSession } from "../panes/session/find/useFindInSession";
 import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscriptScroll";
+import { captureElementView } from "../panes/session/transcript/flow/viewAnchor";
+import { TranscriptBody } from "../panes/session/transcript/TranscriptBody";
+import { installTranscriptGeometry } from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
 import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
 import { useTranscript } from "../panes/session/transcript/useTranscript";
@@ -47,6 +50,7 @@ import { conversationPaneLifetime } from "../shell/paneLifetime";
 import type { OpenPaneRecord } from "../shell/workspace";
 import { connectFakeClient, connectReadyFakeClient } from "../testing/connectionTestUtils";
 import { testThread } from "../threadTestUtils";
+import type { VirtualListHandle } from "../widgets";
 import { BodyHydrator } from "./bodyHydrator";
 import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import { IndexedDBTranscriptCachePort } from "./indexedDBTranscriptCache";
@@ -559,6 +563,7 @@ describe("cached outline open", () => {
     identityOnly = false,
     indexedDB = new IDBFactory(),
     matches: number[] = [],
+    hidden?: { from: number; to: number },
   ) {
     const disk = new IndexedDBTranscriptCachePort({ indexedDB });
     setTranscriptCachePortForTests(disk);
@@ -567,7 +572,8 @@ describe("cached outline open", () => {
       const position = { entry, item: 0 };
       const transcriptKey = `row_${entry}`;
       const text = matches.includes(entry) ? "needle" : "hello";
-      const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId: "turn", position, text }));
+      const type = hidden && entry >= hidden.from && entry < hidden.to ? "reasoning" : "agentMessage";
+      const item = wireItemToModel(itemFixture({ id: transcriptKey, turnId: "turn", position, text, type }));
       return { transcriptKey, position, version: 1, item, identityOnly: identityOnly && entry === 0 };
     });
     const outcome = await disk.putOutline({
@@ -713,6 +719,64 @@ describe("cached outline open", () => {
     return keys;
   }
 
+  it.each(["midpoint", "measured end"])("keeps the reading line across a forward page at the %s", async (trigger) => {
+    const hidden = trigger === "measured end" ? { from: 19, to: 40 } : undefined;
+    const keys = await seedLocalPages(60, false, new IDBFactory(), [], hidden);
+    await previewCachedThread(REF);
+    liveSession().readerPageSize = 20;
+    const { result } = renderHook(() => useTranscript(REF, "scrollback"));
+    const listRef = createRef<VirtualListHandle>();
+    const geometry = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 350,
+      rowHeights: Array(41).fill(100),
+    }));
+    const body = () => {
+      const { model, onVisiblePosition } = result.current;
+      if (!model) throw new Error("the cached transcript did not load");
+      return createElement(TranscriptBody, {
+        model,
+        config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }),
+        surface: "live",
+        disclosureScope: REF,
+        listRef,
+        followingBottom: () => false,
+        onVisiblePosition,
+      });
+    };
+    try {
+      await act(() => result.current.loadOlder());
+      const view = render(body());
+      await act(async () => geometry.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript did not mount");
+      const scrollTo = async (top: number) => {
+        await act(async () => {
+          port.scrollTop = top;
+          fireEvent.scroll(port);
+        });
+        await act(async () => geometry.notify());
+      };
+      await scrollTo(950);
+      await scrollTo(hidden ? port.scrollHeight - port.clientHeight : 1750);
+      const { anchorId, anchorOffset } = captureElementView(port);
+      const start = keys.indexOf(anchorId ?? "");
+      expect(start).toBeGreaterThan(0);
+      expect(start).toBeLessThan(20);
+      expect(anchorOffset).toBeLessThan(0);
+      await waitFor(() => expect(result.current.hasOlder).toBe(true));
+      expect(result.current.hasNewer).toBe(true);
+      expect(result.current.model?.turns[0]?.items.map((item) => item.id)).toEqual(keys.slice(start, start + 40));
+      view.rerender(body());
+      await act(async () => geometry.notify());
+      expect(captureElementView(port)).toMatchObject({ anchorId, anchorOffset });
+    } finally {
+      cleanup();
+      geometry.restore();
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
   it.each(["midpoint", "measured end"])(
     "turns over a local reader in both directions and drops cancelled requests: %s",
     async (trigger) => {
@@ -734,8 +798,14 @@ describe("cached outline open", () => {
         expect(shown()).toEqual(keys.slice(0, 100));
         expect(result.current.hasOlder).toBe(false);
         const atEnd = trigger === "measured end";
+        // At the measured end even the first row is still visible: a full
+        // window of mostly hidden items must not strand the reader there.
         await act(() =>
-          result.current.onVisiblePosition?.({ entry: 10, item: 0 }, { entry: atEnd ? 25 : 99, item: 0 }, atEnd),
+          result.current.onVisiblePosition?.(
+            { entry: atEnd ? 0 : 50, item: 0 },
+            { entry: atEnd ? 3 : 53, item: 0 },
+            atEnd,
+          ),
         );
         await waitFor(() => expect(shown()).toEqual(keys.slice(50, 150)));
         await act(() =>

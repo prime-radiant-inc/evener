@@ -323,6 +323,7 @@ function useTranscriptInternal(
   const committedEntry = useCallback(() => pagingByRef.get(ref) ?? entry, [ref, entry]);
   // The pane and Find can be reading from different positions or in opposite directions.
   const pending = useRef(new Map<string, Promise<void>>());
+  const firstVisible = useRef<{ position: ThreadItemPosition; measuredEnd: boolean } | null>(null);
   const [reading, setReading] = useState(false);
   useLayoutEffect(() => {
     setReading(false);
@@ -352,14 +353,30 @@ function useTranscriptInternal(
           const history = model?.history;
           if (pending.current.get(id) !== request || !result || !history) return;
           const publish = sweep ? setProbe : setPage;
+          const anchor = forward && !sweep ? firstVisible.current : undefined;
           publish((current) => {
             // Live edits can reach the held rows while the adjacent range is reading.
             const latest = forThisView(current);
             const base = latest ? { ...model, history: { ...history, turns: latest.turns } } : model;
-            const merged = mergeTranscriptReaderWindow(base, result.turns).history?.turns;
+            const limit = 2 * session.readerPageSize;
+            let incoming = result.turns;
+            if (anchor) {
+              // Keep the reading line unless hidden rows already fill both
+              // chunks from there and the reader has nowhere left to scroll.
+              const retained = (latest?.turns ?? history.turns).reduce(
+                (count, turn) =>
+                  count + turn.items.filter((item) => comparePositions(item.position, anchor.position) >= 0).length,
+                0,
+              );
+              if (retained < limit || !anchor.measuredEnd)
+                incoming = limitOutlineTurns(incoming, limit - retained, "oldest");
+            }
+            const merged = mergeTranscriptReaderWindow(base, incoming).history?.turns;
             if (!merged) return current;
-            const turns = limitOutlineTurns(merged, 2 * session.readerPageSize, forward ? "newest" : "oldest");
-            const newer = forward ? result.more : (latest?.hasNewer ?? hasNewer) || turns !== merged;
+            const turns = limitOutlineTurns(merged, limit, forward ? "newest" : "oldest");
+            const newer = forward
+              ? result.more || incoming !== result.turns
+              : (latest?.hasNewer ?? hasNewer) || turns !== merged;
             return holdPage(session, viewId, turns, newer);
           });
         })
@@ -408,6 +425,7 @@ function useTranscriptInternal(
     onVisiblePosition:
       session && tailTurns
         ? (visibleStart, visibleEnd, measuredEnd = false) => {
+            firstVisible.current = visibleStart ? { position: visibleStart, measuredEnd } : null;
             // Keep the first viewport even if a single live batch rolls past
             // the entire shared tail before the reader asks for another page.
             const offEnd = visibleStart !== undefined;
