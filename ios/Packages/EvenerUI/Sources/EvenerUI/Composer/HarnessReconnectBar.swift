@@ -43,10 +43,8 @@ struct HarnessReconnectBar: View {
                         .textStyle(.caption)
                         .foregroundStyle(Theme.inkSecondary)
                 }
-                if let diagnostic {
-                    HarnessDiagnosticView(diagnostic: diagnostic, text: diagnosticText)
-                } else if let model = scope.thread.model, let threadFailure = model.harnessFailure {
-                    HarnessDiagnosticView(diagnostic: threadFailure, text: model.harnessFailureText)
+                if let shown = shownDiagnostic {
+                    HarnessDiagnosticView(diagnostic: shown.diagnostic, text: shown.text)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -55,6 +53,17 @@ struct HarnessReconnectBar: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dock.harness.reconnect")
         }
+    }
+
+    private var shownDiagnostic: ShownHarnessDiagnostic? {
+        guard let model = scope.thread.model else { return nil }
+        return HarnessBarDiagnostics.choose(
+            needsHarnessReconnect: model.needsHarnessReconnect,
+            resumeFailure: diagnostic.map { ShownHarnessDiagnostic(diagnostic: $0, text: diagnosticText) },
+            threadFailure: model.harnessFailure.map {
+                ShownHarnessDiagnostic(diagnostic: $0, text: model.harnessFailureText)
+            }
+        ).reconnect
     }
 
     private func resume() {

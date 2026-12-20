@@ -20,8 +20,14 @@ struct HarnessFailureBar: View {
                     .foregroundStyle(Theme.ink)
                 // While the harness waits for Resume, the reconnect bar
                 // carries the diagnostic, so it shows once.
-                if !model.needsHarnessReconnect, let diagnostic = model.harnessFailure {
-                    HarnessDiagnosticView(diagnostic: diagnostic, text: model.harnessFailureText)
+                if let shown = HarnessBarDiagnostics.choose(
+                    needsHarnessReconnect: model.needsHarnessReconnect,
+                    resumeFailure: nil,
+                    threadFailure: model.harnessFailure.map {
+                        ShownHarnessDiagnostic(diagnostic: $0, text: model.harnessFailureText)
+                    }
+                ).failure {
+                    HarnessDiagnosticView(diagnostic: shown.diagnostic, text: shown.text)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
