@@ -246,6 +246,20 @@ test("a top-level archived location resolves archived", () => {
   expect(selectSessionArchived("root", navigationState([topLevel]))).toBe(true);
 });
 
+test("a bare location ref matches its canonical session ref", () => {
+  const canonical = locationResource("local:s1", {
+    tier: "recent",
+    session: sessionSummary("local:s1", { archived: true }),
+  });
+  const bare = locationResource("s1", {
+    tier: "recent",
+    session: sessionSummary("s1", { archived: true }),
+  });
+
+  expect(selectSessionArchived("s1", navigationState([canonical]))).toBe(true);
+  expect(selectSessionArchived("local:s1", navigationState([bare]))).toBe(true);
+});
+
 test("an archived list answers before a location lands", () => {
   const lists = {
     list: archivedList([

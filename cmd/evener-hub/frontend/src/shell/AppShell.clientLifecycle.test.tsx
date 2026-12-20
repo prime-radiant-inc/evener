@@ -1,5 +1,11 @@
-import type { InitializeResponse, NavigationReadParams } from "@evener/appwire-client";
-import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription } from "@evener/appwire-client";
+import type {
+  CachedSessionMeta,
+  InitializeResponse,
+  NavigationReadParams,
+  OutlineCacheWrite,
+  ThreadItem,
+} from "@evener/appwire-client";
+import { APPWIRE_PROTOCOL_VERSION, acquireThreadSubscription, wireItemToModel } from "@evener/appwire-client";
 import { currentRead } from "@evener/appwire-client/testing/currentTranscript";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
@@ -17,6 +23,8 @@ import { connectionStore } from "../stores/connection";
 import { IndexedDBTranscriptCachePort } from "../stores/indexedDBTranscriptCache";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import {
+  outlineCacheArchiveLookup,
+  outlineCacheKey,
   outlineSessionForTests,
   setTranscriptCachePortForTests,
   transcriptCacheHubScope,
@@ -29,7 +37,13 @@ import * as threadsModule from "../stores/threads";
 import { resetThreadsStoreForTests, threadsStore } from "../stores/threads";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
-import { installLocationForRoute, installMobileViewport, navClient, warmRoute } from "./appShellTestUtils";
+import {
+  installLocationForRoute,
+  installMobileViewport,
+  navClient,
+  setStoppedTreeSession,
+  warmRoute,
+} from "./appShellTestUtils";
 import { paletteStore } from "./palette/paletteController";
 import { resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -269,6 +283,94 @@ test("two mounted panes and an activity holder survive background ownership rele
     await owners.joinDisposals();
     ensure.mockRestore();
     owners.restore();
+  }
+});
+
+test("ignores a stale cached archive flag when settled navigation unarchives it", async () => {
+  resetNavigationStoreForTests();
+  setStoppedTreeSession(true);
+  const cache = new IndexedDBTranscriptCachePort({
+    indexedDB: new IDBFactory(),
+    keyRange: IDBKeyRange,
+    databaseName: `appshell-archive-sync-${crypto.randomUUID()}`,
+    archiveLookup: outlineCacheArchiveLookup,
+  });
+  setTranscriptCachePortForTests(cache);
+  const ref = "local:s1";
+  const hub = transcriptCacheHubScope();
+  const fence = await cache.readFence(hub, [ref]);
+  const cacheKey = outlineCacheKey(hub, ref, "inc-1");
+  const item = wireItemToModel({
+    id: "item_cached",
+    turnId: "turn_0",
+    type: "agentMessage",
+    text: "cached hello",
+    position: { entry: 1, item: 0 },
+    transcriptKey: "key_cached",
+    version: 1,
+  } as ThreadItem);
+  const meta: CachedSessionMeta = {
+    cacheKey,
+    hubScope: hub,
+    hostId: hub,
+    sessionId: ref,
+    requestedRefs: [ref],
+    resolvedIdentity: { hubScope: hub, hostId: hub, sessionId: ref, incarnation: "inc-1" },
+    incarnation: "inc-1",
+    bootGeneration: "1",
+    epoch: 1,
+    snapshotLength: 40,
+    outlineComplete: true,
+    cachedHeader: {
+      ref,
+      threadId: "thr_local:s1",
+      name: "Cached",
+      modelProvider: "fake",
+      model: "fake-model",
+      savedAt: 1,
+    },
+    savedAt: 1,
+    accessedAt: 1,
+    archived: true,
+    outlineBytes: 0,
+    bodyBytes: 0,
+  };
+  const write: OutlineCacheWrite = {
+    hubScope: hub,
+    cacheKey,
+    mode: "replace",
+    fence,
+    sourceAuthority: { bootGeneration: "1", epoch: 1, incarnation: "inc-1", snapshotLength: 40 },
+    meta,
+    items: [
+      {
+        transcriptKey: "key_cached",
+        position: { entry: 1, item: 0 },
+        version: 1,
+        item: { ...item, transcriptKey: "key_cached", position: { entry: 1, item: 0 }, version: 1 },
+      },
+    ],
+    turns: [{ turnId: "turn_0", version: 1, metadata: {} as never }],
+  };
+  expect(await cache.putOutline(write)).toBe("applied");
+  expect((await cache.getSessionByRef(hub, ref)).session?.meta.archived).toBe(true);
+
+  const view = render(<AppShell client={navClient()} />);
+  try {
+    await waitFor(() => {
+      const live = [...navigationStore.getState().resources.values()].find(
+        (resource) => resource.key.kind === "section" && resource.key.section === "live",
+      );
+      expect(live?.data).not.toBeNull();
+      expect(live?.stale).toBe(false);
+    });
+    await waitFor(async () => {
+      expect((await cache.getSessionByRef(hub, ref)).session?.meta.archived).toBe(false);
+    });
+  } finally {
+    view.unmount();
+    setTranscriptCachePortForTests(undefined);
+    setStoppedTreeSession(false);
   }
 });
 

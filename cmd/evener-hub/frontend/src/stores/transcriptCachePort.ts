@@ -55,12 +55,17 @@ export const TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES = 256 * 1024 * 1024;
 export const TRANSCRIPT_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const TRANSCRIPT_CACHE_LOOKUP_DEADLINE_MS = 5_000;
 
+/** Resolves a cached session's current archive state from live navigation. */
+export type TranscriptCacheArchiveLookup = (meta: CachedSessionMeta) => boolean | undefined;
+
 export interface TranscriptCachePortOptions {
   /** Disk target for cleanup; excess may live between passes. */
   maxBytes?: number;
   ttlMs?: number;
   now?: () => number;
   lookupDeadlineMs?: number;
+  /** Live archive state; stored metadata is the fallback when this returns undefined. */
+  archiveLookup?: TranscriptCacheArchiveLookup;
 }
 
 /**
@@ -149,6 +154,22 @@ function refKey(hubScope: string, ref: string): string {
   return JSON.stringify([hubScope, ref]);
 }
 
+export function effectiveArchived(
+  meta: CachedSessionMeta,
+  lookup: TranscriptCacheArchiveLookup | undefined,
+): boolean | undefined {
+  const live = lookup?.(meta);
+  return live === undefined ? meta.archived : live;
+}
+
+export function withEffectiveArchived(
+  meta: CachedSessionMeta,
+  lookup: TranscriptCacheArchiveLookup | undefined,
+): CachedSessionMeta {
+  const archived = effectiveArchived(meta, lookup);
+  return archived === meta.archived ? meta : { ...meta, archived };
+}
+
 /**
  * The in-memory port. It shares every ordering rule with the IndexedDB port and
  * adds none of its own; it exists for environments without durable storage and
@@ -159,6 +180,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
   readonly #now: () => number;
   readonly #maxBytes: number;
   readonly #ttlMs: number;
+  readonly #archiveLookup?: TranscriptCacheArchiveLookup;
   readonly #clearEpochs = new Map<string, number>();
   readonly #refGenerations = new Map<string, number>();
   readonly #sessions = new Map<string, MemorySession>();
@@ -169,6 +191,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     this.#now = options.now ?? Date.now;
     this.#maxBytes = options.maxBytes ?? TRANSCRIPT_CACHE_DEFAULT_MAX_BYTES;
     this.#ttlMs = options.ttlMs ?? TRANSCRIPT_CACHE_TTL_MS;
+    this.#archiveLookup = options.archiveLookup;
   }
 
   #generation(hubScope: string, ref: string): number {
@@ -223,7 +246,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
         outlineBytes: session.meta.outlineBytes,
         bodyBytes: session.meta.bodyBytes,
         accessedAt: session.meta.accessedAt,
-        archived: session.meta.archived,
+        archived: effectiveArchived(session.meta, this.#archiveLookup),
       });
       for (const row of session.bodies.values()) {
         bodies.push({
@@ -269,7 +292,7 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
 
   #snapshot(session: MemorySession): CachedSessionOutline {
     return {
-      meta: session.meta,
+      meta: withEffectiveArchived(session.meta, this.#archiveLookup),
       items: [...session.items.values()].sort(compareOutlineRows),
       turns: [...session.turns.values()],
     };
@@ -420,7 +443,11 @@ export class MemoryTranscriptCachePort implements TranscriptCachePort {
     const now = this.#now();
     let total = 0;
     for (const session of this.#sessions.values()) {
-      if (session.meta.hubScope === hubScope && !isExpiredSession(session.meta, now, this.#ttlMs, true)) {
+      const effective = {
+        archived: effectiveArchived(session.meta, this.#archiveLookup),
+        accessedAt: session.meta.accessedAt,
+      };
+      if (session.meta.hubScope === hubScope && !isExpiredSession(effective, now, this.#ttlMs, true)) {
         total += 1;
       }
     }

@@ -122,9 +122,19 @@ function discardLegacyIndexedDBTranscriptCache(): void {
 
 /** The native bridge on an iPhone host, IndexedDB on every other client. */
 function defaultTranscriptCachePort(): TranscriptCachePort {
-  if (!hasIPhoneSQLiteCache()) return new IndexedDBTranscriptCachePort();
+  if (!hasIPhoneSQLiteCache()) return new IndexedDBTranscriptCachePort({ archiveLookup: outlineCacheArchiveLookup });
   discardLegacyIndexedDBTranscriptCache();
   return new IOSQLiteTranscriptCachePort();
+}
+
+/** Resolves cached-session archive state from the installed navigation reader. */
+export function outlineCacheArchiveLookup(meta: CachedSessionMeta): boolean | undefined {
+  if (meta.hubScope !== transcriptCacheHubScope()) return undefined;
+  for (const ref of [meta.sessionId, ...meta.requestedRefs]) {
+    const archived = archivedReader(ref);
+    if (archived !== undefined) return archived;
+  }
+  return undefined;
 }
 
 let portInstance: TranscriptCachePort | undefined;
@@ -1732,13 +1742,21 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
   }
 }
 
-/** Marks cached outlines archived or unarchived; storage faults stay a miss. */
-export async function markOutlineCacheArchived(refs: readonly string[], archived: boolean): Promise<void> {
+async function writeOutlineCacheArchived(refs: readonly string[], archived: boolean): Promise<boolean> {
   try {
-    await tryCurrentTranscriptCachePort()?.setSessionArchived?.(transcriptCacheHubScope(), refs, archived);
+    const port = tryCurrentTranscriptCachePort();
+    if (port?.setSessionArchived === undefined) return false;
+    await port.setSessionArchived(transcriptCacheHubScope(), refs, archived);
+    return true;
   } catch {
     // Archive state is display metadata; a cache fault must not fail the action.
+    return false;
   }
+}
+
+/** Marks cached outlines archived or unarchived; storage faults stay a miss. */
+export async function markOutlineCacheArchived(refs: readonly string[], archived: boolean): Promise<void> {
+  await writeOutlineCacheArchived(refs, archived);
 }
 
 /** Reconciles cached archive state from settled navigation; an unconfirmed unarchive never clears it. */
@@ -1747,9 +1765,29 @@ export async function syncOutlineCacheArchived(ref: string, requestedArchived: b
   if (effective !== undefined) await syncOutlineCacheArchivedValue(ref, effective);
 }
 
-export async function syncOutlineCacheArchivedValue(ref: string, archived: boolean): Promise<void> {
-  const refs = ref.startsWith("local:") ? [ref, ref.slice(6)] : ref.includes(":") ? [ref] : [ref, `local:${ref}`];
-  await markOutlineCacheArchived(refs, archived);
+/** Reconciles one session's cached archive flag and reports whether the write landed. */
+export async function syncOutlineCacheArchivedValue(ref: string, archived: boolean): Promise<boolean> {
+  return syncOutlineCacheArchivedValues([ref], archived);
+}
+
+/** Reconciles a batch of sessions' cached archive flags in one write. */
+export async function syncOutlineCacheArchivedValues(
+  requestedRefs: Iterable<string>,
+  archived: boolean,
+): Promise<boolean> {
+  const refs = new Set<string>();
+  for (const ref of requestedRefs) {
+    if (ref.startsWith("local:")) {
+      refs.add(ref);
+      refs.add(ref.slice(6));
+    } else if (ref.includes(":")) {
+      refs.add(ref);
+    } else {
+      refs.add(ref);
+      refs.add(`local:${ref}`);
+    }
+  }
+  return writeOutlineCacheArchived([...refs], archived);
 }
 
 /** Test-only: clears sessions, admission, port, and installed hooks. */

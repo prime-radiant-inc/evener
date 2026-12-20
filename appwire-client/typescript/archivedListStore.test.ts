@@ -7,6 +7,7 @@ import {
   type ArchivedListStore,
   archivedListKey,
   createArchivedListStore,
+  parseArchivedListKey,
 } from "./archivedListStore";
 import { ConnectionClosedError, friendlyErrorMessage, RequestTimeoutError, WireError } from "./errors";
 import { deferred } from "./testing/deferred";
@@ -32,6 +33,19 @@ function entry(catalog: ArchivedListCatalog | undefined, projectKey: string): Ar
 beforeEach(() => {
   fake = new FakeClient("ready");
   store = createArchivedListStore(fake);
+});
+
+test("archivedListKey round trips through parseArchivedListKey", () => {
+  expect(parseArchivedListKey(archivedListKey("projects", "proj"))).toEqual({
+    catalog: "projects",
+    projectKey: "proj",
+  });
+  expect(parseArchivedListKey(archivedListKey(undefined, "a:b"))).toEqual({
+    catalog: undefined,
+    projectKey: "a:b",
+  });
+  expect(parseArchivedListKey("not json")).toBeUndefined();
+  expect(parseArchivedListKey(JSON.stringify(["unknown", "proj"]))).toBeUndefined();
 });
 
 describe("refresh", () => {

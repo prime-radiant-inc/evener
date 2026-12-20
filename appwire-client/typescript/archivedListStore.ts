@@ -70,6 +70,26 @@ export function archivedListKey(catalog: ArchivedListCatalog | undefined, projec
   return JSON.stringify([catalog ?? null, projectKey]);
 }
 
+export interface ArchivedListAddress {
+  catalog: ArchivedListCatalog | undefined;
+  projectKey: string;
+}
+
+export function parseArchivedListKey(key: string): ArchivedListAddress | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(key);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[1] !== "string") return undefined;
+  const catalog = parsed[0];
+  if (catalog !== null && catalog !== "projects" && catalog !== "archived_projects" && catalog !== "test_runs") {
+    return undefined;
+  }
+  return { catalog: catalog ?? undefined, projectKey: parsed[1] };
+}
+
 const emptyList: ArchivedList = { rows: [], total: 0, loaded: false, loading: false, error: null };
 
 // revisionAcross is the revision a list holds after adding a page: the one it
@@ -184,8 +204,8 @@ export function createArchivedListStore(client: ArchivedListClient): ArchivedLis
   async function refreshLoaded(): Promise<void> {
     await Promise.all(
       Object.keys(store.getState().lists).map((key) => {
-        const [catalog, projectKey] = JSON.parse(key) as [ArchivedListCatalog | null, string];
-        return refresh(catalog ?? undefined, projectKey);
+        const address = parseArchivedListKey(key);
+        return address === undefined ? Promise.resolve() : refresh(address.catalog, address.projectKey);
       }),
     );
   }

@@ -18,7 +18,12 @@ import {
   TRANSCRIPT_CACHE_DATABASE_VERSION,
   upgradeTranscriptCache,
 } from "./indexedDBTranscriptCache";
-import { cachedModel } from "./outlineTranscriptSync";
+import {
+  cachedModel,
+  outlineCacheArchiveLookup,
+  setOutlineArchivedReader,
+  transcriptCacheHubScope,
+} from "./outlineTranscriptSync";
 import { SESSION_CACHE_DATABASE_VERSION } from "./sessionCacheSchema";
 import {
   bumpCacheEpochRow,
@@ -32,6 +37,7 @@ import {
 import {
   MemoryTranscriptCachePort,
   outlineRow,
+  type TranscriptCacheArchiveLookup,
   type TranscriptCachePort,
   transcriptCacheKey,
   turnRow,
@@ -50,6 +56,7 @@ interface CacheTestOptions {
   ttlMs?: number;
   now?: () => number;
   lookupDeadlineMs?: number;
+  archiveLookup?: TranscriptCacheArchiveLookup;
 }
 
 interface CacheHarness {
@@ -379,6 +386,38 @@ function entries(items: readonly CachedOutlineItem[]): number[] {
   return items.map((item) => item.position.entry);
 }
 
+it("outlineCacheArchiveLookup maps meta refs and limits lookup to the current hub scope", () => {
+  const hub = transcriptCacheHubScope();
+  const seen: string[] = [];
+  setOutlineArchivedReader((ref) => {
+    seen.push(ref);
+    return ref === "local:s1" ? false : undefined;
+  });
+  try {
+    const canonical = sessionMeta(INCARNATION, {
+      hubScope: hub,
+      sessionId: "local:s1",
+      requestedRefs: ["local:s1", "s1"],
+    });
+    expect(outlineCacheArchiveLookup(canonical)).toBe(false);
+    const fallbackRef = sessionMeta(INCARNATION, {
+      hubScope: hub,
+      sessionId: "session-1",
+      requestedRefs: ["local:s1"],
+    });
+    expect(outlineCacheArchiveLookup(fallbackRef)).toBe(false);
+    const otherHub = sessionMeta(INCARNATION, {
+      hubScope: "other-hub",
+      sessionId: "local:s1",
+      requestedRefs: ["local:s1"],
+    });
+    expect(outlineCacheArchiveLookup(otherHub)).toBeUndefined();
+    expect(seen).toEqual(["local:s1", "session-1", "local:s1"]);
+  } finally {
+    setOutlineArchivedReader(() => undefined);
+  }
+});
+
 describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
   const opened: CacheHarness[] = [];
 
@@ -438,6 +477,28 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
     expect(found.fence.clearEpoch).toBe(0);
     expect(found.fence.refGenerations[REF]).toBe(0);
     expect((await cache.getSessionByRef(HUB, "missing-ref")).session).toBeUndefined();
+  });
+
+  it("uses a live archive lookup for lookups and falls back to the stored flag", async () => {
+    let live: boolean | undefined = false;
+    const hubs: string[] = [];
+    const cache = port({
+      archiveLookup: (meta) => {
+        hubs.push(meta.hubScope);
+        return meta.sessionId === SESSION ? live : undefined;
+      },
+    });
+    const key = transcriptCacheKey(HUB, HOST, SESSION, INCARNATION);
+    expect(
+      await cache.putOutline(
+        outlineWrite({ meta: sessionMeta(INCARNATION, { archived: true }), items: [outlineItem(1)] }),
+      ),
+    ).toBe("applied");
+    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(false);
+    expect((await cache.getSessionByRef(HUB, REF)).session?.meta.archived).toBe(false);
+    live = undefined;
+    expect((await cache.getSession(HUB, key)).session?.meta.archived).toBe(true);
+    expect(hubs).toContain(HUB);
   });
 
   it("refuses writes captured before a ref deletion and keeps the tombstone across deletion", async () => {
@@ -843,6 +904,34 @@ describe.each(CACHE_CASES)("%s transcript cache", (_kind, create) => {
       expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
       expect((await cache.getSession(HUB, freshKey)).session).toBeDefined();
       expect(await cache.count(HUB)).toBe(2);
+    });
+
+    it("uses the live archive lookup for TTL expiry and falls back to the stored flag", async () => {
+      let now = NOW;
+      let live: boolean | undefined = false;
+      const cache = port({
+        ttlMs: 1_000,
+        now: () => now,
+        archiveLookup: (meta) => (meta.sessionId === "session-archived" ? live : undefined),
+      });
+      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+      const unarchivedKey = transcriptCacheKey(HUB, HOST, "session-unarchived", "inc-u");
+      expect(
+        await cache.putOutline(otherSessionWrite(archivedKey, "ref-archived", "session-archived", "inc-a", true)),
+      ).toBe("applied");
+      expect(
+        await cache.putOutline(otherSessionWrite(unarchivedKey, "ref-unarchived", "session-unarchived", "inc-u")),
+      ).toBe("applied");
+      now = NOW + 5_000;
+      expect(await cache.count(HUB)).toBe(2);
+      live = undefined;
+      expect(await cache.count(HUB)).toBe(1);
+      const freshKey = transcriptCacheKey(HUB, HOST, "session-fresh", "inc-f");
+      expect(await cache.putOutline(otherSessionWrite(freshKey, "ref-fresh", "session-fresh", "inc-f"))).toBe(
+        "applied",
+      );
+      expect((await cache.getSession(HUB, archivedKey)).session).toBeUndefined();
+      expect((await cache.getSession(HUB, unarchivedKey)).session).toBeDefined();
     });
   }
 
@@ -1463,6 +1552,48 @@ describe("IndexedDBTranscriptCachePort", () => {
         if ((await cache.getBodies(HUB, key, [`body-${index}`])).size > 0) remaining += 1;
       }
       expect(remaining).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the live archive lookup to rank housekeeping victims", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let now = NOW;
+      const archivedKey = transcriptCacheKey(HUB, HOST, "session-archived", "inc-a");
+      const archivedRef = "ref-archived";
+      const cache = port({
+        maxBytes: 10,
+        now: () => now,
+        archiveLookup: (meta) => (meta.requestedRefs.includes(archivedRef) ? false : undefined),
+      });
+      const liveKeys: string[] = [];
+      for (let index = 0; index < 19; index += 1) {
+        now = NOW + index;
+        const key = transcriptCacheKey(HUB, HOST, `live-${index}`, "inc");
+        const ref = `ref-${index}`;
+        liveKeys.push(key);
+        expect(
+          await cache.putOutline(
+            otherSessionWrite(key, ref, `live-${index}`, "inc", false, [outlineItem(1)], NOW + index),
+          ),
+        ).toBe("applied");
+        expect(await putBody(cache, key, body(`body-${index}`, 1, 1), ref)).toBe("applied");
+      }
+      now = NOW + 100;
+      expect(
+        await cache.putOutline(
+          otherSessionWrite(archivedKey, archivedRef, "session-archived", "inc-a", true, [outlineItem(1)], now),
+        ),
+      ).toBe("applied");
+      expect(await putBody(cache, archivedKey, body("archived-1", 1, 1), archivedRef)).toBe("applied");
+      now = NOW + 200;
+      expect(await cache.putOutline(outlineWrite({ items: [outlineItem(1)] }))).toBe("applied");
+      await settleHousekeeping();
+
+      expect((await cache.getBodies(HUB, archivedKey, ["archived-1"])).has("archived-1")).toBe(true);
+      expect((await cache.getBodies(HUB, liveKeys[0]!, ["body-0"])).size).toBe(0);
     } finally {
       vi.useRealTimers();
     }
