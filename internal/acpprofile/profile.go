@@ -271,6 +271,11 @@ func (p Profile) Environment(parent []string) []string {
 		// manual entry keeps the environment it configured.
 		out = append(out, "CODEX_PATH="+p.agentPath)
 	}
+	if p.ID == "pi" && p.agentPath != "" && p.binDir != "" {
+		// The managed pi connector runs the operator's Pi and relies on Evener
+		// to grant children; a manual entry keeps its configured environment.
+		out = append(out, "PI_ACP_PI_BIN="+p.agentPath, "PI_ACP_SUBAGENTS=0")
+	}
 	return out
 }
 

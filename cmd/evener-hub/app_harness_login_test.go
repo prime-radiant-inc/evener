@@ -15,7 +15,7 @@ func TestHarnessLoginCommandRunsOnOwningHost(t *testing.T) {
 		id, adapter, cli, args string
 		managed                bool
 	}{
-		{"pi", "pi-acp", "pi-acp", "--terminal-login", true},
+		{"pi", "pi-acp", "pi", "", true},
 		{"opencode", "opencode", "opencode", "auth|login", false},
 		{"codex", "codex-acp", "codex", "login", true},
 		{"antigravity", "agy", "agy", "acp|--login", false},

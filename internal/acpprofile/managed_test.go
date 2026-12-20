@@ -255,29 +255,19 @@ func TestNodeConnectorReportsMissingNode(t *testing.T) {
 	}
 }
 
-func TestLoginCommandResolvesConnectorFromManagedAndAgentsFromPath(t *testing.T) {
+func TestLoginCommandResolvesAgentsFromPath(t *testing.T) {
 	root, pathDir := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", pathDir)
 	managedRoot := filepath.Join(root, "harnesses", "pi", "bin")
 	piConnector := installAdapter(t, managedRoot, "pi-acp")
-	installAdapter(t, pathDir, "pi")
+	pi := installAdapter(t, pathDir, "pi")
 	codexConnector := installAdapter(t, filepath.Join(root, "harnesses", "codex", "bin"), "codex-acp")
 	codex := installAdapter(t, pathDir, "codex")
 	opencode := installAdapter(t, pathDir, "opencode")
 
 	got := (Profile{ID: "pi", Command: piConnector, binDir: managedRoot}).loginCommand(absolutePathEntries(os.Getenv("PATH")))
-	if !strings.Contains(got, piConnector) || !strings.Contains(got, "--terminal-login") || !strings.HasPrefix(got, "PATH=") {
+	if !strings.Contains(got, pi) || strings.Contains(got, piConnector) || !strings.HasPrefix(got, "PATH=") {
 		t.Fatalf("pi login = %q", got)
-	}
-	// The login tool runs by its absolute managed path, but PATH is the
-	// operator's alone: a leftover bundled runtime in the managed directory
-	// must not shadow the one the operator installed.
-	printedPath, _, _ := strings.Cut(strings.TrimPrefix(got, "PATH="), " ")
-	if strings.Contains(printedPath, managedRoot) {
-		t.Fatalf("managed directory on the login PATH: %q", got)
-	}
-	if !strings.Contains(printedPath, pathDir) {
-		t.Fatalf("operator PATH missing from the login command: %q", got)
 	}
 	if got := (Profile{ID: "codex", Command: codexConnector, binDir: filepath.Dir(codexConnector)}).loginCommand(absolutePathEntries(os.Getenv("PATH"))); !strings.Contains(got, codex) || strings.Contains(got, filepath.Dir(codexConnector)) {
 		t.Fatalf("codex login resolved outside PATH: %q", got)
