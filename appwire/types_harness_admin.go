@@ -82,10 +82,10 @@ type HarnessOperation struct {
 
 // HarnessDiagnostic is a failed harness launch. Each key mirrors the record's
 // snake_case key, plus Headline, the line a report leads with. Path, Account,
-// DeclaredEnv, Peer, Stderr and Error are the Detail tier and are absent from
-// the summary on a Settings row. Class and Launcher are open strings so a new
-// class needs no client change. Time is Unix epoch milliseconds, omitted when
-// the record has none.
+// DeclaredEnv, Peer, Stderr, Error and Resolution.RegistryError are the Detail
+// tier and are absent from the summary on a Settings row. Class and Launcher are
+// open strings so a new class needs no client change. Time is Unix epoch
+// milliseconds, omitted when the record has none.
 type HarnessDiagnostic struct {
 	ID                string            `json:"id"`
 	Time              int64             `json:"time,omitempty"`
@@ -147,7 +147,10 @@ type HarnessResolution struct {
 	Missing          *HarnessMissing    `json:"missing,omitempty"`
 	LaunchBlocked    bool               `json:"launchBlocked,omitempty"`
 	Shadowed         []HarnessCandidate `json:"shadowed,omitempty"`
-	RegistryError    string             `json:"registryError,omitempty"`
+	// RegistryError is Evener's own registry parse error. It can quote the
+	// offending token of a manual entry, so it is Detail tier only and absent
+	// from the summary.
+	RegistryError string `json:"registryError,omitempty"`
 }
 
 type HarnessDiagnosticParams struct {
