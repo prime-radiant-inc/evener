@@ -376,7 +376,7 @@ private struct TranscriptPage: View {
                 if !headingMoving, phase == .interacting || phase == .decelerating {
                     if new.reachedEnd(from: old) || new.readableTop <= 0.5 {
                         setHeadingHidden(false)
-                    } else if phase == .decelerating, old.atEnd,
+                    } else if phase == .decelerating, old.atEnd, !new.atEnd,
                               old.viewportHeight == new.viewportHeight,
                               new.scrolledBack(from: old) {
                         // A finger can lift while the latest message is still
