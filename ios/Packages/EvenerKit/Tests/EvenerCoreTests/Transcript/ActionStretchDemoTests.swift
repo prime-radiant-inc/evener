@@ -92,6 +92,10 @@ import Testing
         presentation.beginFind()
         presentation.setFindQuery("xcrun simctl launch", near: nil)
         #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications == [reminder])
+        // Words of the ending match its row, which has nothing to open.
+        presentation.setFindQuery("Launch_Tidewater", near: nil)
+        #expect(presentation.find?.results.contains { $0.id.block == steer.id } == true)
+        #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
         presentation.endFind()
         #expect(presentation.blocks.first { $0.id == steer.id }?.openNotifications.isEmpty == true)
     }
