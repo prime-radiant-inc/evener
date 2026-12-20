@@ -372,16 +372,16 @@ extension TranscriptBlock {
                 let call = members.first { $0.countsAsAction } ?? head
                 append(id, .actionGroup(tally, isOpen: open), row: call, joins: .machinery(head.turnId))
                 let header = blocks.count - 1
-                // A closed group's rows only Find reveals stand after it on
-                // their own.
-                var revealed: [TranscriptRow] = []
-                for member in members {
-                    guard open else {
-                        // A closed group stands for everything it hides.
-                        lastBlock[member.transcriptKey ?? member.id] = header
-                        if member.revealedByFind { revealed.append(member) }
-                        continue
+                guard open else {
+                    // A closed group stands for everything it hides. Its
+                    // rows only Find reveals stand after it on their own.
+                    for member in members { lastBlock[member.transcriptKey ?? member.id] = header }
+                    for member in members where member.revealedByFind {
+                        if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
                     }
+                    continue
+                }
+                for member in members {
                     let first = blocks.count
                     if member.isOrdinaryAction { appendStep(member) } else { appendRow(member) }
                     for index in first..<blocks.count {
@@ -395,7 +395,6 @@ extension TranscriptBlock {
                     }
                 }
                 if blocks.count - 1 > header { blocks[blocks.count - 1].isLastMember = true }
-                for row in revealed { if row.isOrdinaryAction { appendStep(row) } else { appendRow(row) } }
             }
         }
 
