@@ -223,7 +223,7 @@ func TestOldPiReceiptsRequireReplacement(t *testing.T) {
 		name string
 		seed func(*testing.T) string
 	}{
-		{"stock npm-lock receipt", func(t *testing.T) string { return seedOldPiNpmLock(t) }},
+		{"stock npm-lock receipt", seedOldPiNpmLock},
 		{"private-node bundle", func(t *testing.T) string {
 			return seedPiBundle(t, map[string]string{"pi": "agent", "node": "runtime"})
 		}},
