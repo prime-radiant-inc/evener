@@ -35,17 +35,23 @@ between turns, so it never splits a group.
 If a reading preset folds the time marker you stopped at, you stay at the
 action that replaced it.
 
-What you open or close stays that way, kept with your reading place for
-each conversation through leaving it, new work arriving, older history
-loading, reconnecting and a relaunch. Closing a group keeps what you opened
-inside it, each notification a steer delivers folds on its own, and a
-preview you grew with Show more stays grown. A change in this phone's
-Settings that changes the level it shows (picking a level, following the
-mobile default again, saving or editing the mobile default) sets every row
-of every conversation to that level's defaults: at once in the one you
-read, and in the others by the time they are next shown. Nothing else does.
-A new mobile default from the hub, saved on another device or read as the
-phone connects, shows at once and keeps what you opened. Find opens what matches and shows
+What you open or close in the recorded transcript stays that way, kept
+with your reading place for each conversation through leaving it, new work
+arriving, older history loading, reconnecting and a relaunch. A warning the
+conversation could not place in a turn keeps what you set only while the
+app keeps that conversation's thread. Closing a group keeps what you opened
+inside it, a reminder that folds opens and closes apart from the
+notifications delivered with it, and a preview you grew with Show more stays grown.
+
+The phone shows its own level if you picked one, else a mobile default it
+saved that has not reached the hub yet, else the hub's mobile default. While
+it follows the mobile default, a new one from the hub, saved on another
+device or read as the phone connects, shows at once and keeps what you
+opened. A change in this phone's Settings that changes the level it shows
+(picking a level, following the mobile default again, saving, editing or
+discarding a mobile default) sets every row of every conversation to that
+level's defaults: at once in the one you read, and in the others by the
+time they are next shown. Nothing else does. Find opens what matches and shows
 rows the level hides without counting them. Such a row changes no group:
 inside an open group it is listed among its members, and otherwise it
 stands on its own. Find puts everything back when it closes.
