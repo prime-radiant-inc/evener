@@ -7,9 +7,9 @@
   "boards": {
     "Main.dc.html": {"x": 0, "y": 0, "w": 1816, "h": 1330, "title": "1 Diagnosis"},
     "Foundations.dc.html": {"x": 1896, "y": 0, "w": 1560, "h": 2170, "title": "2 Foundations"},
-    "RowsFold.dc.html": {"x": 0, "y": 2510, "w": 1480, "h": 3633, "title": "3 Rows that open in place"},
+    "RowsFold.dc.html": {"x": 0, "y": 2510, "w": 1480, "h": 3760, "title": "3 Rows that open in place"},
     "RowsLinks.dc.html": {"x": 1560, "y": 2510, "w": 1480, "h": 3016, "title": "4 Link rows, markers, cards"},
-    "RowsFoldDark.dc.html": {"x": 3120, "y": 2510, "w": 1480, "h": 3633, "title": "5 Rows that open in place, dark"},
+    "RowsFoldDark.dc.html": {"x": 3120, "y": 2510, "w": 1480, "h": 3760, "title": "5 Rows that open in place, dark"},
     "RowsLinksDark.dc.html": {"x": 4680, "y": 2510, "w": 1480, "h": 3016, "title": "6 Link rows, markers, cards, dark"},
     "Voice.dc.html": {"x": 0, "y": 6495, "w": 1920, "h": 1730, "title": "7 The agent speaking outside a reply"},
     "Decided.dc.html": {"x": 0, "y": 8565, "w": 2234, "h": 1488, "title": "8 Decided: levels stay, taps as today"},
