@@ -535,9 +535,11 @@ opened stays open per conversation on the phone, across leaving, reopening
 and a relaunch. Each notice folds alone. Only a level change made on the
 phone resets what is open.
 
-An opened notice can be copied: "Its words can be selected, and touch and
-hold copies the whole notice, as a sent message does. A tap still folds
-it." (board 3).
+A long notice has the sent message's menu on touch and hold, folded or
+opened: Quote in reply, Select text…, Copy, Share. Copy takes the whole
+notice, and Select text… opens the sheet where any range can be picked. In
+a read-only transcript of another agent the menu is Copy and Share only
+(board 3). A tap still folds and opens it.
 
 The taps are: a stretch's count line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
@@ -679,7 +681,10 @@ the same change.
 | A command on a call's line never shows a character that is not in it | A long word in a command can still be hyphenated when it wraps |
 | An opened call's error wraps (board 3) | `CallPreviewLinesView` sets an error one line each, cut at the edge like output (`InlineToolPreview.errorText`) |
 | Code in an opened call's preview is cut at the edge (board 14) | A fenced block in a preview that is not compact (an outgoing message, a whiteboard note, a `delegate_send` result, an error that is not all words) goes through `MarkdownView` and wraps, because `ToolPreviewSection` sets `wrapsToolContent` |
-| An opened notice's words can be selected, and touch and hold copies the whole notice, as on a sent message (board 3) | A long notice that opens in its own line (`NoticeWords.wholeText`) carries `messageMenu` (`MessageBubbles.swift`) on its fold `Button` in `FoldedNotice` (`NoticeViews.swift`), folded or open: Copy takes the whole notice wherever it is drawn. Its words are selected through the menu's Select text sheet, not in the line, which stays one button; the sheet is offered only where `ConversationView` supplies `messageQuotes`, so in a read-only transcript of another agent (`PushedView`, `AppShell.swift`) the menu has Copy and Share only, as on a sent message there. A notice whose body opens beneath its caption sets `textSelection(.enabled)` on that body and has no `messageMenu`: touch and hold selects a word of the body, and nothing copies the whole notice |
+| A launch page's head says "Stopped", plain with no mark, when the agent's run was stopped (board 19) | `EvidenceHeader` (`EvenerUI`'s `Evidence/EvidenceView.swift`) takes its state word from the call alone (`state`: Running while the call runs, Failed, a command's exit); nothing reads the launched agent's run state, so a stopped agent's page shows no state word. Session details does say it: `OverviewAgents.swift` reads "Stopped" from `row.stopped` |
+| A launch page's head says "Finished", plain with no mark, once the agent is done, and shows nothing only when the app does not know the agent's state (board 19) | A launch whose call completed shows no state word whether the agent finished or the app does not know. `InlineAgent` (`EvenerCore`'s `Transcript/InlineAgent.swift`) carries a target and a name, no state |
+| While the agent works the head shows the ring and Running; a failed run shows the diamond and Failed (board 19) | `EvidenceHeader.state` shows Running only while the call itself is running, and Failed only when the call failed with no error text; a launch whose call has completed shows neither for the agent's run |
+| The subject line names the call's subject: a job checked or stopped takes the job's command (an agent's job the agent's name), a watch inspected or cleared its note, a message its recipient's name, a named launch the name from the call's arguments (board 19) | `ToolEvidence.subject` (`EvidenceView.swift`) is nil for `.raw` and `.watch`, so `job_status`, `job_stop`, `job_watch`, `delegate_send`, `job_send_message` and `delegate` pages have no subject line. A message page without an agent row names its recipient as a "To" title in the body (`EvidenceBody.recordedCall`), not in the head. A removed saved link (`urls_remove`, `.housekeeping`) has no subject, as the board says |
 | Arrow, up-down and title-menu marks | Not in `EvenerDesign` |
 | The list row's lines (title, supporting, caption) | `MarkedRow` places mark and content; lines not named |
 | Task marks: 13 pt circles with a 1.6 pt `--ink2` stroke | `TaskRow` sets SF Symbols (`circle`, `circle.lefthalf.filled`, `checkmark.circle.fill`, `xmark.circle`) in `MarkColumn.glyphFont`, in ink, tertiary once finished |

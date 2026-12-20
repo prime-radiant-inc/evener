@@ -212,7 +212,7 @@ body{margin:0}
 .tk.wr tbody th{white-space:normal;width:48%}
 </style>
 </helmet>
-<div class="sheet L" style="width: 1800px; height: 3290px">
+<div class="sheet L" style="width: 1800px; height: 3555px">
 <h1 class="T" data-light-only>Evidence pages</h1>
 <p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). An evidence page is the full record of one call, reached from a row's Full details. Today each tool lays its page out its own way. Proposed, <b>every page has one shape: the title, the subject in SF Mono, the intent as the row showed it, one line of facts, then labelled blocks.</b> It reads as the row opened all the way. The six-line windows are the transcript's; here nothing is cut.</p>
 <div class="pans lo">
@@ -227,7 +227,7 @@ body{margin:0}
 <li><b>A one-file edit's block does not repeat the path.</b> Why: the subject line directly above it is the path.</li>
 <li><b>The job log has the same head</b> as a command: command, intent, state. Its title is "Job log". Why: today the title is the intent, cut off.</li>
 <li><b>The file reader's path reads from the working directory.</b> Why: the root-of-disk prefix is the same on every file.</li>
-<li><b>An agent's status moves to the facts line</b> with its ring. Why: today it is a field at the bottom under "Result".</li>
+<li><b>An agent's status moves to the facts line:</b> the ring and Running while it works, the diamond and Failed, plain Stopped with no mark when its run was stopped, and plain Finished with no mark once it is done. Why: today it is a field at the bottom under "Result". Every ending is said in words because the page also shows nothing when the app does not know the agent's state, so silence cannot mean done.</li>
 </ul>
 </div>
 <div class="pan">
@@ -246,6 +246,12 @@ body{margin:0}
 <ul class="ul">
 <li>None new. The working directory the file reader needs is already on Session info.</li>
 <li>Not proposed: grouping search results by file. The app has the tool's text, not parsed matches.</li>
+<li>A removed link's label or address. The call carries only the link's id and the list no longer has the link, so its page has no subject.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Evidence/</code>. The agent's transcript is the frame's (board 18).</li>
+<li>The head is one view shared by <code>EvidenceView</code>, <code>JobLogView</code> and the agent evidence.</li>
 </ul>
 </div>
 <div class="pan">
@@ -263,10 +269,13 @@ body{margin:0}
 </tbody>
 </table>
 <p class="w">"Started a delegate" is the one place these pages say delegate; everywhere else the app says agent. Decided: the page reads "Started an agent".</p>
-<p class="h" style="padding-top:8px">For the implementer</p>
+<p class="h" style="padding-top:8px">The subject line</p>
 <ul class="ul">
-<li>Folder: <code>EvenerUI/Evidence/</code>. The agent's transcript is the frame's (board 18).</li>
-<li>The head is one view shared by <code>EvidenceView</code>, <code>JobLogView</code> and the agent evidence.</li>
+<li>The subject is the thing the call is about, by a name a person would know it by: a path, a command, a pattern, an address, a skill's or an agent's name.</li>
+<li>A job checked or stopped: the job's command, found in the session's jobs by the id the call names. For an agent's job, the agent's name.</li>
+<li>A watch inspected or cleared: its note, which is also its row's title in Session details (board 20). The call's result carries it.</li>
+<li>A message: the recipient's name. A launch that names its agent: that name from the moment the call starts, read from the call's arguments.</li>
+<li>An id is never the subject of a call's page. When the app cannot name the thing, the page has no subject line: the head is the intent and the facts, and the id stays under Arguments. The job log is the one exception: it is a page about one job, and with no known command it is headed by that job's id.</li>
 </ul>
 </div>
 </div>
@@ -394,6 +403,8 @@ body{margin:0}
 </div>
 <ul class="ul lo">
 <li>The agent's name is the subject. Its state sits on the facts line with the ring, and the "Result / Status" field goes.</li>
+<li>Once the agent is done the facts line reads "Finished", plain words with no mark, where Running sits here. A run that was stopped reads "Stopped" the same way, the word Session details uses. If the app does not know the agent's state, the line holds the facts alone.</li>
+<li>The launch call's own state comes first: while the call runs or when it failed, the line says that. Only then does it say the agent's.</li>
 <li>Both rows are the one link row. Today their chevrons differ in weight and colour.</li>
 </ul>
 </section>
@@ -474,7 +485,7 @@ body{margin:0}
 </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3290}}'>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3555}}'>
 class Component extends DCLogic {
 renderVals() {
 return {};
