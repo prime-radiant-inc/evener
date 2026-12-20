@@ -626,6 +626,7 @@ carries an identifier: a dotted path, area first, in lower camel case.
 | `transcript.watch.progress`, `.match` | A watch's progress update or output match, in place of `transcript.go.watch` |
 | `transcript.watch.result`, `transcript.agents.more`, `evidence.agents.more` | A recorded watch that opens nothing; the button that shows the rest of a long recorded agent list |
 | `overview.watch.go.job` | The job a watch watches, on the watch's details |
+| `overview.watch.notifies`, `.created`, `.ended` | A watch's facts on its details: whom it notifies (this session; absent if the receiver is any other), when it was created, why it ended |
 | `transcript.saved` | The bar over a transcript drawn from its saved copy while the hub cannot confirm it (out of reach, or the check failed) |
 | `transcript.pending`, `transcript.moreQueued` | A message waiting to reach the agent; the count of queued ones not shown |
 | `transcript.jumpToLatest`, `transcript.newBelow`, `transcript.jumpToApproval` | Return to the live end or jump directly to a pending approval from history |
@@ -709,6 +710,15 @@ ios/scripts/capture-screen.sh --appearance dark --out ios/build/screenshots/boar
 Run `ios/scripts/capture-screen.sh --help` for text sizes, the Duo's two
 displays, and capturing without relaunching.
 
+The design boards in `ios/design/boards/` that have sources in
+`ios/design/src/` are built from them. After editing a source, rebuild the
+boards and commit both; CI runs the check:
+
+```sh
+ios/scripts/build-design-boards.py           # rebuild the boards from their sources
+ios/scripts/build-design-boards.py --check   # write nothing; name each board that differs
+```
+
 ## Look at pairing
 
 A debug build opens each pairing screen directly in a scripted state:
@@ -738,5 +748,9 @@ This writes the light, dark and tinted icons into the asset catalog's
 ## Where things are
 
 See [AGENTS.md](AGENTS.md) for the module layout and the rules the code
-follows, and [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
-for what the app is and why.
+follows, [the product docs](../docs/product/README.md) for what the app
+does, [the design](../docs/superpowers/specs/2026-12-01-evener-ios-native-design.md)
+for the app's original design and why (the product docs and the app hold
+where it differs, as with Transcript verbosity), and [the design system
+guide](design/README.md) for how it looks: the design boards and how they
+map to `EvenerDesign`.

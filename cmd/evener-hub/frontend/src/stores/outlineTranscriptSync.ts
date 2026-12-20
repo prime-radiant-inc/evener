@@ -53,6 +53,53 @@ import {
 
 /** The outline page size an outline-capable peer serves. */
 export const OUTLINE_ITEM_LIMIT = 1000;
+export const TRANSCRIPT_ITEM_PAGE_SIZE = 40;
+
+/** Items are ordered within each turn, but a reopened turn can overlap later ones. */
+export function outlineBounds(turns: readonly TurnModel[]) {
+  let first: ThreadItemPosition | undefined;
+  let last: ThreadItemPosition | undefined;
+  let interleaved = false;
+  for (const turn of turns) {
+    const start = turn.items[0]?.position;
+    if (!start) continue;
+    const end = turn.items.at(-1)?.position ?? latestPosition(turn.items);
+    if (last && comparePositions(start, last) < 0) interleaved = true;
+    if (comparePositions(start, first) < 0) first = start;
+    if (!last || comparePositions(end, last) > 0) last = end;
+  }
+  return { first, last, interleaved };
+}
+
+/** Retain empty turn scalars and the requested end of the positioned window. */
+export function limitOutlineTurns(turns: TurnModel[], limit: number, keep: "oldest" | "newest"): TurnModel[] {
+  const excess = turns.reduce((count, turn) => count + turn.items.length, 0) - limit;
+  if (excess <= 0) return turns;
+  let skip = keep === "newest" ? excess : 0;
+  if (outlineBounds(turns).interleaved) {
+    const ordered = turns.flatMap((turn) => turn.items).sort((a, b) => comparePositions(a.position, b.position));
+    const selected = new Set(ordered.slice(skip, skip + limit));
+    return turns.flatMap((turn) => {
+      const items = turn.items.filter((item) => selected.has(item));
+      if (items.length === turn.items.length) return [turn];
+      return items.length ? [{ ...turn, items }] : [];
+    });
+  }
+  const retained: TurnModel[] = [];
+  for (const turn of turns) {
+    const count = turn.items.length;
+    if (!count) {
+      retained.push(turn);
+      continue;
+    }
+    const start = Math.min(count, skip);
+    const end = Math.min(count, start + limit);
+    skip -= start;
+    limit -= end - start;
+    if (end > start) retained.push(end - start === count ? turn : { ...turn, items: turn.items.slice(start, end) });
+  }
+  return retained;
+}
 /** Live frames coalesce into one cache write per window. */
 export const OUTLINE_LIVE_WRITE_DEBOUNCE_MS = 250;
 /** The lookup a first paint may spend before the network read owns the open. */
@@ -313,7 +360,7 @@ interface PendingLive {
 }
 
 export interface OutlineSession {
-  readonly client: AppwireClientLike | undefined;
+  client: AppwireClientLike | undefined;
   readonly ref: string;
   readonly hubScope: string;
   readonly cacheKey: string;
@@ -338,8 +385,10 @@ export interface OutlineSession {
   /** The display scalars and overlay the next write commits. */
   header: CachedSessionHeader | undefined;
   hydrator: BodyHydrator;
-  /** Older pages a prefetch already read, keyed by the cursor they answered. */
-  prefetchedOlder: Map<string, ThreadTurnsListResponse>;
+  /** Only a requested page refused by storage may appear before it commits. */
+  prefetchedOlder: Map<string, { response: ThreadTurnsListResponse; requested: boolean }>;
+  readerPageSize: number;
+  readonly readers: Set<(changes?: { items: ItemModel[]; turns: TurnModel[] }) => void>;
   pending: PendingLive;
   paused: boolean;
 }
@@ -424,6 +473,7 @@ export function settleOutlineWritesForTests(): Promise<void> {
 
 let suppressionReader: (ref: string) => boolean = () => false;
 let repairRequester: ((client: AppwireClientLike, ref: string) => void) | undefined;
+let onCommitted: ((session: OutlineSession, prefetchedCursor?: string) => void) | undefined;
 let archivedReader: (ref: string) => boolean | undefined = () => undefined;
 
 function sharedAdmission(): EntryWriteAdmission {
@@ -448,6 +498,26 @@ export function setOutlineArchivedReader(reader: (ref: string) => boolean | unde
 /** Install the store's authoritative repair-read requester. */
 export function setOutlineRepairRequester(requester: (client: AppwireClientLike, ref: string) => void): void {
   repairRequester = requester;
+}
+
+export function setOutlineCommitListener(listener: NonNullable<typeof onCommitted>): void {
+  onCommitted = listener;
+}
+
+function publishCommitted(session: OutlineSession, write: OutlineCacheWrite): void {
+  if (localOutlineSession(session.ref) !== session) return;
+  session.oldest ??= earliestPosition(write.items.map((row) => row.item));
+  if (session.readers.size) {
+    const changes =
+      write.mode === "replace"
+        ? undefined
+        : {
+            items: write.items.map((row) => normalizeItemToOutline(row.item)),
+            turns: write.turns.map((row) => ({ ...row.metadata, id: row.turnId, items: [] })),
+          };
+    for (const reader of session.readers) reader(changes);
+  }
+  if (session.pending.items.size === 0 && session.pending.turns.size === 0) onCommitted?.(session);
 }
 
 export interface OutlineOpen {
@@ -498,6 +568,7 @@ export async function openCachedOutline(
     stillValid?: () => boolean;
     threadId?: string;
     preview?: Promise<OutlineOpen | undefined>;
+    windowLimit?: number;
   } = {},
 ): Promise<OutlineOpen | undefined> {
   if (client !== undefined && !outlineProtocolEnabled(client)) return undefined;
@@ -505,10 +576,22 @@ export async function openCachedOutline(
   const port = tryCurrentTranscriptCachePort();
   if (port === undefined) return undefined;
   const hubScope = transcriptCacheHubScope();
+  const preview = options.preview && (await options.preview);
   const captured = options.preview
-    ? await options.preview.then((open) => open && { fence: open.fence, session: open.cached })
+    ? preview && { fence: preview.fence, session: preview.cached }
     : await withTimeout(
-        port.getSessionByRef(hubScope, ref, options.readerOpened === true).catch(() => undefined),
+        (port.readOutlineWindow
+          ? port
+              .readOutlineWindow(
+                hubScope,
+                ref,
+                options.windowLimit ?? TRANSCRIPT_ITEM_PAGE_SIZE,
+                undefined,
+                options.readerOpened,
+              )
+              .then(({ fence, window }) => ({ fence, session: window }))
+          : port.getSessionByRef(hubScope, ref, options.readerOpened === true)
+        ).catch(() => undefined),
         OUTLINE_OPEN_LOOKUP_MS,
         undefined as { fence: CacheFence; session?: CachedSessionOutline } | undefined,
       );
@@ -542,6 +625,7 @@ export async function openCachedOutline(
   const session = ensureSession({
     client,
     ref,
+    preview: preview?.heldSnapshot && preview.session,
     fence: captured.fence,
     authority,
     cacheKey: cached.meta.cacheKey,
@@ -556,14 +640,96 @@ export async function openCachedOutline(
   session.authority = authority;
   session.held = { incarnation: cached.meta.incarnation, length: cached.meta.snapshotLength };
   const model = cachedModel(cached, options.now ?? Date.now());
-  session.oldest = earliestPosition(model.history?.turns.flatMap((turn) => turn.items) ?? []);
+  session.oldest = meta.oldestOutlinePosition ?? cached.items[0]?.position;
   return {
     fence: captured.fence,
     cached,
-    heldSnapshot: { incarnation: cached.meta.incarnation, length: cached.meta.snapshotLength },
+    ...(!port.readOutlineWindow || validatedWindow(cached) ? { heldSnapshot: session.held } : {}),
     model,
     session,
   };
+}
+
+function validatedWindow(cached: CachedSessionOutline): boolean {
+  if (cached.meta.outlineValidated !== true) return false;
+  if (cached.items.length === 0 && cached.meta.oldestOutlinePosition !== undefined) return false;
+  return comparePositions(cached.items.at(-1)?.position, cached.meta.newestOutlinePosition) === 0;
+}
+
+/** A refused write pauses new reads but leaves already displayed pages usable. */
+export function readerOutlineSession(ref: string): OutlineSession | undefined {
+  const session = sessions.get(ref);
+  return session?.cacheWritten && !suppressionReader(ref) && tryCurrentTranscriptCachePort()?.readOutlineWindow
+    ? session
+    : undefined;
+}
+
+/** The durable frontier belongs to the session, not to a pane's visible rows. */
+export function localOutlineSession(ref: string): OutlineSession | undefined {
+  const session = readerOutlineSession(ref);
+  return session?.paused ? undefined : session;
+}
+
+// Clear retires the local page, but its lower bound still proves which rows
+// the display trimmed. The server cursor (or end) borders that wider range.
+export function clearedOutlineGap(ref: string, model: ThreadModel) {
+  if (!model.capabilities?.pageBefore || !suppressionReader(ref)) return;
+  const session = sessions.get(ref);
+  const history = model.history;
+  if (
+    !session?.oldest ||
+    !history ||
+    history.incarnation !== session.storedAuthority.incarnation ||
+    history.bootGeneration !== session.storedAuthority.bootGeneration ||
+    history.epoch !== session.storedAuthority.epoch
+  )
+    return;
+  const before = outlineBounds(history.turns).first;
+  if (before && comparePositions(session.oldest, before) < 0) return { session, before };
+}
+
+export async function readLocalOutlinePage(
+  session: OutlineSession,
+  edge: { before: ThreadItemPosition } | { after: ThreadItemPosition },
+) {
+  const { ref, storedAuthority } = session;
+  const read = () => readFencedOutlinePage(session, edge);
+  const page = await read();
+  if (localOutlineSession(ref) !== session) return;
+  // A live write can advance the cut between the range and fence reads.
+  // Give that request one turn between writes, even on a busy thread.
+  return session.storedAuthority === storedAuthority ? page : serializeRefWrite(ref, read);
+}
+
+async function readFencedOutlinePage(
+  session: OutlineSession,
+  edge: { before: ThreadItemPosition } | { after: ThreadItemPosition },
+) {
+  const port = tryCurrentTranscriptCachePort();
+  if (!port?.readOutlineWindow) return;
+  const { ref, hubScope, storedAuthority } = session;
+  const result = await port.readOutlineWindow(hubScope, ref, session.readerPageSize, edge);
+  const cached = result.window;
+  if (
+    !cached?.meta.cachedHeader ||
+    cached.meta.cacheKey !== session.cacheKey ||
+    !cached.meta.requestedRefs.includes(ref) ||
+    cached.meta.incarnation !== session.incarnation ||
+    cached.meta.bootGeneration !== storedAuthority.bootGeneration ||
+    cached.meta.epoch !== storedAuthority.epoch ||
+    cached.meta.snapshotLength !== storedAuthority.snapshotLength ||
+    !fencesEqual(result.fence, session.fence)
+  )
+    return;
+  const fence = await port.readFence(hubScope, cached.meta.requestedRefs);
+  if (
+    localOutlineSession(ref) !== session ||
+    session.storedAuthority !== storedAuthority ||
+    hubScope !== transcriptCacheHubScope() ||
+    !fencesEqual(result.fence, fence)
+  )
+    return;
+  return { turns: cachedModel(cached, Date.now()).history?.turns ?? [], more: result.more };
 }
 
 function authorityOf(response: {
@@ -748,6 +914,7 @@ async function readOutlineFenceNow(refs: readonly string[]): Promise<CacheFence 
 function ensureSession(input: {
   client: AppwireClientLike | undefined;
   ref: string;
+  preview?: OutlineSession;
   fence?: CacheFence;
   authority: CacheSourceAuthority;
   cacheKey?: string;
@@ -793,6 +960,13 @@ function ensureSession(input: {
     admission: sharedAdmission(),
     admissionOwner,
   });
+  // Only the exact preview whose fence we rechecked can carry its readers
+  // online. A replacement from the hub retires their pages at commit.
+  if (current && current === input.preview && !current.client && input.client) {
+    current.client = input.client;
+    current.hydrator = hydrator;
+    return current;
+  }
   const session: OutlineSession = {
     client: input.client,
     ref: input.ref,
@@ -813,6 +987,8 @@ function ensureSession(input: {
     header: input.header,
     hydrator,
     prefetchedOlder: new Map(),
+    readerPageSize: OUTLINE_ITEM_LIMIT,
+    readers: new Set(),
     pending: {
       items: new Map(),
       turns: new Map(),
@@ -876,7 +1052,7 @@ export function takePrefetchedOlderPage(ref: string, cursor: string): ThreadTurn
   const page = pages.get(cursor);
   if (page === undefined) return undefined;
   pages.delete(cursor);
-  return page;
+  return page.response;
 }
 
 /** Whether a v5 outline session (a cache-backed display) exists for the ref. */
@@ -981,6 +1157,7 @@ export function flushLiveWrite(session: OutlineSession): Promise<CacheWriteOutco
         session.cacheSnapshotLength = authority.snapshotLength;
         session.storedAuthority = { ...authority };
         session.held = { incarnation: authority.incarnation, length: authority.snapshotLength };
+        publishCommitted(session, write);
       }
       return outcome;
     }
@@ -1141,7 +1318,9 @@ async function commitOutlineReadNow(
     disk.meta.oldestOutlinePosition !== undefined &&
     windowOldest !== undefined &&
     comparePositions(disk.meta.oldestOutlinePosition, windowOldest) < 0 &&
-    !disk.items.some((row) => itemIsIdentityOnly(row.item));
+    (tryCurrentTranscriptCachePort()?.readOutlineWindow
+      ? validatedWindow(disk)
+      : !disk.items.some((row) => itemIsIdentityOnly(row.item)));
   const merge = deltaOnly || mergesWindow;
   // A merged same-cut row already holds the history below this window, so it
   // keeps its own completeness and older cursor; any other read states its own.
@@ -1188,6 +1367,7 @@ async function commitOutlineReadNow(
       session.prefetchedOlder.clear();
     }
     session.paused = false;
+    publishCommitted(session, write);
   } else if (outcome !== "session-missing" && outcome !== "source-authority" && outcome !== "ignored") {
     pauseOutlineSession(session, input.client, outcome);
   }
@@ -1416,6 +1596,7 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     itemLimit: OUTLINE_ITEM_LIMIT,
     cursor,
   });
+  if (sessions.get(ref) !== session) return;
   const outcome = await stashOlderOutlinePage(
     ref,
     {
@@ -1428,10 +1609,14 @@ export async function prefetchOlderOutlineChunk(ref: string, cursor: string): Pr
     cursor,
   );
   if (sessions.get(ref) === session && !suppressionReader(ref)) {
+    if (outcome === "applied" && localOutlineSession(ref) === session) {
+      onCommitted?.(session, cursor);
+      return outcome;
+    }
     // Hold the prefetched page by its cursor so the upcoming scroll-back
     // applies it directly instead of re-fetching the same page from the wire;
     // loadOlderTurns validates it through page admission and falls through if stale.
-    session.prefetchedOlder.set(cursor, response);
+    session.prefetchedOlder.set(cursor, { response, requested: false });
     while (session.prefetchedOlder.size > 3) {
       const oldest = session.prefetchedOlder.keys().next().value;
       if (oldest === undefined) break;
@@ -1453,11 +1638,12 @@ export function prefetchOlderOutlineAtMidpoint(
   model: ThreadModel,
   firstVisible: ThreadItemPosition | undefined,
 ): void {
+  if (historyFallback(model.servingFacts)) return;
   const session = sessions.get(ref);
   if (session === undefined || session.client === undefined || firstVisible === undefined || session.outlineComplete)
     return;
   const oldest = session.oldest;
-  const newest = latestPosition((model.history?.turns ?? []).flatMap((turn) => turn.items));
+  const newest = outlineBounds(model.history?.turns ?? []).last;
   if (oldest === undefined || newest === undefined) return;
   if (!shouldPrefetchOlderOutline({ outlineComplete: session.outlineComplete, oldest, newest, firstVisible })) return;
   const cursor = session.olderCursor ?? model.olderCursor;
@@ -1497,6 +1683,7 @@ export function hydrateOmittedAskUser(ref: string, model: ThreadModel): void {
 export async function clearOutlineCache(): Promise<{ committed: boolean; epoch: number }> {
   for (const session of sessions.values()) {
     session.paused = true;
+    session.cacheWritten = false;
     clearPendingLive(session);
   }
   try {
@@ -1534,6 +1721,7 @@ export async function deleteOutlineCacheRefs(refs: readonly string[]): Promise<v
     const session = sessions.get(ref);
     if (session !== undefined) {
       session.paused = true;
+      session.cacheWritten = false;
       clearPendingLive(session);
     }
   }
@@ -1577,6 +1765,7 @@ export function resetOutlineTranscriptSyncForTests(): void {
   outlineFallbackRefs.clear();
   resetOutlineWriteAdmissionForTests();
   repairRequester = undefined;
+  onCommitted = undefined;
   suppressionReader = () => false;
   archivedReader = () => undefined;
   portInstance?.close();

@@ -1073,6 +1073,7 @@ export {
   ITEM_OMISSION_TOLERANT_FIELDS,
   invalidateHistory,
   issueLatestWindowRead,
+  mergeHistory,
   mergeOlderItemPage,
   mergeSavedViewPage,
   mergeTailTurns,
@@ -1087,6 +1088,7 @@ export {
   readWindowBounds,
   withDisplay,
   withOlderFrontier,
+  withoutEphemeralFlushRows,
 } from "./transcriptHistory";
 export {
   copyItemTextPresence,

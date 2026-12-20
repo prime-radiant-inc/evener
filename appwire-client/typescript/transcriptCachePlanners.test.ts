@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import type { CachedOutlineItem, CachedSessionMeta, ItemModel, OutlineCacheWrite } from "./model";
-import { outlineRow, planOutlineWrite } from "./transcriptCachePlanners";
+import {
+  outlineRow,
+  planOutlineWrite,
+  type TranscriptOutlineRow,
+  type TranscriptTurnRow,
+  turnRow,
+} from "./transcriptCachePlanners";
 import { markItemIdentityOnly, markItemTextOmitted } from "./transcriptItems";
 
 const POSITION = { entry: 1, item: 0 };
@@ -48,6 +54,25 @@ function replaceWrite(items: readonly CachedOutlineItem[]): OutlineCacheWrite {
     items,
     turns: [],
   };
+}
+
+function plan(
+  write: OutlineCacheWrite,
+  stored?: CachedSessionMeta,
+  storedItems: readonly TranscriptOutlineRow[] = [],
+  storedTurns: readonly TranscriptTurnRow[] = [],
+) {
+  const result = planOutlineWrite({
+    write,
+    stored,
+    storedItems,
+    storedTurns,
+    clearEpoch: 0,
+    generations: {},
+    now: 1,
+  });
+  if (result.outcome !== "applied") throw new Error(`expected an applied plan, got ${result.outcome}`);
+  return result;
 }
 
 test("a real row at equal version replaces a stored identity-only row", () => {
@@ -128,4 +153,45 @@ test("an identity-only row never replaces a real row at equal version", () => {
   expect(plan.items).toHaveLength(1);
   expect(plan.items[0]?.identityOnly).toBeUndefined();
   expect(plan.items[0]?.item.text).toBe("real body");
+});
+
+function at(entry: number, text: string, identityOnly = false): CachedOutlineItem {
+  return { ...row(text, identityOnly), transcriptKey: `key_${entry}`, position: { entry, item: 0 } };
+}
+
+test("validation is set by a clean replacement, carried by clean writes, and cleared by poisoning", () => {
+  const poisonedReplacement = plan(replaceWrite([at(1, "", true), at(2, "real body")]));
+  expect(poisonedReplacement.meta.outlineValidated).not.toBe(true);
+  const clean = plan(replaceWrite([at(2, "real body")]), poisonedReplacement.meta);
+  expect(clean.meta.outlineValidated).toBe(true);
+  const delta = plan({ ...replaceWrite([at(3, "later")]), mode: "delta", baseSnapshotLength: 10 }, clean.meta);
+  expect(delta.meta.outlineValidated).toBe(true);
+  const poisoned = plan({ ...replaceWrite([at(4, "", true)]), mode: "delta", baseSnapshotLength: 10 }, delta.meta);
+  expect(poisoned.meta.outlineValidated).not.toBe(true);
+  const prepend = plan(
+    {
+      ...replaceWrite([at(0, "", true)]),
+      mode: "prepend",
+      expectedOldestPosition: { entry: 2, item: 0 },
+      pageSnapshotLength: 10,
+    },
+    clean.meta,
+  );
+  expect(prepend.meta.outlineValidated).not.toBe(true);
+  expect(plan(replaceWrite([at(5, "real body")]), poisoned.meta).meta.outlineValidated).toBe(true);
+});
+
+test("scalar-only turn ids persist until the turn's first item arrives", () => {
+  const empty = { turnId: "turn", version: 1, metadata: { status: "inProgress" as const, startedAt: undefined } };
+  const seeded = plan({ ...replaceWrite([]), turns: [empty] });
+  expect(seeded.meta.scalarOnlyTurnIds).toEqual(["turn"]);
+  const updated = plan(
+    { ...replaceWrite([]), mode: "delta", baseSnapshotLength: 10, turns: [{ ...empty, version: 2 }] },
+    seeded.meta,
+    [],
+    [turnRow("key", empty)],
+  );
+  expect(updated.meta.scalarOnlyTurnIds).toEqual(["turn"]);
+  const firstItem = plan({ ...replaceWrite([at(2, "first")]), mode: "delta", baseSnapshotLength: 10 }, updated.meta);
+  expect(firstItem.meta.scalarOnlyTurnIds).toBeUndefined();
 });

@@ -24,6 +24,7 @@ struct OverviewNotes: View {
                     .overviewRow()
             }
         }
+        .overviewSection()
         .onChange(of: focused) { _, focused in
             if focused { notes.focus() } else { notes.blur() }
         }
@@ -45,6 +46,7 @@ struct OverviewLinks: View {
                     .overviewRow()
             }
         }
+        .overviewSection()
         .alert(
             LocalizedStringResource("Couldn't remove the link", comment: "Title when removing a session link failed."),
             item: $removalFailed
@@ -230,17 +232,20 @@ private struct LinkRow: View {
             if let url = URL(string: link.url) { openURL(url) }
         } label: {
             MarkedRow {
-                Image(systemName: "link")
-                    .font(.system(.footnote, design: .default, weight: .medium))
-                    .foregroundStyle(Theme.inkSecondary)
-                    .accessibilityHidden(true)
+                RowGlyph(symbol: OverviewSection.links.symbol)
             } content: {
-                VStack(alignment: .leading, spacing: 2) {
+                // The end mark, not an accent title, says where a tap goes.
+                // A link saved without a label is titled by its address, set
+                // as the address line is, and the address is not repeated.
+                let titledByAddress = title == link.url
+                OverviewRowLines(end: end) {
                     Text(verbatim: title)
-                        .textStyle(.rowTitle)
-                        .foregroundStyle(Theme.accentInk)
+                        .textStyle(titledByAddress ? .code : .rowTitle)
+                        .fontWeight(.regular)
+                        .foregroundStyle(Theme.ink)
                         .lineLimit(2)
-                    if title != link.url {
+                } lines: {
+                    if !titledByAddress {
                         Text(verbatim: link.url)
                             .textStyle(.code)
                             .foregroundStyle(Theme.inkTertiary)
@@ -281,6 +286,14 @@ private struct LinkRow: View {
     private var title: String {
         let label = link.label.trimmingCharacters(in: .whitespacesAndNewlines)
         return label.isEmpty ? link.url : label
+    }
+
+    /// The session link handler this page sits under hands an external
+    /// address to the system and keeps every other one inside Evener, so the
+    /// mark asks the handler's own question.
+    private var end: OverviewRowEnd {
+        guard let url = URL(string: link.url), !MarkdownLinks.isExternal(url) else { return .leaves }
+        return .push
     }
 
     private func copy() {

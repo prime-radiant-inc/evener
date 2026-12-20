@@ -82,7 +82,7 @@ export function unseenOpeningTurnId(
   return boundary.dividerTurnId;
 }
 
-export function useSeenDivider(ref: string, model: ThreadModel | undefined): SeenBoundary {
+export function useSeenDivider(ref: string, model: ThreadModel | undefined, tail = model): SeenBoundary {
   // Decided during render, not in an effect: the transcript's opening scroll
   // placement runs in the layout effect of the same render that first has
   // turns, and has to see the boundary then.
@@ -97,9 +97,9 @@ export function useSeenDivider(ref: string, model: ThreadModel | undefined): See
   // the ref it is closing.
   const latestSeen = useRef<{ ref: string; turnId: string } | null>(null);
   useEffect(() => {
-    const turnId = model ? latestSettledTurnId(model) : undefined;
+    const turnId = tail ? latestSettledTurnId(tail) : undefined;
     if (turnId !== undefined) latestSeen.current = { ref, turnId };
-  }, [ref, model]);
+  }, [ref, tail]);
 
   useEffect(() => {
     return () => {

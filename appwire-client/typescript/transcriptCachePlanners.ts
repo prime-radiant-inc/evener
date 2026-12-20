@@ -18,6 +18,7 @@ import type {
 } from "./model";
 import { comparePositions } from "./model";
 import { withAskEvidence } from "./transcriptHistory";
+import { itemIsIdentityOnly } from "./transcriptItems";
 import type { ThreadItemPosition } from "./types.gen";
 
 /** A stored outline row: the shared record plus the keys a store needs. */
@@ -182,6 +183,10 @@ export function compareOutlineRows(left: TranscriptOutlineRow, right: Transcript
   return comparePositions(left.position, right.position) || left.transcriptKey.localeCompare(right.transcriptKey);
 }
 
+function rowIsIdentityOnly(row: CachedOutlineItem): boolean {
+  return row.identityOnly === true || itemIsIdentityOnly(row.item);
+}
+
 const encoder = new TextEncoder();
 
 function outlineBytesOf(items: readonly TranscriptOutlineRow[], turns: readonly TranscriptTurnRow[]): number {
@@ -212,6 +217,7 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
   let outlineComplete: boolean;
   let oldest: ThreadItemPosition | undefined;
   let requestedRefs: readonly string[];
+  let mergedIncomingItems: readonly CachedOutlineItem[] = incoming;
 
   if (write.mode === "replace") {
     cacheKey = write.cacheKey;
@@ -250,14 +256,17 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
       if (write.baseSnapshotLength === undefined) return { outcome: "invalid" };
       if (write.baseSnapshotLength > stored.snapshotLength) return { outcome: "predecessor-gap" };
       const cut = stored.oldestOutlinePosition;
+      const accepted: CachedOutlineItem[] = [];
       for (const item of incoming) {
         if (!stored.outlineComplete && cut !== undefined && comparePositions(item.position, cut) < 0) continue;
+        accepted.push(item);
         mergeOutlineItem(items, outlineRow(cacheKey, item));
       }
+      mergedIncomingItems = accepted;
       for (const turn of write.turns) mergeTurn(turns, turnRow(cacheKey, turn));
       snapshotLength = write.sourceAuthority.snapshotLength;
       outlineComplete = stored.outlineComplete;
-      oldest = stored.oldestOutlinePosition;
+      oldest = stored.oldestOutlinePosition ?? oldestOf([...items.values()]);
     } else {
       if (comparePositions(write.expectedOldestPosition, stored.oldestOutlinePosition) !== 0) {
         return { outcome: "prepend-position" };
@@ -275,7 +284,51 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
   }
 
   const finalItems = [...items.values()].sort(compareOutlineRows);
+  let newest = finalItems.at(-1)?.position;
+  const previousNewest = stored?.newestOutlinePosition;
+  if (write.mode !== "replace" && previousNewest && (!newest || comparePositions(previousNewest, newest) > 0)) {
+    newest = previousNewest;
+  }
   const finalTurns = [...turns.values()].sort((left, right) => left.turnId.localeCompare(right.turnId));
+  const finalTurnIds = new Set(finalTurns.map((row) => row.turnId));
+  const cleanRows = !finalItems.some(rowIsIdentityOnly);
+  const outlineValidated = write.mode === "replace" ? cleanRows : stored?.outlineValidated === true && cleanRows;
+  const scalarOnly = new Set<string>();
+  const provisional = new Set<string>();
+  if (write.mode === "replace") {
+    const itemTurns = new Set(finalItems.map((row) => row.item.turnId));
+    for (const row of finalTurns) {
+      if (!itemTurns.has(row.turnId)) scalarOnly.add(row.turnId);
+    }
+    for (const turnId of itemTurns) {
+      if (!finalTurnIds.has(turnId)) provisional.add(turnId);
+    }
+  } else {
+    const storedProvisional = new Set(stored?.provisionalTurnIds ?? []);
+    for (const turnId of stored?.scalarOnlyTurnIds ?? []) scalarOnly.add(turnId);
+    for (const turnId of storedProvisional) provisional.add(turnId);
+    const incomingItemTurns = new Set<string>();
+    for (const item of mergedIncomingItems) {
+      incomingItemTurns.add(item.item.turnId);
+      scalarOnly.delete(item.item.turnId);
+      if (finalTurnIds.has(item.item.turnId)) provisional.delete(item.item.turnId);
+      else provisional.add(item.item.turnId);
+    }
+    const storedTurnIds = new Set(input.storedTurns.map((row) => row.turnId));
+    for (const turn of write.turns) {
+      if (
+        !incomingItemTurns.has(turn.turnId) &&
+        !scalarOnly.has(turn.turnId) &&
+        !storedProvisional.has(turn.turnId) &&
+        !storedTurnIds.has(turn.turnId)
+      ) {
+        scalarOnly.add(turn.turnId);
+      }
+      provisional.delete(turn.turnId);
+    }
+  }
+  const scalarOnlyTurnIds = [...scalarOnly].sort((left, right) => left.localeCompare(right));
+  const provisionalTurnIds = [...provisional].sort((left, right) => left.localeCompare(right));
   const archived = write.meta.archived ?? stored?.archived;
   const meta: CachedSessionMeta = {
     cacheKey,
@@ -289,7 +342,11 @@ export function planOutlineWrite(input: OutlineWritePlanInput): OutlineWritePlan
     epoch: write.sourceAuthority.epoch,
     snapshotLength,
     outlineComplete,
+    ...(outlineValidated ? { outlineValidated: true } : {}),
+    ...(scalarOnlyTurnIds.length === 0 ? {} : { scalarOnlyTurnIds }),
+    ...(provisionalTurnIds.length === 0 ? {} : { provisionalTurnIds }),
     oldestOutlinePosition: oldest,
+    newestOutlinePosition: newest,
     cachedHeader: write.meta.cachedHeader ?? stored?.cachedHeader,
     savedAt: write.meta.savedAt,
     accessedAt: now,

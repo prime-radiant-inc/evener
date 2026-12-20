@@ -323,6 +323,7 @@ function LiveConversationBody({
 }) {
   const virtualListRef = useRef<VirtualListHandle>(null);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
+  const paneVisible = usePaneVisible();
   // A dormant conversation renders the empty surface instead of the transcript
   // subtree, so the transcript container never mounts and its ref stays null -
   // which resolves to the opener's document. Find would then install its
@@ -334,6 +335,7 @@ function LiveConversationBody({
   const ownerDocument = transcriptContainerRef.current === null ? (paneDocument ?? mountedDocument) : mountedDocument;
   const {
     model,
+    tail,
     hasOlder,
     olderPageKey,
     readerActive,
@@ -342,10 +344,15 @@ function LiveConversationBody({
     olderReadInFlight,
     loadOlderReportingError,
     olderError,
+    newerFailure,
     olderPermanent,
     cancelOlder,
     findOlder,
+    findWindow,
     cancelFindOlder,
+    onVisiblePosition,
+    returnToLive,
+    hasNewer,
   } = useTranscript(ref, seat.readView, ownerDocument);
   const deletedRef = useThreadsStore((s) => s.deletedRefs.has(ref));
   const restartPending = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
@@ -497,7 +504,7 @@ function LiveConversationBody({
   // The seen divider is its own row (transcriptRows.ts), so the boundary has
   // to be known before the row list is built - and the same boundary the body
   // is handed, or the list it scrolls to would not contain the marker.
-  const seenBoundary = useSeenDivider(ref, model);
+  const seenBoundary = useSeenDivider(ref, model, tail);
   const dividerTurnId = seenBoundary.dividerTurnId ?? undefined;
   const renderRows = useMemo(
     () => (projection ? transcriptRowsForProjection(projection, dividerTurnId) : []),
@@ -563,6 +570,7 @@ function LiveConversationBody({
     viewId: seat.readView?.id ?? seat.viewFallbackId,
     keepViewRemount: seat.keepViewRemount,
     model,
+    tail,
     listRef: virtualListRef,
     initialViewCapture,
     openAtRow: openAtRow >= 0 ? openAtRow : undefined,
@@ -589,6 +597,8 @@ function LiveConversationBody({
     askDockActivationEpoch: askEpoch,
     pendingRowsVisible,
     heldEpoch,
+    hasNewer,
+    returnToLive,
   });
   // Find shares the transcript's rows, its scroll owner and its paging owner.
   // The chord reaches only the conversation the keyboard is in, read at keydown.
@@ -646,6 +656,8 @@ function LiveConversationBody({
     olderError,
     olderPermanent,
     findOlder,
+    findWindow,
+    returnToLive,
     cancelFindOlder,
     ownsKeyboard,
     itemLoaded,
@@ -794,12 +806,12 @@ function LiveConversationBody({
         showSeenDividerTurnId={seenBoundary.dividerTurnId ?? undefined}
         opensAtRow={flow.openingAtRow}
         loadOlderRow={
-          hasOlder && (
+          (hasOlder || newerFailure) && (
             <LoadOlderRow
-              onLoad={loadOlderReportingError}
+              onLoad={newerFailure?.retry ?? loadOlderReportingError}
               loading={loadingOlder}
               readInFlight={olderReadInFlight}
-              error={olderError}
+              error={newerFailure?.error ?? olderError}
               pageKey={olderPageKey ?? null}
               readerActive={readerActive}
               readerScrolledUp={flow.isReaderScrolledUp}
@@ -822,6 +834,7 @@ function LiveConversationBody({
         attentionOverlay={attentionOverlay}
         onOverlayHeightChange={handleOverlayHeightChange}
         listRef={virtualListRef}
+        onVisiblePosition={paneVisible ? onVisiblePosition : undefined}
         onMeasurementsChange={flow.restoreViewAnchorAfterMeasurement}
         trailingContent={showColdStartSkeleton && <ColdStartSkeleton />}
         trailingRow={trailingRow}

@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Composer and dock</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#4F5BF5;--onaccent:#FFFFFF;--link:#3A44D6;--amber:#F59E0B;--rim:#B36C00;--amberink:#9C4908;--green:#189A4D;--red:#E3474C;--redink:#BD1B21;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#8A96FF;--onaccent:#111214;--link:#96A1FF;--amber:#F68F3C;--rim:#F68F3C;--amberink:#F68F3C;--green:#3DBB72;--red:#EE5C61;--redink:#F17478;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.D [data-today],.D [data-light-only],.D .lo{display:none}
+.sheet{--sf:-apple-system,system-ui,"Helvetica Neue",sans-serif;--ny:ui-serif,"New York","Iowan Old Style",Georgia,serif;--mono:ui-monospace,"SF Mono",Menlo,monospace;background:var(--desk);color:var(--ink);font:13px/18px var(--sf);box-sizing:border-box;padding:48px;display:flex;flex-direction:column;gap:36px}
+.sheet *{box-sizing:border-box}
+.sheet :where(p,h1,h2,ul){margin:0}
+.sheet button{font:inherit;color:inherit;border:0;background:none;padding:0;text-align:left}
+.T{font:700 34px/40px var(--ny)}
+.lede{font:15px/22px var(--sf);color:var(--ink2);max-width:1080px}
+.lede b{color:var(--ink);font-weight:600}
+.h{font:600 15px/20px var(--sf);color:var(--ink)}
+.w{font:13px/18px var(--sf);color:var(--ink2)}
+.w b,.ul b{color:var(--ink);font-weight:600}
+.w code,.ul code,.tk code,.lede code{font:12px/18px var(--mono);color:var(--ink)}
+.m{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.pans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;align-items:start}
+.pans.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pan{background:var(--paper);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.ul{padding-left:16px;display:flex;flex-direction:column;gap:6px;font:13px/18px var(--sf);color:var(--ink2)}
+.pick{display:inline-block;padding:0 6px;border-radius:8px;background:var(--accent);color:var(--onaccent);font:600 11px/16px var(--sf);vertical-align:1px}
+.scs{display:flex;flex-wrap:wrap;gap:44px 32px;align-items:flex-start}
+.sc{display:flex;flex-direction:column;gap:10px}
+.lb,.pr{display:flex;gap:24px;align-items:flex-start}
+.lb .m{width:402px}
+.sc>.ul{max-width:828px}
+.cap{position:relative;width:402px;flex:none;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);background:#F6F7F9}
+.cap::before{content:attr(aria-label);position:absolute;left:0;right:0;top:0;padding:14px 16px;font:13px/18px var(--sf);color:#555B66}
+.cap img{position:relative;display:block;width:402px;height:874px}
+.none{width:402px;flex:none;border-radius:12px;border:1px dashed var(--edge);padding:16px;font:13px/18px var(--sf);color:var(--ink2)}
+.tk{width:100%;border-collapse:collapse;font:13px/18px var(--sf);color:var(--ink2)}
+.tk th,.tk td{text-align:left;vertical-align:top;padding:7px 12px 7px 0;border-top:1px solid var(--hair);font-weight:400}
+.tk thead th{border-top:0;color:var(--ink3);padding-top:0}
+.tk tbody th{color:var(--ink);font-weight:600;white-space:nowrap}
+
+.ph{width:402px;flex:none;position:relative;overflow:hidden;background:var(--paper);color:var(--ink);padding:0 16px 16px;font:15px/20px var(--sf)}
+.sp{border-radius:12px;box-shadow:0 0 0 1px var(--hair)}
+.ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tb{display:flex;align-items:center;gap:8px;height:60px}
+.gap{flex:1}
+.tt{flex:1;min-width:0;text-align:center;font:600 17px/22px var(--sf);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sheet .gb,.gp{height:44px;border-radius:22px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ink)}
+.sheet .gb{width:44px}
+.gp{padding:0 4px}
+.sheet .gp button{width:40px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--link)}
+.sheet .gb.new{background:var(--accent);color:var(--onaccent);box-shadow:none}
+.sheet .gb.wd{width:auto;padding:0 16px;gap:8px;font:600 15px/20px var(--sf)}
+.mh{font:700 34px/41px var(--ny);display:flex;align-items:center;gap:10px;padding:2px 0 10px}
+.dn::after{content:"";width:9px;height:9px;border:solid var(--ink2);border-width:0 2.4px 2.4px 0;transform:rotate(45deg);margin-top:-6px}
+.ct{font:700 22px/27px var(--ny)}
+.ct.dn{display:flex;align-items:center;gap:8px}
+.ct.dn::after{width:7px;height:7px;border-width:0 2px 2px 0;margin-top:-4px}
+.sh{font:600 20px/25px var(--ny);padding:24px 0 4px}
+.strip{display:flex;gap:22px;border-block:1px solid var(--hair);padding:8px 0;white-space:nowrap}
+.strip span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}.strip b{display:flex;align-items:center;font:600 17px/22px var(--sf);color:var(--ink)}
+.strip i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim);margin-right:6px}
+
+.lr{position:relative;display:flex;flex-direction:column;gap:2px;min-height:44px;padding:12px 0 12px 20px;justify-content:center}
+.lr+.lr::before,.hr::before{content:"";position:absolute;left:20px;right:0;top:0;height:1px;background:var(--hair)}
+.l1{display:flex;align-items:flex-start;gap:10px}
+.ti{flex:1;min-width:0;font:17px/22px var(--sf);color:var(--ink)}
+.hv{font-weight:600}
+.l1 .m{flex:none;padding-top:3px}
+.l2{font:15px/20px var(--sf);color:var(--ink2)}
+.l3{font:13px/18px var(--sf);color:var(--ink3);font-variant-numeric:tabular-nums}
+.nest{margin-left:16px}
+.dim .ti{color:var(--ink3)}
+.lr>.ic,.r>.ic{position:absolute;left:-2px;top:15px;width:16px;height:16px;color:var(--ink3)}
+.dot,.dia,.ring,.un,.half,.open,.done{position:absolute;left:1px;top:18px;width:11px;height:11px;border-radius:50%}
+.dot{background:var(--amber);box-shadow:inset 0 0 0 1px var(--rim)}
+.dia{left:2px;top:19px;width:9px;height:9px;border-radius:1.5px;background:var(--red);transform:rotate(45deg)}
+.ring{border:1.8px solid color-mix(in srgb,var(--green) 30%,transparent);border-top-color:var(--green);transform:rotate(40deg)}
+.un{left:2.5px;top:19.5px;width:8px;height:8px;background:var(--ink)}
+.open,.half,.done{left:0;top:17px;width:13px;height:13px;border:1.6px solid var(--ink2)}
+.half{background:linear-gradient(90deg,var(--ink2) 50%,transparent 50%)}
+.done{background:var(--ink2)}
+.st .dot,.st .dia,.st .ring,.ll .dot,.ll .dia,.ll .ring{position:static;flex:none}
+.pt{display:flex;align-items:flex-end;gap:3px;height:20px;flex:none;margin-top:1px}
+.pt i{width:3px;height:3px;border-radius:1.5px;background:var(--green)}
+.pt .z{background:var(--ink3);opacity:.6}
+
+.p{font:17px/25.5px var(--ny);color:var(--ink)}
+.a{font:15px/21px var(--ny);color:var(--ink2)}
+.s{font:15px/20px var(--sf);color:var(--ink2)}
+.c{font:13px/19.5px var(--mono);color:var(--ink)}
+.c1{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.r{position:relative;display:flex;align-items:center;gap:5px;min-height:44px;padding:12px 0 12px 20px;font:15px/20px var(--sf);color:var(--ink2);white-space:nowrap}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.k{flex:none}
+.n{color:var(--ink)}
+.i{font:italic 15px/20px var(--ny)}
+.f::after,.o::after,.l::after{content:"";flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin-left:1px}
+.o::after{transform:rotate(135deg);margin:0 2px 4px 5px}
+.l::after{margin-left:auto;margin-right:3px}
+.out::after{content:"";flex:none;margin-left:auto;margin-right:2px;width:8px;height:8px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;background:linear-gradient(to top right,transparent calc(50% - .8px),var(--ink3) calc(50% - .8px),var(--ink3) calc(50% + .8px),transparent calc(50% + .8px))}
+.ud{width:8px;height:14px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-left:3px}
+.bub{margin-left:auto;width:fit-content;max-width:310px;padding:10px 14px;border-radius:20px;background:#4F5BF5;color:#fff;font:17px/23.5px var(--sf)}
+.red{color:var(--redink)}
+.amb{color:var(--amberink)}
+.hl{background:var(--sel);border-radius:4px;padding:1px 0}
+.hl.cur{background:var(--accent);color:var(--onaccent)}
+.bub .hl,.bub .hl.cur{background:#fff;color:#4F5BF5}
+.card{background:var(--raised);border:1px solid var(--hair);border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.st{display:flex;align-items:center;gap:8px;font:600 15px/20px var(--sf)}
+.st .m{margin-left:auto;font-weight:400}
+.rt{font:600 17px/22px var(--sf);color:var(--ink)}
+.row{display:flex;align-items:center;gap:12px}
+.end{justify-content:flex-end}
+.sheet .btn{height:44px;padding:0 20px;border-radius:22px;background:var(--wash);color:var(--ink);font:600 17px/22px var(--sf);flex:none;display:flex;align-items:center;gap:8px}
+.sheet .btn.go{background:var(--accent);color:var(--onaccent)}
+.sheet .btn.sq{width:44px;padding:0;justify-content:center}
+.sheet .opt{display:flex;align-items:center;gap:12px;min-height:44px;padding:11px 12px;border-radius:12px;background:var(--wash);font:500 17px/22px var(--sf);color:var(--ink);width:100%}
+.opt i{flex:none;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ink2)}
+.opt i.on{background:var(--accent);box-shadow:inset 0 0 0 5px var(--accent),inset 0 0 0 20px var(--onaccent)}
+.fld{min-height:44px;padding:11px 12px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--edge);font:17px/22px var(--sf);color:var(--ink3)}
+.dock{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.flo{display:flex;align-items:center;justify-content:flex-end;height:44px;position:relative}
+.flo .mid{position:absolute;left:50%;transform:translateX(-50%)}
+.cmp{display:flex;align-items:center;gap:10px;min-height:44px;border-radius:22px;padding:0 5px 0 12px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 6px 16px rgba(0,0,0,.07);font:17px/22px var(--sf);color:var(--ink3)}
+.cmp.tall{flex-direction:column;align-items:stretch;gap:0;padding:0 5px 5px 12px}
+.cmp .tx{color:var(--ink);padding:11px 4px 6px}
+.cmp .ft{display:flex;align-items:center;gap:8px;min-height:34px;font:15px/20px var(--sf);color:var(--ink2)}
+.cmp .ic{color:var(--ink)}
+.disc{width:34px;height:34px;border-radius:17px;background:var(--accent);color:var(--onaccent);display:flex;align-items:center;justify-content:center;flex:none;margin-left:auto}
+.cmp .disc .ic{color:var(--onaccent);width:18px;height:18px}
+.disc.off{opacity:.35}
+.cx{width:16px;height:16px;border-radius:50%;border:2px solid var(--wash);border-top-color:var(--accent);flex:none}
+.chip{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 6px 0 8px;border-radius:8px;background:var(--wash);font:13px/18px var(--mono);color:var(--ink)}
+.chip .ic{width:14px;height:14px;color:var(--ink3)}
+.thumb{width:56px;height:56px;border-radius:8px;background:linear-gradient(135deg,var(--wash),var(--edge));flex:none}
+.lab{font:600 13px/18px var(--sf);color:var(--ink2);padding:16px 0 6px}
+.b{background:var(--inset);border-radius:12px;padding:10px 12px;overflow:hidden}
+.b .c{white-space:pre-wrap;word-break:break-word}
+.bh{display:flex;align-items:center;gap:8px;padding-bottom:8px;color:var(--ink3)}
+.bh .c{color:var(--ink2);flex:1;min-width:0}
+.bh .ic{width:16px;height:16px}
+.dl{margin:0 -12px;padding:0 12px}
+.da{background:var(--add)}
+.dd{background:var(--del)}
+.ll{display:flex;align-items:center;gap:8px;min-height:44px;font:15px/20px var(--sf);color:var(--ink2)}
+.kv{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:11px 0;font:15px/20px var(--sf);color:var(--ink2)}
+.kv .v{color:var(--ink);text-align:right;min-width:0}
+.gauge{height:4px;border-radius:2px;background:var(--wash);overflow:hidden}
+.gauge i{display:block;height:4px;width:8%;background:var(--ink2);border-radius:2px}
+.tog{width:51px;height:31px;border-radius:16px;background:var(--accent);position:relative;flex:none}
+.tog::after{content:"";position:absolute;right:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff}
+.grab{width:36px;height:5px;border-radius:3px;background:var(--edge);margin:6px auto 0}
+.sw{display:flex;gap:16px;align-items:flex-end;flex-wrap:wrap}
+.sw div{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.sw i{display:block;width:96px;height:60px;background:var(--raised);box-shadow:0 0 0 1px var(--hair)}
+
+.ax .ti{font-size:53px;line-height:62px}
+.ax .l2{font-size:49px;line-height:58px}
+.ax .l3,.ax .m{font-size:44px;line-height:52px}
+.ax .mh{font-size:58px;line-height:66px}
+.ax .sh{font-size:55px;line-height:62px;padding-top:28px}
+.ax .lr{padding-left:28px;gap:4px}
+.ax .lr+.lr::before{left:28px}
+.ax .dot,.ax .dia,.ax .ring,.ax .un{width:20px;height:20px;left:0;top:33px}
+.ax .dia{width:16px;height:16px;left:2px;top:35px;border-radius:3px}
+.ax .ring{border-width:3px}
+.ax .st{font-size:49px;line-height:58px;gap:14px}
+.ax .rt{font-size:53px;line-height:62px}
+.ax .s{font-size:49px;line-height:58px}
+.sheet .ax .btn{height:auto;min-height:88px;padding:12px 28px;border-radius:44px;font-size:53px;line-height:62px;justify-content:center;width:100%;flex-wrap:wrap}
+.ax .card{padding:20px;gap:12px}
+.ax .strip{font-size:44px;line-height:52px;min-height:76px}
+.l2 b{font-weight:600}
+.c2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cv{display:inline-block;flex:none;width:5.5px;height:5.5px;border:solid var(--ink3);border-width:1.6px 1.6px 0 0;transform:rotate(45deg);margin:0 2px 1px 6px}
+.cv.op{transform:rotate(135deg);margin-bottom:3px}
+.big{font:17px/22px var(--sf)}
+.sheet .pl{width:44px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--ink2);margin:-12px -10px -12px 0;flex:none}
+.stk{display:flex;gap:26px;border-block:1px solid var(--hair);padding:8px 0;width:370px}
+.stk span{display:flex;flex-direction:column;font:13px/18px var(--sf);color:var(--ink2)}
+.stk b{font:700 20px/24px var(--ny);color:var(--ink)}
+.fold{position:absolute;left:0;right:0;top:812px;height:0;border-top:1px dashed var(--edge);z-index:2}
+.fold::after{content:"bottom of the screen";position:absolute;right:8px;top:-17px;font:11px/14px var(--sf);color:var(--ink3);background:var(--paper);padding:0 4px;border-radius:4px}
+.sheet .chip button{display:flex;color:var(--ink3)}
+.sheet .pill{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px;border-radius:17px;background:var(--glass);box-shadow:0 0 0 1px var(--hair),0 4px 12px rgba(0,0,0,.06);font:15px/20px var(--sf);color:var(--ink)}
+.pill .ring,.pill .dot,.pill .dia{position:static;flex:none}
+.pill .ic{width:16px;height:16px;color:var(--ink3)}
+.fadetop{-webkit-mask-image:linear-gradient(transparent,#000 30px);mask-image:linear-gradient(transparent,#000 30px)}
+.r>.dot,.r>.ring{top:17px}
+.r>.dia{top:18px}
+.blk{background:var(--wash);border-radius:12px;margin:0 -8px;padding:8px}
+.c3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.ax .ti{flex:none}
+.ax .pt{zoom:1.6}
+.ax .cv{width:14px;height:14px;border-width:3.5px 3.5px 0 0}
+.ax.ph{padding-bottom:24px}
+.tile{display:flex;flex-direction:column;gap:8px}
+.tile>div:first-child{height:96px;display:flex;align-items:center;justify-content:center;padding:12px}
+.tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px}
+.rad{display:flex;gap:20px;align-items:flex-end}
+.rad div{display:flex;flex-direction:column;gap:6px}
+.rad i{display:block;width:88px;height:56px;background:var(--raised);box-shadow:0 0 0 1px var(--edge)}
+.sheet .pill{max-width:100%;white-space:nowrap}
+.ou{width:12px;height:12px;flex:none;fill:none;stroke:var(--ink3);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;margin:5px 2px 0 auto}
+.kv.hr::before{left:0}
+.tk.wr tbody th{white-space:normal;width:48%}
+</style>
+</helmet>
+<div class="sheet L" style="width: 1800px; height: 3220px">
+<h1 class="T" data-light-only>Composer and dock</h1>
+<p class="lede" data-light-only>Build this from this board and the two Foundations boards (2 and 15). The dock is everything at the bottom edge of a conversation. It works well today, so most of it stays. The changes make its surfaces come from one set: <b>the composer is the one glass capsule, anything that asks for a decision is a card, and nothing is said twice.</b> Each phone below shows only the bottom of the screen.</p>
+<div class="pans lo">
+<div class="pan">
+<p class="h">What changes, and why</p>
+<ul class="ul">
+<li><b>Radii and buttons come from board 15.</b> Option rows 12 (today 14), attachment chips 8, Steer a 44 pt quiet capsule (today a hand-built 34). Why: four loose radii and one re-implemented button become tokens.</li>
+<li><b>A queued message shows once, in the dock.</b> The dashed bubble in the transcript goes. Why: the same sentence is on screen twice today, and the dock copy is the one with the actions. Decided; see the right.</li>
+<li><b>"Something else…" sits with the options</b> and the note comes after. Why: the choices read as one list.</li>
+<li><b>Model and effort carry the pick-a-value mark</b>, the up-down chevrons. Why: Session info marks the same two settings that way; today the composer uses a down chevron.</li>
+<li><b>The failure bar does not repeat a failed turn's card.</b> It shows only when the transcript has no card to say it. Why: a row never repeats the line above it.</li>
+<li><b>A path under the home folder reads from <code>~</code>.</b> Why: the long prefix pushes the file name to a second line. Needs data; see the middle panel.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">What stays</p>
+<ul class="ul">
+<li>The composer at rest and while a turn runs: + at the leading end, the placeholder, Send or Stop in the disc.</li>
+<li>Focused: the field above its footer row, the context ring, the six-line cap, the + menu.</li>
+<li>Completions for <code>/</code> and <code>@</code> inside the capsule, above the field.</li>
+<li>The question card and the approval card as they are built, including "1 more waiting" and the pager on a batch. Each is the transcript's last item and scrolls with it; neither is in the dock.</li>
+<li><b>A question or approval hides the composer.</b> The card stays in the transcript and nothing takes the composer's place, so Send and the Stop in its disc are away while a decision is up. At an approval card Deny is the way out, so no separate Stop takes room either, and stopping the turn stays two taps.</li>
+<li><b>A separate Stop stays wherever it shows today:</b> reading with Find or in located history (board 18), when the hub cannot take a Deny, for a decision with no Deny, and where the dock has its own half of a divided window.</li>
+<li>The queued card's layout, Steer now, and its menu.</li>
+<li>The Needs you button at the trailing edge above the composer, and its hold menu.</li>
+<li>The model and effort sheets.</li>
+</ul>
+<p class="h" style="padding-top:8px">Data the app may not have</p>
+<ul class="ul">
+<li><b>The <code>~</code> path.</b> The app would need the host's home folder, or the hub would need to send the short form. Without it the path stays as today.</li>
+<li><b>The failure bar.</b> The audit lists the bar showing for a provider failure as a surprise. Whether that is intended is a question for whoever owns <code>HarnessFailureBar</code>; the drawing assumes the card speaks and the bar stays down.</li>
+</ul>
+</div>
+<div class="pan">
+<p class="h">Decided</p>
+<ul class="ul">
+<li><b>A queued message.</b> <span class="pick">decided</span> Once, in the dock. Today's second copy, the dashed bubble in the transcript, goes.</li>
+</ul>
+<p class="h" style="padding-top:8px">For the implementer</p>
+<ul class="ul">
+<li>Folder: <code>EvenerUI/Composer/</code>.</li>
+<li>Three pieces drawn here are placed by the transcript, not the dock. The approval card (<code>Transcript/TranscriptApproval.swift</code>) and the dashed pending bubble (<code>Transcript/MessageBubbles.swift</code>) live in <code>Transcript/</code>, and the integrator hands those two edits to the transcript's owner. The question card's file is this folder's <code>QuestionDock.swift</code>, but <code>TranscriptView</code> places it as its last item. Restyle it; do not move it.</li>
+<li>The liveness line's code is in this folder but it is drawn on the frame board (18).</li>
+<li>Card, button and radius rules: board 15. The failed turn's card: board 4.</li>
+</ul>
+<p class="h" style="padding-top:8px">A capture I do not have</p>
+<ul class="ul">
+<li>Attachment chips. No capture in the 2026-12-17 set shows a draft with a file or photo attached, so that scene has no "today".</li>
+</ul>
+</div>
+</div>
+<div class="scs">
+<section class="sc">
+<p class="h">At rest, and while a turn runs</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:330px" data-today role="img" aria-label="Today: the bottom of a working conversation with the Needs you button and the composer"><img src="/_blob/8788e432b210dd2bf4af16f8c16b949d" style="margin-top:-544px" alt=""></div>
+<div class="ph sp" style="padding-top:16px">
+<p class="p">The race run is still going, and nothing has failed yet.</p>
+<div class="dock">
+<div class="flo"><button class="gb" aria-label="Needs you: open the next session that needs you"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
+<div class="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Queue a message</span><span class="disc"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5" style="fill:currentColor;stroke:none"/></svg></span></div>
+</div>
+<p class="m" style="padding:18px 0 2px">At rest</p>
+<div class="dock">
+<div class="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Message</span><span class="disc off"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays. The capsule's corner is <code>Radius.surface</code> and the disc is the existing 34 pt ink disc.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Focused, with a draft</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:300px" data-today role="img" aria-label="Today: the focused composer with a short draft and the model and effort controls"><img src="/_blob/075845acdf7a479ab8003f3c6f3bc660" style="margin-top:-250px" alt=""></div>
+<div class="ph sp" style="padding-top:16px">
+<p class="p">Committed as <span class="c">4e1b7c2</span> on <span class="c">fix/replay-signatures</span>. The budget change for replays is still open.</p>
+<div class="dock">
+<div class="cmp tall"><p class="tx">Check the receiver logs too</p><div class="ft"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="gap"></span><span class="cx" role="img" aria-label="Context used"></span><span>meridian-large-2<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span><span>High<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span><span class="disc"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div></div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Model and effort stay two controls that open their sheets. Only the mark after each changes, and the dot between them goes because the marks already separate them.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Completions</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:374px" data-today role="img" aria-label="Today: slash command completions listed inside the composer above the field"><img src="/_blob/44df67d985b8fdbabc8324470beb515f" style="margin-top:-500px" alt=""></div>
+<div class="ph sp" style="padding-top:16px">
+<div class="dock">
+<div class="cmp tall" style="padding-top:6px">
+<div class="r n big"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/></svg>/model</div>
+<div class="r n big"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M5.6 18.4l1.9-1.9M16.5 7.5l1.9-1.9"/></svg>/reasoning-effort</div>
+<div class="r n big"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V4M6 5h11l-2 4 2 4H6"/></svg>/goal</div>
+<div class="r n big"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 20v-5h5M4 4l5 5M20 20l-5-5"/></svg>/compact</div>
+<div class="r n big"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 19l-4-4 9-9 6 6-7 7zM8 19h12"/></svg>/clear</div>
+<p class="tx">/</p>
+<div class="ft"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="gap"></span><span class="cx" role="img" aria-label="Context used"></span><span>meridian-large-2<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span><span>High<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span><span class="disc off"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Stays, on the shared row: 44 pt slot, glyph in the mark column, words at the text edge.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">Attachments</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="none" data-today>No capture of a draft with attachments in the 2026-12-17 set.</div>
+<div class="ph sp" style="padding-top:16px">
+<div class="dock">
+<div class="cmp tall">
+<div class="row" style="padding:10px 4px 0;gap:8px;flex-wrap:wrap"><span class="thumb" role="img" aria-label="Attached photo"></span><span class="chip"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg>replay.go<button aria-label="Remove replay.go"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span><span class="chip"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg>receiver.log<button aria-label="Remove receiver.log"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div>
+<p class="tx">Does this trace match what replay.go does?</p>
+<div class="ft"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="gap"></span><span class="cx" role="img" aria-label="Context used"></span><span>meridian-large-2<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span><span>High<svg class="ud" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 5l3-3 3 3M1 9l3 3 3-3"/></svg></span><span class="disc"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Chips sit inside the capsule above the draft. A file is its name in SF Mono on wash; a photo is a 56 pt thumbnail. Both use <code>Radius.chip</code>, 8.</li>
+<li>Each chip's remove control keeps a 44 pt target even though its glyph is small.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">A queued message, and Steer</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:474px" data-today role="img" aria-label="Today: a queued message shown as a dashed bubble in the transcript and again as a card in the dock, under an approval card"><img src="/_blob/5b34ab34391deac9e1f7b3f329e2bcae" style="margin-top:-400px" alt=""></div>
+<div class="ph sp" style="padding-top:16px">
+<p class="p">Adding the field to the shared schema. That file lives outside this project, so the sandbox will ask you first.</p>
+<div class="card" style="margin-top:8px">
+<p class="st"><span class="dot"></span><span class="amb">Approval needed</span><span class="m">1 more waiting</span></p>
+<p class="rt">Edit a file outside this project?</p>
+<p class="c">~/src/shared-schemas/billing/v2/tax.proto</p>
+<p class="s">Allows one edit to this file.</p>
+<div class="row end"><button class="btn">Deny</button><button class="btn go">Allow once</button></div>
+</div>
+<div class="dock">
+<div class="card">
+<p class="big" style="color:var(--ink)">Update the billing client changelog.</p><p class="m">Queued · sends when this turn ends</p><div class="row end"><button class="btn">Steer now</button><button class="btn sq" style="background:none" aria-label="More"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h.01M12 12h.01M18 12h.01" style="stroke-width:3"/></svg></button></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>Today the message is in the transcript as a dashed bubble marked Queued and in the dock as a card. Proposed, the dock card is the only copy until it sends.</li>
+<li>The approval card is the transcript's last item, as today, and the composer is hidden while it waits. The queued card is in the dock under it, so Steer now is still reachable.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">The question card</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:554px" data-today role="img" aria-label="Today: the question card with three options, a note field, Something else and Send answer"><img src="/_blob/1c64bdc64f5b99601d75c5e9c74c468a" style="margin-top:-320px" alt=""></div>
+<div class="ph sp" style="padding-top:16px">
+<div style="padding-top:8px">
+<div class="card">
+<p class="st"><span class="dot"></span><span class="amb">Question</span></p>
+<p class="m">Cache policy</p>
+<p class="p">How should the app keep tide tables for offline use?</p>
+<button class="opt"><i class="on"></i>Keep the next 14 days for saved stations</button>
+<button class="opt"><i></i>Least recently used, capped at 50 MB</button>
+<button class="opt"><i></i>Only the station on screen</button>
+<button class="opt">Something else…</button>
+<p class="fld">Add a note (optional)</p>
+<div class="row end"><button class="btn go">Send answer</button></div>
+</div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The prompt stays New York: the agent wrote it. The caption above it is a label, SF 13.</li>
+<li>Option rows are wash at <code>Radius.block</code>. The one filled button answers the question.</li>
+<li>The card is the transcript's last item and scrolls with it, as today: a long question is read by scrolling, and the answer field and Send rise with the keyboard. The composer stays hidden until the last question clears.</li>
+</ul>
+</section>
+<section class="sc">
+<p class="h">A failed turn</p>
+<div class="lb">
+<p class="m" data-today>Today, captured 2026-12-17</p>
+<p class="m">Proposed</p>
+</div>
+<div class="pr">
+<div class="cap" style="height:454px" data-today role="img" aria-label="Today: a failed turn with its Retry button, and a bar above the composer repeating the failure's title"><img src="/_blob/62b06980e30aaa4b1ce589b1f777f33f" style="margin-top:-420px" alt=""></div>
+<div class="ph sp" style="padding-top:16px">
+<div class="r"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg><span class="t i">Read the scheduler</span><i class="cv"></i></div>
+<div class="card">
+<p class="st"><span class="dia"></span><span class="red">The model provider is overloaded</span></p>
+<p class="s">meridian returned 529 Overloaded after 3 retries. Retry in a few minutes.</p>
+<div class="row"><button class="btn go">Retry</button></div>
+</div>
+<div class="dock" style="padding-top:28px">
+<div class="flo"><button class="gb" aria-label="Needs you: open the next session that needs you"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button></div>
+<div class="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Message</span><span class="disc off"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span></div>
+</div>
+</div>
+</div>
+<ul class="ul lo">
+<li>The card is round one's (board 4). The bar that repeats its title above the composer is gone, so the composer sits where it always does.</li>
+</ul>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1800,"height":3220}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
