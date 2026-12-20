@@ -1,5 +1,6 @@
 .actions {
   display: flex;
   flex-wrap: wrap;
+  max-inline-size: min-content;
   gap: var(--space-1);
 }
