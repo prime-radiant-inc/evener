@@ -6342,26 +6342,32 @@ describe("bounded reader window bindings", () => {
     const { ref, scrollToIndex } = makeListHandle();
     const { measure, set } = makeMeasure({ scrollTop: 700, scrollHeight: 1000, clientHeight: 300 });
     const returnToLive = vi.fn();
+    const live = (...ids: string[]) => model([turn("live", ids)]);
+    const initial = live("i1", "i2", "i3");
+    const older = model([turn("past", ["a", "b", "c"])], { olderCursor: "cursor" });
+    const initialProps: { tail: ThreadModel; page?: ThreadModel } = { tail: initial };
     const { result, rerender } = renderHook(
-      ({ hasNewer }: { hasNewer: boolean }) =>
+      ({ tail, page }) =>
         useTranscriptScroll({
           ref: "ref_a",
-          model: model([turn("t1", ["i1", "i2", "i3"])], { olderCursor: "cursor" }),
+          model: page ?? tail,
+          tail,
           listRef: ref,
           loadOlder: vi.fn(() => Promise.resolve()),
           measure,
-          hasNewer,
-          returnToLive: hasNewer ? returnToLive : undefined,
+          hasNewer: !!page,
+          returnToLive: page ? returnToLive : undefined,
           renderedRowCount: 3,
         }),
-      { initialProps: { hasNewer: false } },
+      { initialProps },
     );
     expect(result.current.isFollowingBottom()).toBe(true);
     expect(result.current.pillVisible).toBe(false);
 
-    rerender({ hasNewer: true });
+    rerender({ tail: initial, page: older });
     expect(result.current.isFollowingBottom()).toBe(false);
     expect(result.current.pillVisible).toBe(true);
+    expect(result.current.pillCount).toBe(0);
 
     set({ scrollTop: 700 });
     act(() => {
@@ -6374,13 +6380,24 @@ describe("bounded reader window bindings", () => {
     act(() => {
       ref.current?.getScrollElement()?.dispatchEvent(new Event("scroll"));
     });
+    rerender({ tail: live("i2", "i3", "i4"), page: older });
+    expect(result.current.pillCount).toBe(1);
+    const edited = live("i2", "i3", "i4");
+    edited.turns[0]!.items[2]!.text = "updated";
+    rerender({ tail: edited, page: model([turn("past", ["a", "b", "c", "d"])]) });
+    expect(result.current.pillCount).toBe(1);
+    rerender({ tail: live("i4", "i5", "i6"), page: older });
+    const latest = live("i5", "i6", "i7");
+    rerender({ tail: latest, page: older });
+    expect(result.current.pillCount).toBe(4);
     scrollToIndex.mockClear();
 
     act(() => result.current.jumpToBottom());
     expect(returnToLive).toHaveBeenCalledTimes(1);
     expect(scrollToIndex).not.toHaveBeenCalled();
 
-    rerender({ hasNewer: false });
+    rerender({ tail: latest });
+    expect(result.current.pillCount).toBe(0);
     expect(returnToLive).toHaveBeenCalledTimes(1);
     expect(scrollToIndex).toHaveBeenCalledWith(2, { align: "end" });
   });

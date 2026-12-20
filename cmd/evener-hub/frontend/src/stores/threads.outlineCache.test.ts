@@ -954,7 +954,7 @@ describe("cached outline open", () => {
   });
 
   it.each(["midpoint", "measured end"])(
-    "turns over a local reader in both directions and drops cancelled requests: %s",
+    "turns over a local reader after cancellation and a failed read: %s",
     async (trigger) => {
       const keys = await openPagedReader(165);
       const { result, unmount } = renderHook(() => useTranscript(REF, "scrollback"));
@@ -966,7 +966,29 @@ describe("cached outline open", () => {
           await page;
         });
         expect(shown()).toEqual(keys.slice(-40));
+        const disk = currentTranscriptCachePort();
+        if (!(disk instanceof IndexedDBTranscriptCachePort)) throw new Error("missing IndexedDB port");
+        const failure = new Error("storage unavailable");
+        const reads = vi.spyOn(disk, "readOutlineWindow").mockRejectedValueOnce(failure);
+        if (trigger === "midpoint") {
+          await act(async () => expect(result.current.loadOlder()).rejects.toBe(failure));
+        } else {
+          act(() => result.current.loadOlderReportingError());
+        }
+        await waitFor(() => expect(result.current.olderError).not.toBeNull());
+        expect(result.current.olderPermanent).toBe(false);
+        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        visibility.mockRestore();
+        act(() => document.dispatchEvent(new Event("visibilitychange")));
+        expect(result.current.olderError).not.toBeNull();
         await act(() => result.current.loadOlder());
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect(shown()).toEqual(keys.slice(-40));
+        act(() => result.current.loadOlderReportingError());
+        await waitFor(() => expect(shown()).toEqual(keys.slice(-90)));
+        expect(reads).toHaveBeenCalledTimes(2);
+        expect(result.current.olderError).toBeNull();
         await act(() => result.current.loadOlder());
         expect(shown()).toEqual(keys.slice(25, 125));
         expect(result.current.hasNewer).toBe(true);

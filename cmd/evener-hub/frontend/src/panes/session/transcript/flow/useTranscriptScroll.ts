@@ -1656,6 +1656,23 @@ export function useTranscriptScroll({
     }
   }, [hasNewer, returnToLive, jumpToBottom]);
 
+  // A detached page can move independently of the live tail. Count arrivals
+  // since the last commit, accounting for items trimmed from the other end.
+  const previousTailRef = useRef(tail);
+  useLayoutEffect(() => {
+    const previous = previousTailRef.current;
+    previousTailRef.current = tail;
+    if (!hasNewer || !tail || !previous || previous.ref !== tail.ref || previous.turns === tail.turns) return;
+    const first = firstItemIdentity(tail.turns);
+    if (!first) return;
+    const retained = itemsBefore(previous.turns, first);
+    const oldFirst = firstItemIdentity(previous.turns);
+    if (!retained && oldFirst && itemsBefore(tail.turns, oldFirst)) return; // Backfill.
+    const kept = retained ? totalItemCount(previous) - retained.itemCount : 0;
+    const added = totalItemCount(tail) - kept;
+    if (added > 0) setPillCount((count) => count + added);
+  }, [tail, hasNewer]);
+
   // The ask dock's activation edge (see the options' own doc comments): new
   // answerable content appeared below without any transcript shape change.
   // Keyed on the activation EPOCH, not the pending boolean, so an atomic
@@ -1800,7 +1817,7 @@ export function useTranscriptScroll({
         }
       }
 
-      const unseen = itemCount - baselineItemCountRef.current;
+      const unseen = hasNewerRef.current ? 0 : itemCount - baselineItemCountRef.current;
       if (unseen > 0) {
         if (followingEnd) {
           pendingEndTargetRef.current = true;

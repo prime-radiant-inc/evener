@@ -184,9 +184,10 @@ for the background queue.
    recorded replacement before `overlay/end` retires its live preview.
    [Overlay notices](history-content.md#live-overlay-notice-placement) wait for
    their anchors. In scrollback, notices follow their recorded neighbors;
-   live previews and streams stay at the tail. If a live turn fails while
-   the reader is in scrollback, the jump button follows the turn's identity
-   back to its displayed row.
+   live previews and streams stay at the tail. The jump button counts new
+   items at the live tail even as older items roll off. Paging through history
+   leaves that count alone. If a live turn fails, the button follows the
+   turn's identity back to its displayed row.
    The [shared reducer](../../appwire-client/typescript/reducer.ts)
    applies stream changes in memory. The browser groups display notifications
    for deltas and derives background display turns on first access. The
@@ -212,6 +213,8 @@ for the background queue.
    coalesces versioned demand, trying disk before `evener/thread/history/items/fetch`.
    Readers layer resident bodies onto outlines. Viewport and disclosure pins
    protect detail; failed reads leave summaries available for another attempt.
+   If an older local page fails to load, the reader keeps its place and stops
+   asking for that page until the user clicks Retry or runs Search Older again.
    If Find cannot read a local page, it reports an incomplete search and
    keeps the current match until the reader retries.
 

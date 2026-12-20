@@ -399,10 +399,10 @@ test("In session section action hands off directly to FindBar with the typed que
 test.each(["hub", "local", "intermediate"])("steps from an older %s palette match in Find", async (source) => {
   const user = userEvent.setup();
   const local = source !== "hub";
+  let disk: IndexedDBTranscriptCachePort | undefined;
   if (local) {
-    setTranscriptCachePortForTests(
-      new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory(), keyRange: IDBKeyRange }),
-    );
+    disk = new IndexedDBTranscriptCachePort({ indexedDB: new IDBFactory(), keyRange: IDBKeyRange });
+    setTranscriptCachePortForTests(disk);
     const turns = Array.from({ length: 121 }, (_, entry) => {
       const turn = wireTurn(`turn_${entry}`, entry % 40 === 0 ? `frobnitz ${entry}` : "other");
       return {
@@ -440,8 +440,20 @@ test.each(["hub", "local", "intermediate"])("steps from an older %s palette matc
   expect(paletteRowsOfKind("insession")).toHaveLength(1);
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(1);
 
+  if (disk && source === "local") {
+    const reads = vi.spyOn(disk, "readOutlineWindow").mockRejectedValueOnce(new Error("storage unavailable"));
+    await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
+    await waitFor(() => expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-busy")).not.toBe("true"));
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(paletteRowsOfKind("insession")).toHaveLength(1);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  }
   await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
   await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(2));
+  if (disk && source === "local") {
+    expect(disk.readOutlineWindow).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
   expect(paletteRowsOfKind("searchOlder")).toHaveLength(local ? 1 : 0);
 
   // Pick the older match (first chronological row -> oldest).

@@ -519,6 +519,7 @@ function PaletteBody({
   const hasOlder = Boolean(sessionHistory?.hasOlder);
   const olderLoading = Boolean(sessionHistory?.loadingOlder);
   const olderError = sessionHistory?.olderError ?? null;
+  const retryError = sessionHistory?.olderRetryRequired ? olderError : null;
   const olderPermanent = Boolean(sessionHistory?.olderPermanent);
   const readerActive = sessionHistory?.readerActive ?? true;
   const findOlder = sessionHistory?.findOlder;
@@ -731,7 +732,7 @@ function PaletteBody({
     return findMatchBeforeBoundary(activeThread, findableOnlyIds, olderSearch, olderPageKey);
   }, [seekingOlder, activeThread, olderPreviewMatchId, findableOnlyIds, olderSearch, olderPageKey]);
   const olderSearchMatched = olderPreviewMatchId !== null || olderRawMatchId !== null;
-  const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded;
+  const olderSearchSettled = !seekingOlder || olderSearchMatched || historyEnded || retryError !== null;
 
   const findInSessionItemId = useMemo(() => {
     if (mode !== "search" || !trimmedQuery || !activeThread) return null;
@@ -769,10 +770,11 @@ function PaletteBody({
       setOlderSearch(null);
       return;
     }
-    if (historyEnded) {
+    if (historyEnded || retryError !== null) {
+      if (retryError !== null) setError(retryError);
       setOlderSearch(null);
     }
-  }, [olderSearch, seekingOlder, olderSearchMatched, olderRawMatchId, trimmedQuery, historyEnded]);
+  }, [olderSearch, seekingOlder, olderSearchMatched, olderRawMatchId, trimmedQuery, historyEnded, retryError]);
 
   useOlderSearchDemand({
     active: seekingOlder,

@@ -54,9 +54,10 @@ export interface UseTranscriptResult {
   readerActive: boolean;
   // The last failed older-page fetch's finished sentence, or null when the
   // last attempt succeeded or none has been made. Cleared at the start of
-  // every attempt, so a retry begins from a clean state. Retried automatically
-  // while active; the row adds no label of its own.
+  // every attempt, so a retry begins from a clean state.
   olderError: string | null;
+  // Local reads wait for another click. Hub reads already pace their retries.
+  olderRetryRequired: boolean;
   // A failure no retry can clear (an upgrade is required, or the session is
   // gone): demand stops, and the explanation in olderError stands.
   olderPermanent: boolean;
@@ -342,16 +343,22 @@ function useTranscriptInternal(
   const pending = useRef(new Map<string, Promise<void>>());
   const firstVisible = useRef<{ position: ThreadItemPosition; measuredEnd: boolean } | null>(null);
   const [reading, setReading] = useState(false);
+  const [failure, setLocalFailure] = useState<{ id: string; key: string; error: unknown }>();
+  const localFailure = failure?.key === localKey ? failure : undefined;
   useLayoutEffect(() => {
-    setReading(false);
+    setLocalFailure(undefined);
     setPage(forThisView);
     setProbe(forThisView);
+  }, [forThisView]);
+  useLayoutEffect(() => {
+    setReading(false);
     if (!session || !readerActive) return;
     const demand = pending.current;
     return () => {
-      demand.clear();
+      demand.delete(viewId);
+      demand.delete(findConsumer);
     };
-  }, [session, forThisView, readerActive]);
+  }, [session, viewId, findConsumer, readerActive]);
   const cancelLocal = useCallback((id: string) => {
     if (pending.current.delete(id)) setReading(pending.current.size > 0);
   }, []);
@@ -364,6 +371,8 @@ function useTranscriptInternal(
       const active = pending.current.get(id);
       if (active) return active;
       if (sweep && !searching && held) setProbe(held);
+      const olderKey = !forward && !sweep && localKey;
+      if (olderKey) setLocalFailure(undefined);
       setReading(true);
       const request = readLocalOutlinePage(session, forward ? { after: last } : { before: first })
         .then((result) => {
@@ -397,6 +406,10 @@ function useTranscriptInternal(
             return holdPage(session, viewId, turns, newer);
           });
         })
+        .catch((error) => {
+          if (olderKey && pending.current.get(id) === request) setLocalFailure({ id, key: olderKey, error });
+          throw error;
+        })
         .finally(() => {
           if (pending.current.get(id) === request) cancelLocal(id);
         });
@@ -407,10 +420,10 @@ function useTranscriptInternal(
   );
   const loadOlder = useCallback(
     () =>
-      reader === null || view?.alive === false || typedReader?.alive === false
+      reader === null || view?.alive === false || typedReader?.alive === false || localFailure
         ? Promise.resolve()
         : (readPage(viewId) ?? rememberConsumer(committedEntry(), viewId, view, standalone).request(viewId)),
-    [committedEntry, viewId, view, reader, standalone, typedReader, readPage],
+    [committedEntry, viewId, view, reader, standalone, typedReader, readPage, localFailure],
   );
   const cancelOlder = useCallback(() => {
     cancelLocal(viewId);
@@ -425,9 +438,11 @@ function useTranscriptInternal(
   }, [committedEntry, findConsumer, reader, view, typedReader, readPage]);
   const cancelFindOlder = useCallback(() => {
     setProbe(undefined);
+    setLocalFailure((failure) => (failure?.id === findConsumer ? undefined : failure));
     cancelLocal(findConsumer);
     committedEntry().paging.cancel(findConsumer);
   }, [committedEntry, findConsumer, cancelLocal]);
+  const olderFailure = localFailure ?? (state.error === null ? undefined : state);
   return {
     model,
     tail,
@@ -486,7 +501,8 @@ function useTranscriptInternal(
       const request = owner.getSnapshot().error === null ? owner.request : owner.retryNow;
       void request(viewId).catch(() => {});
     },
-    olderError: state.error === null ? null : sessionActionError("Couldn't load older turns", state.error),
+    olderError: olderFailure ? sessionActionError("Couldn't load older turns", olderFailure.error) : null,
+    olderRetryRequired: !!localFailure,
     olderPermanent: state.permanent,
     findOlder,
     cancelFindOlder,
