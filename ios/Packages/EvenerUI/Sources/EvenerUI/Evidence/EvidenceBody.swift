@@ -572,17 +572,12 @@ private struct SkillEvidenceView: View {
     @State private var content = MarkdownContent()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: skill.name)
-                .textStyle(.rowTitle)
-                .foregroundStyle(Theme.ink)
-            if let description = skill.description {
-                Text(verbatim: description)
-                    .textStyle(.supporting)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
+        // The skill's name is the head's subject.
+        if let description = skill.description {
+            Text(verbatim: description)
+                .textStyle(.supporting)
+                .foregroundStyle(Theme.inkSecondary)
         }
-        .accessibilityElement(children: .combine)
         MarkdownView(content)
             .task(id: skill.instructions) { await content.update(skill.instructions, isStreaming: false).value }
             .accessibilityIdentifier("evidence.page")

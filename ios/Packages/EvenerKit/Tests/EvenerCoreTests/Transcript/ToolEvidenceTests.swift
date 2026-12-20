@@ -131,6 +131,20 @@ import Testing
         #expect(!context.instructions.isEmpty)
     }
 
+    @Test func aPageIsAboutWhatItsCallActedOn() throws {
+        #expect(try evidence("call_use_skill").subject == "systematic-debugging")
+        #expect(try evidence("call_edit_file").subject == "agent/tree.go")
+        // A patch of several files has no one subject.
+        #expect(try evidence("call_apply_patch").subject == nil)
+        // A search is about its pattern, in the working folder it named or `.`.
+        #expect(try evidence("call_glob").subject == "agent/**/*_test.go")
+        #expect(try evidence("call_list_dir").subject == "agent")
+        let bare = ToolEvidence.search(SearchEvidence(tool: .listDir, pattern: nil, path: nil, globFilter: nil, lines: []))
+        #expect(bare.subject == ".")
+        let web = ToolEvidence.search(SearchEvidence(tool: .webSearch, pattern: nil, path: "src", globFilter: nil, lines: []))
+        #expect(web.subject == nil)
+    }
+
     @Test func taskListsShowWhatChangedAndTheList() throws {
         guard case .taskList(let touches, let tasks) = try evidence("call_task_list_done") else {
             Issue.record("not a task list")

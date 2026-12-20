@@ -54,6 +54,26 @@ public struct CommandEvidence: Equatable, Sendable {
     public var styledOutput: AttributedString { ANSI.attributedString(output.text) }
 }
 
+extension ToolEvidence {
+    /// What the call acted on, in full: a path, a command, an address, a
+    /// skill's name.
+    public var subject: String? {
+        switch self {
+        case .edit(let path, _, _): path
+        case .patch(let files, _, _): files.count == 1 ? files.first : nil
+        case .written(let path, _): path
+        case .command(let command): command.command.isEmpty ? nil : command.command
+        case .file(let path, _, _): path
+        case .fetch(let url, _, _): url
+        // A search is about its pattern; a listing without one, its folder.
+        case .search(let search):
+            if let pattern = search.pattern, !pattern.isEmpty { pattern } else { search.place }
+        case .skill(let context): context.name
+        case .taskList, .questions, .watch, .housekeeping, .raw: nil
+        }
+    }
+}
+
 /// A search step's parameters and results.
 public struct SearchEvidence: Equatable, Sendable {
     public enum Tool: Equatable, Sendable {

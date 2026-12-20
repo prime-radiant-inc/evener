@@ -355,28 +355,12 @@ struct EvidenceError: View {
 }
 
 extension ToolEvidence {
-    /// What the call acted on, in full: a path, a command, an address.
-    var subject: String? {
-        switch self {
-        case .edit(let path, _, _): path
-        case .patch(let files, _, _): files.count == 1 ? files.first : nil
-        case .written(let path, _): path
-        case .command(let command): command.command.isEmpty ? nil : command.command
-        case .file(let path, _, _): path
-        case .fetch(let url, _, _): url
-        // A search is about its pattern; a listing without one, its folder.
-        case .search(let search):
-            if let pattern = search.pattern, !pattern.isEmpty { pattern }
-            else { search.place }
-        case .skill, .taskList, .questions, .watch, .housekeeping, .raw: nil
-        }
-    }
-
     /// The label of the action that copies the subject.
     var subjectCopyLabel: LocalizedStringResource {
         switch self {
         case .command: LocalizedStringResource("Copy command", comment: "Menu item: copies the command a tool call ran.")
         case .fetch: LocalizedStringResource("Copy address", comment: "Menu item: copies the address a tool call fetched.")
+        case .skill: LocalizedStringResource("Copy name", comment: "Menu item: copies the name of the skill a call loaded.")
         case .search(let search) where search.pattern?.isEmpty == false:
             LocalizedStringResource("Copy pattern", comment: "Menu item: copies what a search looked for.")
         default: LocalizedStringResource("Copy path", comment: "Menu item: copies the path of the file a tool call acted on.")
