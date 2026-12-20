@@ -5,7 +5,13 @@
 //   parked them;
 // - your messages not yet reflected;
 // - anything the phone couldn't confirm, or the hub refused.
-import { hasForeignHarness, isQueueParked, sessionControls, type ThreadModel } from "@evener/appwire-client";
+import {
+	hasForeignHarness,
+	isQueueParked,
+	isTurnActive,
+	sessionControls,
+	type ThreadModel,
+} from "@evener/appwire-client";
 import {
 	canEditQueuedMessage,
 	canRemoveQueuedMessage,
@@ -145,7 +151,11 @@ export function ghosts(
 	const steering = (entry: PendingTurnEntry) =>
 		STEERS.has(entry.method) && (entry.state === "accepted" || entry.state === "claimed");
 	const steeringCaption =
-		session !== null && hasForeignHarness(session) ? "Steering · sends when this turn ends" : CAPTIONS.steering;
+		session !== null && hasForeignHarness(session)
+			? isTurnActive(session.status.type)
+				? "Steering · sends when this turn ends"
+				: "Steering · sends with the next turn"
+			: CAPTIONS.steering;
 	const out: Ghost[] = own.filter(steering).map((entry) => pendingGhost(entry, "steering", [], steeringCaption));
 	// A queued message this phone is steering with shows once, as its steer:
 	// a promote names its message, and a drain takes the queue at the revision

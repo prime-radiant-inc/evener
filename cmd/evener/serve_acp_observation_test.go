@@ -209,7 +209,7 @@ func testACPConfirmedTurnOutlivesHarness(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	stop := make(chan struct{})
-	run := &acpRun{id: claim.TurnID, mutationID: claim.ClientMutationID, claim: claim, updates: newACPUpdates(claim.TurnID, w.emit, store.Append), done: make(chan struct{}), stop: stop}
+	run := &acpRun{id: claim.TurnID, claim: claim, updates: newACPUpdates(claim.TurnID, w.emit, store.Append), done: make(chan struct{}), stop: stop}
 	w.mu.Lock()
 	w.active = run
 	w.mu.Unlock()

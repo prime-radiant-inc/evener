@@ -544,12 +544,11 @@ func (w *acpWorker) startClaimLocked(claim agent.HeadlessInputClaim) {
 	promptText := acpClaimPromptText(claim)
 	stop := make(chan struct{})
 	run := &acpRun{
-		id:         claim.TurnID,
-		mutationID: claim.ClientMutationID,
-		claim:      claim,
-		updates:    newACPUpdates(claim.TurnID, w.emit, w.store.Append),
-		done:       make(chan struct{}),
-		stop:       stop,
+		id:      claim.TurnID,
+		claim:   claim,
+		updates: newACPUpdates(claim.TurnID, w.emit, w.store.Append),
+		done:    make(chan struct{}),
+		stop:    stop,
 	}
 	w.active = run
 	w.setProcessingTurn(run.id)

@@ -26,7 +26,6 @@ import (
 
 type acpRun struct {
 	id            string
-	mutationID    string
 	claim         agent.HeadlessInputClaim
 	updates       *acpUpdates
 	done          chan struct{}

@@ -82,6 +82,59 @@ func TestHeadlessRecoveryInterruptFenceEmitsInterruptedOutcome(t *testing.T) {
 	}
 }
 
+func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
+	t.Parallel()
+	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+	acceptHeadlessStart(t, store, "start-completed", "work", false)
+	claim, ok, err := store.ClaimNextTurn()
+	if err != nil || !ok {
+		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
+	}
+	if err := store.IncorporateClaim(claim); err != nil {
+		t.Fatalf("IncorporateClaim: %v", err)
+	}
+	if err := store.store.mutate(func(snapshot *clientMutationSnapshot) error {
+		snapshot.InterruptFence = &clientMutationInterruptFence{
+			ClientMutationID: "stop-after-complete",
+			ExpectedTurnID:   claim.TurnID,
+		}
+		payload := json.RawMessage(`{"clientMutationId":"stop-after-complete"}`)
+		hash := sha256.Sum256(payload)
+		snapshot.Journal["stop-after-complete"] = clientMutationRecord{
+			ClientMutationID:  "stop-after-complete",
+			Method:            clientMutationMethodInterrupt,
+			OperationState:    clientMutationOperationInFlight,
+			ExecutionState:    "interruptRequested",
+			ProjectionState:   appwire.MutationProjectionReflected,
+			Payload:           payload,
+			PayloadHash:       hex.EncodeToString(hash[:]),
+			AttemptGeneration: 1,
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("arm fence: %v", err)
+	}
+	recovery, err := store.RecoverTranscribed(HeadlessTranscriptIndex{
+		Turns: map[string]HeadlessTranscriptTurn{
+			"start-completed": {TurnID: claim.TurnID, User: true},
+		},
+		Completions: map[string]HeadlessCompletion{claim.TurnID: {Status: schema.TurnCompleted}},
+	})
+	if err != nil {
+		t.Fatalf("RecoverTranscribed: %v", err)
+	}
+	if len(recovery.Outcomes) != 0 {
+		t.Fatalf("completed fenced turn emitted recovery outcomes: %+v", recovery.Outcomes)
+	}
+	snapshot := store.store.snapshot()
+	if snapshot.InterruptFence != nil {
+		t.Fatal("fence survived recovery")
+	}
+	if record := snapshot.Journal["start-completed"]; record.ExecutionState != "terminal" {
+		t.Fatalf("completed fenced turn record = %+v, want terminal", record)
+	}
+}
+
 func TestHeadlessRecoveryStartOutcomeSurvivesReplayUntilAcknowledged(t *testing.T) {
 	t.Parallel()
 	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})

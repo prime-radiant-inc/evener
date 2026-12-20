@@ -1202,27 +1202,13 @@ func (s *Session) claimClientMutationStart() (queuedInput, bool, error) {
 		if _, ok := snapshot.queueHeadTurnID(); !ok {
 			return nil
 		}
-		entry := snapshot.InputQueue[0]
-		record := snapshot.Journal[entry.ClientMutationID]
 		if refusal := s.refuseOnUnhealthyTranscript(writer); refusal != nil {
 			return refusal
 		}
-		record.ExecutionState = "claimed"
-		record.ProjectionState = acceptedClientMutationProjection(record.Method)
-		snapshot.Journal[entry.ClientMutationID] = record
-		snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
-			ClientMutationID: entry.ClientMutationID,
-			Method:           record.Method,
-			Input:            cloneClientMutationInput(entry.Input),
-			ExecutionState:   "claimed",
-			TurnID:           record.StableTurnID,
-			QueueEntryIDs:    []string{entry.ID},
-			ProjectionState:  acceptedClientMutationProjection(record.Method),
+		entry, record, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{})
+		if !ok {
+			return nil
 		}
-		snapshot.InputQueue = snapshot.InputQueue[1:]
-		snapshot.QueueRevision++
-		delete(snapshot.BudgetReservations, entry.ClientMutationID)
-		snapshot.AcceptedTurns++
 		claimed = queuedInputFromClientMutation(entry)
 		claimed.ClientMutationID = entry.ClientMutationID
 		claimed.StableTurnID = record.StableTurnID

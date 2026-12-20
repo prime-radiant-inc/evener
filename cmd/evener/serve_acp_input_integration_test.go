@@ -235,6 +235,13 @@ func readPromptTextsAt(t *testing.T, wd string) []string {
 	return texts
 }
 
+func (p *inputPeer) awaitIdle() {
+	p.t.Helper()
+	testwait.Until(p.t, "ACP thread idle", func() bool {
+		return p.thread().Status.Type == appwire.ThreadStatusIdle
+	})
+}
+
 func (p *inputPeer) awaitPrompts(want ...string) {
 	p.t.Helper()
 	testwait.Until(p.t, "vendor prompts "+strings.Join(want, " | "), func() bool {
@@ -393,6 +400,7 @@ func TestServeACPInputDrainPromoteCancelQueued(t *testing.T) {
 	p.release("a")
 	p.awaitPrompts("hold:a", "q one\n\nq two")
 	p.awaitItem("steering", "user", "q one\n\nq two")
+	p.awaitIdle()
 
 	if _, err := p.start("start-b", "hold:b"); err != nil {
 		t.Fatal(err)
@@ -413,6 +421,7 @@ func TestServeACPInputDrainPromoteCancelQueued(t *testing.T) {
 	p.release("b")
 	p.awaitPrompts("hold:a", "q one\n\nq two", "hold:b", "three\n\nfour")
 	p.awaitItem("steering", "user", "four")
+	p.awaitIdle()
 
 	if _, err := p.start("start-c", "hold:c"); err != nil {
 		t.Fatal(err)

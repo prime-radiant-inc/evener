@@ -364,35 +364,16 @@ func (s *HeadlessClientMutationStore) ClaimNextTurn() (HeadlessInputClaim, bool,
 		}
 		// 2. Claimable queue head.
 		if queueHeadClaimable(snapshot) {
-			entry := snapshot.InputQueue[0]
-			record := snapshot.Journal[entry.ClientMutationID]
-			if record.StableTurnID == "" {
-				reserveClientMutationTurnID(snapshot, &record)
+			entry, _, ok := claimQueueHeadInput(snapshot, queueHeadClaimOptions{reserveTurnID: true, setActiveTurnID: true})
+			if !ok {
+				return nil
 			}
-			projection := acceptedClientMutationProjection(record.Method)
-			record.ExecutionState = "claimed"
-			record.ProjectionState = projection
-			snapshot.Journal[entry.ClientMutationID] = record
-			snapshot.PendingExecutions[entry.ClientMutationID] = appwire.PendingMutation{
-				ClientMutationID: entry.ClientMutationID,
-				Method:           record.Method,
-				Input:            cloneClientMutationInput(entry.Input),
-				ExecutionState:   "claimed",
-				TurnID:           record.StableTurnID,
-				QueueEntryIDs:    []string{entry.ID},
-				ProjectionState:  projection,
-			}
-			snapshot.InputQueue = snapshot.InputQueue[1:]
-			snapshot.QueueRevision++
-			delete(snapshot.BudgetReservations, entry.ClientMutationID)
-			snapshot.AcceptedTurns++
-			snapshot.ActiveTurnID = record.StableTurnID
 			queued := queuedInputFromClientMutation(entry)
 			claim = HeadlessInputClaim{
 				Kind:             HeadlessInputQueue,
 				ClientMutationID: entry.ClientMutationID,
 				Actor:            entry.Actor,
-				TurnID:           record.StableTurnID,
+				TurnID:           snapshot.ActiveTurnID,
 				Text:             queued.Text,
 				QueuedEntryIDs:   []string{entry.ID},
 			}

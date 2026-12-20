@@ -217,6 +217,8 @@ describe("messages on their way", () => {
 		expect(acp[0]?.caption).toBe("Steering · sends when this turn ends");
 		const native = ghosts(session("active"), [steer], null, [], true);
 		expect(native[0]?.caption).toBe("Steering · arrives at the next step");
+		const parked = ghosts(session("idle", [], { harness: "pi" }), [steer], null, [], true);
+		expect(parked[0]?.caption).toBe("Steering · sends with the next turn");
 	});
 
 	it("asks you to check a send whose answer was lost", () => {

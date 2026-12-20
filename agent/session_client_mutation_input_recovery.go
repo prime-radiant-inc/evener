@@ -89,18 +89,51 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		snapshot.DaemonSteering = slices.DeleteFunc(snapshot.DaemonSteering, func(entry headlessDaemonSteering) bool {
 			return recordedSteering(entry.ID) != ""
 		})
-		// A Stop fence left by the previous owner finalizes from the transcript.
+		// A Stop fence left by the previous owner resolves each pending target
+		// from the transcript first: a recorded completion wins over the Stop,
+		// and only a turn with no completion is retired as interrupted before
+		// the fence itself finalizes.
+		fenceTurnID := ""
 		if snapshot.InterruptFence != nil {
 			fence := *snapshot.InterruptFence
-			type fencedTarget struct {
-				id      string
-				pending appwire.PendingMutation
-			}
-			var fencedTargets []fencedTarget
+			fenceTurnID = fence.ExpectedTurnID
 			for id, pending := range snapshot.PendingExecutions {
-				if pending.TurnID == fence.ExpectedTurnID && !slices.Contains(snapshot.SteeringOrder, id) {
-					fencedTargets = append(fencedTargets, fencedTarget{id: id, pending: pending})
+				if pending.TurnID != fenceTurnID || slices.Contains(snapshot.SteeringOrder, id) {
+					continue
 				}
+				mark, hasMark := index.Turns[id]
+				recordedUser := hasMark && mark.User && (mark.StableTurnID == "" || mark.StableTurnID == pending.TurnID)
+				if completion, ok := index.Completions[pending.TurnID]; ok {
+					settlePendingTurnFromCompletion(snapshot, id, pending, completion)
+					continue
+				}
+				if pending.Method == clientMutationMethodQueue && pending.ExecutionState == "claimed" && !recordedUser {
+					// finalizeClientMutationInterrupt returns this claimed queue
+					// entry to the queue rather than retiring it.
+					continue
+				}
+				record := snapshot.Journal[id]
+				record.OperationState = clientMutationOperationTerminal
+				record.ExecutionState = "interrupted"
+				record.ProjectionState = appwire.MutationProjectionReflected
+				record.Payload = nil
+				snapshot.Journal[id] = record
+				delete(snapshot.PendingExecutions, id)
+				delete(snapshot.BudgetReservations, id)
+				if snapshot.ActiveTurnID == pending.TurnID {
+					snapshot.ActiveTurnID = ""
+				}
+				outcome := HeadlessRecoveredOutcome{
+					TurnID:           pending.TurnID,
+					ClientMutationID: id,
+					Status:           "interrupted",
+					Reason:           "owner stopped before completion",
+				}
+				if !recordedUser && pending.Method == clientMutationMethodStart {
+					outcome.Reason = "owner stopped before dispatch"
+					outcome.WriteUserText = queuedInputFromClientMutation(clientMutationQueueEntry{Input: pending.Input}).Text
+				}
+				recovery.Outcomes = append(recovery.Outcomes, outcome)
 			}
 			claimedRecorded := map[string]bool{}
 			for id, turn := range index.Turns {
@@ -110,52 +143,6 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 			}
 			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.sessionID, recordedSteering, claimedRecorded); err != nil {
 				return err
-			}
-			for _, target := range fencedTargets {
-				record := snapshot.Journal[target.id]
-				if record.ExecutionState != "interrupted" {
-					continue
-				}
-				mark, hasMark := index.Turns[target.id]
-				recordedUser := hasMark && mark.User && (mark.StableTurnID == "" || mark.StableTurnID == target.pending.TurnID)
-				if recordedUser || (hasMark && mark.Steering) {
-					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
-						TurnID:           fence.ExpectedTurnID,
-						ClientMutationID: target.id,
-						Status:           "interrupted",
-						Reason:           "owner stopped before completion",
-					})
-					continue
-				}
-				if target.pending.Method == clientMutationMethodStart {
-					text := queuedInputFromClientMutation(clientMutationQueueEntry{Input: target.pending.Input}).Text
-					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
-						TurnID:           fence.ExpectedTurnID,
-						ClientMutationID: target.id,
-						Status:           "interrupted",
-						Reason:           "owner stopped before dispatch",
-						WriteUserText:    text,
-					})
-				}
-			}
-			if !slices.ContainsFunc(recovery.Outcomes, func(outcome HeadlessRecoveredOutcome) bool {
-				return outcome.TurnID == fence.ExpectedTurnID
-			}) {
-				var carrierIDs []string
-				for id, mark := range index.Turns {
-					if mark.Steering && mark.TurnID == fence.ExpectedTurnID {
-						carrierIDs = append(carrierIDs, id)
-					}
-				}
-				slices.Sort(carrierIDs)
-				if len(carrierIDs) > 0 {
-					recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
-						TurnID:           fence.ExpectedTurnID,
-						ClientMutationID: carrierIDs[0],
-						Status:           "interrupted",
-						Reason:           "owner stopped before completion",
-					})
-				}
 			}
 		}
 
@@ -210,40 +197,12 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				continue
 			}
 			dispatchedTurns[pending.TurnID] = true
-			record := snapshot.Journal[id]
-			record.OperationState = clientMutationOperationTerminal
-			record.ProjectionState = appwire.MutationProjectionReflected
-			record.Payload = nil
-			executionState := "uncertain"
 			if completion, ok := index.Completions[pending.TurnID]; ok {
-				switch completion.Status {
-				case schema.TurnCompleted:
-					executionState = "terminal"
-				case schema.TurnFailed:
-					executionState = "failed"
-				case schema.TurnInterrupted:
-					if completion.Uncertain {
-						executionState = "uncertain"
-					} else {
-						executionState = "interrupted"
-					}
-				}
-				record.ExecutionState = executionState
-				snapshot.Journal[id] = record
-				delete(snapshot.PendingExecutions, id)
-				delete(snapshot.BudgetReservations, id)
-				if snapshot.ActiveTurnID == pending.TurnID {
-					snapshot.ActiveTurnID = ""
-				}
+				settlePendingTurnFromCompletion(snapshot, id, pending, completion)
 				continue
 			}
-			record.ExecutionState = "uncertain"
-			snapshot.Journal[id] = record
-			delete(snapshot.PendingExecutions, id)
-			delete(snapshot.BudgetReservations, id)
-			if snapshot.ActiveTurnID == pending.TurnID {
-				snapshot.ActiveTurnID = ""
-			}
+			record := snapshot.Journal[id]
+			settlePendingTurnRecord(snapshot, id, pending, record, "uncertain")
 			outcome := HeadlessRecoveredOutcome{
 				TurnID:           pending.TurnID,
 				ClientMutationID: id,
@@ -276,11 +235,15 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 				continue
 			}
 			seenTurns[mark.TurnID] = true
+			status, reason := "uncertain", "owner stopped after dispatch became possible"
+			if fenceTurnID != "" && mark.TurnID == fenceTurnID {
+				status, reason = "interrupted", "owner stopped before completion"
+			}
 			recovery.Outcomes = append(recovery.Outcomes, HeadlessRecoveredOutcome{
 				TurnID:           mark.TurnID,
 				ClientMutationID: id,
-				Status:           "uncertain",
-				Reason:           "owner stopped after dispatch became possible",
+				Status:           status,
+				Reason:           reason,
 			})
 		}
 		seenOutcomes := make(map[string]bool, len(recovery.Outcomes))
@@ -322,6 +285,34 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		return cmp.Compare(a.ClientMutationID, b.ClientMutationID)
 	})
 	return recovery, nil
+}
+
+func settlePendingTurnFromCompletion(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, completion HeadlessCompletion) {
+	executionState := "uncertain"
+	switch completion.Status {
+	case schema.TurnCompleted:
+		executionState = "terminal"
+	case schema.TurnFailed:
+		executionState = "failed"
+	case schema.TurnInterrupted:
+		if !completion.Uncertain {
+			executionState = "interrupted"
+		}
+	}
+	settlePendingTurnRecord(snapshot, id, pending, snapshot.Journal[id], executionState)
+}
+
+func settlePendingTurnRecord(snapshot *clientMutationSnapshot, id string, pending appwire.PendingMutation, record clientMutationRecord, executionState string) {
+	record.OperationState = clientMutationOperationTerminal
+	record.ExecutionState = executionState
+	record.ProjectionState = appwire.MutationProjectionReflected
+	record.Payload = nil
+	snapshot.Journal[id] = record
+	delete(snapshot.PendingExecutions, id)
+	delete(snapshot.BudgetReservations, id)
+	if snapshot.ActiveTurnID == pending.TurnID {
+		snapshot.ActiveTurnID = ""
+	}
 }
 
 // AcknowledgeRecoveryOutcome drops one durable recovery outcome after the
